@@ -29,6 +29,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { Input } from '@ludy/ui/components/input';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText } from './ui.tsx';
+import { brandName } from '../i18n/brand.ts';
 import { errorMessage, orpc } from '../lib/api.ts';
 
 const WORDING = { used: 'wording.used', off: 'wording.off', busy: 'wording.busy', budget: 'wording.budget', failed: 'wording.failed' } as const;
@@ -260,6 +261,41 @@ export function FollowupForm({
       ? noteStatus.reason
       : null;
 
+  // The minutes the text rests on, shown beside the words in both layouts: the recorder who ticks "I have read it" has them in view to compare names, figures, dates and negations (#7189).
+  const factsPanel = (
+    <div className="space-y-1">
+      <h4 className="text-xs font-medium text-muted-foreground">{t('factsTitle')}</h4>
+      <div className="space-y-2 rounded-md border bg-muted/30 p-3 text-sm" data-testid="followup-facts">
+        {draft.facts.summary && <p className="whitespace-pre-wrap">{draft.facts.summary}</p>}
+        {draft.facts.decisions.length > 0 && (
+          <div>
+            <p className="text-xs font-medium text-muted-foreground">{t('decisions')}</p>
+            <ul className="list-disc space-y-1 pl-5">
+              {draft.facts.decisions.map((d, i) => (
+                <li key={i}>{d}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {draft.facts.items.length > 0 && (
+          <div>
+            <p className="text-xs font-medium text-muted-foreground">{t('items')}</p>
+            <ul className="list-disc space-y-1 pl-5">
+              {draft.facts.items.map((item, i) => (
+                <li key={i}>
+                  {item.title}
+                  {item.who ? `, ${t('owner')}: ${item.who}` : ''}
+                  {item.when ? `, ${t('due')}: ${item.when}` : ''}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+      <p className="text-xs text-muted-foreground">{t('factsNote')}</p>
+    </div>
+  );
+
   return (
     <div className="space-y-4" data-testid="followup-form">
       <p className="text-xs text-muted-foreground">{t('note')}</p>
@@ -376,37 +412,7 @@ export function FollowupForm({
               <Label htmlFor="followup-lead">{t('lead')}</Label>
               <Textarea id="followup-lead" value={lead} rows={3} maxLength={FOLLOWUP_LEAD_MAX} onChange={(e) => { setLead(e.target.value); touch(); }} />
             </div>
-            <div className="space-y-1">
-              <h4 className="text-xs font-medium text-muted-foreground">{t('factsTitle')}</h4>
-              <div className="space-y-2 rounded-md border bg-muted/30 p-3 text-sm" data-testid="followup-facts">
-                {draft.facts.summary && <p className="whitespace-pre-wrap">{draft.facts.summary}</p>}
-                {draft.facts.decisions.length > 0 && (
-                  <div>
-                    <p className="text-xs font-medium text-muted-foreground">{t('decisions')}</p>
-                    <ul className="list-disc space-y-1 pl-5">
-                      {draft.facts.decisions.map((d, i) => (
-                        <li key={i}>{d}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-                {draft.facts.items.length > 0 && (
-                  <div>
-                    <p className="text-xs font-medium text-muted-foreground">{t('items')}</p>
-                    <ul className="list-disc space-y-1 pl-5">
-                      {draft.facts.items.map((item, i) => (
-                        <li key={i}>
-                          {item.title}
-                          {item.who ? `, ${t('owner')}: ${item.who}` : ''}
-                          {item.when ? `, ${t('due')}: ${item.when}` : ''}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </div>
-              <p className="text-xs text-muted-foreground">{t('factsNote')}</p>
-            </div>
+            {factsPanel}
             <div className="space-y-1">
               <Label htmlFor="followup-closing">{t('closing')}</Label>
               <Textarea id="followup-closing" value={closing} rows={2} maxLength={FOLLOWUP_CLOSING_MAX} onChange={(e) => { setClosing(e.target.value); touch(); }} />
@@ -429,6 +435,14 @@ export function FollowupForm({
               data-testid="followup-note-body"
             />
             <p className="text-xs text-muted-foreground">{t('noteBodyHelp')}</p>
+            {factsPanel}
+            <div className="space-y-1" data-testid="followup-footer">
+              <h4 className="text-xs font-medium text-muted-foreground">{t('footerTitle')}</h4>
+              <p className="rounded-md border bg-muted/30 p-3 text-xs text-muted-foreground" lang={draft.lang} data-testid="followup-footer-text">
+                {t(draft.lang === 'vi' ? 'footerMail.vi' : 'footerMail.en', { brand: brandName() })}
+              </p>
+              <p className="text-xs text-muted-foreground">{t('footerNote')}</p>
+            </div>
           </div>
         )}
       </section>
