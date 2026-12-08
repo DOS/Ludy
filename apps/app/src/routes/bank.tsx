@@ -340,16 +340,16 @@ function LineVoucher({ slug, line, onClose }: { slug: string; line: BankLine; on
   const t = useTranslations('vouchers');
   const made = useQuery(orpc.bank.lineVoucher.queryOptions({ input: { bankLineId: line.id } }));
   if (made.isLoading) return <CardSkeleton className="mb-6" />;
-  if (made.error) return <ErrorText>{errorMessage(made.error)}</ErrorText>;
+  if (made.error) return <LoadError error={made.error} refetch={made.refetch} isFetching={made.isFetching} />;
   if (!made.data) return null;
   if (!made.data.voucher) {
     return (
       <Alert className="mb-6">
         <AlertDescription>
           {t('form.noVoucher')}{' '}
-          <button type="button" className="text-link underline" onClick={onClose}>
+          <Button type="button" variant="link" size="sm" className="h-auto p-0 text-link underline max-md:min-h-11" onClick={onClose}>
             {t('form.close')}
-          </button>
+          </Button>
         </AlertDescription>
       </Alert>
     );

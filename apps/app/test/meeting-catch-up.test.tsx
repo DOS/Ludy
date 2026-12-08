@@ -67,15 +67,14 @@ function renderResult(answer: CatchUpAnswer, locale: 'en' | 'vi' = 'en') {
 }
 
 describe('MeetingCatchUp (#5130)', () => {
-  it('hides cleanly when status is missing, unpublished, redacted, or AI-off without yourItems, and notes recorder status cleanly', () => {
+  it('hides cleanly when status is missing, unpublished, redacted, the recorder\'s, or AI-off without yourItems', () => {
     expect(renderStatus(null)).toBe('');
     expect(renderStatus(baseStatus({ available: false, reason: 'not_published' }))).toBe('');
     expect(renderStatus(baseStatus({ available: false, reason: 'redacted' }))).toBe('');
     expect(renderStatus(baseStatus({ available: false, reason: 'off', yourItems: [], estimate: null }))).toBe('');
 
-    const recorderHtml = renderStatus(baseStatus({ available: false, reason: 'is_recorder', yourItems: [], estimate: null }), 'vi');
-    expect(recorderHtml).toContain('data-testid="catch-up-recorder-note"');
-    expect(recorderHtml).toContain(escaped(viMessages.meetings.catchUp.recorderOnlyNote));
+    // The recorder is shown nothing (the dead note was dropped, #7431).
+    expect(renderStatus(baseStatus({ available: false, reason: 'is_recorder', yourItems: [], estimate: null }), 'vi')).toBe('');
   });
 
   it('shows code-built "Việc của bạn" even when AI is off and highlights matchedBy name', () => {

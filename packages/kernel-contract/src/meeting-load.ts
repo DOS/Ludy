@@ -62,5 +62,7 @@ export const zLoadWeek = z.strictObject({
   members: z.array(zLoadMember),
   series: z.array(zLoadSeries).max(LOAD_SERIES_MAX),
   seriesCut: z.boolean(),
+  // Present (true) only when a read behind the figures hit its cap, so the figures may be short (#7420).
+  readCut: z.boolean().optional(),
 });
 export type LoadWeek = z.infer<typeof zLoadWeek>;

@@ -2,7 +2,7 @@
 // The week's meeting load (#4770), the pure parts: the week a count names (Monday to Sunday, Vietnam time), a meeting's length, each person's meetings and minutes (an overlap counted once, a meeting with no
 // length counted for nothing) and what the signals say about a recurring series.
 import { describe, expect, it } from 'vitest';
-import { assessSeries, lengthSeconds, memberFigures, weekBounds, type HeldMeeting, type SeriesMeeting } from '../src/load.ts';
+import { assessSeries, capRows, lengthSeconds, memberFigures, weekBounds, type HeldMeeting, type SeriesMeeting } from '../src/load.ts';
 
 const at = (iso: string) => new Date(iso);
 const held = (id: string, recorderUserId: string, start: string, minutes: number | null): HeldMeeting => ({ id, recorderUserId, startedAt: at(start), seconds: minutes === null ? null : minutes * 60 });
@@ -123,5 +123,13 @@ describe('assessSeries', () => {
   it('gives an average of 0 minutes when no meeting has a length', () => {
     const none = [1, 2, 3].map((n) => ({ ...meeting(n, 0, false), seconds: null }));
     expect(assessSeries('s1', none, [0, 0])?.averageMinutes).toBe(0);
+  });
+});
+
+describe('capRows (#7420)', () => {
+  it('keeps the first rows up to the cap and says whether the read was cut by the one row more it was given', () => {
+    expect(capRows([1, 2, 3], 3)).toEqual({ rows: [1, 2, 3], cut: false });
+    expect(capRows([1, 2, 3, 4], 3)).toEqual({ rows: [1, 2, 3], cut: true });
+    expect(capRows([], 3)).toEqual({ rows: [], cut: false });
   });
 });

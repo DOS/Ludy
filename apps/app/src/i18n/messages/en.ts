@@ -9102,6 +9102,7 @@ export const en = {
         none: 'No recurring meeting is worth a second look.',
         count: '{count, number} meetings, {average} on average',
         cut: 'Only the series most worth a look are shown.',
+        readCut: 'There are more meetings than one read covers, so the figures may be short.',
       },
       signals: {
         few_people: '{solo, number} of {meetings, number} private meetings had only the recorder in them, nobody added.',
@@ -9805,6 +9806,7 @@ export const en = {
         marks: {
           NUMBER_DROPPED: 'A figure may differ from the original',
           NAME_ADDED: 'A name may differ from the original',
+          DATE_CHANGED: 'A date or weekday may differ from the original',
         },
         blocked: {
           off: 'Vy translation is not turned on in this system.',
@@ -10520,7 +10522,6 @@ export const en = {
       blockedForbidden: 'Vy access is not enabled for your account.',
       blockedPaused: 'Vy is paused right now, so quick catch-up is unavailable.',
       blockedBudget: 'This month\'s AI budget is spent, so Vy catch-up is unavailable right now.',
-      recorderOnlyNote: 'This catch-up card is for readers who missed the meeting; as the recorder you do not need it.',
       failed: 'Could not write a catch-up.',
       codes: {
         default: 'Could not write a catch-up.',
@@ -11118,6 +11119,7 @@ export const en = {
         marks: {
           NUMBER_DROPPED: 'Figures may differ from the original',
           NAME_ADDED: 'Names may differ from the original',
+          DATE_CHANGED: 'Dates or weekdays may differ from the original',
         },
         blocked: {
           off: 'Translation by Vy is not turned on on this system.',
@@ -12518,7 +12520,6 @@ export const en = {
     noDecisions: 'No decisions were recorded.',
     actions: 'Action items',
     noActions: 'No action items were assigned.',
-    owner: 'Owner: {owner}',
     due: 'Due: {due}',
     print: 'Print or save as PDF',
     invalid: 'This link does not open. It may have expired, been revoked or been copied incompletely.',
