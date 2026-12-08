@@ -10408,7 +10408,7 @@ export const en = {
       unverified: '{count} replies could not be matched to a verified sender, so they are not counted.',
       noAccess: 'You cannot read email threads in the Inbox (your role or your channel access does not include the email channel), so Ludy cannot show who answered. Ask an owner or admin for access.',
       why: 'Ludy only sees replies sent to the company\'s receiving address in the Inbox. A reply a customer sends straight to you is not seen.',
-      note: 'Only mail from the exact address that got the follow-up is counted. This list is built without reading the text of the replies; only the button below, when you press it, sends the text of verified replies to Vy.',
+      note: 'Only mail from the exact address that got the follow-up is counted. This list is built without reading the text of the replies; only the button below, when you press it, sends the text of verified replies to Vy. Vy reads the first 1,500 characters of a reply, and a retraction sent as a new mail with no reference to ours is not matched to it: read the thread yourself before you rely on a green badge.',
       vy: {
         ask: 'Ask Vy to check replies per action item',
         retry: 'Ask Vy to check again',
