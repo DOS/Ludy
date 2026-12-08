@@ -12668,6 +12668,7 @@ export const en = {
       found: 'Found {count} discrepancies to review:',
       none: 'No discrepancy found between this draft and {count} published meetings.',
       dropped: 'Hid {count} ungrounded entries without exact backing.',
+      cut: 'Not read: {count} (decisions beyond the first {decisions} and action items beyond the first {items} in a meeting), so this result does not cover the part left out.',
       citedDecision: 'Decision #{index} ({date})',
       citedItem: 'Action item ({date})',
       openMeeting: 'Open meeting',
@@ -29828,6 +29829,10 @@ export const en = {
         },
         meter: {
           status: 'See where the AI budget stands',
+        },
+        step: {
+          record: 'Record an AI call in the call ledger',
+          record_member: 'Record an AI call in the call ledger',
         },
         usage: {
           record: 'Record an AI call in the usage ledger',

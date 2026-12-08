@@ -7,6 +7,8 @@ import type { ICUArgs, ICUTags } from 'use-intl/core';
 // The source catalog with every message widened to `string`: what another locale's catalog must satisfy.
 export type CatalogShape<T> = { readonly [K in keyof T]: T[K] extends string ? string : CatalogShape<T[K]> };
 
+type HasDynamic<M extends string> = M extends `${string}{${string}` | `${string}<${string}` ? true : false;
+
 // The values a message takes, as use-intl's t() and t.markup() type them.
 type MessageArgs<M extends string> = ICUArgs<M, { ICUArgument: string; ICUNumberArgument: number | bigint; ICUDateArgument: Date }> &
   ICUTags<M, (chunks: string) => string>;
@@ -18,9 +20,11 @@ export type ArgumentMismatches<S, T, Prefix extends string = ''> = {
   [K in keyof S & string]: K extends keyof T
     ? S[K] extends string
       ? T[K] extends string
-        ? Same<MessageArgs<S[K]>, MessageArgs<T[K]>> extends true
+        ? [HasDynamic<S[K]>, HasDynamic<T[K]>] extends [false, false]
           ? never
-          : `${Prefix}${K}`
+          : Same<MessageArgs<S[K]>, MessageArgs<T[K]>> extends true
+            ? never
+            : `${Prefix}${K}`
         : `${Prefix}${K}`
       : ArgumentMismatches<S[K], T[K], `${Prefix}${K}.`>
     : `${Prefix}${K}`;
@@ -43,3 +47,6 @@ export type RetypedArgumentIsReported = AssertNone<ArgumentMismatches<{ a: 'x {n
 export type DroppedTagIsReported = AssertNone<ArgumentMismatches<{ g: { a: '<b>x</b>' } }, { g: { a: 'x' } }>>;
 /** @public */
 export type PluralForNumberIsAccepted = AssertNone<ArgumentMismatches<{ g: { a: '{n, number} x' } }, { g: { a: '{n, plural, other {# x}}' } }>>;
+/** @public */
+// @ts-expect-error: an argument was added to a plain string.
+export type AddedArgumentIsReported = AssertNone<ArgumentMismatches<{ a: 'x' }, { a: 'x {n}' }>>;
