@@ -12049,6 +12049,11 @@ export const en = {
         connectGhn: 'Connect GHN',
         editConfig: 'GHN settings',
         saveConfig: 'Save GHN settings',
+        // Switch GHN off (#7293): only the connection is switched off, the token stays sealed; the owner turns it on again with "GHN settings".
+        disable: 'Switch GHN off',
+        disableConfirm: 'Switch GHN off for the shop? Shipments already made are kept. To use it again, the owner taps "GHN settings" and saves.',
+        disableKeep: 'Keep it on',
+        off: 'GHN is off.',
         shopId: 'GHN ShopId',
         apiToken: 'Shop GHN API Token',
         codNote: 'Note: this creates the GHN shipment and tracking code only; COD accounting posting is handled separately by Kế toán (#61).',
