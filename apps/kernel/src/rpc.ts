@@ -3071,6 +3071,8 @@ export function createRpcHandler(
         test: os.hr.chat.test.handler(({ context, input }) =>
           hrChatScope(context, (scope) => testHrChatChannel(hrChat(), scope, input)),
         ),
+        remindersPreview: os.hr.chat.remindersPreview.handler(hrQuery('hr.chat.reminders_preview')),
+        remindersRun: os.hr.chat.remindersRun.handler(hrCommand('hr.chat.reminders_run')),
       },
     },
     notes: {
