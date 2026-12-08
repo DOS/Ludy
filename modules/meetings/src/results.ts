@@ -389,6 +389,8 @@ export const resultPublish = defineCommand({
     } catch (error: unknown) {
       // The unread check above refuses first; a tainted accepted item that appears between that check and the lock is the same refusal.
       if (error instanceof Error && error.message.includes('MEETINGS_DRAFT_NOT_REVIEWED')) throw new DomainError('DRAFT_NOT_REVIEWED', 409, 'Read the draft Vy wrote before sharing it');
+      // The command's own recorder check ran first; a recorder who changed in between (or a context the definer refuses) is the same refusal as everywhere else.
+      if (error instanceof Error && error.message.includes('MEETINGS_FORBIDDEN')) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can share its summary');
       throw error;
     }
     const acceptedRows =

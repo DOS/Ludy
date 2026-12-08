@@ -1527,6 +1527,37 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
     for (const id of [suggested, published, elsewhere]) expect(after[id]).toEqual(before[id]);
     // Again: nothing left to move, and no error.
     expect(await publishOf('recorder', meetingId)).toMatchObject({ ok: true, value: [] });
+
+    // Other contexts the definer refuses (#7522): a user of another org (in their own org, naming this org's meeting), and a context that is no user (the system context of this org).
+    const lateItem = await mk(meetingId, 'draft', 'accepted', 'Việc nhận sau khi đã công bố');
+    const foreignOrg = (await sqlAdmin<{ org_id: string }>('SELECT org_id FROM ludy_kernel.tenant_member WHERE user_id = $1 ORDER BY org_id LIMIT 1', [users.outsider]))[0]?.org_id;
+    expect(foreignOrg).toBeDefined();
+    const inContext = async (enter: (c: pg.Client) => Promise<void>): Promise<DefinerOutcome> =>
+      admin(async (c) => {
+        try {
+          await c.query('BEGIN');
+          await enter(c);
+          const rows = (await c.query('SELECT item_id FROM ludy_meetings.action_item_publish_accepted($1::uuid)', [meetingId])).rows;
+          await c.query('COMMIT');
+          return { ok: true as const, value: rows };
+        } catch (error) {
+          await c.query('ROLLBACK').catch(() => {});
+          const e = error as { code?: string; message?: string };
+          return { ok: false as const, code: e.code ?? '', message: e.message ?? '' };
+        }
+      });
+    expect(await inContext((c) => c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [foreignOrg, contextToken(users.outsider as string, foreignOrg as string)]).then(() => undefined))).toMatchObject({ ok: false, code: '42501' });
+    expect(await inContext((c) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]).then(() => undefined))).toMatchObject({ ok: false, code: '42501' });
+    expect((await itemRow(lateItem)).stage).toBe('draft');
+    // Not PUBLIC, and not anon or authenticated where such roles exist, may execute it (the migration revokes it from PUBLIC and every other ludy_* role, and grants it to the tenant role and the app login).
+    const grants = await sqlAdmin<{ who: string; may: boolean }>(
+      `SELECT 'public' AS who, pg_catalog.has_function_privilege('public', 'ludy_meetings.action_item_publish_accepted(uuid)', 'EXECUTE') AS may
+       UNION ALL
+       SELECT r.rolname, pg_catalog.has_function_privilege(r.oid, 'ludy_meetings.action_item_publish_accepted(uuid)', 'EXECUTE')
+         FROM pg_catalog.pg_roles r
+        WHERE r.rolname IN ('anon', 'authenticated')`,
+    );
+    expect(grants.filter((g) => g.may).map((g) => g.who)).toEqual([]);
   });
 
   it('the accepted-item write puts exactly the fixed mark of each kind, the five of the contract (#6071)', async () => {
