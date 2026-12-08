@@ -5,7 +5,7 @@
 // - Shows quoted/actual fee in VND (decimal strings), shipment status, tracking code, and a ready Vietnamese
 //   "đã gửi hàng, mã vận đơn ..." copyable message for the customer.
 // - Explicitly notes that COD accounting posting is not done here (accountant, #61).
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
@@ -43,6 +43,8 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
   const [quotedFeeVnd, setQuotedFeeVnd] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [confirmingOff, setConfirmingOff] = useState(false);
+  const offTrigger = useRef<HTMLButtonElement>(null);
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.ghnConfig.key() });
@@ -60,6 +62,24 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
       onError: (err) => setErrorText(errorMessage(err)),
     }),
   );
+
+  const disableMut = useMutation(
+    orpc.crm.salesOrders.disableGhn.mutationOptions({
+      onSuccess: () => {
+        setErrorText(null);
+        setConfirmingOff(false);
+        setShowConfig(false);
+      },
+      onError: (err) => setErrorText(errorMessage(err)),
+      onSettled: invalidate,
+    }),
+  );
+
+  const closeConfirmOff = () => {
+    setConfirmingOff(false);
+    // Focus goes back to the button that opened the question once it is shown again.
+    setTimeout(() => offTrigger.current?.focus(), 0);
+  };
 
   const quoteMut = useMutation(
     orpc.crm.salesOrders.requestShipmentQuote.mutationOptions({
@@ -111,12 +131,39 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
     <div className="mt-2 w-full space-y-3 rounded-md border border-border bg-muted/30 p-3 text-sm" data-testid="order-shipping-panel">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="font-medium text-foreground">{t('title')}</p>
-        {isOwner && (
-          <Button size="sm" variant="outline" className="min-h-11" onClick={() => setShowConfig((v) => !v)}>
-            {cfg?.configured ? t('editConfig') : t('connectGhn')}
-          </Button>
-        )}
+        <div className="flex flex-wrap gap-2">
+          {cfg?.enabled && canManage && !confirmingOff && (
+            <Button ref={offTrigger} size="sm" variant="outline" className="min-h-11" onClick={() => setConfirmingOff(true)} data-testid="ghn-disable">
+              {t('disable')}
+            </Button>
+          )}
+          {isOwner && (
+            <Button size="sm" variant="outline" className="min-h-11" onClick={() => setShowConfig((v) => !v)}>
+              {cfg?.configured ? t('editConfig') : t('connectGhn')}
+            </Button>
+          )}
+        </div>
       </div>
+
+      {confirmingOff && cfg?.enabled && canManage && (
+        <div className="space-y-2 rounded-md border border-border bg-background p-3" role="group" aria-label={t('disable')} data-testid="ghn-disable-confirm">
+          <p className="text-xs text-foreground">{t('disableConfirm')}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="destructive" className="min-h-11" loading={disableMut.isPending} onClick={() => disableMut.mutate({})} autoFocus>
+              {t('disable')}
+            </Button>
+            <Button size="sm" variant="outline" className="min-h-11" disabled={disableMut.isPending} onClick={closeConfirmOff}>
+              {t('disableKeep')}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {cfg?.configured && !cfg.enabled && (
+        <p className="text-xs text-muted-foreground" role="status" data-testid="ghn-off">
+          {t('off')}
+        </p>
+      )}
 
       <p className="text-xs text-muted-foreground">{t('codNote')}</p>
 
