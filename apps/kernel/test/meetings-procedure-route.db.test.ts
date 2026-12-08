@@ -358,4 +358,14 @@ suite('the recorder\'s Vy procedure route and save (#5888)', () => {
     expect(await refuses(ask('recorder', fine, { budget }))).toBeNull();
     expect(modelCalls).toBe(1);
   });
+
+  it('still refuses a meeting with no lines with the start command\'s own code and gives the ticket back (#7382)', async () => {
+    const budget = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 100 });
+    const empty = await seedMeeting('recorder', []);
+    // The size check before the start reads the lines first; no lines is the start command's to refuse, as before, and the ticket goes back.
+    expect(await refuses(ask('recorder', empty, { budget }))).toBe('TRANSCRIPT_EMPTY');
+    const fine = await seedMeeting('recorder');
+    expect(await refuses(ask('recorder', fine, { budget }))).toBeNull();
+    expect(modelCalls).toBe(1);
+  });
 });

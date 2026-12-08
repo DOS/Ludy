@@ -721,9 +721,19 @@ export async function runMeetingTitle(deps: MeetingSummaryDeps, orgId: string, a
   if (!ticket.allowed) throw new DomainError('TITLE_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
   try {
     // Too long to send is refused before a run exists, by the measure the agent refuses by, so the click leaves no failed run row and does not lock the audio (#7382); the ticket goes back, no call was made.
-    const early = await deps.runtime.query<Transcript>('meetings.transcript.get', { meetingId }, as);
-    const earlySegments = early.segments.map((s) => ({ startSeconds: s.startSeconds, endSeconds: s.endSeconds, speakerLabel: s.speakerLabel, text: s.text }));
-    if (!titleTranscriptFits(earlySegments)) {
+    let fits = true;
+    try {
+      const early = await deps.runtime.query<Transcript>('meetings.transcript.get', { meetingId }, as);
+      const earlySegments = early.segments.map((s) => ({ startSeconds: s.startSeconds, endSeconds: s.endSeconds, speakerLabel: s.speakerLabel, text: s.text }));
+      fits = titleTranscriptFits(earlySegments);
+    } catch (error: unknown) {
+      // No lines yet (a recording still being transcribed, or none): the start command says which, and gives the ticket back itself. Any other failure here made no run and no call, so the ticket goes back.
+      if (!(error instanceof DomainError && error.code === 'TRANSCRIPT_EMPTY')) {
+        ticket.refund?.();
+        throw error;
+      }
+    }
+    if (!fits) {
       ticket.refund?.();
       console.error('[meetings-title] run not started: TITLE_TOO_LONG');
       return failed('TITLE_TOO_LONG');
@@ -923,9 +933,19 @@ export async function runMeetingCommitments(deps: MeetingSummaryDeps, orgId: str
   if (!ticket.allowed) throw new DomainError('COMMITMENTS_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
   try {
     // Too long to send is refused before a run exists, by the measure the agent refuses by, so the click leaves no failed run row and does not lock the audio (#7382); the ticket goes back, no call was made.
-    const early = await deps.runtime.query<Transcript>('meetings.transcript.get', { meetingId }, as);
-    const earlySegments = early.segments.map((s) => ({ startSeconds: s.startSeconds, endSeconds: s.endSeconds, speakerLabel: s.speakerLabel, text: s.text }));
-    if (!commitmentsTranscriptFits(earlySegments)) {
+    let fits = true;
+    try {
+      const early = await deps.runtime.query<Transcript>('meetings.transcript.get', { meetingId }, as);
+      const earlySegments = early.segments.map((s) => ({ startSeconds: s.startSeconds, endSeconds: s.endSeconds, speakerLabel: s.speakerLabel, text: s.text }));
+      fits = commitmentsTranscriptFits(earlySegments);
+    } catch (error: unknown) {
+      // No lines yet (a recording still being transcribed, or none): the start command says which, and gives the ticket back itself. Any other failure here made no run and no call, so the ticket goes back.
+      if (!(error instanceof DomainError && error.code === 'TRANSCRIPT_EMPTY')) {
+        ticket.refund?.();
+        throw error;
+      }
+    }
+    if (!fits) {
       ticket.refund?.();
       console.error('[meetings-commitments] run not started: COMMITMENTS_TOO_LONG');
       return failed('COMMITMENTS_TOO_LONG');
@@ -1268,9 +1288,19 @@ export async function runMeetingOpenPoints(deps: MeetingSummaryDeps, orgId: stri
   if (!ticket.allowed) throw new DomainError('OPEN_POINTS_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
   try {
     // Too long to send is refused before a run exists, by the measure the agent refuses by, so the click leaves no failed run row and does not lock the audio (#7382); the ticket goes back, no call was made.
-    const early = await deps.runtime.query<Transcript>('meetings.transcript.get', { meetingId }, as);
-    const earlySegments = early.segments.map((s) => ({ startSeconds: s.startSeconds, endSeconds: s.endSeconds, speakerLabel: s.speakerLabel, text: s.text }));
-    if (!openPointsTranscriptFits(earlySegments)) {
+    let fits = true;
+    try {
+      const early = await deps.runtime.query<Transcript>('meetings.transcript.get', { meetingId }, as);
+      const earlySegments = early.segments.map((s) => ({ startSeconds: s.startSeconds, endSeconds: s.endSeconds, speakerLabel: s.speakerLabel, text: s.text }));
+      fits = openPointsTranscriptFits(earlySegments);
+    } catch (error: unknown) {
+      // No lines yet (a recording still being transcribed, or none): the start command says which, and gives the ticket back itself. Any other failure here made no run and no call, so the ticket goes back.
+      if (!(error instanceof DomainError && error.code === 'TRANSCRIPT_EMPTY')) {
+        ticket.refund?.();
+        throw error;
+      }
+    }
+    if (!fits) {
       ticket.refund?.();
       console.error('[meetings-open-points] run not started: OPEN_POINTS_TOO_LONG');
       return failed('OPEN_POINTS_TOO_LONG');
@@ -1582,9 +1612,19 @@ export async function runMeetingProcedure(deps: MeetingSummaryDeps, orgId: strin
   if (!ticket.allowed) throw new DomainError('PROCEDURE_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
   try {
     // Too long to send is refused before a run exists, by the measure the agent refuses by, so the click leaves no failed run row and does not lock the audio (#7382); the ticket goes back, no call was made.
-    const early = await deps.runtime.query<ProcedureFacts>('meetings.procedure.facts', { meetingId }, as);
-    const earlySegments = early.lines.map((l) => ({ startSeconds: l.second, endSeconds: l.second, speakerLabel: l.speaker, text: l.text }));
-    if (!procedureTranscriptFits(earlySegments)) {
+    let fits = true;
+    try {
+      const early = await deps.runtime.query<ProcedureFacts>('meetings.procedure.facts', { meetingId }, as);
+      const earlySegments = early.lines.map((l) => ({ startSeconds: l.second, endSeconds: l.second, speakerLabel: l.speaker, text: l.text }));
+      fits = procedureTranscriptFits(earlySegments);
+    } catch (error: unknown) {
+      // No lines yet (a recording still being transcribed, or none): the start command says which, and gives the ticket back itself. Any other failure here made no run and no call, so the ticket goes back.
+      if (!(error instanceof DomainError && error.code === 'TRANSCRIPT_EMPTY')) {
+        ticket.refund?.();
+        throw error;
+      }
+    }
+    if (!fits) {
       ticket.refund?.();
       console.error('[meetings-procedure] run not started: PROCEDURE_TOO_LONG');
       return failed('PROCEDURE_TOO_LONG');
