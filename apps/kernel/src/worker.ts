@@ -292,6 +292,9 @@ const REFUSAL_TALLY_PRUNE_BATCH = 10_000;
 // Days of ludy_kernel.security_event windows kept (plan §4.9: 30 days).
 export const SECURITY_EVENT_RETENTION_DAYS = 30;
 const SECURITY_EVENT_PRUNE_BATCH = 10_000;
+// The per-call AI ledger (ludy_kernel.ai_step, #7279, plan section 8) is kept 180 days; the nightly retention job deletes older rows in batches.
+export const AI_STEP_RETENTION_DAYS = 180;
+const AI_STEP_PRUNE_BATCH = 10_000;
 
 interface InboundRow {
   seq: string;
@@ -1190,6 +1193,20 @@ export async function pruneSecurityEvents(workerDb: Db): Promise<number> {
   }
 }
 
+/**
+ * Deletes ai_step rows older than AI_STEP_RETENTION_DAYS (ludy_kernel.ai_step_prune, ludy_worker only), batch by batch, and returns how many rows went.
+ */
+export async function pruneAiSteps(workerDb: Db): Promise<number> {
+  let total = 0;
+  for (;;) {
+    const { rows } = await sql<{ n: number }>`
+      SELECT ludy_kernel.ai_step_prune(${AI_STEP_RETENTION_DAYS}::integer, ${AI_STEP_PRUNE_BATCH}::integer) AS n`.execute(workerDb);
+    const n = rows[0]?.n ?? 0;
+    total += n;
+    if (n < AI_STEP_PRUNE_BATCH) return total;
+  }
+}
+
 // The sign-out job's data: the user whose session it is (#1970), or, for a job made from an event emitted before the
 // switch, the identity provider subject itself. The job table holds no subject otherwise.
 export type SignOutJob = { userId?: string; subject?: string; sessionId: string; scope: 'local' | 'global' };
@@ -1597,7 +1614,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       const securityEvents = await pruneSecurityEvents(deps.workerDb);
       // Dismissed and old dead-letter Inbox items (#1747), each org in its own system context.
       const inboxItems = await pruneInboxItems({ runtime: deps.runtime, workerDb: deps.workerDb });
-      console.log(`[retention] refusal_tally=${pruned} security_event=${securityEvents} inbox_item=${inboxItems}`);
+      const aiSteps = await pruneAiSteps(deps.workerDb);
+      console.log(`[retention] refusal_tally=${pruned} security_event=${securityEvents} inbox_item=${inboxItems} ai_step=${aiSteps}`);
       // Threads past their org's retention (CV6, #2305), each org in its own system context.
       const conversations = await purgeExpiredConversations({ runtime: deps.runtime, workerDb: deps.workerDb });
       console.log(`[retention] conversation_threads=${conversations}`);

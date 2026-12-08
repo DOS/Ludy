@@ -29163,6 +29163,10 @@ export const vi = {
         meter: {
           status: 'Xem mức dùng ngân sách AI',
         },
+        step: {
+          record: 'Ghi một lượt gọi AI vào sổ lượt gọi',
+          record_member: 'Ghi một lượt gọi AI vào sổ lượt gọi',
+        },
         usage: {
           record: 'Ghi một lượt gọi AI vào sổ dùng',
           record_member: 'Ghi một lượt gọi AI vào sổ dùng',

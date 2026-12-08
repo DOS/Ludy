@@ -2,7 +2,7 @@
 // The AI budget meter's door (#2382): what metered() asks before a call and tells after it.
 import { NoObjectGeneratedError } from 'ai';
 import { describe, expect, it, vi } from 'vitest';
-import { AiBudgetExhaustedError, AiMeterMissingError, aiCost, metered, noteModelRequest, projectedUsage, withAiScope, DEFAULT_MAX_OUTPUT_TOKENS, type AiCall, type AiMeter, type AiUsage } from '../src/index.ts';
+import { AiBudgetExhaustedError, AiMeterMissingError, aiCost, metered, noteModelRequest, projectedUsage, withAiScope, DEFAULT_MAX_OUTPUT_TOKENS, type AiCall, type AiMeter, type AiStep, type AiUsage } from '../src/index.ts';
 
 function recorder(admit?: (call: AiCall) => void) {
   const admitted: AiCall[] = [];
@@ -342,5 +342,68 @@ describe('aiCost', () => {
   });
   it('costs nothing without a price', () => {
     expect(aiCost([{ inputTokens: 2000, outputTokens: 500 }], undefined)).toBe('0');
+  });
+});
+
+// The per-call ledger (#7279): one step per metered call, whatever its outcome.
+describe('metered steps (#7279)', () => {
+  function stepper(admit?: () => void) {
+    const steps: AiStep[] = [];
+    const meter: AiMeter = {
+      admit: async () => admit?.(),
+      record: async () => {},
+      step: async (_call, step) => {
+        steps.push(step);
+      },
+    };
+    return { meter, steps };
+  }
+  const zero = { inputTokens: 0, outputTokens: 0 };
+
+  it('records one succeeded step with the tokens, and the model name and request id of the answer when they are safe labels', async () => {
+    const { meter, steps } = stepper();
+    await withAiScope({ orgId: 'org-1', meter }, () =>
+      metered('social.draft', async () => ({ usage: { inputTokens: 5, outputTokens: 7 }, response: { id: 'req_abc-123', modelId: 'crove-fast' } })),
+    );
+    expect(steps).toEqual([{ outcome: 'succeeded', usage: { inputTokens: 5, outputTokens: 7 }, modelId: 'crove-fast', requestId: 'req_abc-123' }]);
+  });
+
+  it('stores null for a model name or request id that is not a safe label, never the text', async () => {
+    const { meter, steps } = stepper();
+    await withAiScope({ orgId: 'org-1', meter }, () =>
+      metered('social.draft', async () => ({ usage: { inputTokens: 1, outputTokens: 1 }, response: { id: 'a b\nc', modelId: 'x'.repeat(81) } })),
+    );
+    expect(steps[0]).toMatchObject({ outcome: 'succeeded', modelId: null, requestId: null });
+  });
+
+  it('records a refused step when the budget refuses, and no step when the meter itself fails', async () => {
+    const refused = stepper(() => {
+      throw new AiBudgetExhaustedError('org', null);
+    });
+    await expect(withAiScope({ orgId: 'org-1', meter: refused.meter }, () => metered('social.draft', async () => answer))).rejects.toBeInstanceOf(AiBudgetExhaustedError);
+    expect(refused.steps).toEqual([{ outcome: 'refused', usage: zero, modelId: null, requestId: null }]);
+    const broken = stepper(() => {
+      throw new Error('database down');
+    });
+    await expect(withAiScope({ orgId: 'org-1', meter: broken.meter }, () => metered('social.draft', async () => answer))).rejects.toThrow('database down');
+    expect(broken.steps).toEqual([]);
+  });
+
+  it('records a failed step for a call that failed with nothing to settle, and an unusable one that was paid', async () => {
+    const failed = stepper();
+    await expect(withAiScope({ orgId: 'org-1', meter: failed.meter }, () => metered('social.draft', async () => { throw new Error('network'); }))).rejects.toThrow('network');
+    expect(failed.steps).toEqual([{ outcome: 'failed', usage: zero, modelId: null, requestId: null }]);
+    const unusable = stepper();
+    const error = new NoObjectGeneratedError({ message: 'x', response: { id: 'r1', timestamp: new Date(), modelId: 'crove-reason' }, usage: { inputTokens: 9, outputTokens: 3, totalTokens: 12 } as never, finishReason: 'stop' });
+    await expect(withAiScope({ orgId: 'org-1', meter: unusable.meter }, () => metered('social.draft', async () => { throw error; }))).rejects.toBe(error);
+    expect(unusable.steps).toEqual([{ outcome: 'unusable', usage: { inputTokens: 9, outputTokens: 3 }, modelId: 'crove-reason', requestId: 'r1' }]);
+  });
+
+  it('does not fail the call when the step cannot be written', async () => {
+    const meter: AiMeter = { admit: async () => {}, record: async () => {}, step: async () => { throw new Error('boom'); } };
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(withAiScope({ orgId: 'org-1', meter }, () => metered('social.draft', async () => answer))).resolves.toBe(answer);
+    expect(spy).toHaveBeenCalled();
+    spy.mockRestore();
   });
 });

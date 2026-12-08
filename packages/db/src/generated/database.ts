@@ -225,6 +225,7 @@ export interface LudyKernelSchema {
   'ludy_kernel.agent_wakeup': KernelAgentWakeupTable;
   'ludy_kernel.ai_budget_reservation': KernelAiBudgetReservationTable;
   'ludy_kernel.ai_run': KernelAiRunTable;
+  'ludy_kernel.ai_step': KernelAiStepTable;
   'ludy_kernel.approval_preset': KernelApprovalPresetTable;
   'ludy_kernel.audit_event': KernelAuditEventTable;
   'ludy_kernel.availability_rule': KernelAvailabilityRuleTable;
@@ -4181,6 +4182,24 @@ export interface KernelAiRunTable {
   error: string | null;
   private_read: Generated<boolean>;
   feature: string | null;
+}
+
+/** ludy_kernel.ai_step */
+export interface KernelAiStepTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  feature: ColumnType<string, string, NotGranted>;
+  module: ColumnType<string, string, NotGranted>;
+  agent_id: ColumnType<string | null, string | null, NotGranted>;
+  member_run_id: ColumnType<string | null, string | null, NotGranted>;
+  outcome: ColumnType<string, string, NotGranted>;
+  input_tokens: ColumnType<number, number, NotGranted>;
+  output_tokens: ColumnType<number, number, NotGranted>;
+  audio_seconds: ColumnType<string | null, string | null, NotGranted>;
+  cost: ColumnType<string, string, NotGranted>;
+  model_id: ColumnType<string | null, string | null, NotGranted>;
+  gateway_request_id: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_kernel.approval_preset */
