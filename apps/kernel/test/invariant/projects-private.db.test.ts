@@ -2197,7 +2197,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
     }
 
     // Seed a portal_update and portal_feedback row on the private portal link so SQL RLS isolation checks exercise real rows too.
-    const savedPrivateUpdate = await appRt.execute<{ update: { id: string } }>(
+    const savedPrivateUpdate = await appRt.execute<{ update: { id: string; updatedAt: string } }>(
       'projects.portal.update.save_draft',
       { portalLinkId: createdByInvited.link.id, title: 'Private Client Update', bodyMd: 'Private update body' },
       { actor: asUser(users.invitedMember), orgId, idempotencyKey: randomUUID() },
@@ -2231,7 +2231,8 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
       await expect(
         appRt.execute(
           'projects.portal.update.publish',
-          { updateId: savedPrivateUpdate.update.id },
+          // The draft as the member saw it (#7195, #7242): the stale-draft guard sends it, so the refusal tested here comes from the caller's rights and not from a missing field.
+          { updateId: savedPrivateUpdate.update.id, expectedUpdatedAt: savedPrivateUpdate.update.updatedAt },
           { actor: asUser(outsiderId), orgId, idempotencyKey: randomUUID() },
         ),
       ).rejects.toMatchObject({

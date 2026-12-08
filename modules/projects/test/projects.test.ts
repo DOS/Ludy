@@ -302,6 +302,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.automation.vy_suggest_source',
       'projects.board',
       'projects.board_snapshots',
+      'projects.custom_field.ai_fill_source',
+      'projects.custom_field.ai_schema_source',
       'projects.custom_field.list',
       'projects.cycle.list',
       'projects.cycle.metrics',

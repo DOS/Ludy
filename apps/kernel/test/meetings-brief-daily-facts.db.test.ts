@@ -6,6 +6,7 @@
 //   - verifies deduplication across connections, connectionIds filtering, empty-brief skipping, 5-item cap, 20-scan cap,
 //     non-contamination from notes/memory, cross-org isolation, MODULE_OFF, and actor denials.
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -70,6 +71,16 @@ describe('meetings.brief.daily_facts registration (#5073)', () => {
     const singleBrief = meetingsQueries.find((q) => q.name === 'meetings.brief.facts');
     expect(singleBrief?.sensitive).toBe(true);
     expect(singleBrief?.memberVy).toBeUndefined();
+  });
+
+  // The daily brief reads no supplier, receivable or sign summary (#7560): it is a member's Vy reading a day of briefs, with the CRM reads it opted into and nothing of Finance or Sign; this is what lets the morning digest
+  // need no migration. Two pins: the reads the query declares, and the call that tells the brief which summaries to skip (the single brief, meetings.brief.facts, reads all three).
+  it('reads no supplier, receivable or sign summary: no Finance or Sign read is declared, and the daily call skips all three', () => {
+    const daily = meetingsQueries.find((q) => q.name === 'meetings.brief.daily_facts');
+    expect((daily?.memberVy?.reads ?? []).filter((read) => /^(finance|sign)\./.test(read))).toEqual([]);
+    const source = readFileSync(fileURLToPath(new URL('../../../modules/meetings/src/brief.ts', import.meta.url)), 'utf8');
+    expect(source.match(/stageNames,\s*false,\s*false,\s*false,\s*\)/g)).toHaveLength(1);
+    expect(source).toMatch(/const \{ brief \} = await briefFactsWithPartyVersion\(ctx, input, stageNames\);/);
   });
 
   it('validates zDailyBriefFactsInput window bounds, offsets, and connectionIds limits', () => {

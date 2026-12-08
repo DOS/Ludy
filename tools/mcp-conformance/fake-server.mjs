@@ -4,7 +4,8 @@
 // a key made at start. Plain Node, no dependencies.
 //
 // Flaws: 'no-resource-metadata', 'wrong-resource', 'no-challenge-pointer', 'no-pkce', 'any-resource', 'wrong-audience', 'readonly-missing',
-// 'read-destructive', 'proposal-readonly', 'proposal-executes', 'no-proposal-tool', 'foreign-issuer', 'foreign-endpoint', 'foreign-redirect', 'missing-iss'.
+// 'read-destructive', 'proposal-readonly', 'proposal-executes', 'no-proposal-tool', 'foreign-issuer', 'foreign-endpoint', 'foreign-redirect', 'missing-iss',
+// and for the pairing code (#7640): 'pairing-reusable', 'pairing-tells-apart', 'pairing-token-on-api', 'pairing-write-scope', 'pairing-no-token'.
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { createServer } from 'node:http';
 
@@ -20,6 +21,10 @@ export async function startFakeServer(options = {}) {
   /** @type {Map<string, { challenge: string | null, resource: string | null, redirectUri: string, clientId: string, scope: string }>} */
   const codes = new Map();
   const tokens = new Set();
+  /** @type {Set<string>} pairing codes made and not yet traded (the shape the real route takes: three groups of four) */
+  const pairingCodes = new Set();
+  const pairingTokens = new Set();
+  const usedPairingCodes = new Set();
   /** @type {Map<string, string[]>} registered redirect addresses per client (an authorization request with any other is refused, never redirected to) */
   const clients = new Map();
   /** @type {string[]} */
@@ -132,8 +137,40 @@ export async function startFakeServer(options = {}) {
         return json(res, 200, { access_token: access, token_type: 'Bearer', expires_in: 600, refresh_token: randomUUID(), scope: grant.scope });
       }
 
+      if (path === '/api/rpc/mcp/pairing/issue' && req.method === 'POST') {
+        if (bearer !== FAKE_OWNER_TOKEN) return json(res, 401, { error: 'unauthorized' });
+        if (req.headers['x-ludy-org'] !== 'fake-org') return json(res, 400, { error: 'org_required' });
+        const symbols = 'ABCDEFGHJKMNPQRSTVWXYZ23456789';
+        const group = () => Array.from({ length: 4 }, () => symbols[Math.floor(Math.random() * symbols.length)]).join('');
+        const code = `${group()}-${group()}-${group()}`;
+        pairingCodes.add(code);
+        return json(res, 200, { json: { code, expiresAt: new Date(Date.now() + 600_000).toISOString() } });
+      }
+      if (path === '/oauth/pairing/redeem' && req.method === 'POST') {
+        let raw = '';
+        try {
+          raw = String(JSON.parse(body || '{}').code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+        } catch {
+          raw = '';
+        }
+        const dashed = `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
+        const known = pairingCodes.has(dashed) && (!usedPairingCodes.has(dashed) || flaws.has('pairing-reusable'));
+        if (!known) {
+          const wasUsed = usedPairingCodes.has(dashed) && flaws.has('pairing-tells-apart');
+          return json(res, 400, { error: 'invalid_grant', error_description: wasUsed ? 'The pairing code was already used' : 'The pairing code is not valid' }, { 'cache-control': 'no-store' });
+        }
+        usedPairingCodes.add(dashed);
+        const token = `lpt_${randomUUID().replace(/-/g, '')}`;
+        pairingTokens.add(token);
+        return json(res, 200, { access_token: flaws.has('pairing-no-token') ? 'plain-token' : token, token_type: 'Bearer', expires_in: 2_592_000, scope: flaws.has('pairing-write-scope') ? 'ludy.read ludy.engage.write' : 'ludy.read' }, { 'cache-control': 'no-store' });
+      }
+      if (path.startsWith('/api/rpc/') && req.method === 'POST') {
+        if (bearer && pairingTokens.has(bearer) && flaws.has('pairing-token-on-api')) return json(res, 200, { json: [] });
+        return json(res, 401, { error: 'unauthorized' });
+      }
+
       if (path === '/mcp' && req.method === 'POST') {
-        if (!bearer || !tokens.has(bearer)) {
+        if (!bearer || !(tokens.has(bearer) || pairingTokens.has(bearer))) {
           const pointer = flaws.has('no-challenge-pointer') ? '' : `, resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"`;
           return json(res, 401, { error: 'unauthorized' }, { 'www-authenticate': `Bearer scope="ludy.read"${pointer}` });
         }

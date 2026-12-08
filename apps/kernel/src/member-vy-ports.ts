@@ -2004,6 +2004,7 @@ export async function runMeetingFollowupReply(
         address: reply.address,
         receivedAt: reply.receivedAt,
         text: reply.text,
+        ...(reply.clipped === true ? { clipped: true as const } : {}),
         itemNumbers:
           reply.itemIds === undefined
             ? undefined
@@ -5002,6 +5003,8 @@ export async function runMeetingQuoteCheck(
         errorCode: allDropped ? 'QUOTE_CHECK_UNGROUNDED' : null,
         discrepancies: result.answer.discrepancies,
         dropped: result.answer.dropped,
+        // What the per-meeting caps left unread (#7623): the card says that "no discrepancy" does not cover it.
+        ...(facts.cut !== undefined ? { cut: facts.cut } : {}),
       });
     } catch {
       return await fail('QUOTE_CHECK_UNPARSABLE');

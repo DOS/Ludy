@@ -14,9 +14,10 @@
 //   --wake-url <address>   your own wake-up receiver, to be sent the signed samples (with MCP_CONFORMANCE_WAKE_SECRET); default: a sample receiver
 //   --proposal-tool <name> --proposal-args <json>   the proposal tool to call and its arguments, when the sample arguments are not enough
 //   --only <prefix>        run only the checks whose name starts with it (for example `wake.`)
-//   --strict               a skipped check (other than pairing.code, which waits for #4591) counts as a failure: CI uses it
+//   --strict               a skipped check counts as a failure: CI uses it
 //   --json                 print the results as JSON
-// Environment: MCP_CONFORMANCE_TOKEN (an owner's or admin's access token for the consent page, instead of --sign-up), MCP_CONFORMANCE_WAKE_SECRET.
+// Environment: MCP_CONFORMANCE_TOKEN (an owner's or admin's access token for the consent page, instead of --sign-up), MCP_CONFORMANCE_WAKE_SECRET,
+// MCP_CONFORMANCE_PAIRING_CODE (a fresh pairing code from Settings, for the pairing.code check when the account cannot make one).
 // Exit code: 0 when no check failed (a skipped one says why; the run says "incomplete" if one was), 1 when one failed or, with --strict, was skipped, 2 for a usage error.
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
@@ -65,6 +66,7 @@ export function parseOptions(argv, env) {
     ...(values.only ? { only: values.only } : {}),
     ...(env['MCP_CONFORMANCE_TOKEN'] ? { token: env['MCP_CONFORMANCE_TOKEN'] } : {}),
     ...(env['MCP_CONFORMANCE_WAKE_SECRET'] ? { wakeSecret: env['MCP_CONFORMANCE_WAKE_SECRET'] } : {}),
+    ...(env['MCP_CONFORMANCE_PAIRING_CODE'] ? { pairingCode: env['MCP_CONFORMANCE_PAIRING_CODE'] } : {}),
   };
 }
 
@@ -83,8 +85,8 @@ export async function main(argv, env) {
     ...(options.json ? {} : { progress: (r) => console.log(`${mark[r.status]}  ${r.name}: ${r.message}`) }),
   });
   const failed = results.filter((r) => r.status === 'fail');
-  // The pairing code is the one skip that is expected (it waits for #4591). Any other skipped check means a rule was not shown.
-  const unshown = results.filter((r) => r.status === 'skip' && r.name !== 'pairing.code');
+  // A skipped check means a rule was not shown.
+  const unshown = results.filter((r) => r.status === 'skip');
   const broken = options.strict ? [...failed, ...unshown] : failed;
   const complete = unshown.length === 0 || options.only !== undefined;
   if (options.json) console.log(JSON.stringify({ url: options.url, passed: broken.length === 0, complete, results }, null, 2));

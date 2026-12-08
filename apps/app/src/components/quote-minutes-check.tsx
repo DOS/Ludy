@@ -6,7 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useId } from 'react';
 import { useTranslations } from 'use-intl';
-import type { QuoteCheckAnswer, QuoteCheckDiscrepancy, QuoteCheckStatus } from '@ludy/kernel-contract';
+import { QUOTE_CHECK_DECISIONS_MAX, QUOTE_CHECK_ITEMS_MAX, type QuoteCheckAnswer, type QuoteCheckDiscrepancy, type QuoteCheckStatus } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { useFormat } from '../i18n/provider.tsx';
 import { useAiAvailability, type AiAvailabilityStatus } from '../lib/ai-availability.ts';
@@ -158,6 +158,9 @@ export function QuoteMinutesCheckResult({
         {answer.dropped > 0 && (
           <p className="text-xs text-muted-foreground">{t('dropped', { count: f.number(answer.dropped) })}</p>
         )}
+        {answer.cut !== undefined && (
+          <p className="text-xs text-muted-foreground" data-testid="quote-minutes-check-cut">{t('cut', { count: f.number(answer.cut), decisions: String(QUOTE_CHECK_DECISIONS_MAX), items: String(QUOTE_CHECK_ITEMS_MAX) })}</p>
+        )}
       </div>
     );
   }
@@ -172,6 +175,9 @@ export function QuoteMinutesCheckResult({
       </ul>
       {answer.dropped > 0 && (
         <p className="text-xs text-muted-foreground">{t('dropped', { count: f.number(answer.dropped) })}</p>
+      )}
+      {answer.cut !== undefined && (
+        <p className="text-xs text-muted-foreground" data-testid="quote-minutes-check-cut">{t('cut', { count: f.number(answer.cut), decisions: String(QUOTE_CHECK_DECISIONS_MAX), items: String(QUOTE_CHECK_ITEMS_MAX) })}</p>
       )}
     </div>
   );

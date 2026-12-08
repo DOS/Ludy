@@ -23,12 +23,13 @@ const failed = (results: { name: string; status: string }[]) => results.filter((
 const statusOf = (results: { name: string; status: string }[], name: string) => results.find((r) => r.name === name)?.status;
 
 describe('mcp conformance against a server that follows the rules', () => {
-  it('passes every check, and skips only the pairing code that waits for #4591', async () => {
+  it('passes every check, the pairing code path included', async () => {
     const server = await fake();
     const results = await runConformance({ url: server.url, token: FAKE_OWNER_TOKEN });
     expect(failed(results)).toEqual([]);
-    expect(results.filter((r) => r.status === 'skip').map((r) => r.name)).toEqual(['pairing.code']);
-    expect(results.find((r) => r.name === 'pairing.code')?.message).toContain('#4591');
+    expect(results.filter((r) => r.status === 'skip').map((r) => r.name)).toEqual([]);
+    expect(statusOf(results, 'pairing.code')).toBe('pass');
+    expect(results.find((r) => r.name === 'pairing.code')?.message).toContain('disconnect it');
     for (const name of ['metadata.protected-resource', 'metadata.authorization-server', 'mcp.challenge', 'oauth.pkce-required', 'oauth.resource-indicator', 'oauth.flow', 'tools.hints-present', 'tools.hints-match-tier', 'proposals.no-execution', 'wake.vectors', 'wake.stale-timestamp-refused', 'wake.repeated-event-id']) {
       expect(statusOf(results, name), name).toBe('pass');
     }
@@ -60,6 +61,11 @@ describe('mcp conformance names the check a broken server fails', () => {
     ['the protected resource names an authorization server on another origin', ['foreign-issuer'], ['metadata.authorization-server']],
     ['an endpoint of the authorization server is on another origin', ['foreign-endpoint'], ['metadata.authorization-server']],
     ['an R2 tool executes instead of proposing', ['proposal-executes'], ['proposals.no-execution']],
+    ['a pairing code can be traded twice', ['pairing-reusable'], ['pairing.code']],
+    ['a used code is answered differently from an unknown one', ['pairing-tells-apart'], ['pairing.code']],
+    ['the pairing token is accepted on /api', ['pairing-token-on-api'], ['pairing.code']],
+    ['the pairing token carries a write scope', ['pairing-write-scope'], ['pairing.code']],
+    ['the pairing route answers a token without the lpt_ prefix', ['pairing-no-token'], ['pairing.code']],
   ];
   for (const [what, flaws, expected] of cases) {
     it(`${what}: fails ${expected.join(', ')} and nothing else it does not depend on`, async () => {
@@ -96,6 +102,32 @@ describe('mcp conformance names the check a broken server fails', () => {
     const results = await runConformance({ url: server.url, token: FAKE_OWNER_TOKEN });
     expect(failed(results)).toEqual([]);
     expect(results.find((r) => r.name === 'proposals.no-execution')?.message).toContain('ludy.engage.write');
+  });
+});
+
+describe('the pairing code check', () => {
+  it('skips with the reason when no account can make a code, and uses a code it is given', async () => {
+    const server = await fake();
+    const none = await runConformance({ url: server.url, only: 'pairing.' });
+    expect(statusOf(none, 'pairing.code')).toBe('skip');
+    expect(none[0]?.message).toContain('--sign-up');
+    // A code made by a person in Settings (here: made through the fake's own route) is traded as given.
+    const made = await fetch(`${server.url}/api/rpc/mcp/pairing/issue`, { method: 'POST', headers: { authorization: `Bearer ${FAKE_OWNER_TOKEN}`, 'x-ludy-org': 'fake-org', 'content-type': 'application/json' }, body: '{"json":{"label":"x"}}' });
+    const code = ((await made.json()) as { json: { code: string } }).json.code;
+    const given = await runConformance({ url: server.url, pairingCode: code, only: 'pairing.' });
+    expect(statusOf(given, 'pairing.code')).toBe('pass');
+    expect(given[0]?.message).toContain('the code you gave');
+  });
+
+  it('skips, never fails, when the account cannot make a code (a second factor is needed)', async () => {
+    const server = await fake();
+    const results = await runConformance({ url: server.url, token: 'not-the-owner', org: 'fake-org', only: 'pairing.' });
+    expect(statusOf(results, 'pairing.code')).toBe('skip');
+    expect(results[0]?.message).toContain('MCP_CONFORMANCE_PAIRING_CODE');
+  });
+
+  it('reads the code from the environment', () => {
+    expect(parseOptions(['--url', 'http://127.0.0.1:1'], { MCP_CONFORMANCE_PAIRING_CODE: 'ABCD-EFGH-JKMN' }).pairingCode).toBe('ABCD-EFGH-JKMN');
   });
 });
 

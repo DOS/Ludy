@@ -246,6 +246,10 @@ import {
   zProjectCustomFieldReorderResult,
   zProjectCustomFieldsListInput,
   zProjectCustomFieldsListResult,
+  zProjectCustomFieldsSuggestFillInput,
+  zProjectCustomFieldsSuggestFillResult,
+  zProjectCustomFieldsSuggestSchemaInput,
+  zProjectCustomFieldsSuggestSchemaResult,
   zProjectCustomFieldUpdateFields,
   zProjectTaskSetCustomFieldInput,
   zProjectTaskSetCustomFieldResult,
@@ -1115,6 +1119,12 @@ export const projectsContract = {
           .refine(uniqueCustomFieldReorderIds, PROJECT_CUSTOM_FIELD_REORDER_DUPLICATE_ISSUE),
       )
       .output(zProjectCustomFieldReorderResult),
+    suggestSchema: oc
+      .input(zProjectCustomFieldsSuggestSchemaInput)
+      .output(zProjectCustomFieldsSuggestSchemaResult),
+    suggestFill: oc
+      .input(zProjectCustomFieldsSuggestFillInput)
+      .output(zProjectCustomFieldsSuggestFillResult),
   },
   settings: {
     get: oc.input(zProjectSettingsGetInput).output(zProjectSettingsResult),
