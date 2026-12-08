@@ -32,7 +32,7 @@ import {
   defaultScope,
   deriveRoleKey,
   holderCandidates,
-  parseBudgetAmount,
+  isBudgetAmount,
   isEveryEntity,
   resolvePositionTitle,
   resolveTemplateTitle,
@@ -46,7 +46,6 @@ import {
 } from '../lib/agents.ts';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
-import { tidyMoneyInput } from '../lib/money-input.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 
 type Chart = Awaited<ReturnType<typeof orpc.chart.get.call>>;
@@ -866,7 +865,7 @@ export function BudgetDialog({ agents, onClose }: { agents: Agent[]; onClose: ()
   const done = { onSuccess: onClose };
   const targets: Array<{ value: string; label: string }> =
     scope === 'org' ? [{ value: '*', label: t('scope.org') }] : scope === 'module' ? modules.map((m) => ({ value: m, label: moduleName(m) })) : agents.map((a) => ({ value: a.id, label: a.displayName }));
-  const amountOk = parseBudgetAmount(limit) !== null;
+  const amountOk = isBudgetAmount(limit);
   const warn = Number(warnPercent);
   const warnOk = Number.isInteger(warn) && warn >= 1 && warn <= 100;
   // Each error sits under its field, checked on leaving it and on submit (DESIGN.md §4.2, #2004); the server checks again.
@@ -895,7 +894,7 @@ export function BudgetDialog({ agents, onClose }: { agents: Agent[]; onClose: ()
           focusFirstInvalid(event.currentTarget);
           return;
         }
-        set.mutate({ scope, target: chosenTarget, monthlyLimit: parseBudgetAmount(limit) ?? limit.trim(), warnPercent: warn, hardStop, idempotencyKey: crypto.randomUUID() }, done);
+        set.mutate({ scope, target: chosenTarget, monthlyLimit: limit.trim(), warnPercent: warn, hardStop, idempotencyKey: crypto.randomUUID() }, done);
       }}
       outside={locked ? <Refusal error={set.error} variables={set.variables} retry={(v) => live.current && set.mutate(v, done)} reset={() => set.reset()} action={t('stepUpBudget')} className="text-xs text-destructive" /> : null}
     >
@@ -912,11 +911,7 @@ export function BudgetDialog({ agents, onClose }: { agents: Agent[]; onClose: ()
               setLimit(e.target.value);
               fields.edit('limit');
             }}
-            onBlur={(e) => {
-              // Written the Vietnamese way when it is an amount, as typed when it is not.
-              setLimit(tidyMoneyInput(e.target.value));
-              fields.blur('limit', e.target.value);
-            }}
+            onBlur={(e) => fields.blur('limit', e.target.value)}
           />
         )}
       </Field>
