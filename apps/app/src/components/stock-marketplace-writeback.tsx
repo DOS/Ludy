@@ -119,9 +119,9 @@ export function MarketplaceStockPreviewContent({
     <div className="space-y-4" data-testid="stock-writeback-preview-content">
       <p className="text-sm text-subtle-foreground">
         {t('previewSummary', {
-          total: preview.totalItems,
-          blocked: preview.blockedCount,
-          zeroOut: preview.zeroOutWarningCount,
+          total: String(preview.totalItems),
+          blocked: String(preview.blockedCount),
+          zeroOut: String(preview.zeroOutWarningCount),
         })}
       </p>
 
@@ -137,13 +137,13 @@ export function MarketplaceStockPreviewContent({
           className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm text-warning"
           data-testid="stock-writeback-zero-out-banner"
         >
-          {t('previewZeroOutBanner', { count: preview.zeroOutWarningCount })}
+          {t('previewZeroOutBanner', { count: String(preview.zeroOutWarningCount) })}
         </div>
       )}
 
       {preview.blockedCount > 0 && (
         <Alert variant="destructive" data-testid="stock-writeback-blocked-banner">
-          <AlertDescription>{t('previewBlockedBanner', { count: preview.blockedCount })}</AlertDescription>
+          <AlertDescription>{t('previewBlockedBanner', { count: String(preview.blockedCount) })}</AlertDescription>
         </Alert>
       )}
 
@@ -161,7 +161,7 @@ export function MarketplaceStockPreviewContent({
           className="rounded-lg border border-success/40 bg-success/10 p-3 text-sm text-success"
           data-testid="stock-writeback-queued-notice"
         >
-          {t('previewQueued', { count: queuedCount })}
+          {t('previewQueued', { count: String(queuedCount) })}
         </div>
       )}
 
@@ -880,30 +880,31 @@ export function StockMarketplaceWritebackSection({
             <DialogTitle>{t('previewModalTitle')}</DialogTitle>
             <DialogDescription>{t('previewModalSubtitle')}</DialogDescription>
           </DialogHeader>
-          {previewQuery.isPending ? (
-            <TableSkeleton columns={5} />
-          ) : previewQuery.error ? (
-            <LoadError
-              error={previewQuery.error}
-              refetch={previewQuery.refetch}
-              isFetching={previewQuery.isFetching}
-            />
-          ) : currentPreview ? (
-            <MarketplaceStockPreviewContent
-              preview={currentPreview}
-              canManage={canManage}
-              staleError={staleError}
-              pushError={pushQueue.error}
-              queuedCount={queuedCount}
-              isRefreshing={previewQuery.isFetching}
-              isConfirming={pushQueue.isPending}
-              onRefresh={() => {
-                setStaleError(false);
-                void previewQuery.refetch();
-              }}
-              onConfirm={() => pushQueue.mutate(currentPreview.batchDigest)}
-            />
-          ) : null}
+          {previewOpen &&
+            (previewQuery.isPending ? (
+              <TableSkeleton columns={5} />
+            ) : previewQuery.error ? (
+              <LoadError
+                error={previewQuery.error}
+                refetch={previewQuery.refetch}
+                isFetching={previewQuery.isFetching}
+              />
+            ) : currentPreview ? (
+              <MarketplaceStockPreviewContent
+                preview={currentPreview}
+                canManage={canManage}
+                staleError={staleError}
+                pushError={pushQueue.error}
+                queuedCount={queuedCount}
+                isRefreshing={previewQuery.isFetching}
+                isConfirming={pushQueue.isPending}
+                onRefresh={() => {
+                  setStaleError(false);
+                  void previewQuery.refetch();
+                }}
+                onConfirm={() => pushQueue.mutate(currentPreview.batchDigest)}
+              />
+            ) : null)}
           <DialogFooter>
             <Button
               type="button"
