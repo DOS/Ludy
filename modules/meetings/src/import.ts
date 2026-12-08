@@ -12,7 +12,7 @@
 //   (`kernel-meeting-import-sweep handler`, apps/kernel/test/invariant/job-egress.test.ts) is justified by this command.
 // - The bytes then wait in staging; the member's own request claims, seals and records them through POST /api/meetings/:id/media, so the sealing code is the one an upload uses.
 // - No AI part: the transcript and minutes of the imported meeting are the ordinary ones, started by the member. Audit rows hold ids and the provider, never a title or a platform text.
-import { MEETING_PLATFORM_TRANSCRIPT_PROVIDERS, meetingPlatformNeedsPick, zMeetingImportDiscarded, zMeetingImportDiscardEmpty, zMeetingImportStart, zMeetingTranscriptImport, type MeetingLanguage, type MeetingPlatformTranscriptProvider, type TranscriptionMaker } from '@ludy/kernel-contract';
+import { INVISIBLE_PATTERN, MEETING_PLATFORM_TRANSCRIPT_PROVIDERS, meetingPlatformNeedsPick, zMeetingImportDiscarded, zMeetingImportDiscardEmpty, zMeetingImportStart, zMeetingTranscriptImport, type MeetingLanguage, type MeetingPlatformTranscriptProvider, type TranscriptionMaker } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, newStagingKey, type CommandContext } from '@ludy/kernel-runtime';
 import { sql } from 'kysely';
 import { createMeetingRow } from './meeting-core.ts';
@@ -29,6 +29,19 @@ export function setMeetingVideoImport(enabled: boolean): void {
 
 // What a recording without a title is called, until the member renames the meeting.
 const UNTITLED: Record<MeetingLanguage, string> = { vi: 'Cuộc họp đã nhập', en: 'Imported meeting' };
+const IMPORT_TITLE_INVISIBLE_RE = new RegExp(INVISIBLE_PATTERN, 'gu');
+const IMPORT_TITLE_VARIATION_RE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu;
+
+function cleanImportTitle(raw: string, language: MeetingLanguage): string {
+  const cleaned = raw
+    .replace(/[\t\r\n]+/g, ' ')
+    .replace(IMPORT_TITLE_INVISIBLE_RE, '')
+    .replace(IMPORT_TITLE_VARIATION_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const bounded = (cleaned === '' ? UNTITLED[language] : cleaned).slice(0, 200).trim();
+  return bounded === '' ? UNTITLED[language] : bounded;
+}
 
 // The refusal of the second entry of one meeting (the definer's).
 const PAIR_TAKEN_WORDS = 'Cuộc họp này đã được nhập (hoặc đang được nhập) từ mục còn lại của nó, nên không nhập thêm lần nữa';
@@ -130,7 +143,7 @@ export const meetingImportStart = defineCommand({
       const picked = await sql<{ picked: boolean }>`SELECT (picked_file_id IS NOT NULL AND coalesce(error_code, '') NOT IN ('pick_missing', 'pick_mismatch')) AS picked FROM ludy_kernel.meeting_platform_recording WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.recordingId}::uuid`.execute(ctx.trx);
       if (picked.rows[0]?.picked !== true) throw new DomainError('MEETING_PLATFORM_PICK_REQUIRED', 409, 'Hãy chọn tệp ghi hình trong Google Drive trước khi nhập bản ghi này');
     }
-    const title = (input.title ?? (recording.title.trim() === '' ? UNTITLED[input.language] : recording.title.trim())).slice(0, 200);
+    const title = cleanImportTitle(input.title ?? recording.title, input.language);
 
     // A retry of a failed try: the empty meeting that try made goes, by the recorder's own delete path (it also shreds the meeting's keys), so the list does not keep one empty meeting for each failed click.
     let replaced: string | null = null;
