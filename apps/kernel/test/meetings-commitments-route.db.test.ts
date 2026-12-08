@@ -15,7 +15,8 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import { Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
-import { runMeetingCommitments, type MeetingSummaryDeps } from '../src/member-vy-ports.ts';
+import { meetingVyStatusOf, runMeetingCommitments, type MeetingSummaryDeps } from '../src/member-vy-ports.ts';
+import { expectVyStatusReasons } from './meetings-vy-status-matrix.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -266,4 +267,26 @@ suite('the recorder\'s Vy commitments route (#3954)', () => {
     expect(await refuses(ask('recorder', fine, { budget }))).toBeNull();
     expect(modelCalls).toBe(1);
   });
+
+  it('the status of the box reflects the model, the meter, the switch, vy.use, the kill switch and the budget, and the click agrees (#7669)', async () => {
+    const meetingId = await seedMeeting('recorder');
+    await expectVyStatusReasons({
+      status: (over) => meetingVyStatusOf(deps(over), 'meetings.commitments.status', orgId, asUser('recorder'), meetingId),
+      meetingId,
+      orgId,
+      ownerId: users.owner as string,
+      setVyUse: (allowed) => exec('owner', 'kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed }),
+      sql: (text, params) => sqlAdmin(text, params),
+      setSummaryEnabled,
+      modelCalls: () => modelCalls,
+    });
+    // The click agrees with the box: a withdrawn vy.use is refused with the fixed code, before any call.
+    await exec('owner', 'kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: false });
+    try {
+      expect(await refuses(ask('recorder', meetingId))).toBe('VY_NOT_ALLOWED');
+    } finally {
+      await exec('owner', 'kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: null });
+    }
+  });
+
 });
