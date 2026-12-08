@@ -18501,6 +18501,9 @@ export const en = {
     oauthIncompleteLoop:
       '{provider} returned a session without completing two-factor authentication. Try verifying again, or sign out and sign in again.',
     oauthRetryButton: 'Try verifying again with {provider}',
+    // Shown in the step-up dialog after the provider signed the person in again with no second factor in the token (#7255): another round trip cannot help.
+    oauthStepUpNoSecondFactor:
+      '{provider} signed you in again but did not confirm two-factor verification, so this action cannot go ahead. Turn on two-factor verification in your {provider} account, then try again. If it is already on and you still see this, the problem is with {provider}: tell your administrator, as verifying again will not help.',
     oauthManagedIntro: 'Two-factor authentication for this account is managed directly in your account settings on {provider}.',
     oauthRedirectFailed: 'Could not open the verification page. Please try again.',
     stepUp: {
@@ -18511,7 +18514,7 @@ export const en = {
       enrollHere: 'This needs two-factor authentication. Turn it on for your account and {brand} will retry right after.',
       enrollBeside: 'This needs two-factor authentication. Turn it on in the card next to this one, then try again.',
       enrollTitle: 'Turn on two-factor to approve',
-      oauthIntro: 'This action requires fresh two-factor verification on {provider}. You will return to this page after verifying.',
+      oauthIntro: 'This action requires fresh two-factor verification on {provider}. After verifying you return to this page; press the action again.',
       oauthButton: 'Re-verify with {provider}',
     },
     offer: {

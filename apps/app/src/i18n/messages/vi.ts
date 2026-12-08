@@ -18502,6 +18502,9 @@ export const vi = {
     oauthIncompleteLoop:
       '{provider} đã trả về phiên đăng nhập khi chưa hoàn tất xác thực hai lớp. Hãy thử xác thực lại hoặc đăng xuất rồi đăng nhập lại.',
     oauthRetryButton: 'Thử xác thực lại với {provider}',
+    // Shown in the step-up dialog after the provider signed the person in again with no second factor in the token (#7255): another round trip cannot help.
+    oauthStepUpNoSecondFactor:
+      '{provider} đã đăng nhập lại cho bạn nhưng không gửi kèm xác nhận xác thực hai lớp, nên việc này chưa làm được. Hãy bật xác thực hai lớp trong tài khoản {provider} rồi thử lại. Nếu đã bật mà vẫn thấy thông báo này, lỗi nằm ở phía {provider}: hãy báo quản trị viên, xác thực lại thêm cũng không giúp được.',
     oauthManagedIntro: 'Xác thực hai lớp cho tài khoản này được bật, tắt và quản lý trực tiếp trong phần cài đặt tài khoản tại {provider}.',
     oauthRedirectFailed: 'Không mở được trang xác thực. Hãy thử lại.',
     stepUp: {
@@ -18512,7 +18515,7 @@ export const vi = {
       enrollHere: 'Việc này cần xác thực hai lớp. Bật xác thực hai lớp cho tài khoản, {brand} sẽ thực hiện lại ngay sau đó.',
       enrollBeside: 'Việc này cần xác thực hai lớp. Bật xác thực hai lớp ở ô bên cạnh rồi thử lại.',
       enrollTitle: 'Bật xác thực hai lớp để duyệt',
-      oauthIntro: 'Việc này cần xác thực hai lớp mới trên {provider}. Bạn sẽ quay lại trang này sau khi xác thực xong.',
+      oauthIntro: 'Việc này cần xác thực hai lớp mới trên {provider}. Xác thực xong, bạn quay lại trang này và bấm lại thao tác.',
       oauthButton: 'Xác thực lại với {provider}',
     },
     offer: {
