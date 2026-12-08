@@ -2,13 +2,14 @@
 // This week's decisions and what is still open, across the meetings a member reads, the module's side (#3949, plan docs/plan/meetings.md §1 "the weekly job"). It reads no private Vy result row: the facts are read
 // by code in the member's own transaction, and the start of a recap is the member's own click.
 //
-// meetings.digest.facts   the meetings the caller reads that started in the last 7, 14 or 30 days (row security: a meeting the caller does not read is not there; a meeting past its text date is gone from its
+// meetings.digest.facts   the meetings the caller reads that started in the last 7, 14 or 30 Vietnam calendar days, today included (row security: a meeting the caller does not read is not there; a meeting past its text date is gone from its
 //                         day), each with its PUBLISHED decisions (never a draft) and its still-open published action items, through the same open-items read as the series (#3542). Newest meeting first, at
 //                         most 30 decisions and 30 items in all, and the answer says when it cut. Nothing is stored. With no decision and no open item the answer says `empty`.
 // meetings.digest.status  whether Vy may write the few sentences now (the same switches as asking across meetings); the facts above work with AI off.
 // meetings.digest.start   starts the member's own Vy run for one recap (the kernel's run.start checks vy.use, the kill switches and the budget).
 // The model call, the checks of its sentences and the counts-only result row are in apps/kernel (member-vy-ports.ts) and packages/agent (member-vy/meetings-digest.ts).
 import { randomUUID } from 'node:crypto';
+import { sql } from 'kysely';
 import {
   DIGEST_DECISIONS_MAX,
   DIGEST_ITEMS_MAX,
@@ -20,17 +21,17 @@ import {
   zDigestStatus,
   type DigestFacts,
   type DigestMeeting,
+  SERIES_TASK_STATUSES,
   type DigestStatus,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
-import { vnDay } from './retention.ts';
+import { dayAfter, vnDay, vnDayStart } from './retention.ts';
 import { openItemsOfBatch } from './series.ts';
 import { isSummaryEnabled } from './summary-run.ts';
 import { ROLES, userOf } from './transcript.ts';
 
 export const DIGEST_FEATURE = 'meetings.digest';
-const DAY_MS = 86_400_000;
 
 export const digestFacts = defineQuery({
   name: 'meetings.digest.facts',
@@ -39,19 +40,41 @@ export const digestFacts = defineQuery({
   sensitive: true,
   handler: async (ctx, input): Promise<DigestFacts> => {
     userOf(ctx.actor);
-    const since = new Date(Date.now() - input.days * DAY_MS);
-    // The meetings the caller reads (row security), not yet past their text date, that have something published (a result or an action item), newest first. A meeting with only a draft, or still being recorded, takes no
-    // place: the limit counts the meetings that can show something. One more than the limit is read, to know whether the limit cut.
+    // The window is Vietnam calendar days, as the card's date is: "7 days" is today and the 6 days before it, from the start of that day, so a meeting at 08:00 last Friday is still there on Friday afternoon (#7313).
+    const now = new Date();
+    const since = new Date(vnDayStart(dayAfter(now, -(input.days - 1))));
+    // The meetings the caller reads (row security), not yet past their text date, that have something to show (a published decision, or a published item still open: the same rules the facts below keep), newest first.
+    // A meeting whose published result holds no decision, or whose items are all finished, takes no place: the limit counts the meetings that can show something, so older meetings with a decision are not pushed out
+    // by minutes-only ones. A meeting with only a draft, or still being recorded, takes none either. One more than the limit is read, to know whether the limit cut.
     const readable = await ctx.trx
       .selectFrom('ludy_meetings.meeting as m')
       .select(['m.id', 'm.title', 'm.started_at'])
       .where('m.org_id', '=', ctx.orgId)
       .where('m.started_at', '>=', since)
-      .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', vnDay(new Date()))]))
+      .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', vnDay(now))]))
       .where((eb) =>
         eb.or([
-          eb.exists(eb.selectFrom('ludy_meetings.meeting_result as r').select('r.id').whereRef('r.org_id', '=', 'm.org_id').whereRef('r.meeting_id', '=', 'm.id').where('r.stage', '=', 'published')),
-          eb.exists(eb.selectFrom('ludy_meetings.action_item as a').select('a.id').whereRef('a.org_id', '=', 'm.org_id').whereRef('a.meeting_id', '=', 'm.id').where('a.stage', '=', 'published')),
+          eb.exists(
+            eb
+              .selectFrom('ludy_meetings.meeting_result as r')
+              .select('r.id')
+              .whereRef('r.org_id', '=', 'm.org_id')
+              .whereRef('r.meeting_id', '=', 'm.id')
+              .where('r.stage', '=', 'published')
+              // At least one decision that is text with something in it (the facts drop a blank or a non-text entry).
+              .where(sql<boolean>`EXISTS (SELECT 1 FROM pg_catalog.jsonb_array_elements(r.decisions) AS d(v) WHERE pg_catalog.jsonb_typeof(d.v) = 'string' AND pg_catalog.btrim(d.v #>> '{}') <> '')`),
+          ),
+          eb.exists(
+            eb
+              .selectFrom('ludy_meetings.action_item as a')
+              // The task an accepted item is with, read in the caller's own context as openItemsOfBatch does: no visible task, or one still in play, leaves the item open.
+              .leftJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'a.org_id').onRef('t.id', '=', 'a.task_id'))
+              .select('a.id')
+              .whereRef('a.org_id', '=', 'm.org_id')
+              .whereRef('a.meeting_id', '=', 'm.id')
+              .where('a.stage', '=', 'published')
+              .where((eb2) => eb2.or([eb2('t.status', 'is', null), eb2('t.status', 'in', [...SERIES_TASK_STATUSES])])),
+          ),
         ]),
       )
       .orderBy('m.started_at', 'desc')
