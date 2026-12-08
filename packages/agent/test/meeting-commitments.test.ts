@@ -323,3 +323,81 @@ describe('checkCommitments: a name, a number in words and a day word the cited l
     expect(out.dropped).toBe(1);
   });
 });
+
+describe('checkCommitments: a commitment the cited speaker did not make (#7384)', () => {
+  const line = (text: string, second: number, kind = 'commitment') => ({ kind, text, second });
+  const texts = (out: ReturnType<typeof checkCommitments>, label: string) => out.speakers.find((s) => s.label === label)?.lines.map((l) => l.text);
+
+  it('removes a refusal written as a commitment, and a commitment that refuses what was promised', () => {
+    const said = [seg(0, 5, 'Nam', 'Em sẽ không gửi báo giá cho khách A.'), seg(10, 15, 'Nam', 'Em gửi hợp đồng cho khách B.'), seg(20, 25, 'Lan', 'Họp lại thứ sáu.')];
+    const out = checkCommitments(
+      json({ speakers: [{ label: 'Nam', lines: [line('Gửi báo giá cho khách A.', 0), line('Không gửi hợp đồng cho khách B.', 10), line('Gửi hợp đồng cho khách B.', 10)] }, { label: 'Lan', lines: [line('Họp lại thứ sáu.', 20)] }] }),
+      said,
+    );
+    expect(texts(out, 'Nam')).toEqual(['Gửi hợp đồng cho khách B.']);
+    expect(texts(out, 'Lan')).toEqual(['Họp lại thứ sáu.']);
+    expect(out.dropped).toBe(2);
+  });
+
+  it('removes a commitment resting on a question, and keeps one resting on a statement', () => {
+    const said = [seg(0, 5, 'Nam', 'Gửi báo giá cho khách A chưa?'), seg(10, 15, 'Nam', 'Anh nhắc lại nhé, gửi báo giá cho khách A?'), seg(20, 25, 'Nam', 'Ai gửi hợp đồng? Em gửi hợp đồng cho khách A.')];
+    const out = checkCommitments(json({ speakers: [{ label: 'Nam', lines: [line('Gửi báo giá cho khách A.', 0), line('Nhắc lại việc gửi báo giá cho khách A.', 10), line('Gửi hợp đồng cho khách A.', 20)] }] }), said);
+    expect(texts(out, 'Nam')).toEqual(['Gửi hợp đồng cho khách A.']);
+    expect(out.dropped).toBe(2);
+  });
+
+  it('removes a commitment that drops the condition it was said under, and keeps one that states it', () => {
+    const said = [seg(0, 5, 'Lan', 'Nếu khách A đồng ý thì em gửi hợp đồng.')];
+    const out = checkCommitments(
+      json({ speakers: [{ label: 'Lan', lines: [line('Gửi hợp đồng cho khách A.', 0), line('Gửi hợp đồng nếu khách A đồng ý.', 0)] }] }),
+      said,
+    );
+    expect(texts(out, 'Lan')).toEqual(['Gửi hợp đồng nếu khách A đồng ý.']);
+    expect(out.dropped).toBe(1);
+  });
+
+  it("removes another speaker's task said by the cited speaker, and keeps what they say of themselves", () => {
+    const said = [
+      seg(0, 5, 'Lan', 'Nam gửi báo giá cho khách A nhé.'),
+      seg(10, 15, 'Lan', 'Nam ơi, em gửi hợp đồng cho khách B nhé.'),
+      seg(20, 25, 'Lan', 'Nam gửi báo giá, còn em gửi hợp đồng cho khách C.'),
+      seg(30, 35, 'Nam', 'Ok.'),
+    ];
+    const out = checkCommitments(
+      json({ speakers: [{ label: 'Lan', lines: [line('Gửi báo giá cho khách A.', 0), line('Gửi hợp đồng cho khách B.', 10), line('Gửi hợp đồng cho khách C.', 20)] }] }),
+      said,
+    );
+    expect(texts(out, 'Lan')).toEqual(['Gửi hợp đồng cho khách B.', 'Gửi hợp đồng cho khách C.']);
+    expect(out.dropped).toBe(1);
+  });
+
+  it('keeps ordinary promises: a not-yet without a comma, a two-letter verb, a negation that is the promise, a recipient, a trailing clause, an offer with a question mark', () => {
+    const said = [
+      seg(0, 5, 'Lan', 'Báo giá em chưa gửi cho khách A mai em gửi.'),
+      seg(10, 15, 'Nam', 'Hợp đồng chưa ký, mai em ký.'),
+      seg(20, 25, 'Lan', 'Em sẽ không quên gửi báo giá cho khách A.'),
+      seg(30, 35, 'Lan', 'Gửi báo giá cho Nam trước thứ sáu.'),
+      seg(40, 45, 'Lan', 'Em gửi báo giá hôm nay, nếu cần em sửa lại.'),
+      seg(50, 55, 'Lan', 'Em gửi hợp đồng chiều nay nhé?'),
+    ];
+    const out = checkCommitments(
+      json({
+        speakers: [
+          { label: 'Nam', lines: [line('Ký hợp đồng.', 10)] },
+          { label: 'Lan', lines: [line('Gửi báo giá cho khách A.', 0), line('Gửi báo giá khách A.', 20), line('Gửi báo giá cho Nam trước thứ sáu.', 30), line('Gửi báo giá hôm nay.', 40), line('Gửi hợp đồng chiều nay.', 50)] },
+        ],
+      }),
+      said,
+    );
+    expect(texts(out, 'Nam')).toEqual(['Ký hợp đồng.']);
+    expect(texts(out, 'Lan')).toEqual(['Gửi báo giá cho khách A.', 'Gửi báo giá khách A.', 'Gửi báo giá cho Nam trước thứ sáu.', 'Gửi báo giá hôm nay.', 'Gửi hợp đồng chiều nay.']);
+    expect(out.dropped).toBe(0);
+  });
+
+  it('keeps a decision that names another speaker: the checks above are for commitments only', () => {
+    const said = [seg(0, 5, 'Lan', 'Nam gửi báo giá cho khách A nhé, chốt vậy.')];
+    const out = checkCommitments(json({ speakers: [{ label: 'Lan', lines: [line('Nam gửi báo giá cho khách A.', 0, 'decision')] }] }), said);
+    expect(texts(out, 'Lan')).toEqual(['Nam gửi báo giá cho khách A.']);
+    expect(out.dropped).toBe(0);
+  });
+});
