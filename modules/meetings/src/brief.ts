@@ -138,6 +138,9 @@ async function briefFactsWithPartyVersion(
   const previous = target.seriesId === null ? undefined : await previousMeetingOf(ctx.trx, ctx.orgId, target.seriesId, target.at, target.meetingId);
   let decisions: string[] = [];
   let items: BriefFacts['items'] = [];
+  // What the caps left out (#7309), told to the page so a cut list is not read as the whole list.
+  let omittedDecisions = 0;
+  let omittedItems = 0;
   if (previous) {
     // Published decisions only, read under the caller's own row security (a published result is read by the readers of its meeting).
     const result = await ctx.trx
@@ -150,10 +153,14 @@ async function briefFactsWithPartyVersion(
       .orderBy('id')
       .limit(1)
       .executeTakeFirst();
-    decisions = normalizeSourceDecisions(result?.decisions);
-    items = (await openItemsOf(ctx.trx, ctx.orgId, previous.id)).slice(0, BRIEF_ITEMS_MAX);
+    const allDecisions = sourceDecisionsOf(result?.decisions);
+    decisions = allDecisions.slice(0, BRIEF_DECISIONS_MAX);
+    omittedDecisions = allDecisions.length - decisions.length;
+    const openItems = await openItemsOf(ctx.trx, ctx.orgId, previous.id);
+    items = openItems.slice(0, BRIEF_ITEMS_MAX);
+    omittedItems = openItems.length - items.length;
   }
-  const { customer, partyVersion, deals } = await customerOfWithVersion(ctx, target.meetingId, previous?.id ?? null, stageNames);
+  const { customer, partyVersion, deals, moreDeals } = await customerOfWithVersion(ctx, target.meetingId, previous?.id ?? null, stageNames);
   const supplier = includeSupplier && customer !== null ? await supplierSummaryOf(ctx, customer.partyId) : null;
   const receivable = includeReceivable && customer !== null ? await receivableSummaryOf(ctx, customer.partyId) : null;
   const sign = includeSign && customer !== null ? await signSummaryOf(ctx, customer.partyId) : null;
@@ -167,6 +174,8 @@ async function briefFactsWithPartyVersion(
     receivable,
     sign,
     empty: decisions.length === 0 && items.length === 0 && deals.length === 0 && supplier === null && receivable === null && sign === null,
+    // Only when something was cut: a brief that shows everything it has carries nothing here.
+    ...(omittedDecisions > 0 || omittedItems > 0 || moreDeals ? { omitted: { decisions: omittedDecisions, items: omittedItems, moreDeals } } : {}),
   });
   return { brief, partyVersion };
 }
@@ -178,8 +187,8 @@ async function customerOfWithVersion(
   meetingId: string | null,
   previousId: string | null,
   stageNames: StageNames,
-): Promise<{ customer: { partyId: string; name: string } | null; partyVersion: number | null; deals: BriefDeal[] }> {
-  const none = { customer: null, partyVersion: null, deals: [] };
+): Promise<{ customer: { partyId: string; name: string } | null; partyVersion: number | null; deals: BriefDeal[]; moreDeals: boolean }> {
+  const none = { customer: null, partyVersion: null, deals: [], moreDeals: false };
   for (const id of [meetingId, previousId]) {
     if (id === null) continue;
     const links = await ctx.trx.selectFrom('ludy_meetings.meeting_link').select(['party_id', 'deal_id']).where('org_id', '=', ctx.orgId).where('meeting_id', '=', id).orderBy('created_at').orderBy('id').execute();
@@ -199,8 +208,8 @@ async function customerOfWithVersion(
     const party = await ctx.trx.selectFrom('ludy_kernel.party').select(['id', 'name', 'version']).where('org_id', '=', ctx.orgId).where('id', '=', partyId).executeTakeFirst();
     // A party the caller may not read is no customer for them.
     if (!party) continue;
-    const deals = await openDealsOf(ctx, party.id, stageNames);
-    return { customer: { partyId: party.id, name: party.name }, partyVersion: party.version, deals };
+    const { deals, more } = await openDealsOf(ctx, party.id, stageNames);
+    return { customer: { partyId: party.id, name: party.name }, partyVersion: party.version, deals, moreDeals: more };
   }
   return none;
 }
@@ -229,13 +238,20 @@ export function stageNamesOnce(ctx: { query: QueryContext['query'] }): StageName
   return () => read().then((r) => r.names);
 }
 
-async function openDealsOf(ctx: { query: QueryContext['query'] }, partyId: string, stageNames: StageNames): Promise<BriefDeal[]> {
-  const listed = await ctx.query<{ items: Array<{ id: string; title: string; amount: string; stageId: string; expectedClose: string | null }> }>('crm.deal.list', { partyId, status: 'open', limit: BRIEF_DEALS_MAX });
-  if (listed.status !== 'ok') return [];
+/** The first BRIEF_DEALS_MAX deals of a page of the CRM list, and whether there are more than those (the page holds more, or the CRM list has a cursor for the next one). */
+export function capDeals<T>(items: readonly T[], next: unknown): { kept: T[]; more: boolean } {
+  return { kept: items.slice(0, BRIEF_DEALS_MAX), more: items.length > BRIEF_DEALS_MAX || (next ?? null) !== null };
+}
+
+// The open deals of the customer, the first BRIEF_DEALS_MAX, and whether there are more (the CRM list says so with its cursor: no second read, #7309).
+async function openDealsOf(ctx: { query: QueryContext['query'] }, partyId: string, stageNames: StageNames): Promise<{ deals: BriefDeal[]; more: boolean }> {
+  const listed = await ctx.query<{ items: Array<{ id: string; title: string; amount: string; stageId: string; expectedClose: string | null }>; next?: unknown }>('crm.deal.list', { partyId, status: 'open', limit: BRIEF_DEALS_MAX });
+  if (listed.status !== 'ok') return { deals: [], more: false };
   // No deal, no stage name to look up.
-  if (listed.value.items.length === 0) return [];
+  if (listed.value.items.length === 0) return { deals: [], more: false };
   const names = await stageNames();
-  return listed.value.items.slice(0, BRIEF_DEALS_MAX).map((d) => ({
+  const { kept, more } = capDeals(listed.value.items, listed.value.next);
+  const deals = kept.map((d) => ({
     id: d.id,
     title: d.title,
     stage: names.get(d.stageId) ?? '',
@@ -243,6 +259,7 @@ async function openDealsOf(ctx: { query: QueryContext['query'] }, partyId: strin
     amount: /^0+(?:\.0+)?$/.test(d.amount) ? null : d.amount,
     expectedClose: d.expectedClose,
   }));
+  return { deals, more };
 }
 
 // Whether Vy may write the sentences now: the deployment's switch, the member's right to work with Vy, a kill switch of the org, the meetings module or the operator, and this month's budget of the org or
@@ -280,9 +297,10 @@ const DAILY_BRIEF_SCAN_MAX = 20;
 
 type SourceItemTuple = readonly [string, string, string, string, string, string, string];
 
-function normalizeSourceDecisions(raw: unknown): string[] {
+// All the published decisions of a result, as text (the caller cuts them to BRIEF_DECISIONS_MAX and says how many it left out).
+function sourceDecisionsOf(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
-  return raw.filter((d): d is string => typeof d === 'string' && d.trim() !== '').slice(0, BRIEF_DECISIONS_MAX);
+  return raw.filter((d): d is string => typeof d === 'string' && d.trim() !== '');
 }
 
 function uuidArraySql(ids: readonly string[]) {
