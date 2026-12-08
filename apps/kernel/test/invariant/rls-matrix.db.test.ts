@@ -157,10 +157,10 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.topic',
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
+  // #7042 (Optional lot and expiry tracking, Build 14d, step 0; Refs #2525): per-entity stock lot and expiry metadata. Lands before its table.
+  'ludy_finance.stock_lot',
   'ludy_finance.stock_period_layer',
-  // #7041 (Inter-warehouse transfers, Build 14c, step 0; Refs #2525): transfer header and append-only transfer lines. Lands before their tables.
-  'ludy_finance.stock_transfer',
-  'ludy_finance.stock_transfer_line',
+  // #7041 (Inter-warehouse transfers, Build 14c; Refs #2525): ludy_finance.stock_transfer and ludy_finance.stock_transfer_line graduated to active RLS checks in Step 1.
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
   // Stage 15 HR (#7123, #7126): chat_channel, chat_channel_target, chat_delivery, and member_chat_link are graduated to active RLS checks.
   // Stage 13 HR (#6740, #6741, #6742): all three Stage 13 features (BHXH C12 reconcile #6741, PIT finalization #6742, and 3-step SME performance appraisal #6740) are graduated to active RLS checks.
@@ -428,6 +428,7 @@ const MEMBER_VY_UNREACHED = new Map<string, ReadonlyArray<'update' | 'delete'>>(
   ['ludy_finance.stock_costing_policy', ['update']],
   ['ludy_finance.stock_count', ['update']],
   ['ludy_finance.stock_item', ['update']],
+  ['ludy_finance.stock_lot', ['update']],
   ['ludy_finance.stock_transfer', ['update']],
   ['ludy_finance.stock_warehouse', ['update']],
   ['ludy_finance.supplier_bank_account', ['update']],
@@ -809,6 +810,9 @@ const stockWarehouseCode = () => `WH-${++stockWarehouseSeq}`;
 // A stock transfer (#7041, Refs #2525) has a unique transfer_no per legal entity.
 let stockTransferSeq = 0;
 const stockTransferNo = () => `CK-2026-${String(++stockTransferSeq).padStart(4, '0')}`;
+// A stock lot (#7042, Refs #2525) has a unique case-insensitive lot_code per item.
+let stockLotSeq = 0;
+const stockLotCode = () => `LOT-RLS-${++stockLotSeq}`;
 // A bank template (#2532) is unique per entity and name: each seeded one takes the next number.
 let bankTemplateSeq = 0;
 // A department (#3403) is unique per entity and name: each seeded one takes the next number.
@@ -3303,6 +3307,20 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   'ludy_finance.stock_item': {
     update: { set: 'name = name' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), code: stockCode(), name: 'RLS matrix', unit: 'cái', stock_account: '156' } }),
+  },
+  // #7042 (Optional lot and expiry tracking, Build 14d, step 0; Refs #2525): per-entity stock lot and expiry metadata.
+  // Takes the org's default legal entity via b_legal_entity and SQL default (active = true); owners, admins and members insert and update (column grant, no delete), viewers read only. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.stock_lot': {
+    update: { set: 'note = note' },
+    make: (o) => {
+      const item = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_finance.stock_item', values: { org_id: o.id, id: item, code: stockCode(), name: 'RLS matrix', unit: 'cái', stock_account: '156' } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), item_id: item, lot_code: stockLotCode() },
+      };
+    },
   },
   // #2512: a move of stock, append-only (signed quantity, date, its source): tenant roles read and insert, and nothing updates or deletes a move. It takes its item's
   // entity, and the item is seeded with it.

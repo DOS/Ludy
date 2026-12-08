@@ -9,7 +9,7 @@
 //   3. A line merged: an answer of at least 80 characters and 2.2 times its source, while the next answer is missing or empty (the model put two lines in one `n`).
 // What it cannot see: two short lines with no name, no question mark and a similar length that trade places. Nothing deterministic tells them apart; the answer to that is Plan B of #7155 (the
 // model echoes the start of each source line). Linear scans over the segments and their words; the text is a model's, so no pattern here runs more than linearly on it.
-import { KNOWN_WORDS, midSentenceCapitals, norm, wordsOf } from './added-names.ts';
+import { KNOWN_WORDS, midSentenceCapitals, norm, wordsOf } from '../added-names.ts';
 
 /** What the check reads of a checked segment. */
 export interface OrderAnswer {

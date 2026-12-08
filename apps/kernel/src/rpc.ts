@@ -40,7 +40,7 @@ import {
   type GithubLinkPrepareResult,
   type GithubTaskLinkView,
 } from '@ludy/kernel-contract';
-import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
@@ -256,6 +256,7 @@ import { einvoiceAi, suggestEInvoiceDraft } from './einvoice-ai.ts';
 import { einvoiceRateAi, explainCorrectionRate } from './einvoice-rate-ai.ts';
 import { explainSurplus, stockSurplusAi } from './stock-surplus-ai.ts';
 import { explainStockCosting, stockCostingAi } from './stock-costing-ai.ts';
+import { stockTransferAi, suggestStockTransferWithLy } from './stock-transfer-ai.ts';
 import { einvoiceReasonAi, suggestCorrectionReason } from './einvoice-reason-ai.ts';
 import { crmFollowupAi, draftCrmFollowup } from './crm-followup-ai.ts';
 import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
@@ -1153,6 +1154,10 @@ export function createRpcHandler(
   const stockSurplusCoworker = stockSurplusAi(conversationReader?.stockSurplusNote ? { stockSurplusNote: conversationReader.stockSurplusNote.bind(conversationReader) } : null, suggestionBudget());
   const stockCostingCoworker = stockCostingAi(
     conversationReader?.stockCostingExplain ? { stockCostingExplain: conversationReader.stockCostingExplain.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
+  const stockTransferCoworker = stockTransferAi(
+    conversationReader?.stockTransferSuggest ? { stockTransferSuggest: conversationReader.stockTransferSuggest.bind(conversationReader) } : null,
     suggestionBudget(),
   );
 
@@ -6710,6 +6715,20 @@ export function createRpcHandler(
         save: os.stock.warehouses.save.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_warehouse.save', input, { actor, orgId }))),
         setActive: os.stock.warehouses.setActive.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_warehouse.set_active', input, { actor, orgId }))),
         setDefault: os.stock.warehouses.setDefault.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_warehouse.set_default', input, { actor, orgId }))),
+      },
+      transfers: {
+        list: os.stock.transfers.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock_transfer.list', input ?? {}, { actor, orgId }))),
+        get: os.stock.transfers.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock_transfer.get', input, { actor, orgId }))),
+        create: os.stock.transfers.create.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_transfer.create', input, { actor, orgId }))),
+        confirm: os.stock.transfers.confirm.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_transfer.confirm', input, { actor, orgId }))),
+        cancel: os.stock.transfers.cancel.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_transfer.cancel', input, { actor, orgId }))),
+        reverse: os.stock.transfers.reverse.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_transfer.reverse', input, { actor, orgId }))),
+        suggest: os.stock.transfers.suggest.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            const source = await runtime.query<StockTransferSuggestSource>('finance.stock_transfer.suggest_source', input ?? {}, { actor, orgId });
+            return suggestStockTransferWithLy(stockTransferCoworker, orgId, actor.userId, source, input?.lang ?? 'vi');
+          }),
+        ),
       },
       reorderDraft: os.stock.reorderDraft.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {

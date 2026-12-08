@@ -47,23 +47,13 @@ interface PendingEntry {
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
 const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
-// Meeting bot RTMS wiring, step 0 (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path, registered before the migration that creates them. All are orgless
+// Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
 // enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
 // not gate on org_app_on on purpose (a stream that ended must end its capture even when the app was switched off meanwhile, a keeping duty). They write org rows, so the promotion target is CHECKED (which
 // verifies the org_app_on claim in the SQL body) for ring and launch claim; the date is the longest this may stay pending.
-const BOT_RTMS_PENDING: PendingEntry = { reason: '#7112 (meeting bot RTMS wiring, slice 2 migration)', expires: '2027-01-31' };
+const BOT_RTMS_PENDING: PendingEntry = { reason: '#7112 (meeting bot RTMS wiring, launch route not built yet)', expires: '2027-01-31' };
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
-  [
-    'ludy_meetings.bot_rtms_ring(text,text,text,text[],text)',
-    'orgless webhook doorbell for a Zoom RTMS stream (binds the one waiting, stamped bot session of the recorder whose Zoom account is the notice operator, or none; org_app_on, active tenant and recorder checked in SQL; stores the stream key, the Zoom meeting uuid and stream id and the addresses on the session, no meeting content; returns a count)',
-    BOT_RTMS_PENDING,
-  ],
-  [
-    'ludy_meetings.bot_rtms_end(text,text,text)',
-    'orgless webhook doorbell for the end of a Zoom RTMS stream (ends the bot session and capture bound to that stream key; no org_app_on gate, so an ended stream always ends its capture; writes only the end state; returns a count)',
-    BOT_RTMS_PENDING,
-  ],
   [
     'ludy_meetings.bot_rtms_launch_claim(text)',
     'orgless launch claim for the bot agent (claims one bound, unlaunched session and replaces its grant hash in one statement; only a waiting, unexpired session; org_app_on, active tenant and recorder checked in SQL; reached only through the launch route behind the deployment secret, which waits for the owner decision on ADR-0052)',
@@ -105,6 +95,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_meetings.bot_grant_peek(text,uuid)', app: 'meetings', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'auth-bot.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_meetings.bot_grant_exchange(text,uuid,text)', app: 'meetings', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'auth-bot.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_meetings.bot_session_verify(text)', app: 'meetings', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'auth-bot.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_meetings.bot_rtms_ring(text,text,text,text[],text)', app: 'meetings', mode: 'direct', entitlement: 'worker_gate', callerFile: 'zoom-rtms-bot.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_kernel.meeting_platform_ring(text,text)', app: 'meetings', mode: 'direct', entitlement: 'worker_gate', callerFile: 'zoom-webhook.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_finance.bank_feed_notice_claim(integer)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'bank-feed-webhook.ts', secdef: true, appExecutable: false },
   { fn: 'ludy_finance.bank_feed_notice_enqueue_capped(text,text[])', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'bank-feed-webhook.ts', secdef: true, appExecutable: true },
@@ -465,6 +456,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.void_number(uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.void_undelivered_extension_token(bytea)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.worker_build_lag(timestamp with time zone)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_meetings.bot_rtms_end(text,text,text)', 'orgless webhook doorbell for the end of a Zoom RTMS stream (ends the bot session and capture bound to that stream key; no org_app_on gate on purpose, so an ended stream always ends its capture even when the app was switched off meanwhile, a keeping duty; writes only the end state; returns a count; reached only from the signed webhook, zoom-rtms-bot.ts)'],
   ['ludy_meetings.action_item_accept(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.action_item_redact_lock(uuid,uuid[])', 'sealed-context definer (requires ctx_org_id and a user actor and refuses unless the context is the meeting\'s recorder, checked again under the row lock); only reachable after the Runtime has run the recorder-only redaction command; locks accepted draft items and returns ids and stamps, no text'],
   ['ludy_meetings.action_item_redact_write(uuid,uuid[],timestamp with time zone[],jsonb)', 'sealed-context definer (requires ctx_org_id and a user actor and refuses unless the context is the meeting\'s recorder, checked again under the row lock); only reachable after the Runtime has run the recorder-only redaction command; takes spans and stamps, never text, and writes only the fixed redaction mark into accepted draft items'],
@@ -1337,6 +1329,9 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
       // worker_gate: intake/claim definers that buffer/claim hints; worker enforces runtime.appOn or runtime.execute
       if (entry.fn === 'ludy_kernel.meeting_platform_ring(text,text)') {
         expect(meetingsImportSrc).toMatch(/runtime\.appOn\s*\([^,]+,\s*'meetings'/);
+      } else if (entry.fn === 'ludy_meetings.bot_rtms_ring(text,text,text,text[],text)') {
+        // The ring knows no org before it matches a session, so its billing entitlement is enforced where the bound session's grant is redeemed: no session token is issued without it.
+        expect(readStrippedSrc('auth-bot.ts', srcCache)).toMatch(/entitledTo\s*\([^,]+,\s*'meetings'\s*[,)]/);
       } else if (entry.fn === 'ludy_finance.misa_amis_callback_claim(integer)') {
         expect(src).toMatch(/runtime\.execute\s*(?:<[^>]+>\s*)?\(\s*'finance\.misa_amis\.push_record'/);
       } else if (bareName.startsWith('bank_feed_')) {

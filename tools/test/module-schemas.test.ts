@@ -75,6 +75,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['meetings'],
     why: "the meeting bot's two credentials on the HTTP edge (#6081, ADR-0052): ludy_meetings.bot_grant_exchange and ludy_meetings.bot_session_verify turn the SHA-256 of a capture grant or a session token into its session for the API login, with no member context. Both routes answer 404 unless the Meetings module is installed (runtime.installed) and the deployment's bot switch is on, so the code never runs with meetings off",
   },
+  'apps/kernel/src/zoom-rtms-bot.ts': {
+    modules: ['meetings'],
+    why: "the Zoom RTMS doorbell's two calls into the meeting bot session (#7112, ADR-0052): ludy_meetings.bot_rtms_ring binds a verified stream notice to the one waiting bot session Ludy asked Zoom to stream, and ludy_meetings.bot_rtms_end ends the session of a stopped stream; both are definers for the API login with no org in the context, called from the signed webhook only when the deployment's Zoom RTMS switch is on, and the ring checks org_app_on in SQL itself (the org, meeting and recorder come from the matched row, never from the notice)",
+  },
   'packages/kernel/src/agents.ts': {
     modules: ['projects'],
     why: 'kernel.projects_roadmap.otp_cleanup and kernel.projects_portal.otp_cleanup prune expired/invalidated OTP challenges older than 24 hours through crove_projects.cleanup_roadmap_otp_org (#4399, ADR-0053, ADR-0057) and ludy_projects.cleanup_portal_otp_org (#5894, ADR-0062) whether or not projects is switched on',
@@ -184,8 +188,8 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     why: 'claims and sweeps deleted project task attachment keys queued by trigger via worker-only ludy_projects.task_attachment_blob_claim and task_attachment_blob_done definers (#6340, ADR-0064), worked only when projects is installed (worker.ts)',
   },
   'apps/kernel/src/projects-automations-worker.ts': {
-    modules: ['projects'],
-    why: 'projects automation overdue sweep calling ludy_projects.automation_overdue_due (#6621, ADR-0066), worked and scheduled only when projects is installed (worker.ts)',
+    modules: ['meetings', 'projects'],
+    why: 'projects automation overdue sweep calling ludy_projects.automation_overdue_due (#6621, ADR-0066), and the meeting action item overdue sweep calling the worker-only ludy_meetings.automation_overdue_orgs and automation_overdue_action_items with ludy_projects.automation_meeting_rules (ids only, #7090), worked and scheduled only when projects is installed, the meeting sweep only when meetings is too (worker.ts)',
   },
   'apps/kernel/src/projects-portal.ts': { modules: ['projects'], why: 'the orgless client portal view, OTP request/verify, and tainted feedback submission routes (ludy_projects.portal_link_view, portal_link_open, portal_otp_request, portal_otp_verify, portal_feedback_submit definers, #5893, #5894, ADR-0062), registered only when projects is installed (http.ts)' },
   'apps/kernel/src/projects-portal-worker.ts': { modules: ['projects'], why: 'the nightly client portal OTP retention sweep (ludy_projects.cleanup_portal_otp_due_orgs, #5894, ADR-0062), worked and scheduled only when projects is installed (worker.ts)' },

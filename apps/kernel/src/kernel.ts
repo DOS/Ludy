@@ -114,7 +114,7 @@ import { createBitbucketClient, createGithubClient, createGitlabClient } from '@
 import { createBitbucketTransport, createGitlabTransport, githubTransport } from './github-transport.ts';
 import { adsBusy, adsCommands, adsManifest, adsQueries } from '@ludy/mod-ads';
 import { configureEmail, emailCommands, emailManifest, emailQueries } from '@ludy/mod-email';
-import { meetingsBusy, meetingsCommands, meetingsManifest, meetingsQueries, setBotEnabled, setMeetingVideoImport, setSummaryEnabled, setTranscribeBroker, setTranscribeEnabled, setTranslationTargets } from '@ludy/mod-meetings';
+import { meetingsBusy, meetingsCommands, meetingsManifest, meetingsQueries, setBotEnabled, setBotRtmsEnabled, setMeetingVideoImport, setSummaryEnabled, setTranscribeBroker, setTranscribeEnabled, setTranslationTargets } from '@ludy/mod-meetings';
 import {
   setSignCaBrokerAvailable,
   setSignLiveCaEnabled,
@@ -174,6 +174,7 @@ import { assertUnsubscribeKeySeparation, parseUnsubscribeKeyRing, setUnsubscribe
 import { startWorker, workerApplicationName } from './worker.ts';
 import { configureOpsAlerts, flushOpsAlerts } from './ops-alert.ts';
 import { createZoomRtmsDoorbell } from './zoom-rtms-doorbell.ts';
+import { endBotSession, ringBotSession } from './zoom-rtms-bot.ts';
 
 // How long a stop waits for the queued operational alerts to post (#1993).
 const STOP_FLUSH_MS = 5_000;
@@ -262,7 +263,7 @@ export interface KernelAdapters {
           >
         >)
     | null;
-  inboxReader?: (Pick<InboxReader, 'intents' | 'rank' | 'rankCompanies'> & Partial<Pick<InboxReader, 'reminderWords' | 'followupWords' | 'meetingReminderWords' | 'overviewSentence' | 'monthCloseNote' | 'yearEndNote' | 'householdQttNote' | 'expenseVarianceNotes' | 'unusualEntriesNotes' | 'quarterSummaryNotes' | 'citEstimateNote' | 'openingInvoiceDraft' | 'advanceSettleProposal' | 'cashForecastSentence' | 'vatLateSentence' | 'vatWorkingNote' | 'payrollMatchSentence' | 'signDepositMatchSentence' | 'marketplaceLineSentence' | 'marketplaceFeeNotes' | 'marketplaceProposalNote' | 'originalDifferenceNote' | 'marketplaceColumns' | 'supplierPayableLineSentence' | 'bankCandidatesLineSentence' | 'bankLineAccount' | 'misaCheckLineSentence' | 'misaAmisBlockerNotes' | 'stockSurplusNote' | 'stockCostingExplain' | 'einvoiceRateExplanation' | 'einvoiceReasonSuggestion' | 'stockMatch' | 'reorderText' | 'einvoiceDraft' | 'quoteLines' | 'crmFollowupWords' | 'meetingBrief' | 'meetingResearch' | 'extractContactProfile' | 'projectWeeklyStatus' | 'projectCycleSummary' | 'roadmapDedupe' | 'roadmapChangelogDraft' | 'portalStatusDraft' | 'meetingPortalUpdateDraft' | 'roadmapSignalMatch' | 'projectTriageAssist' | 'projectIssueTriageSuggest' | 'projectAutomationRuleDraft' | 'projectAutomationVySuggest' | 'projectWorkloadRebalanceAssist' | 'projectDeliveryInsights' | 'payrollPrepare' | 'payrollFlag' | 'payrollExplain' | 'payrollDiffExplain' | 'laborCheck' | 'recruitingBrief' | 'attendanceAnomalies' | 'cvExtract' | 'hrProbationSummary' | 'hrRequestDraft' | 'hrPolicyQa' | 'hrAddendumCheck' | 'hrContractRenewalCheck' | 'hrOkrCheckinDraft' | 'shiftCoverageSuggest' | 'hrExecutiveDigest' | 'hrRaiseImpactSummary' | 'absenceCoverageSummary' | 'hrPayslipDeliverySummary' | 'hrSalaryAdvanceSummary' | 'hrCertificateComplianceSummary' | 'hrEmployeeDocumentChecklistSummary' | 'hrRecognitionDisciplineSummary' | 'hrApprovalTriage' | 'hrCandidateEmailDraft' | 'hrReviewDraft' | 'hrPitFinalizationSummary' | 'signAcceptanceDraft'>>) | null;
+  inboxReader?: (Pick<InboxReader, 'intents' | 'rank' | 'rankCompanies'> & Partial<Pick<InboxReader, 'reminderWords' | 'followupWords' | 'meetingReminderWords' | 'overviewSentence' | 'monthCloseNote' | 'yearEndNote' | 'householdQttNote' | 'expenseVarianceNotes' | 'unusualEntriesNotes' | 'quarterSummaryNotes' | 'citEstimateNote' | 'openingInvoiceDraft' | 'advanceSettleProposal' | 'cashForecastSentence' | 'vatLateSentence' | 'vatWorkingNote' | 'payrollMatchSentence' | 'signDepositMatchSentence' | 'marketplaceLineSentence' | 'marketplaceFeeNotes' | 'marketplaceProposalNote' | 'originalDifferenceNote' | 'marketplaceColumns' | 'supplierPayableLineSentence' | 'bankCandidatesLineSentence' | 'bankLineAccount' | 'misaCheckLineSentence' | 'misaAmisBlockerNotes' | 'stockSurplusNote' | 'stockCostingExplain' | 'stockTransferSuggest' | 'einvoiceRateExplanation' | 'einvoiceReasonSuggestion' | 'stockMatch' | 'reorderText' | 'einvoiceDraft' | 'quoteLines' | 'crmFollowupWords' | 'meetingBrief' | 'meetingResearch' | 'extractContactProfile' | 'projectWeeklyStatus' | 'projectCycleSummary' | 'roadmapDedupe' | 'roadmapChangelogDraft' | 'portalStatusDraft' | 'meetingPortalUpdateDraft' | 'roadmapSignalMatch' | 'projectTriageAssist' | 'projectIssueTriageSuggest' | 'projectAutomationRuleDraft' | 'projectAutomationVySuggest' | 'projectWorkloadRebalanceAssist' | 'projectDeliveryInsights' | 'payrollPrepare' | 'payrollFlag' | 'payrollExplain' | 'payrollDiffExplain' | 'laborCheck' | 'recruitingBrief' | 'attendanceAnomalies' | 'cvExtract' | 'hrProbationSummary' | 'hrRequestDraft' | 'hrPolicyQa' | 'hrAddendumCheck' | 'hrContractRenewalCheck' | 'hrOkrCheckinDraft' | 'shiftCoverageSuggest' | 'hrExecutiveDigest' | 'hrRaiseImpactSummary' | 'absenceCoverageSummary' | 'hrPayslipDeliverySummary' | 'hrSalaryAdvanceSummary' | 'hrCertificateComplianceSummary' | 'hrEmployeeDocumentChecklistSummary' | 'hrRecognitionDisciplineSummary' | 'hrApprovalTriage' | 'hrCandidateEmailDraft' | 'hrReviewDraft' | 'hrPitFinalizationSummary' | 'signAcceptanceDraft'>>) | null;
   storage: BlobStore;
   // Outbound mail (member invites, issue #129); the default logs that nothing was sent.
   mail?: MailProvider;
@@ -383,6 +384,8 @@ export function moduleDefinitions(
   setSummaryEnabled(summaryEnabled(config));
   // The meeting bot (ADR-0052 L4b, #6080): meetings.bot.start refuses unless MEETINGS_BOT=on.
   setBotEnabled(botEnabled(config));
+  // With the Zoom RTMS switch on, meetings.bot.start answers without a grant: the stream's own grant is made when an agent launches it (#7112).
+  setBotRtmsEnabled(config.MEETINGS_BOT_ZOOM_RTMS === 'on');
   // The sending provider's SPF include and the default sender, for the Email module's sender domains (email plan 3.4, #540).
   configureEmail({
     spfInclude: config.MAIL_SPF_INCLUDE,
@@ -1261,7 +1264,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
                 },
               }
             : {}),
-          // Zoom's webhook of finished cloud recordings (Meetings C3, #3175) and the RTMS doorbell-to-grant wiring (#6152, off unless MEETINGS_BOT_ZOOM_RTMS=on; MEETINGS_BOT stays off by default until #6083 and #6084).
+          // Zoom's webhook of finished cloud recordings (Meetings C3, #3175) and the RTMS doorbell-to-bot-session wiring (#6152, #7112, off unless MEETINGS_BOT_ZOOM_RTMS=on; MEETINGS_BOT stays off by default until #6083 and #6084).
           ...(config.ZOOM_WEBHOOK_SECRET_TOKEN
             ? {
                 zoomWebhook: {
@@ -1271,10 +1274,13 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
                   onRtms:
                     config.MEETINGS_BOT_ZOOM_RTMS === 'on'
                       ? createZoomRtmsDoorbell({
-                          clientId: config.ZOOM_OAUTH_CLIENT_ID ?? '',
-                          clientSecret: config.ZOOM_OAUTH_CLIENT_SECRET ?? '',
-                          resolveSinkToken: async () => null,
-                          onGrant: async () => {},
+                          // Binds a started stream to the one waiting bot session Ludy asked Zoom to stream, and ends a stream's session when Zoom says it ended (#7112): the database's own definers, no org from the notice.
+                          onStarted: async (started) => {
+                            await runtime.orgless((db) => ringBotSession(db, started));
+                          },
+                          onStreamEnded: async (ended) => {
+                            await runtime.orgless((db) => endBotSession(db, ended));
+                          },
                         })
                       : undefined,
                 },

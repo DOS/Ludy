@@ -62,7 +62,7 @@ const EN_IMPLICIT = wordsRe(
 const VI_IMPLICIT = wordsRe(
   [
     'từ\\s+chối|chối|bác\\s+bỏ|bác|hủy|huỷ|hoãn|dừng|ngừng|thiếu|vắng|hết|thất\\s+bại|trượt|bỏ|tránh|cấm|ngăn|phản\\s+đối|phủ\\s+nhận|nghi\\s+ngờ',
-    'bất\\s+(?:khả|hợp|đồng|lợi|thành)|vô\\s+(?:hiệu|giá\\s+trị|nghĩa)|phi\\s+\\p{L}+|ngoại\\s+trừ|miễn|thay\\s+vì|quá\\s+hạn|rỗng|trống|loại\\s+trừ|từ\\s+bỏ|đợi|chờ|để\\s+sau|như\\s+cũ|giữ\\s+nguyên',
+    'bất\\s+(?:khả|hợp|đồng|lợi|thành)|vô\\s+(?:hiệu|giá\\s+trị|nghĩa)|phi\\s+\\p{L}+|ngoại\\s+trừ|miễn|thay\\s+vì|quá\\s+hạn|rỗng|trống|loại\\s+trừ|từ\\s+bỏ|đợi|chờ|để\\s+sau|như\\s+cũ|giữ\\s+nguyên|còn\\s+(?:mở|treo|tồn|thiếu)|treo|tồn\\s+đọng',
   ].join('|'),
   'iu',
 );
@@ -149,4 +149,109 @@ export function negationFlipped(source: string, translation: string): boolean {
   // The sentences do not line up (a split or a merge): a short text is compared whole, a longer one is not compared at all.
   if (from.length <= 3 && into.length <= 3) return pairFlipped(source, translation);
   return false;
+}
+
+// The words of a text that say what it is about: letters and digits, at least two characters, without the negation words themselves and without the small words that every sentence has.
+const NEGATION_WORDS = new Set(['không', 'chưa', 'chẳng', 'đừng', 'chớ', 'not', 'no', 'never', 'cannot', 'without', 'none', 'nothing', 'nobody']);
+const VI_SMALL = ['và', 'với', 'của', 'cho', 'thì', 'là', 'về', 'các', 'những', 'một', 'mà', 'nhưng', 'này', 'đó', 'ấy', 'khi', 'nên', 'cũng', 'đã', 'sẽ', 'đang', 'rồi', 'bên', 'em', 'anh', 'chị', 'mình', 'tôi', 'ta'];
+const EN_SMALL = ['the', 'an', 'of', 'to', 'for', 'with', 'and', 'in', 'on', 'at', 'is', 'are', 'was', 'were', 'be', 'been', 'it', 'we', 'they', 'you', 'this', 'that', 'by', 'as', 'from', 'but', 'have', 'has', 'had'];
+const SMALL_WORDS = new Set([...VI_SMALL, ...EN_SMALL]);
+const contentWords = (text: string): Set<string> => new Set((normalize(text).match(/[\p{L}\p{N}]{2,}/gu) ?? []).filter((word) => !NEGATION_WORDS.has(word) && !SMALL_WORDS.has(word)));
+// A clause ends at a sentence mark (the mark stays: a "?" tells a question tag), a comma, a line break, or where a conjunction or "without" opens another clause ("... cho khách mà không cần hợp đồng").
+// A linear scan, with no pattern that can backtrack on a run of white space: the text is a model's or a speaker's.
+const CLAUSE_MARKS = '.!?。;:';
+const CONJUNCTIONS = new Set(['mà', 'nhưng', 'but', 'while']);
+const isSpace = (ch: string): boolean => ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
+function clausesOf(text: string): string[] {
+  const pieces: string[] = [];
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i] as string;
+    const next = i + 1 < text.length ? (text[i + 1] as string) : ' ';
+    if (ch === '\n') {
+      pieces.push(text.slice(start, i));
+      start = i + 1;
+    } else if (CLAUSE_MARKS.includes(ch) && isSpace(next)) {
+      pieces.push(text.slice(start, i + 1));
+      start = i + 1;
+    } else if (ch === ',' && isSpace(next)) {
+      pieces.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  pieces.push(text.slice(start));
+  const clauses: string[] = [];
+  for (const piece of pieces) {
+    let words: string[] = [];
+    for (const word of piece.split(/\s+/u)) {
+      if (word === '') continue;
+      const lower = word.toLowerCase();
+      if (CONJUNCTIONS.has(lower)) {
+        if (words.length > 0) clauses.push(words.join(' '));
+        words = [];
+        continue;
+      }
+      if (lower === 'without' && words.length > 0) {
+        clauses.push(words.join(' '));
+        words = [];
+      }
+      words.push(word);
+    }
+    if (words.length > 0) clauses.push(words.join(' '));
+  }
+  return clauses;
+}
+// A clause the line may be compared with: not a run-on (a long unpunctuated stretch of speech cannot be aligned with one line), and the line must be mostly made of its words.
+const MAX_CLAUSE_WORDS = 25;
+const MIN_SHARE = 0.6;
+const matches = (said: ReadonlySet<string>, words: ReadonlySet<string>, need: number): boolean => {
+  if (words.size > MAX_CLAUSE_WORDS) return false;
+  let shared = 0;
+  for (const word of words) if (said.has(word)) shared += 1;
+  return shared >= need && shared / said.size >= MIN_SHARE;
+};
+
+/**
+ * Whether a line that rests on ONE cited text (a typed note line, a published decision or item: #7181) turns the negation of what it says around. The cited text holds several clauses, and a
+ * line may rightly keep only one of them ("Gửi báo giá cho khách" from "Lan gửi báo giá cho khách, chưa cần hợp đồng"), so each clause of the line is compared with the clause of the cited text that
+ * shares the most words with it, and with nothing when no clause shares at least two (the check says "not flipped" when it cannot tell). The same rules as negationFlipped then apply to the pair.
+ */
+export function negationFlippedAgainst(cited: string, line: string): boolean {
+  const sources = clausesOf(cited).map((clause) => ({ clause, words: contentWords(clause) }));
+  for (const part of clausesOf(line)) {
+    const said = contentWords(part);
+    if (said.size < 2) continue;
+    let best: string | null = null;
+    let bestShared = 0;
+    for (const source of sources) {
+      if (source.words.size > MAX_CLAUSE_WORDS) continue;
+      let shared = 0;
+      for (const word of source.words) if (said.has(word)) shared += 1;
+      if (shared > bestShared) {
+        best = source.clause;
+        bestShared = shared;
+      }
+    }
+    if (best !== null && bestShared >= 2 && bestShared / said.size >= MIN_SHARE && pairFlipped(best, part)) return true;
+  }
+  return false;
+}
+
+/**
+ * The same eyes for a line that rests on no one cited text (a summary sentence, a decision, #7179): one source (the transcript) against many sentences. Built once per source; a clause of the line is
+ * flagged only when the source has clauses that say what it says (at least two content words in common, three when the clause has that many) and EVERY one of them turns its negation around: a transcript
+ * that says "chưa chốt" early and "chốt rồi" later supports "đã chốt", so a line is refused only when nothing in the source supports its polarity. Silent when no clause matches.
+ */
+export function negationGuard(source: string): (line: string) => boolean {
+  const clauses = clausesOf(source).map((clause) => ({ clause, words: contentWords(clause) }));
+  return (line) => {
+    for (const part of clausesOf(line)) {
+      const said = contentWords(part);
+      const need = Math.min(3, said.size);
+      if (need < 2) continue;
+      const matching = clauses.filter((c) => matches(said, c.words, need));
+      if (matching.length > 0 && matching.every((c) => pairFlipped(c.clause, part))) return true;
+    }
+    return false;
+  };
 }

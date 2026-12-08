@@ -36,6 +36,7 @@ import {
   PROJECTS_AUTOMATION_OVERDUE_EXPIRE_SECONDS,
   runProjectsAutomationDispatchJob,
   runProjectsAutomationWebhookJob,
+  sweepMeetingActionItemOverdue,
   sweepProjectsAutomationOverdue,
   type ProjectsAutomationDispatchJob,
   type ProjectsAutomationWebhookJob,
@@ -2600,7 +2601,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       { batchSize: 1 },
       async ([job]) => {
         if (!job) return;
-        await runProjectsAutomationDispatchJob({ runtime: deps.runtime }, job.data);
+        await runProjectsAutomationDispatchJob({ runtime: deps.runtime, workerDb: deps.workerDb }, job.data);
       },
     );
     await boss.work(QUEUES.projectsAutomationOverdue, { batchSize: 1 }, async () => {
@@ -2609,6 +2610,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         console.log(
           `[projects-automation-overdue] checked=${done.checked} applied=${done.applied} deferredLocked=${done.deferredLocked}`,
         );
+      }
+      // The overdue action items of published minutes (#7090, step 2b-sweep) ride the same 15-minute job: no queue or schedule of their own. Only where Meetings is installed too.
+      if (deps.runtime.installed('meetings')) {
+        const meetingsDone = await sweepMeetingActionItemOverdue({ runtime: deps.runtime, workerDb: deps.workerDb });
+        if (meetingsDone.applied + meetingsDone.deferredLocked + meetingsDone.failures > 0) {
+          console.log(
+            `[meetings-action-item-overdue] orgs=${meetingsDone.orgs} checked=${meetingsDone.checked} ruleLookups=${meetingsDone.ruleLookups} applied=${meetingsDone.applied} deferredLocked=${meetingsDone.deferredLocked} failures=${meetingsDone.failures}`,
+          );
+        }
       }
     });
     await boss.schedule(QUEUES.projectsAutomationOverdue, PROJECTS_AUTOMATION_OVERDUE_CRON, null, {
@@ -5191,6 +5201,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     triggerEvent: 'cycle.completed',
                     projectId: row.payload.projectId,
                     cycleId: row.payload.cycleId,
+                  };
+                } else if (row.type === MINUTES_PUBLISHED_EVENT && typeof row.payload.meetingId === 'string') {
+                  // The minutes of an org-visible meeting were published (#7090): the event carries the meeting's id and the instant, no word of the minutes. The rules it may start are found when the job runs.
+                  dispatchJob = {
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    triggerEvent: 'meeting.minutes_published',
+                    meetingId: row.payload.meetingId,
+                    ...(typeof row.payload.publishedAt === 'string' ? { triggeredAt: row.payload.publishedAt } : {}),
                   };
                 }
                 if (dispatchJob) {

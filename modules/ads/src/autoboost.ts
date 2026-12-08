@@ -487,11 +487,22 @@ export const adsAutoboostPrepareApproval = defineCommand({
       .executeTakeFirst();
     if (!waiting) throw new DomainError('ADS_AUTOBOOST_NOT_WAITING', 409, 'Bản nháp này không phải của một bài đang chờ duyệt vì vượt trần');
     // Only the draft as the run saved it (revision 1): once a person has changed it, it is theirs to submit, and the system never files their edit as its own.
-    const saved = await ctx.trx.selectFrom('ludy_ads.ad_campaign_draft').select('id').where('org_id', '=', ctx.orgId).where('id', '=', draftId).where('revision', '=', 1).where('status', '=', 'draft').executeTakeFirst();
+    // Lock the draft row before checking revision = 1 and hold the lock across prepareLaunchOf so a concurrent edit cannot bump the revision between check and prepare.
+    const saved = await ctx.trx
+      .selectFrom('ludy_ads.ad_campaign_draft')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', draftId)
+      .where('revision', '=', 1)
+      .where('status', '=', 'draft')
+      .forUpdate()
+      .executeTakeFirst();
     if (!saved) throw new DomainError('ADS_AUTOBOOST_NOT_WAITING', 409, 'Bản nháp này đã được sửa nên người dùng tự gửi duyệt');
     const asked = await sql`SELECT 1 FROM ludy_kernel.proposal WHERE org_id = ${ctx.orgId}::uuid AND command = 'ads.campaign.launch' AND payload @> ${JSON.stringify({ draftId })}::jsonb LIMIT 1`.execute(ctx.trx);
     if (asked.rows.length > 0) throw new DomainError('ADS_REQUEST_OPEN', 409, 'Bản nháp này đã được gửi duyệt');
-    return prepareLaunchOf(ctx, draftId);
+    const prepared = await prepareLaunchOf(ctx, draftId);
+    if (prepared.payload.revision !== 1) throw new DomainError('ADS_AUTOBOOST_NOT_WAITING', 409, 'Bản nháp này đã được sửa nên người dùng tự gửi duyệt');
+    return prepared;
   },
 });
 

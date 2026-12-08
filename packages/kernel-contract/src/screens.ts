@@ -251,11 +251,11 @@ export const SIGN_SCREENS = {
   routes: [
     { path: 'sign/envelopes' },
     { path: 'sign/envelopes/$id', app: 'sign' },
-    { path: 'sign/templates', app: 'sign', find: 'signTemplates' },
+    { path: 'sign/templates', app: 'sign' },
     { path: 'sign/bulk', app: 'sign' },
     { path: 'sign/bulk/$batchId', app: 'sign' },
     { path: 'sign/verify', app: 'sign' },
-    { path: 'sign/settings', app: 'sign', find: 'signSettings' },
+    { path: 'sign/settings', app: 'sign' },
   ],
   outside: [
     { path: '/-/sign', public: true },
@@ -264,7 +264,9 @@ export const SIGN_SCREENS = {
   ],
   nav: [
     { app: 'sign', group: 'sign', path: 'sign/envelopes', label: 'signEnvelopes' },
-    { app: 'sign', group: 'sign', path: 'sign/verify', label: 'signVerify', more: true },
+    { app: 'sign', group: 'sign', path: 'sign/templates', label: 'signTemplates' },
+    { app: 'sign', group: 'sign', path: 'sign/verify', label: 'signVerify' },
+    { app: 'sign', group: 'sign', path: 'sign/settings', label: 'signSettings' },
   ],
 } as const satisfies ModuleScreens;
 

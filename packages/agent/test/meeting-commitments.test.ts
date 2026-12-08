@@ -239,3 +239,30 @@ describe('listCommitments', () => {
     await expect(listCommitments({ segments: hostile, language: 'vi' }, bindPorts(A, obeying.ports))).rejects.toMatchObject({ code: 'COMMITMENTS_EMPTY' });
   });
 });
+
+describe('checkCommitments: a date with day and month swapped, or a weekday nobody said (#7180)', () => {
+  it('removes a line that swaps the said date or names another weekday, and keeps the faithful ones', () => {
+    const said = [seg(0, 5, 'Lan', 'Gửi báo cáo trước ngày 3/5 nhé, họp lại thứ sáu.')];
+    const line = (text: string) => ({ kind: 'commitment', text, second: 0 });
+    const out = checkCommitments(json({ speakers: [{ label: 'Lan', lines: [line('Gửi báo cáo trước ngày 5/3.'), line('Gửi báo cáo trước ngày 3/5.'), line('Họp lại vào thứ năm.'), line('Họp lại vào thứ sáu.')] }] }), said);
+    expect(out.speakers[0]?.lines.map((l) => l.text)).toEqual(['Gửi báo cáo trước ngày 3/5.', 'Họp lại vào thứ sáu.']);
+    expect(out.dropped).toBe(2);
+  });
+});
+
+describe('checkCommitments: a negation dropped or added (#7179)', () => {
+  it('removes a line that turns around the line it rests on, and keeps the faithful one', () => {
+    const said = [seg(0, 5, 'Lan', 'Về hợp đồng thì em chưa chốt, chờ khách phản hồi.')];
+    const line = (text: string) => ({ kind: 'decision', text, second: 0 });
+    const out = checkCommitments(json({ speakers: [{ label: 'Lan', lines: [line('Hợp đồng đã chốt.'), line('Hợp đồng chưa chốt.')] }] }), said);
+    expect(out.speakers[0]?.lines.map((l) => l.text)).toEqual(['Hợp đồng chưa chốt.']);
+    expect(out.dropped).toBe(1);
+  });
+
+  it('keeps a commitment that comes from a negated clause: it says what someone will do', () => {
+    const said = [seg(0, 5, 'Nam', 'Báo giá em chưa gửi cho khách A, mai em gửi.')];
+    const out = checkCommitments(json({ speakers: [{ label: 'Nam', lines: [{ kind: 'commitment', text: 'Gửi báo giá cho khách A.', second: 0 }] }] }), said);
+    expect(out.speakers[0]?.lines.map((l) => l.text)).toEqual(['Gửi báo giá cho khách A.']);
+    expect(out.dropped).toBe(0);
+  });
+});
