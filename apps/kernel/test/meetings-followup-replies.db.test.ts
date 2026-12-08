@@ -494,6 +494,115 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
     const facts = await runtime.query<FollowupReplyFacts>('meetings.followup.reply_facts', { meetingId: m }, { actor: asUser('recorder'), orgId });
     expect(facts.items.map((i) => i.id)).toEqual([kept, fromDraft]);
     expect(facts.replies).toHaveLength(1);
+    expect(facts.replies[0]?.itemIds).toEqual([kept, fromDraft]);
+  });
+
+  it('binds each reply to the stamp of the specific sent mail it answered so an older reply never confirms an item edited for a later mail (#7508)', async () => {
+    const fingerprint = async (id: string): Promise<string> => {
+      const row = (await sql<{ title: string; who_drafted: string | null; when_drafted: string | null }>('SELECT title, who_drafted, when_drafted FROM ludy_meetings.action_item WHERE org_id = $1 AND id = $2', [orgId, id]))[0]!;
+      return sha256Hex(JSON.stringify([row.title, row.who_drafted ?? '', row.when_drafted ?? ''])).slice(0, 32);
+    };
+
+    // Case 1a: only itemA exists, edited between Mail 1 (to Lan) and Mail 2 (to Minh); only Lan answers Mail 1 -> no carried items, zero model calls.
+    const mOnly = await seedMeeting();
+    const onlyA = await seedActionItem(mOnly, 'Gửi hợp đồng bản cuối');
+    await sql("UPDATE ludy_meetings.action_item SET when_drafted = '20/12' WHERE org_id = $1 AND id = $2", [orgId, onlyA]);
+    const onlyMail1 = await seedSentMail(mOnly, 'lan7508a@mau.test', {
+      payload: { style: 'personal_note', lang: 'vi', org: 'Ludy', batch: randomUUID(), body: 'Thư 1.', stamp: [{ id: onlyA, fp: await fingerprint(onlyA) }] },
+    });
+    await sql("UPDATE ludy_meetings.action_item SET when_drafted = '25/12' WHERE org_id = $1 AND id = $2", [orgId, onlyA]);
+    await seedSentMail(mOnly, 'minh7508a@mau.test', {
+      payload: { style: 'personal_note', lang: 'vi', org: 'Ludy', batch: randomUUID(), body: 'Thư 2.', stamp: [{ id: onlyA, fp: await fingerprint(onlyA) }] },
+    });
+    await deliver(raw({ from: 'lan7508a@mau.test', to: inboxAddress, inReplyTo: onlyMail1.messageId, references: onlyMail1.messageId, body: 'OK anh' }));
+
+    const onlyFacts = await runtime.query<FollowupReplyFacts>('meetings.followup.reply_facts', { meetingId: mOnly }, { actor: asUser('recorder'), orgId });
+    expect(onlyFacts.items).toEqual([]);
+    expect(onlyFacts.replies).toEqual([]);
+    const idleRunner = replyRunner(() => '{}');
+    expect(await runMeetingFollowupReply(idleRunner.deps, orgId, asUser('recorder'), mOnly)).toEqual({ state: 'none', errorCode: null, items: [], dropped: 0 });
+    expect(idleRunner.calls()).toBe(0);
+
+    // Case 1b: two items (itemA edited between Mail 1 and Mail 2, itemB unchanged); only Lan answers Mail 1 -> facts.items has only itemB.
+    const m = await seedMeeting();
+    const itemA = await seedActionItem(m, 'Gửi hợp đồng bản cuối');
+    await sql("UPDATE ludy_meetings.action_item SET when_drafted = '20/12' WHERE org_id = $1 AND id = $2", [orgId, itemA]);
+    const itemB = await seedActionItem(m, 'Chốt lịch giao hàng đợt 1');
+    const fpB = await fingerprint(itemB);
+    const mail1 = await seedSentMail(m, 'lan7508@mau.test', {
+      payload: {
+        style: 'personal_note',
+        lang: 'vi',
+        org: 'Ludy',
+        batch: randomUUID(),
+        body: 'Thư 1.',
+        stamp: [
+          { id: itemA, fp: await fingerprint(itemA) },
+          { id: itemB, fp: fpB },
+        ],
+      },
+    });
+    await sql("UPDATE ludy_meetings.action_item SET when_drafted = '25/12' WHERE org_id = $1 AND id = $2", [orgId, itemA]);
+    const mail2 = await seedSentMail(m, 'minh7508@mau.test', {
+      payload: {
+        style: 'personal_note',
+        lang: 'vi',
+        org: 'Ludy',
+        batch: randomUUID(),
+        body: 'Thư 2.',
+        stamp: [
+          { id: itemA, fp: await fingerprint(itemA) },
+          { id: itemB, fp: fpB },
+        ],
+      },
+    });
+    await deliver(raw({ from: 'lan7508@mau.test', to: inboxAddress, inReplyTo: mail1.messageId, references: mail1.messageId, body: 'OK anh' }));
+
+    const lanOnlyFacts = await runtime.query<FollowupReplyFacts>('meetings.followup.reply_facts', { meetingId: m }, { actor: asUser('recorder'), orgId });
+    expect(lanOnlyFacts.items.map((i) => i.id)).toEqual([itemB]);
+    expect(lanOnlyFacts.replies).toHaveLength(1);
+    expect(lanOnlyFacts.replies[0]?.itemIds).toEqual([itemB]);
+
+    // Case 2: Minh also replies to Mail 2 -> facts.items has both [itemA, itemB], Lan carries [itemB] and Minh carries [itemA, itemB].
+    await deliver(raw({ from: 'minh7508@mau.test', to: inboxAddress, inReplyTo: mail2.messageId, references: mail2.messageId, body: 'Đã chốt hạn 25/12' }));
+    const bothFacts = await runtime.query<FollowupReplyFacts>('meetings.followup.reply_facts', { meetingId: m }, { actor: asUser('recorder'), orgId });
+    expect(bothFacts.items.map((i) => i.id)).toEqual([itemA, itemB]);
+    const lanIdx = bothFacts.replies.findIndex((r) => r.address === 'lan7508@mau.test');
+    const minhIdx = bothFacts.replies.findIndex((r) => r.address === 'minh7508@mau.test');
+    expect(lanIdx).toBeGreaterThanOrEqual(0);
+    expect(minhIdx).toBeGreaterThanOrEqual(0);
+    expect(bothFacts.replies[lanIdx]?.itemIds).toEqual([itemB]);
+    expect(bothFacts.replies[minhIdx]?.itemIds).toEqual([itemA, itemB]);
+
+    // Model cites Lan's older reply for edited itemA -> dropped (no_word, dropped: 1), while Lan for unchanged itemB stands.
+    const lanForA = replyRunner(() =>
+      JSON.stringify({
+        items: [
+          { n: 1, status: 'confirmed', r: lanIdx + 1, quote: 'OK anh' },
+          { n: 2, status: 'confirmed', r: lanIdx + 1, quote: 'OK anh' },
+        ],
+      }),
+    );
+    const outBlocked = await runMeetingFollowupReply(lanForA.deps, orgId, asUser('recorder'), m);
+    expect(outBlocked.state).toBe('checked');
+    expect(outBlocked.dropped).toBe(1);
+    expect(outBlocked.items[0]).toMatchObject({ itemId: itemA, status: 'no_word', quote: null, address: null });
+    expect(outBlocked.items[1]).toMatchObject({ itemId: itemB, status: 'confirmed', quote: 'OK anh', address: 'lan7508@mau.test' });
+
+    // Model cites Minh's Mail 2 reply for itemA and Lan's Mail 1 reply for itemB -> both stand (dropped: 0).
+    const minhForA = replyRunner(() =>
+      JSON.stringify({
+        items: [
+          { n: 1, status: 'confirmed', r: minhIdx + 1, quote: 'Đã chốt hạn 25/12' },
+          { n: 2, status: 'confirmed', r: lanIdx + 1, quote: 'OK anh' },
+        ],
+      }),
+    );
+    const outAllowed = await runMeetingFollowupReply(minhForA.deps, orgId, asUser('recorder'), m);
+    expect(outAllowed.state).toBe('checked');
+    expect(outAllowed.dropped).toBe(0);
+    expect(outAllowed.items[0]).toMatchObject({ itemId: itemA, status: 'confirmed', quote: 'Đã chốt hạn 25/12', address: 'minh7508@mau.test' });
+    expect(outAllowed.items[1]).toMatchObject({ itemId: itemB, status: 'confirmed', quote: 'OK anh', address: 'lan7508@mau.test' });
   });
 
   // A reply that quotes our own mail (#7507): the attribution first, or quoted lines among the answers. The text the model reads and a badge quotes is the customer's own words only, never our item line.

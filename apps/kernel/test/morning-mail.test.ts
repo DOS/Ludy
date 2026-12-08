@@ -855,6 +855,44 @@ describe('morning briefing contract (#5080)', () => {
     expect(out?.html).toContain(unbrokenItem);
   });
 
+  it('says what the per-meeting caps left out, in both languages, and nothing when nothing was cut (#7528)', () => {
+    const cut = sampleMeeting({ moreDecisions: 4, moreOpenItems: 1, moreDeals: 1 });
+    const vi = renderMorningBriefingMail(briefingMail({ lang: 'vi' }), briefingContent({ totalMeetings: 1, meetings: [cut] }), briefingCtx());
+    expect(vi?.text).toContain('… và 4 mục nữa trong ứng dụng');
+    expect(vi?.text).toContain('… và 1 mục nữa trong ứng dụng');
+    expect(vi?.text).toContain('… và còn cơ hội khác trong ứng dụng');
+    expect(vi?.html).toContain('… và 4 mục nữa trong ứng dụng');
+    expect(vi?.html).toContain('… và còn cơ hội khác trong ứng dụng');
+
+    const en = renderMorningBriefingMail(
+      briefingMail({ lang: 'en' }),
+      briefingContent({ totalMeetings: 1, meetings: [cut] }),
+      briefingCtx({ subject: 'Morning briefing' }),
+    );
+    expect(en?.text).toContain('… and 4 more in the app');
+    expect(en?.text).toContain('… and 1 more in the app');
+    expect(en?.text).toContain('… and more deals in the app');
+    expect(en?.html).toContain('… and 4 more in the app');
+    expect(en?.html).toContain('… and more deals in the app');
+
+    const whole = renderMorningBriefingMail(
+      briefingMail({ lang: 'vi' }),
+      briefingContent({ totalMeetings: 1, meetings: [sampleMeeting()] }),
+      briefingCtx(),
+    );
+    expect(whole?.text).not.toContain('trong ứng dụng');
+    expect(whole?.html).not.toContain('trong ứng dụng');
+  });
+
+  it('bounds the cut counts in the contract and refuses zero, negative or fractional ones (#7528)', () => {
+    expect(zMorningBriefingMeeting.safeParse(sampleMeeting({ moreDecisions: 4, moreOpenItems: 1, moreDeals: 1 })).success).toBe(true);
+    for (const key of ['moreDecisions', 'moreOpenItems', 'moreDeals']) {
+      expect(zMorningBriefingMeeting.safeParse(sampleMeeting({ [key]: 0 })).success).toBe(false);
+      expect(zMorningBriefingMeeting.safeParse(sampleMeeting({ [key]: -2 })).success).toBe(false);
+      expect(zMorningBriefingMeeting.safeParse(sampleMeeting({ [key]: 1.5 })).success).toBe(false);
+    }
+  });
+
   it('renders clean zero-meetings state and truncated-day indicator', () => {
     const emptyVi = renderMorningBriefingMail(
       briefingMail({ lang: 'vi' }),

@@ -169,6 +169,23 @@ suite('Highlights (#4819)', () => {
     expect((await list('lan', id)).highlights).toHaveLength(1);
   });
 
+  // #7529: a meeting whose text period has ended is gone to everyone (openMeeting), though the nightly purge may not have run yet: its marks, with their authors' names, are neither read nor changed.
+  it('a meeting whose text period has ended shows no marks and takes none, for the author, the recorder and a reader', async () => {
+    const id = await fiveLines('Họp hết hạn chữ');
+    const own = await mark('rec', id, 10);
+    const lans = await mark('lan', id, 20);
+    expect((await list('nam', id)).highlights).toHaveLength(2);
+    await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = (timezone('Asia/Ho_Chi_Minh', now() - interval '1 day'))::date WHERE org_id = $1 AND id = $2`, [orgId, id]);
+    for (const who of ['rec', 'lan', 'nam']) {
+      await expect(list(who, id), `list ${who}`).rejects.toMatchObject({ code: 'MEETING_NOT_FOUND' });
+      await expect(mark(who, id, 30), `add ${who}`).rejects.toMatchObject({ code: 'MEETING_NOT_FOUND' });
+    }
+    await expect(unmark('rec', id, own.highlightId), 'remove by the recorder').rejects.toMatchObject({ code: 'MEETING_NOT_FOUND' });
+    await expect(unmark('lan', id, lans.highlightId), 'remove by the author').rejects.toMatchObject({ code: 'MEETING_NOT_FOUND' });
+    // Nothing was written or removed by the refused calls.
+    expect((await sqlAdmin('SELECT count(*)::int AS n FROM ludy_meetings.meeting_highlight WHERE org_id = $1 AND meeting_id = $2', [orgId, id])).rows[0]).toEqual({ n: 2 });
+  });
+
   it('the marks go with the meeting, and the table holds no text', async () => {
     const id = await fiveLines('Họp bị xóa');
     await mark('rec', id, 10, 30);

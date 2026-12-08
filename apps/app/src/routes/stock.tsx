@@ -25,6 +25,7 @@ import { StockCounts } from '../components/stock-counts.tsx';
 import { StockCostingCard } from '../components/stock-costing.tsx';
 import { StockOpeningPanel } from '../components/stock-opening-panel.tsx';
 import { StockLotsSection } from '../components/stock-lots.tsx';
+import { StockMarketplaceWritebackSection } from '../components/stock-marketplace-writeback.tsx';
 import { StockTransfersSection } from '../components/stock-transfers.tsx';
 import { StockWarehousesCard } from '../components/stock-warehouses.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
@@ -872,6 +873,15 @@ export function StockPage() {
       <ReportSection key={entity.legalEntityId ?? 'all'} legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} warehouses={activeWarehouses} />
       <StockCounts key={`counts-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} warehouses={activeWarehouses} />
       <MarketplaceOrders legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} />
+      <StockMarketplaceWritebackSection
+        key={`mp-writeback-${entity.legalEntityId ?? 'all'}`}
+        legalEntityId={entity.legalEntityId}
+        ready={entity.ready}
+        items={list}
+        warehouses={activeWarehouses}
+        canWrite={canWrite}
+        canManage={canRecordOpening}
+      />
     </>
   );
 }

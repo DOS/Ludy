@@ -6,7 +6,7 @@
 // the candidates go back to the recorder's browser as plain text and are not stored; the recorder's own click on one runs the rename command.
 import { hasAutonomousActionDirective, hasPromptMarkupLeak, numberWordsIn, stripStealthControls, ungroundedMoneyOrScaleMatches } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
-import { headingAddsName, nameGuard } from '../added-names.ts';
+import { headingAddsName, nameGuard, titleCaseUngrounded } from '../added-names.ts';
 import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glossary.ts';
 import { foldTitleText } from './meeting-chapters.ts';
 import { dayWordsIn } from './meeting-grounding.ts';
@@ -106,8 +106,11 @@ export function checkTitles(raw: string, segments: readonly SummarySegment[], gl
   const knownMoneyPhrases = new Set(moneyScalePhrasesIn(transcriptText));
   const knownDayWords = new Set(dayWordsIn(transcriptText));
   const knownNumberWords = new Set(numberWordsIn(transcriptText));
-  // A name nobody said (#7144): the transcript, the speaker labels and the glossary are what a title may name; a title in Title Case is not read (its capitals are style).
-  const addsName = nameGuard([transcriptText, ...segments.map((s) => s.speakerLabel), ...glossary], { prose: true, foldMarks: true, headingSeparators: true });
+  // A name nobody said (#7144): the transcript, the speaker labels and the glossary are what a title may name; a title in Title Case or ALL CAPS is read word by word instead (#7385: each capitalised word must be one the sources hold).
+  const nameSources = [transcriptText, ...segments.map((s) => s.speakerLabel), ...glossary];
+  const addsName = nameGuard(nameSources, { prose: true, foldMarks: true, headingSeparators: true });
+  // A title in Title Case or ALL CAPS is not read by the guard above, so each of its capitalised words must be one the meeting holds (#7385).
+  const capsUngrounded = titleCaseUngrounded(nameSources, { prose: true, foldMarks: true });
   const seen = new Set<string>();
   const titles: string[] = [];
   let dropped = 0;
@@ -134,6 +137,7 @@ export function checkTitles(raw: string, segments: readonly SummarySegment[], gl
       digits >= 8 ||
       numbersIn(title).some((n) => !known.has(n)) ||
       headingAddsName(addsName, title) ||
+      capsUngrounded(title) ||
       seen.has(key) ||
       titles.length >= TITLE_LIMITS.candidates
     ) {
