@@ -75,6 +75,8 @@ export const zFollowupReplyFacts = z.strictObject({
   // FOLLOWUP_REPLY_MESSAGES_MAX read (the newest reply of each address is read first). The panel says so, so "No word yet" is not read as covering what was not read.
   itemsCut: z.number().int().min(1).optional(),
   repliesCut: z.number().int().min(1).optional(),
+  // Sent mails of the meeting past the newest 500, which are not read, so a reply to one of them is not looked for (#7629).
+  mailsCut: z.number().int().min(1).optional(),
 });
 export type FollowupReplyFacts = z.infer<typeof zFollowupReplyFacts>;
 
@@ -96,5 +98,6 @@ export const zFollowupReplyCheckAnswer = z.strictObject({
   // The same counts as the facts the check read (#7509), present only when more than 0.
   itemsCut: z.number().int().min(1).optional(),
   repliesCut: z.number().int().min(1).optional(),
+  mailsCut: z.number().int().min(1).optional(),
 });
 export type FollowupReplyCheckAnswer = z.infer<typeof zFollowupReplyCheckAnswer>;

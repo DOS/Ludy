@@ -2314,7 +2314,7 @@ export const vi = {
     payable: {
       title: 'Hóa đơn cần chi',
       none: 'Hiện không có hóa đơn nào đang chờ chi.',
-      hint: 'Hóa đơn mua vào chưa có khoản chi. "Xin chi" gửi đề xuất chờ duyệt vào Hộp thư: một người khác duyệt (hoặc bạn, với xác thực hai lớp mới và giữ 24 giờ nếu tài khoản mới). Ludy không chuyển tiền.',
+      hint: 'Hóa đơn mua vào chưa được thanh toán (hóa đơn đã chi đủ hoặc một phần qua phiếu chi, báo Nợ hoặc chứng từ ngoại tệ sẽ không hiện ở đây). "Xin chi" gửi đề xuất chờ duyệt vào Hộp thư: một người khác duyệt (hoặc bạn, với xác thực hai lớp mới và giữ 24 giờ nếu tài khoản mới). Ludy không chuyển tiền.',
       ask: 'Xin chi',
       askOf: 'Xin chi cho {name}, hóa đơn {number}',
       confirm: 'Việc này gửi đề xuất chi hóa đơn này vào tài khoản ngân hàng nhà cung cấp đã lưu. Đề xuất chờ người có quyền duyệt trong Hộp thư. Ludy không chuyển tiền.',
@@ -7325,6 +7325,21 @@ export const vi = {
     factorHint: 'Một đơn vị trên hóa đơn bằng bao nhiêu đơn vị của mặt hàng (một thùng 12 chai: 12).',
     teach: 'Nhớ tên này cho lần sau',
     assign: 'Gán',
+    names: 'Tên đã nhớ',
+    namesTitle: 'Tên đã nhớ của {name}',
+    namesHint: 'Những tên trên hóa đơn hoặc đơn sàn đã được nhớ là mặt hàng này, nên dòng mang tên đó vào kho thẳng. Quên một tên sai thì dòng mang tên đó lại chờ trong "Dòng hàng chưa gán".',
+    namesEmpty: 'Chưa có tên nào được nhớ cho mặt hàng này. Khi bạn gán một dòng hóa đơn vào đây, tên của dòng được nhớ cho lần sau.',
+    nameKey: 'Tên',
+    nameFactor: 'Hệ số',
+    nameUnit: 'Đơn vị trên hóa đơn',
+    nameSource: 'Nguồn',
+    nameTaught: 'Ngày nhớ',
+    nameAnyUnit: 'Mọi đơn vị',
+    nameSources: { text: 'Dòng hóa đơn', shopee: 'Shopee', tiktok_shop: 'TikTok Shop', lazada: 'Lazada' },
+    nameForget: 'Quên tên này',
+    nameForgetLabel: 'Quên tên {key}',
+    nameForgetConfirm: 'Quên',
+    nameForgetAsk: 'Quên tên "{key}"? Dòng mang tên này sẽ chờ trong "Dòng hàng chưa gán" lần sau.',
     movesTitle: 'Phát sinh kho của {name}',
     movesEmpty: 'Mặt hàng này chưa có phát sinh.',
     moveDate: 'Ngày',
@@ -10427,6 +10442,7 @@ export const vi = {
         dropped: '{count, plural, other {Đã bỏ qua # trích dẫn không khớp nguyên văn thư đã xác minh.}}',
         cutItems: '{count, plural, other {Còn # việc sau {max} việc đầu chưa được đối chiếu.}}',
         cutReplies: '{count, plural, other {Còn # thư cũ hơn chưa được đọc, nên mục "Chưa nhắc tới" có thể đã có câu trả lời ở đó.}}',
+        cutMails: '{count, plural, other {Còn # thư đã gửi cũ hơn chưa được xem, nên thư trả lời cho chúng chưa hiện ở đây.}}',
         status: {
           confirmed: 'Khách xác nhận',
           disputed: 'Cần xem lại',
@@ -26320,6 +26336,7 @@ export const vi = {
       TRANSCRIPT_WORD_UNCHANGED: 'Từ mới trùng với từ cũ.',
       TRANSCRIPT_TEXT_TOO_LONG: 'Một dòng sau khi sửa sẽ dài quá mức cho phép.',
       TRANSCRIPT_REPLACEMENT_HAS_PERSONAL_DATA: 'Văn bản sau khi sửa sẽ chứa dữ liệu cá nhân. Hãy sửa các dòng đó bằng tay và che dữ liệu.',
+      TRANSCRIPT_REDACTION_MARK_FORGED: 'Dấu che dữ liệu chỉ do chức năng che dữ liệu ghi. Không thể tự thêm một dấu mới vào dòng.',
       TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA: 'Nội dung sửa không được thêm thông tin cá nhân mới (như email, số điện thoại, CCCD)',
       TRANSCRIPT_MERGE_NOT_ADJACENT: 'Chỉ có thể gộp hai dòng nháp đứng liền nhau theo thứ tự.',
       TRANSCRIPT_MERGE_DIFFERENT_SPEAKERS: 'Hai dòng này thuộc hai người nói khác nhau. Hãy xác nhận để gộp dưới tên người nói ở dòng trên.',
@@ -27036,6 +27053,7 @@ export const vi = {
       SUPPLIER_PAYMENT_NO_ACCOUNT: 'Nhà cung cấp này chưa có tài khoản ngân hàng; hãy thêm tài khoản trước.',
       SUPPLIER_PAYMENT_ACCOUNT_AMBIGUOUS: 'Nhà cung cấp này có nhiều tài khoản đang dùng; hãy ngừng các tài khoản cũ trước.',
       SUPPLIER_PAYMENT_EXISTS: 'Hóa đơn này đã có khoản chi được duyệt.',
+      SUPPLIER_PAYMENT_LEDGER_SETTLED: 'Hóa đơn này đã được thanh toán (hoặc thanh toán một phần) trên sổ công nợ 331.',
       SUPPLIER_PAYMENT_PENDING: 'Hóa đơn này đã có đề xuất chi đang chờ duyệt.',
       SUPPLIER_PAYMENT_CHANGED: 'Tài khoản hoặc hóa đơn đã thay đổi từ lúc đề xuất; hãy tạo đề xuất mới.',
       SUPPLIER_PAYMENT_NOT_APPROVED: 'Khoản chi này không còn ở trạng thái đã duyệt.',
@@ -28680,6 +28698,7 @@ export const vi = {
       },
       stock_alias: {
         forget: 'Bỏ gán tên cho mặt hàng',
+        list: 'Xem các tên đã gán cho mặt hàng',
         teach: 'Gán tên cho mặt hàng',
       },
       stock_count: {
@@ -30042,6 +30061,9 @@ export const vi = {
         },
         kill_switch: {
           check: 'Kiểm tra công tắc khẩn cấp cho đồng nghiệp AI',
+        },
+        provision: {
+          record: 'Ghi nhận cổng AI đã tạo hoặc gỡ agent Gm của tổ chức (đợt quét cấp phát)',
         },
         thread: {
           archive: 'Lưu trữ cuộc trò chuyện với đồng nghiệp AI',

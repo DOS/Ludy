@@ -8,6 +8,7 @@ import { useTranslations } from 'use-intl';
 import { MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_STAGE_KEYS, type MarketplaceUnassignedLine, type StockItem } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -15,7 +16,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { SuggestBar, SuggestionChip, useMarketplaceSuggestions, type Suggestion } from './stock-ai.tsx';
-import { DataTable, ErrorText, TableSkeleton } from './ui.tsx';
+import { DataTable, ErrorText, LoadError, TableSkeleton } from './ui.tsx';
 
 const NUM = 'text-right tabular-nums';
 
@@ -71,8 +72,8 @@ function UnassignedRow({ line, items, canWrite, suggestion, asked }: { line: Mar
               </Label>
               <Input id={`${id}-factor`} className="w-20" value={factor} inputMode="decimal" title={t('marketplace.factorHint')} onChange={(e) => setFactor(e.target.value)} />
             </div>
-            <label className="flex items-center gap-1 text-xs text-subtle-foreground">
-              <input type="checkbox" checked={teach} onChange={(e) => setTeach(e.target.checked)} />
+            <label className="flex min-h-11 items-center gap-1.5 text-xs text-subtle-foreground md:min-h-0">
+              <Checkbox checked={teach} onCheckedChange={(on) => setTeach(on === true)} />
               {t('marketplace.teach')}
             </label>
             <Button size="sm" loading={assign.isPending} disabled={itemId === '' || factor.trim() === ''} onClick={() => assign.mutate()} data-testid="marketplace-assign">
@@ -92,7 +93,7 @@ export function MarketplaceUnassigned({ legalEntityId, ready, items, canWrite }:
   const unassigned = useQuery({ ...orpc.marketplace.unassigned.queryOptions({ input: { legalEntityId } }), enabled: ready });
   const lines = unassigned.data ?? [];
   const suggestions = useMarketplaceSuggestions(lines, items);
-  if (unassigned.error) return <ErrorText>{errorMessage(unassigned.error)}</ErrorText>;
+  if (unassigned.error) return <LoadError error={unassigned.error} refetch={unassigned.refetch} isFetching={unassigned.isFetching} />;
   if (lines.length === 0) return null;
   return (
     <section className="mb-8" aria-label={t('marketplace.unassignedTitle')} data-testid="marketplace-unassigned">
@@ -122,8 +123,8 @@ function UnassignButton({ lineId, hasSku }: { lineId: string; hasSku: boolean })
   return confirming ? (
     <span className="ml-2 inline-flex flex-wrap items-center gap-2">
       {hasSku && (
-        <label className="flex items-center gap-1 text-xs text-subtle-foreground">
-          <input type="checkbox" checked={forget} onChange={(e) => setForget(e.target.checked)} />
+        <label className="flex min-h-11 items-center gap-1.5 text-xs text-subtle-foreground md:min-h-0">
+          <Checkbox checked={forget} onCheckedChange={(on) => setForget(on === true)} />
           {t('marketplace.unassignForget')}
         </label>
       )}
@@ -202,7 +203,7 @@ export function MarketplaceOrders({ legalEntityId, ready, canWrite }: { legalEnt
       {orders.isPending ? (
         <TableSkeleton columns={4} />
       ) : orders.error ? (
-        <ErrorText>{errorMessage(orders.error)}</ErrorText>
+        <LoadError error={orders.error} refetch={orders.refetch} isFetching={orders.isFetching} />
       ) : list.length === 0 ? (
         <p className="text-sm text-subtle-foreground">{t('marketplace.ordersNone')}</p>
       ) : (

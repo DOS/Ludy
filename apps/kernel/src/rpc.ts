@@ -6760,6 +6760,7 @@ export function createRpcHandler(
       aliases: {
         teach: os.stock.aliases.teach.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_alias.teach', input, { actor, orgId }))),
         forget: os.stock.aliases.forget.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_alias.forget', input, { actor, orgId }))),
+        list: os.stock.aliases.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock_alias.list', input, { actor, orgId }))),
       },
       moves: {
         list: os.stock.moves.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock_move.list', input, { actor, orgId }))),
