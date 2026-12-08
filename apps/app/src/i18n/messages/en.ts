@@ -2314,14 +2314,16 @@ export const en = {
       stale: '{count, plural, one {# payment has} other {# payments have}} stopped because the supplier\'s bank account changed ({names}); ask for them again from the invoice.',
       // Confirming a new bank account with the supplier (#7287): evidence only, it does not shorten the 24-hour hold.
       confirm: 'I asked the supplier again',
-      confirmOf: 'Record that {name} was asked again about the new account',
+      confirmOf: 'I asked {name} again',
       confirmHint: 'Pick only a way you knew beforehand. Never use the phone number or email inside the message that announced the change. This only records that you asked again and does not shorten the 24-hour hold.',
       confirmChoice: 'How did you ask the supplier again?',
       confirmChannel: { phone_on_file: 'Called the phone number on file', in_person: 'Met in person', email_on_file: 'Emailed the address on file' },
+      // The way it was asked, in lower case so it reads inside "confirmed ... by ...".
+      confirmedVia: { phone_on_file: 'a call to the phone number on file', in_person: 'meeting in person', email_on_file: 'an email to the address on file' },
       confirmSave: 'Record',
       confirmBack: 'Back',
       confirmStepUp: 'record that the supplier confirmed the new account',
-      confirmed: 'Confirmed with the supplier: {channel}, {when}',
+      confirmed: 'Confirmed with the supplier by {channel} on {when}',
     },
     bank: {
       open: 'Bank',

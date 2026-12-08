@@ -80,13 +80,13 @@ describe('confirming a new bank account (#7287)', () => {
     const vi_ = render(payment());
     expect(vi_).toContain('data-testid="supplier-payment-confirm"');
     expect(vi_).toContain(`>${viMessages.vendors.payments.confirm}<`);
-    expect(vi_).toContain('aria-label="Ghi nhận đã hỏi lại Công ty An Phát về tài khoản mới"');
+    expect(vi_).toContain('aria-label="Đã hỏi lại nhà cung cấp Công ty An Phát"');
     expect(render(payment(), 'en')).toContain(`>${en.vendors.payments.confirm}<`);
     // The form is opened by the button, so the static markup holds the button and not the form.
     expect(vi_).not.toContain('data-testid="supplier-payment-confirm-form"');
   });
 
-  it('has no button on a payment with no hold or with another hold reason', () => {
+  it('has no button on a payment with no hold', () => {
     expect(render(payment({ holdReason: null, payableAfter: null }))).toBe('');
   });
 
@@ -94,8 +94,8 @@ describe('confirming a new bank account (#7287)', () => {
     for (const channel of SUPPLIER_PAYMENT_CHANNELS) {
       const html = render(payment({ confirmedAt: '2026-12-08T03:00:00.000Z', confirmedChannel: channel }));
       expect(html).toContain('data-testid="supplier-payment-confirmed"');
-      expect(html).toContain(viMessages.vendors.payments.confirmChannel[channel]);
-      expect(html).toContain('Đã xác nhận với nhà cung cấp qua');
+      expect(html).toContain(viMessages.vendors.payments.confirmedVia[channel]);
+      expect(html).toContain('Đã xác nhận với nhà cung cấp bằng cách');
       expect(html).not.toContain('data-testid="supplier-payment-confirm"');
     }
   });
@@ -103,6 +103,7 @@ describe('confirming a new bank account (#7287)', () => {
   it('keeps both catalogs complete: three channels, the warning and the evidence-only line', () => {
     for (const m of [viMessages, en]) {
       expect(Object.keys(m.vendors.payments.confirmChannel).sort()).toEqual([...SUPPLIER_PAYMENT_CHANNELS].sort());
+      expect(Object.keys(m.vendors.payments.confirmedVia).sort()).toEqual([...SUPPLIER_PAYMENT_CHANNELS].sort());
       for (const key of ['confirm', 'confirmOf', 'confirmHint', 'confirmChoice', 'confirmSave', 'confirmBack', 'confirmStepUp', 'confirmed'] as const) {
         expect(m.vendors.payments[key]).toBeTruthy();
       }
@@ -121,6 +122,9 @@ describe('confirming a new bank account (#7287)', () => {
     expect(src).toContain('type="radio"');
     expect(src).toContain('disabled={channel === null}');
     expect(src).toContain('trigger.current?.focus()');
+    // The prompt is a form of its own, so it must sit beside the confirm form and not inside it.
+    expect(src.indexOf('</form>')).toBeLessThan(src.indexOf('<StepUpPrompt'));
+    expect(src).toContain('disabled={confirm.isPending || stepUp}');
     expect(src).toContain('onSettled');
     const panel = readFileSync(new URL('../src/components/supplier-payments-panel.tsx', import.meta.url), 'utf8');
     expect(panel).toContain('<PaymentConfirm payment={p}');

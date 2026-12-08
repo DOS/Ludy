@@ -154,6 +154,7 @@ export function SupplierPaymentsPanel({ names }: { names: ReadonlyMap<string, st
               }}
             />
             <PaymentConfirm payment={p} name={names.get(p.partyId) ?? p.partyId} />
+            <PaymentConfirm payment={p} name={names.get(p.partyId) ?? ''} />
           </li>
         ))}
       </ul>

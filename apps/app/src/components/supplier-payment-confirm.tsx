@@ -2,7 +2,7 @@
 // Confirming a supplier's new bank account (#7287, #3113 section 3): on an approved payment held because the account is new, an owner or admin records that they asked the supplier through a channel they already knew.
 // It is evidence only: it never shortens the 24-hour hold. The command is R3 (a second factor used in the last 5 minutes), so the StepUpPrompt repeats the refused request.
 import { useMutation } from '@tanstack/react-query';
-import { useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { SUPPLIER_PAYMENT_CHANNELS } from '@ludy/kernel-contract';
@@ -21,6 +21,7 @@ export function PaymentConfirm({ payment, name }: { payment: SupplierPayment; na
   const [open, setOpen] = useState(false);
   const [channel, setChannel] = useState<Channel | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const hintId = useId();
   const confirm = useMutation(
     orpc.supplierPayment.confirmAccount.mutationOptions({
       onSettled: () => queryClient.invalidateQueries({ queryKey: orpc.supplierPayment.key() }),
@@ -28,8 +29,8 @@ export function PaymentConfirm({ payment, name }: { payment: SupplierPayment; na
   );
   if (payment.confirmedAt !== null && payment.confirmedChannel !== null) {
     return (
-      <p className="mt-1 text-xs text-muted-foreground" data-testid="supplier-payment-confirmed">
-        {t('confirmed', { channel: t(`confirmChannel.${payment.confirmedChannel}`), when: f.dateTime(payment.confirmedAt) })}
+      <p className="mt-1 text-xs text-muted-foreground" role="status" data-testid="supplier-payment-confirmed">
+        {t('confirmed', { channel: t(`confirmedVia.${payment.confirmedChannel}`), when: f.dateTime(payment.confirmedAt) })}
       </p>
     );
   }
@@ -53,30 +54,33 @@ export function PaymentConfirm({ payment, name }: { payment: SupplierPayment; na
       </Button>
     );
   }
+  // The step-up prompt and the refusal sit beside the form, never inside it: the prompt is a form of its own.
   return (
-    <form className="mt-2 space-y-2 rounded-md border border-border p-3 text-sm" onSubmit={submit} aria-label={t('confirmOf', { name })} data-testid="supplier-payment-confirm-form">
-      <p className="text-muted-foreground">{t('confirmHint')}</p>
-      <fieldset className="space-y-2" disabled={confirm.isPending}>
-        <legend className="text-xs font-medium text-foreground">{t('confirmChoice')}</legend>
-        {SUPPLIER_PAYMENT_CHANNELS.map((value, index) => (
-          <label key={value} className="flex min-h-11 cursor-pointer items-center gap-2 rounded-md border border-border px-3 py-2 text-xs text-foreground">
-            <input type="radio" name={`confirm-channel-${payment.id}`} value={value} checked={channel === value} onChange={() => setChannel(value)} autoFocus={index === 0} />
-            <span>{t(`confirmChannel.${value}`)}</span>
-          </label>
-        ))}
-      </fieldset>
-      <div className="flex flex-wrap gap-2">
-        <Button type="submit" size="sm" loading={confirm.isPending} disabled={channel === null} data-testid="supplier-payment-confirm-save">
-          {t('confirmSave')}
-        </Button>
-        <Button type="button" size="sm" variant="outline" disabled={confirm.isPending} onClick={close}>
-          {t('confirmBack')}
-        </Button>
-      </div>
+    <div className="mt-2 space-y-2">
+      <form className="space-y-2 rounded-md border border-border p-3 text-sm" onSubmit={submit} aria-label={t('confirmOf', { name })} aria-describedby={hintId} data-testid="supplier-payment-confirm-form">
+        <p className="text-muted-foreground" id={hintId}>
+          {t('confirmHint')}
+        </p>
+        <fieldset className="space-y-2" disabled={confirm.isPending || stepUp}>
+          <legend className="text-xs font-medium text-foreground">{t('confirmChoice')}</legend>
+          {SUPPLIER_PAYMENT_CHANNELS.map((value, index) => (
+            <label key={value} className="flex min-h-11 cursor-pointer items-center gap-2 rounded-md border border-border px-3 py-2 text-xs text-foreground">
+              <input type="radio" name={`confirm-channel-${payment.id}`} value={value} checked={channel === value} onChange={() => setChannel(value)} autoFocus={index === 0} />
+              <span>{t(`confirmChannel.${value}`)}</span>
+            </label>
+          ))}
+        </fieldset>
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" size="sm" loading={confirm.isPending} disabled={channel === null || stepUp} data-testid="supplier-payment-confirm-save">
+            {t('confirmSave')}
+          </Button>
+          <Button type="button" size="sm" variant="outline" disabled={confirm.isPending} onClick={close}>
+            {t('confirmBack')}
+          </Button>
+        </div>
+      </form>
       {stepUp && channel !== null && <StepUpPrompt action={t('confirmStepUp')} onVerified={() => confirm.mutate({ paymentId: payment.id, channel })} onCancel={() => confirm.reset()} />}
-      {confirm.error && !stepUp && (
-        <ErrorText>{errorMessage(confirm.error)}</ErrorText>
-      )}
-    </form>
+      {confirm.error && !stepUp && <ErrorText>{errorMessage(confirm.error)}</ErrorText>}
+    </div>
   );
 }
