@@ -74,6 +74,8 @@ describe('turning a coworker on from the AI team screen (#7319)', () => {
     ]);
     for (const label of ['Đang bật', 'Đã tạo, chưa sẵn sàng', 'Tạm dừng', 'Chưa bật']) expect(html).toContain(`>${label}<`);
     expect(html).toContain(viMessages.agents.entitlements.preparingHint);
+    // Only the coworker that is on has the turn-off button; rendering it also runs the row's pending-state reads.
+    expect(html.match(/data-testid="coworker-entitlement-off"/g)).toHaveLength(1);
   });
 
   it('never shows a grant id in full: masked after saving, the field password type and empty', () => {

@@ -78,8 +78,6 @@ function EntitlementRow({ coworkerKey, entitlement, orgId, slug }: { coworkerKey
   const state = entitlementState(entitlement);
   const masked = maskGrantId(entitlement?.externalGrantId ?? null);
   const problemId = `${grantFieldId}-problem`;
-  const savingOn = save.isPending && save.variables?.status === 'active';
-  const savingOff = save.isPending && save.variables?.status === 'disabled';
   const save = useMutation({
     mutationFn: setCoworkerEntitlement,
     onSuccess: ({ entitlement: saved }, variables) => {
@@ -95,6 +93,8 @@ function EntitlementRow({ coworkerKey, entitlement, orgId, slug }: { coworkerKey
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'coworkers', orgId] }),
   });
+  const savingOn = save.isPending && save.variables?.status === 'active';
+  const savingOff = save.isPending && save.variables?.status === 'disabled';
   const submit = (event: FormEvent) => {
     event.preventDefault();
     // An empty grant field keeps the saved id; the server needs both ids to turn a coworker on.
