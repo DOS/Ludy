@@ -232,7 +232,7 @@ describe('ContractVaultBar deterministic search & cited Vy summary (#4439)', () 
     ],
   };
 
-  it('pairs explicit Label htmlFor, enforces max-md:min-h-11 phone targets, renders AI-off fallback and cited Vy summary, and mounts on SignEnvelopesPage', () => {
+  it('sets accessible aria-label, enforces max-md:min-h-11 phone targets, renders AI-off fallback and cited Vy summary, and mounts on SignEnvelopesPage', () => {
     const aiOffHtml = renderLocale(
       'vi',
       <ContractVaultBar
@@ -248,8 +248,8 @@ describe('ContractVaultBar deterministic search & cited Vy summary (#4439)', () 
       />,
     );
 
-    expect(aiOffHtml).toContain('for="sign-vault-question-input"');
     expect(aiOffHtml).toContain('id="sign-vault-question-input"');
+    expect(aiOffHtml).toContain('aria-label="Tìm kiếm hoặc đặt câu hỏi về hợp đồng"');
     expect(aiOffHtml).toContain('max-md:min-h-11');
     expect(aiOffHtml).toContain('data-testid="sign-vault-search-btn"');
     // Viewer (canAskVy=false) does not see Ask Vy button, while deterministic search & matches still work!

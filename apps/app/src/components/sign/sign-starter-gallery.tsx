@@ -111,8 +111,6 @@ interface SignStarterGalleryProps {
   defaultExpanded?: boolean | undefined;
   /** Optional custom heading override. */
   heading?: string | undefined;
-  /** Optional custom subtitle override. */
-  subtitle?: string | undefined;
   /** Called immediately after `installStarter` succeeds so the caller can open/select the template or envelope. */
   onInstalled?: ((result: SignTemplateInstallStarterResult, kind: SignStarterTemplateKind) => void | Promise<void>) | undefined;
   /** Called when the user clicks "Customize with Vy" to open ContractDrafterDialog pre-selected to `kind`. */

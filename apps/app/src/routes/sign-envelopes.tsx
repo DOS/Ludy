@@ -2058,6 +2058,8 @@ export function SignEnvelopesPage() {
 
       {canWriteSign ? (
         <div
+          role="region"
+          aria-label={t('quickDropzone.title')}
           onDragOver={handleQuickDropzoneDragOver}
           onDragLeave={handleQuickDropzoneDragLeave}
           onDrop={handleQuickDropzoneDrop}
@@ -2067,12 +2069,12 @@ export function SignEnvelopesPage() {
           )}
           data-testid="sign-quick-dropzone"
         >
-          <div className="flex min-w-0 items-center gap-3">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
             <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
               <Upload className="size-4" aria-hidden="true" />
             </span>
-            <div className="min-w-0">
-              <p className="truncate text-sm font-medium text-foreground">
+            <div className="min-w-0 flex-1" id="sign-quick-dropzone-prompt">
+              <p className="text-sm font-medium text-foreground sm:truncate">
                 {t('quickDropzone.title')}
               </p>
               <p className="text-xs text-muted-foreground">{t('quickDropzone.hint')}</p>
@@ -2082,6 +2084,7 @@ export function SignEnvelopesPage() {
             type="button"
             variant="outline"
             size="sm"
+            aria-describedby="sign-quick-dropzone-prompt"
             onClick={() => {
               setDroppedFile(null);
               setCreateOpen(true);
@@ -2786,7 +2789,10 @@ export function SignEnvelopesPage() {
               hasOtherPendingNotice: () =>
                 pendingDocxNoticesRef.current.some((n) => n.envelopeId !== envelopeId),
               onPendingNoticeAction: syncPendingNoticeAction,
-              setCreateOpen,
+              setCreateOpen: (open) => {
+                setCreateOpen(open);
+                if (!open) setDroppedFile(null);
+              },
               setCreatedDocxNotice: () => {},
               invalidateEnvelopes: () =>
                 queryClient.invalidateQueries({
