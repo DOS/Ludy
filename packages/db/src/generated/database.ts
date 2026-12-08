@@ -405,9 +405,12 @@ export interface LudySignSchema {
   'ludy_sign.envelope_comment': SignEnvelopeCommentTable;
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
   'ludy_sign.envelope_document': SignEnvelopeDocumentTable;
+  'ludy_sign.envelope_folder': SignEnvelopeFolderTable;
   'ludy_sign.envelope_obligation': SignEnvelopeObligationTable;
   'ludy_sign.envelope_page_text': SignEnvelopePageTextTable;
+  'ludy_sign.envelope_star': SignEnvelopeStarTable;
   'ludy_sign.field': SignFieldTable;
+  'ludy_sign.folder': SignFolderTable;
   'ludy_sign.kyc_check': SignKycCheckTable;
   'ludy_sign.member_signature': SignMemberSignatureTable;
   'ludy_sign.org_stamp': SignOrgStampTable;
@@ -6880,6 +6883,15 @@ export interface SignEnvelopeDocumentTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_sign.envelope_folder */
+export interface SignEnvelopeFolderTable {
+  org_id: string;
+  envelope_id: string;
+  folder_id: string;
+  assigned_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_sign.envelope_obligation */
 export interface SignEnvelopeObligationTable {
   org_id: string;
@@ -6920,6 +6932,14 @@ export interface SignEnvelopePageTextTable {
   search: ColumnType<string | null, never, never>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_sign.envelope_star */
+export interface SignEnvelopeStarTable {
+  org_id: string;
+  user_id: string;
+  envelope_id: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_sign.envelope */
@@ -7024,6 +7044,17 @@ export interface SignFieldTable {
   field_key: string | null;
   condition_json: ColumnType<unknown, string | null | undefined, string | null>;
   formula_json: ColumnType<unknown, string | null | undefined, string | null>;
+}
+
+/** ludy_sign.folder */
+export interface SignFolderTable {
+  org_id: string;
+  id: Generated<string>;
+  name: string;
+  color: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_sign.kyc_check */
