@@ -23,9 +23,10 @@ export function followupNoteAddsName(source: string, body: string, names: readon
   return addsName(body, [source, ...names, POLITE_WORDS], { prose: true, foldMarks: true, gatedKnown: true });
 }
 
-/** Whether the note turns around a negation of the minutes (one dropped or one added): each clause of the note against the clause of the minutes it shares the most words with, and each line of the minutes against the note. Silent when it cannot tell. */
+/**
+ * Whether the note turns around a negation of the minutes (one dropped or one added): each clause of the note against the clause of the minutes it shares the most words with. Silent when it cannot tell.
+ * The minutes are not compared line by line against the note: a neutral line ("Họp với khách về báo giá") shares words with a faithful negated clause of the note and would read as a flip.
+ */
 export function followupNoteFlipsNegation(source: string, body: string): boolean {
-  const lines = sentencesOf(source);
-  if (negationFlippedAgainst(lines.join('\n'), body)) return true;
-  return lines.some((line) => negationFlippedAgainst(body, line));
+  return negationFlippedAgainst(sentencesOf(source).join('\n'), body);
 }

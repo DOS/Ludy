@@ -29,10 +29,10 @@ describe('a name the facts do not give', () => {
 
   it('keeps the names the facts hold, with or without their tone marks, and a greeting that names nobody', () => {
     expect(note('Chào Lan,\n\nCảm ơn bạn đã dành thời gian trao đổi hôm nay.').paragraphs).toBe(2);
-    expect(note('Chào bạn,\n\nCảm ơn bạn đã dành thời gian trao đổi hôm nay. Hằng sẽ gửi bản hợp đồng mới.').paragraphs).toBe(2);
-    expect(note('Chào bạn,\n\nCảm ơn bạn đã dành thời gian trao đổi hôm nay. Hang sẽ gửi bản hợp đồng mới.').paragraphs).toBe(2);
+    expect(note('Chào bạn,\n\nCảm ơn bạn đã dành thời gian trao đổi hôm nay. Chúng tôi nhờ Hằng gửi bản hợp đồng mới.').paragraphs).toBe(2);
+    expect(note('Chào bạn,\n\nCảm ơn bạn đã dành thời gian trao đổi hôm nay. Chúng tôi nhờ Hang gửi bản hợp đồng mới.').paragraphs).toBe(2);
     // Two spellings that both carry marks must match: Hưng is not Hằng.
-    expect(codeOf(() => note('Chào bạn,\n\nCảm ơn bạn. Hưng sẽ gửi bản hợp đồng mới.'))).toBe('FOLLOWUP_NOTE_REFUSED');
+    expect(codeOf(() => note('Chào bạn,\n\nCảm ơn bạn. Chúng tôi nhờ Hưng gửi bản hợp đồng mới.'))).toBe('FOLLOWUP_NOTE_REFUSED');
   });
 
   it('keeps the name of the organization the model is given, and only when it is given', () => {
