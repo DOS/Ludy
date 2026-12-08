@@ -54,12 +54,13 @@ suite('a rule that starts from published minutes (#7090, step 2a)', () => {
   }
   const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin((c) => c.query<R>(text, params)).then((r) => r.rows);
 
-  // A meeting of `recorder`, with published minutes unless asked otherwise.
+  // A meeting of `recorder`, with published minutes unless asked otherwise. It is private (attendees only): an org-visible meeting is readable by every member whose whole org is in scope (#7134), so the cases below
+  // about a rule owner who is neither the recorder nor a reader need a meeting only those two can read.
   async function seedMeeting(recorder: string, opts: { published?: boolean } = {}): Promise<string> {
     const meetingId = randomUUID();
     await sqlAdmin(
       `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
-       VALUES ($1, $2, $4, 'vi', now(), now() + interval '30 minutes', 1800, $3, 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 365)`,
+       VALUES ($1, $2, $4, 'vi', now(), now() + interval '30 minutes', 1800, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 365)`,
       [orgId, meetingId, users[recorder], MEETING_TITLE],
     );
     if (opts.published !== false) {
