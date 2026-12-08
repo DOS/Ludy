@@ -291,7 +291,7 @@ suite('the opt-in morning notice of the day\'s meetings (#3955)', () => {
   };
 
   it('is due from the chosen minute for up to 6 hours, and not before it nor after that', async () => {
-    await connect('win');
+    if (connections.win === undefined) await connect('win');
     await eventNow('win');
     try {
       const { zone, minute } = await zoneWithMinute(370, 1380);
@@ -306,7 +306,7 @@ suite('the opt-in morning notice of the day\'s meetings (#3955)', () => {
   });
 
   it('cuts the window at local midnight: a late chosen time is still due before midnight, and is not due after it', async () => {
-    await connect('win');
+    if (connections.win === undefined) await connect('win');
     await eventNow('win');
     try {
       // Before midnight: a chosen minute whose 6 hours run past midnight is due at its own hour.

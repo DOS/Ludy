@@ -454,7 +454,7 @@ suite("Vy's brief before a meeting (#3543)", () => {
 
   it('names the previous meeting that has only a draft result and draft items, and lists none of them: only what is published is a fact (#7316)', async () => {
     const series = randomUUID();
-    const earlier = await meeting('rec', 'Giao ban chưa đăng', -7 * 24 * 60, ['lan'], series);
+    const earlier = await meeting('rec', 'Giao ban tuần trước', -7 * 24 * 60, ['lan'], series);
     const current = await meeting('rec', 'Giao ban tuần này', -10, ['lan'], series);
     await sqlAdmin(`INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage) VALUES ($1, $2, 'Tóm tắt nháp', $3::jsonb, 'manual', 'draft')`, [orgId, earlier, JSON.stringify(['Quyết định nháp chưa đăng'])]);
     await sqlAdmin(
@@ -467,7 +467,7 @@ suite("Vy's brief before a meeting (#3543)", () => {
     expect(out.decisions).toEqual([]);
     expect(out.items).toEqual([]);
     expect(out.empty).toBe(true);
-    expect(JSON.stringify(out)).not.toMatch(/chưa đăng/u);
+    expect(JSON.stringify(out)).not.toMatch(/nháp/u);
     // Once the result is published, its decisions are the facts.
     await publish(earlier, ['Quyết định đã đăng']);
     expect((await facts('lan', { meetingId: current })).decisions).toEqual(['Quyết định đã đăng']);
