@@ -77,11 +77,13 @@ describe('createAgentProvisioningHttpClient (#7278)', () => {
       return json({ error: { code: 'not_found_error' } }, 404);
     });
     const client = createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl });
-    // The stored id is another org's agent (an admin typed it): it is not sent anywhere.
-    const result = await client.setEntitlement({ orgId: ORG, coworkerKey: 'gm', status: 'disabled', externalAgentId: 'foreign-agent' });
+    // No stored id (a disabled row that holds none): the org's live agent is ended, and an agent that is already gone (404) counts as removed.
+    const result = await client.setEntitlement({ orgId: ORG, coworkerKey: 'gm', status: 'disabled' });
     expect(result).toEqual({ orgId: ORG, coworkerKey: 'gm', status: 'disabled', externalAgentId: null, externalGrantId: null });
+    // The stored id is another org's agent (an admin typed it): it is never sent anywhere. The live agent is still ended, but the row is kept (the gateway has not listed the stored id as gone).
+    await expect(client.setEntitlement({ orgId: ORG, coworkerKey: 'gm', status: 'disabled', externalAgentId: 'foreign-agent' })).rejects.toMatchObject({ status: 409, errorCode: 'agent_not_confirmed_gone', retryable: true });
     const removals = gateway.calls.filter((c) => c.method === 'DELETE');
-    expect(removals.map((c) => c.url)).toEqual([`https://gateway.example.test/v1/apps/orgs/${ORG}/agents/${AGENT}`]);
+    expect(removals.map((c) => c.url)).toEqual([`https://gateway.example.test/v1/apps/orgs/${ORG}/agents/${AGENT}`, `https://gateway.example.test/v1/apps/orgs/${ORG}/agents/${AGENT}`]);
     expect(gateway.calls.some((c) => c.url.includes('foreign-agent'))).toBe(false);
   });
 
@@ -131,6 +133,14 @@ describe('createAgentProvisioningHttpClient (#7278)', () => {
     });
     await expect(disable(otherLive)).rejects.toMatchObject({ status: 409, errorCode: 'agent_list_incomplete', retryable: true });
     expect(otherLive.calls.find((c) => c.method === 'DELETE')?.url.endsWith('/agents/other-live')).toBe(true);
+    // A complete list that does not name the stored agent at all, next to the live one just ended: absence is not a confirmation, so the row is kept and a queue entry stays queued (#7291).
+    const absent = fakeGateway((call) => {
+      if (call.url.endsWith('/oauth/token')) return json({ access_token: 't', expires_in: 300 });
+      if (call.method === 'GET') return json({ data: [{ agent_id: 'other-live', role: 'vy', status: 'running' }] });
+      return json({ agent_id: 'other-live', removed: true });
+    });
+    await expect(disable(absent)).rejects.toMatchObject({ status: 409, errorCode: 'agent_not_confirmed_gone', retryable: true });
+    expect(absent.calls.find((c) => c.method === 'DELETE')?.url.endsWith('/agents/other-live')).toBe(true);
     // A complete list that shows the stored agent too, in any state but gone, next to the live one just ended (N1): the row is kept, so the stored agent is not forgotten while it may still run.
     for (const status of ['running', 'stopped', 'pending']) {
       const both = fakeGateway((call) => {
