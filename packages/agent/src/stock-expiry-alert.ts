@@ -117,11 +117,11 @@ export function checkStockExpiryAlert(
   if (Array.from(text).length > STOCK_EXPIRY_ALERT_MAX_CHARS || sentencesIn(text) > STOCK_EXPIRY_ALERT_MAX_SENTENCES) {
     return { kind: 'none', code: 'TOO_LONG' };
   }
+  const folded = fold(text);
+  if (INJECTION.test(folded)) return { kind: 'none', code: 'INJECTION' };
   const problem = statedFiguresProblem(text, [stockExpiryAlertFactsText(facts)]);
   if (problem) return { kind: 'none', code: problem };
   if (/[^\p{Script=Latin}\p{N}\p{P}\p{Z}\p{S}\p{M}]/u.test(text)) return { kind: 'none', code: 'SCRIPT' };
-  const folded = fold(text);
   if (DONE.test(folded)) return { kind: 'none', code: 'CLAIM' };
-  if (INJECTION.test(folded)) return { kind: 'none', code: 'INJECTION' };
   return { kind: 'sentence', text };
 }
