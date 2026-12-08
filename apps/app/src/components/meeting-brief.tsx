@@ -436,12 +436,13 @@ export function BriefResult({ answer }: { answer: BriefAnswer }) {
 }
 
 // On the card of an upcoming calendar event: the brief opens on a click, so listing the day's events reads nothing. The event is the member's own, not recorded yet.
-export function AgendaBrief({ slug, agendaId }: { slug: string; agendaId: string }) {
+export function AgendaBrief({ slug, agendaId, describedBy }: { slug: string; agendaId: string; describedBy?: string }) {
   const t = useTranslations('meetings.brief');
   const [open, setOpen] = useState(false);
   return (
     <div className="w-full space-y-2" data-testid="agenda-brief">
-      <Button size="sm" variant="ghost" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+      {/* `describedBy` names the event the button acts on (a row of many "Show the brief" buttons, WCAG 2.4.6), and the target is 44 px on a phone. */}
+      <Button size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-describedby={describedBy}>
         {open ? t('hide') : t('show')}
       </Button>
       {open && <MeetingBrief slug={slug} agendaId={agendaId} emptyNote />}
