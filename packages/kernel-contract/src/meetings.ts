@@ -1661,6 +1661,8 @@ export const zSeriesOpenItem = z.strictObject({
   whoUserId: zId.nullable(),
   // The title of the seat the task is with, when it has one (shown when no person is known for the item).
   assigneeSeat: z.string().nullable(),
+  // True when the task now sits with a seat holder other than the person the item was parsed to (#7315): the drafted `who` is then not its owner any more, and the lines Vy is given leave the owner out.
+  whoMoved: z.boolean().optional(),
   when: z.string(),
   whenDate: z.string().nullable(),
   // True when the item was accepted into a task; false is "chưa giao" (a suggestion nobody accepted).
