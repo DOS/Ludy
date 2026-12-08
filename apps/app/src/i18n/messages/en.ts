@@ -31199,7 +31199,7 @@ export const en = {
       copyCertificateCode: 'Copy certificate code',
       settings: 'Envelope settings',
       deposit: 'Deposit',
-      reminders: 'Reminders & deadline',
+      reminders: 'Auto-reminders',
       postSeal: 'After signing',
       obligations: 'Obligations & renewal',
       comments: 'Clause comments',

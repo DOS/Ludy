@@ -31203,7 +31203,7 @@ export const vi = {
       copyCertificateCode: 'Chép mã chứng chỉ',
       settings: 'Cài đặt hồ sơ',
       deposit: 'Đặt cọc',
-      reminders: 'Nhắc ký & gia hạn',
+      reminders: 'Lịch nhắc tự động',
       postSeal: 'Sau khi ký',
       obligations: 'Nghĩa vụ & gia hạn',
       comments: 'Trao đổi điều khoản',
