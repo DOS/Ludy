@@ -85,7 +85,8 @@ export async function runMarketplaceStockPush(
       );
       processed += 1;
       failed += 1;
-      continue;
+      stoppedReason = 'provider_disabled';
+      break;
     }
 
     let credential = '';

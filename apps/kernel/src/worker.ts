@@ -4675,7 +4675,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 });
               }
               // An owner or admin queued a digest-bound marketplace stock push (#7360, Build 14e-1): enqueue on the dedicated egress-allowlisted stock push queue.
-              if (finance && deps.channels?.broker && row.type === 'finance.marketplace_stock.push_requested') {
+              if (finance && deps.channels?.broker && deps.channels.marketplaceStockWriters && Object.keys(deps.channels.marketplaceStockWriters).length > 0 && row.type === 'finance.marketplace_stock.push_requested') {
                 const connectionId = String(row.payload.connection_id);
                 const batchId = typeof row.payload.batch_id === 'string' ? row.payload.batch_id : undefined;
                 await boss.send(QUEUES.marketplaceStockPush, { orgId: row.org_id, connectionId, ...(batchId ? { batchId } : {}) } satisfies MarketplaceStockPushJob, {

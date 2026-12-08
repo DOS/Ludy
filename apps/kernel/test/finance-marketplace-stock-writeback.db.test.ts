@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { CredentialVault, DomainError, parseVaultKey, Runtime } from '@ludy/kernel-runtime';
+import { CredentialVault, DomainError, MemoryStore, parseVaultKey, Runtime } from '@ludy/kernel-runtime';
 import {
   financeCommands,
   financeQueries,
@@ -25,6 +25,7 @@ import {
   type StockWritebackPreview,
 } from '@ludy/mod-finance';
 import { runMarketplaceStockPush } from '../src/marketplace-stock-push-job.ts';
+import { orgPurgeCommand } from '../src/org-purge.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -34,7 +35,6 @@ const suite = ADMIN ? describe : describe.skip;
 suite('marketplace stock write-back core (#7360)', () => {
   const dbName = `ludy_test_mpstock_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
-  let workerPassword = '';
   let pool: pg.Pool;
   let workerPool: pg.Pool;
   let db: Db;
@@ -148,7 +148,6 @@ suite('marketplace stock write-back core (#7360)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     const pw = `pw_${randomUUID().replace(/-/g, '')}`;
-    workerPassword = pw;
     await setRolePasswords(adminUrl, { ludy_app: pw, ludy_worker: pw });
 
     const appUrl = new URL(adminUrl);
@@ -165,7 +164,7 @@ suite('marketplace stock write-back core (#7360)', () => {
     workerConnUrl.password = pw;
     workerPool = createPool({ connectionString: workerConnUrl.toString(), max: 2 });
     workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, ...financeCommands],
+      commands: [...kernelCommands, ...financeCommands, orgPurgeCommand({ store: new MemoryStore() })],
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
     broker = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
@@ -406,9 +405,6 @@ suite('marketplace stock write-back core (#7360)', () => {
     expect(zeroPreview.items[0]?.warnings).toEqual(['WARN_ZERO_OUT']);
 
     // Verify org_purge removes marketplace_stock_push_item, marketplace_stock_push_batch, and marketplace_stock_listing cleanly.
-    const workerUrl = new URL(adminUrl);
-    workerUrl.username = 'ludy_worker';
-    workerUrl.password = workerPassword;
     const fortyDaysAgo = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
     await admin(async (c) => {
       await c.query('BEGIN');
@@ -426,18 +422,14 @@ suite('marketplace stock write-back core (#7360)', () => {
         [o.orgId, fortyDaysAgo, randomUUID(), 'b'.repeat(64), JSON.stringify({ format: 'crove.org-export.v2', file_count: 1 })],
       );
     });
-    const workerClient = new pg.Client({ connectionString: workerUrl.toString() });
-    await workerClient.connect();
-    try {
-      await workerClient.query('BEGIN');
-      await workerClient.query(`SELECT pg_catalog.set_config('app.org_id', $1, true)`, [o.orgId]);
-      await workerClient.query(`SELECT pg_catalog.set_config('app.actor_type', 'system', true)`);
-      const purged = await workerClient.query<{ outcome: string }>('SELECT outcome FROM ludy_kernel.org_purge(30)');
-      await workerClient.query('COMMIT');
-      expect(purged.rows[0]?.outcome).toBe('ok');
-    } finally {
-      await workerClient.end();
-    }
+    const purged = await workerRt.execute<{ counts: { deleted: Record<string, number> } }>(
+      'kernel.org.purge',
+      { minDays: 30, reason: 'test-marketplace-stock-writeback' },
+      { actor: { type: 'system', component: 'operator' }, orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(purged.counts.deleted['ludy_finance.marketplace_stock_push_item']).toBe(3);
+    expect(purged.counts.deleted['ludy_finance.marketplace_stock_push_batch']).toBe(1);
+    expect(purged.counts.deleted['ludy_finance.marketplace_stock_listing']).toBe(4);
 
     const [listingCnt] = await rows<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.marketplace_stock_listing WHERE org_id = $1', [o.orgId]);
     const [batchCnt] = await rows<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.marketplace_stock_push_batch WHERE org_id = $1', [o.orgId]);

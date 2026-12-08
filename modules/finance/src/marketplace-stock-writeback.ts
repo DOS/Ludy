@@ -990,103 +990,107 @@ export const marketplaceStockPushBegin = defineCommand({
       }
     }
 
-    let nextQuery = ctx.trx
-      .selectFrom('ludy_finance.marketplace_stock_push_item as pi')
-      .innerJoin('ludy_finance.marketplace_stock_push_batch as b', (join) => join.onRef('b.org_id', '=', 'pi.org_id').onRef('b.id', '=', 'pi.batch_id'))
-      .innerJoin('ludy_finance.marketplace_stock_listing as l', (join) => join.onRef('l.org_id', '=', 'pi.org_id').onRef('l.id', '=', 'pi.listing_id'))
-      .select([
-        'pi.id as push_item_id',
-        'pi.batch_id',
-        'pi.listing_id',
-        'pi.pushed_quantity',
-        'l.platform_item_id',
-        'l.platform_sku_id',
-        'l.platform_warehouse_id',
-        'l.seller_sku',
-      ])
-      .where('pi.org_id', '=', ctx.orgId)
-      .where('b.connection_id', '=', conn.id)
-      .where('pi.status', '=', 'queued')
-      .orderBy('b.requested_at', 'asc')
-      .orderBy('pi.id', 'asc')
-      .limit(1)
-      .forUpdate('pi');
+    for (let attempt = 0; attempt < 20; attempt++) {
+      let nextQuery = ctx.trx
+        .selectFrom('ludy_finance.marketplace_stock_push_item as pi')
+        .innerJoin('ludy_finance.marketplace_stock_push_batch as b', (join) => join.onRef('b.org_id', '=', 'pi.org_id').onRef('b.id', '=', 'pi.batch_id'))
+        .innerJoin('ludy_finance.marketplace_stock_listing as l', (join) => join.onRef('l.org_id', '=', 'pi.org_id').onRef('l.id', '=', 'pi.listing_id'))
+        .select([
+          'pi.id as push_item_id',
+          'pi.batch_id',
+          'pi.listing_id',
+          'pi.pushed_quantity',
+          'l.platform_item_id',
+          'l.platform_sku_id',
+          'l.platform_warehouse_id',
+          'l.seller_sku',
+        ])
+        .where('pi.org_id', '=', ctx.orgId)
+        .where('b.connection_id', '=', conn.id)
+        .where('pi.status', '=', 'queued')
+        .orderBy('b.requested_at', 'asc')
+        .orderBy('pi.id', 'asc')
+        .limit(1)
+        .forUpdate('pi');
 
-    if (input.batchId) {
-      nextQuery = nextQuery.where('pi.batch_id', '=', input.batchId);
-    }
+      if (input.batchId) {
+        nextQuery = nextQuery.where('pi.batch_id', '=', input.batchId);
+      }
 
-    const next = await nextQuery.executeTakeFirst();
-    if (!next) return { action: 'none', reason: 'nothing' };
+      const next = await nextQuery.executeTakeFirst();
+      if (!next) return { action: 'none', reason: 'nothing' };
 
-    const callKey = `marketplace_stock_push:${next.push_item_id}`;
-    const insertedCall = await ctx.trx
-      .insertInto('ludy_kernel.external_call')
-      .values({
-        org_id: ctx.orgId,
-        key: callKey,
-        module: 'finance',
-        target: 'marketplace_stock',
-        step: 'update_stock',
-        retry_safety: 'reconcile_only',
-        started_at: ctx.now,
-      })
-      .onConflict((oc) => oc.columns(['org_id', 'key']).doNothing())
-      .returning('id')
-      .executeTakeFirst();
+      const callKey = `marketplace_stock_push:${next.push_item_id}`;
+      const insertedCall = await ctx.trx
+        .insertInto('ludy_kernel.external_call')
+        .values({
+          org_id: ctx.orgId,
+          key: callKey,
+          module: 'finance',
+          target: 'marketplace_stock',
+          step: 'update_stock',
+          retry_safety: 'reconcile_only',
+          started_at: ctx.now,
+        })
+        .onConflict((oc) => oc.columns(['org_id', 'key']).doNothing())
+        .returning('id')
+        .executeTakeFirst();
 
-    if (!insertedCall) {
-      // Already attempted once: never blindly resend; mark both item and external_call ambiguous and roll up.
+      if (!insertedCall) {
+        // Already attempted once: never blindly resend; mark both item and external_call ambiguous, roll up, and advance to the next queued item.
+        await ctx.trx
+          .updateTable('ludy_finance.marketplace_stock_push_item')
+          .set({ status: 'ambiguous', error_code: 'CALL_ALREADY_STARTED', completed_at: ctx.now, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', next.push_item_id)
+          .where('status', '=', 'queued')
+          .executeTakeFirst();
+        await ctx.trx
+          .updateTable('ludy_kernel.external_call')
+          .set({ state: 'ambiguous', error_kind: 'unknown', error_code: 'CALL_ALREADY_STARTED', updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('key', '=', callKey)
+          .where('state', '=', 'started')
+          .executeTakeFirst();
+        await rollupBatch(ctx, next.batch_id);
+        continue;
+      }
+
+      await ctx.trx
+        .updateTable('ludy_finance.marketplace_stock_push_batch')
+        .set({ status: 'running', updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', next.batch_id)
+        .where('status', '=', 'queued')
+        .executeTakeFirst();
+
       await ctx.trx
         .updateTable('ludy_finance.marketplace_stock_push_item')
-        .set({ status: 'ambiguous', error_code: 'CALL_ALREADY_STARTED', completed_at: ctx.now, updated_at: ctx.now })
+        .set({ status: 'sending', sent_at: ctx.now, updated_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', next.push_item_id)
         .where('status', '=', 'queued')
         .executeTakeFirst();
-      await ctx.trx
-        .updateTable('ludy_kernel.external_call')
-        .set({ state: 'ambiguous', error_kind: 'unknown', error_code: 'CALL_ALREADY_STARTED', updated_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('key', '=', callKey)
-        .where('state', '=', 'started')
-        .executeTakeFirst();
-      await rollupBatch(ctx, next.batch_id);
-      return { action: 'none', reason: 'nothing' };
+
+      ctx.audit({ connectionId: conn.id, batchId: next.batch_id, pushItemId: next.push_item_id });
+      return {
+        action: 'send',
+        callKey,
+        channelConnectionId: conn.channelConnectionId,
+        provider: conn.provider,
+        platform: conn.platform,
+        batchId: next.batch_id,
+        pushItemId: next.push_item_id,
+        listingId: next.listing_id,
+        platformItemId: next.platform_item_id,
+        platformSkuId: next.platform_sku_id,
+        platformWarehouseId: next.platform_warehouse_id,
+        sellerSku: next.seller_sku,
+        quantity: next.pushed_quantity,
+      };
     }
 
-    await ctx.trx
-      .updateTable('ludy_finance.marketplace_stock_push_batch')
-      .set({ status: 'running', updated_at: ctx.now })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', next.batch_id)
-      .where('status', '=', 'queued')
-      .executeTakeFirst();
-
-    await ctx.trx
-      .updateTable('ludy_finance.marketplace_stock_push_item')
-      .set({ status: 'sending', sent_at: ctx.now, updated_at: ctx.now })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', next.push_item_id)
-      .where('status', '=', 'queued')
-      .executeTakeFirst();
-
-    ctx.audit({ connectionId: conn.id, batchId: next.batch_id, pushItemId: next.push_item_id });
-    return {
-      action: 'send',
-      callKey,
-      channelConnectionId: conn.channelConnectionId,
-      provider: conn.provider,
-      platform: conn.platform,
-      batchId: next.batch_id,
-      pushItemId: next.push_item_id,
-      listingId: next.listing_id,
-      platformItemId: next.platform_item_id,
-      platformSkuId: next.platform_sku_id,
-      platformWarehouseId: next.platform_warehouse_id,
-      sellerSku: next.seller_sku,
-      quantity: next.pushed_quantity,
-    };
+    return { action: 'none', reason: 'nothing' };
   },
 });
 
@@ -1109,14 +1113,15 @@ export const marketplaceStockPushRecord = defineCommand({
     const item = await ctx.trx
       .selectFrom('ludy_finance.marketplace_stock_push_item as pi')
       .innerJoin('ludy_finance.marketplace_stock_push_batch as b', (join) => join.onRef('b.org_id', '=', 'pi.org_id').onRef('b.id', '=', 'pi.batch_id'))
-      .select(['pi.id', 'pi.batch_id', 'pi.listing_id', 'pi.pushed_quantity', 'pi.status'])
+      .select(['pi.id', 'pi.batch_id', 'pi.listing_id', 'pi.pushed_quantity', 'pi.status', 'pi.error_code'])
       .where('pi.org_id', '=', ctx.orgId)
       .where('pi.id', '=', input.pushItemId)
       .where('b.connection_id', '=', input.connectionId)
       .forUpdate('pi')
       .executeTakeFirst();
 
-    if (!item || item.status !== 'sending') {
+    const canApply = item && (item.status === 'sending' || (item.status === 'ambiguous' && item.error_code === 'LOST_ANSWER'));
+    if (!canApply) {
       return { applied: false, batchStatus: null };
     }
 
@@ -1131,7 +1136,7 @@ export const marketplaceStockPushRecord = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', item.id)
-      .where('status', '=', 'sending')
+      .where('status', 'in', ['sending', 'ambiguous'])
       .executeTakeFirst();
 
     if (input.outcome === 'succeeded') {
