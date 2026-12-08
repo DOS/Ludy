@@ -59,6 +59,20 @@ describe('the invoices to pay on the vendors page (#3113 S4b)', () => {
     cache.calls.length = 0;
   });
 
+  it('says the list could not be read, with a retry, instead of showing nothing', () => {
+    setActiveLocale('en');
+    cache.current.getQueryCache().build(cache.current, { queryKey: ['supplierPayment', 'payable'] }).setState({ status: 'error', error: new Error('Could not load'), fetchStatus: 'idle', data: undefined });
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <SupplierPayablePanel slug="acme" />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(html).toContain('data-testid="load-error"');
+    expect(html).toContain('data-testid="load-error-retry"');
+  });
+
   it('shows a ready supplier\'s invoice with the supplier, the invoice and one button, and calls nothing', () => {
     const html = render({ items: [base], more: false });
     expect(html).toContain('data-testid="supplier-payable-row"');

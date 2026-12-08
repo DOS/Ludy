@@ -12,7 +12,7 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { PaymentConfirm } from './supplier-payment-confirm.tsx';
 import { StepUpPrompt } from './two-factor.tsx';
-import { ErrorText } from './ui.tsx';
+import { ErrorText, Field, LoadError } from './ui.tsx';
 import { apiFetch, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { ApiError } from '../lib/errors.ts';
 import { useFormat } from '../i18n/provider.tsx';
@@ -61,7 +61,9 @@ export function PaymentCancel({ payment, name, onCancelled, defaultOpen = false 
       }}
     >
       <p className="text-xs text-subtle-foreground">{payment.exportedAt !== null ? t('cancelExportedHint') : t('cancelHint')}</p>
-      <Input autoFocus required aria-required="true" value={reason} maxLength={300} onChange={(e) => setReason(e.target.value)} aria-label={t('cancelReason')} placeholder={t('cancelReason')} data-testid="supplier-payment-cancel-reason" />
+      <Field label={t('cancelReason')}>
+        {(control) => <Input {...control} autoFocus required aria-required="true" value={reason} maxLength={300} onChange={(e) => setReason(e.target.value)} data-testid="supplier-payment-cancel-reason" />}
+      </Field>
       <div className="flex flex-wrap gap-2">
         <Button type="submit" size="sm" variant="destructive" loading={cancel.isPending} disabled={trimmed === ''} data-testid="supplier-payment-cancel-confirm">
           {t('cancelConfirm')}
@@ -103,6 +105,8 @@ export function SupplierPaymentsPanel({ names }: { names: ReadonlyMap<string, st
   // A stale row stays in the list for good, so one whose invoice was asked for again and approved or paid is not shown.
   const live = new Set((list.data ?? []).filter((p) => p.status === 'approved' || p.status === 'paid').map((p) => p.purchaseDocumentId));
   const stale = (list.data ?? []).filter((p) => p.status === 'stale' && !live.has(p.purchaseDocumentId));
+  // A list that could not be read is not an empty one: say so and offer the retry, so a person does not think nothing waits to be paid (DESIGN.md 5.3).
+  if (list.error && !list.data) return <LoadError error={list.error} refetch={() => list.refetch()} isFetching={list.isFetching} />;
   if (approved.length === 0 && stale.length === 0) return null;
   const staleNames = [...new Set(stale.map((p) => names.get(p.partyId) ?? ''))].filter(Boolean).join(', ');
   const stepUp = isStepUpRequired(download.error);
@@ -171,7 +175,7 @@ export function SupplierPaymentsPanel({ names }: { names: ReadonlyMap<string, st
             <>
               <Button
                 variant="outline"
-                disabled={download.isPending}
+                loading={download.isPending}
                 onClick={() => {
                   setReexport(true);
                   download.mutate(true);

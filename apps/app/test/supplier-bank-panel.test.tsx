@@ -85,10 +85,36 @@ describe('the bank accounts panel of a supplier', () => {
     expect(render(false)).not.toContain('data-testid="supplier-bank-erase"');
   });
 
+  it('writes the dates of accounts and changes as dd/mm/yyyy', () => {
+    const html = render(false);
+    expect(html).toContain('18/11/2026');
+    expect(html).toContain('01/10/2026');
+    expect(html).not.toMatch(/2026-1[01]-/);
+  });
+
+  it('says the list could not be read, with a retry, and does not show the empty message', () => {
+    setActiveLocale('vi');
+    cache.current.clear();
+    const key = ['supplierBank', 'list', { partyId: PARTY }];
+    cache.current.getQueryCache().build(cache.current, { queryKey: key }).setState({ status: 'error', error: new Error('Không tải được'), fetchStatus: 'idle', data: undefined });
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <SupplierBankPanel partyId={PARTY} canErase={false} />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(html).toContain('data-testid="load-error"');
+    expect(html).toContain('data-testid="load-error-retry"');
+    expect(html).not.toContain('Chưa có tài khoản ngân hàng nào.');
+  });
+
   it('says there is no account yet when the list is empty, and reads in English too', () => {
     expect(render(false, { accounts: [], changes: [] })).toContain('Chưa có tài khoản ngân hàng nào.');
     const en = render(true, list(), 'en');
-    expect(en).toContain('In use since 2026-11-18');
+    // Days read dd/mm/yyyy (DESIGN.md 5.5), never the stored yyyy-mm-dd.
+    expect(en).toContain('In use since 18/11/2026');
+    expect(en).not.toContain('2026-11-18');
     expect(en).toContain("Erase the supplier&#x27;s bank data");
     expect(en).not.toContain('Chưa có');
   });
