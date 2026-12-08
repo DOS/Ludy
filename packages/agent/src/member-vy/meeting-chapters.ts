@@ -7,7 +7,7 @@
 // database, names a table or command, or persists anything (the boundary test pins that).
 import { hasAutonomousActionDirective, hasPromptMarkupLeak, hasUngroundedMoneyOrScaleWords } from '../injection-guards.ts';
 import { privateText, revealPrivateText, type PrivateText } from '../private-text.ts';
-import { headingAddsName, nameGuard } from '../added-names.ts';
+import { headingAddsName, nameGuard, titleCaseUngrounded } from '../added-names.ts';
 import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glossary.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -113,8 +113,10 @@ export function checkChapters(raw: string, segments: readonly SummarySegment[], 
   const transcriptText = segments.map((s) => s.text).join('\n');
   const known = new Set(numbersIn(transcriptText));
   const transcriptHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(transcriptText);
-  // A name nobody said (#7144): the transcript, the speaker labels and the glossary are what a chapter may name; a heading in Title Case is not read (its capitals are style).
-  const addsName = nameGuard([transcriptText, ...segments.map((s) => s.speakerLabel), ...glossary], { prose: true, foldMarks: true, headingSeparators: true });
+  // A name nobody said (#7144): the transcript, the speaker labels and the glossary are what a chapter may name; a heading in Title Case or ALL CAPS is read word by word instead (#7500).
+  const nameSources = [transcriptText, ...segments.map((s) => s.speakerLabel), ...glossary];
+  const addsName = nameGuard(nameSources, { prose: true, foldMarks: true, headingSeparators: true });
+  const capsUngrounded = titleCaseUngrounded(nameSources, { prose: true, foldMarks: true });
   const bySecond = new Map<number, string>();
   let dropped = 0;
   for (const entry of root.chapters as unknown[]) {
@@ -140,6 +142,7 @@ export function checkChapters(raw: string, segments: readonly SummarySegment[], 
       digits >= 8 ||
       figures.some((n) => !known.has(n)) ||
       headingAddsName(addsName, title) ||
+      capsUngrounded(title) ||
       bySecond.has(second)
     ) {
       dropped += 1;
