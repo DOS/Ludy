@@ -18399,6 +18399,13 @@ export const vi = {
     taxCodeChange: 'Sửa',
     taxCodeSave: 'Lưu',
     taxCodeHint: 'Hóa đơn có người bán là mã số thuế này được ghi sổ như hóa đơn bán ra; các hóa đơn khác là hóa đơn mua vào.',
+    taxLookupSwitch: {
+      title: 'Tra cứu mã số thuế',
+      label: 'Bật tra cứu mã số thuế',
+      hint: 'Điền tên và địa chỉ của một công ty từ mã số thuế của nó, trên phiếu liên hệ, khi nhập danh bạ và ở mã số thuế của công ty bạn. Bạn luôn xem kết quả và chọn điền hay không.',
+      disclosure: 'Khi bật, mã số thuế bạn tra cứu được gửi tới một dịch vụ tra cứu bên ngoài. Không có dữ liệu nào khác được gửi. Mặc định tắt và bạn tắt lại được bất cứ lúc nào.',
+      saved: 'Đã lưu',
+    },
     vatFilingPeriod: 'Kỳ khai thuế GTGT',
     vatFilingUnset: 'Chưa chọn',
     vatFilingMonth: 'Theo tháng',
