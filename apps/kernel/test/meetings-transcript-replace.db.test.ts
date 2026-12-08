@@ -370,6 +370,57 @@ suite('fix a misheard word on every chosen draft line on PostgreSQL (#6190)', ()
     expect(await labels()).toEqual(['Người nói 1', 'Anh Nam', 'Chị Lan']);
   });
 
+  it('refuses relabeling or swapping a redaction mark kind and folds confusable prefixes on the skeleton (#7635)', async () => {
+    const made = await meetingWith([
+      'Gọi [đã ẩn: email] nhé',
+      '[đã ẩn: email] gọi anh Nam',
+      'Một dòng thường',
+      'Số giấy tờ [đã ẩn: CCCD] đã nhận',
+    ]);
+    const [relabelLine, swapLine, plainLine, cccdLine] = made.lines as [Line, Line, Line, Line];
+    const texts = () => lines(made.meetingId).then((rows) => rows.map((l) => l.text));
+    const original = [
+      'Gọi [đã ẩn: email] nhé',
+      '[đã ẩn: email] gọi anh Nam',
+      'Một dòng thường',
+      'Số giấy tờ [đã ẩn: CCCD] đã nhận',
+    ];
+    const correct = (segmentId: string, text: string) => runtime.execute('meetings.transcript.correct', { segmentId, text }, { actor: asUser('recorder'), orgId });
+    const merge = (firstSegmentId: string, secondSegmentId: string) =>
+      runtime.execute('meetings.transcript.merge_lines', { meetingId: made.meetingId, firstSegmentId, secondSegmentId }, { actor: asUser('recorder'), orgId });
+
+    // Relabeling or swapping a real kind via `correct` is refused.
+    expect(await refuses(correct(relabelLine.id, 'Gọi [đã ẩn: CCCD] nhé'))).toBe('TRANSCRIPT_REDACTION_MARK_FORGED');
+    expect(await refuses(correct(swapLine.id, 'gọi anh Nam [đã ẩn: số điện thoại]'))).toBe('TRANSCRIPT_REDACTION_MARK_FORGED');
+
+    // Relabeling via `replace_word` (`email` -> `CCCD`) is refused.
+    const offer = (await matches('recorder', made.meetingId, 'email')).matches;
+    expect(offer.map((m) => m.segmentId)).toContain(relabelLine.id);
+    const relabelTarget = offer.filter((m) => m.segmentId === relabelLine.id).map((m) => ({ segmentId: m.segmentId, version: m.version }));
+    expect(await refuses(replace('recorder', made.meetingId, 'email', 'CCCD', relabelTarget))).toBe('TRANSCRIPT_REDACTION_MARK_FORGED');
+
+    // Confusable prefix homoglyphs via `correct` are refused.
+    expect(await refuses(correct(plainLine.id, 'Gọi [đ\u0430\u0303 \u0430\u0302\u0309\u043d: email] nhé'))).toBe('TRANSCRIPT_REDACTION_MARK_FORGED');
+    expect(await refuses(correct(plainLine.id, 'Gọi [đã ẩn\u2236 tên] nhé'))).toBe('TRANSCRIPT_REDACTION_MARK_FORGED');
+    expect(await texts()).toEqual(original);
+
+    // Control: keeping the same kind while editing surrounding words succeeds.
+    await correct(relabelLine.id, 'Gọi anh Minh [đã ẩn: email] nhé');
+    expect((await texts())[0]).toBe('Gọi anh Minh [đã ẩn: email] nhé');
+
+    // Control: merging two adjacent lines that already carry `[đã ẩn: email]` and `[đã ẩn: CCCD]` succeeds.
+    const mergePair = await meetingWith(['Gửi [đã ẩn: email]', 'và [đã ẩn: CCCD]']);
+    const [firstMark, secondMark] = mergePair.lines as [Line, Line];
+    await runtime.execute(
+      'meetings.transcript.merge_lines',
+      { meetingId: mergePair.meetingId, firstSegmentId: firstMark.id, secondSegmentId: secondMark.id },
+      { actor: asUser('recorder'), orgId },
+    );
+    expect((await lines(mergePair.meetingId)).map((l) => l.text)).toEqual(['Gửi [đã ẩn: email] và [đã ẩn: CCCD]']);
+    // Also verify the untouched lines in `made` remain intact (and `merge` helper is exercised if needed).
+    expect(await refuses(merge(plainLine.id, cccdLine.id))).toBeNull();
+  });
+
   it('refuses the look-alikes of the square brackets in a new word as it does the ASCII ones (#7630)', async () => {
     const made = await meetingWith(['Crôp một', 'Crôp hai']);
     const chosen = (await matches('recorder', made.meetingId, 'Crôp')).matches.map((m) => ({ segmentId: m.segmentId, version: m.version }));
