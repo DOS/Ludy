@@ -270,6 +270,15 @@ const VN = 'Asia/Ho_Chi_Minh';
 /** The Vietnam calendar day (YYYY-MM-DD) of an ISO instant: a day a task is due is 00:00 there, which is the evening of the day before in UTC, so a plain slice of the instant is a day early. */
 export const vnDateOf = (iso: string): string => zonedDate(VN, Date.parse(iso));
 
+/**
+ * The owner a fact line names for an open item (#7315): the one the page shows, so a sentence of Vy's never names someone the page does not. The drafted name, unless the task has since moved to another
+ * seat holder (then no owner is named) or sits with a seat nobody holds (then the seat's title, as the page shows it). Empty when nobody is named.
+ */
+export const briefItemOwner = (item: { who: string; whoUserId: string | null; assigneeSeat: string | null; whoMoved?: boolean | undefined }): string => {
+  if (item.whoMoved === true) return '';
+  if (item.whoUserId === null && item.assigneeSeat !== null) return item.assigneeSeat;
+  return item.who;
+};
 /** The day an open item is due, as the page shows it and the model is given it: the live task's due day when it has one (it is what the task says now), else the day said in the meeting. */
 export const briefItemDue = (item: { due: string | null; whenDate: string | null }): string | null => (item.due !== null ? vnDateOf(item.due) : item.whenDate);
 const oneLine = (value: string, max: number): string => Array.from(value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').trim()).slice(0, max).join('');
@@ -291,7 +300,7 @@ export function briefLines(facts: BriefFacts): BriefLine[] {
     const source: BriefSource = { type: 'meeting', id: facts.previous.meetingId };
     for (const decision of facts.decisions) lines.push({ kind: 'decision', text: `Decision of the last meeting: ${oneLine(decision, TEXT_CHARS)}`, source });
     for (const item of facts.items) {
-      const owner = item.whoUserId !== null || item.who !== '' ? oneLine(item.who, 100) : '';
+      const owner = oneLine(briefItemOwner(item), 100);
       const parts = [
         item.assigned ? 'accepted as a task' : 'not given to anyone yet',
         ...(owner !== '' ? [`owner: ${owner}`] : []),

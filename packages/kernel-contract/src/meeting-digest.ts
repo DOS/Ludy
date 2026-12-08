@@ -8,7 +8,7 @@
 // This file holds the shapes and the pure numbering both sides use (the model call is in packages/agent, the card in apps/app). No model call, database or network access here.
 import { z } from 'zod';
 import { zAskStatus } from './meeting-ask.ts';
-import { BRIEF_SENTENCE_CHARS_MAX, BRIEF_SENTENCES_MAX, BRIEF_STATES, briefItemDue, vnDateOf } from './meeting-brief.ts';
+import { BRIEF_SENTENCE_CHARS_MAX, BRIEF_SENTENCES_MAX, BRIEF_STATES, briefItemDue, briefItemOwner, vnDateOf } from './meeting-brief.ts';
 import { zSeriesOpenItem } from './meetings.ts';
 import { zId } from './schemas.ts';
 
@@ -94,7 +94,7 @@ export function digestLines(facts: DigestFacts): DigestLine[] {
     const where = { meeting: flat(meeting.title, 120), date: vnDateOf(meeting.startedAt) };
     for (const decision of meeting.decisions) lines.push({ kind: 'decision', text: flat(decision, TEXT_CHARS), ...where, meetingId: meeting.meetingId });
     for (const item of meeting.items) {
-      const owner = item.whoUserId !== null || item.who !== '' ? flat(item.who, 100) : '';
+      const owner = flat(briefItemOwner(item), 100);
       const parts = [
         item.assigned ? 'accepted as a task' : 'not given to anyone yet',
         ...(owner !== '' ? [`owner: ${owner}`] : []),
