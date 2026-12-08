@@ -253,7 +253,7 @@ describe('BankFeedsCard for an owner or admin', () => {
     expect(new Set(ids).size).toBe(ids.length);
     expect(controlByLabel(html, en.bankFeeds.nameLabel)).toContain(`placeholder="${en.bankFeeds.namePlaceholder}"`);
     // The shared date field (dd/mm/yyyy), not the browser's own date input.
-    expect(controlByLabel(html, en.bankFeeds.feedFromLabel)).toContain('inputmode="numeric"');
+    expect(controlByLabel(html, en.bankFeeds.feedFromLabel)).toMatch(/inputmode="numeric"/i);
     expect(controlByLabel(html, en.bankFeeds.bankAccount)).toContain('<select');
     expect(controlByLabel(html, en.bankFeeds.legalEntity)).toContain('<select');
   });
