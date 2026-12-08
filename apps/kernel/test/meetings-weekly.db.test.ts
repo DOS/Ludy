@@ -153,11 +153,11 @@ suite("the opt-in weekly notice of the week's meetings (#4967)", () => {
     const registry = { commands: [...kernelCommands, ...meetingsCommands, trackedProbe], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] };
     runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(registry);
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registry);
-    for (const key of ['owner', 'rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3']) {
+    for (const key of ['owner', 'rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3', 'zoneset']) {
       users[key] = await upsertIdentity(createDb(appPool), { issuer: 'weekly', subject: key, email: `${key}@weekly.test`, name: key });
     }
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Tổng Kết Tuần')).orgId;
-    const members = ['rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3'];
+    const members = ['rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3', 'zoneset'];
     await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) SELECT $1, u, 'member' FROM unnest($2::uuid[]) u`, [orgId, members.map((m) => users[m])]);
     // ltd reads one legal entity only (the scope enter_context seals for a member whose only assignments name an entity), so an org-visible meeting is not theirs.
     const branch = (await sqlAdmin<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [orgId, users.owner])).rows[0]?.id;
@@ -199,6 +199,26 @@ suite("the opt-in weekly notice of the week's meetings (#4967)", () => {
     }
     expect(await get('lan')).toMatchObject({ enabled: false });
     expect(await refuses(runtime.execute('meetings.weekly.notice', { userId: users.lan, day: AT_DAY }, { actor: asUser('lan'), orgId }))).not.toBeNull();
+  });
+
+  it('keeps the zone as the database spells it and refuses one the sweep could never serve, saving nothing (#7338)', async () => {
+    const stored = async () => (await sqlAdmin<{ time_zone: string }>(`SELECT time_zone FROM ludy_meetings.weekly_notice WHERE org_id = $1 AND user_id = $2`, [orgId, users.zoneset])).rows;
+    // ICU takes any letter case; the sweep matches the database's list exactly: the save stores the database's spelling, so the notice is served.
+    expect(await set('zoneset', { enabled: true, timeZone: 'asia/ho_chi_minh' })).toMatchObject({ enabled: true, timeZone: ZONE });
+    expect(await stored()).toEqual([{ time_zone: ZONE }]);
+    expect(await set('zoneset', { enabled: true, timeZone: 'AMERICA/NEW_YORK' })).toMatchObject({ timeZone: 'America/New_York' });
+    expect(await set('zoneset', { enabled: true, timeZone: 'Europe/London' })).toMatchObject({ timeZone: 'Europe/London' });
+    expect(await stored()).toEqual([{ time_zone: 'Europe/London' }]);
+    // A name ICU lists and the database's tzdata does not: refused with its own code, and the earlier setting is left alone (the branch runs only when Node's ICU holds such a name).
+    const listed = new Set((await sqlAdmin<{ name: string }>(`SELECT name FROM pg_catalog.pg_timezone_names`)).rows.map((row) => row.name.toLowerCase()));
+    const unserved = Intl.supportedValuesOf('timeZone').find((name) => !listed.has(name.toLowerCase()));
+    if (unserved !== undefined) {
+      expect(await refuses(set('zoneset', { enabled: true, timeZone: unserved })), unserved).toBe('TIME_ZONE_NOT_SERVED');
+      expect(await stored()).toEqual([{ time_zone: 'Europe/London' }]);
+    }
+    // Turned off, nothing is stored either way.
+    await set('zoneset', { enabled: false });
+    expect(await stored()).toEqual([]);
   });
 
   it('says the same four numbers as the "this week" card, for a recorder, a reader, an owner and a member limited to one legal entity, and nothing to a member who reads nothing', async () => {
