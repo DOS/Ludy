@@ -7506,6 +7506,13 @@ export const en = {
       },
     },
     // Items running low and the reorder message (#2514).
+    leadTime: {
+      label: 'Days the suppliers take to deliver',
+      value: 'Suppliers deliver in {days, plural, one {# day} other {# days}}',
+      change: 'Change',
+      save: 'Save',
+      invalid: 'Enter a whole number of days from 1 to {max}.',
+    },
     low: {
       title: 'Running low',
       subtitle: "Items whose stock will not last the supplier's delivery time ({days, plural, one {# day} other {# days}}) at the pace of the last 8 weeks. The suggested quantity covers two delivery times of sales, and you can change it. The reorder message is only a draft: you read it, edit it and send it yourself.",

@@ -7507,6 +7507,13 @@ export const vi = {
       },
     },
     // Items running low and the reorder message (#2514).
+    leadTime: {
+      label: 'Số ngày nhà cung cấp giao hàng',
+      value: 'Nhà cung cấp giao hàng trong {days, plural, other {# ngày}}',
+      change: 'Đổi',
+      save: 'Lưu',
+      invalid: 'Nhập số ngày nguyên từ 1 đến {max}.',
+    },
     low: {
       title: 'Hàng sắp hết',
       subtitle: 'Các mặt hàng mà số còn lại không đủ bán cho thời gian nhà cung cấp giao hàng ({days, plural, other {# ngày}}), tính theo tốc độ bán 8 tuần gần nhất. Số lượng gợi ý đủ bán thêm hai chu kỳ giao hàng, bạn sửa được. Tin đặt hàng chỉ là bản nháp: bạn đọc, sửa rồi tự gửi.',
