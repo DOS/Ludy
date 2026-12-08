@@ -27,14 +27,18 @@ describe('the meeting page', () => {
     }
   });
 
-  it('hands the redaction epoch to the cards that read the meeting themselves (chapters, tracked words, the transcript)', () => {
+  it('hands the redaction epoch to the cards that read the meeting themselves (chapters, tracked words, adherence, notes, the transcript, the results)', () => {
     const source = readFileSync(new URL('../src/routes/meeting-detail.tsx', import.meta.url), 'utf8');
-    expect(source).toMatch(/<MeetingChapters\b[^>]*\bredactedEpoch=\{redactedEpoch\}/);
-    expect(source).toMatch(/<MeetingTrackerHits\b[^>]*\bredactedEpoch=\{redactedEpoch\}/);
-    // Only the transcript's own element: from its tag to the first self-closing `/>` on a line of its own, so a later `redactedEpoch` elsewhere on the page cannot satisfy the check.
-    const transcript = /<MeetingTranscript\b[\s\S]*?\n\s*\/>/.exec(source)?.[0] ?? '';
-    expect(transcript).not.toBe('');
-    expect(transcript).toMatch(/redaction=\{\{[\s\S]*?\bredactedEpoch\b[\s\S]*?\}\}/);
+    for (const component of ['MeetingChapters', 'MeetingTrackerHits', 'MeetingAdherence', 'MeetingNotes']) {
+      expect(source, `${component} gets the epoch`).toMatch(new RegExp(`<${component}\\b[^>]*\\bredactedEpoch=\\{redactedEpoch\\}`));
+    }
+    // The transcript and the results take it inside their `redaction` object. Only the component's own element is read: from its tag to the first self-closing `/>` on a line of its own, so a later `redactedEpoch`
+    // elsewhere on the page cannot satisfy the check.
+    for (const component of ['MeetingTranscript', 'MeetingResults']) {
+      const element = new RegExp(`<${component}\\b[\\s\\S]*?\\n\\s*\\/>`).exec(source)?.[0] ?? '';
+      expect(element, `${component} element found`).not.toBe('');
+      expect(element, `${component} gets the epoch`).toMatch(/redaction=\{\{[\s\S]*?\bredactedEpoch\b[\s\S]*?\}\}/);
+    }
   });
 
   it('reads a card key out of the source and reads a missing epoch as a missing epoch', () => {
