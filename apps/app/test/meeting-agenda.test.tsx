@@ -265,6 +265,24 @@ describe('UpcomingAgenda', () => {
     expect(describedTitles).toEqual(['Họp với khách A', 'Họp Zoom ngày mai']);
   });
 
+  it('offers the brief on the card of an upcoming event that is not recorded yet, opened on a click: nothing is read before it (#7314)', () => {
+    reset();
+    client.current.setQueryData(['meetings', 'agenda', 'list'], {
+      enabled: true,
+      events: [event({}), event({ id: 'a2', title: 'Họp Zoom ngày mai', startsAt: '2026-11-15T02:00:00.000Z', endsAt: '2026-11-15T03:00:00.000Z', meetingId: 'm9' })],
+    });
+    const html = renderToStaticMarkup(wrap(<UpcomingAgenda slug="acme" />));
+    const rows = html.match(/<tr\b[^>]*data-testid="meeting-upcoming-event"[^>]*>[\s\S]*?<\/tr>/g) ?? [];
+    expect(rows).toHaveLength(2);
+    // The unrecorded event has the entry, named by its title; the recorded one has it on the page of its meeting.
+    expect(rows[0]).toContain('data-testid="agenda-brief"');
+    expect(rows[0]).toContain(en.meetings.brief.show);
+    expect(rows[0]).toMatch(/aria-describedby="upcoming-event-a1"[^>]*aria-expanded="false"|aria-expanded="false"[^>]*aria-describedby="upcoming-event-a1"/);
+    expect(rows[1]).not.toContain('data-testid="agenda-brief"');
+    // Closed: the brief itself is not on the page, so the card read nothing.
+    expect(html).not.toContain('data-testid="meeting-brief"');
+  });
+
   it('handles empty, disabled with providers, disabled without providers (with and without hint), error, loading, and module-off states', () => {
     reset();
     client.current.setQueryData(['meetings', 'agenda', 'list'], { enabled: true, events: [] });

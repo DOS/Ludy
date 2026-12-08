@@ -16,6 +16,8 @@ export const zHrChatDeliveryStatus = z.enum(HR_CHAT_DELIVERY_STATUSES);
 
 export const HR_CHAT_CHANNELS_MAX = 10;
 export const HR_CHAT_LABEL_MAX = 80;
+export const HR_CHAT_QUIET_START_HOUR_VN = 21;
+export const HR_CHAT_QUIET_END_HOUR_VN = 7;
 
 export const HR_CHAT_SUMMARY_META_KEYS = [
   'event',
@@ -105,9 +107,17 @@ export function formatHrChatNotificationText(input: {
         ? input.lang === 'vi'
           ? 'Ludy HR: Thong bao thu nghiem ket noi kenh thanh cong'
           : 'Ludy HR: Test chat notification delivered'
-        : input.lang === 'vi'
-          ? 'Ludy HR: Ban co mot cap nhat moi can xem'
-          : 'Ludy HR: You have a new HR update';
+        : input.kind === 'attendance_reminder'
+          ? input.lang === 'vi'
+            ? 'Ludy HR: Nhac cham cong hom nay'
+            : 'Ludy HR: Attendance check-in/out reminder'
+          : input.kind === 'approval_digest'
+            ? input.lang === 'vi'
+              ? 'Ludy HR: Ban co don nhan su dang cho duyet'
+              : 'Ludy HR: Pending HR approvals awaiting review'
+            : input.lang === 'vi'
+              ? 'Ludy HR: Ban co mot cap nhat moi can xem'
+              : 'Ludy HR: You have a new HR update';
   const note =
     typeof input.summaryMeta.period === 'string' && input.summaryMeta.period.trim().length > 0
       ? ` (${input.summaryMeta.period.trim()})`
@@ -287,3 +297,24 @@ export interface HrChatDeliveryContextRow {
   status: HrChatDeliveryStatus;
   attempts: number;
 }
+
+export const zHrChatRemindersTrigger = z.strictObject({
+  atIso: z.string().datetime({ offset: true }).optional(),
+  workweek: z.enum(['mon_fri', 'mon_sat', 'all_days']).optional(),
+});
+export type HrChatRemindersTrigger = z.infer<typeof zHrChatRemindersTrigger>;
+
+export const zHrChatRemindersResult = z.strictObject({
+  dryRun: z.boolean(),
+  evaluatedAt: z.string(),
+  dateVn: z.string(),
+  quietHours: z.boolean(),
+  workday: z.boolean(),
+  attendanceCandidates: z.number().int().min(0),
+  attendanceQueued: z.number().int().min(0),
+  approvalDigestCandidates: z.number().int().min(0),
+  approvalDigestQueued: z.number().int().min(0),
+  deduplicated: z.number().int().min(0),
+  skippedNoChannel: z.number().int().min(0),
+});
+export type HrChatRemindersResult = z.infer<typeof zHrChatRemindersResult>;
