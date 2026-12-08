@@ -146,17 +146,12 @@ describe('QuoteMinutesCheck', () => {
       'en',
     );
     expect(cutEn).toContain('data-testid="quote-minutes-check-cut"');
-    expect(cutEn).toContain('4 decisions or action items of these meetings were');
-    const cutOneEn = render(
-      <QuoteMinutesCheckResult answer={{ state: 'none', errorCode: null, discrepancies: [], dropped: 0, cut: 1 }} meetingCount={1} slug="cong-ty-mau" />,
-      'en',
-    );
-    expect(cutOneEn).toContain('1 decision or action item of these meetings was');
+    expect(cutEn).toContain('Not read: 4');
     const cutVi = render(
       <QuoteMinutesCheckResult answer={{ state: 'none', errorCode: null, discrepancies: [], dropped: 0, cut: 4 }} meetingCount={2} slug="cong-ty-mau" />,
       'vi',
     );
-    expect(cutVi).toContain('Có 4 quyết định hoặc việc cần làm');
+    expect(cutVi).toContain('Chưa đọc: 4');
     expect(cutVi).not.toMatch(EM_OR_EN_DASH);
     expect(noneEn).not.toMatch(EM_OR_EN_DASH);
 
