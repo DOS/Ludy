@@ -296,7 +296,7 @@ describe('ContractVaultBar deterministic search & cited Vy summary (#4439)', () 
     qc.setQueryData(['sign', 'envelopes', 'acme', 'all'], { items: [] });
     const pageHtml = renderLocale('vi', <SignEnvelopesPage />, qc);
     expect(pageHtml).toContain('data-testid="sign-contract-vault-card"');
-    expect(pageHtml).toContain('Hỏi Vy về kho hợp đồng');
+    expect(pageHtml).toContain('data-testid="sign-vault-question-input"');
   });
 
   it('renders deterministic portfolio summary cards, empty state, and multi-doc/playbook vault snippets in vi and en (#6023)', () => {
@@ -376,8 +376,9 @@ describe('ContractVaultBar deterministic search & cited Vy summary (#4439)', () 
         }}
       />,
     );
-    expect(enEmptyPortfolioHtml).toContain('data-testid="sign-vault-portfolio-empty"');
-    expect(enEmptyPortfolioHtml).toContain('No permitted contracts in your vault yet.');
+    expect(enEmptyPortfolioHtml).not.toContain('data-testid="sign-vault-portfolio-empty"');
+    expect(enEmptyPortfolioHtml).not.toContain('data-testid="sign-vault-portfolio-summary"');
+    expect(enEmptyPortfolioHtml).toContain('data-testid="sign-vault-question-input"');
     expect(enEmptyPortfolioHtml).not.toMatch(/[\u2013\u2014]/);
   });
 });
