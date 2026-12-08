@@ -109,17 +109,16 @@ suite('Projects Wave 15F Slice 3: @Vy AI Custom Field Source Queries Security & 
     const viewer = await newPerson('viewer');
     const outsider = await newPerson('outsider');
 
-    const org = await createOrg(db, { name: 'Wave 15F S3 Org', slug: `w15f-s3-${randomUUID().slice(0, 8)}`, ownerId: owner.userId });
+    const org = await createOrg(rt, asUser(owner.userId), 'Wave 15F S3 Org');
     await inviteAndAccept(owner.userId, org.orgId, member.email, member.userId, 'member');
     await inviteAndAccept(owner.userId, org.orgId, viewer.email, viewer.userId, 'viewer');
     await inviteAndAccept(owner.userId, org.orgId, outsider.email, outsider.userId, 'member');
 
-    const proj = await exec<{ project: { id: string } }>(owner.userId, org.orgId, 'projects.project.create', {
+    const { projectId } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
       name: 'Dự án Agency Khách hàng',
       description: 'Theo dõi hợp đồng và bàn giao website.',
       visibility: 'org',
     });
-    const projectId = proj.project.id;
 
     // Create 3 custom fields: 1 filled, 1 empty, 1 archived
     const filledField = await exec<ProjectCustomFieldMutateResult>(owner.userId, org.orgId, 'projects.custom_field.create', {
@@ -146,13 +145,12 @@ suite('Projects Wave 15F Slice 3: @Vy AI Custom Field Source Queries Security & 
     });
 
     // Create a task with assigneePositionId: null and fill only filledField
-    const createdTask = await exec<{ task: { id: string } }>(owner.userId, org.orgId, 'projects.task.create', {
+    const { taskId } = await exec<{ projectId: string; taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
       projectId,
       title: 'Chốt hợp đồng 25.000.000 VND',
       description: 'Hạn bàn giao 2026-12-30',
       assigneePositionId: null,
     });
-    const taskId = createdTask.task.id;
 
     await exec(owner.userId, org.orgId, 'projects.task.set_custom_field', {
       projectId,
@@ -196,32 +194,32 @@ suite('Projects Wave 15F Slice 3: @Vy AI Custom Field Source Queries Security & 
     expect(schemaSource.recentTaskTitles).toContain('Chốt hợp đồng 25.000.000 VND');
 
     // 4. #2604 private project isolation: outsider member denied 404 on both source queries
-    const privProj = await exec<{ project: { id: string } }>(owner.userId, org.orgId, 'projects.project.create', {
+    const { projectId: privProjectId } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
       name: 'Dự án nội bộ bí mật',
       visibility: 'private',
     });
-    const privTask = await exec<{ task: { id: string } }>(owner.userId, org.orgId, 'projects.task.create', {
-      projectId: privProj.project.id,
+    const { taskId: privTaskId } = await exec<{ projectId: string; taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
+      projectId: privProjectId,
       title: 'Việc bí mật',
       assigneePositionId: null,
     });
     await expect(
-      query(outsider.userId, org.orgId, 'projects.custom_field.ai_schema_source', { projectId: privProj.project.id }),
+      query(outsider.userId, org.orgId, 'projects.custom_field.ai_schema_source', { projectId: privProjectId }),
     ).rejects.toMatchObject({ status: 404 });
     await expect(
       query(outsider.userId, org.orgId, 'projects.custom_field.ai_fill_source', {
-        projectId: privProj.project.id,
-        taskId: privTask.task.id,
+        projectId: privProjectId,
+        taskId: privTaskId,
       }),
     ).rejects.toMatchObject({ status: 404 });
 
-    // 5. Archived project rejected 400 on both source queries
+    // 5. Archived project rejected 409 (PROJECT_ARCHIVED) on both source queries
     await exec(owner.userId, org.orgId, 'projects.project.archive', { projectId });
     await expect(
       query(owner.userId, org.orgId, 'projects.custom_field.ai_schema_source', { projectId }),
-    ).rejects.toMatchObject({ status: 400 });
+    ).rejects.toMatchObject({ code: 'PROJECT_ARCHIVED', status: 409 });
     await expect(
       query(owner.userId, org.orgId, 'projects.custom_field.ai_fill_source', { projectId, taskId }),
-    ).rejects.toMatchObject({ status: 400 });
+    ).rejects.toMatchObject({ code: 'PROJECT_ARCHIVED', status: 409 });
   });
 });

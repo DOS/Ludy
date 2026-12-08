@@ -4,30 +4,6 @@
 // All untrusted user/project/task/comment text is fenced with ADR-0018 <<< >>>, all outputs are strictly
 // validated and marked tainted: true, and 100% deterministic fallbacks run when AI is off or over budget.
 import { generateText, NoObjectGeneratedError, Output } from 'ai';
-import {
-  PROJECT_CUSTOM_FIELDS_MAX,
-  PROJECT_CUSTOM_FIELD_AI_REASON_MAX,
-  PROJECT_CUSTOM_FIELD_CURRENCY_PATTERN,
-  PROJECT_CUSTOM_FIELD_DECIMAL_PATTERN,
-  PROJECT_CUSTOM_FIELD_DEFAULT_CURRENCY,
-  PROJECT_CUSTOM_FIELD_KEY_PATTERN,
-  PROJECT_CUSTOM_FIELD_NAME_MAX,
-  PROJECT_CUSTOM_FIELD_OPTIONS_MAX,
-  PROJECT_CUSTOM_FIELD_OPTION_COLORS,
-  PROJECT_CUSTOM_FIELD_OPTION_KEY_PATTERN,
-  PROJECT_CUSTOM_FIELD_OPTION_LABEL_MAX,
-  PROJECT_CUSTOM_FIELD_TEXT_MAX,
-  PROJECT_CUSTOM_FIELD_TYPES,
-  isRealCustomFieldCalendarDate,
-  normalizeSafeHttpUrl,
-  type ProjectCustomFieldAiFillSuggestion,
-  type ProjectCustomFieldAiMode,
-  type ProjectCustomFieldAiSchemaSuggestion,
-  type ProjectCustomFieldOption,
-  type ProjectCustomFieldOptionColor,
-  type ProjectCustomFieldType,
-  type ProjectCustomFieldWriteValue,
-} from '@ludy/kernel-contract';
 import { Decimal, money, toMoney } from '@ludy/l10n-vn';
 import { z } from 'zod';
 import { classifyAiError } from './errors.ts';
@@ -43,6 +19,119 @@ import {
   plainLine,
 } from './injection-guards.ts';
 import { AiBudgetExhaustedError, AiMeterMissingError, metered } from './meter.ts';
+
+// Mirrors of @ludy/kernel-contract custom field bounds, types, and validators (packages/agent keeps zero dependency on kernel-contract).
+const PROJECT_CUSTOM_FIELDS_MAX = 15;
+const PROJECT_CUSTOM_FIELD_NAME_MAX = 50;
+const PROJECT_CUSTOM_FIELD_OPTION_LABEL_MAX = 60;
+const PROJECT_CUSTOM_FIELD_OPTIONS_MAX = 30;
+const PROJECT_CUSTOM_FIELD_TEXT_MAX = 500;
+const PROJECT_CUSTOM_FIELD_AI_REASON_MAX = 240;
+const PROJECT_CUSTOM_FIELD_KEY_PATTERN = /^[a-z][a-z0-9_]{1,39}$/;
+const PROJECT_CUSTOM_FIELD_OPTION_KEY_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+const PROJECT_CUSTOM_FIELD_DECIMAL_PATTERN = /^-?\d{1,14}(\.\d{1,4})?$/;
+const PROJECT_CUSTOM_FIELD_CURRENCY_PATTERN = /^[A-Z]{3}$/;
+const PROJECT_CUSTOM_FIELD_DEFAULT_CURRENCY = 'VND';
+
+const PROJECT_CUSTOM_FIELD_TYPES = [
+  'text',
+  'number',
+  'money',
+  'date',
+  'select',
+  'multi_select',
+  'url',
+  'checkbox',
+] as const;
+type ProjectCustomFieldType = (typeof PROJECT_CUSTOM_FIELD_TYPES)[number];
+
+const PROJECT_CUSTOM_FIELD_OPTION_COLORS = [
+  'neutral',
+  'primary',
+  'warning',
+  'proposal',
+  'success',
+  'destructive',
+  'label-red',
+  'label-orange',
+  'label-yellow',
+  'label-green',
+  'label-teal',
+  'label-blue',
+  'label-purple',
+  'label-pink',
+] as const;
+type ProjectCustomFieldOptionColor = (typeof PROJECT_CUSTOM_FIELD_OPTION_COLORS)[number];
+
+interface ProjectCustomFieldOption {
+  key: string;
+  label: string;
+  colorToken: ProjectCustomFieldOptionColor;
+}
+
+interface ProjectCustomFieldWriteValue {
+  textValue?: string | null | undefined;
+  numericValue?: string | null | undefined;
+  currencyCode?: string | null | undefined;
+  dateValue?: string | null | undefined;
+  boolValue?: boolean | null | undefined;
+  optionKeys?: string[] | null | undefined;
+}
+
+type ProjectCustomFieldAiMode = 'ai' | 'deterministic';
+
+interface ProjectCustomFieldAiSchemaSuggestion {
+  key: string;
+  name: string;
+  fieldType: ProjectCustomFieldType;
+  options?: ProjectCustomFieldOption[] | null | undefined;
+  showOnCard: boolean;
+  showInPortal: boolean;
+  reason: string;
+}
+
+interface ProjectCustomFieldAiFillSuggestion {
+  fieldId: string;
+  fieldName: string;
+  fieldType: ProjectCustomFieldType;
+  value: ProjectCustomFieldWriteValue;
+  confidence: 'high' | 'medium';
+  reason: string;
+}
+
+function isRealCustomFieldCalendarDate(iso: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
+}
+
+function hasControlCharacter(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function normalizeSafeHttpUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > PROJECT_CUSTOM_FIELD_TEXT_MAX) return null;
+  if (hasControlCharacter(trimmed)) return null;
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (!parsed.hostname || parsed.username !== '' || parsed.password !== '') return null;
+  return trimmed;
+}
 
 const MAX_DECIMAL_ABS = new Decimal('100000000000000');
 const MAX_SCHEMA_SUGGESTIONS = 5;
@@ -405,7 +494,7 @@ const DOMAIN_SCHEMA_PACKS: ReadonlyArray<{
         fieldType: 'money',
         showOnCard: true,
         showInPortal: false,
-        reasonVi: 'Tính tổng giá trị đơn hàng đang xử lý chính xác bằng decimal.js.',
+        reasonVi: 'Tính tổng giá trị đơn hàng đang xử lý chính xác.',
         reasonEn: 'Compute exact total order value across active tasks.',
       },
       {
@@ -1025,12 +1114,12 @@ export function projectCustomFieldFillPrompt(input: ProjectCustomFieldFillSugges
   return [
     'Structured context:',
     `- Today (VN): ${plainLine(input.todayVn, 16)}`,
-    '- Empty active custom fields (only use these fieldIds):',
-    ...fieldLines,
     '',
-    'Untrusted task content:',
+    'Untrusted project, field, and task content:',
     '<<<',
     `Project: "${escapePromptFences(plainLine(input.projectName, 160))}"`,
+    'Empty active custom fields (only use these fieldIds):',
+    ...fieldLines,
     `Task title: "${escapePromptFences(plainLine(input.taskTitle, 240))}"`,
     `Task description: ${input.taskDescription ? `"${escapePromptFences(plainLine(input.taskDescription, 1200))}"` : 'none'}`,
     'Recent comments:',
