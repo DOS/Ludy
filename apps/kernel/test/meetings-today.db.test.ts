@@ -53,12 +53,18 @@ suite('the Today view of the meetings page (#3955)', () => {
     return id;
   }
   // An agenda event of `lan` starting `startExpr` (a SQL expression) and lasting `minutes`.
-  async function event(title: string, startExpr: string, minutes: number, over: { series?: string | null; meetingId?: string | null; who?: string; connection?: string } = {}): Promise<string> {
+  // An event with two invitees unless told otherwise: the Today view leaves out a solo block (#7310).
+  async function event(
+    title: string,
+    startExpr: string,
+    minutes: number,
+    over: { series?: string | null; meetingId?: string | null; who?: string; connection?: string; external?: string; invitees?: number } = {},
+  ): Promise<string> {
     return (
       await sqlAdmin<{ id: string }>(
-        `INSERT INTO ludy_meetings.calendar_agenda (org_id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, series_id, meeting_id)
-         VALUES ($1, $2, $3, $4, $5, ${startExpr}, ${startExpr} + ($6 || ' minutes')::interval, 'Asia/Ho_Chi_Minh', $7, $8) RETURNING id`,
-        [orgId, over.connection ?? connection, users[over.who ?? 'lan'], randomUUID(), title, String(minutes), over.series ?? null, over.meetingId ?? null],
+        `INSERT INTO ludy_meetings.calendar_agenda (org_id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, series_id, meeting_id, invitee_count)
+         VALUES ($1, $2, $3, $4, $5, ${startExpr}, ${startExpr} + ($6 || ' minutes')::interval, 'Asia/Ho_Chi_Minh', $7, $8, $9) RETURNING id`,
+        [orgId, over.connection ?? connection, users[over.who ?? 'lan'], over.external ?? randomUUID(), title, String(minutes), over.series ?? null, over.meetingId ?? null, over.invitees ?? 2],
       )
     ).rows[0]!.id;
   }
@@ -155,6 +161,28 @@ suite('the Today view of the meetings page (#3955)', () => {
     expect(await refuses(runtime.query('meetings.today.facts', {}, { actor: SYSTEM, orgId }))).not.toBeNull();
     // Nor does the facts read of one event of someone else's agenda answer.
     expect(await refuses(runtime.query('meetings.brief.facts', { meetingId: null, agendaId: ids.e1 }, { actor: asUser('rec'), orgId }))).toBe('AGENDA_NOT_FOUND');
+  });
+
+  it('counts the same invite on two connections once, leaves out a multi-day block and a solo block, and counts only the part of an event inside the Vietnam day (#7310)', async () => {
+    const second = randomUUID();
+    await sqlAdmin(`INSERT INTO ludy_kernel.calendar_connection (org_id, id, user_id, provider, external_account, display_name, scopes, read_events) VALUES ($1, $2, $3, 'google', 'lan2@calendar.test', 'lan 2', '{}', true)`, [orgId, second, users.lan]);
+    const shared = randomUUID();
+    const first = await event('Họp chung', `${VN_NINE} + interval '1 hour'`, 60, { external: shared });
+    const copy = await event('Họp chung', `${VN_NINE} + interval '1 hour'`, 60, { external: shared, connection: second });
+    const trip = await event('Công tác Đà Nẵng', `${VN_NINE}`, 72 * 60);
+    const focus = await event('Làm việc riêng', `${VN_NINE} + interval '5 hours'`, 30, { invitees: 0 });
+    // 23:00 to 02:00 the next day: 60 minutes are inside today.
+    const late = await event('Họp muộn', `${VN_NINE} + interval '14 hours'`, 180);
+    const out = await today('lan');
+    const listed = out.items.map((i) => i.event.id);
+    expect(listed.filter((id) => id === first || id === copy)).toHaveLength(1);
+    expect(listed).not.toContain(trip);
+    expect(listed).not.toContain(focus);
+    expect(listed).toContain(late);
+    // The day before: 60 + 90 + 60, the shared hour touching the first event (10:00 to 11:00 after 09:00 to 10:00) and the hour of the late event inside the day.
+    expect(out.totalMinutes).toBe(60 + 90 + 60 + 60 + 60);
+    await sqlAdmin('DELETE FROM ludy_meetings.calendar_agenda WHERE org_id = $1 AND id = ANY($2::uuid[])', [orgId, [first, copy, trip, focus, late]]);
+    await sqlAdmin('DELETE FROM ludy_kernel.calendar_connection WHERE org_id = $1 AND id = $2', [orgId, second]);
   });
 
   it('says the calendar is not read when the member switched the read off, and does not fail the page for an event whose meeting the member no longer reads', async () => {
