@@ -21327,6 +21327,7 @@ export const vi = {
         set_custom_field: 'Cập nhật trường tùy chỉnh',
         create_subtasks_from_template: 'Tạo việc con',
         move_to_next_cycle: 'Chuyển sang chu kỳ kế tiếp',
+        create_task: 'Tạo công việc',
         notify_member: 'Thông báo thành viên',
         emit_webhook: 'Gửi webhook HTTPS',
         wake_mcp_agent: 'Đánh thức tác nhân MCP (chỉ ID)',
