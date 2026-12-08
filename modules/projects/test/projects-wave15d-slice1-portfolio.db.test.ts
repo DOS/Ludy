@@ -119,11 +119,7 @@ suite('Projects Pro Wave 15D Slice 1: Goal Portfolio Visibility & Per-Link Break
   it('batches aligned Goal badges on project list, filters by goalId, respects OFF state and private RLS', async () => {
     const owner = await newPerson('owner-port');
     const outsider = await newPerson('member-out');
-    const org = await createOrg(db, {
-      name: 'Portfolio Co',
-      slug: `portfolio-co-${randomUUID().slice(0, 6)}`,
-      ownerUserId: owner.userId,
-    });
+    const org = await createOrg(rt, asUser(owner.userId), 'Portfolio Co');
     await inviteAndAccept(owner.userId, org.orgId, outsider.email, outsider.userId, 'member');
 
     const projA = await exec<{ id: string }>(owner.userId, org.orgId, 'projects.project.create', {
@@ -219,11 +215,7 @@ suite('Projects Pro Wave 15D Slice 1: Goal Portfolio Visibility & Per-Link Break
 
   it('computes per-link doneCount, totalCount, overdueCount, and decimal progressPct for tasks and milestones', async () => {
     const owner = await newPerson('owner-brk');
-    const org = await createOrg(db, {
-      name: 'Breakdown Co',
-      slug: `breakdown-co-${randomUUID().slice(0, 6)}`,
-      ownerUserId: owner.userId,
-    });
+    const org = await createOrg(rt, asUser(owner.userId), 'Breakdown Co');
     await exec<ProjectSettingsResult>(owner.userId, org.orgId, 'projects.settings.goals_toggle', { enabled: true });
 
     const proj = await exec<{ id: string }>(owner.userId, org.orgId, 'projects.project.create', {
@@ -330,11 +322,7 @@ suite('Projects Pro Wave 15D Slice 1: Goal Portfolio Visibility & Per-Link Break
 
   it('filters project board by goalId (project-level vs milestone-level) and includes aligned goals in weekly_status_source', async () => {
     const owner = await newPerson('owner-board');
-    const org = await createOrg(db, {
-      name: 'Board Goal Co',
-      slug: `board-goal-co-${randomUUID().slice(0, 6)}`,
-      ownerUserId: owner.userId,
-    });
+    const org = await createOrg(rt, asUser(owner.userId), 'Board Goal Co');
 
     const proj = await exec<{ id: string }>(owner.userId, org.orgId, 'projects.project.create', {
       name: 'Core Platform',

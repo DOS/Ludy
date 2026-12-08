@@ -2821,7 +2821,7 @@ export function ProjectDetailView({
         labels={board.labels ?? []}
         milestones={board.milestones ?? []}
         customFields={board.customFields ?? []}
-        goalsEnabled={goalsEnabled}
+        goalsEnabled={board.goalsEnabled === true}
         projectGoals={project.goals ?? []}
         open={editingTask !== null}
         onOpenChange={(next) => {

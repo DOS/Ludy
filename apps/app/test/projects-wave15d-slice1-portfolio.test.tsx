@@ -91,6 +91,23 @@ vi.mock('../src/i18n/provider.tsx', () => ({
   useLocaleSetting: () => ({ locale: 'vi', setLocale: () => undefined }),
 }));
 
+// FormPanel portals to document.body, which renderToStaticMarkup does not emit; render its body inline for SSR assertions.
+vi.mock('../src/components/form-panel.tsx', () => ({
+  FormPanel: ({
+    testId,
+    title,
+    children,
+  }: {
+    testId?: string;
+    title: string;
+    children: ReactNode;
+  }) => (
+    <div data-testid={testId} aria-label={title}>
+      {children}
+    </div>
+  ),
+}));
+
 const {
   GoalQuarterPicker,
   ProjectGoalLinksBreakdown,
