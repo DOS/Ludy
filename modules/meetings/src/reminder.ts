@@ -4,14 +4,16 @@
 // day (packages/kernel-contract/src/meeting-reminder.ts), and the person hands it to the customer's reply box in Hộp thư, edits it and presses that box's own Send.
 //
 // "Open" and "overdue" are the rules of the morning notice and the series' open items, read the same way: an item is open when it has no task or its task is todo, in progress, waiting or in review
-// (openItemsOf, in the caller's own context: a task the caller may not read has no visible status and the item stays open); the due day is the task's due day in Vietnam when it has one, else the day the
-// item was parsed to; it is overdue when that day is before today in Vietnam. The rows are read under row security (a published item is read by the readers of its meeting), so a caller who does not
+// (the series card's read, in the caller's own context); the due day is the task's due day in Vietnam when it has one, else the day the
+// item was parsed to; it is overdue when that day is before today in Vietnam. An item whose task the caller cannot read (a private project they are not part of) has no status the caller can see and the task
+// may be done, so no reminder is offered for it: the reminder ends in a message to a customer, and a chase for finished work is worse than a missed one (#7503; the counts of the digest and the weekly notice
+// keep counting such an item as open, #7458). The rows are read under row security (a published item is read by the readers of its meeting), so a caller who does not
 // read the meeting gets MEETING_NOT_FOUND and no title. A sensitive read: it returns item text, so it leaves an audit row naming the meeting and never the text.
 import { REMINDER_ITEMS_MAX, zAskEmpty, zMeetingRef, zReminderOverdueItems, type AskStatus, type ReminderOverdueItems } from '@ludy/kernel-contract';
 import { defineQuery } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
 import { vnDay } from './retention.ts';
-import { openItemsOf } from './series.ts';
+import { seriesCardItemsOf } from './series.ts';
 import { ROLES, openMeeting, userOf } from './transcript.ts';
 
 export const reminderOverdueItems = defineQuery({
@@ -24,7 +26,9 @@ export const reminderOverdueItems = defineQuery({
     userOf(ctx.actor);
     await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
     const today = vnDay(new Date());
-    const items = (await openItemsOf(ctx.trx, ctx.orgId, input.meetingId)).flatMap((item) => {
+    const read = await seriesCardItemsOf(ctx.trx, ctx.orgId, input.meetingId);
+    const items = read.items.flatMap((item) => {
+      if (item.taskHidden === true) return [];
       const dueOn = item.due !== null ? vnDay(new Date(item.due)) : item.whenDate;
       return dueOn !== null && dueOn < today ? [{ itemId: item.id, title: item.title, dueOn }] : [];
     });
