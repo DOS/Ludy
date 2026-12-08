@@ -91,10 +91,10 @@ suite('the opt-in morning notice of the day\'s meetings (#3955)', () => {
     const registry = { commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] };
     runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(registry);
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registry);
-    for (const key of ['owner', 'lan', 'nam', 'quiet', 'muted', 'odd', 'gone', 'busy', 'twin', 'pa', 'pb', 'pc', 'pd', 'racer', 'win', 'push_ok', 'push_muted', 'push_gone', 'push_off', 'push_fail']) users[key] = await upsertIdentity(createDb(appPool), { issuer: 'morning', subject: key, email: `${key}@morning.test`, name: key });
+    for (const key of ['owner', 'lan', 'nam', 'quiet', 'muted', 'odd', 'gone', 'busy', 'twin', 'pa', 'pb', 'pc', 'pd', 'racer', 'push_ok', 'push_muted', 'push_gone', 'push_off', 'push_fail', 'zoner', 'win']) users[key] = await upsertIdentity(createDb(appPool), { issuer: 'morning', subject: key, email: `${key}@morning.test`, name: key });
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Buổi Sáng')).orgId;
     await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member'), ($1, $6, 'member'), ($1, $7, 'member'), ($1, $8, 'member')`, [orgId, users.lan, users.nam, users.quiet, users.muted, users.odd, users.gone, users.busy]);
-    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) SELECT $1, u, 'member' FROM unnest($2::uuid[]) u`, [orgId, [users.twin, users.pa, users.pb, users.pc, users.pd, users.racer, users.win, users.push_ok, users.push_muted, users.push_gone, users.push_off, users.push_fail]]);
+    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) SELECT $1, u, 'member' FROM unnest($2::uuid[]) u`, [orgId, [users.twin, users.pa, users.pb, users.pc, users.pd, users.racer, users.push_ok, users.push_muted, users.push_gone, users.push_off, users.push_fail, users.zoner, users.win]]);
   }, 300_000);
 
   afterAll(async () => {
@@ -181,6 +181,27 @@ suite('the opt-in morning notice of the day\'s meetings (#3955)', () => {
     expect(await worker.execute('meetings.morning.notice', { userId: users.lan, day: now.day }, { actor: SYSTEM, orgId })).toEqual({ notified: false, mailed: false });
     expect(await notices('lan')).toHaveLength(1);
     expect(await mails()).toHaveLength(1);
+  });
+
+  it('keeps the zone as the database spells it and refuses one the sweep could never serve, saving nothing (#7312)', async () => {
+    const stored = async () => (await sqlAdmin<{ time_zone: string }>(`SELECT time_zone FROM ludy_meetings.morning_notice WHERE org_id = $1 AND user_id = $2`, [orgId, users.zoner])).rows;
+    // ICU takes any letter case; the sweep matches the database's list exactly: the save stores the database's spelling, so the notice is served.
+    expect(await set('zoner', { enabled: true, timeZone: 'asia/ho_chi_minh' })).toMatchObject({ enabled: true, timeZone: ZONE });
+    expect(await stored()).toEqual([{ time_zone: ZONE }]);
+    expect(await set('zoner', { enabled: true, timeZone: 'AMERICA/NEW_YORK' })).toMatchObject({ timeZone: 'America/New_York' });
+    expect(await set('zoner', { enabled: true, timeZone: 'Europe/London' })).toMatchObject({ timeZone: 'Europe/London' });
+    expect(await stored()).toEqual([{ time_zone: 'Europe/London' }]);
+    // A name ICU knows and the database's tzdata does not (a zone renamed or added after the database image's): refused with its own code, and the earlier setting is left alone.
+    const listed = new Set((await sqlAdmin<{ name: string }>(`SELECT name FROM pg_catalog.pg_timezone_names`)).rows.map((row) => row.name.toLowerCase()));
+    const unserved = Intl.supportedValuesOf('timeZone').find((name) => !listed.has(name.toLowerCase()));
+    // The database image and Node may carry the same tzdata, then there is no such name to try; the choice itself is covered by servedZone's unit test.
+    if (unserved !== undefined) {
+      expect(await refuses(set('zoner', { enabled: true, timeZone: unserved })), unserved).toBe('TIME_ZONE_NOT_SERVED');
+      expect(await stored()).toEqual([{ time_zone: 'Europe/London' }]);
+    }
+    // Turned off, the zone is not looked up: nothing is stored either way.
+    await set('zoner', { enabled: false });
+    expect(await stored()).toEqual([]);
   });
 
   it('sends nothing before the chosen time, nothing on a day with no meeting, nothing to a member who muted the kind or turned it off, and nothing for a zone the database does not know', async () => {

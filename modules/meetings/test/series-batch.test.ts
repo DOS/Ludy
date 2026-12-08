@@ -102,6 +102,7 @@ describe('openItemsOfBatch (#6546)', () => {
         assigneeSeat: 'Sales',
         when: 'thứ sáu',
         whenDate: null,
+        whoMoved: true,
         assigned: true,
         taskStatus: 'todo',
         due: '2026-12-01T00:00:00.000Z',
@@ -114,12 +115,33 @@ describe('openItemsOfBatch (#6546)', () => {
         assigneeSeat: null,
         when: 'thứ sáu',
         whenDate: '2026-12-05',
+        whoMoved: false,
         assigned: false,
         taskStatus: null,
         due: null,
       },
     ]);
     expect(map.get(m2)).toHaveLength(SERIES_ITEMS_MAX);
+  });
+
+  // #7315: the drafted name no longer says who has the task when its seat is held by someone other than the person the item was parsed to (or by anyone when nobody was parsed).
+  it('marks an item whose task moved to another seat holder, and only that one', async () => {
+    const m = '00000000-0000-4000-8000-000000000003';
+    const fake = makeFakeTrx([
+      row(m, 'moved', { seat_holder: 'u-nam', who_parsed: 'u-lan' }),
+      row(m, 'moved-unparsed', { seat_holder: 'u-nam', who_parsed: null }),
+      row(m, 'same-person', { seat_holder: 'u-lan', who_parsed: 'u-lan' }),
+      row(m, 'vacant-seat', { seat_title: 'Sales', seat_holder: null, who_parsed: 'u-lan' }),
+      row(m, 'no-seat', { seat_holder: null, who_parsed: null }),
+    ]);
+    const items = (await openItemsOfBatch(fake.trx, 'org-1', [m])).get(m) ?? [];
+    expect(items.map((i) => [i.id, i.whoMoved])).toEqual([
+      ['moved', true],
+      ['moved-unparsed', true],
+      ['same-person', false],
+      ['vacant-seat', false],
+      ['no-seat', false],
+    ]);
   });
 
   it('delegates openItemsOf to the same batch query', async () => {

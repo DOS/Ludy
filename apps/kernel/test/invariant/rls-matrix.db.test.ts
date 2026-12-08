@@ -155,6 +155,10 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // #7360 (Marketplace stock write-back, Build 14e-1, step 0; Refs #2525): SKU listing mapping and digest-bound stock push batch/items. Lands before their tables.
+  'ludy_finance.marketplace_stock_listing',
+  'ludy_finance.marketplace_stock_push_batch',
+  'ludy_finance.marketplace_stock_push_item',
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
   // #7042 (Optional lot and expiry tracking, Build 14d; Refs #2525): ludy_finance.stock_lot graduated to active RLS checks in Step 1.
@@ -427,6 +431,9 @@ const MEMBER_VY_UNREACHED = new Map<string, ReadonlyArray<'update' | 'delete'>>(
   ['ludy_finance.einvoice_series', ['update', 'delete']],
   ['ludy_finance.marketplace_column_check', ['update', 'delete']],
   ['ludy_finance.marketplace_connection', ['update', 'delete']],
+  ['ludy_finance.marketplace_stock_listing', ['update']],
+  ['ludy_finance.marketplace_stock_push_batch', ['update']],
+  ['ludy_finance.marketplace_stock_push_item', ['update']],
   ['ludy_finance.misa_amis_connection', ['update', 'delete']],
   ['ludy_finance.misa_amis_match', ['delete']],
   ['ludy_finance.misa_amis_match_check', ['update']],
@@ -3048,6 +3055,108 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: party, kind: 'organization', name: `RLS matrix platform ${tag()}` } }],
         row: { org_id: o.id, id: randomUUID(), platform: `p${marketplacePartySeq++}`, party_id: party },
+      };
+    },
+  },
+  // #7360 (Marketplace stock write-back, Build 14e-1, step 0; Refs #2525): per-connection SKU listing mapping linking a Ludy stock_item
+  // (and optional warehouse) to a platform item/SKU pair with a non-negative safety buffer. Takes the org's default legal entity via trigger;
+  // owners, admins and members insert and update (column grant, no delete), viewers read only. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.marketplace_stock_listing': {
+    update: { set: 'safety_buffer = safety_buffer' },
+    make: (o) => {
+      const provider = `marketplace_s${marketplaceSeq++}`;
+      const channel = { ...channelConnectionRow(o), provider };
+      const connection = { org_id: o.id, id: randomUUID(), channel_connection_id: channel.id, provider, platform: 'shopee' };
+      const item = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: channel },
+          { table: 'ludy_finance.marketplace_connection', values: connection },
+          { table: 'ludy_finance.stock_item', values: { org_id: o.id, id: item, code: stockCode(), name: 'RLS matrix', unit: 'cái', stock_account: '156' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          connection_id: connection.id,
+          item_id: item,
+          platform_item_id: `ITEM-${tag()}`,
+          platform_sku_id: `SKU-${tag()}`,
+        },
+      };
+    },
+  },
+  // #7360 (Marketplace stock write-back, Build 14e-1, step 0; Refs #2525): digest-bound stock write-back batch queued for a marketplace connection.
+  // Takes the org's default legal entity via trigger; owners/admins and worker system context insert and update status/counters (column grant, no delete),
+  // viewers read only. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.marketplace_stock_push_batch': {
+    update: { set: 'status = status' },
+    make: (o) => {
+      const provider = `marketplace_s${marketplaceSeq++}`;
+      const channel = { ...channelConnectionRow(o), provider };
+      const connection = { org_id: o.id, id: randomUUID(), channel_connection_id: channel.id, provider, platform: 'shopee' };
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: channel },
+          { table: 'ludy_finance.marketplace_connection', values: connection },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          connection_id: connection.id,
+          batch_digest: hex64(),
+          status: 'queued',
+          total_items: 1,
+          requested_by: o.owner,
+        },
+      };
+    },
+  },
+  // #7360 (Marketplace stock write-back, Build 14e-1, step 0; Refs #2525): per-listing item row inside a marketplace stock push batch.
+  // Takes the org's default legal entity via trigger; owners/admins and worker system context insert and update delivery state (column grant, no delete),
+  // viewers read only. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.marketplace_stock_push_item': {
+    update: { set: 'status = status' },
+    make: (o) => {
+      const provider = `marketplace_s${marketplaceSeq++}`;
+      const channel = { ...channelConnectionRow(o), provider };
+      const connection = { org_id: o.id, id: randomUUID(), channel_connection_id: channel.id, provider, platform: 'shopee' };
+      const item = randomUUID();
+      const listing = {
+        org_id: o.id,
+        id: randomUUID(),
+        connection_id: connection.id,
+        item_id: item,
+        platform_item_id: `ITEM-${tag()}`,
+        platform_sku_id: `SKU-${tag()}`,
+      };
+      const batch = {
+        org_id: o.id,
+        id: randomUUID(),
+        connection_id: connection.id,
+        batch_digest: hex64(),
+        status: 'queued',
+        total_items: 1,
+        requested_by: o.owner,
+      };
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: channel },
+          { table: 'ludy_finance.marketplace_connection', values: connection },
+          { table: 'ludy_finance.stock_item', values: { org_id: o.id, id: item, code: stockCode(), name: 'RLS matrix', unit: 'cái', stock_account: '156' } },
+          { table: 'ludy_finance.marketplace_stock_listing', values: listing },
+          { table: 'ludy_finance.marketplace_stock_push_batch', values: batch },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          batch_id: batch.id,
+          listing_id: listing.id,
+          item_id: item,
+          expected_on_hand: '10',
+          safety_buffer: 2,
+          pushed_quantity: 8,
+          status: 'queued',
+        },
       };
     },
   },
