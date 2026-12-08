@@ -132,7 +132,7 @@ jobs:
 
   # The database tests run one file at a time (fileParallelism: false) and took 17 minutes in one job (#1041). Two
   # files take 44% of that (finance-search on 50,000 documents, about 260 s; archive, about 150 s), so they run in a
-  # job of their own and every other file in ten shards, each job on its own PostgreSQL. A renamed heavy file fails the
+  # job of their own and every other file in fourteen shards, each job on its own PostgreSQL. A renamed heavy file fails the
   # heavy job (no test files found) until this list follows it.
   # The shards are balanced by measured file time (tools/ci/db-shards.mjs, times in tools/ci/db-test-times.json), not by
   # file name as vitest's --shard does: the two name-based halves ran 13 and 19 minutes against the 20-minute timeout
@@ -142,8 +142,8 @@ jobs:
   db:
     name: Database tests (${{ matrix.part.name }})
     runs-on: ubuntu-latest
-    # Ten balanced shards (#3756, #5833) keep every job well under the 30-minute limit: with eight, a shard ran 22 to 25
-    # minutes in a normal run and a slow runner cancelled it at 30 with every test passing. The limit stays 30.
+    # Fourteen balanced shards (#3756, #5833, #7352) keep every job well under the 30-minute limit: with ten, shards ran 27 to
+    # 30 minutes as M3 tests landed and a slow runner cancelled a job at 30 minutes. The limit stays 30.
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -152,35 +152,47 @@ jobs:
           - name: heavy files
             shard: ''
             exclude: ''
-          - name: shard 1 of 10
+          - name: shard 1 of 14
             shard: '1'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
-          - name: shard 2 of 10
+          - name: shard 2 of 14
             shard: '2'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
-          - name: shard 3 of 10
+          - name: shard 3 of 14
             shard: '3'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
-          - name: shard 4 of 10
+          - name: shard 4 of 14
             shard: '4'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
-          - name: shard 5 of 10
+          - name: shard 5 of 14
             shard: '5'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
-          - name: shard 6 of 10
+          - name: shard 6 of 14
             shard: '6'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
-          - name: shard 7 of 10
+          - name: shard 7 of 14
             shard: '7'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
-          - name: shard 8 of 10
+          - name: shard 8 of 14
             shard: '8'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
-          - name: shard 9 of 10
+          - name: shard 9 of 14
             shard: '9'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
-          - name: shard 10 of 10
+          - name: shard 10 of 14
             shard: '10'
+            exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
+          - name: shard 11 of 14
+            shard: '11'
+            exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
+          - name: shard 12 of 14
+            shard: '12'
+            exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
+          - name: shard 13 of 14
+            shard: '13'
+            exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
+          - name: shard 14 of 14
+            shard: '14'
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
     services:
       postgres:

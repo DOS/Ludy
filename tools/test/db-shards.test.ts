@@ -76,7 +76,7 @@ describe('database test shards', () => {
   it('reads the per-file times from the vitest output of a job, with or without a log prefix and colours', () => {
     const log = [
       '2026-12-02T03:35:48.3960955Z  ✓  db  apps/kernel/test/meetings.db.test.ts (49 tests) 16845ms',
-      'Database tests (shard 1 of 10)\tRun\t2026-12-02T03:36:00.0Z \u001b[32m ✓ \u001b[39m db  packages/db/test/a.db.test.ts (3 tests) 1250ms',
+      'Database tests (shard 1 of 14)\tRun\t2026-12-02T03:36:00.0Z \u001b[32m ✓ \u001b[39m db  packages/db/test/a.db.test.ts (3 tests) 1250ms',
       '2026-12-02T03:59:17.0978658Z  ↓  db  packages/db/test/supabase.db.test.ts (3 tests | 3 skipped)',
       '2026-12-02T03:59:18.0Z  ✗  db  packages/db/test/failed.db.test.ts (2 tests | 1 failed) 900ms',
       '2026-12-02T03:59:19.0Z  ✓  unit  packages/db/test/other.test.ts (4 tests) 20ms',
