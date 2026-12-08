@@ -630,4 +630,25 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     // The page of the kind lists the same meetings through the generic query.
     expect((await query<MeetingOfTarget[]>('other', 'meetings.link.by_target', { kind: 'project', targetId: project })).map((r) => r.meetingId)).toEqual([shared]);
   });
+
+  it('lists a meeting with no start time under the day it was made, and leaves out one past its text day, on the card and on the page of the kind (#7515, #7516)', async () => {
+    const project = (await exec<{ projectId: string }>('recorder', 'projects.project.create', { name: 'Dự án ngày họp', visibility: 'org' })).projectId;
+    const live = await meeting('recorder', 'Họp còn hạn', 'org');
+    const undated = await meeting('recorder', 'Họp chưa có giờ bắt đầu', 'org');
+    const expired = await meeting('recorder', 'Họp quá hạn lưu văn bản', 'org');
+    for (const m of [live, undated, expired]) await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'project', targetId: project });
+    // One meeting has no start time, so its day is the day it was made; another is past its text day, which the nightly job has not run for.
+    await admin((c) => c.query("UPDATE ludy_meetings.meeting SET started_at = NULL, created_at = '2026-03-04T05:06:07Z' WHERE org_id = $1 AND id = $2", [orgId, undated]));
+    await admin((c) => c.query('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2', [orgId, expired]));
+    const card = await query<ProjectMeeting[]>('recorder', 'meetings.link.project_card', { projectId: project });
+    // The newest first, the undated one with its creation day (never without a day), and no row, no title of the expired one.
+    expect(card.map((r) => r.meetingId)).toEqual([live, undated]);
+    expect(card[1]).toMatchObject({ title: 'Họp chưa có giờ bắt đầu', startedAt: '2026-03-04T05:06:07.000Z' });
+    expect(card[0]!.startedAt).toEqual(expect.any(String));
+    expect(JSON.stringify(card)).not.toContain('quá hạn');
+    // The page of the kind leaves the expired meeting out the same way.
+    const page = await query<MeetingOfTarget[]>('recorder', 'meetings.link.by_target', { kind: 'project', targetId: project });
+    expect(page.map((r) => r.meetingId)).toEqual([live, undated]);
+    expect(JSON.stringify(page)).not.toContain('quá hạn');
+  });
 });

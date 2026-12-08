@@ -137,14 +137,14 @@ describe('chapters', () => {
     expect(out.dropped).toBe(1);
   });
 
-  it('a heading in Title Case is not read, a heading in sentence case is, even a short one with a name', () => {
+  it('a heading in Title Case is read word by word, a heading in sentence case by its capitals, even a short one with a name', () => {
     const out = chapters([
       { title: 'Họp Về Kế Hoạch Bán Hàng', startSecond: 30 },
       { title: 'Họp với Hùng', startSecond: 60 },
     ]);
     expect(out.chapters.map((c) => c.title)).toEqual(['Họp Về Kế Hoạch Bán Hàng']);
-    // English Title Case of two words, as a model writes headings in English, is not a name either.
-    expect(chapters([{ title: 'Opening Remarks', startSecond: 0 }]).chapters).toHaveLength(1);
+    // English Title Case of two words is held to the sources too (#7500): "Opening Remarks" is said nowhere here, so it is dropped.
+    expect(() => chapters([{ title: 'Opening Remarks', startSecond: 0 }])).toThrow();
   });
 
   it('a dash between two parts of a heading starts a new part', () => {

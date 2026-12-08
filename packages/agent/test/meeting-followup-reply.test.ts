@@ -134,6 +134,63 @@ describe('checkFollowupReply (#6299)', () => {
     expect(res.answer.items[0]).toEqual({ n: 1, status: 'confirmed', r: 1, quote: 'Mục hợp đồng bản cuối OK rồi' });
   });
 
+  it('drops confirmed and disputed entries when the cited reply did not carry that item and omits itemNumbers from the prompt (#7508)', async () => {
+    const scopedReplies = [
+      {
+        address: 'lan@example.test',
+        receivedAt: '2026-12-03T10:00:00.000Z',
+        text: 'Mục hợp đồng bản cuối OK rồi. Lịch giao hàng đợt 1 OK nhé. Phụ lục giá chưa ổn đâu.',
+        itemNumbers: [2],
+      },
+      {
+        address: 'minh@example.test',
+        receivedAt: '2026-12-04T10:00:00.000Z',
+        text: 'Mục hợp đồng bản cuối OK rồi. Lịch giao hàng đợt 1 dời sang tuần sau nhé.',
+        itemNumbers: [1, 2],
+      },
+    ];
+    const droppedOut = checkFollowupReply(
+      JSON.stringify({
+        items: [
+          { n: 1, status: 'confirmed', r: 1, quote: 'Mục hợp đồng bản cuối OK rồi.' },
+          { n: 2, status: 'confirmed', r: 1, quote: 'Lịch giao hàng đợt 1 OK nhé.' },
+          { n: 3, status: 'disputed', r: 1, quote: 'Phụ lục giá chưa ổn đâu.' },
+        ],
+      }),
+      items,
+      scopedReplies,
+    );
+    expect(droppedOut.dropped).toBe(2);
+    expect(droppedOut.items).toEqual([
+      { n: 1, status: 'no_word', r: null, quote: null },
+      { n: 2, status: 'confirmed', r: 1, quote: 'Lịch giao hàng đợt 1 OK nhé.' },
+      { n: 3, status: 'no_word', r: null, quote: null },
+    ]);
+
+    const captured: { prompt: ModelPrompt | null } = { prompt: null };
+    const keptOut = await checkMeetingFollowupReplies(
+      { language: 'vi', items, replies: scopedReplies },
+      portsWith(
+        JSON.stringify({
+          items: [
+            { n: 1, status: 'confirmed', r: 2, quote: 'Mục hợp đồng bản cuối OK rồi.' },
+            { n: 2, status: 'disputed', r: 2, quote: 'Lịch giao hàng đợt 1 dời sang tuần sau nhé.' },
+          ],
+        }),
+        (p) => {
+          captured.prompt = p;
+        },
+      ),
+    );
+    expect(captured.prompt?.user).not.toContain('itemNumbers');
+    expect(keptOut.answer.dropped).toBe(0);
+    expect(keptOut.answer.items).toEqual([
+      { n: 1, status: 'confirmed', r: 2, quote: 'Mục hợp đồng bản cuối OK rồi.' },
+      { n: 2, status: 'disputed', r: 2, quote: 'Lịch giao hàng đợt 1 dời sang tuần sau nhé.' },
+      { n: 3, status: 'no_word', r: null, quote: null },
+    ]);
+  });
+
   it('throws FOLLOWUP_REPLY_NOTHING when items or replies are empty', async () => {
     await expect(checkMeetingFollowupReplies({ language: 'vi', items: [], replies }, portsWith('{}'))).rejects.toMatchObject({
       code: 'FOLLOWUP_REPLY_NOTHING',
