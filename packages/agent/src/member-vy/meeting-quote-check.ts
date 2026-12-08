@@ -14,6 +14,7 @@ import {
   hasStealthControls,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
+import { nameGuard } from './added-names.ts';
 import { hasBareLink } from './meeting-ask.ts';
 import { statesDoneAction } from './meeting-decision-conflict.ts';
 import { FollowupNoteError, assertGroundedPlainText, cleanFollowupNoteBody } from './meeting-followup-note.ts';
@@ -371,6 +372,9 @@ function buildGroundingSourceLines(quoteSourceLines: readonly string[], refEntry
     .filter((part) => part.trim() !== '');
 }
 
+// The words the prompt itself puts around the data ("Decision", "Action item", "Meeting held on", "Minutes", "Quote") and their Vietnamese: an explanation may echo them, so they are never "a name nobody gave".
+const QUOTE_CHECK_PROMPT_WORDS = 'Decision Action item Meeting Minutes Quote Valid until Terms Notes Line Total Subtotal Quyết định Việc cần làm Cuộc họp Biên bản Báo giá Hiệu lực Điều khoản Ghi chú Dòng Tổng';
+
 function isCleanWhy(rawWhy: unknown, sourceLines: readonly string[], longRawToGrouped: ReadonlyMap<string, string>): string | null {
   if (typeof rawWhy !== 'string') return null;
   if (hasStealthControls(rawWhy) || hasPromptMarkupLeak(rawWhy)) return null;
@@ -393,6 +397,8 @@ function isCleanWhy(rawWhy: unknown, sourceLines: readonly string[], longRawToGr
   if (!quotesGrounded(why, sourceLines)) return null;
   if (!numberWordsGrounded(why, joinedSource)) return null;
   if (!dayWordsGrounded(why, joinedSource)) return null;
+  // A name nobody gave (#7144): the quote's own lines, the cited line and its meta lines are what the explanation may name.
+  if (nameGuard([joinedSource, QUOTE_CHECK_PROMPT_WORDS], { prose: true, foldMarks: true })(why)) return null;
   return why;
 }
 
