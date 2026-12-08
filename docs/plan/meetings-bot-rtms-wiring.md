@@ -91,3 +91,60 @@ Each behind the flags, each its own PR. The org purge needs no change: the new c
 - **`BOT_AGENT_SECRET`:** a secret the operator sets on the API and the bot service (Ludy Cloud: the owner, through the runbook). A person provides it; no agent does.
 - **Q3, Q4, Q6, Q7, Q8** (the pending owner questions on the bot, including the lawyer's answer on the in-call notice, #62) stay as they are: they do not block this code, and they block turning the bot on.
 - **Owner call, only if the fallback is ever needed:** whether the Zoom meeting number may be held in a definer-only column until the match.
+
+## Addendum, 2026-12-08: what the owner's answers to Q9 and Q10 change, and who reviews the slices left
+
+Added by w1 on the Meetings PO's instruction (docs only; no slice is changed by it). Q9 and Q10 are still open with the owner, and nothing below assumes an answer: each branch says what to build under it. Slices 2 and 3 (the ring, the end, the doorbell) are merged (#7142, #7146); the rest are listed in the table at the end.
+
+### Q9: the launch route and the ninth ADR-0047 exception
+
+Q9 holds two things the owner decides together, because the second follows from the first. **9a:** the bot container holds one deployment secret, `BOT_AGENT_SECRET`, which loosens the ADR-0052 line "no secrets but a short-lived grant". **9b:** `bot_rtms_launch_claim` returns `zoom_uuid text`, `stream_id text` and `server_urls text[]`, which the `ludy_meetings` definer-return rule (`apps/kernel/test/invariant/meetings-readers.db.test.ts`, owner-locked exceptions) refuses, so it needs a named ninth exception.
+
+**If the owner says yes to both (this note's design, section 4).** Build it as written, with the Meetings PO's conditions on the PR #7113 review:
+- The route `POST /api/bot/launch` is off with the bot flags and reachable only from the bot's network: an edge check on the source address, or a separate listener, not the secret alone.
+- The secret is compared in constant time as a hash and never appears in a log or a config dump.
+- One call returns at most one grant. The route is rate limited, and its audit row names the session id only.
+- The exception is registered in the invariant fixtures first (the two-step rule) as exactly one function with exactly those three columns, granted to the API login only.
+- The agent loop (slice 5) polls the route; more replicas mean more concurrent meetings, and an idle replica asks for work, so no scheduler is needed.
+
+**If the owner says no to 9a (no secret in the container).** A pull route has nothing to authenticate with, so the container cannot ask. The other shape is a push: the doorbell mints the grant itself and hands it to the bot.
+- The doorbell already holds the notice's uuid, stream id and addresses in memory when it rings. So `bot_rtms_ring` takes the hash of a fresh grant and, in the same statement that binds the session, replaces `grant_hash` (only while the session is `waiting` and unlaunched, which also sets `rtms_launched_at`). It returns the session's `meeting_id uuid` and `expires_at timestamptz` and no text, so **no ninth exception is needed** (uuid and timestamptz are allowed scalars; the slice's CI proves it).
+- The kernel then calls the bot service over the compose network with the grant in the request body. The bot needs a small listener open only to that network, and an inbound surface on a container that has none today. A forged call would carry a grant the kernel never minted, which the exchange refuses.
+- Costs, said plainly: the kernel must know which replica is free (compose service name resolves to one at a time, so concurrent meetings need an explicit pool), a push that fails is lost and the session lapses at its expiry (fail closed, as for a lost ring), and the container's listener is new attack surface the pull design avoids.
+- Recommendation under this answer: build the push with one replica first, behind the flags, and keep the launch route and the secret out of the code entirely.
+
+**If the owner says yes to 9a and no to 9b.** The pull route needs the text columns, so this combination is not buildable as designed. The push branch above is then the way, with the secret unused. Recommendation: say so to the owner, not build a workaround (for example returning the three values through a different type or a sealed column, which would only hide the same exception from the rule).
+
+**My recommendation to the owner:** yes to both. The pull agent self-balances across replicas and holds only a secret that fetches a grant for a stream Zoom already announced; the exception is one function, one login, three named columns, and is the smaller change to the one rule we keep. Without an answer, slices 1 (registry), 2, 3a and 4 go on and the launch route (slice 3b) and the agent (slice 5) wait.
+
+### Q10: a digits-only Zoom meeting number column
+
+Today the join address is read into a capture key and never stored (ADR-0052). Zoom's REST start and stop take the numeric meeting number (nine to eleven digits, `ZoomRtmsClient`). The question is whether `bot_session` may hold that number from start until the session ends. Slice 4's decision A (the REST start runs in the API process right after the commit, the number only in memory) works with either answer; the answers differ for the stop, for a retry, and for the fallback in section 1.
+
+**If the owner says yes.** Add `bot_session.rtms_meeting_number text`, `CHECK (rtms_meeting_number ~ '^[0-9]{9,11}$')`, with the table's rules unchanged: definer-only, no grant to any login role, never read by a reader, never in an error, a log or an audit row, never the join URL, the passcode or a host name.
+- Set by the start path in the same transaction as the stamp, cleared by every end path (`meetings.bot.stop`, `bot_rtms_end`, `meetings.bot.stream_ended`, the expiry sweep). The meeting's purge already cascades.
+- What it buys: the start can be a durable worker job that retries and survives an API restart; `meetings.bot.stop` can always tell Zoom to end the stream; and the meeting-read fallback of section 1 (uuid to number) becomes buildable if the live run shows `operator_id` is not what the note assumes.
+- The migration is a protected path and reverses an ADR line, so it needs the owner's answer on record before it merges.
+
+**If the owner says no.** Nothing is stored; build slice 4 as decision A says and accept three limits:
+- **Stop after the stream is bound:** the session then holds `rtms_meeting_uuid`, so the stop can use it, if Zoom's `PATCH /live_meetings/{id}/rtms_app/status` takes a uuid. That is **unverified** (the client takes a number only); confirm it on the first live run (#6084) before relying on it. If it does not, the stop is the token kill alone: the bot gets 401 within 15 seconds and no audio is kept, but Zoom may keep an unattended stream open until the meeting ends, which participants can see in Zoom and which is billed (Q7).
+- **Stop before the stream is bound, or a start that did not reach Zoom:** a stop in that window cannot reach Zoom; a later `rtms_started` finds no waiting session and is dropped, but the stream may already be open at Zoom. The same lapse limit as the lost ring.
+- **No retry across a restart:** an API restart between the commit and the REST call loses the start; the session lapses at its expiry and the recorder starts again (fails closed).
+- The fallback in section 1 stays unbuilt and the "never stored" line stands.
+
+**My recommendation to the owner:** no for now. The stop is covered by the uuid (once confirmed) and the token kill, the flags are off, and no live Zoom exists yet (#6084), so nothing is lost by waiting. Ask again only if the live run shows an orphaned stream or a wrong `operator_id`; the yes branch is then one small migration. If the Meetings PO needs durable retries for the pilot, that is the case for yes.
+
+### The slices left: protected paths and reviewers
+
+"Line PO" is the Meetings PO's independent security review of a protected-path PR (a fresh-context flagship reviewer, never the session that wrote the change). "Shared core" is the Platform PO's review of the files named, under `docs/product-owner-config.md#shared-core-review`. Slice numbers are the list above.
+
+| Slice | Content | Protected paths it touches | Reviews | Waits for |
+| --- | --- | --- | --- | --- |
+| 1, step 1 (#7148, draft) | pre-register `bot_rtms_request(uuid)` in `PENDING_EXEMPT` | `apps/kernel/test/invariant/` (invariant suite) | line PO. Only adds a two-step pending entry for the line's own function, so no shared-core review | nothing |
+| 4 (migration) | `bot_rtms_request` definer and, only if Q10 is yes, `rtms_meeting_number` | `supabase/migrations/`; the invariant suite again when the entry moves from pending to exempt | line PO. Not shared core, provided it creates nothing in `ludy_kernel` and changes none of another line's tables | #7148 merged first (two-step rule); the column part waits for Q10 |
+| 4 (code) | `meetings.bot.start` stamps then the API process calls Zoom; stop path | `modules/meetings/src/bot.ts` and `apps/kernel/src/zoom-rtms-*.ts` are not protected paths; any `http.ts` change is | line PO review as for any module change; `http.ts` only if touched (shared core) | slice 4 migration |
+| 3b (launch claim and route, pull design) | `bot_rtms_launch_claim`, `rtms_launched_at`, `POST /api/bot/launch`, `BOT_AGENT_SECRET` | `supabase/migrations/`; `apps/kernel/src/http.ts` (HTTP edge); the invariant fixtures (`meetings-readers.db.test.ts` and the definer-return fixtures) | line PO, and the **Platform PO's shared-core review** of `http.ts` and of the exception (it loosens a rule) | **Q9 yes to both**; step 0 registry PR first |
+| 3b (push design) | `bot_rtms_ring` takes a grant hash, binds and regrants in one statement | `supabase/migrations/` (a new migration, as an applied file is never edited), the invariant suite (the ring's signature changes) | line PO; shared core only if the bot's call path touches `http.ts` | **Q9 no to 9a** |
+| 5 | `apps/bot` agent loop, compose service, runbook | none by path unless a `package.json` changes (then protected, line PO) | line PO; Platform PO only for a `tools/deploy/**` change | slice 3b for the pull design; Q9 either way |
+
+Every code slice stays behind `MEETINGS_BOT` and `MEETINGS_BOT_ZOOM_RTMS`, both `off` by default, and each is its own PR with the issue's claim kept by w3 (the Meetings PO assigns the slices).

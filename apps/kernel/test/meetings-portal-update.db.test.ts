@@ -498,4 +498,37 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
       expect(linked.rows[0]?.source_meeting_id).toBe(otherMeetingId);
     }
   });
+
+  it('a draft cannot be linked to a meeting its writer cannot read: a deleted meeting, another member\'s private meeting and an unknown id are refused, an own or org-wide meeting is accepted (#7203)', async () => {
+    const proj = await exec<{ projectId: string }>('member', 'projects.project.create', { name: 'Dự án Liên kết Họp', visibility: 'org' });
+    const link = await createPortalLink('member', proj.projectId, 'Cổng liên kết họp');
+    const save = (sourceMeetingId: string) =>
+      exec<ProjectPortalUpdateMutateResult>('member', 'projects.portal.update.save_draft', {
+        portalLinkId: link.link.id,
+        title: 'Cập nhật CANARY-LIEN-KET',
+        bodyMd: 'Nội dung CANARY-LIEN-KET lấy từ cuộc họp.',
+        aiAssisted: true,
+        sourceMeetingId,
+      });
+    const own = await seedMeeting({ title: 'Họp của tôi' });
+    const orgWide = await seedMeeting({ title: 'Họp cả công ty', recorder: 'otherMember', visibility: 'org' });
+    const privateOfOther = await seedMeeting({ title: 'Họp riêng của người khác', recorder: 'otherMember', visibility: 'attendees' });
+    const gone = await seedMeeting({ title: 'Họp sắp xóa' });
+
+    expect((await save(own)).update.status).toBe('draft');
+    expect((await save(orgWide)).update.status).toBe('draft');
+
+    // A meeting the writer cannot read, or that does not exist, is refused as the meeting is: the same answer for each, nothing saved.
+    const count = async () =>
+      Number(
+        (await sqlAdmin<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_projects.portal_update WHERE org_id = $1 AND portal_link_id = $2`, [orgId, link.link.id])).rows[0]?.n ?? '0',
+      );
+    const before = await count();
+    expect(await refuses(save(privateOfOther))).toBe('MEETING_NOT_FOUND');
+    expect(await refuses(save(randomUUID()))).toBe('MEETING_NOT_FOUND');
+    // A draft made after its meeting was deleted would keep its text for good: the save is refused.
+    await exec('member', 'meetings.meeting.delete', { meetingId: gone });
+    expect(await refuses(save(gone))).toBe('MEETING_NOT_FOUND');
+    expect(await count()).toBe(before);
+  });
 });

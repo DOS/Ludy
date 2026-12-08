@@ -26,6 +26,7 @@ import {
   type WeeklyState,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { servedZoneOf } from './morning.ts';
 import { ROLES, userOf } from './transcript.ts';
 
 // The mail's subject, one line, fixed: no title and no count.
@@ -76,14 +77,24 @@ export const weeklySet = defineCommand({
       .forKeyShare()
       .executeTakeFirst();
     if (member === undefined) throw new DomainError('FORBIDDEN', 403, 'Bạn không còn là thành viên của tổ chức này');
+    // The zone is kept as the database spells it, or the save is refused with a reason: the sweep keeps only a name pg_timezone_names lists exactly, so a zone saved in another letter case, or one the database does not know,
+    // would be saved, shown as saved, and never send anything (#7338, as the morning notice, #7312).
+    const timeZone = await servedZoneOf(ctx.trx, input.timeZone);
+    if (timeZone === null) {
+      throw new DomainError(
+        'TIME_ZONE_NOT_SERVED',
+        422,
+        `Hệ thống chưa gửi được thông báo theo múi giờ "${input.timeZone}" của thiết bị bạn nên chưa bật thông báo; hãy đặt múi giờ thiết bị về múi giờ thông dụng gần bạn rồi thử lại`,
+      );
+    }
     await ctx.trx
       .insertInto('ludy_meetings.weekly_notice')
-      .values({ org_id: ctx.orgId, user_id: userId, send_minute: input.minute, time_zone: input.timeZone, language: input.language })
-      .onConflict((oc) => oc.columns(['org_id', 'user_id']).doUpdateSet({ send_minute: input.minute, time_zone: input.timeZone, language: input.language, updated_at: new Date() }))
+      .values({ org_id: ctx.orgId, user_id: userId, send_minute: input.minute, time_zone: timeZone, language: input.language })
+      .onConflict((oc) => oc.columns(['org_id', 'user_id']).doUpdateSet({ send_minute: input.minute, time_zone: timeZone, language: input.language, updated_at: new Date() }))
       .execute();
     // The minute and the language, never the zone's name beside the member: an audit row names the setting, not where the member is.
     ctx.audit({ enabled: true, minute: input.minute, language: input.language });
-    return zWeeklyState.parse({ enabled: true, minute: input.minute, timeZone: input.timeZone, language: input.language });
+    return zWeeklyState.parse({ enabled: true, minute: input.minute, timeZone, language: input.language });
   },
 });
 

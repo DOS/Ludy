@@ -11,12 +11,12 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { cn } from '@ludy/ui/lib/utils';
+import { PlatformBrandIcon } from './platform-brand-icon.tsx';
 import { ErrorText } from './ui.tsx';
 import { client, errorMessage, queryClient } from '../lib/api.ts';
 import { providerName } from '../lib/social.ts';
 import {
   INBOX_OPT_IN_PROVIDERS,
-  VIETNAM_PRIORITY,
   needsFocusedStep,
   orderVietnamFirst,
   type ConnectPlatformId,
@@ -45,27 +45,6 @@ export type EnabledPlatforms = {
   sandbox: boolean;
 };
 
-const MONOGRAMS: Readonly<Record<string, string>> = {
-  facebook_page: 'FB',
-  zalo_oa: 'ZO',
-  instagram: 'IG',
-  threads: 'TH',
-  whatsapp: 'WA',
-  telegram: 'TG',
-  linkedin: 'in',
-  linkedin_page: 'in',
-  youtube: 'YT',
-  tiktok: 'TT',
-  x: 'X',
-  google_business: 'GB',
-  pinterest: 'P',
-  bluesky: 'BS',
-  mastodon: 'M',
-  wordpress: 'WP',
-  discord: 'DC',
-  sandbox: '★',
-};
-
 const TAGLINE_KEYS = [
   'facebook_page',
   'zalo_oa',
@@ -91,20 +70,7 @@ type TaglineKey = (typeof TAGLINE_KEYS)[number];
 const TAGLINE_KEY_SET: ReadonlySet<string> = new Set(TAGLINE_KEYS);
 
 export function PlatformBadge({ provider, size = 'md' }: { provider: string; size?: 'sm' | 'md' }) {
-  const isPrimary = VIETNAM_PRIORITY.includes(provider);
-  const label = MONOGRAMS[provider] ?? provider.slice(0, 2).toUpperCase();
-  return (
-    <span
-      aria-hidden="true"
-      className={cn(
-        'inline-flex shrink-0 items-center justify-center rounded-full font-semibold tracking-tight',
-        size === 'sm' ? 'size-8 text-xs' : 'size-10 text-sm',
-        isPrimary ? 'bg-primary/10 text-primary' : 'bg-muted text-foreground',
-      )}
-    >
-      {label}
-    </span>
-  );
+  return <PlatformBrandIcon provider={provider} size={size} />;
 }
 
 function platformLists(enabled: EnabledPlatforms): { primary: ConnectPlatformId[]; other: ManualPlatformId[] } {

@@ -54,7 +54,7 @@ Working answers below allow engineering to build cleanly without blocking; Secti
 
 ### 2.4 Explicitly deferred (out of scope for #2525)
 
-- **Marketplace stock write-back** (pushing on-hand quantities back to Shopee, TikTok Shop, or Lazada): remains deferred pending owner decision and partner app live checks (`#5491`, `#2522`, `#2523`); a wrong count oversells or halts a shop.
+- **Marketplace stock write-back** (pushing on-hand quantities back to Shopee, TikTok Shop, or Lazada): reopened by owner JOY on 2026-12-08 as a dedicated follow-up plan in [stock-marketplace-writeback.md](stock-marketplace-writeback.md) (Build 14e; real writers stay dormant pending partner app live checks `#5491`, `#2522`, `#2523`).
 - **Retail method, standard cost, and periodic inventory method** under TT99.
 - **Manufacturing** (BOM, work-in-progress, accounts `154` and `155`).
 - **TT99 stock posting templates** (gated on `#1403` and `#61`).

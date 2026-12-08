@@ -10,9 +10,10 @@ import {
   hasPromptMarkupLeak,
   hasStealthControls,
   hasUngroundedMoneyOrScaleWords,
+  numberWordsIn,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
-import { figuresIn, hasBareLink, sameFigure, type Figure } from './meeting-ask.ts';
+import { figuresIn, hasBareLink, quotedPhrases, sameFigure, squashSpaces, type Figure } from './meeting-ask.ts';
 import { followupNoteAddsName, followupNoteFlipsNegation } from './meeting-followup-note-checks.ts';
 import { claimsGrounded } from './meeting-grounding.ts';
 import { numbersIn } from './meeting-summary.ts';
@@ -349,6 +350,9 @@ export function assertGroundedPlainText(body: string, source: string): void {
 interface FactsLine {
   days: Day[];
   figures: Figure[];
+  // The line as written (squashed, for the phrases a note quotes) and the numbers it says in words (#7262).
+  text: string;
+  spoken: Set<string>;
   // The words of the item's owner; null for a summary or decision line.
   who: Set<string> | null;
 }
@@ -361,8 +365,13 @@ const CLAUSE_SPLIT = /(?<=[.!?。])\s+|\n+|;\s*|,\s+|\s(?:và|and)\s/giu;
 const wordsLower = (text: string): string[] => text.normalize('NFC').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => [...w].length >= 2);
 const sameDay = (claimed: Day, held: Day): boolean => held.m === claimed.m && held.d === claimed.d && (claimed.y === null || held.y === claimed.y);
 
+// How a person is addressed, not who they are ("Anh Nam", "Chị Lan", "Mr Smith"): the owner of an item is told apart by the given name, so "chị gửi báo giá" in a clause that carries Nam's figure does not read as
+// naming Lan, whose owner field says "Chị Lan" (#7248). An owner field of honorifics only has no words and says nothing, as for an empty one.
+const HONORIFICS = new Set(['anh', 'chị', 'em', 'ông', 'bà', 'cô', 'chú', 'bác', 'cậu', 'dì', 'thầy', 'bạn', 'mr', 'mrs', 'ms', 'miss', 'dr']);
+const ownerWords = (who: string): string[] => wordsLower(who).filter((word) => !HONORIFICS.has(word));
+
 function factsLines(facts: FollowupNoteFacts): FactsLine[] {
-  const line = (text: string, who: string | null): FactsLine => ({ days: daysIn(text), figures: figuresIn(withoutDays(text)), who: who === null ? null : new Set(wordsLower(who)) });
+  const line = (text: string, who: string | null): FactsLine => ({ days: daysIn(text), figures: figuresIn(withoutDays(text)), text: squashSpaces(text), spoken: new Set(numberWordsIn(text)), who: who === null ? null : new Set(ownerWords(who)) });
   return [
     ...sentencesOfText(facts.summary).map((t) => line(t, null)),
     ...facts.decisions.flatMap(sentencesOfText).map((t) => line(t, null)),
@@ -374,7 +383,7 @@ function factsLines(facts: FollowupNoteFacts): FactsLine[] {
  * Whether a clause of the note takes its figures and dates from two different action items, or from one item while naming the owner of another: "Lan gửi báo giá 15.000.000 đ trước 25/12" when the
  * 15.000.000 is Nam's item and the 25/12 is Lan's. Every value exists in the facts, so the set check of assertGroundedPlainText passes it; the customer reads the wrong owner or the wrong deadline.
  * A clause is read between commas, "và"/"and" and sentence ends; one that draws on no item (the summary and the decisions only) is left to the other checks, and so is a clause no line can hold
- * together when it holds no figure or date of an item.
+ * together when it holds no figure or date of an item. A quotation or a number in words is tied to the item that holds it the same way (by sentence, no figure needed).
  */
 export function noteMixesLines(facts: FollowupNoteFacts, body: string): boolean {
   const lines = factsLines(facts);
@@ -391,15 +400,29 @@ export function noteMixesLines(facts: FollowupNoteFacts, body: string): boolean 
     if (holders.length === 0) return true;
     // Held by a summary or decision line too: the item's owner is not in question.
     if (holders.some((l) => l.who === null)) continue;
-    const said = new Set(wordsLower(clause));
-    const everyOwnerSwapped = holders.every((l) => {
-      const own = l.who as Set<string>;
-      if (own.size === 0 || [...own].some((w) => said.has(w))) return false;
-      return itemLines.some((other) => other !== l && [...(other.who as Set<string>)].some((w) => !own.has(w) && said.has(w)));
-    });
-    if (everyOwnerSwapped) return true;
+    if (everyOwnerSwapped(holders, itemLines, new Set(wordsLower(clause)))) return true;
+  }
+  // A quotation or a number in words has no figure or date to tie it to an item, so it is tied by what it says (#7262): "Lan nói "giá rất tốt"" when the quote is in Nam's item reads as Lan's. Read by sentence,
+  // since a quotation may hold a comma.
+  for (const sentence of sentencesOfText(body)) {
+    const quotes = quotedPhrases(sentence).map(squashSpaces).filter((phrase) => phrase !== '');
+    const spoken = numberWordsIn(sentence);
+    if (quotes.length + spoken.length === 0) continue;
+    const holders = lines.filter((l) => quotes.every((phrase) => l.text.includes(phrase)) && spoken.every((word) => l.spoken.has(word)));
+    // Held by nothing (the set checks have it), or by a summary or decision line too: the item's owner is not in question.
+    if (holders.length === 0 || holders.some((l) => l.who === null)) continue;
+    if (everyOwnerSwapped(holders, itemLines, new Set(wordsLower(sentence)))) return true;
   }
   return false;
+}
+
+// Whether the words of a clause name the owner of another item and none of the owner of any line that holds what the clause says: the customer would read the claim under the wrong name.
+function everyOwnerSwapped(holders: readonly FactsLine[], itemLines: readonly FactsLine[], said: ReadonlySet<string>): boolean {
+  return holders.every((l) => {
+    const own = l.who as Set<string>;
+    if (own.size === 0 || [...own].some((w) => said.has(w))) return false;
+    return itemLines.some((other) => other !== l && [...(other.who as Set<string>)].some((w) => !own.has(w) && said.has(w)));
+  });
 }
 
 // "hôm nay" and "today" in a note are the day of the meeting, which the note is written after; they promise nothing, so they are not read as a day word the facts must hold.

@@ -129,6 +129,10 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   'channels.einvoiceProviders': ['provider:einvoice'],
   // The marketplace providers of modules/finance (#2519): the offline sandbox reaches no host, and a real adapter binds its API and token calls to its platform's allowlisted hosts through hostBoundFetch. Only the poll job reaches the field.
   'channels.marketplaceProviders': ['provider:marketplace'],
+  // The marketplace stock write-back writers of modules/finance (#7360, Build 14e-1, step 0; Refs #2525): write-only stock adapters separate from the read-only order readers.
+  // The offline sandbox reaches no host, and dormant real writers bind strictly to their platform's allowlisted hosts via hostBoundFetch (zero redirects). Only the stock push job reaches the field.
+  // Classified before the field exists (step 0, as for channels.misaAmis and channels.shippingCarriers: the base copy of this suite must know it when the field lands).
+  'channels.marketplaceStockWriters': ['provider:marketplace'],
   // The MISA AMIS Kế toán client (@ludy/misa-amis, #3854 S2b, #3885): one client built from the deployment's integrator ClientID over a transport bound to developer.misa.vn by the egress guard
   // (guardedRequest, https and that host only). Only the connection-test job reaches the field (a later slice's push job adds itself). Classified before the field exists (step 0, the base copy of
   // this suite must know it when the field lands).

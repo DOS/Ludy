@@ -171,6 +171,22 @@ describe('TodayAgenda', () => {
     client.current.setQueryData(['meetings', 'today', 'facts'], todayOf([event({})]));
     expect(renderToStaticMarkup(wrap(<TodayAgenda slug="acme" />))).toBe('');
   });
+  it('says when the day is cut: more events than are listed, and the facts read for the first events only (#7309)', () => {
+    reset();
+    const cut = { ...todayOf([event({}), event({ id: 'a2', title: 'Chốt báo giá' })], {}, 60), moreEvents: true, briefsFor: 20 };
+    client.current.setQueryData(['meetings', 'today', 'facts'], cut);
+    const html = renderToStaticMarkup(wrap(<TodayAgenda slug="acme" />));
+    expect(html).toContain('data-testid="meeting-agenda-more"');
+    expect(html).toContain('This day has more events than the 2 listed');
+    expect(html).toContain('data-testid="meeting-agenda-briefs-for"');
+    expect(html).toContain('read for the first 20 events only');
+    // A day that is not cut says neither.
+    client.current.setQueryData(['meetings', 'today', 'facts'], todayOf([event({})], {}, 60));
+    const whole = renderToStaticMarkup(wrap(<TodayAgenda slug="acme" />));
+    expect(whole).not.toContain('meeting-agenda-more');
+    expect(whole).not.toContain('meeting-agenda-briefs-for');
+  });
+
   it('says how many meetings there are today and how long they take in all', () => {
     reset();
     client.current.setQueryData(['meetings', 'today', 'facts'], todayOf([event({}), event({ id: 'a2', title: 'Chốt báo giá' })], {}, 150));
@@ -263,6 +279,24 @@ describe('UpcomingAgenda', () => {
       describedTitles.push(titleMatch?.[1] as string);
     });
     expect(describedTitles).toEqual(['Họp với khách A', 'Họp Zoom ngày mai']);
+  });
+
+  it('offers the brief on the card of an upcoming event that is not recorded yet, opened on a click: nothing is read before it (#7314)', () => {
+    reset();
+    client.current.setQueryData(['meetings', 'agenda', 'list'], {
+      enabled: true,
+      events: [event({}), event({ id: 'a2', title: 'Họp Zoom ngày mai', startsAt: '2026-11-15T02:00:00.000Z', endsAt: '2026-11-15T03:00:00.000Z', meetingId: 'm9' })],
+    });
+    const html = renderToStaticMarkup(wrap(<UpcomingAgenda slug="acme" />));
+    const rows = html.match(/<tr\b[^>]*data-testid="meeting-upcoming-event"[^>]*>[\s\S]*?<\/tr>/g) ?? [];
+    expect(rows).toHaveLength(2);
+    // The unrecorded event has the entry, named by its title; the recorded one has it on the page of its meeting.
+    expect(rows[0]).toContain('data-testid="agenda-brief"');
+    expect(rows[0]).toContain(en.meetings.brief.show);
+    expect(rows[0]).toMatch(/aria-describedby="upcoming-event-a1"[^>]*aria-expanded="false"|aria-expanded="false"[^>]*aria-describedby="upcoming-event-a1"/);
+    expect(rows[1]).not.toContain('data-testid="agenda-brief"');
+    // Closed: the brief itself is not on the page, so the card read nothing.
+    expect(html).not.toContain('data-testid="meeting-brief"');
   });
 
   it('handles empty, disabled with providers, disabled without providers (with and without hint), error, loading, and module-off states', () => {

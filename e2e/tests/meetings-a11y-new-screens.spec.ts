@@ -87,14 +87,14 @@ async function prepare(page: Page, tag: string): Promise<{ slug: string; screens
       { slug, email },
     );
     exec(
-      `INSERT INTO ludy_meetings.calendar_agenda (org_id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, meeting_id)
-       SELECT c.org_id, c.id, c.user_id, 'a11y-recorded', :'recorded', (date_trunc('day', now() AT TIME ZONE 'Asia/Ho_Chi_Minh') + interval '12 hours') AT TIME ZONE 'Asia/Ho_Chi_Minh', (date_trunc('day', now() AT TIME ZONE 'Asia/Ho_Chi_Minh') + interval '12 hours') AT TIME ZONE 'Asia/Ho_Chi_Minh' + interval '30 minutes', 'Asia/Ho_Chi_Minh', :'meeting'::uuid
+      `INSERT INTO ludy_meetings.calendar_agenda (org_id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, meeting_id, invitee_count)
+       SELECT c.org_id, c.id, c.user_id, 'a11y-recorded', :'recorded', (date_trunc('day', now() AT TIME ZONE 'Asia/Ho_Chi_Minh') + interval '12 hours') AT TIME ZONE 'Asia/Ho_Chi_Minh', (date_trunc('day', now() AT TIME ZONE 'Asia/Ho_Chi_Minh') + interval '12 hours') AT TIME ZONE 'Asia/Ho_Chi_Minh' + interval '30 minutes', 'Asia/Ho_Chi_Minh', :'meeting'::uuid, 2
          FROM ludy_kernel.calendar_connection c JOIN ludy_kernel.tenant t ON t.org_id = c.org_id WHERE t.slug = :'slug'`,
       { slug, recorded: EVENT_TITLES.recorded, meeting: meetingId },
     );
     exec(
-      `INSERT INTO ludy_meetings.calendar_agenda (org_id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone)
-       SELECT c.org_id, c.id, c.user_id, 'a11y-open', :'open', (date_trunc('day', now() AT TIME ZONE 'Asia/Ho_Chi_Minh') + interval '12 hours') AT TIME ZONE 'Asia/Ho_Chi_Minh', (date_trunc('day', now() AT TIME ZONE 'Asia/Ho_Chi_Minh') + interval '12 hours') AT TIME ZONE 'Asia/Ho_Chi_Minh' + interval '45 minutes', 'Asia/Ho_Chi_Minh'
+      `INSERT INTO ludy_meetings.calendar_agenda (org_id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, invitee_count)
+       SELECT c.org_id, c.id, c.user_id, 'a11y-open', :'open', (date_trunc('day', now() AT TIME ZONE 'Asia/Ho_Chi_Minh') + interval '12 hours') AT TIME ZONE 'Asia/Ho_Chi_Minh', (date_trunc('day', now() AT TIME ZONE 'Asia/Ho_Chi_Minh') + interval '12 hours') AT TIME ZONE 'Asia/Ho_Chi_Minh' + interval '45 minutes', 'Asia/Ho_Chi_Minh', 2
          FROM ludy_kernel.calendar_connection c JOIN ludy_kernel.tenant t ON t.org_id = c.org_id WHERE t.slug = :'slug'`,
       { slug, open: EVENT_TITLES.open },
     );

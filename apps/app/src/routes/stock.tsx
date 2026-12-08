@@ -18,10 +18,12 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { MarketplaceOrders, MarketplaceUnassigned } from '../components/marketplace-orders.tsx';
+import { StockLeadTime } from '../components/stock-lead-time.tsx';
 import { LowStock, SuggestBar, SuggestionChip, lineKey, useLineSuggestions, type Suggestion } from '../components/stock-ai.tsx';
 import { StockCounts } from '../components/stock-counts.tsx';
 import { StockCostingCard } from '../components/stock-costing.tsx';
 import { StockOpeningPanel } from '../components/stock-opening-panel.tsx';
+import { StockLotsSection } from '../components/stock-lots.tsx';
 import { StockTransfersSection } from '../components/stock-transfers.tsx';
 import { StockWarehousesCard } from '../components/stock-warehouses.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
@@ -41,9 +43,10 @@ interface ItemFormState {
   unit: string;
   stockAccount: string;
   trade: StockTradeKey;
+  trackLots: boolean;
 }
-const blankItem = (): ItemFormState => ({ itemId: null, code: '', name: '', unit: '', stockAccount: '156', trade: 'goods' });
-const fromItem = (i: StockItem): ItemFormState => ({ itemId: i.id, code: i.code, name: i.name, unit: i.unit, stockAccount: i.stockAccount, trade: i.trade });
+const blankItem = (): ItemFormState => ({ itemId: null, code: '', name: '', unit: '', stockAccount: '156', trade: 'goods', trackLots: false });
+const fromItem = (i: StockItem): ItemFormState => ({ itemId: i.id, code: i.code, name: i.name, unit: i.unit, stockAccount: i.stockAccount, trade: i.trade, trackLots: i.trackLots });
 
 type ItemField = 'code' | 'unit' | 'account';
 // The input a server error is about, by its code (an error with no field of its own stays under the form).
@@ -59,7 +62,16 @@ function ItemForm({ initial, legalEntityId, locked, onClose }: { initial: ItemFo
   const [form, setForm] = useState(initial);
   const save = useMutation({
     mutationFn: () =>
-      client.stock.items.save({ itemId: form.itemId, legalEntityId: legalEntityId ?? null, code: form.code.trim(), name: form.name.trim(), unit: form.unit.trim(), stockAccount: form.stockAccount.trim(), trade: form.trade }),
+      client.stock.items.save({
+        itemId: form.itemId,
+        legalEntityId: legalEntityId ?? null,
+        code: form.code.trim(),
+        name: form.name.trim(),
+        unit: form.unit.trim(),
+        stockAccount: form.stockAccount.trim(),
+        trade: form.trade,
+        trackLots: form.trackLots,
+      }),
     onSuccess: async () => {
       await refresh();
       onClose();
@@ -100,6 +112,20 @@ function ItemForm({ initial, legalEntityId, locked, onClose }: { initial: ItemFo
               </NativeSelectOption>
             ))}
           </NativeSelect>
+        </div>
+      </div>
+      <div className="mt-3 flex min-h-11 items-start gap-2">
+        <input
+          id={`${id}-track-lots`}
+          type="checkbox"
+          className="mt-1 h-4 w-4 rounded border-border"
+          checked={form.trackLots}
+          onChange={(e) => set({ trackLots: e.target.checked })}
+          data-testid="stock-item-track-lots"
+        />
+        <div>
+          <Label htmlFor={`${id}-track-lots`}>{t('trackLots')}</Label>
+          <p className="text-xs text-subtle-foreground">{t('trackLotsHint')}</p>
         </div>
       </div>
       {locked && <p className="mt-2 text-xs text-subtle-foreground">{t('lockedHint')}</p>}
@@ -733,6 +759,8 @@ export function StockPage() {
       {/* The panel is of the item's own entity: after the entity on screen changes it is not shown (its Reverse action must not sit on another entity's screen). */}
       {viewing && (entity.legalEntityId === undefined || viewing.legalEntityId === entity.legalEntityId) && <MovesPanel key={viewing.id} item={viewing} canWrite={canWrite} onClose={() => setViewing(null)} />}
 
+      {/* The delivery time the running-low list uses, changed by owners and admins (#7283); it stays reachable when no item is low. */}
+      {canRecordOpening && <StockLeadTime ready={entity.ready} />}
       <LowStock legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} />
 
       {lines.length > 0 && (
@@ -777,6 +805,11 @@ export function StockPage() {
               <TableCell data-label={t('code')}>{i.code}</TableCell>
               <TableCell>
                 {i.name}
+                {i.trackLots && (
+                  <Badge className="ml-2" variant="outline">
+                    {t('trackLotsBadge')}
+                  </Badge>
+                )}
                 {!i.active && (
                   <Badge className="ml-2" variant="secondary">
                     {t('inactive')}
@@ -815,6 +848,15 @@ export function StockPage() {
       )}
       {setActive.error && <ErrorText>{errorMessage(setActive.error)}</ErrorText>}
       <StockOpeningPanel key={`opening-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} items={list} warehouses={activeWarehouses} canRecord={canRecordOpening} />
+      <StockLotsSection
+        key={`lots-${entity.legalEntityId ?? 'all'}`}
+        legalEntityId={entity.legalEntityId}
+        ready={entity.ready}
+        items={list}
+        warehouses={activeWarehouses}
+        canWrite={canWrite}
+        canManageSettings={canRecordOpening}
+      />
       <StockWarehousesCard key={`warehouses-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canManage={canRecordOpening} />
       <StockTransfersSection
         key={`transfers-${entity.legalEntityId ?? 'all'}`}

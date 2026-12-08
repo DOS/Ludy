@@ -219,7 +219,10 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
 // Reviewed send sites that may be listed before the site exists, so the two steps of an invariant change can land apart (the PENDING_DEPS pattern): each names the issue that adds
 // the site. While the site is absent from the code the entry is not required to be found and its command is not required to exist; once the site is found it is reviewed like
 // any other. Remove the entry here once the site is on the base branch.
-const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {};
+const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
+  // #7278 (step 0): the cron tick of the coworker provisioning sweep. Remove once the sweep is on the base branch.
+  [otherSendKey('startWorker', 'kernel-coworker-provision-sweep')]: '#7278',
+};
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.
 const NO_COMMAND: Readonly<Record<string, string>> = {

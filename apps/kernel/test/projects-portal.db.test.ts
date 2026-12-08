@@ -1386,9 +1386,27 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     expect(aiDraft.ai).toBe('used');
     expect(aiDraft.title).toContain('Cập nhật');
 
+    // A draft edited after the person looked at it is refused (#7195): the publish names the version it showed, and the new text must be seen first.
+    const editedUpdate = await exec<ProjectPortalUpdateMutateResult>('member', 'projects.portal.update.save_draft', {
+      portalLinkId: otpLink.link.id,
+      updateId: draftUpdate.update.id,
+      title: 'Bản nháp cập nhật tuần 1',
+      bodyMd: '- Đang rà soát phản hồi giao diện Q4, đã sửa lại.',
+      aiAssisted: false,
+    });
+    expect(editedUpdate.update.updatedAt).not.toBe(draftUpdate.update.updatedAt);
+    await expect(
+      exec('member', 'projects.portal.update.publish', { updateId: draftUpdate.update.id, expectedUpdatedAt: draftUpdate.update.updatedAt }),
+    ).rejects.toMatchObject({ code: 'PORTAL_UPDATE_STALE', status: 409 });
+    const stillDraft = (await (
+      await postPortal('/view', { token: otpLink.token }, { cookie: cookiePair })
+    ).json()) as Extract<ProjectPortalPublicView, { requiresEmailOtp: false }>;
+    expect(stillDraft.updates).toHaveLength(0);
+
     // Still not public until explicit human publish!
     const publishedUpdate = await exec<ProjectPortalUpdateMutateResult>('member', 'projects.portal.update.publish', {
       updateId: draftUpdate.update.id,
+      expectedUpdatedAt: editedUpdate.update.updatedAt,
     });
     expect(publishedUpdate.update.status).toBe('published');
     const viewWithPublished = (await (

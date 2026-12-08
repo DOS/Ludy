@@ -52,14 +52,16 @@ export function EmailAddressChip({ address: initialAddress }: { address?: string
     ) : null;
   }
   return (
-    <div className="inline-flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-full border border-border bg-muted/40 px-3 py-1 text-xs" data-testid="inbox-forward-address">
-      <span className="text-subtle-foreground">{ti('orForward')}</span>
-      <span className="min-w-0 font-mono break-all text-foreground" data-testid="email-address">
-        {address}
-      </span>
-      <Button type="button" variant="ghost" size="sm" className={cn('h-7 px-2 text-xs', TOUCH_BUTTON)} onClick={() => copy(address)} data-testid="email-address-copy">
-        {t('copy')}
-      </Button>
+    <div className="w-full max-w-md rounded-xl border border-border bg-muted/30 p-3 text-left" data-testid="inbox-forward-address">
+      <p className="text-xs font-medium text-muted-foreground">{ti('orForward')}</p>
+      <div className="mt-1.5 flex items-center gap-2 rounded-lg border border-border bg-background px-2.5 py-1.5">
+        <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground select-all" title={address} data-testid="email-address">
+          {address}
+        </span>
+        <Button type="button" variant="secondary" size="sm" className={cn('h-7 shrink-0 px-2.5 text-xs', TOUCH_BUTTON)} onClick={() => copy(address)} data-testid="email-address-copy">
+          {t('copy')}
+        </Button>
+      </div>
     </div>
   );
 }
