@@ -7,6 +7,7 @@ import {
   type FilterAst,
   type ProjectBoard,
   type ProjectBoardInput,
+  type ProjectBulkCustomFieldUpdateItem,
   type ProjectColumn,
   type ProjectCustomFieldFilter,
   type ProjectCycleFilter,
@@ -62,7 +63,14 @@ import { ProjectTimelineView } from '../components/project-timeline.tsx';
 import { ProjectAcceptanceSignHandoff, useSignAppEnabled } from '../components/project-acceptance-sign-handoff.tsx';
 import { ProjectNavCustomizeDialog } from '../components/project-nav-customize-dialog.tsx';
 import { ProjectColumnsDialog } from '../components/project-columns-dialog.tsx';
-import { ProjectCustomFieldsDialog, ProjectCustomFieldsFilterPopover } from '../components/project-custom-fields-dialog.tsx';
+import {
+  ProjectCustomFieldTypedControl,
+  ProjectCustomFieldsDialog,
+  ProjectCustomFieldsFilterPopover,
+  collectCreateCustomFieldsPayload,
+  emptyCustomFieldInputDraft,
+  type CustomFieldInputDraft,
+} from '../components/project-custom-fields-dialog.tsx';
 import { ProjectAutomationStudio } from '../components/project-automation-studio.tsx';
 import { ProjectAutomationsDialog } from '../components/project-automations-dialog.tsx';
 import { ProjectCyclesPanel } from '../components/project-cycles.tsx';
@@ -771,6 +779,8 @@ export function ProjectDetailView({
   const [quickAddSeatId, setQuickAddSeatId] = useState('');
   const [quickAddDue, setQuickAddDue] = useState('');
   const [quickAddPriority, setQuickAddPriority] = useState<ProjectTaskPriority>('none');
+  const [quickAddCustomFields, setQuickAddCustomFields] = useState<Record<string, CustomFieldInputDraft>>({});
+  const [quickAddCustomFieldErrors, setQuickAddCustomFieldErrors] = useState<Record<string, 'url' | 'money' | null>>({});
   const [positionId, setPositionId] = useState<string>('');
   const [includeCancelled, setIncludeCancelled] = useState(false);
   const [timelinePositionId, setTimelinePositionId] = useState<string>('');
@@ -1259,6 +1269,7 @@ export function ProjectDetailView({
       milestoneId?: string | null;
       labelIds?: string[];
       templateId?: string;
+      customFields?: ProjectBulkCustomFieldUpdateItem[];
     },
     done: () => void,
   ) => {
@@ -1279,6 +1290,7 @@ export function ProjectDetailView({
         ...(input.milestoneId ? { milestoneId: input.milestoneId } : {}),
         ...(input.labelIds !== undefined ? { labelIds: input.labelIds } : {}),
         ...(input.templateId ? { templateId: input.templateId } : {}),
+        ...(input.customFields && input.customFields.length > 0 ? { customFields: input.customFields } : {}),
         idempotencyKey: crypto.randomUUID(),
       },
       { onSuccess: done },
@@ -2692,8 +2704,21 @@ export function ProjectDetailView({
 
       <ProjectNavCustomizeDialog open={customizeNavOpen} onOpenChange={setCustomizeNavOpen} />
 
-      <Dialog open={quickAddOpen} onOpenChange={setQuickAddOpen}>
-        <DialogContent className="sm:max-w-md" closeLabel={tc('close')} data-testid="project-header-add-task-dialog">
+      <Dialog
+        open={quickAddOpen}
+        onOpenChange={(next) => {
+          setQuickAddOpen(next);
+          if (!next) {
+            setQuickAddCustomFields({});
+            setQuickAddCustomFieldErrors({});
+          }
+        }}
+      >
+        <DialogContent
+          className="max-h-[90vh] overflow-y-auto sm:max-w-md"
+          closeLabel={tc('close')}
+          data-testid="project-header-add-task-dialog"
+        >
           <DialogHeader>
             <DialogTitle>{t('detail.addTaskDialogTitle')}</DialogTitle>
             <DialogDescription>{t('detail.addTaskDialogDesc')}</DialogDescription>
@@ -2704,18 +2729,28 @@ export function ProjectDetailView({
               event.preventDefault();
               const trimmed = quickAddTitle.trim();
               if (!trimmed || createTask.isPending) return;
+              const activeFields = (board.customFields ?? []).filter((f) => f.archivedAt === null);
+              const collected = collectCreateCustomFieldsPayload(activeFields, quickAddCustomFields);
+              if (collected.hasError) {
+                setQuickAddCustomFieldErrors(collected.errors);
+                return;
+              }
+              setQuickAddCustomFieldErrors({});
               handleBoardCreateTask(
                 {
                   title: trimmed,
                   assigneePositionId: quickAddSeatId ? quickAddSeatId : null,
                   ...(quickAddDue ? { due: quickAddDue } : {}),
                   ...(quickAddPriority !== 'none' ? { priority: quickAddPriority } : {}),
+                  ...(collected.items.length > 0 ? { customFields: collected.items } : {}),
                 },
                 () => {
                   setQuickAddTitle('');
                   setQuickAddSeatId('');
                   setQuickAddDue('');
                   setQuickAddPriority('none');
+                  setQuickAddCustomFields({});
+                  setQuickAddCustomFieldErrors({});
                   setQuickAddOpen(false);
                 },
               );
@@ -2775,6 +2810,32 @@ export function ProjectDetailView({
                 onChange={(e) => setQuickAddDue(e.target.value)}
               />
             </div>
+            {(board.customFields ?? []).some((f) => f.archivedAt === null) && (
+              <div
+                className="space-y-2.5 rounded-lg border border-border bg-muted/15 p-3"
+                data-testid="quick-add-task-custom-fields"
+              >
+                <p className="text-xs font-semibold text-foreground">{t('customFields.taskSectionHeading')}</p>
+                <div className="space-y-2.5">
+                  {(board.customFields ?? [])
+                    .filter((f) => f.archivedAt === null)
+                    .map((cf) => (
+                      <ProjectCustomFieldTypedControl
+                        key={cf.id}
+                        idPrefix="quick-add"
+                        field={cf}
+                        draft={quickAddCustomFields[cf.id] ?? emptyCustomFieldInputDraft()}
+                        disabled={createTask.isPending}
+                        errorKind={quickAddCustomFieldErrors[cf.id] ?? null}
+                        onChange={(nextDraft) => {
+                          setQuickAddCustomFields((prev) => ({ ...prev, [cf.id]: nextDraft }));
+                          setQuickAddCustomFieldErrors((prev) => ({ ...prev, [cf.id]: null }));
+                        }}
+                      />
+                    ))}
+                </div>
+              </div>
+            )}
             {createTask.error && <ErrorText>{errorMessage(createTask.error)}</ErrorText>}
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setQuickAddOpen(false)} className="max-md:min-h-11">
@@ -2927,6 +2988,7 @@ export function ProjectDetailView({
         seats={seats}
         labels={board.labels ?? []}
         milestones={board.milestones ?? []}
+        customFields={board.customFields ?? []}
         creating={createTask.isPending}
         error={createTask.error}
         onCreate={handleBoardCreateTask}

@@ -8,6 +8,8 @@ import {
   PROJECT_ISSUE_TEMPLATE_TITLE_PREFIX_MAX,
   PROJECT_TASK_LABELS_MAX,
   PROJECT_TASK_TITLE_MAX,
+  type ProjectBulkCustomFieldUpdateItem,
+  type ProjectCustomField,
   type ProjectIssueTemplate,
   type ProjectLabel,
   type ProjectMilestone,
@@ -51,6 +53,12 @@ import {
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
 import { ProjectIssueTriageCard, type ProjectIssueTriageApplySelection } from './project-issue-triage-card.tsx';
+import {
+  ProjectCustomFieldTypedControl,
+  collectCreateCustomFieldsPayload,
+  emptyCustomFieldInputDraft,
+  type CustomFieldInputDraft,
+} from './project-custom-fields-dialog.tsx';
 import { ProjectTaskLabelsSelector } from './project-labels-dialog.tsx';
 import { seatOptionLabel } from './project-task-dialog.tsx';
 import { ErrorText } from './ui.tsx';
@@ -547,6 +555,7 @@ export function CreateProjectTaskWithTemplateDialog({
   seats,
   labels,
   milestones,
+  customFields = [],
   creating,
   error = null,
   onCreate,
@@ -559,6 +568,7 @@ export function CreateProjectTaskWithTemplateDialog({
   seats: readonly ProjectSeat[];
   labels: readonly ProjectLabel[];
   milestones: readonly ProjectMilestone[];
+  customFields?: readonly ProjectCustomField[] | undefined;
   creating: boolean;
   error?: unknown;
   onCreate: (
@@ -572,6 +582,7 @@ export function CreateProjectTaskWithTemplateDialog({
       milestoneId?: string | null;
       labelIds?: string[];
       templateId?: string;
+      customFields?: ProjectBulkCustomFieldUpdateItem[];
     },
     done: () => void,
   ) => void;
@@ -594,7 +605,10 @@ export function CreateProjectTaskWithTemplateDialog({
   const [issueType, setIssueType] = useState<ProjectTaskIssueType>('task');
   const [milestoneId, setMilestoneId] = useState('');
   const [labelIds, setLabelIds] = useState<string[]>([]);
+  const [customFieldDrafts, setCustomFieldDrafts] = useState<Record<string, CustomFieldInputDraft>>({});
+  const [customFieldErrors, setCustomFieldErrors] = useState<Record<string, 'url' | 'money' | null>>({});
 
+  const activeCustomFields = customFields.filter((f) => f.archivedAt === null);
   const selectedTemplate = templates.find((tpl) => tpl.id === selectedTemplateId) ?? null;
 
   const handleApplyAiTriage = (selection: ProjectIssueTriageApplySelection) => {
@@ -615,6 +629,8 @@ export function CreateProjectTaskWithTemplateDialog({
     setIssueType('task');
     setMilestoneId('');
     setLabelIds([]);
+    setCustomFieldDrafts({});
+    setCustomFieldErrors({});
   };
 
   const handleSelectTemplate = (nextId: string) => {
@@ -645,6 +661,12 @@ export function CreateProjectTaskWithTemplateDialog({
     e.preventDefault();
     const trimmed = title.trim();
     if (!trimmed || creating) return;
+    const collected = collectCreateCustomFieldsPayload(activeCustomFields, customFieldDrafts);
+    if (collected.hasError) {
+      setCustomFieldErrors(collected.errors);
+      return;
+    }
+    setCustomFieldErrors({});
     const due = taskDueFromDay(dueOn, browserTimeZone());
     const trimmedDesc = description.trim();
     onCreate(
@@ -658,6 +680,7 @@ export function CreateProjectTaskWithTemplateDialog({
         ...(milestoneId ? { milestoneId } : {}),
         ...(labelIds.length > 0 || selectedTemplate ? { labelIds } : {}),
         ...(selectedTemplate ? { templateId: selectedTemplate.id } : {}),
+        ...(collected.items.length > 0 ? { customFields: collected.items } : {}),
       },
       () => {
         resetAll();
@@ -817,6 +840,28 @@ export function CreateProjectTaskWithTemplateDialog({
             <div className="space-y-1">
               <span className="text-xs font-medium text-foreground">{t('softwareMeta.taskMeta.labels')}</span>
               <ProjectTaskLabelsSelector labels={labels} selectedIds={labelIds} onChange={setLabelIds} />
+            </div>
+          )}
+
+          {activeCustomFields.length > 0 && (
+            <div className="space-y-2.5 rounded-lg border border-border bg-muted/15 p-3" data-testid="create-task-custom-fields">
+              <p className="text-xs font-semibold text-foreground">{t('customFields.taskSectionHeading')}</p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {activeCustomFields.map((cf) => (
+                  <ProjectCustomFieldTypedControl
+                    key={cf.id}
+                    idPrefix="create-template"
+                    field={cf}
+                    draft={customFieldDrafts[cf.id] ?? emptyCustomFieldInputDraft()}
+                    disabled={creating}
+                    errorKind={customFieldErrors[cf.id] ?? null}
+                    onChange={(nextDraft) => {
+                      setCustomFieldDrafts((prev) => ({ ...prev, [cf.id]: nextDraft }));
+                      setCustomFieldErrors((prev) => ({ ...prev, [cf.id]: null }));
+                    }}
+                  />
+                ))}
+              </div>
             </div>
           )}
 

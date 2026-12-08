@@ -18,6 +18,7 @@ import {
   tableWrite,
   zProjectCustomFieldArchiveInput,
   zProjectCustomFieldCreateInput,
+  zProjectCustomFieldReorderInput,
   zProjectCustomFieldUpdateInput,
   zProjectCustomFieldsListInput,
   zProjectTaskSetCustomFieldInput,
@@ -27,6 +28,7 @@ import {
   type ProjectCustomFieldFilter,
   type ProjectCustomFieldMutateResult,
   type ProjectCustomFieldOption,
+  type ProjectCustomFieldReorderResult,
   type ProjectCustomFieldType,
   type ProjectCustomFieldWriteValue,
   type ProjectCustomFieldsListResult,
@@ -1164,10 +1166,76 @@ export const projectTaskSetCustomField = defineCommand({
   },
 });
 
+export const projectCustomFieldReorder = defineCommand({
+  name: 'projects.custom_field.reorder',
+  input: zProjectCustomFieldReorderInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [tableWrite(TABLES, 'ludy_projects', 'project_custom_field', ['position', 'updated_at'])],
+  target: projectTarget,
+  handler: async (ctx, input): Promise<ProjectCustomFieldReorderResult> => {
+    const uid = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+    assertCanManage(ctx, project, uid);
+
+    const rows = await ctx.trx
+      .selectFrom('ludy_projects.project_custom_field')
+      .select(['id', 'position', 'archived_at', 'created_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .orderBy('id', 'asc')
+      .forUpdate()
+      .execute();
+
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    for (const fieldId of input.fieldIds) {
+      const existing = byId.get(fieldId);
+      if (!existing) throw fieldNotFound();
+      if (existing.archived_at !== null) throw fieldArchived();
+    }
+
+    const requestedSet = new Set(input.fieldIds);
+    const remainingActive = rows
+      .filter((r) => r.archived_at === null && !requestedSet.has(r.id))
+      .sort((a, b) => {
+        if (a.position !== b.position) return a.position - b.position;
+        const aTime = new Date(a.created_at).getTime();
+        const bTime = new Date(b.created_at).getTime();
+        if (aTime !== bTime) return aTime - bTime;
+        return a.id.localeCompare(b.id);
+      })
+      .map((r) => r.id);
+
+    const orderedIds = [...input.fieldIds, ...remainingActive];
+    const orderedPositions = orderedIds.map((_, idx) => idx);
+
+    await sql`
+      UPDATE ludy_projects.project_custom_field AS f
+         SET position = ord.pos,
+             updated_at = ${ctx.now}
+        FROM unnest(${orderedIds}::uuid[], ${orderedPositions}::int[]) AS ord(id, pos)
+       WHERE f.org_id = ${ctx.orgId}::uuid
+         AND f.project_id = ${project.id}::uuid
+         AND f.id = ord.id`.execute(ctx.trx);
+
+    const fields = await loadProjectCustomFields(ctx.trx, ctx.orgId, project.id, false);
+    ctx.audit({
+      projectId: project.id,
+      count: input.fieldIds.length,
+    });
+    await ctx.activity('projects.project', project.id, 'projects.custom_field.reordered', 'Sắp xếp lại thứ tự trường tùy chỉnh');
+
+    return { projectId: project.id, fields };
+  },
+});
+
 export const projectCustomFieldCommands = [
   projectCustomFieldCreate,
   projectCustomFieldUpdate,
   projectCustomFieldArchive,
+  projectCustomFieldReorder,
   projectTaskSetCustomField,
 ];
 

@@ -21547,6 +21547,35 @@ export const en = {
       filterAddBtn: 'Apply filter',
       filterClearBtn: 'Clear field filters',
       filterRemoveAria: 'Remove filter on {name}',
+      moveUpAria: 'Move field "{name}" up',
+      moveDownAria: 'Move field "{name}" down',
+      inlineEditAria: 'Edit "{field}" on "{task}"',
+      inlineToggleAria: 'Toggle "{field}" on "{task}"',
+      inlineOpenLinkAria: 'Open "{field}" link in new tab',
+      packs: {
+        heading: 'VN SME field packs',
+        hint: 'Add common fields in one click. Existing active keys or names are skipped automatically.',
+        addCountBtn: 'Add +{count} fields',
+        alreadyInstalled: 'Installed',
+        capReachedBtn: '15-field limit',
+        appliedToast: 'Added {count} custom fields from pack.',
+        agency_client: {
+          name: 'Agency / Client',
+          desc: 'Client, Budget (VND), Acceptance date, Channel',
+        },
+        software_release: {
+          name: 'Software / Release',
+          desc: 'Version, Environment, Docs link, QA verified',
+        },
+        marketing_campaign: {
+          name: 'Marketing / Campaign',
+          desc: 'Channels, Ad budget (VND), KPI target, Design link',
+        },
+        order_ops: {
+          name: 'Orders / Operations',
+          desc: 'Order code, Order value (VND), Delivery status, Paid',
+        },
+      },
     },
     automations: {
       heading: 'Automations & @Vy',
@@ -30860,6 +30889,7 @@ export const en = {
         archive: 'Archive a project custom field',
         create: 'Create a project custom field',
         list: 'List custom fields of a project',
+        reorder: 'Reorder project custom fields',
         update: 'Update a project custom field',
       },
       dependency: {

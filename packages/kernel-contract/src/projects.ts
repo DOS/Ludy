@@ -466,6 +466,14 @@ export const zProjectTaskCreate = z.strictObject({
   milestoneId: zId.nullable().optional(),
   labelIds: z.array(zId).max(PROJECT_TASK_LABELS_MAX).optional(),
   templateId: zId.optional(),
+  customFields: z
+    .array(zProjectBulkCustomFieldUpdateItem)
+    .max(PROJECT_CUSTOM_FIELDS_MAX)
+    .refine(
+      (items) => new Set(items.map((item) => item.fieldId)).size === items.length,
+      'Custom field IDs must be unique',
+    )
+    .optional(),
 });
 export type ProjectTaskCreateInput = z.infer<typeof zProjectTaskCreate>;
 
