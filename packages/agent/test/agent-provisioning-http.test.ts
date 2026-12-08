@@ -103,6 +103,28 @@ describe('createAgentProvisioningHttpClient (#7278)', () => {
     expect(gateway.calls.some((c) => c.method === 'DELETE')).toBe(false);
   });
 
+  it('never clears a stored agent id on the absence of an agent alone: it needs the gateway to list that agent as gone, and a list that is only a part proves nothing', async () => {
+    const answer = (body: unknown) => fakeGateway((call) => (call.url.endsWith('/oauth/token') ? json({ access_token: 't', expires_in: 300 }) : json(body)));
+    const disable = (gateway: ReturnType<typeof fakeGateway>) => createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl }).setEntitlement({ orgId: ORG, coworkerKey: 'gm', status: 'disabled', externalAgentId: AGENT });
+    // An empty list, or one that lists other agents only: the stored agent may be running and billed, so the row is kept (a retryable answer about the org).
+    await expect(disable(answer({ data: [] }))).rejects.toMatchObject({ status: 409, errorCode: 'agent_not_confirmed_gone', retryable: true });
+    await expect(disable(answer({ data: [{ agent_id: 'other', role: 'vy', status: 'gone' }] }))).rejects.toMatchObject({ errorCode: 'agent_not_confirmed_gone' });
+    // A page with more after it (any usual marker) and no live agent on it: the agent may be on another page.
+    await expect(disable(answer({ data: [], has_more: true }))).rejects.toMatchObject({ status: 409, errorCode: 'agent_list_incomplete', retryable: true });
+    await expect(disable(answer({ data: [], next_cursor: 'abc' }))).rejects.toMatchObject({ errorCode: 'agent_list_incomplete' });
+    await expect(disable(answer({ data: [{ agent_id: AGENT, role: 'vy', status: 'gone' }], has_more: true }))).rejects.toMatchObject({ errorCode: 'agent_list_incomplete' });
+    // The gateway listing that very agent as gone is the proof: the ids are cleared. A live agent on a partial page is still ended.
+    const gone = answer({ data: [{ agent_id: AGENT, role: 'vy', status: 'gone' }] });
+    expect(await disable(gone)).toMatchObject({ externalAgentId: null, externalGrantId: null });
+    const partialLive = fakeGateway((call) => {
+      if (call.url.endsWith('/oauth/token')) return json({ access_token: 't', expires_in: 300 });
+      if (call.method === 'GET') return json({ data: [{ agent_id: AGENT, role: 'vy', status: 'running' }], has_more: true });
+      return json({ agent_id: AGENT, removed: true });
+    });
+    await disable(partialLive);
+    expect(partialLive.calls.some((c) => c.method === 'DELETE')).toBe(true);
+  });
+
   it('makes no call for a suspension and none for an org with no live agent to remove', async () => {
     const gateway = fakeGateway((call) => (call.url.endsWith('/oauth/token') ? json({ access_token: 't', expires_in: 300 }) : json({ data: [] })));
     const client = createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl });

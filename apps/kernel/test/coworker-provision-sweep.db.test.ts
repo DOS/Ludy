@@ -191,6 +191,18 @@ suite('org provisioning sweep (#7278)', () => {
     expect(await row(b)).toEqual({ status: 'disabled', external_agent_id: null, external_grant_id: null });
   });
 
+  it('keeps the ids of a disabled row while the gateway cannot confirm its agent is gone, and goes on to the next org', async () => {
+    const [a, b] = [...orgs].sort() as [string, string, string, string];
+    await setRow(a, 'disabled', 'agent-a', 'grant-a');
+    await setRow(b, 'disabled', 'agent-b', 'grant-b');
+    failFor[a] = new ExternalAgentHttpError(409, 'not listed as gone', { errorCode: 'agent_not_confirmed_gone', retryable: true });
+    const result = await pass();
+    // The first org's agent is not confirmed gone: its row keeps both ids (a missed agent is never forgotten), the pass is not stopped, and the next org is handled.
+    expect(result).toMatchObject({ removed: 1, failed: 1, stopped: false });
+    expect(await row(a)).toEqual({ status: 'disabled', external_agent_id: 'agent-a', external_grant_id: 'grant-a' });
+    expect(await row(b)).toEqual({ status: 'disabled', external_agent_id: null, external_grant_id: null });
+  });
+
   it('does not list a closed org', async () => {
     const [a] = orgs as [string];
     await age(a, 0);

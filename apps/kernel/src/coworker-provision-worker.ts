@@ -90,7 +90,7 @@ export async function sweepCoworkerProvisioning(deps: {
         pass.provisioned += 1;
       } else if (row.action === 'remove' && row.external_agent_id) {
         // The port ends the agent the gateway lists for the org, never the stored id; the record clears the row only while it is still disabled with that same id.
-        await deps.port.setEntitlement({ orgId: row.org_id, coworkerKey: 'gm', status: 'disabled' });
+        await deps.port.setEntitlement({ orgId: row.org_id, coworkerKey: 'gm', status: 'disabled', externalAgentId: row.external_agent_id });
         recordStep = true;
         await deps.runtime.execute('kernel.coworker.provision.record', { outcome: 'removed', externalAgentId: row.external_agent_id }, { actor: ACTOR, orgId: row.org_id });
         pass.removed += 1;

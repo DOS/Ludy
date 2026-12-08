@@ -1132,22 +1132,26 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
     return readProvisionedAgent(raw ?? {});
   }
 
-  // The org's live agent of the role (null when there is none, or only one the gateway says was destroyed outside this API) and whether one is still pending.
-  async function findAgent(orgId: string, signal?: AbortSignal): Promise<{ live: string | null; pending: boolean }> {
+  // The org's live agent of the role (null when there is none), whether one is still pending, the ids of the role's agents the gateway says are gone, and whether the list says it is only a part of the org's
+  // agents (a page with more after it: any of the usual next-page markers), in which case a missing agent proves nothing.
+  async function findAgent(orgId: string, signal?: AbortSignal): Promise<{ live: string | null; pending: boolean; gone: ReadonlySet<string>; partial: boolean }> {
     const orgSegment = encodePathSegment(orgId, 'orgId');
     const raw = await request('GET', `/v1/apps/orgs/${orgSegment}/agents`, undefined, signal);
     const data = Array.isArray(raw?.data) ? raw.data : [];
     let live: string | null = null;
     let pending = false;
+    const gone = new Set<string>();
     for (const item of data) {
       if (!isRecord(item) || readOptionalString(item, 'role') !== PROVISION_ROLE) continue;
       const status = readOptionalString(item, 'status');
       const agentId = readOptionalString(item, 'agent_id', 'agentId');
-      if (agentId === undefined || status === 'gone') continue;
-      if (status === 'pending') pending = true;
+      if (agentId === undefined) continue;
+      if (status === 'gone') gone.add(agentId);
+      else if (status === 'pending') pending = true;
       else live ??= agentId;
     }
-    return { live, pending };
+    const partial = raw !== null && (raw.has_more === true || ['next_cursor', 'nextCursor', 'next_page_token', 'next'].some((key) => typeof raw[key] === 'string' && (raw[key] as string) !== '' ));
+    return { live, pending, gone, partial };
   }
 
   return {
@@ -1177,6 +1181,12 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
       if (agentId !== null) {
         const orgSegment = encodePathSegment(input.orgId, 'orgId');
         await request('DELETE', `/v1/apps/orgs/${orgSegment}/agents/${encodePathSegment(agentId, 'agentId')}`, undefined, input.signal, 404);
+        return { ...base, externalAgentId: null, externalGrantId: null };
+      }
+      // No live agent in the list. When the caller holds an agent id for the org (the stored one, used here only to compare, never sent), an absence is not proof that the agent is gone: the list may be a page of
+      // the org's agents or filtered, and clearing the only reference to a running, billed agent would forget it. The row is kept and tried again after the backoff unless the gateway itself lists that agent as gone.
+      if (input.externalAgentId && (found.partial || !found.gone.has(input.externalAgentId))) {
+        throw new ExternalAgentHttpError(409, found.partial ? 'The gateway lists only part of the org agents' : 'The gateway does not list the org agent as gone', { errorCode: found.partial ? 'agent_list_incomplete' : 'agent_not_confirmed_gone', retryable: true });
       }
       return { ...base, externalAgentId: null, externalGrantId: null };
     },
