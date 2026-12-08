@@ -3,7 +3,8 @@
 // that file read the groups of a figure, so "5/11" and "11/5" (or "14.11.2026" and "11.14.2026") hold the same groups and pass; a weekday is not a figure at all, so "thứ hai" written as "Tuesday" passes.
 // Here a date is read as (day, month, year) from the numeric forms (dd/mm/yyyy, dd.mm.yyyy, dd-mm, yyyy-mm-dd), from Vietnamese "ngày 5 tháng 11 năm 2026" and from English month names ("November 5,
 // 2026", "5th of November", "Nov 5"), and a weekday as an index (Monday is 1) from Vietnamese ("thứ hai", "thứ 2", "chủ nhật") and English. A numeric date is always read day first, on both sides: a
-// translation that writes it month first reads as another date, which is the point (an ambiguous date in a meeting summary is a wrong one for half its readers).
+// translation that writes it month first reads as another date, which is the point (an ambiguous date in a meeting summary is a wrong one for half its readers). Only a date whose own numbers say the order
+// is read the other way: "11/25" can only be month first, so it is 25 November (#7173); a pair no calendar holds ("25/25", "0/5") is no date, and nor is a dash pair with no year ("5-10 người").
 // The check only says what it can see: a translation date that no source date holds, or a weekday the source does not hold, when each text has one. A date or weekday the translation leaves out is the
 // digit rule's to find, and a form this file cannot read is silent. Linear scans and bounded patterns only: the text is a model's, and no pattern runs more than linearly on it.
 
@@ -72,9 +73,15 @@ export function datesIn(rawText: string): DateMention[] {
     }
     const separator = m[6];
     const year = m[8];
-    // 14.11 and 3.5 are figures; only a dot date with its year is a date.
+    // 14.11 and 3.5 are figures; only a dot date with its year is a date. A dash pair with no year ("5-10 người") is a range, not a date (#7173).
     if (separator === '.' && (year === undefined || year.length !== 4)) continue;
-    found.push(mention(m[5] as string, Number(m[7]), year));
+    if (separator === '-' && year === undefined) continue;
+    let day = Number(m[5]);
+    let month = Number(m[7]);
+    // The numbers can say the order: a second number past 12 is a day ("11/25"), so the first is the month; two numbers past 12, a zero or a day past 31 are no date.
+    if (month > 12 && day <= 12) [day, month] = [month, day];
+    if (day < 1 || day > 31 || month < 1 || month > 12) continue;
+    found.push(mention(String(day), month, year));
   }
   for (const m of text.matchAll(VIETNAMESE)) found.push(mention(m[1] as string, Number(m[2]), m[3]));
   for (const m of text.matchAll(DAY_FIRST)) found.push(mention(m[1] as string, MONTHS[(m[2] as string).toLowerCase()] as number, m[3]));
@@ -87,7 +94,9 @@ const sameDate = (a: DateMention, b: DateMention): boolean => a.day === b.day &&
 const ENGLISH_WEEKDAYS: Readonly<Record<string, number>> = { monday: 1, tuesday: 2, wednesday: 3, thursday: 4, friday: 5, saturday: 6, sunday: 7 };
 const VIETNAMESE_WEEKDAYS: Readonly<Record<string, number>> = { hai: 1, ba: 2, tư: 3, năm: 4, sáu: 5, bảy: 6, '2': 1, '3': 2, '4': 3, '5': 4, '6': 5, '7': 6 };
 const ENGLISH_WEEKDAY = /\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b/gu;
-const VIETNAMESE_WEEKDAY = /(?<![\p{L}\p{N}])thứ {1,3}(hai|ba|tư|năm|sáu|bảy|[2-7])(?![\p{L}\p{N}])/gu;
+// A noun an ordinal follows ("lần thứ ba" is the third time, "bước thứ hai" the second step): "thứ ba" after one is a number in a series, not Tuesday (#7173). Any other "thứ hai" is read as the weekday, as before.
+const ORDINAL_NOUNS = 'lần|bước|đợt|vòng|hạng|phần|mục|điều|khoản|giải|hồi|chương|tập|câu|cấp|người|đứa|vị {1,3}trí|lý {1,3}do';
+const VIETNAMESE_WEEKDAY = new RegExp(`(?<![\\p{L}\\p{N}])(?:(${ORDINAL_NOUNS}) {1,3})?thứ {1,3}(hai|ba|tư|năm|sáu|bảy|[2-7])(?![\\p{L}\\p{N}])`, 'gu');
 const SUNDAY_VI = /(?<![\p{L}\p{N}])chủ {1,3}nhật(?![\p{L}\p{N}])/u;
 
 /** The weekdays a text writes as indexes (Monday 1 to Sunday 7), from Vietnamese ("thứ hai", "thứ 2", "chủ nhật") and English (full names). */
@@ -95,7 +104,9 @@ export function weekdaysIn(rawText: string): Set<number> {
   const text = rawText.normalize('NFKC').toLowerCase();
   const found = new Set<number>();
   for (const m of text.matchAll(ENGLISH_WEEKDAY)) found.add(ENGLISH_WEEKDAYS[m[1] as string] as number);
-  for (const m of text.matchAll(VIETNAMESE_WEEKDAY)) found.add(VIETNAMESE_WEEKDAYS[m[1] as string] as number);
+  for (const m of text.matchAll(VIETNAMESE_WEEKDAY)) {
+    if (m[1] === undefined) found.add(VIETNAMESE_WEEKDAYS[m[2] as string] as number);
+  }
   if (SUNDAY_VI.test(text)) found.add(7);
   return found;
 }
