@@ -405,7 +405,9 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     // An owner reads every booking of the org, so the same meeting of an owner is offered the same contact; another member who neither leads the type nor owns the event reads no such booking and is offered nothing.
     const ownerMeeting = await meeting('owner', 'Họp của chủ sở hữu');
     await linkEvent(ownerMeeting, 'owner');
-    expect((await suggest('owner', ownerMeeting)).parties.map((x) => x.partyId)).toEqual([contact]);
+    expect(
+      (await suggest('owner', ownerMeeting)).parties.map((x) => [x.partyId, x.invited]),
+    ).toEqual([[contact, true]]);
     const strangerMeeting = await meeting('attendee', 'Họp của người không phụ trách');
     await linkEvent(strangerMeeting, 'attendee');
     expect(await suggest('attendee', strangerMeeting)).toEqual({ tainted: true, ai: 'off', parties: [], deals: [] });
