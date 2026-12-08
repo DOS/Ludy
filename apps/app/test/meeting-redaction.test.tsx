@@ -390,9 +390,9 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       expect(html(base, locale)).not.toContain('redaction-done-notes');
       expect(html(base, locale)).not.toContain('redaction-done-copies');
     }
-    expect(html({ ...base, droppedNotes: 1 }, 'en')).toContain('1 note made from this meeting');
-    expect(html({ ...base, droppedNotes: 2 }, 'en')).toContain('2 notes made from this meeting');
-    expect(html({ ...base, droppedNotes: 2 }, 'vi')).toContain('Đã xóa 2 ghi chú');
+    expect(html({ ...base, droppedNotes: 1 }, 'en')).toContain('1 note or personal to-do made from this meeting');
+    expect(html({ ...base, droppedNotes: 2 }, 'en')).toContain('2 notes and personal to-dos made from this meeting');
+    expect(html({ ...base, droppedNotes: 2 }, 'vi')).toContain('Đã xóa 2 ghi chú và việc cá nhân');
     expect(html({ ...base, clearedCopies: 3 }, 'en')).toContain('3 items');
     expect(html({ ...base, clearedCopies: 3 }, 'vi')).toContain('3 mục');
   });
@@ -402,6 +402,10 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
     expect(viMessages.meetings.redaction.disclosureDropsNotes).toContain('bất kỳ ai');
     expect(en.meetings.redaction.disclosureDropsNotes).toContain('whoever wrote it');
     expect(en.meetings.redaction.disclosureDropsNotes).toContain('triage items');
+    expect(en.meetings.redaction.disclosureDropsNotes).toContain('personal to-do');
+    expect(en.meetings.redaction.disclosureDropsNotes).toContain('client update drafts');
+    expect(viMessages.meetings.redaction.disclosureDropsNotes).toContain('việc cá nhân');
+    expect(viMessages.meetings.redaction.disclosureDropsNotes).toContain('bản nháp cập nhật cho khách');
   });
 
   it('says in vi and en that a task made from a redacted action item keeps its title, only when there is one (#6071)', () => {
