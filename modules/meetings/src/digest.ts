@@ -67,13 +67,13 @@ export const digestFacts = defineQuery({
           eb.exists(
             eb
               .selectFrom('ludy_meetings.action_item as a')
-              // The task an accepted item is with, read in the caller's own context as openItemsOfBatch does: no visible task, or one still in play, leaves the item open.
+              // The task an accepted item is with, read in the caller's own context as openItemsOfBatch does: no task, or one still in play, leaves the item open; a task the caller cannot read does not (#7448).
               .leftJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'a.org_id').onRef('t.id', '=', 'a.task_id'))
               .select('a.id')
               .whereRef('a.org_id', '=', 'm.org_id')
               .whereRef('a.meeting_id', '=', 'm.id')
               .where('a.stage', '=', 'published')
-              .where((eb2) => eb2.or([eb2('t.status', 'is', null), eb2('t.status', 'in', [...SERIES_TASK_STATUSES])])),
+              .where((eb2) => eb2.or([eb2('a.task_id', 'is', null), eb2('t.status', 'in', [...SERIES_TASK_STATUSES])])),
           ),
         ]),
       )
