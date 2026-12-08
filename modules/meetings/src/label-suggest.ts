@@ -4,6 +4,7 @@
 // transcript is read anywhere on this path, and nothing about a suggestion is stored: the run's result row holds counts only, and the audit row holds the ids of the meeting and the run.
 import { MEETING_LABELS_MAX, zSummaryRef, zSummaryStart, zSummaryStarted, zSummaryStatus } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { vyReason } from './ask.ts';
 import { isSummaryEnabled } from './summary-run.ts';
 import { ROLES, openMeeting, userOf } from './transcript.ts';
 
@@ -38,7 +39,7 @@ export const labelSuggestStart = defineCommand({
   },
 });
 
-// Whether this deployment lets the recorder's Vy suggest labels, for the button.
+// Whether the recorder's Vy may suggest labels now (the recorder, the deployment's switch, vy.use, kill switches and budget), for the button.
 export const labelSuggestStatus = defineQuery({
   name: 'meetings.label.suggest_status',
   input: zSummaryRef,
@@ -46,7 +47,7 @@ export const labelSuggestStatus = defineQuery({
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
     const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    const reason = !isSummaryEnabled() ? ('off' as const) : meeting.recorder_user_id !== userId ? ('not_recorder' as const) : null;
+    const reason = meeting.recorder_user_id !== userId ? ('not_recorder' as const) : await vyReason(ctx);
     return zSummaryStatus.parse({ meetingId: input.meetingId, enabled: reason === null, reason });
   },
 });

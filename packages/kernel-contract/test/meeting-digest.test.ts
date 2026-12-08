@@ -61,3 +61,30 @@ describe('zDigestAsk', () => {
     expect(zDigestAsk.safeParse({ days: 7, extra: 1 }).success).toBe(false);
   });
 });
+
+// #7315: the owner a fact line names is the one the card shows (the live holder of the task, or the seat's title), never a drafted name the card no longer shows.
+describe('the owner of an open item in the digest', () => {
+  const lineOf = (over: Record<string, unknown>): string => {
+    const f = zDigestFacts.parse({
+      days: 7,
+      meetings: [{ meetingId: M1, title: 'Giao ban', startedAt: '2026-11-17T02:00:00.000Z', decisions: [], items: [item('0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a01', 'Gửi báo giá', over)] }],
+      cut: false,
+      empty: false,
+    });
+    return (digestLines(f)[0] as { text: string }).text;
+  };
+
+  it('is left out when the task now sits with another seat holder', () => {
+    const text = lineOf({ whoUserId: M2, whoMoved: true });
+    expect(text).not.toContain('owner:');
+    expect(text).not.toContain('Lan');
+  });
+
+  it('is the seat\'s title when the seat has no holder', () => {
+    expect(lineOf({ whoUserId: null, assigneeSeat: 'Kế toán trưởng' })).toContain('owner: Kế toán trưởng');
+  });
+
+  it('is the drafted name when the task has not moved', () => {
+    expect(lineOf({ whoUserId: M2, whoMoved: false })).toContain('owner: Lan');
+  });
+});

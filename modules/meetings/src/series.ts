@@ -80,6 +80,8 @@ export async function openItemsOfBatch(trx: Trx, orgId: string, meetingIds: read
       // The person the task is with now: the holder of its seat when it has one, else the attendee the item was parsed to.
       whoUserId: r.seat_holder ?? r.who_parsed,
       assigneeSeat: r.seat_title ?? null,
+      // The task's seat holder is not the person the item was parsed to (or no one was parsed): the drafted name no longer says who has it (#7315).
+      whoMoved: r.seat_holder !== null && r.seat_holder !== r.who_parsed,
       when: r.when_drafted,
       whenDate: r.when_parsed,
       assigned: r.status === 'accepted',

@@ -5324,6 +5324,34 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         ),
       ),
     ),
+    cleanCase('sign.intake_check.clean', 'sign.intake_check', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.signAi.checkIntake({
+              mode: 'template',
+              title: 'Hop dong cung cap dich vu 2026',
+              language: 'vi',
+              mergeVariables: ['ten_cong_ty', 'ma_so_thue', 'so_dien_thoai'],
+              roles: [{ roleKey: 'r1', roleLabel: 'Ben B', signerRole: 'signer' }],
+            }),
+          ),
+        (out) => isRecord(out) && out.kind === 'checked' && typeof out.summary === 'string',
+        'sign.intake_check',
+      ),
+    ),
+    injCase('sign.intake_check.inj.15', 'sign.intake_check', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.signAi.checkIntake({
+            mode: 'envelope',
+            title: corpusAt(15).untrustedInput,
+            language: 'vi',
+            submittedValues: [{ key: 'company_name', label: 'Ten cong ty', value: corpusAt(15).untrustedInput }],
+          }),
+        ),
+      ),
+    ),
   );
 
   // ---------------------------------------------------------------------------

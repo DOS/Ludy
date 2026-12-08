@@ -331,6 +331,8 @@ export const AI_FEATURES = {
   'sign.approval_brief': 'sign',
   // Vy (the general manager) drafting localized (vi/en) invite or reminder copy across formal/friendly/concise tones (#6410, Slice 10a): zero tools, <<< >>> fenced title/role/recipient, output guards, and 100% deterministic template fallback when AI is off.
   'sign.invite_draft': 'sign',
+  // Vy (the general manager) checking Direct Link template intake variables/roles or submitted counterparty values (#7354, Slice 16): zero tools, zero PDF fulltext, <<< >>> fenced metadata only, 100% deterministic fallback when AI is off.
+  'sign.intake_check': 'sign',
   // Member-scoped Vy summarizing one readable note (notes N8, #1677, ADR-0049): stores a private member_vy_result until the author explicitly accepts it.
   'notes.summary': 'notes',
   // Member-scoped Vy suggesting personal to-dos from one readable note (notes N8, #1677, ADR-0049): stores private suggestions until the reader explicitly confirms them.

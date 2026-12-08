@@ -2,7 +2,7 @@
 // The numbered facts of the brief before a meeting (#3543): one fixed order and numbering both the model's prompt and the page use, the day a task is due as the Vietnam day (a day starts at 17:00 UTC the
 // evening before, so a slice of the instant is a day early), and the amounts as the books write them.
 import { describe, expect, it } from 'vitest';
-import { briefItemDue, briefLines, groupedAmount, vnDateOf, zBriefReceivable, zBriefSign, zBriefSupplier, zBriefTarget, type BriefFacts } from '../src/meeting-brief.ts';
+import { briefItemDue, briefLines, factsKeyOf, groupedAmount, vnDateOf, zBriefReceivable, zBriefSign, zBriefSupplier, zBriefTarget, type BriefFacts } from '../src/meeting-brief.ts';
 
 const ID = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b';
 const item = (over: Partial<BriefFacts['items'][number]> = {}): BriefFacts['items'][number] => ({
@@ -276,5 +276,52 @@ describe('amounts and targets', () => {
     expect(zBriefTarget.safeParse({ agendaId: ID }).success).toBe(true);
     expect(zBriefTarget.safeParse({}).success).toBe(false);
     expect(zBriefTarget.safeParse({ meetingId: ID, agendaId: ID }).success).toBe(false);
+  });
+});
+
+// #7315: the owner a fact line names is the one the page shows. The page shows the live holder of the task, or the seat's title; Vy must not be handed a drafted name the page no longer shows.
+describe('the owner of an open item', () => {
+  const ownerLine = (over: Partial<BriefFacts['items'][number]>): string => (briefLines(facts({ items: [item(over)] })).find((l) => l.kind === 'item') as { text: string }).text;
+
+  it('is the drafted name when the task has not moved', () => {
+    expect(ownerLine({ who: 'Lan', whoUserId: ID })).toContain('owner: Lan');
+    expect(ownerLine({ who: 'Lan', whoUserId: null, whoMoved: false })).toContain('owner: Lan');
+  });
+
+  it('is left out when the task now sits with another seat holder', () => {
+    const text = ownerLine({ who: 'Lan', whoUserId: ID, whoMoved: true });
+    expect(text).not.toContain('owner:');
+    expect(text).not.toContain('Lan');
+  });
+
+  it('is the seat\'s title when the seat has no holder, as the page shows it', () => {
+    expect(ownerLine({ who: 'Lan', whoUserId: null, assigneeSeat: 'Kế toán trưởng' })).toContain('owner: Kế toán trưởng');
+  });
+
+  it('names nobody for an item with no owner', () => {
+    expect(ownerLine({ who: '', whoUserId: null })).not.toContain('owner:');
+  });
+});
+
+// #7311: a short key of the numbered fact texts, so a page can tell that a citation now points at another fact when the count did not change.
+describe('factsKeyOf', () => {
+  it('is 16 hex characters, the same for the same texts', () => {
+    expect(factsKeyOf(['a', 'b'])).toMatch(/^[0-9a-f]{16}$/);
+    expect(factsKeyOf(['a', 'b'])).toBe(factsKeyOf(['a', 'b']));
+    expect(factsKeyOf([])).toMatch(/^[0-9a-f]{16}$/);
+  });
+
+  it('changes when a text changes, when the order changes and when a text moves to the next line', () => {
+    const base = factsKeyOf(['Open item: Gửi báo giá', 'Open deal: Gói năm']);
+    expect(factsKeyOf(['Open item: Gửi báo giá', 'Open deal: Gói sáu'])).not.toBe(base);
+    expect(factsKeyOf(['Open deal: Gói năm', 'Open item: Gửi báo giá'])).not.toBe(base);
+    expect(factsKeyOf(['ab', 'c'])).not.toBe(factsKeyOf(['a', 'bc']));
+  });
+
+  it('is the key of the lines of a brief, so one fact replaced behind the same count gives another key', () => {
+    const one = briefLines(facts({ decisions: ['Chốt giá'] })).map((l) => l.text);
+    const other = briefLines(facts({ decisions: ['Chốt giá khác'] })).map((l) => l.text);
+    expect(other).toHaveLength(one.length);
+    expect(factsKeyOf(other)).not.toBe(factsKeyOf(one));
   });
 });

@@ -1164,6 +1164,21 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      intakeCheck: async () => ({
+        output: {
+          summary: 'Bieu mau lien ket ky truc tiep da day du vai tro va truong thong tin co ban.',
+          findings: [
+            {
+              severity: 'info',
+              code: 'MISSING_ADDRESS',
+              fieldKey: null,
+              title: 'Goi y bo sung dia chi doanh nghiep',
+              detail: 'Them truong dia chi giup day du thong tin phap ly khi ky ket.',
+            },
+          ],
+        },
+        usage: zeroUsage,
+      }),
     }),
     signAcceptance: new SignAcceptanceReader(STUB_CONFIG, async () => ({
       output: { bullets: [{ text: 'Ban giao ma nguon trang chu cho Du an Website.', taskIds: ['task-1'] }] },
