@@ -190,19 +190,30 @@ suite('where a launch of the automatic Boost may come from (#6511, #6539)', () =
   const own = (r: Run): Ask => ({ rule: r.ruleId, draft: r.draftId, account: r.accountId, currency: 'VND', daily: r.daily, start: r.start, end: r.end, amount: r.amount });
   const addDays = (day: string, days: number): string => new Date(Date.parse(`${day}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 
-  // A second post the rule dealt with, with an approved draft of the rule's own proposal and amount (seeded as the table's owner outside a context). With default options it has no
-  // launch row yet and satisfies every table constraint and launch_guard check (the positive control); overriding a single option isolates that condition.
+  // A second post the rule dealt with, with an approved draft of the rule's own proposal and amount (seeded as the table's owner with campaign_draft_guard disabled, matching switch_guard
+  // above). With default options it has no launch row yet and satisfies every table constraint and launch_guard check (the positive control); overriding a single option isolates that condition.
   async function seededBoost(o: Org, r: Run, opts: SeedOpts = {}): Promise<Ask> {
     const shift = opts.shift ?? 0;
     const draft = randomUUID();
     const start = addDays(r.start, shift);
     const end = addDays(r.end, shift);
     const post = randomUUID();
-    await rows(
-      `INSERT INTO ludy_ads.ad_campaign_draft (org_id, id, ad_account_id, name, objective, status, page_connection_id, daily_budget, start_on, end_on, source_post_id, origin, ai_fields, max_spend, proposal_id, approved_at, created_by)
-       VALUES ($1, $2, $3, 'Của bài đến sau', 'traffic', 'approved', $4, $5::numeric, $6::date, $7::date, $8, $9, $10::text[], $11::numeric, $12, pg_catalog.now(), $13)`,
-      [o.orgId, draft, r.accountId, o.pageId, r.daily, start, end, post, opts.origin ?? 'human', opts.aiFields ?? [], r.amount, r.proposalId, o.owner],
-    );
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query('ALTER TABLE ludy_ads.ad_campaign_draft DISABLE TRIGGER campaign_draft_guard');
+        await c.query(
+          `INSERT INTO ludy_ads.ad_campaign_draft (org_id, id, ad_account_id, name, objective, status, page_connection_id, daily_budget, start_on, end_on, source_post_id, origin, ai_fields, max_spend, proposal_id, approved_at, created_by)
+           VALUES ($1, $2, $3, 'Của bài đến sau', 'traffic', 'approved', $4, $5::numeric, $6::date, $7::date, $8, $9, $10::text[], $11::numeric, $12, pg_catalog.now(), $13)`,
+          [o.orgId, draft, r.accountId, o.pageId, r.daily, start, end, post, opts.origin ?? 'human', opts.aiFields ?? [], r.amount, r.proposalId, o.owner],
+        );
+        await c.query('ALTER TABLE ludy_ads.ad_campaign_draft ENABLE ALWAYS TRIGGER campaign_draft_guard');
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK').catch(() => undefined);
+        throw err;
+      }
+    });
     await rows(
       'INSERT INTO ludy_ads.ad_autoboost_post (org_id, rule_id, ad_account_id, post_id, outcome, draft_id, amount) VALUES ($1, $2, $3, $4, $5, $6, $7::numeric)',
       [o.orgId, r.ruleId, r.accountId, post, opts.outcome ?? 'launched', draft, r.amount],
