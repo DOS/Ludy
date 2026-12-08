@@ -11,7 +11,7 @@
 // (meetings.deal_update.confirm), which checks the text again. Nothing here reads a database, names a table or command, or persists prose (the boundary test pins that).
 import { randomBytes } from 'node:crypto';
 import { nameGuard } from '../added-names.ts';
-import { dayWordsGrounded } from '../day-words.ts';
+import { dayWordsIn } from '../day-words.ts';
 import { hasPromptMarkupLeak, hasStealthControls, numberWordsIn } from '../injection-guards.ts';
 import { swappedDateGuard } from '../meeting-translation-dates.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
@@ -91,15 +91,27 @@ function sourceTextOf(input: Pick<MeetingDealUpdateInput, 'dealTitle' | 'stageNa
 interface PartChecks {
   source: string;
   addsName: (text: string) => boolean;
-  swappedDate: (text: string) => boolean;
+  swappedDate: (text: string, strictWeekday?: boolean) => boolean;
   heldNumberWords: ReadonlySet<string>;
+  heldDayWords: ReadonlySet<string>;
 }
+// "thứ Sáu", "chủ nhật", "Monday": a weekday is held by its number (the minutes may write "thứ 6"), which swappedDateGuard reads; the other day words ("ngày mai", "tuần sau") are held by their letters.
+const WEEKDAY_WORD = /^(?:thu |chu nhat$|monday$|tuesday$|wednesday$|thursday$|friday$|saturday$|sunday$)/u;
 function partChecksOf(source: string): PartChecks {
-  return { source, addsName: nameGuard([source], { prose: true, foldMarks: true }), swappedDate: swappedDateGuard(source), heldNumberWords: new Set(numberWordsIn(source)) };
+  // gatedKnown: a fixed-list word such as "Lan" (a country as well) is not a name the minutes hold unless they speak of a place; the model's example name must not pass for one.
+  return {
+    source,
+    addsName: nameGuard([source], { prose: true, foldMarks: true, gatedKnown: true }),
+    swappedDate: swappedDateGuard(source),
+    heldNumberWords: new Set(numberWordsIn(source)),
+    heldDayWords: new Set(dayWordsIn(source)),
+  };
 }
 function changesMinutes(text: string, checks: PartChecks, statement: boolean): boolean {
-  if (checks.addsName(text) || checks.swappedDate(text)) return true;
-  if (!dayWordsGrounded(text, checks.source) || numberWordsIn(text).some((word) => !checks.heldNumberWords.has(word))) return true;
+  // A weekday of the text must be one the minutes write even when they write none (the step may not name a day the meeting did not).
+  if (checks.addsName(text) || checks.swappedDate(text, true)) return true;
+  if (dayWordsIn(text).some((word) => !WEEKDAY_WORD.test(word) && !checks.heldDayWords.has(word))) return true;
+  if (numberWordsIn(text).some((word) => !checks.heldNumberWords.has(word))) return true;
   return statement && negationFlippedAgainst(checks.source, text);
 }
 

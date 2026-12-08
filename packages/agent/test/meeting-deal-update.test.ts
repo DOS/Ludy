@@ -175,6 +175,12 @@ describe('checkDealUpdate: what a part may not change of the minutes (#7184)', (
     expect(step('Gửi báo giá ngày mai')).toBeNull();
     expect(step('Gửi báo giá vào thứ Hai')).toBeNull();
     expect(step('Gửi báo giá vào thứ Sáu')).not.toBeNull();
+    // The minutes may write the weekday as a number: "thứ 6" is "thứ Sáu".
+    const spoken = { dealTitle: 'Hợp đồng cà phê', stageName: 'Đàm phán', facts: { summary: 'Hẹn gặp khách vào thứ 6.', decisions: [], items: [] } };
+    expect(checkDealUpdate(raw({ nextStep: { text: 'Gửi báo giá vào thứ Sáu', item: null }, note: null }), spoken).nextStep).not.toBeNull();
+    // And a weekday is refused even when the minutes write none.
+    const none = { dealTitle: 'Hợp đồng cà phê', stageName: 'Đàm phán', facts: { summary: 'Trao đổi về hợp đồng cà phê.', decisions: [], items: [] } };
+    expect(checkDealUpdate(raw({ nextStep: { text: 'Gửi báo giá vào thứ Sáu', item: null }, note: null }), none).nextStep).toBeNull();
     expect(check({ nextStep: null, note: 'Hai bên giao thử trong hai tuần.' }).note).toBeNull();
     expect(check({ nextStep: null, note: 'Hai bên giao thử trong 2 tuần.' }).note).not.toBeNull();
   });
