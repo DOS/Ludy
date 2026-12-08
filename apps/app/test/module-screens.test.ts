@@ -246,8 +246,8 @@ describe('module screens against the router (#1652)', () => {
       // The HR app (#2530, #4300, #4447): the staff list and attendance for owners and admins, plus self-service My HR portal for members.
       // Lean nav F6 (#4796): the declarations are a tab of Bảng lương, and Tuyển dụng is in "Thêm".
       ['hr', [['people', ['hr/employees', 'hr/attendance', 'hr/payroll', 'hr/my']], ['more', ['hr/recruiting']]]],
-      // The eSign app (#3325, #3526, #3554, #4797): envelopes primary entry (with Templates tab), and Verify PDF in "Thêm".
-      ['sign', [['sign', ['sign/envelopes']], ['more', ['sign/verify']]]],
+      // The eSign app (#3325, #3526, #3554, #7216): all 4 primary screens in the left sidebar.
+      ['sign', [['sign', ['sign/envelopes', 'sign/templates', 'sign/verify', 'sign/settings']]]],
       // Ludy AI (#3225, lean nav F8 #4798): the team of coworkers; the AI budget is its second tab (managers only) and the AI connections are a card of Settings > Kết nối.
       ['ai', [['ai', ['agents']]]],
     ]);
@@ -255,7 +255,7 @@ describe('module screens against the router (#1652)', () => {
     expect(BELL_ITEM && [BELL_ITEM.to, BELL_ITEM.label]).toEqual(['/o/$slug/notifications', 'alerts']);
     expect(ADMIN_ITEMS.map((i) => [i.to, i.label])).toEqual([['/o/$slug/settings', 'settings']]);
     expect(ALL_NAV.map((i) => i.label)).toEqual([
-      'overview', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'social', 'bookings', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signVerify', 'agents', 'alerts', 'settings', 'inbox', 'aiUsage', 'aiConnections', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'documentsAll', 'vouchers', 'household', 'marketplace', 'fixedAssets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialNotifications', 'adsCampaigns', 'companies', 'myWork', 'signTemplates', 'signSettings',
+      'overview', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'social', 'bookings', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'agents', 'alerts', 'settings', 'inbox', 'aiUsage', 'aiConnections', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'documentsAll', 'vouchers', 'household', 'marketplace', 'fixedAssets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialNotifications', 'adsCampaigns', 'companies', 'myWork',
     ]);
   });
 
@@ -508,7 +508,7 @@ describe('the menu budget of the apps and of Settings (lean nav F11, #4801)', ()
     finance: ['accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax'],
     engage: ['socialInbox', 'contacts', 'deals', 'social'],
     hr: ['employees', 'hrAttendance', 'payroll', 'hrMy'],
-    sign: ['signEnvelopes'],
+    sign: ['signEnvelopes', 'signTemplates', 'signVerify', 'signSettings'],
     ai: ['agents'],
   };
   const ADVICE = 'Add the screen as a tab of the entry it belongs with (TAB_GROUPS in apps/app/src/lib/apps.ts), or, if a small business opens it less than monthly, flag it `more: true` in its manifest (packages/kernel-contract/src/screens.ts) so the menu folds it under "Thêm".';

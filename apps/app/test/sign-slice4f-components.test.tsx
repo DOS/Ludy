@@ -356,7 +356,7 @@ describe('Slice 4f public counterparty summary & sender editor UI (#3822)', () =
     expect(nonCreatorHtml).not.toContain('save-shared-summary-btn');
   });
 
-  it('exposes min-h-11 Version Diff and Contract Drafter entry buttons on /sign/envelopes and /sign/templates', () => {
+  it('exposes minimal header with Tools overflow menu, quick dropzone, overview stat cards, and calm empty state on /sign/envelopes (#7216)', () => {
     const qc = new QueryClient();
     qc.setQueryData(['me', 'get'], {
       userId: 'u-owner',
@@ -366,16 +366,16 @@ describe('Slice 4f public counterparty summary & sender editor UI (#3822)', () =
     qc.setQueryData(['sign', 'templates', 'list', 'all', ''], { items: [] });
 
     const envelopesHtml = renderLocale(<SignEnvelopesPage />, 'vi', qc);
-    expect(envelopesHtml).toContain('Xác minh tệp');
-    expect(envelopesHtml).toContain('href="/o/acme/sign/verify"');
-    const verifyTag = /<a[^>]*data-testid="sign-verify-link"[^>]*>/.exec(envelopesHtml)?.[0] ?? '';
-    expect(verifyTag).toContain('max-md:min-h-11');
-    expect(verifyTag).not.toMatch(/(?:^|[\s"])min-h-11/);
-    expect(envelopesHtml).toContain('So sánh bản sửa đổi');
-    expect(envelopesHtml).toContain('Soạn hợp đồng mẫu');
-    expect(envelopesHtml).toContain('sign-open-version-diff-btn');
-    expect(envelopesHtml).toContain('sign-open-drafter-btn');
-    for (const testId of ['sign-open-version-diff-btn', 'sign-open-drafter-btn', 'sign-new-envelope-btn']) {
+    // Verify PDF button moved to left sidebar; envelopes header keeps Tools overflow + primary CTA.
+    expect(envelopesHtml).not.toContain('data-testid="sign-verify-link"');
+    expect(envelopesHtml).toContain('data-testid="sign-tools-menu-btn"');
+    expect(envelopesHtml).toContain('data-testid="sign-new-envelope-btn"');
+    expect(envelopesHtml).toContain('data-testid="sign-quick-dropzone"');
+    expect(envelopesHtml).toContain('data-testid="sign-overview-stats"');
+    expect(envelopesHtml).toContain('data-testid="sign-empty-templates-link"');
+    expect(envelopesHtml).toContain('href="/o/acme/sign/templates"');
+    expect(envelopesHtml).not.toContain('data-testid="sign-envelopes-starter-gallery"');
+    for (const testId of ['sign-tools-menu-btn', 'sign-new-envelope-btn']) {
       const btnTag = new RegExp(`<button[^>]*data-testid="${testId}"[^>]*>`).exec(envelopesHtml)?.[0] ?? '';
       expect(btnTag).toContain('max-md:min-h-11');
       expect(btnTag).not.toMatch(/(?:^|[\s"])min-h-11/);
@@ -388,9 +388,8 @@ describe('Slice 4f public counterparty summary & sender editor UI (#3822)', () =
     });
     viewerQc.setQueryData(['sign', 'envelopes', 'acme', 'all'], { items: [] });
     const viewerHtml = renderLocale(<SignEnvelopesPage />, 'vi', viewerQc);
-    expect(viewerHtml).toContain('data-testid="sign-verify-link"');
-    expect(viewerHtml).not.toContain('sign-open-version-diff-btn');
-    expect(viewerHtml).not.toContain('sign-open-drafter-btn');
+    expect(viewerHtml).toContain('data-testid="sign-tools-menu-btn"');
+    expect(viewerHtml).not.toContain('data-testid="sign-quick-dropzone"');
     expect(viewerHtml).not.toContain('sign-new-envelope-btn');
 
     const templatesHtml = renderLocale(<SignTemplatesPage />, 'vi', qc);

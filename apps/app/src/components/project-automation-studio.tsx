@@ -200,11 +200,6 @@ export function formatProposalPayloadPreview(proposal: ProjectAutomationProposal
   return lines;
 }
 
-// The minutes event is emitted since #7090 step 2a. The overdue event still has no sweep (#7122), so the builder does not offer it yet; a rule that already holds it (written through the API) still shows it in its own select,
-// so the control never goes blank. Drop the entry here when that sweep lands.
-const NOT_YET_EMITTED_TRIGGER_EVENTS: readonly ProjectAutomationTriggerEvent[] = ['meeting.action_item_overdue'];
-const SELECTABLE_TRIGGER_EVENTS = PROJECT_AUTOMATION_TRIGGER_EVENTS.filter((ev) => !NOT_YET_EMITTED_TRIGGER_EVENTS.includes(ev));
-
 function triggerTranslation(
   t: ReturnType<typeof useTranslations<'projects'>>,
   event: ProjectAutomationTriggerEvent,
@@ -935,12 +930,17 @@ export function ProjectAutomationStudio({
                     onChange={(e) => handleTriggerChange(e.target.value as ProjectAutomationTriggerEvent)}
                     data-testid="automations-rule-trigger-select"
                   >
-                    {(SELECTABLE_TRIGGER_EVENTS.includes(triggerEvent) ? SELECTABLE_TRIGGER_EVENTS : [...SELECTABLE_TRIGGER_EVENTS, triggerEvent]).map((ev) => (
+                    {PROJECT_AUTOMATION_TRIGGER_EVENTS.map((ev) => (
                       <NativeSelectOption key={ev} value={ev}>
                         {triggerTranslation(t, ev)}
                       </NativeSelectOption>
                     ))}
                   </NativeSelect>
+                  {triggerEvent === 'meeting.action_item_overdue' && (
+                    <p className="text-xs text-muted-foreground" data-testid="automations-rule-overdue-help">
+                      {t('automations.form.meetingOverdueHelp')}
+                    </p>
+                  )}
                 </div>
               </div>
 
