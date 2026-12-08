@@ -84,10 +84,10 @@ export function GoalQuarterPicker({
   onChange,
   now,
 }: {
-  id?: string;
+  id?: string | undefined;
   value: string;
   onChange: (next: string) => void;
-  now?: Date;
+  now?: Date | undefined;
 }) {
   const t = useTranslations('projects');
   const fallbackYear = (now ?? new Date()).getFullYear();
@@ -170,7 +170,7 @@ export function ProjectGoalLinksBreakdown({
   goalId: string;
   progressMode: ProjectGoalProgressMode;
   links: readonly ProjectGoalLinkView[];
-  orgSlug?: string;
+  orgSlug?: string | undefined;
 }) {
   const t = useTranslations('projects');
   if (links.length === 0) return null;
@@ -207,7 +207,7 @@ export function ProjectGoalLinksBreakdown({
                     <Link
                       to="/o/$slug/projects/$id"
                       params={{ slug: orgSlug, id: link.projectId }}
-                      className="inline-flex min-h-6 items-center rounded-sm text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      className="inline-flex min-h-6 max-md:min-h-11 items-center rounded-sm text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                       data-testid={`project-goal-breakdown-link-${link.id}`}
                     >
                       {label}
@@ -369,7 +369,7 @@ export function GoalOwnerSelectField({
   );
 }
 
-export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string } = {}) {
+export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } = {}) {
   const t = useTranslations('projects');
   const tc = useTranslations('common');
   const f = useFormat();
@@ -857,7 +857,7 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string } = {}) {
                                       <Link
                                         to="/o/$slug/projects/$id"
                                         params={{ slug: orgSlug, id: link.projectId }}
-                                        className="rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                                        className="inline-flex max-md:min-h-11 items-center rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                                         data-testid={`project-goal-link-nav-${link.id}`}
                                       >
                                         {label}

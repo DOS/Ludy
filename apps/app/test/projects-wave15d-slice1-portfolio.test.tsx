@@ -321,12 +321,13 @@ describe('Projects Wave 15D Slice 1: Goal Portfolio Visibility, Breakdown & Quar
     expect(onHtml).toContain('project-card-goals-overflow');
     expect(onHtml).toContain('+1');
 
+    const { goals: _omittedGoals, ...projectSummaryWithoutGoals } = PROJECT_SUMMARY;
     queryClientState.current.clear();
     queryClientState.current.setQueryData(['projects', 'settings', 'get', {}], { goalsEnabled: false, canToggle: false });
     queryClientState.current.setQueryData(
       ['projects', 'list', { status: ['active', 'on_hold', 'done'] }],
       {
-        projects: [{ ...PROJECT_SUMMARY, goals: undefined }],
+        projects: [projectSummaryWithoutGoals],
         canWrite: true,
         goalsEnabled: false,
         truncated: false,
