@@ -1995,6 +1995,7 @@ export async function runMeetingFollowupReply(
         address: reply.address,
         receivedAt: reply.receivedAt,
         text: reply.text,
+        ...(reply.clipped === true ? { clipped: true as const } : {}),
         itemNumbers:
           reply.itemIds === undefined
             ? undefined

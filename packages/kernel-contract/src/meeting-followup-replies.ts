@@ -63,6 +63,8 @@ const zFollowupReplyFactsMessage = z.strictObject({
   text: z.string().min(1).max(FOLLOWUP_REPLY_MESSAGE_CHARS_MAX),
   // The published action item ids carried as they currently stand by the specific sent mail this reply answered (#7508).
   itemIds: z.array(zId).max(FOLLOWUP_REPLY_ITEMS_MAX).optional(),
+  // Set (true) when the customer's own words were longer than FOLLOWUP_REPLY_MESSAGE_CHARS_MAX and the text above is the first part of them (#7623): a retraction after the cut is not seen, so no "confirmed" may rest on it.
+  clipped: z.literal(true).optional(),
 });
 
 export const zFollowupReplyFacts = z.strictObject({

@@ -815,6 +815,22 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
     expect(facts.itemsCut).toBeUndefined();
   });
 
+  it('marks a reply longer than the read as clipped, and no other (#7623)', async () => {
+    const m = await seedMeeting();
+    await seedActionItem(m, 'Gửi báo giá tuần này');
+    // One reply of 1,501 characters and one short one: only the long one is cut, and says so.
+    const filler = 'Cảm ơn anh đã gửi thư. '.repeat(70);
+    expect(filler.trim().length).toBeGreaterThan(1500);
+    await answer('long@mau.test', await seedSentMail(m, 'long@mau.test'), `${filler}Rồi, báo giá này anh đồng ý nhé.`);
+    await answer('short@mau.test', await seedSentMail(m, 'short@mau.test'), 'Báo giá này anh đồng ý nhé.');
+    const facts = await factsOf('recorder', m);
+    const long = facts.replies.find((r) => r.address === 'long@mau.test');
+    const short = facts.replies.find((r) => r.address === 'short@mau.test');
+    expect(long?.clipped).toBe(true);
+    expect(long?.text.length).toBeLessThanOrEqual(1500);
+    expect(short?.clipped).toBeUndefined();
+  });
+
   it('reads the first 20 published action items and counts the ones past the cap (#7509, #7511)', async () => {
     const m = await seedMeeting();
     for (let i = 0; i < 22; i += 1) await seedActionItem(m, `Việc số ${i + 1} của buổi họp`);

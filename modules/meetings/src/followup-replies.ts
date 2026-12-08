@@ -435,14 +435,18 @@ function followupReplyFactsQuery(messagesMax: number) {
         receivedAt: string;
         text: string;
         itemIds: string[];
+        clipped?: true;
       }> = [];
       for (const message of messages) {
         const address = message.identity_id === null ? undefined : loaded.addressOfIdentity.get(message.identity_id);
         if (address === undefined) continue;
         const matched = matchedSentMail(loaded.sent, address, message.received_at, message.email_refs);
         if (matched === null) continue;
-        const fresh = clip(followupClean(freshOfReply(message.body), false), FOLLOWUP_REPLY_MESSAGE_CHARS_MAX);
+        const cleaned = followupClean(freshOfReply(message.body), false);
+        const fresh = clip(cleaned, FOLLOWUP_REPLY_MESSAGE_CHARS_MAX);
         if (fresh === '') continue;
+        // Longer than the read: the model sees the first part only, so a retraction after it is never seen (#7623).
+        const clipped = cleaned.length > FOLLOWUP_REPLY_MESSAGE_CHARS_MAX;
         let carriedIds: string[];
         if (matched.stampKind === 'stamped') {
           carriedIds = candidates.filter((item) => matched.stamp.get(item.id) === item.fp).map((item) => item.id);
@@ -458,6 +462,7 @@ function followupReplyFactsQuery(messagesMax: number) {
           receivedAt: message.received_at.toISOString(),
           text: fresh,
           itemIds: carriedIds,
+          ...(clipped ? { clipped: true as const } : {}),
         });
       }
 
