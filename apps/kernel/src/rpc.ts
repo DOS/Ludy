@@ -8022,6 +8022,8 @@ export function createRpcHandler(
         delete: os.projects.goal.delete.handler(projectsCommand('projects.goal.delete')),
         link: os.projects.goal.link.handler(projectsCommand('projects.goal.link')),
         unlink: os.projects.goal.unlink.handler(projectsCommand('projects.goal.unlink')),
+        checkin: os.projects.goal.checkin.handler(projectsCommand('projects.goal.checkin')),
+        checkins: os.projects.goal.checkins.handler(projectsQuery('projects.goal.checkins')),
       },
       milestones: {
         list: os.projects.milestones.list.handler(projectsQuery('projects.milestone.list')),
