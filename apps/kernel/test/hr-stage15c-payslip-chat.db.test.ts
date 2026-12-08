@@ -296,8 +296,12 @@ suite('HR Stage 15C PDPL-safe payslip publish chat notifications (#7128)', () =>
     await exec(
       owner,
       'hr.payroll.employee.end',
-      { employeeId: empErased, endedOn: '2000-01-01' },
+      { employeeId: empErased, endedOn: '2026-12-20' },
       asMfa(owner),
+    );
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee SET ended_on = $1 WHERE org_id = $2 AND id = $3`,
+      ['2010-01-01', orgId, empErased],
     );
     await exec(owner, 'hr.payroll.employee.erase', { employeeId: empErased }, asMfa(owner));
 
