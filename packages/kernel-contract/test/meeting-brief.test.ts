@@ -2,7 +2,7 @@
 // The numbered facts of the brief before a meeting (#3543): one fixed order and numbering both the model's prompt and the page use, the day a task is due as the Vietnam day (a day starts at 17:00 UTC the
 // evening before, so a slice of the instant is a day early), and the amounts as the books write them.
 import { describe, expect, it } from 'vitest';
-import { briefItemDue, briefLines, groupedAmount, vnDateOf, zBriefReceivable, zBriefSign, zBriefSupplier, zBriefTarget, type BriefFacts } from '../src/meeting-brief.ts';
+import { briefItemDue, briefLines, factsKeyOf, groupedAmount, vnDateOf, zBriefReceivable, zBriefSign, zBriefSupplier, zBriefTarget, type BriefFacts } from '../src/meeting-brief.ts';
 
 const ID = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b';
 const item = (over: Partial<BriefFacts['items'][number]> = {}): BriefFacts['items'][number] => ({
@@ -300,5 +300,28 @@ describe('the owner of an open item', () => {
 
   it('names nobody for an item with no owner', () => {
     expect(ownerLine({ who: '', whoUserId: null })).not.toContain('owner:');
+  });
+});
+
+// #7311: a short key of the numbered fact texts, so a page can tell that a citation now points at another fact when the count did not change.
+describe('factsKeyOf', () => {
+  it('is 16 hex characters, the same for the same texts', () => {
+    expect(factsKeyOf(['a', 'b'])).toMatch(/^[0-9a-f]{16}$/);
+    expect(factsKeyOf(['a', 'b'])).toBe(factsKeyOf(['a', 'b']));
+    expect(factsKeyOf([])).toMatch(/^[0-9a-f]{16}$/);
+  });
+
+  it('changes when a text changes, when the order changes and when a text moves to the next line', () => {
+    const base = factsKeyOf(['Open item: Gửi báo giá', 'Open deal: Gói năm']);
+    expect(factsKeyOf(['Open item: Gửi báo giá', 'Open deal: Gói sáu'])).not.toBe(base);
+    expect(factsKeyOf(['Open deal: Gói năm', 'Open item: Gửi báo giá'])).not.toBe(base);
+    expect(factsKeyOf(['ab', 'c'])).not.toBe(factsKeyOf(['a', 'bc']));
+  });
+
+  it('is the key of the lines of a brief, so one fact replaced behind the same count gives another key', () => {
+    const one = briefLines(facts({ decisions: ['Chốt giá'] })).map((l) => l.text);
+    const other = briefLines(facts({ decisions: ['Chốt giá khác'] })).map((l) => l.text);
+    expect(other).toHaveLength(one.length);
+    expect(factsKeyOf(other)).not.toBe(factsKeyOf(one));
   });
 });

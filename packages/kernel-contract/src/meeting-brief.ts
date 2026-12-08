@@ -196,12 +196,34 @@ export const zBriefSentence = z.strictObject({
   facts: z.array(z.number().int().min(1).max(BRIEF_LINES_MAX)).min(1).max(6),
 });
 export type BriefSentence = z.infer<typeof zBriefSentence>;
+/**
+ * A short key of the texts of a numbered fact list (two FNV-1a lanes, 16 hex characters): an answer carries the key of the lines it was written from and the page compares it with the key of the lines it shows,
+ * so a citation that now points at another fact is noticed even when the count did not change (#7311). A hint for a warning, not a security check; pure, no clock, no crypto.
+ */
+export function factsKeyOf(texts: readonly string[]): string {
+  let a = 0x811c9dc5;
+  let b = 0x9e3779b9;
+  for (let i = 0; i < texts.length; i += 1) {
+    const text = `${i + 1}\u0000${texts[i] ?? ''}\u0001`;
+    for (let j = 0; j < text.length; j += 1) {
+      const code = text.charCodeAt(j);
+      a = Math.imul(a ^ code, 0x01000193) >>> 0;
+      b = Math.imul(b ^ ((code << 1) | 1), 0x85ebca6b) >>> 0;
+      b = (b ^ (b >>> 13)) >>> 0;
+    }
+  }
+  return a.toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0');
+}
+export const zFactsKey = z.string().regex(/^[0-9a-f]{16}$/);
+
 export const zBriefAnswer = z.strictObject({
   state: z.enum(BRIEF_STATES),
   errorCode: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/).nullable(),
   sentences: z.array(zBriefSentence).max(BRIEF_SENTENCES_MAX),
   // How many sentences code removed for want of a valid citation, a quoted phrase or a figure the cited facts hold.
   dropped: z.number().int().min(0).max(100),
+  // The key of the numbered facts the answer was written from (`factsKeyOf`), for the page to compare with its own lines; absent on a failure and on an answer from before the key existed.
+  factsKey: zFactsKey.optional(),
 });
 export type BriefAnswer = z.infer<typeof zBriefAnswer>;
 

@@ -67,7 +67,7 @@ import {
   cleanLabelText, labelKey, labelProblem, type LabelSuggestAnswer, type MeetingLabels, type MeetingLabelsInUse,
   type DealUpdateAnswer, type DealUpdateAsk, type DealUpdateStatus, ADHERENCE_ESTIMATE,
   type AdherenceAnswer, type AdherenceAsk, type AdherenceFacts, type AdherenceStatus,
-  ASK_ESTIMATE, ASK_HITS_MAX, DIGEST_ESTIMATE, digestLines, type DigestAnswer, type DigestAsk,
+  ASK_ESTIMATE, ASK_HITS_MAX, DIGEST_ESTIMATE, digestLines, factsKeyOf, type DigestAnswer, type DigestAsk,
   type DigestFacts, type DigestStatus, type AssigneeAnswer, type AssigneeAsk, type AssigneeFacts,
   type AssigneeStatus, BRIEF_ESTIMATE, briefLines, type BriefAnswer, type BriefFacts, type BriefStatus,
   type BriefTarget, DEFAULT_TIME_ZONE, zNoteTodoSuggestion, zTranscriptTranslationResult, zonedDate,
@@ -2507,6 +2507,8 @@ export async function runMeetingBrief(deps: MeetingBriefDeps, orgId: string, act
       ticket.refund?.();
       return none();
     }
+    // The key of the numbered facts the answer is written from, so the page can tell when its own list is no longer the one the numbers cite (#7311).
+    const factsKey = factsKeyOf(lines.map((l) => l.text));
     // 3. The checks come first: the switch, vy.use, the kill switches (the member's own Vy's included) and the budget. A refusal here has made no run, and the member still has the facts list.
     let started: { runId: string };
     try {
@@ -2559,8 +2561,8 @@ export async function runMeetingBrief(deps: MeetingBriefDeps, orgId: string, act
       console.error('[meetings-brief] run failed: AI_STOPPED');
       return failed('AI_STOPPED');
     }
-    if (sentences.length === 0) return { state: 'none', errorCode: null, sentences: [], dropped: checked.dropped };
-    return { state: 'written', errorCode: null, sentences, dropped: checked.dropped };
+    if (sentences.length === 0) return { state: 'none', errorCode: null, sentences: [], dropped: checked.dropped, factsKey };
+    return { state: 'written', errorCode: null, sentences, dropped: checked.dropped, factsKey };
   } finally {
     ticket.release();
   }
@@ -2733,7 +2735,9 @@ export async function runMeetingDigest(deps: MeetingBriefDeps, orgId: string, ac
   if (!model || !meter) throw new DomainError('DIGEST_OFF', 422, 'Vy writing the weekly recap is not turned on here');
   // `count` is how many numbered facts the answer rests on, so the card can tell when its own numbering has gone stale.
   let count = 0;
-  const none = (dropped = 0): DigestAnswer => ({ state: 'none', errorCode: null, sentences: [], dropped, lines: count });
+  // The key of those facts' texts (#7311), set with the count once they are read.
+  let factsKey: string | undefined;
+  const none = (dropped = 0): DigestAnswer => ({ state: 'none', errorCode: null, sentences: [], dropped, lines: count, ...(factsKey !== undefined ? { factsKey } : {}) });
   const failed = (errorCode: string): DigestAnswer => ({ state: 'failed', errorCode, sentences: [], dropped: 0, lines: count });
   const status = await deps.runtime.query<DigestStatus>('meetings.digest.status', {}, as);
   if (!status.enabled) {
@@ -2752,6 +2756,8 @@ export async function runMeetingDigest(deps: MeetingBriefDeps, orgId: string, ac
       ticket.refund?.();
       return none();
     }
+    // The meeting and the day are part of what the card shows beside a fact, so they are part of its key.
+    factsKey = factsKeyOf(lines.map((l) => `${l.date}\u0002${l.meeting}\u0002${l.text}`));
     let started: { runId: string };
     try {
       started = await deps.runtime.execute<{ runId: string }>('meetings.digest.start', {}, as);
@@ -2801,7 +2807,7 @@ export async function runMeetingDigest(deps: MeetingBriefDeps, orgId: string, ac
       console.error('[meetings-digest] run failed: AI_STOPPED');
       return failed('AI_STOPPED');
     }
-    return sentences.length === 0 ? none(checked.dropped) : { state: 'written', errorCode: null, sentences, dropped: checked.dropped, lines: count };
+    return sentences.length === 0 ? none(checked.dropped) : { state: 'written', errorCode: null, sentences, dropped: checked.dropped, lines: count, factsKey };
   } finally {
     ticket.release();
   }
