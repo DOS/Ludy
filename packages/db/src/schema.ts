@@ -626,8 +626,12 @@ export type HouseholdRuleStatus = (typeof HOUSEHOLD_RULE_STATUSES)[number];
 export type HouseholdExpenseGroup = (typeof HOUSEHOLD_EXPENSE_GROUPS)[number];
 export type HouseholdBook = (typeof HOUSEHOLD_BOOKS)[number];
 export type HouseholdReturnForm = (typeof HOUSEHOLD_RETURN_FORMS)[number];
-export const STOCK_MOVE_SOURCES = ['document_line', 'manual', 'reversal', 'order_line', 'count', 'crm_order_line', 'sale_return'] as const;
+export const STOCK_MOVE_SOURCES = ['document_line', 'manual', 'reversal', 'order_line', 'count', 'crm_order_line', 'sale_return', 'transfer'] as const;
 export type StockMoveSource = (typeof STOCK_MOVE_SOURCES)[number];
+export const STOCK_TRANSFER_STATUSES = ['draft', 'confirmed', 'cancelled'] as const;
+export type StockTransferStatus = (typeof STOCK_TRANSFER_STATUSES)[number];
+export const STOCK_TRANSFER_SIDES = ['out', 'in'] as const;
+export type StockTransferSide = (typeof STOCK_TRANSFER_SIDES)[number];
 export type StockItemTable = Refine<
   G.FinanceStockItemTable,
   { kind: ColumnType<StockItemKind, StockItemKind | undefined, G.NotGranted>; trade: Generated<StockTrade>; legal_entity_id: LegalEntityColumn },
@@ -675,9 +679,26 @@ export const STOCK_ORDER_MOVES = ['ship', 'return'] as const;
 export type StockOrderMove = (typeof STOCK_ORDER_MOVES)[number];
 export type StockMoveTable = Refine<
   G.FinanceStockMoveTable,
-  { source_type: ColumnType<StockMoveSource, StockMoveSource, G.NotGranted>; order_move: ColumnType<StockOrderMove | null, StockOrderMove | null | undefined, G.NotGranted>; legal_entity_id: LegalEntityColumn },
+  {
+    source_type: ColumnType<StockMoveSource, StockMoveSource, G.NotGranted>;
+    order_move: ColumnType<StockOrderMove | null, StockOrderMove | null | undefined, G.NotGranted>;
+    warehouse_id: ColumnType<string | null, string | null | undefined, G.NotGranted>;
+    transfer_line_id: ColumnType<string | null, string | null | undefined, G.NotGranted>;
+    transfer_side: ColumnType<StockTransferSide | null, StockTransferSide | null | undefined, G.NotGranted>;
+    legal_entity_id: LegalEntityColumn;
+  },
   'legal_entity_id'
 >;
+export type StockTransferTable = Refine<
+  G.FinanceStockTransferTable,
+  {
+    status: ColumnType<StockTransferStatus, StockTransferStatus | undefined, StockTransferStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type StockTransferLineTable = Refine<G.FinanceStockTransferLineTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
+export type StockWarehouseTable = Refine<G.FinanceStockWarehouseTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 // The close of a month of stock (#2513, #7039): a closed month, what it held of each item, its remaining FIFO layers, and per-entity fiscal-year costing policy.
 export const STOCK_COSTING_METHODS = ['monthly_weighted_average', 'moving_average', 'fifo'] as const;
 type StockCostingMethod = (typeof STOCK_COSTING_METHODS)[number];
@@ -696,7 +717,15 @@ export type StockPeriodLayerTable = Refine<G.FinanceStockPeriodLayerTable, { leg
 // The count of stock (#2513 part b): a header that is a draft until it is confirmed or cancelled, and what was counted of each item.
 export const STOCK_COUNT_STATUSES = ['draft', 'confirmed', 'cancelled'] as const;
 export type StockCountStatus = (typeof STOCK_COUNT_STATUSES)[number];
-export type StockCountTable = Refine<G.FinanceStockCountTable, { status: ColumnType<StockCountStatus, StockCountStatus | undefined, StockCountStatus>; legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
+export type StockCountTable = Refine<
+  G.FinanceStockCountTable,
+  {
+    status: ColumnType<StockCountStatus, StockCountStatus | undefined, StockCountStatus>;
+    warehouse_id: ColumnType<string | null, string | null | undefined, G.NotGranted>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export type StockCountLineTable = Refine<G.FinanceStockCountLineTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 export type ChannelOrderTable = Refine<G.FinanceChannelOrderTable, { platform: ColumnType<ChannelPlatform, ChannelPlatform, G.NotGranted>; legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 export type ChannelOrderLineTable = Refine<G.FinanceChannelOrderLineTable, { stage: ChannelStage; legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
@@ -3225,6 +3254,9 @@ type Refined = Tables<{
   'ludy_finance.stock_period': StockPeriodTable;
   'ludy_finance.stock_period_item': StockPeriodItemTable;
   'ludy_finance.stock_period_layer': StockPeriodLayerTable;
+  'ludy_finance.stock_transfer': StockTransferTable;
+  'ludy_finance.stock_transfer_line': StockTransferLineTable;
+  'ludy_finance.stock_warehouse': StockWarehouseTable;
   'ludy_finance.supplier_bank_account': SupplierBankAccountTable;
   'ludy_finance.supplier_bank_account_change': SupplierBankAccountChangeTable;
   'ludy_finance.supplier_payment': SupplierPaymentTable;

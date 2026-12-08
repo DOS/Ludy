@@ -236,7 +236,14 @@ function ReorderGroup({ group, canWrite }: { group: Group; canWrite: boolean }) 
             <TableCell>{i.code}</TableCell>
             <TableCell>{i.name}</TableCell>
             <TableCell className={NUM}>
-              {i.onHand} {i.unit}
+              <div>
+                {i.onHand} {i.unit}
+              </div>
+              {i.byWarehouse && i.byWarehouse.length > 1 && (
+                <div className="text-xs text-subtle-foreground" data-testid="stock-low-by-warehouse">
+                  {i.byWarehouse.map((w) => `${w.code}: ${w.onHand}`).join(' · ')}
+                </div>
+              )}
             </TableCell>
             <TableCell className={NUM}>{t('coverDays', { count: i.coverDays })}</TableCell>
             <TableCell className={NUM}>{i.dailyOut}</TableCell>

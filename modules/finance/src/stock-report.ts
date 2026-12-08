@@ -23,20 +23,24 @@ import { money } from '@ludy/l10n-vn';
 import { monthFigures, nextMonth, type CostMove, type FifoLayer, type MonthFigures, type OpeningBalance } from './domain/stock-cost.ts';
 import { plainQuantity } from './domain/stock.ts';
 import { readStockCostingMethod, readStockCostingMethodsForYear } from './stock-costing.ts';
+import { loadWarehouseForRead } from './stock-warehouse.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
 export interface StockCostMoveRow {
   id: string;
   item_id: string;
+  warehouse_id: string | null;
   move_date: string;
   quantity: string;
-  source_type: 'document_line' | 'manual' | 'reversal' | 'order_line' | 'count' | 'crm_order_line' | 'sale_return';
+  source_type: 'document_line' | 'manual' | 'reversal' | 'order_line' | 'count' | 'crm_order_line' | 'sale_return' | 'transfer';
   document_id: string | null;
   line_no: number | null;
   reverses_move_id: string | null;
   return_of_move_id: string | null;
   is_opening: boolean;
+  // True for both direct transfer moves and reversals of transfer moves, so entity-wide costing excludes balanced transfer pairs symmetrically.
+  is_transfer_move: boolean;
   // The value a purchase line brought in, negative for the reversal of such a move; null for any other move.
   value: string | null;
 }
@@ -51,8 +55,9 @@ export async function movesUpTo(
   if (filter.itemIds && filter.itemIds.length === 0) return [];
   const before = `${nextMonth(month)}-01`;
   const { rows } = await sql<StockCostMoveRow>`
-    SELECT m.id::text AS id, m.item_id::text AS item_id, m.move_date::text AS move_date, m.quantity::text AS quantity, m.source_type, m.document_id::text AS document_id, m.line_no,
+    SELECT m.id::text AS id, m.item_id::text AS item_id, m.warehouse_id::text AS warehouse_id, m.move_date::text AS move_date, m.quantity::text AS quantity, m.source_type, m.document_id::text AS document_id, m.line_no,
            m.reverses_move_id::text AS reverses_move_id, m.return_of_move_id::text AS return_of_move_id, m.is_opening,
+           (m.source_type = 'transfer' OR (m.source_type = 'reversal' AND rev_orig.source_type = 'transfer')) AS is_transfer_move,
            CASE
              WHEN m.source_type = 'document_line' THEN (
                SELECT l.amount::text FROM ludy_finance.purchase_line l JOIN ludy_finance.purchase_document d ON d.org_id = l.org_id AND d.id = l.document_id
@@ -67,6 +72,7 @@ export async function movesUpTo(
            END AS value
     FROM ludy_finance.stock_move m
     JOIN ludy_finance.stock_item i ON i.org_id = m.org_id AND i.id = m.item_id
+    LEFT JOIN ludy_finance.stock_move rev_orig ON m.source_type = 'reversal' AND rev_orig.org_id = m.org_id AND rev_orig.id = m.reverses_move_id
     WHERE m.org_id = ${ctx.orgId}::uuid
       AND m.move_date < ${before}::date
       AND (${filter.from ?? null}::date IS NULL OR m.move_date >= ${filter.from ?? null}::date)
@@ -82,7 +88,7 @@ export const costOf = (move: StockCostMoveRow): CostMove => ({
   date: move.move_date,
   quantity: move.quantity,
   value: move.value,
-  sourceType: move.source_type,
+  sourceType: move.is_transfer_move ? 'transfer' : move.source_type,
   reversesMoveId: move.reverses_move_id,
   returnOfMoveId: move.return_of_move_id,
 });
@@ -222,17 +228,26 @@ export function figuresOf(
   };
 }
 
-// The report rows of one month: every item of the org (of one entity, or of every entity the caller sees), as finance.stock.report answers them. Shared with the quarter summary (#5183), which sums the closing values.
-export async function stockReportRows(ctx: Pick<QueryContext, 'trx' | 'orgId'>, month: string, legalEntityId: string | undefined): Promise<StockReportRow[]> {
+// The report rows of one month: every item of the org (of one entity, or of every entity the caller sees), as finance.stock.report answers them.
+// When `warehouseId` is given, quantities are scoped to that warehouse (with legacy NULL rows resolved to the default warehouse) and valued at the entity's unit cost (entity-wide costing).
+// Shared with the quarter summary (#5183), which sums the closing values.
+export async function stockReportRows(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  month: string,
+  legalEntityId: string | undefined,
+  warehouseId?: string | undefined,
+): Promise<StockReportRow[]> {
+  const wh = warehouseId ? await loadWarehouseForRead(ctx, warehouseId, legalEntityId) : null;
+  const effectiveEntityId = legalEntityId ?? wh?.legalEntityId;
   const items = await ctx.trx
     .selectFrom('ludy_finance.stock_item')
     .select(['id', 'legal_entity_id', 'code', 'name', 'unit', 'active'])
     .where('org_id', '=', ctx.orgId)
-    .$if(legalEntityId !== undefined, (qb) => qb.where('legal_entity_id', '=', legalEntityId as string))
+    .$if(effectiveEntityId !== undefined, (qb) => qb.where('legal_entity_id', '=', effectiveEntityId as string))
     .orderBy('code')
     .execute();
-  const moves = await movesUpTo(ctx, month, { legalEntityId: legalEntityId });
-  const closed = await closedMonths(ctx, month, legalEntityId);
+  const moves = await movesUpTo(ctx, month, { legalEntityId: effectiveEntityId });
+  const closed = await closedMonths(ctx, month, effectiveEntityId);
   const entityIds = [...new Set(items.map((i) => i.legal_entity_id))];
   const fiscalYear = Number(month.slice(0, 4));
   const methodsByEntity = await readStockCostingMethodsForYear(ctx, entityIds, fiscalYear);
@@ -242,15 +257,56 @@ export async function stockReportRows(ctx: Pick<QueryContext, 'trx' | 'orgId'>, 
     if (bucket) bucket.push(move);
     else byItem.set(move.item_id, [move]);
   }
+  const start = `${month}-01`;
   const rows: StockReportRow[] = [];
   for (const item of items) {
     const own = byItem.get(item.id) ?? [];
     const policyMethod: StockCostingMethod = methodsByEntity.get(item.legal_entity_id) ?? 'monthly_weighted_average';
     const { figures, closed: isClosed } = figuresOf(own, month, item.id, item.legal_entity_id, closed, policyMethod);
+    const costingMethod: StockCostingMethod = isClosed ? (closed.methodByEntity.get(item.legal_entity_id) ?? policyMethod) : policyMethod;
+    if (wh) {
+      const whMoves = own.filter((m) => (wh.isDefault ? m.warehouse_id === wh.id || m.warehouse_id === null : m.warehouse_id === wh.id));
+      if (whMoves.length === 0 && !item.active) continue;
+      let openQty = money('0');
+      let inQty = money('0');
+      let outQty = money('0');
+      for (const m of whMoves) {
+        const q = money(m.quantity);
+        if (m.move_date < start) {
+          openQty = openQty.plus(q);
+        } else if (q.greaterThan(0)) {
+          inQty = inQty.plus(q);
+        } else {
+          outQty = outQty.plus(q.negated());
+        }
+      }
+      const closeQty = openQty.plus(inQty).minus(outQty);
+      const scale = isClosed ? 0 : 4;
+      const unitCost = figures?.unitCost ?? null;
+      const valOf = (qty: ReturnType<typeof money>) => (unitCost === null ? '0' : plain(qty.times(money(unitCost)).toDecimalPlaces(scale).toFixed()));
+      rows.push({
+        itemId: item.id,
+        legalEntityId: item.legal_entity_id,
+        code: item.code,
+        name: item.name,
+        unit: item.unit,
+        openingQuantity: plainQuantity(openQty.toFixed()),
+        openingValue: valOf(openQty),
+        inQuantity: plainQuantity(inQty.toFixed()),
+        inValue: valOf(inQty),
+        outQuantity: plainQuantity(outQty.toFixed()),
+        outValue: valOf(outQty),
+        closingQuantity: plainQuantity(closeQty.toFixed()),
+        closingValue: valOf(closeQty),
+        unitCost,
+        closed: isClosed,
+        costingMethod,
+      });
+      continue;
+    }
     // An item with no move and not in use has nothing to report; one a closed month stored is reported as it was stored.
     if (own.length === 0 && !item.active && figures === null) continue;
     const zero = '0';
-    const costingMethod: StockCostingMethod = isClosed ? (closed.methodByEntity.get(item.legal_entity_id) ?? policyMethod) : policyMethod;
     rows.push({
       itemId: item.id,
       legalEntityId: item.legal_entity_id,
@@ -277,7 +333,7 @@ export const stockReport = defineQuery({
   name: 'finance.stock.report',
   input: zStockReportInput,
   access: ALL,
-  handler: (ctx, input): Promise<StockReportRow[]> => stockReportRows(ctx, input.month, input.legalEntityId),
+  handler: (ctx, input): Promise<StockReportRow[]> => stockReportRows(ctx, input.month, input.legalEntityId, input.warehouseId),
 });
 
 export const stockCard = defineQuery({
@@ -292,14 +348,19 @@ export const stockCard = defineQuery({
       .where('id', '=', input.itemId)
       .executeTakeFirst();
     if (!item) throw new DomainError('STOCK_ITEM_NOT_FOUND', 404, 'Không tìm thấy mặt hàng này');
+    const wh = input.warehouseId ? await loadWarehouseForRead(ctx, input.warehouseId, item.legal_entity_id) : null;
     const moves = await movesUpTo(ctx, input.month, { itemId: item.id });
     const closed = await closedMonths(ctx, input.month, item.legal_entity_id);
     const policyMethod = await readStockCostingMethod(ctx, item.legal_entity_id, Number(input.month.slice(0, 4)));
     const { figures, closed: isClosed } = figuresOf(moves, input.month, item.id, item.legal_entity_id, closed, policyMethod);
     const costingMethod: StockCostingMethod = isClosed ? (closed.methodByEntity.get(item.legal_entity_id) ?? policyMethod) : policyMethod;
     const start = `${input.month}-01`;
-    const inMonth = moves.filter((m) => m.move_date >= start);
-    let balance = money(figures?.openingQuantity ?? '0');
+    const scopedMoves = wh ? moves.filter((m) => (wh.isDefault ? m.warehouse_id === wh.id || m.warehouse_id === null : m.warehouse_id === wh.id)) : moves;
+    const openingQuantity = wh
+      ? plainQuantity(scopedMoves.filter((m) => m.move_date < start).reduce((sum, m) => sum.plus(money(m.quantity)), money('0')).toFixed())
+      : (figures?.openingQuantity ?? '0');
+    const inMonth = scopedMoves.filter((m) => m.move_date >= start);
+    let balance = money(openingQuantity);
     const card = inMonth.map((m) => {
       balance = balance.plus(money(m.quantity));
       return {
@@ -314,11 +375,12 @@ export const stockCard = defineQuery({
         isOpening: m.is_opening,
       };
     });
+    const closingQuantity = wh ? plainQuantity(balance.toFixed()) : (figures?.closingQuantity ?? '0');
     return {
       item: { id: item.id, legalEntityId: item.legal_entity_id, code: item.code, name: item.name, unit: item.unit },
       month: input.month,
-      openingQuantity: figures?.openingQuantity ?? '0',
-      closingQuantity: figures?.closingQuantity ?? '0',
+      openingQuantity,
+      closingQuantity,
       unitCost: figures?.unitCost ?? null,
       provisional: !isClosed,
       costingMethod,

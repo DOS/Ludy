@@ -17,6 +17,7 @@ import {
   isTrustedPersonContact,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
+import { nameGuard } from '../added-names.ts';
 import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
 import { numbersIn } from './meeting-summary.ts';
 import { contactsIn } from './meeting-translation.ts';
@@ -66,6 +67,12 @@ export interface DecisionAskLineInput {
 export interface DecisionAskInput {
   question: string;
   lines: readonly DecisionAskLineInput[];
+}
+
+// A line the checks read: its text, and the names that come with it (the speaker of a transcript line, the meeting it comes from) that a sentence citing it may use.
+export interface AskLine {
+  text: string;
+  names?: readonly string[];
 }
 
 export interface CheckedSentence {
@@ -195,7 +202,7 @@ export const sameFigure = (a: Figure, b: Figure): boolean => a.digits === b.digi
  * line of the set, a quoted phrase that is not a substring of a cited line, a figure (digits, written the same way) that no cited line writes, or a link (never allowed, with or without a scheme) or an
  * address or phone number that no cited line holds. Figures spelled out in words are not checked (the rule of #1237 is digits); the prompt asks the model to write a figure only as a cited line writes it. A citation that names no line (0, 99, a word) is ignored, not trusted: the sentence stands on the valid ones, or falls.
  */
-export function checkSentence(entry: unknown, lines: readonly { text: string }[]): CheckedSentence | null {
+export function checkSentence(entry: unknown, lines: readonly AskLine[], context: readonly string[] = []): CheckedSentence | null {
   if (!isRecord(entry) || typeof entry.text !== 'string' || !Array.isArray(entry.cites)) return null;
   const text = entry.text.normalize('NFC').split(/\s+/u).filter((w) => w !== '').join(' ');
   if (text === '' || text.length > ASK_LIMITS.sentenceChars) return null;
@@ -225,6 +232,10 @@ export function checkSentence(entry: unknown, lines: readonly { text: string }[]
   const trustedPersonContacts = [...knownContacts].filter(isPerson);
   if (hasObfuscatedContactOrLink(text, trustedPersonContacts)) return null;
   for (const contact of contactsIn(text)) if (!isPerson(contact) || !knownContacts.has(contact)) return null;
+  // A name nobody gave (#7144): a capitalised mid-sentence word that no cited line, no name of a cited line (its speaker, its meeting) and nothing of the context (the question) holds. The sentence is dropped, as for
+  // any other check here.
+  const names = cites.flatMap((n) => (lines[n - 1] as AskLine).names ?? []);
+  if (nameGuard([...cited, ...names, ...context], { prose: true, foldMarks: true })(text)) return null;
   return { text, cites };
 }
 
@@ -232,8 +243,8 @@ export function checkSentence(entry: unknown, lines: readonly { text: string }[]
  * Additional grounding and injection parity checks for answers over published decisions:
  * checks raw prompt-markup leaks and variation selectors, plus written number words and weekdays/relative dates against the cited decision `text` ONLY.
  */
-export function checkDecisionSentence(entry: unknown, lines: readonly { text: string }[]): CheckedSentence | null {
-  const checked = checkSentence(entry, lines);
+export function checkDecisionSentence(entry: unknown, lines: readonly AskLine[], context: readonly string[] = []): CheckedSentence | null {
+  const checked = checkSentence(entry, lines, context);
   if (checked === null) return null;
   const rawText = (entry as { text: string }).text;
   if (hasPromptMarkupLeak(rawText) || SELECTOR_RE.test(rawText)) return null;
@@ -249,8 +260,9 @@ export function checkDecisionSentence(entry: unknown, lines: readonly { text: st
  */
 export function checkAnswer(
   raw: string,
-  lines: readonly { text: string }[],
-  checkLine: (entry: unknown, lines: readonly { text: string }[]) => CheckedSentence | null = checkSentence,
+  lines: readonly AskLine[],
+  checkLine: (entry: unknown, lines: readonly AskLine[], context: readonly string[]) => CheckedSentence | null = checkSentence,
+  context: readonly string[] = [],
 ): CheckedAnswer {
   const parsed = jsonObject(raw);
   if (!Array.isArray(parsed.sentences)) throw new AskError('ASK_UNPARSABLE');
@@ -259,7 +271,7 @@ export function checkAnswer(
   const seen = new Set<string>();
   let dropped = Math.max(0, (parsed.sentences as unknown[]).length - given.length);
   for (const entry of given) {
-    const checked = checkLine(entry, lines);
+    const checked = checkLine(entry, lines, context);
     const key = checked === null ? '' : squashSpaces(checked.text);
     if (checked === null || seen.has(key) || kept.length >= ASK_LIMITS.sentences) {
       dropped += 1;
@@ -331,7 +343,12 @@ export async function askAcrossDecisions(input: DecisionAskInput, ports: BoundPo
   if (new TextEncoder().encode(data).length > ASK_LIMITS.sourceBytes) throw new AskError('ASK_TOO_LONG');
   const out = await runFeature({ instruction: DECISIONS_INSTRUCTION, subject: privateText(data), maxSubjectChars: ASK_LIMITS.sourceBytes, feature: 'meetings.ask' }, ports);
   // The checks read the whole text of each decision, not the part the model was given.
-  const answer = checkAnswer(revealPrivateText(out.text), lines, checkDecisionSentence);
+  const answer = checkAnswer(
+    revealPrivateText(out.text),
+    lines.map((line) => ({ text: line.text, names: [line.meetingTitle] })),
+    checkDecisionSentence,
+    [question],
+  );
   return { answer, usage: out.usage };
 }
 
@@ -355,6 +372,11 @@ export async function askAcrossMeetings(input: MeetingAskInput, ports: BoundPort
   if (new TextEncoder().encode(data).length > ASK_LIMITS.sourceBytes) throw new AskError('ASK_TOO_LONG');
   const out = await runFeature({ instruction: INSTRUCTION, subject: privateText(data), maxSubjectChars: ASK_LIMITS.sourceBytes, feature: 'meetings.ask' }, ports);
   // The checks read the whole text of each line, not the part the model was given.
-  const answer = checkAnswer(revealPrivateText(out.text), lines);
+  const answer = checkAnswer(
+    revealPrivateText(out.text),
+    lines.map((line) => ({ text: line.text, names: [line.speakerLabel, line.meetingTitle] })),
+    checkSentence,
+    [question],
+  );
   return { answer, usage: out.usage };
 }
