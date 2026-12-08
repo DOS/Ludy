@@ -148,15 +148,11 @@ async function projectIsGone(ctx: CommandContext, projectId: string): Promise<bo
 }
 
 // Whether the caller may open a project, for a read that must say nothing about a project they cannot open (a private project of others, one that is gone, a deployment without Projects): it is the same
-// answer as for a project with no meetings, so a read never confirms that a project exists or which meetings are linked to it.
+// answer as for a project with no meetings, so a read never confirms that a project exists or which meetings are linked to it. It asks for the one title (projects.project.titles, the same row
+// security and the same template rule as projects.project.get) and not for the whole project (its owner's profile, its goals), which this read never uses (#7517).
 async function projectIsOpen(ctx: QueryContext, projectId: string): Promise<boolean> {
-  try {
-    const project = await ctx.query<{ id: string }>('projects.project.get', { id: projectId });
-    return project.status === 'ok';
-  } catch (error) {
-    if (error instanceof DomainError && error.code === 'PROJECT_NOT_FOUND') return false;
-    throw error;
-  }
+  const answer = await ctx.query<Array<{ id: string; name: string }>>('projects.project.titles', { projectIds: [projectId] });
+  return answer.status === 'ok' && answer.value.some((p) => p.id === projectId);
 }
 
 export const meetingLinkAdd = defineCommand({
@@ -298,7 +294,8 @@ export const meetingLinkProjectCard = defineQuery({
     const rows = await ctx.trx
       .selectFrom('ludy_meetings.meeting_link as l')
       .innerJoin('ludy_meetings.meeting as m', (join) => join.onRef('m.org_id', '=', 'l.org_id').onRef('m.id', '=', 'l.meeting_id'))
-      .select(['m.id as meeting_id', 'm.title', 'm.started_at', 'm.visibility'])
+      // The day is the one the order uses: a meeting with no start time shows the day it was made (#7516).
+      .select(['m.id as meeting_id', 'm.title', sql<Date | string>`coalesce(m.started_at, m.created_at)`.as('started_at'), 'm.visibility'])
       .where('l.org_id', '=', ctx.orgId)
       .where('l.project_id', '=', input.projectId)
       .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', vnDay(new Date()))]))
@@ -315,7 +312,7 @@ export const meetingLinkProjectCard = defineQuery({
     return rows.map((r) => ({
       meetingId: r.meeting_id,
       title: r.title,
-      startedAt: r.started_at ? new Date(r.started_at as Date | string).toISOString() : null,
+      startedAt: new Date(r.started_at).toISOString(),
       visibility: r.visibility as MeetingVisibility,
       decisions: decisionsOf.get(r.meeting_id) ?? 0,
       openItems: (openByMeeting.get(r.meeting_id) ?? []).length,
