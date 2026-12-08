@@ -925,7 +925,17 @@ const adsCampaignsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'a
 // The reports of the Engage app (#2435), the last item of its menu: ?area= is the tab shown (the conversations, the sales, the posts or the ads).
 const reportsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'reports', validateSearch: parseReportsSearch, component: ReportsPage });
 const taskDetailRoute = createRoute({ getParentRoute: () => orgRoute, path: 'tasks/$id', component: TaskDetailPage });
-const projectsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'projects', component: ProjectsPage });
+const projectsRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'projects',
+  validateSearch: (s: Record<string, unknown>): { tab?: 'projects' | 'goals' | 'workload' | 'triage' | 'roadmap' } => {
+    const tab = s.tab;
+    return tab === 'projects' || tab === 'goals' || tab === 'workload' || tab === 'triage' || tab === 'roadmap'
+      ? { tab }
+      : {};
+  },
+  component: ProjectsPage,
+});
 const projectDetailRoute = createRoute({ getParentRoute: () => orgRoute, path: 'projects/$id', component: ProjectDetailPage });
 // eSign Slice 1c (#3325): envelopes, field placer + Vy overlays, and offline SHA-256 verifier.
 const signEnvelopesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'sign/envelopes', component: SignEnvelopesPage });
