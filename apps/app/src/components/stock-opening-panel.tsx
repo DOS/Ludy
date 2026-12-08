@@ -26,7 +26,7 @@ import { DataTable, ErrorText, FieldError, LoadError, fieldControl } from './ui.
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { buildStockOpeningTemplate, parseStockOpeningSheet } from '../lib/stock-opening.ts';
-import { parseUnitCostInput, tidyUnitCostInput } from '../lib/stock-unit-cost.ts';
+import { parseUnitCostInput, tidyUnitCostInput, unitCostText } from '../lib/stock-unit-cost.ts';
 import { XlsxError, readFirstSheet } from '../lib/xlsx.ts';
 
 const NUM = 'text-right tabular-nums';
@@ -182,7 +182,9 @@ export function StockOpeningPanel({
           key: crypto.randomUUID(),
           itemId: eligible.id,
           quantity: row.quantity,
-          unitCost: tidyUnitCostInput(row.unitCost),
+          // A number cell of the sheet is a canonical decimal ("12.345" is twelve and a fraction), not typed text: it is written so that reading it back gives the same value, and a cell that is no unit cost shows its error at once.
+          unitCost: unitCostText(row.unitCost),
+          costBlurred: true,
         });
       }
       if (imported.length === 0) {

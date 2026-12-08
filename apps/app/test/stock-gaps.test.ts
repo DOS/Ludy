@@ -23,8 +23,10 @@ describe('stock screens (DESIGN.md 4.1, 4.2, 5.3, 5.5, 7)', () => {
     expect(opening).toContain('parseUnitCostInput(unitCost)');
     expect(opening).toContain('unitCost: parseUnitCostInput(r.unitCost) ?? r.unitCost.trim()');
     expect(opening).not.toContain('zStockUnitCost');
+    // A number cell of the xlsx import is canonical, not typed text: it goes through unitCostText, never the typed-text parser.
+    expect(opening).toContain('unitCost: unitCostText(row.unitCost)');
     const counts = read('components/stock-counts.tsx');
-    expect(counts).toContain("unitCost: parseUnitCostInput(costs[r.itemId] ?? '')");
+    expect(counts).toContain("unitCost: parseUnitCostInput(costs[r.itemId] ?? '') ??");
     // The save stays off while a typed cost is not an amount.
     expect(counts).toContain('!lines.every((r) => costOk(r.itemId))');
   });

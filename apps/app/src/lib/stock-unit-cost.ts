@@ -23,8 +23,19 @@ function longDecimal(t: string): string | null {
   return four ? `${trimZeros(four[1] as string)}.${four[2]}` : null;
 }
 
+const CANONICAL = /^(?:0|[1-9][0-9]{0,15})(?:\.[0-9]{1,4})?$/;
+
+// A canonical unit cost ("5000000", "12.3456", a number cell of a sheet) written for the field so that reading it back gives the same value: Vietnamese grouping with a decimal comma, and three
+// decimals padded to four, because "5,345" would read as five thousand three hundred forty-five (a dot or comma and exactly three digits is a group mark). Anything else is returned as it is.
+export function unitCostText(canonical: string): string {
+  if (!CANONICAL.test(canonical) || /^0(?:\.0+)?$/.test(canonical)) return canonical;
+  const [whole = '', frac] = canonical.split('.');
+  const padded = frac !== undefined && frac.length === 3 ? `${whole}.${frac}0` : canonical;
+  return groupMoneyInput(padded);
+}
+
 // What the field shows after the person leaves it: the unit cost written the Vietnamese way when it is valid, as typed when it is not.
 export function tidyUnitCostInput(text: string): string {
   const canonical = parseUnitCostInput(text);
-  return canonical === null ? text : groupMoneyInput(canonical);
+  return canonical === null ? text : unitCostText(canonical);
 }

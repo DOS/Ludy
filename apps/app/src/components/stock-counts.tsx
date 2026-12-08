@@ -74,7 +74,7 @@ function CountForm({
         lines: lines.map((r) => ({
           itemId: r.itemId,
           countedQuantity: decimalOf(counted[r.itemId] ?? '', locale),
-          ...((costs[r.itemId] ?? '').trim() ? { unitCost: parseUnitCostInput(costs[r.itemId] ?? '') ?? decimalOf(costs[r.itemId] ?? '', locale) } : {}),
+          ...((costs[r.itemId] ?? '').trim() ? { unitCost: parseUnitCostInput(costs[r.itemId] ?? '') ?? (costs[r.itemId] ?? '').trim() } : {}),
         })),
       }),
     onSuccess: async () => {
