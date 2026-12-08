@@ -10443,6 +10443,7 @@ export const vi = {
         cutItems: '{count, plural, other {Còn # việc sau {max} việc đầu chưa được đối chiếu.}}',
         cutReplies: '{count, plural, other {Còn # thư cũ hơn chưa được đọc, nên mục "Chưa nhắc tới" có thể đã có câu trả lời ở đó.}}',
         cutMails: '{count, plural, other {Còn # thư đã gửi cũ hơn chưa được xem, nên thư trả lời cho chúng chưa hiện ở đây.}}',
+        repliesClipped: '{count, plural, other {# thư chỉ được đọc {max} ký tự đầu, nên lời rút lại ở phần sau không được thấy và Vy không xác nhận việc nào dựa vào thư đó.}}',
         status: {
           confirmed: 'Khách xác nhận',
           disputed: 'Cần xem lại',
