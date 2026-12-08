@@ -8101,6 +8101,7 @@ export function createRpcHandler(
         create: os.projects.customFields.create.handler(projectsCommand('projects.custom_field.create')),
         update: os.projects.customFields.update.handler(projectsCommand('projects.custom_field.update')),
         archive: os.projects.customFields.archive.handler(projectsCommand('projects.custom_field.archive')),
+        reorder: os.projects.customFields.reorder.handler(projectsCommand('projects.custom_field.reorder')),
       },
       settings: {
         get: os.projects.settings.get.handler(projectsQuery('projects.settings.get')),

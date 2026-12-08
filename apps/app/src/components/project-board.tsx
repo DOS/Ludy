@@ -34,7 +34,10 @@ import {
   type ProjectIssueTriageApplySelection,
 } from './project-issue-triage-card.tsx';
 import { ProjectTaskLabelsSelector } from './project-labels-dialog.tsx';
-import { ProjectCustomFieldCardPills, formatCustomFieldValueText } from './project-custom-fields-dialog.tsx';
+import {
+  ProjectCustomFieldCardPills,
+  ProjectListInlineCustomFieldCell,
+} from './project-custom-fields-dialog.tsx';
 import {
   ciStateMessageKey,
   gitProviderDisplayName,
@@ -2081,41 +2084,22 @@ export function ProjectBoardView({
                         )}
                       </div>
                       {activeCustomFields.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-xs">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5 text-xs">
                           {activeCustomFields.map((cf) => {
                             const val = (task.customFields ?? []).find((item) => item.fieldId === cf.id);
-                            const formatted = val
-                              ? formatCustomFieldValueText(
-                                  val,
-                                  cf,
-                                  {
-                                    boolTrue: t('customFields.boolTrue'),
-                                    boolFalse: t('customFields.boolFalse'),
-                                  },
-                                  (iso) => f.date(iso),
-                                )
-                              : null;
-                            if (!formatted) return null;
                             return (
-                              <span
+                              <ProjectListInlineCustomFieldCell
                                 key={cf.id}
-                                className="inline-flex max-w-full items-center gap-1 text-muted-foreground"
-                                data-testid={`list-custom-field-val-${task.id}-${cf.id}`}
-                              >
-                                <span className="font-medium text-foreground">{cf.name}:</span>
-                                {formatted.url ? (
-                                  <a
-                                    href={formatted.url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex min-h-11 items-center truncate rounded text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
-                                  >
-                                    {formatted.text}
-                                  </a>
-                                ) : (
-                                  <span className="truncate tabular-nums">{formatted.text}</span>
-                                )}
-                              </span>
+                                slug={slug}
+                                projectId={projectId}
+                                taskId={task.id}
+                                taskTitle={taskTitleText(task)}
+                                field={cf}
+                                value={val}
+                                canEdit={canEdit}
+                                checkedOut={task.checkedOut}
+                                formatDate={(iso) => f.date(iso)}
+                              />
                             );
                           })}
                         </div>
