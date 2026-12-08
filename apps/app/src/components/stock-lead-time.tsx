@@ -2,7 +2,7 @@
 // How many days the suppliers take to deliver (#7283, plan 8.6, #2685): one line on the stock screen for owners and admins, with a number field to change it. The running-low list reads it;
 // 14 days until an owner sets another. The server enforces the role (R1 command) and the 1 to 90 bound; the field refuses a value outside it before sending.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { STOCK_LEAD_DAYS_DEFAULT, STOCK_LEAD_DAYS_MAX } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -25,11 +25,19 @@ export function StockLeadTime({ ready }: { ready: boolean }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState('');
   const [invalid, setInvalid] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const changeButton = useRef<HTMLButtonElement>(null);
+  // The form is gone on the next render, so focus goes back to the "Đổi" button once it is there.
+  const closeForm = () => {
+    setEditing(false);
+    setInvalid(false);
+    setTimeout(() => changeButton.current?.focus(), 0);
+  };
   const save = useMutation(
     orpc.stock.settings.set.mutationOptions({
       onSuccess: async (saved) => {
-        queryClient.setQueryData(orpc.stock.settings.get.key(), saved);
-        setEditing(false);
+        queryClient.setQueryData(orpc.stock.settings.get.queryOptions().queryKey, saved);
+        closeForm();
         // The list is worked out from the delivery time, so it is read again.
         await Promise.all([queryClient.invalidateQueries({ queryKey: orpc.stock.settings.get.key() }), queryClient.invalidateQueries({ queryKey: orpc.stock.low.key() })]);
       },
@@ -41,6 +49,7 @@ export function StockLeadTime({ ready }: { ready: boolean }) {
     const next = parseLeadDays(text);
     if (next === null) {
       setInvalid(true);
+      input.current?.focus();
       return;
     }
     save.mutate({ leadDays: next });
@@ -53,6 +62,7 @@ export function StockLeadTime({ ready }: { ready: boolean }) {
             {(control) => (
               <Input
                 {...control}
+                ref={input}
                 autoFocus
                 inputMode="numeric"
                 autoComplete="off"
@@ -75,8 +85,7 @@ export function StockLeadTime({ ready }: { ready: boolean }) {
             variant="outline"
             disabled={save.isPending}
             onClick={() => {
-              setEditing(false);
-              setInvalid(false);
+              closeForm();
               save.reset();
             }}
           >
@@ -87,6 +96,7 @@ export function StockLeadTime({ ready }: { ready: boolean }) {
         <p className="flex flex-wrap items-center gap-2 text-subtle-foreground">
           <span data-testid="stock-lead-time-value">{t('value', { days })}</span>
           <Button
+            ref={changeButton}
             type="button"
             size="sm"
             variant="outline"

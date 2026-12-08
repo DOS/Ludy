@@ -7505,7 +7505,7 @@ export const en = {
         quiet: 'There is no line for {finance} to look at, or no item to choose from yet.',
       },
     },
-    // Items running low and the reorder message (#2514).
+    // The suppliers' delivery days the running-low list uses, set by owners and admins (#7283).
     leadTime: {
       label: 'Days the suppliers take to deliver',
       value: 'Suppliers deliver in {days, plural, one {# day} other {# days}}',
@@ -7513,6 +7513,7 @@ export const en = {
       save: 'Save',
       invalid: 'Enter a whole number of days from 1 to {max}.',
     },
+    // Items running low and the reorder message (#2514).
     low: {
       title: 'Running low',
       subtitle: "Items whose stock will not last the supplier's delivery time ({days, plural, one {# day} other {# days}}) at the pace of the last 8 weeks. The suggested quantity covers two delivery times of sales, and you can change it. The reorder message is only a draft: you read it, edit it and send it yourself.",
