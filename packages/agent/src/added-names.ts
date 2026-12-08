@@ -206,8 +206,9 @@ export function titleCaseUngrounded(sources: readonly string[], options: NameGua
   return (heading) =>
     isTitleCase(heading) &&
     wordsOf(heading).some((w) => {
-      const first = [...w][0] as string;
+      const chars = [...w];
+      const first = chars[0] as string;
       const capital = first !== first.toLowerCase() && first === first.toUpperCase();
-      return capital && [...w].length >= 2 && /\p{L}/u.test(w) && !/\p{Nd}/u.test(w) && !HEADING_FUNCTION_WORDS.has(w.toLowerCase()) && !known(w);
+      return capital && chars.length >= 2 && /\p{L}/u.test(w) && !/\p{Nd}/u.test(w) && !HEADING_FUNCTION_WORDS.has(w.toLowerCase()) && !known(w);
     });
 }
