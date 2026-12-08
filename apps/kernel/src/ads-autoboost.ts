@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The automatic Boost sweep (ads W6 slice 2, issue #6539; the rule is #6511, plan docs/plan/ads-write.md W6). It runs inside the hourly ads sweep, per org, as the system, and decides WHICH
+// The automatic Boost sweep (ads W6 slice 2, issue #6539; per-org fan-out #6832; the rule is #6511, plan docs/plan/ads-write.md W6). The hourly ads sweep queues one stately job per eligible org, and each job runs as the system to decide WHICH
 // posts to offer to a rule; whether money moves is decided by `ads.autoboost.run_one` alone, in one transaction under the org's lock, and by the database behind it. Per rule that is on:
 //   1. `ads.autoboost.due` gives the rules whose approval still stands, with the values the approval froze (the Page, the threshold, the window) and the posts already dealt with;
 //   2. `social.autoboost.candidates` gives, from what Social already stores, the posts of THAT Page that did at least the rule's threshold times better than the Page's usual within the rule's
@@ -12,11 +12,43 @@
 // Ids and codes only are logged; no post's words are.
 import { DomainError, type Runtime } from '@ludy/kernel-runtime';
 import type { AdsAutoboostDueRule, AdsAutoboostRun } from '@ludy/kernel-contract';
+import { jobKey } from './job-keys.ts';
+import { QUEUES } from './jobs-schema.ts';
 
 const SYSTEM = { type: 'system' as const, component: 'ads' };
 
 // Posts one run of a rule looks at; the rest wait for the next sweep (the best come first).
 export const AUTOBOOST_PER_RULE = 10;
+
+// Retries for one org's automatic Boost job on transient DB failures.
+export const ADS_AUTOBOOST_RETRY_LIMIT = 3;
+
+export interface AdsAutoboostJob {
+  orgId: string;
+}
+
+export interface AdsAutoboostQueueSender {
+  send(
+    name: string,
+    data: AdsAutoboostJob,
+    options: { singletonKey: string; retryLimit: number; retryDelay: number; retryBackoff: boolean },
+  ): Promise<string | null>;
+}
+
+// Enqueues one stately automatic Boost job per unique org with an org-scoped singletonKey so overlapping sweeps coalesce and one slow or failing org never delays the rest (#6832).
+export async function enqueueAdsAutoboostOrgs(boss: AdsAutoboostQueueSender, orgIds: Iterable<string>): Promise<number> {
+  let queued = 0;
+  for (const orgId of new Set(orgIds)) {
+    const id = await boss.send(QUEUES.adsAutoboost, { orgId }, {
+      singletonKey: jobKey(orgId, QUEUES.adsAutoboost, 'sweep'),
+      retryLimit: ADS_AUTOBOOST_RETRY_LIMIT,
+      retryDelay: 30,
+      retryBackoff: true,
+    });
+    if (id !== null) queued++;
+  }
+  return queued;
+}
 
 // A refusal after which more posts cannot be launched in this run.
 const STOPS: ReadonlySet<string> = new Set(['rule_off', 'switches_off', 'account_not_ready', 'account_cap']);

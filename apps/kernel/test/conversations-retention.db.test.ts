@@ -97,13 +97,18 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
   }
 
   // A thread from a customer, taken in through the intake. Its last message is aged by `months` when asked.
-  async function thread(o: Org, threadId: string, text: string, customer = 'u-1', months = 0): Promise<string> {
+  async function thread(o: Org, threadId: string, text: string, customer = 'u-1', months = 0, status: 'new' | 'pending' | 'resolved' = 'new'): Promise<string> {
     const ev: ConversationEvent = { kind: 'comment_thread', threadId, postId: 'post-1', messageId: `m-${randomUUID().slice(0, 8)}`, direction: 'in', contact: { id: customer, name: `Khách ${customer}` }, text, at: new Date().toISOString() };
     await park(sandboxNoticeBody({ accountId: o.accountId, events: [ev] }));
     await intake();
     const [row] = await rows<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = $2', [o.orgId, threadId]);
     const id = (row as { id: string }).id;
     if (months > 0) await rows(`UPDATE ludy_kernel.conversation SET last_message_at = now() - make_interval(months => $2, days => 3), opened_at = now() - make_interval(months => $2, days => 3) WHERE org_id = $1 AND id = $3`, [o.orgId, months, id]);
+    if (status === 'resolved') {
+      await rows(`UPDATE ludy_kernel.conversation SET status = 'resolved', resolved_at = COALESCE(last_message_at, opened_at) WHERE org_id = $1 AND id = $2`, [o.orgId, id]);
+    } else if (status === 'pending') {
+      await rows(`UPDATE ludy_kernel.conversation SET status = 'pending', resolved_at = NULL WHERE org_id = $1 AND id = $2`, [o.orgId, id]);
+    }
     return id;
   }
   const threads = async (o: Org) => (await rows<{ external_thread_id: string }>('SELECT external_thread_id FROM ludy_kernel.conversation WHERE org_id = $1 ORDER BY external_thread_id', [o.orgId])).map((r) => r.external_thread_id);
@@ -184,12 +189,12 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       const c = await org();
       await rt.execute('kernel.conversation.retention_set', { retentionMonths: 12 }, { actor: asUser(a.owner), orgId: a.orgId });
       await rt.execute('kernel.conversation.retention_set', { retentionMonths: null }, { actor: asUser(c.owner), orgId: c.orgId });
-      // Org a (12 months): one thread 13 months old, one 11 months old. Org b (default 24): 13 and 25 months. Org c (keep): 30 months.
-      const aOld = await thread(a, 'a-old', 'Tin nhắn cũ của khách', 'u-old', 13);
-      await thread(a, 'a-new', 'Tin nhắn mới', 'u-new', 11);
-      await thread(b, 'b-mid', 'Tin nhắn 13 tháng', 'u-mid', 13);
-      await thread(b, 'b-old', 'Tin nhắn 25 tháng', 'u-ancient', 25);
-      await thread(c, 'c-old', 'Tin nhắn 30 tháng', 'u-keep', 30);
+      // Org a (12 months): one resolved thread 13 months old, one 11 months old. Org b (default 24): 13 and 25 months. Org c (keep): 30 months.
+      const aOld = await thread(a, 'a-old', 'Tin nhắn cũ của khách', 'u-old', 13, 'resolved');
+      await thread(a, 'a-new', 'Tin nhắn mới', 'u-new', 11, 'resolved');
+      await thread(b, 'b-mid', 'Tin nhắn 13 tháng', 'u-mid', 13, 'resolved');
+      await thread(b, 'b-old', 'Tin nhắn 25 tháng', 'u-ancient', 25, 'resolved');
+      await thread(c, 'c-old', 'Tin nhắn 30 tháng', 'u-keep', 30, 'resolved');
       // A note and a read mark hang on the old thread of org a.
       await rt.execute('kernel.conversation.note', { conversationId: aOld, body: 'Ghi chú nội bộ' }, { actor: asUser(a.lan), orgId: a.orgId });
       await rt.execute('kernel.conversation.mark_read', { conversationId: aOld, seq: 1 }, { actor: asUser(a.owner), orgId: a.orgId });
@@ -221,7 +226,7 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
 
     it('works in batches, tells the caller when more is left, and is the system’s alone', async () => {
       const o = await org();
-      for (let i = 0; i < 3; i++) await thread(o, `batch-${i}`, `Tin ${i}`, `u-b${i}`, 30);
+      for (let i = 0; i < 3; i++) await thread(o, `batch-${i}`, `Tin ${i}`, `u-b${i}`, 30, 'resolved');
       await expect(rt.execute('kernel.conversation.purge_expired', { limit: 2 }, { actor: asUser(o.owner), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
       const first = await worker.execute<{ threads: number; more: boolean }>('kernel.conversation.purge_expired', { limit: 2 }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId });
       expect(first).toMatchObject({ threads: 2, more: true });
@@ -239,7 +244,7 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       for (const o of [keep, fresh, named]) await rt.execute('kernel.conversation.retention_set', { retentionMonths: null }, { actor: asUser(o.owner), orgId: o.orgId });
       // Keep: a thread (its customer is named) and an identity no thread or message names, a day and more old. Fresh: such an identity made just now. Named: only the customer of a thread, however old.
       // The kept thread is 30 months old: the visit through the new branch must leave an old thread of a keep-forever org alone.
-      await thread(keep, 'k-1', 'Tin của khách giữ', 'u-kept', 30);
+      await thread(keep, 'k-1', 'Tin của khách giữ', 'u-kept', 30, 'resolved');
       const orphan = randomUUID();
       const identity = (o: Org, id: string, who: string) => rows("INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name) VALUES ($1, $2, 'sandbox', $3, 'Khách mồ côi')", [o.orgId, id, who]);
       await identity(keep, orphan, 'u-orphan');
@@ -268,12 +273,55 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
 
     it('purges after the retention is shortened, and not before it', async () => {
       const o = await org();
-      await thread(o, 'short-1', 'Cũ 8 tháng', 'u-s1', 8);
+      await thread(o, 'short-1', 'Cũ 8 tháng', 'u-s1', 8, 'resolved');
       expect(await purgeExpiredConversations({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(0);
       expect(await threads(o)).toEqual(['short-1']);
       await rt.execute('kernel.conversation.retention_set', { retentionMonths: 6 }, { actor: asUser(o.owner), orgId: o.orgId });
       await purgeExpiredConversations({ runtime: worker, workerDb });
       expect(await threads(o)).toEqual([]);
+    });
+
+    it('exempts open and pending threads from age-based retention purge until resolved, while keeping explicit erasure unaffected (#6019)', async () => {
+      const onlyOpen = await org();
+      const mixed = await org();
+      for (const o of [onlyOpen, mixed]) {
+        await rt.execute('kernel.conversation.retention_set', { retentionMonths: 6 }, { actor: asUser(o.owner), orgId: o.orgId });
+      }
+      const openNewId = await thread(onlyOpen, 'open-new', 'Khách hỏi chưa đóng', 'u-open-new', 12, 'new');
+      const openPendingId = await thread(onlyOpen, 'open-pending', 'Đang chờ xử lý', 'u-open-pending', 12, 'pending');
+      const mixedNewId = await thread(mixed, 'mixed-new', 'Vẫn đang mở', 'u-mixed-new', 12, 'new');
+      const mixedPendingId = await thread(mixed, 'mixed-pending', 'Đang chờ khách', 'u-mixed-pending', 12, 'pending');
+      await thread(mixed, 'mixed-resolved', 'Đã xong từ lâu', 'u-mixed-resolved', 12, 'resolved');
+      const reopenedId = await thread(mixed, 'mixed-reopened', 'Mở lại sau khi đóng', 'u-mixed-reopened', 12, 'resolved');
+      await rt.execute('kernel.conversation.reopen', { conversationId: reopenedId }, { actor: asUser(mixed.owner), orgId: mixed.orgId });
+
+      const due = async () => (await workerPool.query<{ org_id: string }>('SELECT org_id FROM ludy_kernel.conversation_purge_due($1)', [1000])).rows.map((r) => r.org_id);
+      const dueBefore = await due();
+      // An org holding only aged open/pending threads is not listed as due and purges nothing.
+      expect(dueBefore).not.toContain(onlyOpen.orgId);
+      expect(dueBefore).toContain(mixed.orgId);
+      const direct = await worker.execute<{ threads: number; more: boolean }>('kernel.conversation.purge_expired', { limit: 10 }, { actor: { type: 'system', component: 'conversations' }, orgId: onlyOpen.orgId });
+      expect(direct).toMatchObject({ threads: 0, more: false });
+      expect(await threads(onlyOpen)).toEqual(['open-new', 'open-pending']);
+
+      // The mixed org purges only the resolved aged thread; new, pending, and reopened threads stay intact.
+      const purged = await purgeExpiredConversations({ runtime: worker, workerDb });
+      expect(purged).toBe(1);
+      expect(await threads(mixed)).toEqual(['mixed-new', 'mixed-pending', 'mixed-reopened']);
+      expect(await due()).not.toContain(mixed.orgId);
+
+      // Once an aged open/pending thread is resolved, it becomes eligible and is purged on the next pass.
+      await rt.execute('kernel.conversation.resolve', { conversationId: mixedPendingId }, { actor: asUser(mixed.owner), orgId: mixed.orgId });
+      expect(await due()).toContain(mixed.orgId);
+      expect(await purgeExpiredConversations({ runtime: worker, workerDb })).toBe(1);
+      expect(await threads(mixed)).toEqual(['mixed-new', 'mixed-reopened']);
+      expect(await due()).not.toContain(mixed.orgId);
+
+      // Explicit data-rights erasure still erases open/pending threads regardless of status.
+      await rt.execute('kernel.conversation.erase_contact', { conversationId: openNewId, confirm: true }, { actor: asMfa(onlyOpen.owner), orgId: onlyOpen.orgId, idempotencyKey: randomUUID() });
+      expect(await threads(onlyOpen)).toEqual(['open-pending']);
+      expect(openPendingId).toBeDefined();
+      expect(mixedNewId).toBeDefined();
     });
   });
 

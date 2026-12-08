@@ -202,8 +202,13 @@ suite('the sealed context of a member-bound MCP grant (#2975, slice 3, step 3b-1
     });
   });
 
-  it('puts nothing in the catalog: the private scope ships dark', async () => {
-    const rows = await admin((c) => c.query(`SELECT count(*)::int AS n FROM ludy_kernel.mcp_member_table`).then((r) => r.rows[0].n as number));
-    expect(rows).toBe(0);
+  // The private scope ships dark: the catalog is empty until the first private tool (#7647 step 1). From then on it lists only tables of the three classes the owner opened on 2026-12-09 (a member's own
+  // tasks, notes and meetings), each read only; any other table (Finance, HR, CRM, mail by catalog) is a decision of the owner, and a row for it fails here.
+  it('lists no table but those of tasks, notes and meetings, each read only (nothing at all until the first private tool)', async () => {
+    const rows = await admin((c) => c.query(`SELECT table_name, mode FROM ludy_kernel.mcp_member_table`).then((r) => r.rows as Array<{ table_name: string; mode: string }>));
+    for (const r of rows) {
+      expect(r.mode, r.table_name).toBe('read');
+      expect(r.table_name, `${r.table_name} is not a table of tasks, notes or meetings`).toMatch(/^(ludy_kernel\.task|ludy_notes\.[a-z_]+|ludy_meetings\.[a-z_]+)$/);
+    }
   });
 });

@@ -53,7 +53,16 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 // not gate on org_app_on on purpose (a stream that ended must end its capture even when the app was switched off meanwhile, a keeping duty). They write org rows, so the promotion target is CHECKED (which
 // verifies the org_app_on claim in the SQL body) for ring and launch claim; the date is the longest this may stay pending.
 const BOT_RTMS_PENDING: PendingEntry = { reason: '#7112 (meeting bot RTMS wiring, launch route not built yet)', expires: '2027-01-31' };
+// The private MCP tools of a member (#7647 step 1) read meetings through one definer helper, registered here before its migration so `Invariant suite (from base)` stays green against it. Like
+// is_agent_meeting_reader it is a sealed-context boolean helper (no user id parameter, it asks the sealed member), it writes nothing, and it is reached only through the read policies of the
+// member catalog's meeting tables; the date is the longest this may stay pending.
+const MCP_MEMBER_PRIVATE_PENDING: PendingEntry = { reason: '#7647 (private MCP tools of a member, step 1)', expires: '2027-01-31' };
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
+  [
+    'ludy_meetings.is_mcp_member_meeting_reader(uuid,uuid)',
+    'sealed-context boolean definer for the member catalog (asks ctx_org_id and ctx_mcp_member_id, recorder or attendee of the meeting only); only a read policy of the member catalog reaches it, after Runtime enforces MODULE_OFF and entitlement',
+    MCP_MEMBER_PRIVATE_PENDING,
+  ],
   [
     'ludy_meetings.bot_rtms_launch_claim(text)',
     'orgless launch claim for the bot agent (claims one bound, unlaunched session and replaces its grant hash in one statement; only a waiting, unexpired session; org_app_on, active tenant and recorder checked in SQL; reached only through the launch route behind the deployment secret, which waits for the owner decision on ADR-0052)',
@@ -498,7 +507,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_meetings.media_key_shred(uuid,uuid,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_meetings.meeting_brief_draft_counts()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.meeting_brief_draft_erase(text,text,uuid[],boolean)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
-  ['ludy_meetings.meeting_copies_clear(uuid)', 'sealed-context definer (requires ctx_org_id and a user actor who is the recorder of the meeting or an owner or admin of the org, or the system actor, and refuses any other context; takes a meeting id only and writes only rows of the context org whose source is that meeting: it clears the roadmap signal quote and the triage item title and description copied from it, and answers a count, never text); reachable only from the meeting delete trigger path, the recorder-only redaction command and the system-only text and draft retention shred (#6037)'],
+  ['ludy_meetings.meeting_copies_clear(uuid)', 'sealed-context definer (requires ctx_org_id and a user actor who is the recorder of the meeting or an owner or admin of the org, or the system actor, and refuses any other context; takes a meeting id only and writes only rows of the context org whose source is that meeting: it clears the roadmap signal quote and the triage item title and description copied from it, and answers a count, never text); reachable only from the meeting delete trigger path, the recorder-only redaction command and the system-only text retention shred and archive replay (#6037); the draft retention shred has its own worker-only definer (#7594), which no app role can execute and so is not listed here'],
   ['ludy_meetings.meeting_owner_delete(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.meeting_owner_list_page(uuid,integer,timestamp with time zone,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.member_private_counts()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],

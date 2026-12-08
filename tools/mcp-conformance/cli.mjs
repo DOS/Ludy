@@ -9,7 +9,8 @@
 //
 // Options:
 //   --url <address>        the instance (its PUBLIC_URL), required
-//   --sign-up              make a throwaway account and org on the instance to approve the consent page (a throwaway instance only)
+//   --sign-up              make a throwaway account and org on the instance to approve the consent page, and for the member.* checks a second account invited
+//                          as a member and the org's switch for member grants turned on and off (a throwaway instance only)
 //   --org <slug|id>        the org to connect (default: the first the account may connect)
 //   --wake-url <address>   your own wake-up receiver, to be sent the signed samples (with MCP_CONFORMANCE_WAKE_SECRET); default: a sample receiver
 //   --proposal-tool <name> --proposal-args <json>   the proposal tool to call and its arguments, when the sample arguments are not enough

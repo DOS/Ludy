@@ -406,6 +406,23 @@ suite("a member's minutes webhook (A6, #3164)", () => {
     await setHook('recorder', ['title']);
   });
 
+  it('sends an action item whose title holds a deadline date, and still leaves out one with a dashed phone number (#7667)', async () => {
+    await setHook('recorder', ['title', 'summary', 'decisions', 'action_items']);
+    const meetingId = await seedPublishable('recorder', 'Họp có hạn nộp');
+    for (const title of ['Nộp hồ sơ trước 2026-12-08', 'Chốt hợp đồng hạn 08-12-2026', 'Gọi anh Nam 0912-345-678']) {
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage, status, tainted) VALUES ($1, $2, $3, $4, 'Lan', 'thứ sáu', 'draft', 'suggested', false)`,
+        [orgId, randomUUID(), meetingId, title],
+      );
+    }
+    await publish('recorder', meetingId);
+    const body = (await deliveries(meetingId))[0]?.body as { data: { action_items: Array<{ text: string }> } };
+    // The two dates reach the receiver with the clean seed items; the dashed phone number does not, and its digits are nowhere in the payload.
+    expect(body.data.action_items.map((i) => i.text).sort()).toEqual(['Chốt hợp đồng hạn 08-12-2026', 'Gửi báo giá cho khách', 'Kiểm kho', 'Nộp hồ sơ trước 2026-12-08']);
+    expect(JSON.stringify(body)).not.toContain('0912-345-678');
+    await setHook('recorder', ['title']);
+  });
+
   it('cuts a long text without splitting an emoji, so a publish never fails for the webhook', async () => {
     await setHook('recorder', ['title', 'summary', 'decisions', 'action_items']);
     const meetingId = await seedPublishable('recorder', 'Họp emoji');

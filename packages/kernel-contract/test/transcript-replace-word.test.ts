@@ -105,8 +105,39 @@ describe('a write that raises the count of redaction marks (#7630)', () => {
     expect(raises('Gọi [đã ẩn: Crôp nhé', 'Gọi [đã ẩn: Crôp] nhé')).toBe(false);
     expect(raises('email] nhé', 'Gọi anh nhé')).toBe(false);
     expect(raises('[email]', 'a')).toBe(false);
-    // A real kind swapped for another is not seen: one count per kind is #7635.
-    expect(raises('Gọi [đã ẩn: CCCD] nhé', 'Gọi [đã ẩn: email] nhé')).toBe(false);
+    // Relabeling one real kind to another raises the target kind's count (#7635).
+    expect(raises('Gọi [đã ẩn: CCCD] nhé', 'Gọi [đã ẩn: email] nhé')).toBe(true);
+  });
+
+  it('counts known marks per kind on the skeleton so relabeling or swapping kinds is refused while same-kind moves and merges stay allowed (#7635)', () => {
+    // Relabeling across kind pairs, including case-folded and Cyrillic look-alike kind words.
+    expect(raises('Gọi [đã ẩn: số điện thoại] nhé', 'Gọi [đã ẩn: email] nhé')).toBe(true);
+    expect(raises('Gọi [đã ẩn: mã số thuế] nhé', 'Gọi [đã ẩn: số tài khoản] nhé')).toBe(true);
+    expect(raises('Gọi [đã ẩn: cccd] nhé', 'Gọi [đã ẩn: email] nhé')).toBe(true);
+    expect(raises('Gọi [đã ẩn: \u0421\u0421\u0421D] nhé', 'Gọi [đã ẩn: email] nhé')).toBe(true);
+    // Swapping position while changing kind is still refused.
+    expect(raises('gọi tôi [đã ẩn: CCCD]', '[đã ẩn: email] gọi tôi')).toBe(true);
+    // Moving, keeping, dropping, or merging lines that already carry the same kinds stay allowed.
+    expect(raises('gọi tôi [đã ẩn: email]', '[đã ẩn: email] gọi tôi')).toBe(false);
+    expect(raises('[đã ẩn: email] [đã ẩn: CCCD]', '[đã ẩn: email]', '[đã ẩn: CCCD]')).toBe(false);
+    expect(raises('[đã ẩn: email]', '[đã ẩn: email]', '[đã ẩn: CCCD]')).toBe(false);
+  });
+
+  it('folds confusable homoglyphs and stripped diacritics inside the mark prefix on the skeleton (#7635)', () => {
+    const confusableForms = [
+      '[đ\u0430\u0303 ẩn: email]',
+      '[đã \u0430\u0302\u0309\u043d: email]',
+      '[\u0434ã ẩn: tên]',
+      '[đã ẩn\u2236 email]',
+      '[da an: email]',
+    ];
+    for (const form of confusableForms) {
+      expect(raises(`Gọi ${form} nhé`, 'Gọi anh nhé'), JSON.stringify(form)).toBe(true);
+    }
+    // Confusable prefix used to relabel an existing mark to another kind is also refused.
+    expect(raises('Gọi [đ\u0430\u0303 ẩn: CCCD] nhé', 'Gọi [đã ẩn: email] nhé')).toBe(true);
+    expect(raises('Gọi [đã ẩn\u2236 CCCD] nhé', 'Gọi [đã ẩn: email] nhé')).toBe(true);
+    expect(raises('Gọi [da an: CCCD] nhé', 'Gọi [đã ẩn: email] nhé')).toBe(true);
   });
 
   it('reads the line folded: NFC or NFD, zero-width characters, no-break spaces, full-width forms, look-alike brackets and a letter of another script all count', () => {
