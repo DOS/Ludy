@@ -7,7 +7,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import type { DecisionRegisterRow } from '@ludy/kernel-contract';
+import { DECISIONS_WORDS_MAX, type DecisionRegisterRow } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -67,7 +67,9 @@ export function MeetingDecisions({ slug }: { slug: string }) {
   const data = query.data;
   const deals = data?.dealOptions ?? [];
   const projects = data?.projectOptions ?? [];
-  const seriesTitles = new Map((data?.series ?? []).map((s) => [s.seriesId, s.title]));
+  // The series filter holds the newest few; the series of the rows on this page that it does not hold come named by `rowSeries`, so a card always shows its series (#7571).
+  const seriesTitles = new Map([...(data?.series ?? []), ...(data?.rowSeries ?? [])].map((s) => [s.seriesId, s.title]));
+  const wordsTyped = new Set(typed.split(/\s+/u).filter((w) => w !== '')).size;
 
   const change = (patch: Partial<Filters>) => {
     setFilters((current) => ({ ...current, ...patch }));
@@ -110,6 +112,11 @@ export function MeetingDecisions({ slug }: { slug: string }) {
               {t('search.submit')}
             </Button>
           </div>
+          {wordsTyped > DECISIONS_WORDS_MAX && (
+            <p className="text-xs text-muted-foreground" data-testid="decisions-words-max">
+              {t('search.wordsMax', { count: String(DECISIONS_WORDS_MAX) })}
+            </p>
+          )}
         </div>
         <div className="space-y-1">
           <Label htmlFor="decisions-series">{t('series')}</Label>
@@ -183,6 +190,11 @@ export function MeetingDecisions({ slug }: { slug: string }) {
               <DecisionCard key={`${row.meetingId}:${row.position}`} slug={slug} row={row} typed={filters.q} seriesTitle={row.seriesId === null ? null : (seriesTitles.get(row.seriesId) ?? null)} />
             ))}
           </ul>
+        )}
+        {!query.error && data?.capped === true && (
+          <p className="text-xs text-muted-foreground" role="status" data-testid="decisions-capped">
+            {t('capped')}
+          </p>
         )}
         {!query.error && data && (page > 0 || data.hasMore) && (
           <div className="flex items-center gap-2">
