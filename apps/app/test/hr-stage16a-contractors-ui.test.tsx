@@ -1,39 +1,37 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // UI & i18n tests for Stage 16A (#7406): CTV/freelancer directory, MFA-gated SubjectVault reveal,
 // 08/CK-TNCN commitments, PDPL erasure panel, 2-tab switcher in HrPayrollContent, and VI/EN parity.
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { IntlProvider } from 'use-intl';
 import type { HrContractorDetail, HrContractorSummary, LegalEntity } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 
-function makeOrpcProxy(path: readonly string[] = []): unknown {
-  return new Proxy(() => undefined, {
-    get(_target, prop) {
-      if (typeof prop !== 'string') return undefined;
-      if (prop === 'queryOptions') {
-        return (opts?: { input?: unknown }) => ({
-          queryKey: [...path, opts?.input ?? null],
-          queryFn: async () => null,
-        });
-      }
-      if (prop === 'key') {
-        return () => [...path];
-      }
-      return makeOrpcProxy([...path, prop]);
-    },
-  });
-}
-
 vi.mock('@tanstack/react-router', () => ({
-  Link: ({ children, to }: { children: unknown; to: string }) => <a href={to}>{children as never}</a>,
+  Link: ({ children, to }: { children: ReactNode; to: string }) => <a href={to}>{children}</a>,
 }));
 
-vi.mock('../src/lib/api.ts', () => {
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient } = await import('@tanstack/react-query');
   const qc = new QueryClient();
+  const makeOrpcProxy = (path: readonly string[] = []): unknown =>
+    new Proxy(() => undefined, {
+      get(_target, prop) {
+        if (typeof prop !== 'string') return undefined;
+        if (prop === 'queryOptions') {
+          return (opts?: { input?: unknown }) => ({
+            queryKey: [...path, opts?.input ?? null],
+            queryFn: async () => null,
+          });
+        }
+        if (prop === 'key') {
+          return () => [...path];
+        }
+        return makeOrpcProxy([...path, prop]);
+      },
+    });
   return {
     queryClient: qc,
     orpc: makeOrpcProxy(),
@@ -44,9 +42,11 @@ vi.mock('../src/lib/api.ts', () => {
   };
 });
 
-import { HrContractorsWorkspace } from '../src/components/hr-contractors-workspace.tsx';
-import { HrPayrollContent } from '../src/routes/hr-payroll.tsx';
-import { queryClient } from '../src/lib/api.ts';
+const { HrContractorsWorkspace } = await import('../src/components/hr-contractors-workspace.tsx');
+const { HrPayrollContent } = await import('../src/routes/hr-payroll.tsx');
+const { I18nProvider } = await import('../src/i18n/provider.tsx');
+const { setActiveLocale } = await import('../src/i18n/runtime.ts');
+const { queryClient } = await import('../src/lib/api.ts');
 
 const ENTITIES: LegalEntity[] = [
   {
@@ -107,12 +107,10 @@ const SAMPLE_DETAIL: HrContractorDetail = {
 };
 
 function renderWithLocale(locale: 'vi' | 'en', node: ReactNode): string {
-  const messages = locale === 'vi' ? viMessages : en;
+  setActiveLocale(locale);
   return renderToStaticMarkup(
     <QueryClientProvider client={queryClient}>
-      <IntlProvider locale={locale} messages={messages} timeZone="Asia/Ho_Chi_Minh">
-        {node}
-      </IntlProvider>
+      <I18nProvider>{node}</I18nProvider>
     </QueryClientProvider>,
   );
 }
@@ -139,8 +137,8 @@ describe('HR Stage 16A contractor directory & 08/CK-TNCN UI (#7406)', () => {
       'HR_CONTRACTOR_COMMITMENT_REVOKED',
     ] as const;
     for (const code of requiredErrorCodes) {
-      expect(viMessages.kernelErrors[code]).toBeTruthy();
-      expect(en.kernelErrors[code]).toBeTruthy();
+      expect(viMessages.kernelErrors.codes[code]).toBeTruthy();
+      expect(en.kernelErrors.codes[code]).toBeTruthy();
     }
   });
 

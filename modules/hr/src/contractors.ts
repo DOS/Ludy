@@ -140,7 +140,9 @@ export const contractorCreate = defineCommand({
   writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'contractor', CONTRACTOR_CREATE_COLUMNS)],
   handler: async (ctx, input): Promise<HrContractorWriteResult> => {
     const userId = userOf(ctx.actor);
-    requireKnownBank(input.bankCode);
+    if (input.bankCode !== undefined) {
+      requireKnownBank(input.bankCode);
+    }
     const legalEntityId = await resolveEntity(ctx, input.legalEntityId);
     await assertLegalEntityAllowed(ctx, legalEntityId);
 
@@ -224,7 +226,9 @@ export const contractorUpdate = defineCommand({
     ]),
   ],
   handler: async (ctx, input): Promise<HrContractorWriteResult> => {
-    requireKnownBank(input.bankCode);
+    if (input.bankCode !== undefined) {
+      requireKnownBank(input.bankCode);
+    }
     const contractor = await loadContractorForWrite(ctx, input.contractorId);
     if (
       contractor.status !== 'active' &&
@@ -562,6 +566,19 @@ export const contractorCommitmentRevoke = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'contractor_commitment', ['status', 'revoked_at', 'notes', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<HrContractorCommitmentResult> => {
+    const lookup = await ctx.trx
+      .selectFrom('ludy_hr.contractor_commitment')
+      .select(['contractor_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.commitmentId)
+      .executeTakeFirst();
+    if (!lookup) {
+      throw new DomainError('HR_CONTRACTOR_COMMITMENT_NOT_FOUND', 404, 'Không tìm thấy bản cam kết 08/CK-TNCN này');
+    }
+
+    // Lock parent contractor before child commitment to match contractorErase lock ordering and avoid deadlocks.
+    await loadContractorForWrite(ctx, lookup.contractor_id);
+
     const commitment = await ctx.trx
       .selectFrom('ludy_hr.contractor_commitment')
       .select(['id', 'contractor_id', 'tax_year', 'status', 'notes'])
@@ -572,8 +589,6 @@ export const contractorCommitmentRevoke = defineCommand({
     if (!commitment) {
       throw new DomainError('HR_CONTRACTOR_COMMITMENT_NOT_FOUND', 404, 'Không tìm thấy bản cam kết 08/CK-TNCN này');
     }
-
-    await loadContractorForWrite(ctx, commitment.contractor_id);
     if (commitment.status !== 'active') {
       throw new DomainError('HR_CONTRACTOR_COMMITMENT_REVOKED', 409, 'Bản cam kết 08/CK-TNCN này đã bị thu hồi trước đó');
     }
