@@ -10442,6 +10442,7 @@ export const en = {
         cutItems: '{count, plural, one {# more action item beyond the first {max} was not checked.} other {# more action items beyond the first {max} were not checked.}}',
         cutReplies: '{count, plural, one {# older reply was not read, so a "No word yet" may already have an answer there.} other {# older replies were not read, so a "No word yet" may already have an answer there.}}',
         cutMails: '{count, plural, one {# older sent mail was not looked at, so a reply to it is not shown.} other {# older sent mails were not looked at, so a reply to them is not shown.}}',
+        repliesClipped: '{count, plural, one {# reply was read only to its first {max} characters, so a retraction after that is not seen and Vy does not confirm an item from it.} other {# replies were read only to their first {max} characters, so a retraction after that is not seen and Vy does not confirm an item from them.}}',
         status: {
           confirmed: 'Confirmed',
           disputed: 'Needs review',
@@ -26718,6 +26719,7 @@ export const en = {
       SHIPMENT_NOT_FOUND: 'No shipment quote was found for this sales order.',
       SHIPMENT_NOT_QUOTED: 'This shipment is not in the quoted state.',
       BOOKING_EMAIL_REQUIRED: 'This contact has no valid email address; add an email before creating a booking.',
+      BOOKING_EMAIL_SUPPRESSED: 'This contact email address is suppressed, so booking confirmation mail cannot be sent; update the email before creating a booking.',
       SAME_PARTY: 'Choose two different parties.',
       PARTY_ALREADY_DUPLICATE: 'This party is already merged into another one; separate it first.',
       PARTY_IS_DUPLICATE: 'The party chosen is merged into another one; merge with the party kept instead.',
