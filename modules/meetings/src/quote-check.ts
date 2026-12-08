@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import {
+  QUOTE_CHECK_CUT_MAX,
   QUOTE_CHECK_DECISIONS_MAX,
   QUOTE_CHECK_ITEMS_MAX,
   QUOTE_CHECK_LINE_CHARS_MAX,
@@ -217,7 +218,7 @@ async function loadDealPublishedMeetings(ctx: Pick<QueryContext, 'trx' | 'orgId'
     return { reason: 'no_minutes', meetings: [], language: 'vi' };
   }
 
-  return { reason: null, meetings, language, ...(cut > 0 ? { cut } : {}) };
+  return { reason: null, meetings, language, ...(cut > 0 ? { cut: Math.min(cut, QUOTE_CHECK_CUT_MAX) } : {}) };
 }
 
 function estimateTokens(quote: Quote, meetings: readonly QuoteCheckMeeting[]): { inputTokens: number; outputTokens: number } {

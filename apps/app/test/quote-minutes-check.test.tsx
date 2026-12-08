@@ -147,6 +147,7 @@ describe('QuoteMinutesCheck', () => {
     );
     expect(cutEn).toContain('data-testid="quote-minutes-check-cut"');
     expect(cutEn).toContain('Not read: 4');
+    expect(cutEn).toContain('beyond the first 30 and action items beyond the first 30');
     const cutVi = render(
       <QuoteMinutesCheckResult answer={{ state: 'none', errorCode: null, discrepancies: [], dropped: 0, cut: 4 }} meetingCount={2} slug="cong-ty-mau" />,
       'vi',
