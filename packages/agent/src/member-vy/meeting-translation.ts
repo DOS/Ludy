@@ -15,12 +15,12 @@ import {
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText, type PrivateText } from '../private-text.ts';
 import { glossaryData, glossaryTerms, spellGlossary, termsInSource, writesTerm } from './glossary.ts';
-import { KNOWN_WORDS, addsName, midSentenceCapitals, norm, trimEdges, wordsOf } from './added-names.ts';
-import { datesOrWeekdaysDiffer } from './meeting-translation-dates.ts';
+import { KNOWN_WORDS, addsName, midSentenceCapitals, norm, trimEdges, wordsOf } from '../added-names.ts';
+import { datesOrWeekdaysDiffer } from '../meeting-translation-dates.ts';
 import { numbersIn } from './meeting-summary.ts';
 import { refuseMoved } from './meeting-translation-order.ts';
 import { amountsDisagree } from './translation-amounts.ts';
-import { negationFlipped } from './translation-negation.ts';
+import { negationFlipped } from '../translation-negation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 
