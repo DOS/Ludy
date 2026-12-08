@@ -96,15 +96,23 @@ describe('the unanswered conversation on an open deal rule (Vy C4, rule 4)', () 
     await expect(run({ ...crm, [CONVERSATION_UNANSWERED_SIGNALS_READ]: () => { throw new Error('connection lost'); } })).rejects.toThrow('connection lost');
   });
 
-  it('never looks for an AI app\'s grant, and says nothing it could not check', async () => {
+  it('runs for a company grant like for a person, and never looks for a member-bound grant or a non-user, saying nothing it could not check (#7235)', async () => {
     const asked: string[] = [];
-    const reads = { [CRM_OPEN_DEALS_SIGNALS_READ]: [openDeal()], [CONVERSATION_UNANSWERED_SIGNALS_READ]: [waiting()] };
-    const grant: Actor = { type: 'user', userId: randomUUID(), aal: 'aal1', mcp: { grantId: randomUUID(), clientId: 'c', clientName: 'C', scopes: ['ludy.read'], kind: 'company' } };
-    // The rule query refuses a grant (never an empty answer that could read as "all clear"); the check itself says unavailable, so ludy_signals names the rule unchecked.
-    await expect(run(reads, { actor: grant, asked })).rejects.toBeInstanceOf(DomainError);
+    const thread = waiting();
+    const reads = { [CRM_OPEN_DEALS_SIGNALS_READ]: [openDeal()], [CONVERSATION_UNANSWERED_SIGNALS_READ]: [thread] };
+    const mcpOf = (kind?: 'company' | 'member'): Actor => ({ type: 'user', userId: randomUUID(), aal: 'aal1', mcp: { grantId: randomUUID(), clientId: 'c', clientName: 'C', scopes: ['ludy.read'], ...(kind ? { kind } : {}) } });
+    // A company grant (the wake-up's own actor has no `kind` and is a company grant too) gets the person's answer.
+    for (const grant of [mcpOf('company'), mcpOf()]) {
+      const items = await run(reads, { actor: grant });
+      expect(items.map((i) => i.id)).toEqual([`signal:conversation-unanswered:${party}`]);
+      expect((await checkConversationUnanswered(contextOf(reads, [], [], {}, grant), () => NOW)).status).toBe('ok');
+    }
+    // A member-bound grant is refused (never an empty answer that could read as "all clear"); the check says unavailable, so ludy_signals names the rule unchecked, and nothing is read.
+    const member = mcpOf('member');
+    await expect(run(reads, { actor: member, asked })).rejects.toBeInstanceOf(DomainError);
     expect(asked).toEqual([]);
-    const check = await checkConversationUnanswered(contextOf(reads, [], asked, {}, grant), () => NOW);
-    expect(check).toEqual({ items: [], status: 'unavailable' });
+    expect(await checkConversationUnanswered(contextOf(reads, [], asked, {}, member), () => NOW)).toEqual({ items: [], status: 'unavailable' });
+    expect(asked).toEqual([]);
   });
 
   it('lets no text cross: a thread row with a field outside the contract voids the whole read, and the rule carries only ids, keys and hours', async () => {

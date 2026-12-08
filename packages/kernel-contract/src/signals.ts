@@ -142,7 +142,7 @@ export const CONVERSATION_REPLY_WINDOW_HOURS = 24;
 // longest and the moment its oldest unanswered customer message arrived. Ids and a timestamp, never a word of a message, a name or a channel.
 //
 // Unlike the finance reads this one needs no refusal for a partial view: a missing row only means no item (a thread the caller may not read is not listed, and the rule's item exists only
-// when a row does), so a hidden conversation can never turn into a false flag. It REFUSES for an AI app's grant, whose context reads no conversation: an empty answer there would read as "all clear".
+// when a row does), so a hidden conversation can never turn into a false flag. It answers a company grant (every thread of its org, #7235) and REFUSES a member-bound grant and a context without the whole org in view: an empty answer there would read as "all clear".
 export const zConversationUnansweredSignalsInput = z.strictObject({ partyIds: z.array(z.uuid()).min(1).max(SIGNALS_MAX_CRM) });
 export type ConversationUnansweredSignalsInput = z.infer<typeof zConversationUnansweredSignalsInput>;
 export const zConversationUnansweredSignal = z.strictObject({

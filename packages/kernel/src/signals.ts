@@ -11,9 +11,9 @@
 // silently: see its comment).
 //
 // Rule 4 (#3124) adds the fourth: a customer conversation unanswered past its reply window (24 hours) whose contact has an open deal (`kernel.signals.conversation_unanswered`).
-// The inbox answers `kernel.conversation.signals_unanswered` (ids and a moment, no text) and the CRM's open deals are the other side. It is the one rule that cannot run for an AI app's grant: a
-// grant reads threads only through the two Hộp thư tools (`kernel.mcp.conversations` and `kernel.mcp.conversation`, #4068), each a bounded projection under the grant's own scope, and this rule's
-// inbox read is not one of them, so there its status is `unavailable`, never an empty "all clear".
+// The inbox answers `kernel.conversation.signals_unanswered` (ids and a moment, no text) and the CRM's open deals are the other side. For an AI app's grant it runs only for a company grant (#7235): a
+// company grant reads every thread of its org (#3858 slice b), and the inbox read refuses a context whose scope is not the whole org (partial) and a member-bound grant (unavailable), so an empty
+// answer is never an "all clear" that could not look.
 //
 // Fail closed: with no answer from either side (its read is not registered yet, its module is off, it refuses the member's role, or its answer does
 // not match the contract) the rule shows nothing. A member who cannot read the invoices gets no item, never one claiming "no invoice" because it could
@@ -276,10 +276,10 @@ export function supplierBankChangedQuery(options: { now?: () => Date; log?: Pick
 // answers, for each, the thread that has waited longest and since when. One flag per contact (a contact with several open deals or threads is one item), `dueAt` the moment the wait
 // crossed the window so the longest wait comes first on Home, and a link to that thread in Hộp thư. The item carries a key and a number of hours: no message, no name, no channel.
 //
-// It never looks at the inbox for an AI app's grant (a grant's own reads of a thread are the two Hộp thư MCP tools, #4068, which are not this rule's read), and a thread the member may not read is not listed by the inbox read, so no item can come from
-// one. A line with no answer (not registered, off, refusing, outside its contract) gives no item and a status that says it could not check.
+// It never looks at the inbox for a member-bound grant (its reads of a thread are per member, through the two Hộp thư MCP tools, #4068), and a thread the member may not read is not listed by the inbox read, so no
+// item can come from one. A line with no answer (not registered, off, refusing, outside its contract) gives no item and a status that says it could not check.
 export async function checkConversationUnanswered(ctx: QueryContext, now?: () => Date): Promise<RuleCheck> {
-  if (ctx.actor.type === 'user' && ctx.actor.mcp !== undefined) return { items: [], status: 'unavailable' };
+  if (ctx.actor.type === 'user' && ctx.actor.mcp?.kind === 'member') return { items: [], status: 'unavailable' };
   const deals = await readSignals(ctx, CRM_OPEN_DEALS_SIGNALS_READ, zCrmOpenDealSignals);
   if (deals.status !== 'ok') return { items: [], status: statusOf(deals) };
   if (deals.rows.length === 0) return { items: [], status: 'ok' };
@@ -315,11 +315,11 @@ export function conversationUnansweredQuery(options: { now?: () => Date } = {}) 
     name: CONVERSATION_UNANSWERED_READ,
     input: z.strictObject({}),
     access: ALL,
-    // Declared to an AI app like the other rules (ADR-0051, #2975): it only joins two reads and returns message keys, ids and hours. For a grant it answers nothing and ludy_signals names it unchecked.
+    // Declared to an AI app like the other rules (ADR-0051, #2975): it only joins two reads and returns message keys, ids and hours. A company grant gets the answer (#7235); a member-bound grant is refused.
     mcp: { scope: 'ludy.read' },
     handler: async (ctx): Promise<TodayItem[]> => {
-      // A grant's context reads no conversation, so there is nothing to answer: refuse, never an empty list that could read as "all clear".
-      if (ctx.actor.type === 'user' && ctx.actor.mcp !== undefined) throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
+      // A member-bound grant reads threads per member and gets no signals: refuse, never an empty list that could read as "all clear".
+      if (ctx.actor.type === 'user' && ctx.actor.mcp?.kind === 'member') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng hoặc khách MCP của công ty mới thực hiện được việc này');
       return (await checkConversationUnanswered(ctx, options.now)).items;
     },
   });

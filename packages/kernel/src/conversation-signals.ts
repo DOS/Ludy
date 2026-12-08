@@ -9,16 +9,19 @@
 //
 // Who sees which thread is the inbox's own rule and nothing here widens it: the query runs in the member's own transaction and role, and `conversation_access` (row-level
 // security on the thread and its messages) hides a thread the member may not read (a private message without the permission, a channel they are limited away from).
-// A hidden thread is simply not in the answer, which can only mean no item for it, never a false one. It is the one read of the family that is not open to an AI app's
-// grant: the context of a grant reads no conversation (the policy answers false for it), so it would answer "nothing waits" about threads it could not look at. It
-// refuses instead, and the rule reports "could not check".
+// A hidden thread is simply not in the answer, which can only mean no item for it, never a false one.
+//
+// An AI app's grant (#7235, plan docs/plan/vy.md C4 rule 4; ADR-0051 decision 12): a COMPANY grant (an owner's or admin's, the whole-org scope) reads every thread of its org since #3858 slice b, so the
+// read answers it with the same ids and instants, in its sealed read-only context. It still refuses where an empty answer could read as "nothing waits": a member-bound grant (its reads are per member and it
+// gets no signals), and a company context whose scope is not the whole org (the policy would hide threads, so SIGNAL_PARTIAL_VIEW says the rule could not look). No text crosses, as for a person: two ids and
+// an instant per contact. This is not Dy's wake (`kernel.wake.conversations`, per thread, the org's own N hours, no deal): the rule stays out of the wake-up rules and fires nothing by itself.
 //
 // "Unanswered" is the inbox's own state: status `new`, the customer wrote last and nobody has answered or resolved. The wait counts from the oldest customer message after the
 // last message of the org's (any outbound message, whatever its delivery state: the thread is `pending` from the moment a reply is queued). A message the customer removed or the
 // org hid does not wait. The instant is the time Ludy stored the message (`received_at`), never the sender's own clock: a mail whose Date header is years old, or one dated in the
 // future, cannot make a thread look older than it is or hide it. Known limit: a person's "resolved" is not an answer, so a customer who writes again to a thread that was resolved
 // without any reply in the inbox (answered by phone) makes it `new` again and the wait counts from the earlier message that was already handled.
-import { zConversationUnansweredSignals, zConversationUnansweredSignalsInput, type ConversationUnansweredSignal } from '@ludy/kernel-contract';
+import { SIGNAL_PARTIAL_VIEW_CODE, zConversationUnansweredSignals, zConversationUnansweredSignalsInput, type ConversationUnansweredSignal } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { sql } from 'kysely';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
@@ -29,9 +32,16 @@ export const conversationUnansweredSignals = defineQuery({
   name: 'kernel.conversation.signals_unanswered',
   input: zConversationUnansweredSignalsInput,
   access: ALL,
+  // Run inside the rule (`kernel.signals.conversation_unanswered`), as a company grant's own sealed context or as the member (see above); a query run inside a query keeps the caller's identity.
+  mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<ConversationUnansweredSignal[]> => {
-    // A person's own session only: no agent or system context, and no AI app's grant (see above).
-    if (ctx.actor.type !== 'user' || ctx.actor.mcp !== undefined) throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
+    // A person's own session or a company grant's sealed context: no agent or system context, and no member-bound grant (see above).
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp?.kind === 'member') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng hoặc khách MCP của công ty mới thực hiện được việc này');
+    if (ctx.actor.mcp !== undefined) {
+      // The whole org or nothing, as the finance signals do: a context with a narrower scope reads fewer threads, and an empty answer must never read as "nothing waits".
+      const { rows: scope } = await sql<{ whole: boolean }>`SELECT coalesce('*' = ANY (ludy_kernel.ctx_le_scope()::text[]), false) AS whole`.execute(ctx.trx);
+      if (scope[0]?.whole !== true) throw new DomainError(SIGNAL_PARTIAL_VIEW_CODE, 403, 'Quyền kết nối này chỉ xem được một phần hộp thư nên chưa kiểm tra được hội thoại chưa trả lời');
+    }
     // A party and the parties marked as its duplicates are one contact (#5264): the CRM answers the kept party of a deal, and a thread may still name the duplicate it
     // was opened on, so resolve the asked parties and their duplicates on ludy_kernel.party first (BitmapOr on party_pkey + party_duplicate_of_idx), then probe
     // ludy_kernel.conversation via conversation_party_idx.

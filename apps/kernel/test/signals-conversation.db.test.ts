@@ -11,7 +11,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { CONVERSATION_UNANSWERED_SIGNALS_READ, type Deal, type PipelineStage, type TodayItem } from '@ludy/kernel-contract';
-import { DomainError, Runtime } from '@ludy/kernel-runtime';
+import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -233,7 +233,66 @@ suite('the unanswered conversation rule on Home, end to end (#3124)', () => {
     const p = await o.party('A');
     await expect(rt.query(CONVERSATION_UNANSWERED_SIGNALS_READ, { partyIds: [] }, { actor: asUser(o.owner), orgId: o.orgId })).rejects.toBeDefined();
     await expect(rt.query(CONVERSATION_UNANSWERED_SIGNALS_READ, { partyIds: [p], extra: 1 }, { actor: asUser(o.owner), orgId: o.orgId })).rejects.toBeDefined();
+    // A grant id that is no grant at all reaches nothing.
     const grant = { ...asUser(o.owner), mcp: { grantId: randomUUID(), clientId: 'c', clientName: 'C', scopes: ['ludy.read'], kind: 'company' as const } };
     await expect(rt.query(CONVERSATION_UNANSWERED_SIGNALS_READ, { partyIds: [p] }, { actor: grant, orgId: o.orgId })).rejects.toBeInstanceOf(DomainError);
+  });
+
+  // Rule 4 over a grant (#7235): a real agent_grant row, the sealed context the runtime enters for it.
+  async function grantOf(orgId: string, userId: string, kind: 'company' | 'member'): Promise<UserActor> {
+    const id = randomUUID();
+    if (kind === 'member') await rows('UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1', [orgId]);
+    await rows(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, revoked_at, created_by, kind, member_id)
+       VALUES ($1, $2, $3, $4, 'Test client', 'client.example.com', ARRAY['ludy.read'], $5, clock_timestamp(), now() + interval '30 days', NULL, $3, $6, ${kind === 'member' ? '$3' : 'NULL'})`,
+      [orgId, id, userId, `client-${id}`, `oauth-${id}`, kind],
+    );
+    return { type: 'user', userId, aal: 'aal1', mcp: { grantId: id, clientId: `client-${id}`, clientName: 'Test client', scopes: ['ludy.read'], kind } };
+  }
+
+  it('gives a company grant the same flag as Home, in ludy_signals as `checked`, and no message text', async () => {
+    const o = await org();
+    const [late, recent, answered, noDeal] = [await o.party('A'), await o.party('B'), await o.party('C'), await o.party('D')];
+    for (const p of [late, recent, answered]) await o.openDeal(p);
+    const lateThread = await o.thread(late, [['in', 25]]);
+    await o.thread(recent, [['in', 23]]);
+    await o.thread(answered, [['in', 30], ['out', 26]]);
+    await o.thread(noDeal, [['in', 40]]);
+    const grant = await grantOf(o.orgId, o.owner, 'company');
+    const asGrant = (read: string, input: unknown = {}) => rt.query<unknown>(read, input, { actor: grant, orgId: o.orgId });
+    // The rule gives the grant exactly what the owner's Home shows for it.
+    const items = (await asGrant('kernel.signals.conversation_unanswered')) as TodayItem[];
+    expect(items.map((i) => i.id)).toEqual([`${RULE}${late}`]);
+    expect(items).toEqual((await o.home(o.owner)).filter((i) => i.id.startsWith(RULE)));
+    expect(items[0]).toMatchObject({ kind: 'flag', app: 'conversations', title: { key: 'signals.conversationUnanswered', params: { hours: 25 } }, href: `/social/inbox?c=${lateThread}` });
+    // The inbox read answers the grant with ids and an instant, never a message.
+    const read = (await asGrant(CONVERSATION_UNANSWERED_SIGNALS_READ, { partyIds: [late, recent, answered, noDeal] })) as Array<{ partyId: string; conversationId: string; since: string }>;
+    // Every party with a thread still waiting (the 24 hours and the deal are the rule's, not the read's); the answered one has none.
+    expect(read.map((r) => r.partyId).sort()).toEqual([late, recent, noDeal].sort());
+    expect(JSON.stringify([items, read])).not.toMatch(/Nam|giá|bí mật|Dạ em/);
+    // ludy_signals names the rule `checked`, with the item, instead of `not_available`.
+    const signals = (await asGrant('kernel.mcp.signals')) as { items: Array<{ id: string }>; checked: string[]; unchecked: Array<{ rule: string; reason: string }> };
+    expect(signals.checked).toContain('conversation_unanswered');
+    expect(signals.unchecked.map((u) => u.rule)).not.toContain('conversation_unanswered');
+    expect(signals.items.map((i) => i.id)).toContain(`${RULE}${late}`);
+    // Nothing waits: an empty answer for a rule that looked, not for one that could not.
+    const quiet = await org();
+    const quietSignals = (await rt.query<{ items: unknown[]; checked: string[] }>('kernel.mcp.signals', {}, { actor: await grantOf(quiet.orgId, quiet.owner, 'company'), orgId: quiet.orgId }));
+    expect(quietSignals.checked).toContain('conversation_unanswered');
+    expect(quietSignals.items).toEqual([]);
+  });
+
+  it('keeps a member-bound grant out: the rule and the inbox read refuse it and ludy_signals says it could not look', async () => {
+    const o = await org();
+    const p = await o.party('A');
+    await o.openDeal(p);
+    await o.thread(p, [['in', 25]]);
+    const grant = await grantOf(o.orgId, o.member, 'member');
+    await expect(rt.query(CONVERSATION_UNANSWERED_SIGNALS_READ, { partyIds: [p] }, { actor: grant, orgId: o.orgId })).rejects.toBeInstanceOf(DomainError);
+    await expect(rt.query('kernel.signals.conversation_unanswered', {}, { actor: grant, orgId: o.orgId })).rejects.toBeInstanceOf(DomainError);
+    const signals = (await rt.query<{ items: Array<{ id: string }>; checked: string[]; unchecked: Array<{ rule: string; reason: string }> }>('kernel.mcp.signals', {}, { actor: grant, orgId: o.orgId }));
+    expect(signals.checked).not.toContain('conversation_unanswered');
+    expect(signals.unchecked).toContainEqual({ rule: 'conversation_unanswered', reason: 'not_available' });
+    expect(signals.items.map((i) => i.id)).not.toContain(`${RULE}${p}`);
   });
 });
