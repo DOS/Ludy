@@ -648,9 +648,12 @@ async function runChapters(deps: MeetingSummaryDeps, orgId: string, actor: UserA
   const model = deps.model;
   const meter = deps.meter(actor);
   if (!model || !meter) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here; type the chapters by hand');
-  const allowed = await deps.runtime.query<{ enabled: boolean; reason: 'off' | 'not_recorder' | null }>('meetings.chapters.status', { meetingId }, as);
+  const allowed = await deps.runtime.query<SummaryStatus>('meetings.chapters.status', { meetingId }, as);
   if (!allowed.enabled) {
     if (allowed.reason === 'not_recorder') throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy for its chapters');
+    if (allowed.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+    // No run exists yet, so there is no run id to answer with: the refusal is the one the kernel gives for a paused or spent AI.
+    if (allowed.reason === 'paused' || allowed.reason === 'budget') throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy đang tạm dừng hoặc đã hết ngân sách tháng này; sổ sách và mọi việc không cần AI vẫn chạy bình thường');
     throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here; type the chapters by hand');
   }
   const ticket = deps.budget.take(orgId, actor.userId);
@@ -704,6 +707,29 @@ async function runChapters(deps: MeetingSummaryDeps, orgId: string, actor: UserA
 //   4. the run's result row is stored with COUNTS ONLY (candidates, dropped), never a title, with kernel.member_vy.result.store in the member's own session.
 // The candidates go back to the browser and nowhere else: no result row, task, mail, search hit or export holds one, and neither the transcript nor a candidate is ever logged (a failure is named by a
 // fixed code). The recorder's pick is the rename command, a click of its own.
+// The status of a Vy box of Meetings as the box reads it (#7669, as #7380 did for the title, label and procedure boxes): the module's own answer (the recorder, the deployment's switch, vy.use, the kill switches, the
+// budget), and `off` when this server has no model or the member has no meter, so the button never shows for a run that would refuse at the click. `name` is the status query of the box.
+export type MeetingVyStatusQuery =
+  | 'meetings.chapters.status'
+  | 'meetings.commitments.status'
+  | 'meetings.open_points.status'
+  | 'meetings.template_suggest.status'
+  | 'meetings.decision_conflict.status'
+  | 'meetings.pay_promise.status';
+export async function meetingVyStatusOf(
+  deps: Pick<MeetingSummaryDeps, 'runtime' | 'model' | 'meter'>,
+  name: MeetingVyStatusQuery,
+  orgId: string,
+  actor: UserActor,
+  meetingId: string,
+): Promise<SummaryStatus> {
+  const status = await deps.runtime.query<SummaryStatus>(name, { meetingId }, { actor, orgId });
+  if (status.enabled && (!deps.model || !deps.meter(actor))) {
+    return { meetingId, enabled: false, reason: 'off' };
+  }
+  return status;
+}
+
 export async function titleStatusOf(
   deps: Pick<MeetingSummaryDeps, 'runtime' | 'model' | 'meter'>,
   orgId: string,
@@ -960,9 +986,14 @@ export async function runMeetingCommitments(deps: MeetingSummaryDeps, orgId: str
   if (!model || !meter) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
   const none = (dropped = 0): CommitmentsAnswer => ({ state: 'none', errorCode: null, speakers: [], dropped });
   const failed = (errorCode: string): CommitmentsAnswer => ({ state: 'failed', errorCode, speakers: [], dropped: 0 });
-  const allowed = await deps.runtime.query<{ enabled: boolean; reason: 'off' | 'not_recorder' | null }>('meetings.commitments.status', { meetingId }, as);
+  const allowed = await deps.runtime.query<SummaryStatus>('meetings.commitments.status', { meetingId }, as);
   if (!allowed.enabled) {
     if (allowed.reason === 'not_recorder') throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy what each speaker committed to');
+    if (allowed.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+    if (allowed.reason === 'paused' || allowed.reason === 'budget') {
+      console.error('[meetings-commitments] run not started: AI_BUDGET_EXHAUSTED');
+      return failed('AI_BUDGET_EXHAUSTED');
+    }
     throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
   }
   const ticket = deps.budget.take(orgId, actor.userId);
@@ -1072,9 +1103,14 @@ export async function runMeetingTemplateSuggest(deps: MeetingSummaryDeps, orgId:
   if (!model || !meter) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
   const none = (dropped = 0): TemplateVyAnswer => ({ state: 'none', errorCode: null, template: null, reason: null, seconds: null, dropped });
   const failed = (errorCode: string): TemplateVyAnswer => ({ state: 'failed', errorCode, template: null, reason: null, seconds: null, dropped: 0 });
-  const allowed = await deps.runtime.query<{ enabled: boolean; reason: 'off' | 'not_recorder' | null }>('meetings.template_suggest.status', { meetingId }, as);
+  const allowed = await deps.runtime.query<SummaryStatus>('meetings.template_suggest.status', { meetingId }, as);
   if (!allowed.enabled) {
     if (allowed.reason === 'not_recorder') throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy which minutes template fits');
+    if (allowed.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+    if (allowed.reason === 'paused' || allowed.reason === 'budget') {
+      console.error('[meetings-template-suggest] run not started: AI_BUDGET_EXHAUSTED');
+      return failed('AI_BUDGET_EXHAUSTED');
+    }
     throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
   }
   const ticket = deps.budget.take(orgId, actor.userId);
@@ -1315,9 +1351,14 @@ export async function runMeetingOpenPoints(deps: MeetingSummaryDeps, orgId: stri
   if (!model || !meter) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
   const none = (dropped = 0): OpenPointsAnswer => ({ state: 'none', errorCode: null, questions: [], decisions: [], dropped });
   const failed = (errorCode: string): OpenPointsAnswer => ({ state: 'failed', errorCode, questions: [], decisions: [], dropped: 0 });
-  const allowed = await deps.runtime.query<{ enabled: boolean; reason: 'off' | 'not_recorder' | null }>('meetings.open_points.status', { meetingId }, as);
+  const allowed = await deps.runtime.query<SummaryStatus>('meetings.open_points.status', { meetingId }, as);
   if (!allowed.enabled) {
     if (allowed.reason === 'not_recorder') throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy what the meeting left open');
+    if (allowed.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+    if (allowed.reason === 'paused' || allowed.reason === 'budget') {
+      console.error('[meetings-open-points] run not started: AI_BUDGET_EXHAUSTED');
+      return failed('AI_BUDGET_EXHAUSTED');
+    }
     throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
   }
   const ticket = deps.budget.take(orgId, actor.userId);
@@ -1429,9 +1470,14 @@ export async function runMeetingDecisionConflict(deps: MeetingSummaryDeps, orgId
   if (!model || !meter) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
   const none = (dropped = 0): DecisionConflictAnswer => ({ state: 'none', errorCode: null, conflicts: [], dropped });
   const failed = (errorCode: string): DecisionConflictAnswer => ({ state: 'failed', errorCode, conflicts: [], dropped: 0 });
-  const allowed = await deps.runtime.query<{ enabled: boolean; reason: 'off' | 'not_recorder' | null }>('meetings.decision_conflict.status', { meetingId }, as);
+  const allowed = await deps.runtime.query<SummaryStatus>('meetings.decision_conflict.status', { meetingId }, as);
   if (!allowed.enabled) {
     if (allowed.reason === 'not_recorder') throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy to compare the decisions');
+    if (allowed.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+    if (allowed.reason === 'paused' || allowed.reason === 'budget') {
+      console.error('[meetings-decision-conflict] run not started: AI_BUDGET_EXHAUSTED');
+      return failed('AI_BUDGET_EXHAUSTED');
+    }
     throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
   }
   const ticket = deps.budget.take(orgId, actor.userId);
@@ -1534,9 +1580,14 @@ export async function runMeetingPayPromise(
     parties,
     dropped: 0,
   });
-  const allowed = await deps.runtime.query<{ enabled: boolean; reason: 'off' | 'not_recorder' | null }>('meetings.pay_promise.status', { meetingId }, as);
+  const allowed = await deps.runtime.query<SummaryStatus>('meetings.pay_promise.status', { meetingId }, as);
   if (!allowed.enabled) {
     if (allowed.reason === 'not_recorder') throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can check payment promises for this meeting');
+    if (allowed.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+    if (allowed.reason === 'paused' || allowed.reason === 'budget') {
+      console.error('[meetings-pay-promise] run not started: AI_BUDGET_EXHAUSTED');
+      return failed('AI_BUDGET_EXHAUSTED', []);
+    }
     throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
   }
   const ticket = deps.budget.take(orgId, actor.userId);

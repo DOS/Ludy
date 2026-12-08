@@ -16,7 +16,8 @@ import type { DecisionConflictAnswer, DecisionConflictFacts } from '@ludy/kernel
 import { Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
-import { runMeetingDecisionConflict, type MeetingSummaryDeps } from '../src/member-vy-ports.ts';
+import { meetingVyStatusOf, runMeetingDecisionConflict, type MeetingSummaryDeps } from '../src/member-vy-ports.ts';
+import { expectCalmFailedClicks, expectVyStatusReasons } from './meetings-vy-status-matrix.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -302,4 +303,36 @@ suite('the decision conflict warning (#6097)', () => {
     );
     expect(afterRows).toHaveLength(beforeCount);
   });
+
+  it('the status of the box reflects the model, the meter, the switch, vy.use, the kill switch and the budget, and the click agrees (#7669)', async () => {
+    const meetingId = await meeting({ title: 'Họp trạng thái Vy', startedAt: '2026-12-04T03:00:00Z' });
+    const setUse = (allowed: boolean | null) => runtime.execute('kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed }, { actor: asUser('owner'), orgId });
+    await expectVyStatusReasons({
+      status: (over) => meetingVyStatusOf(deps(over), 'meetings.decision_conflict.status', orgId, asUser('recorder'), meetingId),
+      meetingId,
+      orgId,
+      ownerId: users.owner as string,
+      setVyUse: setUse,
+      sql: (text, params) => sqlAdmin(text, params),
+      setSummaryEnabled,
+      modelCalls: () => modelCalls,
+    });
+    // The click agrees with the box: a withdrawn vy.use is refused with the fixed code, before any call.
+    await setUse(false);
+    try {
+      expect(await refuses(run('recorder', meetingId))).toBe('VY_NOT_ALLOWED');
+    } finally {
+      await setUse(null);
+    }
+    // Paused or spent: the click is the calm failed answer with the fixed code, and the model is not called.
+    await expectCalmFailedClicks({
+      click: () => run('recorder', meetingId),
+      failed: { state: 'failed', errorCode: 'AI_BUDGET_EXHAUSTED', conflicts: [], dropped: 0 },
+      orgId,
+      ownerId: users.owner as string,
+      sql: (text, params) => sqlAdmin(text, params),
+      modelCalls: () => modelCalls,
+    });
+  });
+
 });
