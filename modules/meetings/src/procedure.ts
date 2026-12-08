@@ -16,6 +16,7 @@ import {
   type ProcedureLine,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { vyReason } from './ask.ts';
 import { lockMeetingMedia, markAudioUsed } from './media-record.ts';
 import { isSummaryEnabled } from './summary-run.ts';
 import { ROLES, openMeeting, userOf } from './transcript.ts';
@@ -51,7 +52,7 @@ export const procedureStart = defineCommand({
   },
 });
 
-// Whether this deployment lets the recorder's Vy write a procedure from the meeting, for the button.
+// Whether the recorder's Vy may write a procedure from the meeting now (Notes installed, the recorder, the deployment's switch, vy.use, kill switches and budget), for the button.
 export const procedureStatus = defineQuery({
   name: 'meetings.procedure.status',
   input: zSummaryRef,
@@ -60,7 +61,7 @@ export const procedureStatus = defineQuery({
     const userId = userOf(ctx.actor);
     const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
     // The save writes a note through the Notes app: with Notes off for the org the recorder would pay for a model run and then fail to save, so the card is not offered.
-    const reason = !isSummaryEnabled() || !ctx.installed('notes') ? ('off' as const) : meeting.recorder_user_id !== userId ? ('not_recorder' as const) : null;
+    const reason = !ctx.installed('notes') ? ('off' as const) : meeting.recorder_user_id !== userId ? ('not_recorder' as const) : await vyReason(ctx);
     return zSummaryStatus.parse({ meetingId: input.meetingId, enabled: reason === null, reason });
   },
 });

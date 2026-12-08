@@ -67,6 +67,13 @@ export function servedZone(name: string, listed: readonly string[]): string | nu
   return listed.find((candidate) => candidate.toLowerCase() === folded) ?? null;
 }
 
+/** The database's spelling of the zone the member's browser reported, read from pg_timezone_names inside the command's transaction, or null when the database does not list it (#7312). */
+export async function servedZoneOf(trx: QueryContext['trx'], name: string): Promise<string | null> {
+  const { rows } = await sql<{ name: string }>`
+    SELECT z.name FROM pg_catalog.pg_timezone_names z WHERE pg_catalog.lower(z.name) = pg_catalog.lower(${name}::text)`.execute(trx);
+  return servedZone(name, rows.map((row) => row.name));
+}
+
 export const morningGet = defineQuery({
   name: 'meetings.morning.get',
   input: zMorningEmpty,
@@ -122,9 +129,7 @@ export const morningSet = defineCommand({
       .executeTakeFirst();
     if (member === undefined) throw new DomainError('FORBIDDEN', 403, 'Bạn không còn là thành viên của tổ chức này');
     // The zone is kept as the database spells it, or the save is refused with a reason: a zone the sweep cannot serve would be saved, shown as saved, and never send anything (#7312).
-    const { rows: listed } = await sql<{ name: string }>`
-      SELECT z.name FROM pg_catalog.pg_timezone_names z WHERE pg_catalog.lower(z.name) = pg_catalog.lower(${input.timeZone}::text)`.execute(ctx.trx);
-    const timeZone = servedZone(input.timeZone, listed.map((row) => row.name));
+    const timeZone = await servedZoneOf(ctx.trx, input.timeZone);
     if (timeZone === null) {
       throw new DomainError(
         'TIME_ZONE_NOT_SERVED',

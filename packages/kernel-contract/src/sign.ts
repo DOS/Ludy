@@ -4518,6 +4518,38 @@ export const zSignInviteDraftResult = z.strictObject({
 });
 export type SignInviteDraftResult = z.infer<typeof zSignInviteDraftResult>;
 
+export const zSignIntakeCheckInput = z
+  .strictObject({
+    templateId: zId.optional(),
+    envelopeId: zId.optional(),
+    language: z.enum(['vi', 'en']).default('vi'),
+  })
+  .refine((v) => Boolean(v.templateId) !== Boolean(v.envelopeId), {
+    message: 'Provide either templateId or envelopeId',
+  });
+export type SignIntakeCheckInput = z.infer<typeof zSignIntakeCheckInput>;
+
+export const zSignIntakeCheckFinding = z.strictObject({
+  severity: z.enum(['info', 'warn', 'critical']),
+  code: z.string(),
+  fieldKey: z.string().nullable(),
+  title: z.string(),
+  detail: z.string(),
+  proposedByAi: z.boolean(),
+});
+export type SignIntakeCheckFindingContract = z.infer<typeof zSignIntakeCheckFinding>;
+
+export const zSignIntakeCheckResult = z.strictObject({
+  ai: z.enum(['used', 'off', 'budget', 'busy', 'failed']),
+  mode: z.enum(['template', 'envelope']),
+  tainted: z.literal(true),
+  proposedByAi: z.boolean(),
+  summary: z.string(),
+  findings: z.array(zSignIntakeCheckFinding),
+  language: z.enum(['vi', 'en']),
+});
+export type SignIntakeCheckResult = z.infer<typeof zSignIntakeCheckResult>;
+
 // Custom org auto-reminder cadence settings & per-envelope schedule (Slice 11a, #6519; Slice 11B-a, #6592).
 export const zSignReminderSettings = z.strictObject({
   autoRemindEnabled: z.boolean(),
