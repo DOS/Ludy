@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto';
 import type { Db } from '@ludy/db';
 import {
+  PROJECT_AUTOMATION_GOAL_FANOUT_MAX,
   PROJECT_AUTOMATION_OVERDUE_SWEEP_BATCH,
   isProjectAutomationMeetingTrigger,
   type ProjectAutomationDispatchResult,
@@ -205,7 +206,7 @@ export async function runProjectsAutomationDispatchJob(
   if (isProjectAutomationMeetingTrigger(job.triggerEvent)) return runMeetingDispatch(deps, job);
 
   if (job.triggerEvent === 'goal.health_changed' && Array.isArray(job.projectIds) && job.projectIds.length > 0) {
-    const uniqueProjectIds = [...new Set(job.projectIds)];
+    const uniqueProjectIds = [...new Set(job.projectIds)].slice(0, PROJECT_AUTOMATION_GOAL_FANOUT_MAX);
     let applied = 0;
     let deferredLocked = 0;
     for (const projectId of uniqueProjectIds) {

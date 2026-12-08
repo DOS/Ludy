@@ -5,6 +5,7 @@
 import { sql } from 'kysely';
 import { kernelManifest } from '@ludy/kernel';
 import {
+  PROJECT_AUTOMATION_GOAL_FANOUT_MAX,
   PROJECT_GOAL_CHECKINS_LIMIT,
   PROJECT_GOAL_HEALTHS,
   PROJECT_GOAL_MAX_ACTIVE_CHILDREN,
@@ -180,8 +181,10 @@ async function emitGoalHealthChanged(
     .where('org_id', '=', ctx.orgId)
     .where('goal_id', '=', goalId)
     .orderBy('project_id', 'asc')
+    .limit(PROJECT_AUTOMATION_GOAL_FANOUT_MAX)
     .execute();
   const projectIds = linkRows.map((row) => row.project_id);
+  if (projectIds.length === 0) return;
   await ctx.emit('projects.goal.health_changed', {
     goalId,
     projectIds,
