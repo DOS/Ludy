@@ -217,12 +217,18 @@ suite('HR Stage 15B deterministic attendance & approval digest reminders (#7127)
     await sqlAdmin('DELETE FROM ludy_hr.attendance_log WHERE org_id = $1', [orgId]);
     await sqlAdmin('DELETE FROM ludy_hr.leave_request WHERE org_id = $1', [orgId]);
     await sqlAdmin('DELETE FROM ludy_hr.overtime_request WHERE org_id = $1', [orgId]);
-    await sqlAdmin('DELETE FROM ludy_hr.approval_delegation WHERE org_id = $1', [orgId]);
     await sqlAdmin('DELETE FROM ludy_hr.org_holiday_override WHERE org_id = $1', [orgId]);
     await sqlAdmin(
       `UPDATE ludy_kernel.tenant SET apps_off = ARRAY[]::text[], apps_version = apps_version + 1 WHERE org_id = $1`,
       [orgId],
     );
+    const activeDelegations = await sqlAdmin<{ id: string }>(
+      `SELECT id FROM ludy_hr.approval_delegation WHERE org_id = $1 AND status = 'active'`,
+      [orgId],
+    );
+    for (const del of activeDelegations.rows) {
+      await exec('owner', 'hr.approvals.delegation.revoke', { delegationId: del.id });
+    }
   });
 
   afterAll(async () => {
@@ -403,7 +409,7 @@ suite('HR Stage 15B deterministic attendance & approval digest reminders (#7127)
     await sqlAdmin(
       `INSERT INTO ludy_hr.overtime_request
          (org_id, legal_entity_id, employee_id, department_id, month, work_date, hours, day_type, status, reason)
-       VALUES ($1, $2, $3, $4, '2026-12', '2026-12-09', 2, 'normal_day', 'pending_final', 'Secret salary OT')`,
+       VALUES ($1, $2, $3, $4, '2026-12', '2026-12-09', 2, 'weekday', 'pending_final', 'Secret salary OT')`,
       [orgId, legalEntityId, employees.empOptIn, deptId],
     );
 

@@ -651,7 +651,7 @@ const hrChatRemindersPreview = defineQuery({
   access: ADMINS,
   handler: async (ctx: QueryContext, input: HrChatRemindersTrigger): Promise<HrChatRemindersResult> => {
     userOf(ctx.actor);
-    const plan = await evaluateRemindersPlan(ctx.trx, ctx.orgId, input, ctx.now);
+    const plan = await evaluateRemindersPlan(ctx.trx, ctx.orgId, input, new Date());
     let deduplicated = 0;
     if (plan.planned.length > 0) {
       const existing = await ctx.trx
@@ -687,7 +687,6 @@ const hrChatRemindersRun = defineCommand({
   input: zHrChatRemindersTrigger,
   risk: 'R2',
   sideEffect: 'external',
-  noIdempotency: true,
   access: ADMINS,
   writes: [
     tableWrite(hrManifest.tables, 'ludy_hr', 'chat_delivery', [
