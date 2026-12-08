@@ -369,6 +369,35 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectCustomFieldSchema: async () => ({
+      output: {
+        suggestions: [
+          {
+            key: 'contract_value',
+            name: 'Gia tri hop dong',
+            fieldType: 'money',
+            showOnCard: true,
+            showInPortal: false,
+            reason: 'Theo doi ngan sach hop dong tren bang du an.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectCustomFieldFill: async () => ({
+      output: {
+        suggestions: [
+          {
+            fieldId: '01900000-0000-7000-8000-000000000901',
+            numericValue: '15000000',
+            currencyCode: 'VND',
+            confidence: 'high',
+            reason: 'Trich xuat tu tieu de cong viec.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectCycleSummary: async () => ({
       output: {
         sentences: [
