@@ -2,7 +2,7 @@
 // The decision register (Meetings #6257, slice 1) on a real database: the decisions of the PUBLISHED minutes the caller reads, newest meeting first, read at the time of the question under the caller's own row
 // security. An attendees-only meeting the caller does not read is not a row (and not in a series count), another organization's decisions are never there, the recorder's draft is never shown, a redacted
 // line shows its mark, and a deleted meeting or one past its text date is gone with no code of its own. Nothing is stored: the tests change the minutes and read again.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -94,8 +94,10 @@ suite('the decision register (#6257)', () => {
     const appPool = createPool({ connectionString: appUrl.toString(), max: 4 });
     pools.push(appPool);
     const registry = { commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] };
-    runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(registry);
-    runtimeWithModules = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register({
+    // The key a sensitive read is hashed under: without it the audit row holds no hash of the input.
+    const readAuditKey = randomBytes(32);
+    runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS, readAuditKey }).register(registry);
+    runtimeWithModules = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS, readAuditKey }).register({
       commands: [...kernelCommands, ...crmCommands, ...meetingsCommands, ...projectsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...meetingsQueries, ...projectsQueries],
     });
@@ -245,7 +247,7 @@ suite('the decision register (#6257)', () => {
       expect(r.row).not.toContain('qqzz');
       expect(r.row).not.toContain('wwxx');
       // What the row holds of the input is a hash, and two different questions leave two different hashes (#7574).
-      expect(r.input_sha256).toMatch(/^(?:k1:)?[0-9a-f]{64}$/);
+      expect(r.input_sha256).toMatch(/^h1:[0-9a-f]{64}$/);
     }
     expect(new Set(rows.map((r) => r.input_sha256)).size).toBeGreaterThanOrEqual(2);
   });
