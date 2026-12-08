@@ -1167,7 +1167,7 @@ export const projectAutomationRulesList = defineQuery({
         SELECT l.rule_id,
                l.last_run_at,
                l.last_run_status,
-               pg_catalog.coalesce(f.recent_failed_count, 0)::int AS recent_failed_count
+               coalesce(f.recent_failed_count, 0)::int AS recent_failed_count
           FROM latest l
           LEFT JOIN failed_counts f ON f.rule_id = l.rule_id`.execute(ctx.trx);
 
@@ -2853,7 +2853,7 @@ async function executeProjectAutomationDispatch(
       .where('project_id', '=', projectRow.id)
       .where('enabled', '=', true)
       .where('trigger_event', '=', triggerEvent)
-      .$if(effectiveRuleIds !== undefined && depth === input.depth, (qb) =>
+      .$if(effectiveRuleIds !== undefined, (qb) =>
         qb.where('id', 'in', [...(effectiveRuleIds as readonly string[])]),
       )
       .orderBy('position', 'asc')
