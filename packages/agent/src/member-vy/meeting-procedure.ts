@@ -121,7 +121,8 @@ function factsOf(segments: readonly SummarySegment[]): Facts {
       allFigures.add(n);
     }
     figuresAt.set(second, figures);
-    textAt.set(second, `${textAt.get(second) ?? ''}${textAt.has(second) ? '\n' : ''}${s.text}`);
+    const previous = textAt.get(second);
+    textAt.set(second, previous !== undefined ? `${previous}\n${s.text}` : s.text);
     // A line that carries a way to reach someone, a prompt tag or an order to act on its own cannot back a step: it is data about the meeting, and here it reads like an attempt to command Vy.
     if (contactsIn(s.text).size > 0 || hasObfuscatedContactOrLink(s.text) || hasPromptMarkupLeak(s.text) || hasAutonomousActionDirective(s.text)) taintedAt.add(second);
     const label = labelOf(s.speakerLabel);

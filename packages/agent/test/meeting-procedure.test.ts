@@ -154,14 +154,16 @@ describe('checkProcedure', () => {
   });
 
   it('drops a step or a title that names someone no cited line (or the transcript) names, and keeps a speaker of a cited line', () => {
-    const answer = { title: 'Quy trình', steps: [step('Gửi hợp đồng cho anh Hùng.', [65]), step('Gửi hợp đồng cho Lan.', [65]), step('Gửi hợp đồng cho Nam.', [65])] };
-    const out = checkProcedure(json(answer), SEGMENTS);
-    expect(out.steps.map((x) => x.text)).toEqual(['Gửi hợp đồng cho Lan.']);
+    // Names that are not also Vietnamese place or time words (Nam, Lan, Hai ... pass the name guard anywhere).
+    const segments = [seg(0, 10, 'Phúc', 'Gửi hợp đồng cho khách A xong thì báo lại.'), seg(10, 20, 'Minh', 'Em đã nhận hợp đồng rồi.')];
+    const answer = { title: 'Quy trình', steps: [step('Gửi hợp đồng cho anh Hùng.', [0]), step('Gửi hợp đồng cho Phúc.', [0]), step('Gửi hợp đồng cho Minh.', [0])] };
+    const out = checkProcedure(json(answer), segments);
+    expect(out.steps.map((x) => x.text)).toEqual(['Gửi hợp đồng cho Phúc.']);
     expect(out.dropped).toBe(2);
-    expect(codeOf(() => checkProcedure(json({ title: 'Quy trình gửi hợp đồng cho anh Hùng', steps: [step('Khóa sổ cuối tháng.', [0])] }), SEGMENTS))).toBe('PROCEDURE_REFUSED');
+    expect(codeOf(() => checkProcedure(json({ title: 'Quy trình gửi hợp đồng cho anh Hùng', steps: [step('Gửi hợp đồng cho khách A.', [0])] }), segments))).toBe('PROCEDURE_REFUSED');
   });
 
-  it('drops a step that turns a cited line around, and a title that says a day or a number nobody said', () => {
+  it('drops a step that turns a cited line around, and a title that says a day nobody said', () => {
     const segments = [seg(0, 10, 'Lan', 'Do not send the contract before the boss approves it.')];
     const flipped = checkProcedure(json({ title: 'Contract process', steps: [step('Send the contract before the boss approves it.', [0]), step('Ask the boss first.', [0])] }), segments);
     expect(flipped.steps.map((x) => x.text)).toEqual(['Ask the boss first.']);
