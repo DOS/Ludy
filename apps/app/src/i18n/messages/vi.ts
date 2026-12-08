@@ -11758,6 +11758,7 @@ export const vi = {
       emptyNewHint: 'Bình luận và tin nhắn mới của khách ở các kênh đã kết nối sẽ hiện ở đây.',
       noChannels: 'Chưa kết nối kênh nào',
       noChannelsHint: 'Kết nối kênh mạng xã hội hoặc chuyển tiếp email về địa chỉ Hộp thư.',
+      noConversationsYet: 'Chưa có hội thoại nào',
       connectChannel: 'Kết nối kênh',
       orForward: 'hoặc chuyển tiếp email tới địa chỉ này:',
       retry: 'Thử lại',
