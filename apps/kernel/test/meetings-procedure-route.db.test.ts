@@ -294,11 +294,11 @@ suite('the recorder\'s Vy procedure route and save (#5888)', () => {
     expect(await refuses(save('recorder', meetingId, runId))).toBe('PROCEDURE_ALREADY_SAVED');
   });
 
-  // The stored proposal lives 30 minutes (#7514): an older one is gone, whatever its transcript.
+  // The stored proposal is gone once it has expired (#7514), whatever its transcript. The table holds expires_at after created_at, so both move back as the tests of the other runs do.
   it('finds a proposal gone once its stored result has expired, and writes nothing', async () => {
     const meetingId = await seedMeeting('recorder');
     const runId = await propose('recorder', meetingId);
-    await sqlAdmin(`UPDATE ludy_kernel.member_vy_result SET expires_at = now() - interval '1 minute' WHERE org_id = $1 AND run_id = $2`, [orgId, runId]);
+    await sqlAdmin(`UPDATE ludy_kernel.member_vy_result SET created_at = now() - interval '2 minutes', expires_at = now() - interval '1 minute' WHERE org_id = $1 AND run_id = $2`, [orgId, runId]);
     expect(await refuses(save('recorder', meetingId, runId))).toBe('PROCEDURE_RESULT_GONE');
     expect(await notesOf(meetingId)).toEqual([]);
   });
