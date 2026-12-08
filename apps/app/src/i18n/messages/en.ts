@@ -10520,7 +10520,6 @@ export const en = {
       blockedForbidden: 'Vy access is not enabled for your account.',
       blockedPaused: 'Vy is paused right now, so quick catch-up is unavailable.',
       blockedBudget: 'This month\'s AI budget is spent, so Vy catch-up is unavailable right now.',
-      recorderOnlyNote: 'This catch-up card is for readers who missed the meeting; as the recorder you do not need it.',
       failed: 'Could not write a catch-up.',
       codes: {
         default: 'Could not write a catch-up.',
@@ -10971,6 +10970,7 @@ export const en = {
       timeStart: 'From {from}, {day}/{month}/{year}',
       place: 'Place',
       attendees: 'Attendees',
+      otherAttendees: 'Other attendees',
       recorder: 'Minute taker',
       content: 'I. CONTENT OF THE MEETING',
       conclusions: 'II. CONCLUSIONS',

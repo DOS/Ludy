@@ -53,7 +53,7 @@ export const minutesDocxDownload = defineQuery({
     const open = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
     const meeting = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
-      .select(['title', 'language', 'started_at', 'created_at', 'ended_at', 'summary_template', 'minutes_template_sections'])
+      .select(['title', 'language', 'visibility', 'started_at', 'created_at', 'ended_at', 'summary_template', 'minutes_template_sections'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.meetingId)
       .executeTakeFirstOrThrow();
@@ -155,6 +155,8 @@ export const minutesDocxDownload = defineQuery({
       to: meeting.ended_at ? vnMoment(new Date(meeting.ended_at as Date | string)) : null,
       place: input.place,
       attendees: people.map(nameOf),
+      // An org-wide meeting with no reader rows: only the recorder is known, so the sheet leaves a line for the other attendees (#7421).
+      ...(meeting.visibility === 'org' && people.length === 1 ? { otherAttendees: true } : {}),
       sections,
       conclusions,
       actions,
