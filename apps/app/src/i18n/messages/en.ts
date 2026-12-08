@@ -10409,6 +10409,8 @@ export const en = {
       title: 'Still open from the last meeting',
       from: 'From the meeting "{title}" on {date}. Only items that are still open are shown: a finished one is not.',
       unassigned: 'Not assigned',
+      taskHidden: 'The task\'s status is not visible to you',
+      cut: 'Only the first {count} items are shown; there are more.',
       due: 'Due {date}',
       status: { todo: 'To do', in_progress: 'In progress', waiting: 'Waiting', in_review: 'In review' },
       carry: 'Add to my notes',

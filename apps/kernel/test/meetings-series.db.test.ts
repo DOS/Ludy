@@ -257,6 +257,31 @@ suite('a series of meetings (#3542)', () => {
     expect((await openItems('lan', current)).items.map((i) => i.title).sort()).toEqual(['Chưa ai nhận', 'Gọi lại khách']);
   });
 
+  it('lists an item whose task the caller cannot read with no status and marked hidden, never as open (#7448)', async () => {
+    const earlier = await meeting('rec', -300, ['lan', 'nam'], 'Giao ban có việc ẩn');
+    const current = await meeting('rec', -10, ['lan', 'nam'], 'Giao ban tiếp');
+    await setSeries('rec', current, earlier);
+    // A done task in a private project that neither the recorder nor the readers are part of: row security hides it from them.
+    const project = (await sqlAdmin<{ id: string }>(`INSERT INTO ludy_projects.project (org_id, name, visibility, owner_user_id, created_by) VALUES ($1, 'Dự án riêng của chuỗi', 'private', $2, $2) RETURNING id`, [orgId, users.owner])).rows[0]?.id;
+    const taskId = randomUUID();
+    await sqlAdmin(`INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status) VALUES ($1, $2, 'Việc ẩn đã xong', 'human', 'system', 'done')`, [orgId, taskId]);
+    await sqlAdmin(`INSERT INTO ludy_projects.project_task (org_id, project_id, task_id, added_by) VALUES ($1, $2, $3, $4)`, [orgId, project, taskId, users.owner]);
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds) VALUES ($1, $2, $3, 'Việc ẩn', 'Lan', $4, 'thứ sáu', 'published', 'accepted', $5, false, 10)`,
+      [orgId, randomUUID(), earlier, users.lan, taskId],
+    );
+    await item(earlier, 'Việc thường', { task: 'todo' });
+    for (const who of ['rec', 'lan']) {
+      const out = await openItems(who, current);
+      const hidden = out.items.find((i) => i.title === 'Việc ẩn');
+      expect(hidden, who).toMatchObject({ assigned: true, taskStatus: null, due: null, taskHidden: true });
+      expect(out.items.find((i) => i.title === 'Việc thường'), who).toMatchObject({ taskStatus: 'todo' });
+      expect(out.items.find((i) => i.title === 'Việc thường')?.taskHidden, who).toBeUndefined();
+      expect(out.items).toHaveLength(2);
+      expect(out.cut).toBeUndefined();
+    }
+  });
+
   it('shows a reader of the new meeting who did not read the old one nothing of it: no items and not even its title', async () => {
     const earlier = await meeting('rec', -300, ['lan'], 'Cuộc họp riêng tư tuần trước');
     const current = await meeting('rec', -10, ['lan', 'nam'], 'Giao ban tuần này');

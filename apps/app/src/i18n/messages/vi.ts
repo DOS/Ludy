@@ -10410,6 +10410,8 @@ export const vi = {
       title: 'Việc còn dở từ buổi trước',
       from: 'Từ cuộc họp "{title}" ngày {date}. Chỉ hiện việc còn mở: việc đã xong không hiện.',
       unassigned: 'Chưa giao',
+      taskHidden: 'Trạng thái việc không hiển thị với bạn',
+      cut: 'Chỉ hiện {count} việc đầu tiên; còn nhiều việc nữa.',
       due: 'Hạn {date}',
       status: { todo: 'Cần làm', in_progress: 'Đang làm', waiting: 'Đang chờ', in_review: 'Chờ duyệt' },
       carry: 'Đưa vào ghi chú',
