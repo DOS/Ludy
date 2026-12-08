@@ -26361,6 +26361,7 @@ export const vi = {
       PORTAL_FEEDBACK_NOT_FOUND: 'Không tìm thấy phản hồi khách hàng này',
       PORTAL_UPDATE_ALREADY_PUBLISHED: 'Bản cập nhật này đã được xuất bản rồi',
       PORTAL_UPDATE_SOURCE_GONE: 'Cuộc họp dùng để soạn bản nháp này đã bị xóa hoặc chỉnh sửa nên nội dung đã được gỡ. Hãy viết lại nội dung trước khi xuất bản.',
+      TIME_ZONE_NOT_SERVED: 'Hệ thống chưa gửi được thông báo theo múi giờ của thiết bị bạn nên chưa bật thông báo buổi sáng; hãy đặt múi giờ thiết bị về múi giờ thông dụng gần bạn rồi thử lại',
       PORTAL_UPDATE_LIMIT_REACHED: 'Liên kết cổng khách hàng này đã đạt số lượng bản cập nhật tối đa',
       PORTAL_UPDATE_NOT_FOUND: 'Không tìm thấy bản cập nhật cổng khách hàng này',
       BOOKING_LINK_NOT_FOUND: 'Liên kết này không còn dùng được',
