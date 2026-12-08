@@ -18,6 +18,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { citQuarterParts, citQuarters } from '../lib/cit-estimate.ts';
+import { DateInput } from '../components/date-input.tsx';
 import { ErrorText } from '../components/ui.tsx';
 
 function Figure({ label, value, hint }: { label: string; value: string; hint?: string | undefined }) {
@@ -217,7 +218,7 @@ export function CitYearInputForm({
           <Label htmlFor={`${id}-founded`} className="leading-snug">
             {t('foundedOn', { year: y })}
           </Label>
-          <Input id={`${id}-founded`} className="min-h-11 w-44 md:min-h-8" type="date" min={`${year}-01-01`} max={maxDate} value={foundedOn} aria-invalid={!dateValid} aria-describedby={dateValid ? undefined : `${id}-date-error`} onChange={(e) => onFoundedOn(e.target.value)} />
+          <DateInput id={`${id}-founded`} className="w-44" inputClassName="min-h-11 md:min-h-8" min={`${year}-01-01`} max={maxDate} value={foundedOn} aria-invalid={!dateValid} aria-describedby={dateValid ? undefined : `${id}-date-error`} onChange={onFoundedOn} />
         </div>
         <div className="space-y-1">
           <Label htmlFor={`${id}-amount`} className="leading-snug">
