@@ -73,6 +73,35 @@ describe('an owner written with an honorific', () => {
   });
 });
 
+// A quotation or a number in words has no figure or date, so it is tied to its item by what it says and by the owner of that item (#7262).
+const QUOTE_ITEMS: FollowupNoteFacts = {
+  summary: 'Họp về báo giá và hợp đồng.',
+  decisions: [],
+  items: [
+    { title: 'Khách nói "giá rất tốt"', who: 'Nam', when: '' },
+    { title: 'Gửi hai bản hợp đồng', who: 'Nam', when: '' },
+    { title: 'Soạn báo giá', who: 'Lan', when: '' },
+  ],
+};
+describe('a quotation or a number in words under the owner of its item', () => {
+  it("refuses Nam's quotation under Lan's name, and keeps it under his own", () => {
+    expect(codeOf(() => note(QUOTE_ITEMS, 'Lan nói "giá rất tốt".'))).toBe('FOLLOWUP_NOTE_REFUSED');
+    expect(noteMixesLines(QUOTE_ITEMS, 'Lan nói "giá rất tốt".')).toBe(true);
+    expect(note(QUOTE_ITEMS, 'Nam nói "giá rất tốt".').paragraphs).toBe(1);
+  });
+
+  it("refuses Nam's number in words under Lan's name, and keeps it under his own", () => {
+    expect(codeOf(() => note(QUOTE_ITEMS, 'Lan gửi hai bản.'))).toBe('FOLLOWUP_NOTE_REFUSED');
+    expect(note(QUOTE_ITEMS, 'Nam gửi hai bản.').paragraphs).toBe(1);
+  });
+
+  it('says nothing for a quotation the summary holds too, or one no owner is named with', () => {
+    const facts: FollowupNoteFacts = { ...QUOTE_ITEMS, summary: 'Khách nói giá rất tốt.' };
+    expect(noteMixesLines(facts, 'Lan nói "giá rất tốt".')).toBe(false);
+    expect(noteMixesLines(QUOTE_ITEMS, 'Khách nói "giá rất tốt".')).toBe(false);
+  });
+});
+
 describe('what a digit comparison misses', () => {
   it('refuses a weekday the facts do not hold, and keeps the one they do', () => {
     expect(codeOf(() => note(WEEKDAY, 'Nam gửi báo giá vào thứ Sáu.'))).toBe('FOLLOWUP_NOTE_REFUSED');
