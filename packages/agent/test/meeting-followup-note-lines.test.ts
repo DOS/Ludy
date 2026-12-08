@@ -79,7 +79,7 @@ const QUOTE_ITEMS: FollowupNoteFacts = {
   decisions: [],
   items: [
     { title: 'Khách nói "giá rất tốt"', who: 'Nam', when: '' },
-    { title: 'Gửi hai bản hợp đồng', who: 'Nam', when: '' },
+    { title: 'Gửi hợp đồng trong hai ngày', who: 'Nam', when: '' },
     { title: 'Soạn báo giá', who: 'Lan', when: '' },
   ],
 };
@@ -91,8 +91,8 @@ describe('a quotation or a number in words under the owner of its item', () => {
   });
 
   it("refuses Nam's number in words under Lan's name, and keeps it under his own", () => {
-    expect(codeOf(() => note(QUOTE_ITEMS, 'Lan gửi hai bản.'))).toBe('FOLLOWUP_NOTE_REFUSED');
-    expect(note(QUOTE_ITEMS, 'Nam gửi hai bản.').paragraphs).toBe(1);
+    expect(codeOf(() => note(QUOTE_ITEMS, 'Lan gửi hợp đồng trong hai ngày.'))).toBe('FOLLOWUP_NOTE_REFUSED');
+    expect(note(QUOTE_ITEMS, 'Nam gửi hợp đồng trong hai ngày.').paragraphs).toBe(1);
   });
 
   it('says nothing for a quotation the summary holds too, or one no owner is named with', () => {
