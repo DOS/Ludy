@@ -113,7 +113,7 @@ export function DateInput({
 
 // Whether a date field of the form (or of any block that is saved by a button outside a form) holds something half typed or out of range: a `noValidate` form does not stop on the field's own validity message, so its submit asks (#3649).
 export function hasInvalidDate(form: ParentNode): boolean {
-  return [...form.querySelectorAll('input')].some((input) => input.validity.customError);
+  return [...form.querySelectorAll('input')].some((input) => !input.disabled && input.validity.customError);
 }
 
 // A save by a button that is no form's submit: the block that holds its fields is marked `data-date-block`. Answers true, with the first bad field focused, when the block holds a half-typed
