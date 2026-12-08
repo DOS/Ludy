@@ -3045,7 +3045,7 @@ export async function runTranscriptTranslation(deps: TranscriptTranslationDeps, 
       console.error(`[meetings-translate-transcript] run failed: ${errorCode}`);
       return { meetingId, runId, state: 'failed', errorCode, translated: 0, remaining: started.remaining };
     };
-    const parts: Array<{ k: string; h: string; t: string; s: 'ok' | 'warn' | 'refused'; c: Array<'MISSING' | 'EMPTY' | 'TOO_LONG' | 'UNCHANGED' | 'INVENTED_NUMBER' | 'CONTACT_ADDED' | 'NUMBER_DROPPED' | 'NAME_ADDED' | 'NEGATION_CHANGED'> }> = [];
+    const parts: Array<{ k: string; h: string; t: string; s: 'ok' | 'warn' | 'refused'; c: Array<'MISSING' | 'EMPTY' | 'TOO_LONG' | 'UNCHANGED' | 'INVENTED_NUMBER' | 'CONTACT_ADDED' | 'NUMBER_DROPPED' | 'NAME_ADDED' | 'NEGATION_CHANGED' | 'DATE_CHANGED'> }> = [];
     try {
       // 2. The text the member reads, in their own context. Only the meeting's recorder receives the organization's glossary; non-recorder attendees stay strictly free of glossary terms.
       const source = await deps.runtime.query<TranscriptSource>('meetings.translation.transcript_source', { meetingId, lineIds: started.lineIds }, as);

@@ -9791,6 +9791,7 @@ export const vi = {
         marks: {
           NUMBER_DROPPED: 'Số liệu có thể khác bản gốc',
           NAME_ADDED: 'Tên riêng có thể khác bản gốc',
+          DATE_CHANGED: 'Ngày hoặc thứ có thể khác bản gốc',
         },
         blocked: {
           off: 'Hệ thống này chưa bật tính năng Vy dịch.',
@@ -11100,6 +11101,7 @@ export const vi = {
         marks: {
           NUMBER_DROPPED: 'Số liệu có thể khác bản gốc',
           NAME_ADDED: 'Tên riêng có thể khác bản gốc',
+          DATE_CHANGED: 'Ngày hoặc thứ có thể khác bản gốc',
         },
         blocked: {
           off: 'Hệ thống này chưa bật tính năng Vy dịch.',

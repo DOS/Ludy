@@ -57,11 +57,11 @@ export const BAD_ANSWERS: Record<string, BadAnswer[]> = {
     { why: 'another name where both spellings carry marks (Hằng is not Hưng)', source: 'Gửi báo giá cho chị Hằng', answer: 'Send the quote to Hưng', to: 'en', ...warned('NAME_ADDED') },
   ],
   'a day and month swapped, or another weekday': [
-    { why: 'day and month traded in a numeric date', source: 'Họp ngày 14/11/2026', answer: 'Meeting on 11/14/2026', to: 'en', ...warned('NUMBER_DROPPED') },
-    { why: 'day and month traded when both can be either', source: 'Hạn nộp là ngày 05/06/2026', answer: 'Due on 06/05/2026', to: 'en', ...warned('NUMBER_DROPPED') },
-    { why: 'Friday (thứ Sáu) as Monday', source: 'Gặp lại vào thứ Sáu tuần sau', answer: 'See you next Monday', to: 'en', ...warned('NUMBER_DROPPED') },
-    { why: 'Friday as Monday (thứ Hai), English into Vietnamese', source: 'See you next Friday', answer: 'Hẹn gặp thứ Hai tuần sau', to: 'vi', ...warned('NUMBER_DROPPED') },
-    { why: 'Sunday (chủ nhật) as Saturday', source: 'Giao hàng vào chủ nhật', answer: 'Delivery on Saturday', to: 'en', ...warned('NUMBER_DROPPED') },
+    { why: 'day and month traded in a numeric date', source: 'Họp ngày 14/11/2026', answer: 'Meeting on 11/14/2026', to: 'en', ...warned('DATE_CHANGED') },
+    { why: 'day and month traded when both can be either', source: 'Hạn nộp là ngày 05/06/2026', answer: 'Due on 06/05/2026', to: 'en', ...warned('DATE_CHANGED') },
+    { why: 'Friday (thứ Sáu) as Monday', source: 'Gặp lại vào thứ Sáu tuần sau', answer: 'See you next Monday', to: 'en', ...warned('DATE_CHANGED') },
+    { why: 'Friday as Monday (thứ Hai), English into Vietnamese', source: 'See you next Friday', answer: 'Hẹn gặp thứ Hai tuần sau', to: 'vi', ...warned('DATE_CHANGED') },
+    { why: 'Sunday (chủ nhật) as Saturday', source: 'Giao hàng vào chủ nhật', answer: 'Delivery on Saturday', to: 'en', ...warned('DATE_CHANGED') },
   ],
 };
 

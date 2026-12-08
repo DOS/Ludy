@@ -83,7 +83,7 @@ function TranslatedLines({ translation, original }: { translation: Translations[
         <span>{s.text}</span>
         {s.codes.map((code) => (
           <Badge key={code} variant="outline" className="ml-1" data-testid="translation-mark">
-            {t(`marks.${code as 'NUMBER_DROPPED' | 'NAME_ADDED'}`)}
+            {t(`marks.${code as 'NUMBER_DROPPED' | 'NAME_ADDED' | 'DATE_CHANGED'}`)}
           </Badge>
         ))}
       </>

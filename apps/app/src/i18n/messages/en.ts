@@ -9790,6 +9790,7 @@ export const en = {
         marks: {
           NUMBER_DROPPED: 'A figure may differ from the original',
           NAME_ADDED: 'A name may differ from the original',
+          DATE_CHANGED: 'A date or weekday may differ from the original',
         },
         blocked: {
           off: 'Vy translation is not turned on in this system.',
@@ -11099,6 +11100,7 @@ export const en = {
         marks: {
           NUMBER_DROPPED: 'Figures may differ from the original',
           NAME_ADDED: 'Names may differ from the original',
+          DATE_CHANGED: 'Dates or weekdays may differ from the original',
         },
         blocked: {
           off: 'Translation by Vy is not turned on on this system.',
