@@ -374,7 +374,7 @@ export function ShellNav({
               onClick={onNavigate}
               className={`flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-3 py-1.5 text-sm hover:bg-sidebar-accent hover:text-foreground md:min-h-0 md:py-0.5 ${isCurrent && !hasActiveNestedChild ? 'bg-primary/15 text-foreground' : isCurrent && hasActiveNestedChild ? 'font-medium text-foreground' : 'text-muted-foreground'}`}
               activeOptions={{ exact: true }}
-              {...(isCurrent && !hasActiveNestedChild ? { 'aria-current': 'page' as const } : {})}
+              {...(isCurrent && !activeProjectId ? { 'aria-current': 'page' as const } : {})}
             >
               <NavIcon name={menuIcon(item.label)} />
               <span className="min-w-0 flex-1 truncate">{t(IN_MENU_LABEL[item.label as NavLabel] ?? item.label)}</span>
@@ -503,20 +503,26 @@ export function ShellNav({
             >
               {engageInboxItems.map((bucket) => {
                 const isBucketActive = activeEngageInbox === bucket.key;
+                const href = `/o/${encodeURIComponent(slug)}/social/inbox${bucket.search.status ? `?status=${bucket.search.status}` : ''}`;
                 return (
                   <li key={bucket.key}>
-                    <Link
-                      to="/o/$slug/social/inbox"
-                      params={{ slug }}
-                      search={bucket.search}
-                      onClick={onNavigate}
+                    <a
+                      href={href}
+                      onClick={(event) => {
+                        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) {
+                          return;
+                        }
+                        event.preventDefault();
+                        void navigate({ to: '/o/$slug/social/inbox', params: { slug }, search: bucket.search });
+                        onNavigate?.();
+                      }}
                       data-testid={`sidebar-engage-inbox-${bucket.key}`}
-                      activeOptions={{ exact: true, includeSearch: true }}
+                      data-active={isBucketActive ? 'true' : undefined}
                       className={cn(
                         'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
                         isBucketActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
                       )}
-                      {...(isBucketActive ? { 'aria-current': 'page' as const } : {})}
+                      {...(isBucketActive ? { 'aria-current': 'location' as const } : {})}
                     >
                       {bucket.key === 'new' ? (
                         <NavIcon name="inbox" className="size-3.5 shrink-0" />
@@ -527,7 +533,7 @@ export function ShellNav({
                       {typeof bucket.count === 'number' && bucket.count > 0 && (
                         <span className="text-[11px] text-subtle-foreground tabular-nums">{bucket.count}</span>
                       )}
-                    </Link>
+                    </a>
                   </li>
                 );
               })}
@@ -541,19 +547,26 @@ export function ShellNav({
             >
               {engageContactItems.map((entry) => {
                 const isEntryActive = activeEngageContacts === entry.key;
+                const href = entry.to.replace('$slug', encodeURIComponent(slug));
                 return (
                   <li key={entry.key}>
-                    <Link
-                      to={entry.to}
-                      params={{ slug }}
-                      onClick={onNavigate}
+                    <a
+                      href={href}
+                      onClick={(event) => {
+                        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) {
+                          return;
+                        }
+                        event.preventDefault();
+                        void navigate({ to: entry.to, params: { slug } });
+                        onNavigate?.();
+                      }}
                       data-testid={entry.testId}
-                      activeOptions={{ exact: true }}
+                      data-active={isEntryActive ? 'true' : undefined}
                       className={cn(
                         'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
                         isEntryActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
                       )}
-                      {...(isEntryActive ? { 'aria-current': 'page' as const } : {})}
+                      {...(isEntryActive ? { 'aria-current': 'location' as const } : {})}
                     >
                       {entry.key === 'contacts' ? (
                         <ProjectIcon name="user" className="size-3.5 shrink-0" />
@@ -561,7 +574,7 @@ export function ShellNav({
                         <NavIcon name="companies" className="size-3.5 shrink-0" />
                       )}
                       <span className="min-w-0 flex-1 truncate">{entry.label}</span>
-                    </Link>
+                    </a>
                   </li>
                 );
               })}
@@ -575,23 +588,30 @@ export function ShellNav({
             >
               {engageSocialItems.map((entry) => {
                 const isEntryActive = activeEngageSocial === entry.key;
+                const href = entry.to.replace('$slug', encodeURIComponent(slug));
                 return (
                   <li key={entry.key}>
-                    <Link
-                      to={entry.to}
-                      params={{ slug }}
-                      onClick={onNavigate}
+                    <a
+                      href={href}
+                      onClick={(event) => {
+                        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) {
+                          return;
+                        }
+                        event.preventDefault();
+                        void navigate({ to: entry.to, params: { slug } });
+                        onNavigate?.();
+                      }}
                       data-testid={`sidebar-engage-social-${entry.key}`}
-                      activeOptions={{ exact: true }}
+                      data-active={isEntryActive ? 'true' : undefined}
                       className={cn(
                         'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
                         isEntryActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
                       )}
-                      {...(isEntryActive ? { 'aria-current': 'page' as const } : {})}
+                      {...(isEntryActive ? { 'aria-current': 'location' as const } : {})}
                     >
                       <ProjectIcon name={entry.icon} className="size-3.5 shrink-0" />
                       <span className="min-w-0 flex-1 truncate">{entry.label}</span>
-                    </Link>
+                    </a>
                   </li>
                 );
               })}

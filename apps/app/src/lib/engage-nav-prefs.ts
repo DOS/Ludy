@@ -102,10 +102,13 @@ export function activeEngageContactsItem(pathname: string): EngageContactsSubIte
 export function activeEngageSocialItem(pathname: string): EngageSocialSubItem | null {
   const rel = orgRelativePath(pathname);
   if (!rel) return null;
-  if (rel === 'social') return 'calendar';
-  if (rel === 'social/channels' || rel.startsWith('social/channels/')) return 'channels';
-  if (rel === 'social/ideas' || rel.startsWith('social/ideas/')) return 'ideas';
-  if (rel === 'social/bio' || rel.startsWith('social/bio/')) return 'bio';
-  if (rel === 'social/feeds' || rel.startsWith('social/feeds/')) return 'feeds';
+  if (rel === 'social' || rel.startsWith('social/')) {
+    if (rel === 'social/channels' || rel.startsWith('social/channels/')) return 'channels';
+    if (rel === 'social/ideas' || rel.startsWith('social/ideas/')) return 'ideas';
+    if (rel === 'social/bio' || rel.startsWith('social/bio/')) return 'bio';
+    if (rel === 'social/feeds' || rel.startsWith('social/feeds/')) return 'feeds';
+    if (rel === 'social/inbox' || rel.startsWith('social/inbox/')) return null;
+    return 'calendar';
+  }
   return null;
 }

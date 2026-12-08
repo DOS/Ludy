@@ -245,7 +245,7 @@ describe('Engage secondary sidebar collapsible tree', () => {
     expect(emptyHtml).not.toContain('text-[11px] text-subtle-foreground tabular-nums');
   });
 
-  it('tracks active highlight and aria-current="page" across inbox statuses, contacts/companies, and social sub-routes', () => {
+  it('tracks active highlight across inbox statuses, contacts/companies, and social sub-routes while keeping aria-current="page" on the top-level item', () => {
     // Pure helper checks.
     expect(activeEngageInboxBucket('/o/acme/social/inbox', '')).toBe('new');
     expect(activeEngageInboxBucket('/o/acme/social/inbox', '?status=new')).toBe('new');
@@ -259,24 +259,29 @@ describe('Engage secondary sidebar collapsible tree', () => {
     expect(activeEngageContactsItem('/o/acme/deals')).toBeNull();
 
     expect(activeEngageSocialItem('/o/acme/social')).toBe('calendar');
+    expect(activeEngageSocialItem('/o/acme/social/new')).toBe('calendar');
+    expect(activeEngageSocialItem('/o/acme/social/11111111-1111-4111-8111-111111111111')).toBe('calendar');
     expect(activeEngageSocialItem('/o/acme/social/channels')).toBe('channels');
     expect(activeEngageSocialItem('/o/acme/social/ideas')).toBe('ideas');
     expect(activeEngageSocialItem('/o/acme/social/bio')).toBe('bio');
     expect(activeEngageSocialItem('/o/acme/social/feeds')).toBe('feeds');
     expect(activeEngageSocialItem('/o/acme/social/inbox')).toBeNull();
 
-    // Rendered aria-current="page" checks.
+    // Rendered active checks: top-level keeps aria-current="page", active nested child gets data-active="true" & aria-current="location".
     const pendingHtml = renderEngageNav({ pathname: '/o/acme/social/inbox', searchStr: '?status=pending' });
-    expect(pendingHtml).toMatch(/data-testid="sidebar-engage-inbox-pending"[^>]*aria-current="page"/);
-    expect(pendingHtml).not.toMatch(/data-testid="sidebar-engage-inbox-new"[^>]*aria-current="page"/);
+    expect(pendingHtml).toMatch(/href="\/o\/acme\/social\/inbox"[^>]*aria-current="page"/);
+    expect(pendingHtml).toMatch(/data-testid="sidebar-engage-inbox-pending"[^>]*data-active="true"[^>]*aria-current="location"/);
+    expect(pendingHtml).not.toMatch(/data-testid="sidebar-engage-inbox-new"[^>]*data-active="true"/);
 
     const companiesHtml = renderEngageNav({ pathname: '/o/acme/companies' });
-    expect(companiesHtml).toMatch(/data-testid="sidebar-engage-contacts-companies"[^>]*aria-current="page"/);
-    expect(companiesHtml).not.toMatch(/data-testid="sidebar-engage-contacts-people"[^>]*aria-current="page"/);
+    expect(companiesHtml).toMatch(/href="\/o\/acme\/contacts"[^>]*aria-current="page"/);
+    expect(companiesHtml).toMatch(/data-testid="sidebar-engage-contacts-companies"[^>]*data-active="true"[^>]*aria-current="location"/);
+    expect(companiesHtml).not.toMatch(/data-testid="sidebar-engage-contacts-people"[^>]*data-active="true"/);
 
     const ideasHtml = renderEngageNav({ pathname: '/o/acme/social/ideas' });
-    expect(ideasHtml).toMatch(/data-testid="sidebar-engage-social-ideas"[^>]*aria-current="page"/);
-    expect(ideasHtml).not.toMatch(/data-testid="sidebar-engage-social-calendar"[^>]*aria-current="page"/);
+    expect(ideasHtml).toMatch(/href="\/o\/acme\/social"[^>]*aria-current="page"/);
+    expect(ideasHtml).toMatch(/data-testid="sidebar-engage-social-ideas"[^>]*data-active="true"[^>]*aria-current="location"/);
+    expect(ideasHtml).not.toMatch(/data-testid="sidebar-engage-social-calendar"[^>]*data-active="true"/);
   });
 
   it('persists expand/collapse state in localStorage and hides collapsed sub-trees', () => {
