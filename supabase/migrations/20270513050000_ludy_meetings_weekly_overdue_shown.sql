@@ -5,6 +5,7 @@
 --   summed unsliced, so the notice could say more overdue than the card lists (a newest meeting with 30 open items none overdue, an older one with 10 all overdue: "30 open, 10 overdue" against a card with 0
 --   overdue; or 31 open items in one meeting where only the 31st, which the cut leaves out, is overdue). Now one CTE, open_rows, lists each readable meeting's open items with their place in the card's order and whether
 --   they are overdue; the open count reads it as before (capped at 100 a meeting), and the overdue count is the number of overdue rows among the first o_shown of each meeting, the very items the card shows.
+--   The counts are grouped passes, not per-row scans: open_rows holds at most 100 rows a meeting and is read by one GROUP BY (the open count) and one join to the meetings that show items (the overdue count).
 --   Nothing else changes: the window, the readers' rule, the member-briefing refusal, the 50 places, the limits (30 decisions, 30 open items, 100 items of one meeting) and the grants (worker-only) are as they were.
 SET LOCAL lock_timeout = '2s';
 
@@ -80,22 +81,32 @@ BEGIN
   -- The published items of each readable meeting that are still open, one row each, in the card's own order (transcript second with the unset last, then creation, then id) with the rule the card reads them by, and whether the
   -- item is overdue at the Vietnam day of p_now. The open count and the overdue count below both read these rows, so they cannot count different sets (#7665).
   open_rows AS (
-    SELECT r.org_id, r.user_id, r.meeting_id,
-           pg_catalog.row_number() OVER (PARTITION BY r.org_id, r.user_id, r.meeting_id ORDER BY i.transcript_seconds, i.created_at, i.id) AS ir,
-           (COALESCE((t.due AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, i.when_parsed) < (COALESCE(p_now, pg_catalog.now()) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) AS is_overdue
-    FROM readable r
-    JOIN ludy_meetings.action_item i ON i.org_id = r.org_id AND i.meeting_id = r.meeting_id AND i.stage = 'published'
-    LEFT JOIN ludy_kernel.task t ON t.org_id = i.org_id AND t.id = i.task_id
-    AND (t.legal_entity_id IS NULL OR r.whole_org OR EXISTS (SELECT 1 FROM ludy_kernel.role_assignment ra WHERE ra.org_id = t.org_id AND ra.user_id = r.user_id AND ra.legal_entity_id = t.legal_entity_id))
-    AND NOT EXISTS (
-      SELECT 1 FROM ludy_projects.project_task pt
-      JOIN ludy_projects.project pr ON pr.org_id = pt.org_id AND pr.id = pt.project_id
-      WHERE pt.org_id = t.org_id AND pt.task_id = t.id AND pr.visibility <> 'org'
-        AND pr.owner_user_id IS DISTINCT FROM r.user_id
-        AND NOT EXISTS (SELECT 1 FROM ludy_projects.project_member pm WHERE pm.org_id = pr.org_id AND pm.project_id = pr.id AND pm.user_id = r.user_id)
-        AND NOT EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = t.org_id AND tm.user_id = r.user_id AND tm.role IN ('owner', 'admin'))
-    )
-    WHERE (t.status IS NULL OR t.status IN ('todo', 'in_progress', 'waiting', 'in_review'))
+    SELECT q.org_id, q.user_id, q.meeting_id, q.ir, q.is_overdue
+    FROM (
+      SELECT r.org_id, r.user_id, r.meeting_id,
+             pg_catalog.row_number() OVER (PARTITION BY r.org_id, r.user_id, r.meeting_id ORDER BY i.transcript_seconds, i.created_at, i.id) AS ir,
+             (COALESCE((t.due AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, i.when_parsed) < (COALESCE(p_now, pg_catalog.now()) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) AS is_overdue
+      FROM readable r
+      JOIN ludy_meetings.action_item i ON i.org_id = r.org_id AND i.meeting_id = r.meeting_id AND i.stage = 'published'
+      LEFT JOIN ludy_kernel.task t ON t.org_id = i.org_id AND t.id = i.task_id
+      AND (t.legal_entity_id IS NULL OR r.whole_org OR EXISTS (SELECT 1 FROM ludy_kernel.role_assignment ra WHERE ra.org_id = t.org_id AND ra.user_id = r.user_id AND ra.legal_entity_id = t.legal_entity_id))
+      AND NOT EXISTS (
+        SELECT 1 FROM ludy_projects.project_task pt
+        JOIN ludy_projects.project pr ON pr.org_id = pt.org_id AND pr.id = pt.project_id
+        WHERE pt.org_id = t.org_id AND pt.task_id = t.id AND pr.visibility <> 'org'
+          AND pr.owner_user_id IS DISTINCT FROM r.user_id
+          AND NOT EXISTS (SELECT 1 FROM ludy_projects.project_member pm WHERE pm.org_id = pr.org_id AND pm.project_id = pr.id AND pm.user_id = r.user_id)
+          AND NOT EXISTS (SELECT 1 FROM ludy_kernel.tenant_member tm WHERE tm.org_id = t.org_id AND tm.user_id = r.user_id AND tm.role IN ('owner', 'admin'))
+      )
+      WHERE (t.status IS NULL OR t.status IN ('todo', 'in_progress', 'waiting', 'in_review'))
+    ) q
+    WHERE q.ir <= 100
+  ),
+  -- The open count of each meeting (at most 100, as before): one grouped pass over open_rows, joined to the meetings below, with no scalar subquery that scans the CTE once per meeting.
+  open_counts AS (
+    SELECT x.org_id, x.user_id, x.meeting_id, pg_catalog.count(*)::integer AS cnt
+    FROM open_rows x
+    GROUP BY x.org_id, x.user_id, x.meeting_id
   ),
   counted AS (
     SELECT r.org_id, r.user_id, r.day, r.language, r.meeting_id, r.started_at,
@@ -105,12 +116,9 @@ BEGIN
              WHERE res.org_id = r.org_id AND res.meeting_id = r.meeting_id AND res.stage = 'published'
                AND pg_catalog.jsonb_typeof(e) = 'string' AND (e #>> '{}') ~ '[^[:space:]]'
            ), 0)::integer AS d,
-           LEAST(100, COALESCE((
-             SELECT pg_catalog.count(*)
-             FROM open_rows x
-             WHERE x.org_id = r.org_id AND x.user_id = r.user_id AND x.meeting_id = r.meeting_id
-           ), 0))::integer AS o
+           LEAST(100, COALESCE(oc.cnt, 0))::integer AS o
     FROM readable r
+    LEFT JOIN open_counts oc ON oc.org_id = r.org_id AND oc.user_id = r.user_id AND oc.meeting_id = r.meeting_id
   ),
   -- A meeting takes one of the 50 places only if it has something to show: a published decision or a published item still open, counted by the rules above (the card's rule, #7313). Minutes-only meetings and meetings whose items are all finished take none.
   ranked AS (
@@ -127,12 +135,18 @@ BEGIN
            LEAST(p.o, GREATEST(0, 30 - COALESCE(pg_catalog.sum(p.o) OVER (PARTITION BY p.org_id, p.user_id ORDER BY p.rn ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0)))::integer AS o_shown
     FROM per_meeting p
   ),
-  -- The overdue items among the open items each meeting shows (the first o_shown of them, in the card's order), so the notice never counts more overdue items than the card lists (#7665).
-  shown AS (
-    SELECT s.*,
-           (SELECT pg_catalog.count(*) FROM open_rows x
-             WHERE x.org_id = s.org_id AND x.user_id = s.user_id AND x.meeting_id = s.meeting_id AND x.ir <= s.o_shown AND x.is_overdue)::integer AS od_shown
+  -- The overdue items among the open items each meeting shows (the first o_shown of them, in the card's order), so the notice never counts more overdue items than the card lists (#7665): the meetings that show items are
+  -- joined to their open_rows with ir <= o_shown and counted by a grouped pass (a hash join and a hash aggregate over at most 100 rows a meeting), then joined back to every meeting that shows something.
+  overdue_shown AS (
+    SELECT s.org_id, s.user_id, s.meeting_id, pg_catalog.count(*)::integer AS od_shown
     FROM sliced s
+    JOIN open_rows x ON x.org_id = s.org_id AND x.user_id = s.user_id AND x.meeting_id = s.meeting_id AND x.ir <= s.o_shown AND x.is_overdue
+    GROUP BY s.org_id, s.user_id, s.meeting_id
+  ),
+  shown AS (
+    SELECT s.*, COALESCE(od.od_shown, 0)::integer AS od_shown
+    FROM sliced s
+    LEFT JOIN overdue_shown od ON od.org_id = s.org_id AND od.user_id = s.user_id AND od.meeting_id = s.meeting_id
   ),
   totals AS (
     SELECT s.org_id, s.user_id, s.day, s.language,
