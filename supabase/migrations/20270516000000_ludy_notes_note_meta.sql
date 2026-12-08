@@ -57,13 +57,13 @@ BEGIN
   INSERT INTO ludy_notes.note_meta AS t (org_id, id, author_user_id, notebook_id, title, tags, pinned, created_at, updated_at, archived_at)
   VALUES (NEW.org_id, NEW.id, NEW.author_user_id, NEW.notebook_id, NEW.title, NEW.tags, NEW.pinned, NEW.created_at, NEW.updated_at, NEW.archived_at)
   ON CONFLICT (org_id, id) DO UPDATE
-    SET notebook_id = EXCLUDED.notebook_id, title = EXCLUDED.title, tags = EXCLUDED.tags, pinned = EXCLUDED.pinned, updated_at = EXCLUDED.updated_at, archived_at = EXCLUDED.archived_at;
+    SET author_user_id = EXCLUDED.author_user_id, notebook_id = EXCLUDED.notebook_id, title = EXCLUDED.title, tags = EXCLUDED.tags, pinned = EXCLUDED.pinned, updated_at = EXCLUDED.updated_at, archived_at = EXCLUDED.archived_at;
   RETURN NULL;
 END $$;
 REVOKE ALL ON FUNCTION ludy_notes.note_meta_sync() FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
 DROP TRIGGER IF EXISTS z_note_meta ON ludy_notes.note;
-CREATE TRIGGER z_note_meta AFTER INSERT OR UPDATE OF title, tags, notebook_id, pinned, updated_at, archived_at, deleted_at ON ludy_notes.note
+CREATE TRIGGER z_note_meta AFTER INSERT OR UPDATE OF author_user_id, title, tags, notebook_id, pinned, updated_at, archived_at, deleted_at ON ludy_notes.note
   FOR EACH ROW EXECUTE FUNCTION ludy_notes.note_meta_sync();
 
 -- The notes that exist now (the trigger covers every later one).
