@@ -506,6 +506,7 @@ function createStubRuntime() {
             optionKeys: null,
             templateId: null,
             subtaskTitles: null,
+            taskTitle: null,
             notifyTarget: null,
             webhookUrl: null,
             grantId: null,
@@ -1184,6 +1185,15 @@ function createStubRuntime() {
           folderId: '01900000-0000-7000-8000-000000000012',
           suggestedName: 'Thue mat bang',
           reason: 'Phu hop voi hop dong thue van phong va mat bang.',
+        },
+        usage: zeroUsage,
+      }),
+      renewalBrief: async () => ({
+        output: {
+          lines: [
+            'Uu tien ra soat hop dong thue van phong dang trong han bao truoc.',
+            'Theo doi khoan coc VietQR cua hop dong thiet ke noi that trong tuan nay.',
+          ],
         },
         usage: zeroUsage,
       }),

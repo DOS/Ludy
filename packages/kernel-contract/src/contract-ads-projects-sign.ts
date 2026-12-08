@@ -258,12 +258,16 @@ import {
   zProjectAutomationProposalsListInput,
   zProjectAutomationProposalsListResult,
   zProjectAutomationProposalUpdateDraftInput,
+  zProjectAutomationRecommendationsInput,
+  zProjectAutomationRecommendationsResult,
   zProjectAutomationRule,
   zProjectAutomationRuleCreateInput,
   zProjectAutomationRuleDeleteInput,
   zProjectAutomationRulesListInput,
   zProjectAutomationRulesListResult,
   zProjectAutomationRuleUpdateInput,
+  zProjectAutomationRunRetryInput,
+  zProjectAutomationRunRetryResult,
   zProjectAutomationRunsListInput,
   zProjectAutomationRunsListResult,
   zProjectAutomationSimulateInput,
@@ -687,6 +691,8 @@ import {
   zSignObligationRenewalsListInput,
   zSignObligationRenewalsListResult,
   zSignObligationUpsertInput,
+  zSignRenewalBriefInput,
+  zSignRenewalBriefResult,
   zSignKycAnalyzeInput,
   zSignKycAnalyzeResult,
   zSignKycCheckRecord,
@@ -1327,7 +1333,11 @@ export const projectsContract = {
     ruleCreate: oc.input(zProjectAutomationRuleCreateInput).output(z.strictObject({ rule: zProjectAutomationRule })),
     ruleUpdate: oc.input(zProjectAutomationRuleUpdateInput).output(z.strictObject({ rule: zProjectAutomationRule })),
     ruleDelete: oc.input(zProjectAutomationRuleDeleteInput).output(z.strictObject({ deleted: z.boolean() })),
+    recommendations: oc
+      .input(zProjectAutomationRecommendationsInput)
+      .output(zProjectAutomationRecommendationsResult),
     runsList: oc.input(zProjectAutomationRunsListInput).output(zProjectAutomationRunsListResult),
+    runRetry: oc.input(zProjectAutomationRunRetryInput).output(zProjectAutomationRunRetryResult),
     proposalsList: oc.input(zProjectAutomationProposalsListInput).output(zProjectAutomationProposalsListResult),
     proposalCreate: oc
       .input(zProjectAutomationProposalCreateInput)
@@ -1456,6 +1466,7 @@ export const signContract = {
   obligation: {
     get: oc.input(z.strictObject({ envelopeId: zId })).output(zSignObligationGetResult),
     renewals_list: oc.input(zSignObligationRenewalsListInput).output(zSignObligationRenewalsListResult),
+    renewal_brief: oc.input(zSignRenewalBriefInput).output(zSignRenewalBriefResult),
     extract: oc.input(zSignObligationExtractInput).output(zSignObligationExtractResult),
     upsert: oc.input(zSignObligationUpsertInput).output(zSignEnvelopeObligationRecord),
     dismiss_proposal: oc.input(zSignObligationDismissInput).output(zSignObligationDismissResult),
