@@ -66,6 +66,8 @@ describe('amountsDisagree', () => {
     ['the only currency of the original, named away from its number, swapped for dong', 'Giá là 2 triệu, thanh toán bằng đô la', 'The price is 2 million VND'],
     ['the yen sign written as dollars', 'Giá ¥200 mỗi tháng', 'Price 200 USD per month'],
     ['a word that is only the dong, written as dollars (the only currency word of the original is "đồng ý")', 'Cả nhóm đồng ý, giá 2 triệu', 'The group agrees, price 2 million dollars'],
+    ['a currency word that may be the unit of either of two numbers pairs with neither (the exchange rate, not the fee)', 'Tỷ giá đô la hôm nay 25.000; phí 2 triệu', 'Exchange rate today 25,000; fee 2 million dollars'],
+    ['another number beside the amount: the pairing is unknown and today\'s result stays', 'Giá là 2 triệu cho 3 tháng, thanh toán bằng đô la', 'The price is 2 million dollars for 3 months'],
     ['two currencies named and an unpaired amount keeps today\'s result', 'Giá là 2 triệu, thanh toán bằng đô la hoặc euro', 'The price is 2 million dollars'],
   ])('finds %s', (_name, source, translation) => {
     expect(amountsDisagree(source, translation)).toBe(true);

@@ -8,7 +8,8 @@
 //   - Separators: spaces between groups of three digits are thousands separators ("2 000 000"); one dot or comma followed by exactly three digits (and at most three before it) is a thousands separator, any other single one is a decimal point, several are thousands separators when every group
 //     after the first has three digits, and with both kinds the last one is the decimal point. "1,5 tỷ" and "1.5 billion" are 1.5 billion; "1.500.000" and "1,500,000" are one and a half million.
 //   - A currency the translation names that the original does not is refused, except that VND may be added when the original names no currency (a bare sum in a Vietnamese meeting is dong). When the original writes no
-//     currency next to a number and names exactly one in all ("giá là 2 triệu, thanh toán bằng đô la"), that one is the currency of its amounts: a translation that gives it passes, any other (dong included) is refused (#7172).
+//     currency next to a number, names exactly one in all and has exactly one number ("giá là 2 triệu, thanh toán bằng đô la"), that one is the currency of the amount: a translation that gives it passes, any other
+//     (dong included) is refused (#7172). With another number beside it the pairing is unknown and nothing changes.
 //   - A plain number of the translation that equals the unscaled digits of a scaled amount of the original ("2 triệu" written as "2") and is not a number of the original is a lost scale.
 // What it does not read: numbers written in words ("two million", "hai triệu"), "rưỡi" and other fractions of a scale word, and currencies other than dong, dollar, euro, yen, yuan and won. "¥" is written for both the yen and the yuan: it stands for either, and each of them passes where the other is named with it.
 // Linear in the length of the text: one pass for the numbers, a bounded look at what follows each.
@@ -374,11 +375,13 @@ export function amountsDisagree(rawSource: string, rawTranslation: string): bool
   for (const group of groupsOf(source, from)) known.add(group.value.toString());
   const named = new Set<Currency>();
   for (const part of from) if (part.currency !== null) named.add(part.currency);
-  // A currency named away from its number (#7172) is paired with the amount only when the original names exactly one currency in all: then a translation that gives the amount that currency is faithful, and any
-  // other currency (dong included) is refused. With two or more currencies named, the pairing is unknown and the amounts keep today's reading: only the currencies written next to a number.
+  // A currency named away from its number (#7172) is paired with the amount only when the original names exactly one currency in all AND has exactly one number with no currency of its own: then there is no doubt
+  // which amount it belongs to, a translation that gives the amount that currency is faithful, and any other currency (dong included) is refused. With two or more currencies named, or another number beside the
+  // amount ("tỷ giá đô la hôm nay 25.000; phí 2 triệu": the dollar may be the unit of either), the pairing is unknown and the amounts keep today's reading: only the currencies written next to a number.
   const everywhere = currenciesNamed(source);
   for (const code of named) everywhere.add(code);
-  if (everywhere.size === 1) for (const code of everywhere) named.add(code);
+  const bare = from.filter((part) => part.currency === null).length;
+  if (everywhere.size === 1 && bare === 1) for (const code of everywhere) named.add(code);
   // The parts of the translation that write a sum of the original with trailing decimals ("2 triệu 5" for 2.5 million).
   const covered = new Set<Part>();
   for (let i = 0; i < to.length; i += 1) {
