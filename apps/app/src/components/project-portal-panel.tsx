@@ -288,7 +288,10 @@ export function ProjectPortalPanelView({
         toast(t('updatePublishedToast'), 'success');
       },
       // A draft edited since the list was opened is refused (PORTAL_UPDATE_STALE): load the new text so the next look is at what would be public.
-      onError: () => invalidate(),
+      onError: (error) => {
+        invalidate();
+        toast(errorMessage(error), 'error');
+      },
     }),
   );
 
@@ -1363,7 +1366,14 @@ export function ProjectPortalPanelView({
           </DialogHeader>
           <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3" data-testid="portal-update-publish-preview">
             <p className="break-words text-sm font-medium text-foreground">{publishTarget?.title}</p>
-            <p className="max-h-64 overflow-y-auto whitespace-pre-wrap break-words text-sm text-foreground">{publishTarget?.bodyMd}</p>
+            <p
+              className="max-h-64 overflow-y-auto whitespace-pre-wrap break-words text-sm text-foreground"
+              role="region"
+              aria-label={t('publishConfirmBodyLabel')}
+              tabIndex={0}
+            >
+              {publishTarget?.bodyMd}
+            </p>
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" className="min-h-11" onClick={() => setPublishTarget(null)}>

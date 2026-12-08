@@ -20130,6 +20130,7 @@ export const vi = {
         updateNewDraftBtn: 'Soạn bản mới',
         updateEditBtn: 'Sửa nháp',
         publishConfirmTitle: 'Xuất bản cập nhật này cho khách hàng?',
+        publishConfirmBodyLabel: 'Nội dung cập nhật',
         publishConfirmBody: 'Đây là đúng nội dung khách hàng sẽ thấy trên cổng. Hãy đọc lại trước khi xuất bản.',
         updatePublishBtn: 'Xuất bản lên cổng',
         updateDeleteBtn: 'Xóa',

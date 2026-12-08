@@ -20128,6 +20128,7 @@ export const en = {
         updateEditBtn: 'Edit draft',
         updatePublishBtn: 'Publish to portal',
         publishConfirmTitle: 'Publish this update to your client?',
+        publishConfirmBodyLabel: 'Text of the update',
         publishConfirmBody: 'This is the exact text your client will see in the portal. Check it before you publish.',
         updateDeleteBtn: 'Delete',
         updateDraftBadge: 'Draft',
