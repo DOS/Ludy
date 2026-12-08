@@ -347,7 +347,7 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     // An org that switched the CRM off gets no invitee suggestion and no error; the transcript part still answers.
     const named = await party('Công ty Chỉ Trong Bản Ghi');
     await exec('recorder', 'meetings.transcript.draft_store', { meetingId: m, segments: [{ startSeconds: 0, endSeconds: 6, speakerLabel: 'A', text: 'Công ty Chỉ Trong Bản Ghi hỏi giá.' }] });
-    const mfa = { type: 'user' as const, userId: users.owner, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) };
+    const mfa = { type: 'user' as const, userId: users.owner as string, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) };
     await rt.execute('kernel.org.set_app', { module: 'crm', enabled: false }, { actor: mfa, orgId });
     try {
       const off = await suggest();
