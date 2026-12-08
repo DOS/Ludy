@@ -239,3 +239,13 @@ describe('listCommitments', () => {
     await expect(listCommitments({ segments: hostile, language: 'vi' }, bindPorts(A, obeying.ports))).rejects.toMatchObject({ code: 'COMMITMENTS_EMPTY' });
   });
 });
+
+describe('checkCommitments: a date with day and month swapped, or a weekday nobody said (#7180)', () => {
+  it('removes a line that swaps the said date or names another weekday, and keeps the faithful ones', () => {
+    const said = [seg(0, 5, 'Lan', 'Gửi báo cáo trước ngày 3/5 nhé, họp lại thứ sáu.')];
+    const line = (text: string) => ({ kind: 'commitment', text, second: 0 });
+    const out = checkCommitments(json({ speakers: [{ label: 'Lan', lines: [line('Gửi báo cáo trước ngày 5/3.'), line('Gửi báo cáo trước ngày 3/5.'), line('Họp lại vào thứ năm.'), line('Họp lại vào thứ sáu.')] }] }), said);
+    expect(out.speakers[0]?.lines.map((l) => l.text)).toEqual(['Gửi báo cáo trước ngày 3/5.', 'Họp lại vào thứ sáu.']);
+    expect(out.dropped).toBe(2);
+  });
+});

@@ -1464,8 +1464,8 @@ export const zTranslationTarget = z.enum(TRANSLATION_TARGETS);
 export const TRANSLATION_FLAGGED_TARGETS = ['zh', 'ja', 'ko'] as const;
 export type TranslationFlaggedTarget = (typeof TRANSLATION_FLAGGED_TARGETS)[number];
 export const TRANSLATION_STATES = ['ok', 'warn', 'refused'] as const;
-// A fixed word for what code found: a refusal (MISSING, EMPTY, TOO_LONG, UNCHANGED, INVENTED_NUMBER, CONTACT_ADDED) or a warning (NUMBER_DROPPED, NAME_ADDED).
-export const TRANSLATION_CODES = ['MISSING', 'EMPTY', 'TOO_LONG', 'UNCHANGED', 'INVENTED_NUMBER', 'CONTACT_ADDED', 'NUMBER_DROPPED', 'NAME_ADDED'] as const;
+// A fixed word for what code found: a refusal (MISSING, EMPTY, TOO_LONG, UNCHANGED, INVENTED_NUMBER, CONTACT_ADDED, NEGATION_CHANGED) or a warning (NUMBER_DROPPED, NAME_ADDED).
+export const TRANSLATION_CODES = ['MISSING', 'EMPTY', 'TOO_LONG', 'UNCHANGED', 'INVENTED_NUMBER', 'CONTACT_ADDED', 'NUMBER_DROPPED', 'NAME_ADDED', 'NEGATION_CHANGED'] as const;
 export const TRANSLATION_SEGMENTS_MAX = 1 + RESULT_DECISIONS_MAX + ITEMS_PER_MEETING_MAX;
 export const TRANSLATION_SEGMENT_TEXT_MAX = 12_000;
 const zTranslationStage = z.enum(TRANSLATION_STAGES);

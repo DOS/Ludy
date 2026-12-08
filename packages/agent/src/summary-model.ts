@@ -27,6 +27,8 @@ export async function generateMeetingSummaryText(
   prompt: { system: string; user: string },
   timeoutMs: number = SUMMARY_TIMEOUT_MS,
   signal?: AbortSignal,
+  // The meter key: the summary's own unless the live notes call it (#7140). Two literal calls below, so the meter-coverage scan still ties each key to this caller.
+  feature: 'meetings.summary' | 'meetings.live_summary' = 'meetings.summary',
 ): Promise<{ text: string; usage: { inputTokens: number; outputTokens: number } }> {
   const controller = signal ? new AbortController() : null;
   const onAbort = () => controller?.abort(signal?.reason);
@@ -43,17 +45,31 @@ export async function generateMeetingSummaryText(
     // A call cut off at its deadline is still paid for: the provider holds the whole prompt. It is counted at an estimate of that input (a token per 2.5 bytes, the translation's own
     // estimate: Vietnamese text with its marks takes more tokens than the same count of plain letters) and no output, so a timeout never costs the meter nothing (#5816).
     const cutOff = { inputTokens: Math.ceil((Buffer.byteLength(prompt.system, 'utf8') + Buffer.byteLength(prompt.user, 'utf8')) / 2.5), outputTokens: 0 };
-    const { text, usage } = await metered(
-      'meetings.summary',
-      (sent) => {
-        // A signal that is already aborted (the member cancelled before the call, or the run was cut off) never sends the request: nothing was read by the provider, so nothing is settled.
-        if (!abortSignal.aborted) sent();
-        return generateText({ model: chatModel(config), system: prompt.system, prompt: prompt.user, abortSignal, maxRetries: 0, maxOutputTokens: SUMMARY_MAX_OUTPUT_TOKENS });
-      },
-      undefined,
-      undefined,
-      cutOff,
-    );
+    // A signal that is already aborted (the member cancelled before the call, or the run was cut off) never sends the request: nothing was read by the provider, so nothing is settled.
+    const request = () => ({ model: chatModel(config), system: prompt.system, prompt: prompt.user, abortSignal, maxRetries: 0, maxOutputTokens: SUMMARY_MAX_OUTPUT_TOKENS });
+    const answer =
+      feature === 'meetings.live_summary'
+        ? metered(
+            'meetings.live_summary',
+            (sent) => {
+              if (!abortSignal.aborted) sent();
+              return generateText(request());
+            },
+            undefined,
+            undefined,
+            cutOff,
+          )
+        : metered(
+            'meetings.summary',
+            (sent) => {
+              if (!abortSignal.aborted) sent();
+              return generateText(request());
+            },
+            undefined,
+            undefined,
+            cutOff,
+          );
+    const { text, usage } = await answer;
     return { text, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
   } catch (error: unknown) {
     // The meter's own refusals (a spent budget, no scope) and nothing else keep their type; every provider failure is a fixed word, never the provider's message.
