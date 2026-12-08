@@ -274,6 +274,7 @@ function createStubRuntime() {
     stockSurplus: async () => ({ output: { sentence: 'Hang thua tri gia 150.000 dong dang cho xu ly.' }, usage: zeroUsage }),
     stockCosting: async () => ({ output: { sentence: 'Nam 2026 ap dung phuong phap FIFO theo tung lo nhap.' }, usage: zeroUsage }),
     stockTransferSuggest: async () => ({ output: { sentence: 'Nen chuyen 10 goi Ca phe rang xay tu Kho chinh sang Kho chi nhanh de tranh het hang.' }, usage: zeroUsage }),
+    stockExpiryAlert: async () => ({ output: { sentence: 'Co 1 lo het han va 1 lo sap het han trong 30 ngay; can tach rieng lo LO-01 va uu tien FEFO lo LO-02.' }, usage: zeroUsage }),
     einvoiceReason: async () => ({ output: { choice: 1, why: 'Mo ta noi sai thong tin khach hang.' }, usage: zeroUsage }),
     laborCheck: async () => ({
       output: {

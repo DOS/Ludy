@@ -42,6 +42,7 @@ import { postJournalVoucher } from './journal-voucher.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday, dateLabel, periodLockedThrough } from './period-lock.ts';
 import { writeStockMove } from './stock.ts';
+import { validateLotForItem } from './stock-lot.ts';
 import { closedMonths, costOf, movesUpTo } from './stock-report.ts';
 import { loadWarehouseForRead, resolveWarehouseId } from './stock-warehouse.ts';
 
@@ -65,6 +66,7 @@ interface CountHead {
 interface LineRow {
   id: string;
   item_id: string;
+  lot_id: string | null;
   counted_quantity: string;
   unit_cost: string | null;
 }
@@ -89,10 +91,10 @@ async function loadLines(ctx: Ctx, countIds: readonly string[]): Promise<Map<str
   const byCount = new Map<string, LineRow[]>();
   if (countIds.length === 0) return byCount;
   const { rows } = await sql<LineRow & { count_id: string }>`
-    SELECT l.id::text AS id, l.count_id::text AS count_id, l.item_id::text AS item_id, l.counted_quantity::text AS counted_quantity, l.unit_cost::text AS unit_cost
+    SELECT l.id::text AS id, l.count_id::text AS count_id, l.item_id::text AS item_id, l.lot_id::text AS lot_id, l.counted_quantity::text AS counted_quantity, l.unit_cost::text AS unit_cost
     FROM ludy_finance.stock_count_line l
     WHERE l.org_id = ${ctx.orgId}::uuid AND l.count_id = ANY (${[...countIds]}::uuid[])
-    ORDER BY l.item_id`.execute(ctx.trx);
+    ORDER BY l.item_id, l.lot_id NULLS FIRST`.execute(ctx.trx);
   for (const row of rows) {
     const bucket = byCount.get(row.count_id);
     if (bucket) bucket.push(row);
@@ -109,6 +111,7 @@ interface ItemRow {
   unit: string;
   stock_account: string;
   active: boolean;
+  track_lots: boolean;
 }
 
 async function loadItems(ctx: Ctx, itemIds: readonly string[]): Promise<Map<string, ItemRow>> {
@@ -116,7 +119,7 @@ async function loadItems(ctx: Ctx, itemIds: readonly string[]): Promise<Map<stri
   if (itemIds.length === 0) return items;
   const rows = await ctx.trx
     .selectFrom('ludy_finance.stock_item')
-    .select(['id', 'legal_entity_id', 'code', 'name', 'unit', 'stock_account', 'active'])
+    .select(['id', 'legal_entity_id', 'code', 'name', 'unit', 'stock_account', 'active', 'track_lots'])
     .where('org_id', '=', ctx.orgId)
     .where('id', 'in', [...itemIds])
     .execute();
@@ -318,14 +321,18 @@ export const createStockCount = defineCommand({
   handler: async (ctx, input) => {
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     await assertOpenDate(ctx, legalEntityId, input.countDate);
-    const ids = input.lines.map((l) => l.itemId);
-    if (new Set(ids).size !== ids.length) throw new DomainError('STOCK_COUNT_DUPLICATE_ITEM', 409, 'Một mặt hàng chỉ có một dòng trong lần kiểm kê');
+    const keys = input.lines.map((l) => `${l.itemId}:${l.lotId ?? ''}`);
+    if (new Set(keys).size !== keys.length) throw new DomainError('STOCK_COUNT_DUPLICATE_ITEM', 409, 'Một mặt hàng (hoặc một lô hàng) chỉ có một dòng trong lần kiểm kê');
+    const ids = [...new Set(input.lines.map((l) => l.itemId))];
     const items = await loadItems(ctx, ids);
-    for (const id of ids) {
-      const item = items.get(id);
+    const validatedLines: Array<{ itemId: string; lotId: string | null; countedQuantity: string; unitCost: string | null }> = [];
+    for (const line of input.lines) {
+      const item = items.get(line.itemId);
       if (!item) throw new DomainError('STOCK_ITEM_NOT_FOUND', 404, 'Không tìm thấy mặt hàng này');
       if (item.legal_entity_id !== legalEntityId) throw new DomainError('STOCK_COUNT_ITEM_ENTITY', 422, 'Mặt hàng và lần kiểm kê thuộc hai pháp nhân khác nhau');
       if (!item.active) throw new DomainError('STOCK_COUNT_ITEM_INACTIVE', 409, 'Mặt hàng này đã ngừng dùng; hãy bật lại trước khi kiểm kê');
+      const lotId = await validateLotForItem(ctx, item, line.lotId);
+      validatedLines.push({ itemId: line.itemId, lotId, countedQuantity: line.countedQuantity, unitCost: line.unitCost ?? null });
     }
     await assertCountOrderFor(ctx, legalEntityId, input.countDate, { itemIds: ids });
     const warehouseId = await resolveWarehouseId(ctx, legalEntityId, input.warehouseId);
@@ -342,10 +349,10 @@ export const createStockCount = defineCommand({
       })
       .returning('id')
       .executeTakeFirstOrThrow();
-    for (const batch of chunks(input.lines, 500)) {
+    for (const batch of chunks(validatedLines, 500)) {
       await ctx.trx
         .insertInto('ludy_finance.stock_count_line')
-        .values(batch.map((l) => ({ org_id: ctx.orgId, count_id: head.id, item_id: l.itemId, counted_quantity: l.countedQuantity, unit_cost: l.unitCost ?? null })))
+        .values(batch.map((l) => ({ org_id: ctx.orgId, count_id: head.id, item_id: l.itemId, lot_id: l.lotId, counted_quantity: l.countedQuantity, unit_cost: l.unitCost })))
         .execute();
     }
     ctx.audit({ count_id: head.id, lines: input.lines.length, legal_entity_id: legalEntityId, ...(warehouseId ? { warehouse_id: warehouseId } : {}), count_date: input.countDate });
@@ -459,16 +466,18 @@ export const confirmStockCount = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', head.id)
       .execute();
-    const lineOf = new Map(lines.map((l) => [l.item_id, l.id]));
     let adjusted = 0;
-    for (const line of built.worked.lines) {
+    for (let i = 0; i < built.worked.lines.length; i += 1) {
+      const line = built.worked.lines[i]!;
+      const rawLine = lines[i]!;
       if (money(line.difference).isZero()) continue;
       await writeStockMove(ctx, {
         itemId: line.itemId,
         date: head.count_date,
         quantity: line.difference,
         warehouseId: head.warehouse_id,
-        source: { type: 'count', countLineId: lineOf.get(line.itemId) as string, amount: line.value },
+        lotId: rawLine.lot_id,
+        source: { type: 'count', countLineId: rawLine.id, amount: line.value },
       });
       adjusted += 1;
     }
@@ -579,8 +588,9 @@ export const listStockCounts = defineQuery({
         surplus: head.status === 'confirmed' ? surplusAmount(shown.map((l) => ({ amount: l.value }))) : '0',
         surplusVoucherId: resolutions.get(head.id)?.voucherId ?? null,
         surplusProposalId: resolutions.get(head.id)?.proposalId ?? null,
-        lines: shown.map((l) => ({
+        lines: shown.map((l, idx) => ({
           itemId: l.itemId,
+          lotId: lines[idx]?.lot_id ?? null,
           code: l.code,
           name: l.name,
           unit: l.unit,

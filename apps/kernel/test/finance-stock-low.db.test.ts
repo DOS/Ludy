@@ -327,21 +327,21 @@ suite('the finance coworker on stock: low items, the lines and the reorder facts
     it('defaults to 14 days with no row made by reading, and is set by owner or admin with only leadDays audited', async () => {
       const o = await org();
       for (const user of [o.owner, o.admin, o.member, o.viewer]) {
-        expect(await query<{ leadDays: number }>(o, 'finance.stock_setting.get', {}, user)).toEqual({ leadDays: 14 });
+        expect(await query<{ leadDays: number; expiryWarnDays: number }>(o, 'finance.stock_setting.get', {}, user)).toEqual({ leadDays: 14, expiryWarnDays: 30 });
       }
       expect(await rows('SELECT 1 FROM ludy_finance.collection_setting WHERE org_id = $1', [o.orgId])).toEqual([]);
 
-      expect(await execute<{ leadDays: number }>(o, 'finance.stock_setting.set', { leadDays: 7 })).toEqual({ leadDays: 7 });
-      expect(await execute<{ leadDays: number }>(o, 'finance.stock_setting.set', { leadDays: 21 }, o.admin)).toEqual({ leadDays: 21 });
+      expect(await execute<{ leadDays: number; expiryWarnDays: number }>(o, 'finance.stock_setting.set', { leadDays: 7 })).toEqual({ leadDays: 7, expiryWarnDays: 30 });
+      expect(await execute<{ leadDays: number; expiryWarnDays: number }>(o, 'finance.stock_setting.set', { leadDays: 21 }, o.admin)).toEqual({ leadDays: 21, expiryWarnDays: 30 });
       for (const user of [o.owner, o.admin, o.member, o.viewer]) {
-        expect(await query<{ leadDays: number }>(o, 'finance.stock_setting.get', {}, user)).toEqual({ leadDays: 21 });
+        expect(await query<{ leadDays: number; expiryWarnDays: number }>(o, 'finance.stock_setting.get', {}, user)).toEqual({ leadDays: 21, expiryWarnDays: 30 });
       }
       await expect(execute(o, 'finance.stock_setting.set', { leadDays: 10 }, o.member)).rejects.toMatchObject({ code: 'FORBIDDEN' });
       await expect(execute(o, 'finance.stock_setting.set', { leadDays: 10 }, o.viewer)).rejects.toMatchObject({ code: 'FORBIDDEN' });
       for (const leadDays of [0, 91, 1.5, -1]) {
         await expect(execute(o, 'finance.stock_setting.set', { leadDays })).rejects.toMatchObject({ code: 'VALIDATION' });
       }
-      expect(await query<{ leadDays: number }>(o, 'finance.stock_setting.get', {})).toEqual({ leadDays: 21 });
+      expect(await query<{ leadDays: number; expiryWarnDays: number }>(o, 'finance.stock_setting.get', {})).toEqual({ leadDays: 21, expiryWarnDays: 30 });
 
       const audit = await auditOf(o, 'finance.stock_setting.set');
       expect(audit).toEqual([{ leadDays: 7 }, { leadDays: 21 }]);
@@ -375,10 +375,10 @@ suite('the finance coworker on stock: low items, the lines and the reorder facts
       await execute(a, 'finance.collection_setting.set', { termsDays: 45, weeklyItem: true });
       await execute(a, 'finance.stock_setting.set', { leadDays: 7 });
       expect(await query<{ termsDays: number; weeklyItem: boolean }>(a, 'finance.collection_setting.get', {})).toEqual({ termsDays: 45, weeklyItem: true });
-      expect(await query<{ leadDays: number }>(b, 'finance.stock_setting.get', {})).toEqual({ leadDays: 14 });
+      expect(await query<{ leadDays: number; expiryWarnDays: number }>(b, 'finance.stock_setting.get', {})).toEqual({ leadDays: 14, expiryWarnDays: 30 });
       // Updating collection_setting preserves stock_lead_days, and updating stock_setting preserves terms_days and weekly_item.
       await execute(a, 'finance.collection_setting.set', { termsDays: 60, weeklyItem: false });
-      expect(await query<{ leadDays: number }>(a, 'finance.stock_setting.get', {})).toEqual({ leadDays: 7 });
+      expect(await query<{ leadDays: number; expiryWarnDays: number }>(a, 'finance.stock_setting.get', {})).toEqual({ leadDays: 7, expiryWarnDays: 30 });
 
       async function inContext<T>(who: string, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
         const c = await pool.connect();

@@ -22,6 +22,7 @@ import { plainQuantity } from './domain/stock.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday, dateLabel } from './period-lock.ts';
 import { writeStockMove } from './stock.ts';
+import { validateLotForItem } from './stock-lot.ts';
 import { loadWarehouseForRead, readDefaultWarehouseId, resolveWarehouseId } from './stock-warehouse.ts';
 
 const POSTERS: readonly MemberRole[] = ['owner', 'admin'];
@@ -99,12 +100,13 @@ export const stockOpeningRecord = defineCommand({
 
     const items = await ctx.trx
       .selectFrom('ludy_finance.stock_item')
-      .select(['id', 'legal_entity_id', 'code', 'active'])
+      .select(['id', 'legal_entity_id', 'code', 'active', 'track_lots'])
       .where('org_id', '=', ctx.orgId)
       .where('id', 'in', itemIds)
       .execute();
     const byId = new Map(items.map((item) => [item.id.toLowerCase(), item]));
 
+    const resolvedLots = new Map<string, string | null>();
     for (const line of input.lines) {
       const item = byId.get(line.itemId.toLowerCase());
       if (!item) {
@@ -116,6 +118,7 @@ export const stockOpeningRecord = defineCommand({
       if (!item.active) {
         throw new DomainError('STOCK_OPENING_ITEM_INACTIVE', 409, `Mặt hàng ${item.code} đã ngừng sử dụng`);
       }
+      resolvedLots.set(line.itemId.toLowerCase(), await validateLotForItem(ctx, item, line.lotId));
     }
 
     // Refuse if any of the items already has prior stock moves in this effective warehouse.
@@ -138,7 +141,7 @@ export const stockOpeningRecord = defineCommand({
     }
 
     // Compute values and validate every line produces a positive amount before writing.
-    const prepared: Array<{ itemId: string; quantity: string; amount: string }> = [];
+    const prepared: Array<{ itemId: string; lotId: string | null; quantity: string; amount: string }> = [];
     let total = money(0);
     for (const line of input.lines) {
       const quantity = plainQuantity(line.quantity);
@@ -147,7 +150,7 @@ export const stockOpeningRecord = defineCommand({
         throw new DomainError('STOCK_OPENING_VALUE_ZERO', 422, 'Giá trị tồn đầu kỳ của mỗi mặt hàng phải lớn hơn 0');
       }
       total = total.plus(money(amount));
-      prepared.push({ itemId: line.itemId, quantity, amount });
+      prepared.push({ itemId: line.itemId, lotId: resolvedLots.get(line.itemId.toLowerCase()) ?? null, quantity, amount });
     }
 
     try {
@@ -157,6 +160,7 @@ export const stockOpeningRecord = defineCommand({
           date: input.openingDate,
           quantity: row.quantity,
           warehouseId,
+          lotId: row.lotId,
           source: { type: 'manual', opening: true, amount: row.amount },
         });
       }

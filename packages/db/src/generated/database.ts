@@ -139,6 +139,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.stock_count': FinanceStockCountTable;
   'ludy_finance.stock_count_line': FinanceStockCountLineTable;
   'ludy_finance.stock_item': FinanceStockItemTable;
+  'ludy_finance.stock_lot': FinanceStockLotTable;
   'ludy_finance.stock_move': FinanceStockMoveTable;
   'ludy_finance.stock_period': FinanceStockPeriodTable;
   'ludy_finance.stock_period_item': FinanceStockPeriodItemTable;
@@ -1716,6 +1717,7 @@ export interface FinanceCollectionSettingTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   stock_lead_days: Generated<number>;
+  stock_expiry_warn_days: Generated<number>;
 }
 
 /** ludy_finance.customer_collection */
@@ -2486,6 +2488,7 @@ export interface FinanceStockCountLineTable {
   item_id: ColumnType<string, string, NotGranted>;
   counted_quantity: ColumnType<string, string, NotGranted>;
   unit_cost: ColumnType<string | null, string | null, NotGranted>;
+  lot_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_finance.stock_count */
@@ -2520,6 +2523,23 @@ export interface FinanceStockItemTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  track_lots: Generated<boolean>;
+}
+
+/** ludy_finance.stock_lot */
+export interface FinanceStockLotTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  item_id: ColumnType<string, string, NotGranted>;
+  lot_code: ColumnType<string, string, NotGranted>;
+  manufacture_date: string | null;
+  expiry_date: string | null;
+  note: string | null;
+  active: Generated<boolean>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.stock_move */
@@ -2549,6 +2569,7 @@ export interface FinanceStockMoveTable {
   warehouse_id: ColumnType<string | null, string | null, NotGranted>;
   transfer_line_id: ColumnType<string | null, string | null, NotGranted>;
   transfer_side: ColumnType<string | null, string | null, NotGranted>;
+  lot_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_finance.stock_period_item */
@@ -2606,6 +2627,7 @@ export interface FinanceStockTransferLineTable {
   line_no: ColumnType<number, number, NotGranted>;
   item_id: ColumnType<string, string, NotGranted>;
   quantity: ColumnType<string, string, NotGranted>;
+  lot_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_finance.stock_transfer */
