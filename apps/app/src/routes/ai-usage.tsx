@@ -3,9 +3,9 @@
 // Ludy AI app beside the team's chart and the connections of other AI tools. Owners and admins read them; the budgets are set by owners (the same permissions as before).
 import { useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
-import { Empty, ErrorText, ListSkeleton, PageHeader } from '../components/ui.tsx';
+import { Empty, ListSkeleton, LoadError, PageHeader } from '../components/ui.tsx';
 import { agentPermissions } from '../lib/agents.ts';
-import { errorMessage, orpc } from '../lib/api.ts';
+import { orpc } from '../lib/api.ts';
 import { AiUse, Budgets } from './agents.tsx';
 
 export function AiUsagePage() {
@@ -19,7 +19,7 @@ export function AiUsagePage() {
       {org.isPending || chart.isPending ? (
         <ListSkeleton />
       ) : chart.error ? (
-        <ErrorText>{errorMessage(chart.error)}</ErrorText>
+        <LoadError error={chart.error} refetch={chart.refetch} isFetching={chart.isFetching} />
       ) : !perms.budgets ? (
         <Empty title={t('noAccess')} hint={t('noAccessHint')} />
       ) : (

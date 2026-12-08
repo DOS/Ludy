@@ -19,7 +19,7 @@ import { AiMeter } from '../components/ai-meter.tsx';
 import { CoworkerEntitlements } from '../components/coworker-entitlements.tsx';
 import { FormDialog, useLive } from '../components/form-dialog.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
-import { DataTable, Empty, ErrorText, Field, focusFirstInvalid, ListSkeleton, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, Field, focusFirstInvalid, ListSkeleton, LoadError, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import {
   EVERY_ENTITY,
@@ -717,7 +717,7 @@ export function AgentRow({ agent, templateTitle, perms }: { agent: Agent; templa
       </TableCell>
       <TableCell>
         {editable && !confirmRetire && (
-          <Button size="sm" disabled={!changed || !capValid || update.isPending || locked} onClick={() => (retiring ? setConfirmRetire(true) : send())}>
+          <Button size="sm" loading={update.isPending} disabled={!changed || !capValid || locked} onClick={() => (retiring ? setConfirmRetire(true) : send())}>
             {t('save')}
           </Button>
         )}
@@ -770,7 +770,7 @@ function Templates({ perms, entities, entitiesReady }: { perms: AgentPermissions
       {templates.isPending ? (
         <ListSkeleton rows={2} />
       ) : templates.error ? (
-        <ErrorText>{errorMessage(templates.error)}</ErrorText>
+        <LoadError error={templates.error} refetch={templates.refetch} isFetching={templates.isFetching} />
       ) : templates.data.length === 0 ? (
         <Empty title={t('noTemplates')} />
       ) : (
@@ -999,7 +999,7 @@ export function AiUse({ agents }: { agents: Agent[] }) {
       {report.isPending ? (
         <TableSkeleton columns={4} rows={3} />
       ) : report.error ? (
-        <ErrorText>{errorMessage(report.error)}</ErrorText>
+        <LoadError error={report.error} refetch={report.refetch} isFetching={report.isFetching} />
       ) : (
         <>
           {!report.data.aiOn ? (
@@ -1062,7 +1062,7 @@ export function Budgets({ agents, perms }: { agents: Agent[]; perms: AgentPermis
       {budgets.isPending ? (
         <TableSkeleton columns={4} rows={3} />
       ) : budgets.error ? (
-        <ErrorText>{errorMessage(budgets.error)}</ErrorText>
+        <LoadError error={budgets.error} refetch={budgets.refetch} isFetching={budgets.isFetching} />
       ) : budgets.data.length === 0 ? (
         <Empty title={t('noBudgets')} />
       ) : (
@@ -1223,7 +1223,7 @@ export function AgentsPage() {
       {chart.isPending ? (
         <ListSkeleton />
       ) : chart.error ? (
-        <ErrorText>{errorMessage(chart.error)}</ErrorText>
+        <LoadError error={chart.error} refetch={chart.refetch} isFetching={chart.isFetching} />
       ) : (
         <>
           <KillSwitches switches={chart.data.killSwitches} agents={chart.data.agents} perms={perms} />
