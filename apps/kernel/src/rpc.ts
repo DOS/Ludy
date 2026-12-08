@@ -258,6 +258,10 @@ import { explainSurplus, stockSurplusAi } from './stock-surplus-ai.ts';
 import { explainStockCosting, stockCostingAi } from './stock-costing-ai.ts';
 import { stockTransferAi, suggestStockTransferWithLy } from './stock-transfer-ai.ts';
 import { stockExpiryAi, summarizeStockExpiryWithLy } from './stock-expiry-ai.ts';
+import {
+  marketplaceStockAnomalyAi,
+  summarizeMarketplaceStockAnomalyWithLy,
+} from './marketplace-stock-anomaly-ai.ts';
 import { einvoiceReasonAi, suggestCorrectionReason } from './einvoice-reason-ai.ts';
 import { crmFollowupAi, draftCrmFollowup } from './crm-followup-ai.ts';
 import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
@@ -1174,6 +1178,12 @@ export function createRpcHandler(
   );
   const stockExpiryCoworker = stockExpiryAi(
     conversationReader?.stockExpiryAlert ? { stockExpiryAlert: conversationReader.stockExpiryAlert.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
+  const marketplaceStockAnomalyCoworker = marketplaceStockAnomalyAi(
+    conversationReader?.marketplaceStockAnomaly
+      ? { marketplaceStockAnomaly: conversationReader.marketplaceStockAnomaly.bind(conversationReader) }
+      : null,
     suggestionBudget(),
   );
 
@@ -6461,6 +6471,39 @@ export function createRpcHandler(
         ),
         pushGet: os.marketplace.stockWriteback.pushGet.handler(({ context, input }) =>
           inFinance(context, (orgId, actor) => runtime.query<MarketplaceStockPushBatchDetailResult>('finance.marketplace_stock.push_get', input, { actor, orgId })),
+        ),
+        anomalyBrief: os.marketplace.stockWriteback.anomalyBrief.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            const conns = await runtime.query<MarketplaceConnection[]>('finance.marketplace_connection.list', {}, { actor, orgId });
+            const conn = conns.find((c) => c.id === input.connectionId);
+            const adapterId = conn?.provider?.startsWith('marketplace_') ? conn.provider.slice('marketplace_'.length) : '';
+            const providerEnabled = (channels?.marketplaceStockWritebackProviders ?? []).includes(adapterId);
+            const preview = await runtime.query<MarketplaceStockPreview>(
+              'finance.marketplace_stock.preview',
+              { connectionId: input.connectionId, providerEnabled },
+              { actor, orgId },
+            );
+            const batches = await runtime.query<MarketplaceStockPushBatchSummaryResult[]>(
+              'finance.marketplace_stock.push_list',
+              { connectionId: input.connectionId, limit: 1 },
+              { actor, orgId },
+            );
+            const latest = batches[0]
+              ? await runtime.query<MarketplaceStockPushBatchDetailResult>(
+                  'finance.marketplace_stock.push_get',
+                  { batchId: batches[0].id },
+                  { actor, orgId },
+                )
+              : null;
+            return summarizeMarketplaceStockAnomalyWithLy(
+              marketplaceStockAnomalyCoworker,
+              orgId,
+              actor.userId,
+              preview,
+              latest,
+              input.lang ?? 'vi',
+            );
+          }),
         ),
       },
       // The VAT method and rate of an entity's marketplace sales (#4303 S3a): dated rows. Every role reads; the command checks owner or admin itself (R1, audited).
