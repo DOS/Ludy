@@ -226,7 +226,6 @@ suite('eSign Slice 15a normalized Folders, Starred & recipient initials on Postg
       'sign.signer.add',
       {
         envelopeId: envMain,
-        roleKey: 'ben-a',
         roleLabel: 'Bên A',
         routingOrder: 1,
         signerRole: 'signer',
@@ -241,7 +240,6 @@ suite('eSign Slice 15a normalized Folders, Starred & recipient initials on Postg
       'sign.signer.add',
       {
         envelopeId: envMain,
-        roleKey: 'ben-b',
         roleLabel: 'Bên B',
         routingOrder: 2,
         signerRole: 'approver',
@@ -255,7 +253,6 @@ suite('eSign Slice 15a normalized Folders, Starred & recipient initials on Postg
       'sign.signer.add',
       {
         envelopeId: envMain,
-        roleKey: 'cc-1',
         roleLabel: 'CC',
         routingOrder: 3,
         signerRole: 'cc',
