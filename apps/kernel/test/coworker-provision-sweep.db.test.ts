@@ -7,6 +7,7 @@
 //   - a failing org is counted and does not stop the others, but a gateway-wide answer (402) ends the pass;
 //   - a failed org waits 5, then 10 minutes before its next try, and a gateway-wide answer makes the whole sweep wait, then clears on a clean pass;
 //   - the worker-only definer rejects the app login and the system record command rejects a person.
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
 import pg from 'pg';
@@ -177,7 +178,9 @@ suite('org provisioning sweep (#7278)', () => {
     const [a, b] = orgs as [string, string];
     await setRow(a, 'disabled', 'agent-a', 'grant-a');
     await setRow(b, 'disabled', 'agent-b', 'grant-b');
-    await sqlAdmin(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [b]);
+    // The way an owner does it (the database refuses a move to offboarding that has no audited, owner-made kernel.org.offboard): the command, with a fresh second factor.
+    const slug = (await sqlAdmin<{ slug: string }>(`SELECT slug FROM ludy_kernel.tenant WHERE org_id = $1`, [b])).rows[0]?.slug ?? '';
+    await appRuntime.execute('kernel.org.offboard', { confirmSlug: slug }, { actor: { type: 'user', userId: ownerOf[b] as string, aal: 'aal2', sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) }, orgId: b });
     const result = await pass();
     expect(result).toMatchObject({ provisioned: 0, removed: 2, failed: 0 });
     expect(calls.setEntitlement).toEqual([
