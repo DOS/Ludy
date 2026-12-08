@@ -231,15 +231,19 @@ describe('plain text with the speaker and the time on a header line (#7554)', ()
     const piece = 'a'.repeat(1_000);
     const turn = (n: number): string => `Lan 00:00:05\n${Array.from({ length: n }, () => piece).join('\n')}\nLan 00:00:09\nvâng\n`;
     expect(reasonOf('txt', turn(21))).toBe('LINE_TOO_LONG');
+    let refusedAt: number | null = null;
     try {
       parseTranscriptFile('txt', turn(21));
     } catch (error) {
-      expect((error as TranscriptFileError).line).toBe(1);
+      refusedAt = (error as TranscriptFileError).line;
     }
+    expect(refusedAt).toBe(1);
     // Under the cap it is read (20 lines of 1,000 characters and 19 spaces are 20,019 characters: over; 19 lines are under).
+    // A text longer than a stored line is cut into pieces of the same turn (4,000 characters), so the turn is several segments: all of them Lan's, the last one the second turn.
     const under = parseTranscriptFile('txt', turn(19));
-    expect(under.segments.map((s) => s.speakerLabel)).toEqual(['Lan', 'Lan']);
-    expect(under.segments[0]?.text.replace(/ /g, '')).toBe(piece.repeat(19));
+    expect(under.segments.every((seg) => seg.speakerLabel === 'Lan')).toBe(true);
+    expect(under.segments[under.segments.length - 1]).toMatchObject({ speakerLabel: 'Lan', text: 'vâng' });
+    expect(under.segments.slice(0, -1).map((seg) => seg.text).join('').replace(/ /g, '')).toBe(piece.repeat(19));
     // A WebVTT cue of the same size is refused the same way.
     const cue = `WEBVTT\n\n${CUE}\n${Array.from({ length: 21 }, () => piece).join('\n')}\n`;
     expect(reasonOf('vtt', cue)).toBe('LINE_TOO_LONG');
