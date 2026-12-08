@@ -56,7 +56,7 @@ const instructionFor = (days: number): string => [
   `Write two or three short sentences in Vietnamese: what was decided, and what is still open and needs follow-up. Every sentence must be supported by one or more of the facts and name them in "cites" (their n values). Say only what a cited fact says. At most ${BRIEF_LIMITS.sentences} sentences.`,
   'Write a number, an amount or a date only if it is written in a fact you cite, in the same form (do not spell it out, do not turn "1.500.000" into "1,5 triệu", do not turn a date into another form). If you quote a phrase, copy it exactly from a cited fact and put it between double quotes.',
   'Write a weekday or relative date ("thứ sáu", "ngày mai", "tuần sau") or a number in words ("hai tuần", "hai mươi triệu") only if a fact you cite writes it; code drops a sentence that says one the cited facts do not.',
-  ...(days === 7 ? [] : [`The facts cover the last ${days} days, not one week: never write "tuần này" or "this week"; if you name the period, write "${days} ngày qua".`]),
+  ...(days === 7 ? [] : [`The facts cover the last ${days} days, not one week: never write "tuần này" or "this week", and do not name the period at all (a number of days would be a figure no fact writes).`]),
   'Never write a link, an email address or a phone number, never invent a name, never promise anything on the business\'s behalf, never give advice the facts do not hold, and do not repeat a sentence. If the facts say nothing worth a sentence, answer {"sentences":[]}.',
   'Answer with one JSON object and nothing else: {"sentences":[{"text":"...","cites":[1,2]}]}.',
 ].join('\n');
