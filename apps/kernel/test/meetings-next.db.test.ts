@@ -131,6 +131,7 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
   beforeEach(async () => {
     await sqlAdmin('DELETE FROM ludy_kernel.calendar_event WHERE org_id = ANY($1::uuid[])', [[orgId, orgBId]]);
     await sqlAdmin('DELETE FROM ludy_kernel.availability_rule WHERE org_id = ANY($1::uuid[])', [[orgId, orgBId]]);
+    await sqlAdmin('DELETE FROM ludy_kernel.calendar_connection WHERE org_id = ANY($1::uuid[])', [[orgId, orgBId]]);
     await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = ANY($1::uuid[])', [[orgId, orgBId]]);
   });
 
@@ -597,6 +598,16 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
   // the public holidays (which the booking pages skip too) are taken out of the expected days.
   const everyDay = { timeZone: 'Asia/Ho_Chi_Minh', windows: [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({ weekday, start: 8 * 60, end: 18 * 60 })) };
   const saveHours = (who: string) => exec(who, 'kernel.calendar.hours.save', everyDay);
+  // A connected calendar whose busy times were read: active, with a finished sync. (The suggestions need it as well as the hours: with neither, "free" would be a guess.)
+  const connect = (who: string, over: { status?: 'active' | 'expired'; synced?: boolean } = {}) =>
+    sqlAdmin(
+      `INSERT INTO ludy_kernel.calendar_connection (org_id, id, user_id, provider, external_account, display_name, scopes, status, last_synced_at) VALUES ($1, $2, $3, 'google', $4, $4, '{}', $5, CASE WHEN $6 THEN now() END)`,
+      [orgId, randomUUID(), users[who], `${who}-${randomUUID()}@calendar.test`, over.status ?? 'active', over.synced ?? true],
+    );
+  const setUp = async (who: string) => {
+    await saveHours(who);
+    await connect(who);
+  };
   const workDays = (): string[] => Array.from({ length: 14 }, (_, i) => vnDay(i + 1)).filter((d) => !isVietnamHoliday(d));
   const busy = (who: string, day: string, from: number, to: number) =>
     exec<{ id: string }>(who, 'kernel.calendar.event.add', { startsAt: vnInstant(day, from), endsAt: vnInstant(day, to), timeZone: 'Asia/Ho_Chi_Minh', title: 'Việc bận', kind: 'manual' });
@@ -611,7 +622,7 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
 
   it('offers up to three free days of the recorder\'s own calendar when no item gave a day, each at the start of its free slot, and writes nothing (#7679)', async () => {
     const id = await minutesWithoutDay();
-    await saveHours('rec');
+    await setUp('rec');
     const days = workDays();
     const s = await status('rec', id);
     expect(s.candidates).toEqual([]);
@@ -631,10 +642,10 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
 
   it('leaves the card as it was with no saved working hours, with no free slot in the next two weeks, and with no published minutes (#7679)', async () => {
     const id = await minutesWithoutDay();
-    // No working hours saved: no calendar of the recorder's own to read, so no day is made up from the defaults.
+    // Nothing saved and nothing connected: no day is made up from the default hours.
     expect(await status('rec', id)).toMatchObject({ candidates: [], suggestions: [] });
     // Hours saved, but every day of the next fourteen is taken (one block from the start of tomorrow, thirteen days long).
-    await saveHours('rec');
+    await setUp('rec');
     await busy('rec', vnDay(1), 0, 14 * 24 * 60);
     expect(await status('rec', id)).toMatchObject({ candidates: [], suggestions: [], agenda: [] });
     // Published minutes are needed too: with only a draft nothing is offered.
@@ -645,11 +656,34 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
     expect((await status('rec', id)).suggestions).toHaveLength(3);
   });
 
+  it('offers a day only from real data: saved hours AND an active connected calendar that was read, and neither alone is enough (#7679)', async () => {
+    const id = await minutesWithoutDay();
+    // Saved hours with no calendar: a "free" day would be a guess, so the card stays as it was; the click refuses such a day too.
+    await saveHours('rec');
+    expect(await status('rec', id)).toMatchObject({ candidates: [], suggestions: [] });
+    const day = workDays()[0] as string;
+    expect(await refuses(confirm('rec', id, day))).toBe('NEXT_MEETING_DATE_INVALID');
+    // A calendar whose grant expired, or whose busy times were never read, is no data.
+    await connect('rec', { status: 'expired' });
+    await connect('rec', { synced: false });
+    expect((await status('rec', id)).suggestions).toEqual([]);
+    expect(await refuses(confirm('rec', id, day))).toBe('NEXT_MEETING_DATE_INVALID');
+    // A connected calendar with no saved hours: the default hours are not used.
+    await sqlAdmin('DELETE FROM ludy_kernel.availability_rule WHERE org_id = $1 AND user_id = $2', [orgId, users.rec]);
+    await connect('rec');
+    expect((await status('rec', id)).suggestions).toEqual([]);
+    expect(await refuses(confirm('rec', id, day))).toBe('NEXT_MEETING_DATE_INVALID');
+    expect(await blocks('rec')).toEqual([]);
+    // Both: three days.
+    await saveHours('rec');
+    expect((await status('rec', id)).suggestions).toHaveLength(3);
+  });
+
   it('offers only the days of the minutes when an item gave one, and no free day beside them (#7679)', async () => {
     const id = await meeting('attendees');
     const day = vnDay(7);
     await item(id, 'Họp lại với khách A', day);
-    await saveHours('rec');
+    await setUp('rec');
     const s = await status('rec', id);
     expect(s.candidates.map((c) => c.day)).toEqual([day]);
     expect(s.suggestions).toEqual([]);
@@ -663,9 +697,9 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
     await item(id, 'Gửi báo giá cho khách', null, { when: '' });
     const days = workDays();
     // Lan, a reader, has hours of her own and a calendar blocked for the whole fortnight; the recorder has hours and one busy morning.
-    await saveHours('lan');
+    await setUp('lan');
     await busy('lan', vnDay(1), 0, 14 * 24 * 60);
-    await saveHours('rec');
+    await setUp('rec');
     await busy('rec', days[0]!, 8 * 60, 12 * 60);
     expect((await status('rec', id)).suggestions.map((d) => d.day)).toEqual(days.slice(0, 3));
     expect((await status('rec', id)).suggestions[0]).toMatchObject({ day: days[0], startMinute: 12 * 60 });
@@ -676,12 +710,16 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
     await sqlAdmin('DELETE FROM ludy_kernel.availability_rule WHERE org_id = $1 AND user_id = $2', [orgId, users.rec]);
     expect((await status('rec', id)).suggestions).toEqual([]);
     expect(await refuses(confirm('rec', id, days[1] as string))).toBe('NEXT_MEETING_DATE_INVALID');
+    // And the connected calendar: the recorder has hours but no calendar of their own, the reader has one, and it is not borrowed either.
+    await sqlAdmin('DELETE FROM ludy_kernel.calendar_connection WHERE org_id = $1 AND user_id = $2', [orgId, users.rec]);
+    await saveHours('rec');
+    expect((await status('rec', id)).suggestions).toEqual([]);
     expect((await blocks('lan')).filter((b) => b.title === 'Họp tiếp')).toEqual([]);
   });
 
   it('adds one block on a suggested day at the time the recorder chose, only when that time is clear, and a repeat adds none (#7679)', async () => {
     const id = await minutesWithoutDay();
-    await saveHours('rec');
+    await setUp('rec');
     const [first, second] = workDays() as [string, string];
     await busy('rec', first, 10 * 60 + 15, 11 * 60);
     // 10:00 to 10:45 runs into the busy block: refused, and nothing is added.
@@ -710,7 +748,7 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
 
   it('refuses a day that is not free for the chosen length, today, a day past the fortnight and a date that does not exist, and leaves no block (#7679)', async () => {
     const id = await minutesWithoutDay();
-    await saveHours('rec');
+    await setUp('rec');
     const days = workDays();
     // A day busy until 17:30 holds only a half hour: free for 30 minutes at 17:30, not for 45.
     await busy('rec', days[0]!, 8 * 60, 17 * 60 + 30);

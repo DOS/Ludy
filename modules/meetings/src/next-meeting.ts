@@ -6,8 +6,8 @@
 // meetings.next.confirm   the recorder's click. Holds the meeting, re-reads the published items (an item redacted or unpublished since the card was shown no longer gives a day), allows only a day that is still
 //                         one of them, and runs the existing kernel.calendar.event.add for the recorder: one `manual` block on their own Ludy calendar. No attendee, no invite, no Google or Outlook write, no
 //                         message. A block of this meeting, for this member, with the same start and length that is already there is returned and nothing is added (a double click is one block).
-// When no item gave a day (#7679) the status offers up to three free days from the recorder's OWN calendar (their saved working hours and busy time; nobody else's is read) as suggestions, and the confirm
-// accepts such a day only if it has a free slot of the chosen length and the chosen time is clear of the recorder's busy time. A recorder with no saved working hours has no calendar to read: the card stays as it was.
+// When no item gave a day (#7679) the status offers up to three free days from the recorder's OWN calendar (their saved working hours and the busy time of a connected calendar that was read; nobody else's is read) as suggestions, and the confirm
+// accepts such a day only if it has a free slot of the chosen length and the chosen time is clear of the recorder's busy time. A recorder with no saved working hours, or with no active connected calendar that was read, gets none: the card stays as it was.
 // No model is used and no budget: it works with AI off. The agenda is shown and copied by the app, never stored here. The audit row holds ids, the day and the length; no title, no item text.
 import { sql } from 'kysely';
 import {
@@ -83,11 +83,22 @@ async function blocksOn(trx: Trx, orgId: string, meetingId: string, userId: stri
     .execute();
 }
 
-// The recorder's own free days for a meeting of `lengthMinutes` (never another member's calendar: `userId` is the caller). A recorder who never saved working hours has no calendar of their own to read.
+// The recorder's own free days for a meeting of `lengthMinutes` (never another member's calendar: `userId` is the caller). A day is called free only from real data (Meetings PO, #7683): the recorder saved
+// working hours AND has a connected calendar that is active and whose busy times were read (a sync finished). With the default hours, or no busy data, a "free" day would be a guess, so nothing is offered.
 async function freeDaysOf(trx: Trx, orgId: string, userId: string, now: Date, lengthMinutes: number, preferredStartMinute: number, max?: number): Promise<NextMeetingFreeDay[]> {
   const reader = { trx, orgId };
   const { hours, saved } = await workingHoursOf(reader, userId);
   if (!saved) return [];
+  const connected = await trx
+    .selectFrom('ludy_kernel.calendar_connection')
+    .select('id')
+    .where('org_id', '=', orgId)
+    .where('user_id', '=', userId)
+    .where('status', '=', 'active')
+    .where('last_synced_at', 'is not', null)
+    .limit(1)
+    .executeTakeFirst();
+  if (!connected) return [];
   const { from, to } = nextMeetingFreeRange(now.getTime());
   const busy = await busyOf(reader, userId, new Date(from), new Date(to));
   return nextMeetingFreeDays({ hours, busy, now: now.getTime(), lengthMinutes, preferredStartMinute }, max);
