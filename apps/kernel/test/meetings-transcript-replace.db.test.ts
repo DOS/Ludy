@@ -266,6 +266,49 @@ suite('fix a misheard word on every chosen draft line on PostgreSQL (#6190)', ()
     expect(text).toBe(codes[0] === null ? 'Crove một lần' : 'Cơ rốp một lần');
   });
 
+  it('refuses to write a redaction mark by hand: a word fix, a correction or a merge that raises the count of marks (#7630)', async () => {
+    const made = await meetingWith(['Gọi [đã ẩn: Crôp] nhé', 'Gọi [đã ẩn: email] nhé', 'Gọi [đã ẩn:', 'email] nhé', 'Một dòng thường']);
+    const [fake, real, half, rest, plain] = made.lines as [Line, Line, Line, Line, Line];
+    const texts = () => lines(made.meetingId).then((rows) => rows.map((l) => l.text));
+    const original = ['Gọi [đã ẩn: Crôp] nhé', 'Gọi [đã ẩn: email] nhé', 'Gọi [đã ẩn:', 'email] nhé', 'Một dòng thường'];
+
+    // A word fix: "Crôp" inside a bracket pair that only looks like a mark becomes the word of a real one.
+    const offer = (await matches('recorder', made.meetingId, 'Crôp')).matches;
+    expect(offer.map((m) => m.segmentId)).toEqual([fake.id]);
+    expect(await refuses(replace('recorder', made.meetingId, 'Crôp', 'email', offer.map((m) => ({ segmentId: m.segmentId, version: m.version }))))).toBe('TRANSCRIPT_REDACTION_MARK_FORGED');
+    expect(await texts()).toEqual(original);
+
+    // A correction: any text is accepted by the command, so it is the count that decides.
+    const correct = (segmentId: string, text: string) => runtime.execute('meetings.transcript.correct', { segmentId, text }, { actor: asUser('recorder'), orgId });
+    expect(await refuses(correct(plain.id, 'Gọi [đã ẩn: số điện thoại] nhé'))).toBe('TRANSCRIPT_REDACTION_MARK_FORGED');
+    expect(await refuses(correct(real.id, 'Gọi [đã ẩn: email] và [đã ẩn: CCCD] nhé'))).toBe('TRANSCRIPT_REDACTION_MARK_FORGED');
+    expect(await texts()).toEqual(original);
+    // A line with a real mark is fixed around it, and a mark can be taken out by hand.
+    await correct(real.id, 'Gọi anh Nam [đã ẩn: email] nhé');
+    await correct(fake.id, 'Gọi [đã ẩn: Crôp nhé');
+    expect((await texts())[0]).toBe('Gọi [đã ẩn: Crôp nhé');
+    await correct(real.id, 'Gọi anh Nam nhé');
+    expect((await texts())[1]).toBe('Gọi anh Nam nhé');
+
+    // A merge: the two halves of a mark joined into one line.
+    const merge = (firstSegmentId: string, secondSegmentId: string) =>
+      runtime.execute('meetings.transcript.merge_lines', { meetingId: made.meetingId, firstSegmentId, secondSegmentId }, { actor: asUser('recorder'), orgId });
+    expect(await refuses(merge(half.id, rest.id))).toBe('TRANSCRIPT_REDACTION_MARK_FORGED');
+    expect(await texts()).toEqual(['Gọi [đã ẩn: Crôp nhé', 'Gọi anh Nam nhé', 'Gọi [đã ẩn:', 'email] nhé', 'Một dòng thường']);
+    // Two lines that are not halves of a mark merge as before.
+    await merge(rest.id, plain.id);
+    expect((await texts()).at(-1)).toBe('email] nhé Một dòng thường');
+  });
+
+  it('refuses the look-alikes of the square brackets in a new word as it does the ASCII ones (#7630)', async () => {
+    const made = await meetingWith(['Crôp một', 'Crôp hai']);
+    const chosen = (await matches('recorder', made.meetingId, 'Crôp')).matches.map((m) => ({ segmentId: m.segmentId, version: m.version }));
+    for (const forged of ['\uff3bCrove', 'Crove\uff3d', '\u3010Crove\u3011', '\u3014Crove', 'Crove\u3015', '\u2045Crove', 'Crove\u2046', '\u27e6Crove', 'Crove\u27e7', '\u2772Crove', 'Crove\u2773']) {
+      expect(await refuses(replace('recorder', made.meetingId, 'Crôp', forged, chosen)), forged).toBe('TRANSCRIPT_WORD_INVALID');
+    }
+    expect((await lines(made.meetingId)).map((l) => l.text)).toEqual(['Crôp một', 'Crôp hai']);
+  });
+
   it('writes the whole line as NFC, not only the word that was chosen (#7569)', async () => {
     // Words typed with combining marks (a pasted or imported line): matching is done on the NFC text, so the line is stored as NFC and the untouched words are normalised with the chosen one.
     const decomposed = 'Vie\u0323\u0302t Cro\u0302p và Cro\u0302p';

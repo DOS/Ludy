@@ -584,9 +584,21 @@ export const TRANSCRIPT_WORD_MAX = 80;
 // The most lines one call rewrites, and the most the offer lists.
 export const TRANSCRIPT_REPLACE_MAX = 500;
 // `[` and `]` are refused too (#7568): the redaction marks are written in brackets, so a word that holds them could forge the placeholder of data that was never there (the agent's own token guard bans them as well).
-const TRANSCRIPT_WORD_NOT_ALLOWED_RE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800<>[\]]/u;
+// The look-alikes of `[` and `]` are refused with them (#7630): a full-width, lenticular, tortoise-shell, quill, white square or ornament bracket around the mark's text reads as the placeholder to a person.
+const TRANSCRIPT_WORD_NOT_ALLOWED_RE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800<>[\]\uff3b\uff3d\u3010\u3011\u3014\u3015\u2045\u2046\u27e6\u27e7\u2772\u2773]/u;
 const TRANSCRIPT_WORD_HIDDEN_MARKS_RE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|\u034f/u;
 export const hasDisallowedTranscriptWordChars = (word: string): boolean => TRANSCRIPT_WORD_NOT_ALLOWED_RE.test(word) || TRANSCRIPT_WORD_HIDDEN_MARKS_RE.test(word);
+// How many redaction marks a line holds (#7630), read as NFC like the word matching. The marks are written by the redaction only: a write by hand (correct, merge, a word fix) that raises the count has forged one
+// (a bracket pair around "email" typed in, or two halves of a mark joined), so the commands refuse it. A write that keeps or lowers the count is fine (a line with a real mark can be fixed around it).
+export const countRedactionMarks = (text: string): number => {
+  const haystack = text.normalize('NFC');
+  let count = 0;
+  for (const mark of Object.values(REDACTION_MARK_BY_KIND)) {
+    const needle = mark.normalize('NFC');
+    for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + needle.length)) count += 1;
+  }
+  return count;
+};
 const zTranscriptWord = z.string().trim().min(1).max(TRANSCRIPT_WORD_MAX);
 export const zTranscriptWordMatchesInput = z.strictObject({ meetingId: zId, from: zTranscriptWord });
 export const zTranscriptWordMatch = z.strictObject({

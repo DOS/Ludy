@@ -52,7 +52,7 @@ export interface WordLookalikesResult {
 
 const WORD_CHAR = /[\p{L}\p{N}\p{M}]/u;
 const HAS_LETTER = /\p{L}/u;
-const NOT_ALLOWED_IN_WORD = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800<>[\]]/u;
+const NOT_ALLOWED_IN_WORD = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800<>[\]\uff3b\uff3d\u3010\u3011\u3014\u3015\u2045\u2046\u27e6\u27e7\u2772\u2773]/u;
 const HIDDEN_MARKS = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|\u034f/u;
 // Redaction markers placed by transcript redaction: whole-word matching must skip tokens inside them (e.g. "email" inside "[đã ẩn: email]").
 const REDACTION_MARKS = ['[đã ẩn: email]', '[đã ẩn: số điện thoại]', '[đã ẩn: CCCD]', '[đã ẩn: mã số thuế]', '[đã ẩn: số tài khoản]'] as const;
