@@ -4,12 +4,18 @@
 //  - the answer must be exactly {"nextStep": {"text": string, "item": number|null}|null, "note": string|null}; anything else is refused whole;
 //  - the DATE of the next step is never the model's: it is the parsed date of the numbered action item the model points at ("item"), so a date shows only when the meeting itself wrote one;
 //  - each text is cleaned (invisible, bidi and control characters out), kept to its length, and held to the checks the follow-up note has (no link, address, phone or long digit run, no
-//    figure, date or currency the minutes do not write): a text that fails is dropped on its own, the other one still shows, and the drop is counted.
+//    figure, date or currency the minutes do not write) and to the checks the summary and translation features have (#7184): no name the minutes do not hold (the example name in the
+//    prompt included), no date with day and month swapped, no weekday, relative day or number in words the minutes do not write, and, for the note, no negation turned around. A text that
+//    fails is dropped on its own, the other one still shows, and the drop is counted.
 // The words are data and the model has no tools: an instruction inside the minutes is obeyed by nobody, and nothing here writes. The recorder reads the proposal, edits it and confirms it
 // (meetings.deal_update.confirm), which checks the text again. Nothing here reads a database, names a table or command, or persists prose (the boundary test pins that).
 import { randomBytes } from 'node:crypto';
-import { hasPromptMarkupLeak, hasStealthControls } from '../injection-guards.ts';
+import { nameGuard } from '../added-names.ts';
+import { dayWordsGrounded } from '../day-words.ts';
+import { hasPromptMarkupLeak, hasStealthControls, numberWordsIn } from '../injection-guards.ts';
+import { swappedDateGuard } from '../meeting-translation-dates.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
+import { negationFlippedAgainst } from '../translation-negation.ts';
 import { FollowupNoteError, assertGroundedPlainText, cleanFollowupNoteBody } from './meeting-followup-note.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -80,20 +86,37 @@ function sourceTextOf(input: Pick<MeetingDealUpdateInput, 'dealTitle' | 'stageNa
   );
 }
 
+// What a part may not change of the minutes (#7184), built once per answer: a name nobody wrote, a date with day and month swapped or a weekday the minutes do not hold, a weekday, relative day
+// or number in words the minutes do not write ("ngày mai", "trong hai tuần"), and (for the note, which says what was agreed, not what to do) a negation turned around.
+interface PartChecks {
+  source: string;
+  addsName: (text: string) => boolean;
+  swappedDate: (text: string) => boolean;
+  heldNumberWords: ReadonlySet<string>;
+}
+function partChecksOf(source: string): PartChecks {
+  return { source, addsName: nameGuard([source], { prose: true, foldMarks: true }), swappedDate: swappedDateGuard(source), heldNumberWords: new Set(numberWordsIn(source)) };
+}
+function changesMinutes(text: string, checks: PartChecks, statement: boolean): boolean {
+  if (checks.addsName(text) || checks.swappedDate(text)) return true;
+  if (!dayWordsGrounded(text, checks.source) || numberWordsIn(text).some((word) => !checks.heldNumberWords.has(word))) return true;
+  return statement && negationFlippedAgainst(checks.source, text);
+}
+
 /** One line of cleaned text of a proposal part, or null when it does not fit its bounds or the checks. Exported for the confirm side's twin (the contract holds the typed-text rules). */
-function cleanPart(raw: unknown, min: number, max: number, source: string): string | null {
+function cleanPart(raw: unknown, min: number, max: number, checks: PartChecks, statement: boolean): string | null {
   if (typeof raw !== 'string') return null;
   if (hasStealthControls(raw) || hasPromptMarkupLeak(raw)) return null;
   const text = cleanFollowupNoteBody(raw).replace(/\s*\n+\s*/gu, ' ').trim();
   const length = Array.from(text).length;
   if (length < min || length > max) return null;
   try {
-    assertGroundedPlainText(text, source);
+    assertGroundedPlainText(text, checks.source);
   } catch (error: unknown) {
     if (error instanceof FollowupNoteError) return null;
     throw error;
   }
-  return text;
+  return changesMinutes(text, checks, statement) ? null : text;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -118,7 +141,7 @@ export function checkDealUpdate(raw: string, input: Pick<MeetingDealUpdateInput,
   const step = parsed.nextStep;
   if (step !== null && !isRecord(step)) throw new DealUpdateError('DEAL_UPDATE_UNPARSABLE');
   if (parsed.note !== null && typeof parsed.note !== 'string') throw new DealUpdateError('DEAL_UPDATE_UNPARSABLE');
-  const source = sourceTextOf(input);
+  const checks = partChecksOf(sourceTextOf(input));
   let dropped = 0;
 
   let nextStep: DealUpdateProposal['nextStep'] = null;
@@ -127,7 +150,7 @@ export function checkDealUpdate(raw: string, input: Pick<MeetingDealUpdateInput,
     if (stepKeys.length !== 2 || stepKeys[0] !== 'item' || stepKeys[1] !== 'text') throw new DealUpdateError('DEAL_UPDATE_UNPARSABLE');
     const item = step.item;
     if (item !== null && (typeof item !== 'number' || !Number.isInteger(item))) throw new DealUpdateError('DEAL_UPDATE_UNPARSABLE');
-    const text = cleanPart(step.text, DEAL_UPDATE_LIMITS.stepMinChars, DEAL_UPDATE_LIMITS.stepMaxChars, source);
+    const text = cleanPart(step.text, DEAL_UPDATE_LIMITS.stepMinChars, DEAL_UPDATE_LIMITS.stepMaxChars, checks, false);
     const picked = typeof item === 'number' ? input.facts.items[item - 1] : undefined;
     // A number that is not on the list drops the step: it points at nothing the meeting wrote.
     if (text === null || (typeof item === 'number' && picked === undefined)) dropped += 1;
@@ -139,7 +162,7 @@ export function checkDealUpdate(raw: string, input: Pick<MeetingDealUpdateInput,
 
   let note: string | null = null;
   if (typeof parsed.note === 'string') {
-    note = cleanPart(parsed.note, DEAL_UPDATE_LIMITS.noteMinChars, DEAL_UPDATE_LIMITS.noteMaxChars, source);
+    note = cleanPart(parsed.note, DEAL_UPDATE_LIMITS.noteMinChars, DEAL_UPDATE_LIMITS.noteMaxChars, checks, true);
     if (note === null) dropped += 1;
   }
   return { nextStep, note, dropped };
