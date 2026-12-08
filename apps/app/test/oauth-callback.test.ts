@@ -16,7 +16,7 @@ const accessToken = (claims: Record<string, unknown> = {}) =>
   `${part({ alg: 'ES256' })}.${part({ sub: 'u-1', email: 'a@example.test', aud: 'authenticated', role: 'authenticated', client_id: CLIENT_ID, exp: 2_000_000_000, ...claims })}.c2ln`;
 
 const seen = vi.hoisted(() => ({
-  options: [] as Array<{ fetch?: typeof fetch; url?: string }>,
+  options: [] as Array<{ fetch?: typeof fetch; url?: string; detectSessionInUrl?: boolean }>,
   constructedAt: [] as string[],
   sessions: [] as unknown[],
   setSessionError: null as unknown,
@@ -32,7 +32,7 @@ vi.mock('@supabase/auth-js', () => ({
         return { data: seen.verifyError ? null : { access_token: 'v' }, error: seen.verifyError };
       },
     };
-    constructor(options: { fetch?: typeof fetch; url?: string }) {
+    constructor(options: { fetch?: typeof fetch; url?: string; detectSessionInUrl?: boolean }) {
       seen.options.push(options);
       seen.constructedAt.push((globalThis as unknown as { window: { location: { href: string } } }).window.location.href);
     }
@@ -246,5 +246,73 @@ describe('auth-js with the OAuth App', () => {
     await auth.loadConfig();
     await auth.verifySecondFactor({ factorId: 'f', code: '123456' });
     expect(seen.calls).toEqual(['verify']);
+  });
+});
+
+describe('third-party integration OAuth callbacks', () => {
+  it('preserves code and state on /channels/oauth/facebook_page/callback, disables detectSessionInUrl, and leaves no callback notice', async () => {
+    const win = installWindow(`${ORIGIN}/channels/oauth/facebook_page/callback?code=${CODE}&state=st-fb-1`);
+    stubFetch(ON, good);
+    const auth = await import('../src/lib/auth.ts');
+    await auth.loadConfig();
+    await auth.settleCallback();
+    expect(seen.options).toHaveLength(1);
+    expect(seen.options[0]?.detectSessionInUrl).toBe(false);
+    expect(win.url.pathname).toBe('/channels/oauth/facebook_page/callback');
+    expect(new URLSearchParams(win.url.search).get('code')).toBe(CODE);
+    expect(new URLSearchParams(win.url.search).get('state')).toBe('st-fb-1');
+    expect(auth.peekCallbackNotice()).toBeNull();
+  });
+
+  it('preserves error and state on /channels/oauth/facebook_page/callback', async () => {
+    const win = installWindow(`${ORIGIN}/channels/oauth/facebook_page/callback?error=access_denied&state=st-fb-2`);
+    stubFetch(ON, good);
+    const auth = await import('../src/lib/auth.ts');
+    await auth.loadConfig();
+    await auth.settleCallback();
+    expect(seen.options).toHaveLength(1);
+    expect(seen.options[0]?.detectSessionInUrl).toBe(false);
+    expect(new URLSearchParams(win.url.search).get('error')).toBe('access_denied');
+    expect(new URLSearchParams(win.url.search).get('state')).toBe('st-fb-2');
+    expect(auth.peekCallbackNotice()).toBeNull();
+  });
+
+  it.each([
+    '/calendar/oauth/google/callback',
+    '/meetings/oauth/zoom/callback',
+    '/marketplace/oauth/shopee/callback',
+  ])('preserves code and state on %s', async (pathname) => {
+    const win = installWindow(`${ORIGIN}${pathname}?code=${CODE}&state=st-1`);
+    stubFetch(ON, good);
+    const auth = await import('../src/lib/auth.ts');
+    await auth.loadConfig();
+    await auth.settleCallback();
+    expect(seen.options).toHaveLength(1);
+    expect(seen.options[0]?.detectSessionInUrl).toBe(false);
+    expect(win.url.pathname).toBe(pathname);
+    expect(new URLSearchParams(win.url.search).get('code')).toBe(CODE);
+    expect(new URLSearchParams(win.url.search).get('state')).toBe('st-1');
+    expect(auth.peekCallbackNotice()).toBeNull();
+  });
+
+  it.each([
+    '/',
+    '/login',
+    '/-/sign',
+    '/o/acme/social',
+    '/channels/oauth/facebook_page/callback/extra',
+  ])('still strips code and error and enables detectSessionInUrl on non-matching path %s', async (pathname) => {
+    const win = installWindow(`${ORIGIN}${pathname}?code=${CODE}&error=access_denied&keep=1`);
+    stubFetch(ON, good);
+    const auth = await import('../src/lib/auth.ts');
+    expect(auth.isThirdPartyOAuthCallbackPathname(pathname)).toBe(false);
+    await auth.loadConfig();
+    await auth.settleCallback();
+    expect(seen.options).toHaveLength(1);
+    expect(seen.options[0]?.detectSessionInUrl).toBe(true);
+    const params = new URLSearchParams(win.url.search);
+    expect(params.has('code')).toBe(false);
+    expect(params.has('error')).toBe(false);
+    expect(params.get('keep')).toBe('1');
   });
 });
