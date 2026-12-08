@@ -42,7 +42,7 @@ export function StockItemNames({ item, canWrite, onClose }: { item: StockItem; c
       </div>
       <p className="mt-1 text-sm text-subtle-foreground">{t('namesHint')}</p>
       {names.isPending ? (
-        <TableSkeleton columns={5} />
+        <TableSkeleton columns={6} />
       ) : names.error ? (
         <LoadError error={names.error} refetch={names.refetch} isFetching={names.isFetching} />
       ) : names.data.length === 0 ? (
