@@ -74,7 +74,10 @@ describe('budgets', () => {
     expect(parseBudgetAmount('5,000,000')).toBe('5000000');
     expect(parseBudgetAmount(' 20,5 ')).toBe('20.5');
     expect(parseBudgetAmount('0')).toBe('0');
-    // More than two decimals stay as the plain decimal they always were.
+    // A dot or comma and exactly three digits is a group mark (DESIGN.md 4.2, the Vietnamese way): 1.500 is fifteen hundred, as in every other money field. The tidied field shows it as 1.500.
+    expect(parseBudgetAmount('1.500')).toBe('1500');
+    expect(parseBudgetAmount('12.345')).toBe('12345');
+    // Other decimals stay as the plain decimal they always were.
     expect(parseBudgetAmount('0.000123')).toBe('0.000123');
     expect(parseBudgetAmount('1.123456')).toBe('1.123456');
     for (const bad of ['', '-1', 'abc', '1e3', '1.1234567', '1234567890123', '1,2,3']) expect(parseBudgetAmount(bad), bad).toBeNull();
