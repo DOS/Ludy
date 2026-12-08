@@ -85,6 +85,12 @@ async function scanPanelA11y(page: Page, testId: string, label: string): Promise
   if (widths.page > widths.view + 1) {
     problems.push(`${label}: scrolls sideways (${widths.page}px in ${widths.view}px)`);
   }
+  await page.evaluate(async (id) => {
+    const el = document.querySelector(`[data-testid="${id}"]`);
+    if (!el) return;
+    const anims = el.getAnimations({ subtree: true });
+    await Promise.allSettled(anims.map((a) => a.finished));
+  }, testId);
   const scan = await new AxeBuilder({ page })
     .include(`[data-testid="${testId}"]`)
     .withTags(WCAG_TAGS)
@@ -406,6 +412,9 @@ test('Stage 15 HR chat notifications & PDPL-safe link-only payslip publish (#712
     await page.goto(`/o/${slug}/hr/attendance`);
     await page.getByTestId('hr-attendance-tab-approvals').click();
     await expect(page.getByTestId('hr-chat-settings-panel')).toBeVisible();
+    await expect(page.getByTestId('hr-chat-settings-panel')).toContainText('Telegram HR E2E');
+    await expect(page.getByTestId('hr-chat-reminders-preview-btn')).toBeEnabled();
+    await expect(page.getByTestId('hr-chat-reminders-run-btn')).toBeEnabled();
     expect(await scanPanelA11y(page, 'hr-chat-settings-panel', 'mobile 375px /hr/attendance chat settings')).toEqual([]);
   });
 
