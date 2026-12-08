@@ -65,6 +65,7 @@ export interface ActionDraftRow {
   webhookUrl: string;
   subtaskTitlesRaw: string;
   subtaskTemplateId: string;
+  taskTitle: string;
   grantId: string;
   feedbackId: string;
   customFieldId: string;
@@ -365,6 +366,7 @@ export function createDefaultActionDraftRow(id: string, defaults: ActionDraftDef
     webhookUrl: '',
     subtaskTitlesRaw: '',
     subtaskTemplateId: '',
+    taskTitle: '',
     grantId: '',
     feedbackId: '',
     customFieldId: defaults.customFieldId ?? '',
@@ -407,6 +409,15 @@ export function actionToDraftRow(
       };
     case 'move_to_next_cycle':
       return { ...base, type: 'move_to_next_cycle' };
+    case 'create_task':
+      return {
+        ...base,
+        type: 'create_task',
+        taskTitle: action.title,
+        priority: action.priority ?? base.priority,
+        columnId: action.columnId ?? '',
+        userId: action.assignUserId ?? '',
+      };
     case 'notify_member':
       return {
         ...base,
@@ -452,6 +463,17 @@ export function draftRowToAction(row: ActionDraftRow): ProjectAutomationAction |
         : null;
     case 'move_to_next_cycle':
       return { type: 'move_to_next_cycle' };
+    case 'create_task': {
+      const title = row.taskTitle.trim();
+      if (!title) return null;
+      return {
+        type: 'create_task',
+        title,
+        priority: row.priority,
+        ...(row.columnId ? { columnId: row.columnId } : {}),
+        ...(row.userId ? { assignUserId: row.userId } : {}),
+      };
+    }
     case 'notify_member':
       return {
         type: 'notify_member',
