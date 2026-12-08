@@ -177,6 +177,10 @@ const PENDING_TABLES = new Set<string>([
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
+  // #7358 (eSign Slice 15a, step 0 of 2; Refs #7353, #3318): per-org custom folders, envelope-folder mapping, and per-user starred envelopes. Land before their tables.
+  'ludy_sign.envelope_folder',
+  'ludy_sign.envelope_star',
+  'ludy_sign.folder',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -386,7 +390,10 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_sign.envelope_approval_step', () => 'false'], // Pre-send internal approval step on a draft envelope (#6346 Slice 9a); user or system context only, agent reads none.
   ['ludy_sign.envelope_comment', () => 'false'], // Signer-side clause Q&A thread comments (#6022 Slice 7c-2); user or system context only, agent reads none.
   ['ludy_sign.envelope_deposit', () => 'false'], // Envelope deposit bank snapshot (#4723); user or system context only, agent reads none.
+  ['ludy_sign.envelope_folder', () => 'false'], // Envelope-to-folder assignment (#7358 / #7353 Slice 15a); user or system context only, agent reads none.
   ['ludy_sign.envelope_page_text', () => 'false'], // Per-page extracted PDF/DOCX text for Contract Vault FTS (#6023 Slice 7c-4); user or system context only, agent reads none.
+  ['ludy_sign.envelope_star', () => 'false'], // Per-member starred envelope state (#7358 / #7353 Slice 15a); read in a user context only, agent reads none.
+  ['ludy_sign.folder', () => 'false'], // Per-org eSign folder (#7358 / #7353 Slice 15a); user or system context only, agent reads none.
   ['ludy_sign.member_signature', () => 'false'], // A member's own saved signature and initials (#3817); read in a user context only.
   ['ludy_sign.org_stamp', () => 'false'], // Org stamps require a user context of an org member (#3817); an agent context reads none.
   ['ludy_sign.reminder_settings', () => 'false'], // Per-org eSign auto-reminder cadence settings (#6519 Slice 11a); user or system context only, agent reads none.
@@ -606,6 +613,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_notes.todo_feed', 'false'],
   // A personal to-do list is its owner's alone, the system context's included (ADR-0037).
   ['ludy_notes.todo_list', 'false'],
+  // Per-member starred envelope state (#7358 / #7353 Slice 15a): read and written by that member alone in a user context; the system context sees and changes none of it.
+  ['ludy_sign.envelope_star', 'false'],
   // A member's saved signature and initials (#3817): read and written by that member alone in a user context; the system context sees and changes none of it.
   ['ludy_sign.member_signature', 'false'],
 ]);
@@ -1262,6 +1271,12 @@ const signEnvelopeRow = (o: { id: string; owner: string; file: string }) => {
     created_by: o.owner,
   };
 };
+const signFolderRow = (o: { id: string; owner: string }) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  name: `RLS matrix folder ${tag()}`,
+  created_by: o.owner,
+});
 const signSignerRow = (org: string, envelopeId: string) => ({
   org_id: org,
   id: randomUUID(),
@@ -7054,6 +7069,26 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // eSign Slice 15a (#7358 / #7353, step 0): envelope-to-folder assignment (at most one folder per envelope); user or system context only, agent reads none.
+  'ludy_sign.envelope_folder': {
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      const folder = signFolderRow(o);
+      return {
+        setup: [
+          { table: 'ludy_sign.envelope', values: envelope },
+          { table: 'ludy_sign.folder', values: folder },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          envelope_id: envelope.id,
+          folder_id: folder.id,
+          assigned_by: o.owner,
+        },
+      };
+    },
+  },
   // eSign Slice 4e (#3821): post-signature agreement terms, renewal notice windows, and milestone obligations bound to an envelope.
   'ludy_sign.envelope_obligation': {
     make: (o) => {
@@ -7095,6 +7130,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // eSign Slice 15a (#7358 / #7353, step 0): per-member starred envelope state (AUTHOR_ONLY); read and written by that member alone in a user context.
+  'ludy_sign.envelope_star': {
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      return {
+        setup: [{ table: 'ludy_sign.envelope', values: envelope }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          user_id: o.owner,
+          envelope_id: envelope.id,
+        },
+      };
+    },
+  },
   // eSign Slice 1 (#3330 / #3323): placed signature/input field on a PDF page assigned to one signer.
   'ludy_sign.field': {
     make: (o) => {
@@ -7122,6 +7172,8 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // eSign Slice 15a (#7358 / #7353, step 0): per-org custom eSign folder; user or system context only, agent reads none.
+  'ludy_sign.folder': { make: (o) => ({ row: signFolderRow(o) }) },
   // eSign Slice 5e (#4443, step 0 via #4438): sender-side KYC attachment verification check bound to an envelope, an attachment field, and a file.
   'ludy_sign.kyc_check': {
     make: (o) => {
