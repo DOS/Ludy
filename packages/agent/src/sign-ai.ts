@@ -9860,12 +9860,12 @@ export function checkSignRenewalBriefOutput(
 
   const accepted: string[] = [];
   for (const rawLine of raw.lines.slice(0, 3)) {
-    if (typeof rawLine !== 'string') {
+    if (typeof rawLine !== 'string' || checkText(rawLine)) {
       return { kind: 'none', code: 'REFUSED', lines: [], proposedByAi: false };
     }
     const clean = oneLine(stripStealthControls(rawLine), 220).replace(/[\u2013\u2014]/g, '-');
     if (!clean) continue;
-    if (checkText(rawLine) || checkText(clean)) {
+    if (checkText(clean)) {
       return { kind: 'none', code: 'REFUSED', lines: [], proposedByAi: false };
     }
     accepted.push(clean);

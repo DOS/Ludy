@@ -201,6 +201,7 @@ export interface SignRenewalRadarSectionProps {
   onFilterChange: (next: RadarFilterKind) => void;
   vyBrief: SignRenewalBriefResult | null;
   vyBriefPending: boolean;
+  canAskVy?: boolean | undefined;
   onRequestVyBrief: () => void;
   selectedPeekId: string | null;
   onPeekRowClick: (id: string, event: MouseEvent<HTMLTableRowElement>) => void;
@@ -225,6 +226,7 @@ export function SignRenewalRadarSection({
   onFilterChange,
   vyBrief,
   vyBriefPending,
+  canAskVy = true,
   onRequestVyBrief,
   selectedPeekId,
   onPeekRowClick,
@@ -237,7 +239,9 @@ export function SignRenewalRadarSection({
   onCopyDepositReminder,
 }: SignRenewalRadarSectionProps) {
   const t = useTranslations('sign');
+  const locale = useLocale();
   const f = useFormat();
+  const activeLang: 'vi' | 'en' = locale === 'en' ? 'en' : 'vi';
 
   const filteredRenewals =
     radarFilter === 'deposits'
@@ -252,16 +256,18 @@ export function SignRenewalRadarSection({
   const totalRadarRows = filteredRenewals.length + filteredDeposits.length;
   const hasAnyRadarData = renewalItems.length + depositItems.length > 0;
 
-  const briefLines =
-    vyBrief && vyBrief.lines.length > 0
-      ? vyBrief.lines
-      : buildLocalRadarBriefLines({
-          renewalItems,
-          depositItems,
-          summary,
-          formatMoney: f.money,
-          t,
-        });
+  const matchingVyBrief =
+    vyBrief && vyBrief.lines.length > 0 && vyBrief.language === activeLang ? vyBrief : null;
+
+  const briefLines = matchingVyBrief
+    ? matchingVyBrief.lines
+    : buildLocalRadarBriefLines({
+        renewalItems,
+        depositItems,
+        summary,
+        formatMoney: f.money,
+        t: (key, values) => t(key, values),
+      });
 
   const filterPills: ReadonlyArray<{ key: RadarFilterKind; label: string }> = [
     { key: 'all', label: t('radar.filterAll') },
@@ -279,8 +285,8 @@ export function SignRenewalRadarSection({
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-medium text-muted-foreground">{t('radar.briefTitle')}</span>
-            <Badge variant={vyBrief?.source === 'ai' ? 'secondary' : 'outline'}>
-              {vyBrief?.source === 'ai' ? t('radar.briefAiNote') : t('radar.briefDeterministicNote')}
+            <Badge variant={matchingVyBrief?.source === 'ai' ? 'secondary' : 'outline'}>
+              {matchingVyBrief?.source === 'ai' ? t('radar.briefAiNote') : t('radar.briefDeterministicNote')}
             </Badge>
           </div>
           <ul className="space-y-0.5 text-sm text-foreground">
@@ -289,17 +295,19 @@ export function SignRenewalRadarSection({
             ))}
           </ul>
         </div>
-        <AiActionButton
-          aiModule="sign"
-          data-testid="sign-renewal-brief-vy-btn"
-          size="sm"
-          variant="outline"
-          className="shrink-0 max-md:min-h-11"
-          loading={vyBriefPending}
-          onClick={onRequestVyBrief}
-        >
-          {vyBriefPending ? t('radar.briefVyLoading') : t('radar.briefVyButton')}
-        </AiActionButton>
+        {canAskVy ? (
+          <AiActionButton
+            aiModule="sign"
+            data-testid="sign-renewal-brief-vy-btn"
+            size="sm"
+            variant="outline"
+            className="shrink-0 max-md:min-h-11"
+            loading={vyBriefPending}
+            onClick={onRequestVyBrief}
+          >
+            {vyBriefPending ? t('radar.briefVyLoading') : t('radar.briefVyButton')}
+          </AiActionButton>
+        ) : null}
       </div>
 
       <div data-testid="sign-radar-filters" className="flex flex-wrap items-center gap-1.5">
@@ -441,7 +449,7 @@ export function SignRenewalRadarSection({
                               type="button"
                               size="sm"
                               variant="ghost"
-                              className="max-md:min-h-11"
+                              className="size-8 px-0 max-md:min-h-11 max-md:min-w-11"
                               aria-label={t('radar.moreActionsLabel', { title: item.title })}
                               onClick={(event) => event.stopPropagation()}
                             />
@@ -449,7 +457,7 @@ export function SignRenewalRadarSection({
                         >
                           <MoreHorizontalIcon className="h-4 w-4" />
                         </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end">
+                        <DropdownMenuContent align="end" className="w-auto min-w-44">
                           <DropdownMenuItem
                             data-peek-trigger={item.id}
                             data-testid="sign-envelope-peek-btn"
@@ -566,14 +574,14 @@ export function SignRenewalRadarSection({
                               type="button"
                               size="sm"
                               variant="ghost"
-                              className="max-md:min-h-11"
+                              className="size-8 px-0 max-md:min-h-11 max-md:min-w-11"
                               aria-label={t('radar.moreActionsLabel', { title: dep.title })}
                             />
                           }
                         >
                           <MoreHorizontalIcon className="h-4 w-4" />
                         </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end">
+                        <DropdownMenuContent align="end" className="w-auto min-w-44">
                           <DropdownMenuItem onClick={() => onCopyDepositReminder(dep)}>
                             {t('radar.remindDepositButton')}
                           </DropdownMenuItem>
@@ -2028,6 +2036,8 @@ export function SignEnvelopesPage() {
     setMoveFolderTarget(null);
     setVoidTarget(null);
     setPendingRowAction(null);
+    setVyBrief(null);
+    setRadarFilter('all');
     const unsubscribePendingStore = subscribePendingDocxListNotices(() => {
       if (!cancelled && mountedRef.current) {
         setPendingDocxNotices(listPendingDocxListNotices(slug, null));
@@ -2287,17 +2297,20 @@ export function SignEnvelopesPage() {
     enabled: renewalsSupported,
   });
   const renewalBriefMutation = useMutation({
-    mutationFn: () => signApi.getRenewalBrief({ language: locale === 'en' ? 'en' : 'vi' }),
-    onSuccess: (res) => {
+    mutationFn: ({ language }: { capturedSlug: string | undefined; language: 'vi' | 'en' }) =>
+      signApi.getRenewalBrief({ language }),
+    onSuccess: (res, variables) => {
+      if (activeSlugRef.current !== variables.capturedSlug) return;
       setVyBrief(res);
     },
-    onError: (err) => {
+    onError: (err, variables) => {
+      if (activeSlugRef.current !== variables.capturedSlug) return;
       toast(errorMessage(err), 'error');
     },
   });
 
   const handleCopyDepositReminder = async (deposit: SignRadarDepositItem) => {
-    const text = buildDepositReminderCopy(deposit, f.money, f.date, t);
+    const text = buildDepositReminderCopy(deposit, f.money, f.date, (key, values) => t(key, values));
     if (await copyTextToClipboard(text)) {
       toast(t('radar.remindCopiedToast'));
     } else {
@@ -3035,6 +3048,7 @@ export function SignEnvelopesPage() {
       <div ref={listContainerRef}>
         {isRenewalsTab ? (
           <SignRenewalRadarSection
+            key={slug}
             slug={slug}
             isLoading={renewalsQuery.isLoading}
             isError={renewalsQuery.isError}
@@ -3046,7 +3060,13 @@ export function SignEnvelopesPage() {
             onFilterChange={setRadarFilter}
             vyBrief={vyBrief}
             vyBriefPending={renewalBriefMutation.isPending}
-            onRequestVyBrief={() => renewalBriefMutation.mutate()}
+            canAskVy={canAskVy}
+            onRequestVyBrief={() =>
+              renewalBriefMutation.mutate({
+                capturedSlug: slug,
+                language: locale === 'en' ? 'en' : 'vi',
+              })
+            }
             selectedPeekId={peek.selectedId}
             onPeekRowClick={(id, event) => peek.onRowClick(id, event)}
             onOpenPeek={(id) => peek.openPeek(id)}
