@@ -252,9 +252,13 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
     expect(await textOf()).toBe(before);
     const answer = JSON.stringify(erased);
     for (const secret of [TITLE, LINE, SUMMARY, 'Chương về', 'Nghe nói qua', 'Ghi chú riêng']) expect(answer, secret).not.toContain(secret);
-    const audit = JSON.stringify(
-      await admin(async (c) => (await c.query(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.erase'`, [orgId])).rows),
+    const auditRows = await admin(
+      async (c) => (await c.query<{ command: string; detail: unknown }>(`SELECT command, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.erase'`, [orgId])).rows,
     );
+    // The secret loop below proves nothing on an empty read: the erasure must have written its audit row (#7498).
+    expect(auditRows.length, 'the erase audit row exists').toBeGreaterThan(0);
+    for (const row of auditRows) expect(row.command).toBe('kernel.personal_data.erase');
+    const audit = JSON.stringify(auditRows);
     for (const secret of [EMAIL, TITLE, LINE, SUMMARY, 'Chương về', 'Nghe nói qua', 'Ghi chú riêng']) expect(audit, secret).not.toContain(secret);
   });
 
@@ -312,6 +316,10 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
       expect(entry, key).toBeDefined();
       expect(entry?.handling, key).toBe('erase');
       expect(['other', 'free_text'], key).toContain(entry?.kind);
+    }
+    // The private briefing and agenda texts are free text exactly, not merely `other` (#7498).
+    for (const key of ['ludy_meetings.morning_brief_lines.lines', 'ludy_meetings.meeting_brief_draft.body', 'ludy_meetings.calendar_agenda.title'] as const) {
+      expect(PERSONAL_DATA_COLUMNS[key].kind, key).toBe('free_text');
     }
     // The invitee hashes of a synced calendar event are not text: they stay a hashed `other` column, so a change of its kind or handling is seen here (#7480).
     const hashes = PERSONAL_DATA_COLUMNS['ludy_meetings.calendar_agenda.attendee_email_hashes'];

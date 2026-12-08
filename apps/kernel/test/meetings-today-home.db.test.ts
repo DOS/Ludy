@@ -231,6 +231,46 @@ suite('Meetings on Home\'s Today (#5978)', () => {
     expect(viewer.failed).toBe(0);
   });
 
+  // An invite two connected calendars hold is one event (#7505, as the Today card and the brief read it): Home counted it twice, and left a linked copy's unlinked twin in the count.
+  it('counts an invite two connected calendars hold once, in the unrecorded count and in the meetings left today', async () => {
+    const second = randomUUID();
+    await sqlAdmin(`INSERT INTO ludy_kernel.calendar_connection (org_id, id, user_id, provider, external_account, display_name, scopes, read_events) VALUES ($1, $2, $3, 'google', 'other-second@calendar.test', 'second', '{}', true)`, [orgId, second, users.other]);
+    const copy = (connection: string, external: string, startExpr: string, minutes: number, meetingId: string | null = null) =>
+      sqlAdmin(
+        `INSERT INTO ludy_meetings.calendar_agenda (org_id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, join_url, invitee_count, meeting_id)
+         VALUES ($1, $2, $3, $4, $5, ${startExpr}, ${startExpr} + ($6 || ' minutes')::interval, 'Asia/Ho_Chi_Minh', NULL, 2, $7)`,
+        [orgId, connection, users.other, external, SECRET_TITLE, String(minutes), meetingId],
+      );
+    const paramCount = (item: unknown) => (item as { title?: { params?: { count?: unknown } } } | undefined)?.title?.params?.count;
+    const counted = async () => paramCount(byId(await home('other'), 'unrecorded-events'));
+    const left = async () => paramCount(byId(await home('other'), 'next-meeting'));
+    try {
+      // other's own ended meeting, unrecorded: one, as before.
+      expect(await counted()).toBe(1);
+      // The same ended invite on both calendars: one more, not two.
+      const ended = randomUUID();
+      await copy(connections.other as string, ended, `${VN_NINE} + interval '70 minutes'`, 20);
+      await copy(second, ended, `${VN_NINE} + interval '70 minutes'`, 20);
+      expect(await counted()).toBe(2);
+      // Another ended invite on both, with one copy linked to a meeting: it is a recorded event, so its unlinked twin is not counted either.
+      const linked = randomUUID();
+      const recorded = await meeting('other');
+      await copy(connections.other as string, linked, `${VN_NINE} + interval '100 minutes'`, 20, recorded);
+      await copy(second, linked, `${VN_NINE} + interval '100 minutes'`, 20);
+      expect(await counted()).toBe(2);
+      // Later today: one invite on both calendars is one meeting left, not two.
+      const later = randomUUID();
+      await copy(connections.other as string, later, `${VN_NINE} + interval '6 hours'`, 60);
+      await copy(second, later, `${VN_NINE} + interval '6 hours'`, 60);
+      expect(await left()).toBe(1);
+    } finally {
+      await sqlAdmin(`DELETE FROM ludy_meetings.calendar_agenda WHERE org_id = $1 AND connection_id = $2`, [orgId, second]);
+      await sqlAdmin(`DELETE FROM ludy_meetings.calendar_agenda WHERE org_id = $1 AND user_id = $2 AND external_id IS NOT NULL AND starts_at > ${VN_NINE} + interval '60 minutes'`, [orgId, users.other]);
+      await sqlAdmin(`DELETE FROM ludy_kernel.calendar_connection WHERE org_id = $1 AND id = $2`, [orgId, second]);
+      await sqlAdmin(`DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND recorder_user_id = $2`, [orgId, users.other]);
+    }
+  });
+
   it('adds nothing and fails no line while Meetings is off for the org', async () => {
     const owner = (enabled: boolean) => runtime.execute('kernel.org.set_app', { module: 'meetings', enabled }, { actor: asUser('owner'), orgId, idempotencyKey: randomUUID() });
     await owner(false);

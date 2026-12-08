@@ -11,7 +11,9 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { ReminderOverdueItems } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
-import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
+import { DraftBudget } from '../src/ai-draft-limit.ts';
+import { meetingReminderWordsOf, type MeetingReminderAi } from '../src/meeting-reminder-ai.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -139,11 +141,61 @@ suite('the overdue-item reminder read (#6055)', () => {
   // The access of the wording route (#6055 step 2): the same roles as the read of the items, checked before a ticket is taken or the model is asked; it reads nothing.
   it('lets the roles that read the items reach the wording route and refuses a viewer, the system and an extra key', async () => {
     const words = (who: string) => runtime.query('meetings.reminder.words_access', {}, { actor: asUser(who), orgId });
-    expect(await words('rec')).toEqual({ ok: true });
-    expect(await words('reader')).toEqual({ ok: true });
+    expect(await words('rec')).toMatchObject({ ok: true });
+    expect(await words('reader')).toMatchObject({ ok: true });
     expect(await refuses(words('viewer'))).toBe('FORBIDDEN');
     expect(await refuses(runtime.query('meetings.reminder.words_access', {}, { actor: { type: 'system', component: 'test' }, orgId }))).not.toBeNull();
     expect(await refuses(runtime.query('meetings.reminder.words_access', { meetingId: randomUUID() }, { actor: asUser('rec'), orgId }))).not.toBeNull();
+  });
+
+  // The route's whole answer (#7502): a viewer, a member without vy.use, the deployment switch off and a kill switch are refused or answered before a ticket is taken and before the model is asked.
+  it('words the reminder only for a member Vy may serve: no vy.use, Vy off or a kill switch means no ticket and no model call', async () => {
+    let asked = 0;
+    const ai: MeetingReminderAi = {
+      reader: { meetingReminderWords: async () => { asked += 1; return { kind: 'words', words: { greeting: 'Chào anh/chị, em nhắn nhắc nhẹ về công việc ạ.', closing: 'Anh/chị cho bên em biết khi nào xong nhé.' } }; } },
+      // One ask a minute per member: a refused ask that took a ticket would turn the next one away as busy.
+      budget: new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 100 }),
+    };
+    const word = (who: string) => meetingReminderWordsOf({ runtime, ai }, orgId, asUser(who), { late: 'week', language: 'vi' });
+    const setUse = (allowed: boolean) => runtime.execute('kernel.member.permission.set', { userId: users.other, permission: 'vy.use', allowed }, { actor: asUser('owner'), orgId });
+    await setUse(true);
+    setSummaryEnabled(true);
+    try {
+      // A viewer is refused before anything else.
+      expect(await refuses(word('viewer'))).toBe('FORBIDDEN');
+      expect(asked).toBe(0);
+
+      // A member whose vy.use was taken away is refused, and the refused ask took no ticket.
+      await setUse(false);
+      try {
+        expect(await refuses(word('other'))).toBe('VY_NOT_ALLOWED');
+        expect(asked).toBe(0);
+      } finally {
+        await setUse(true);
+      }
+      expect((await word('other')).ai).toBe('used');
+      expect(asked).toBe(1);
+
+      // The deployment switch off: no words and no call.
+      setSummaryEnabled(false);
+      expect(await word('rec')).toEqual({ ai: 'off', words: null });
+      setSummaryEnabled(true);
+      expect(asked).toBe(1);
+
+      // A kill switch of the org: the answer names the budget state and the model is not asked.
+      await sqlAdmin(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'org', '*', $2)`, [orgId, users.owner]);
+      try {
+        expect(await word('rec')).toEqual({ ai: 'budget', words: null });
+      } finally {
+        await sqlAdmin(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1`, [orgId, users.owner]);
+      }
+      expect(asked).toBe(1);
+      // With everything back, the member who never asked is served: nothing above took their ticket.
+      expect((await word('rec')).ai).toBe('used');
+      expect(asked).toBe(2);
+    } finally {
+      setSummaryEnabled(false);
+    }
   });
 
   it('leaves an audit row that names the meeting and holds no item text, and writes nothing else', async () => {

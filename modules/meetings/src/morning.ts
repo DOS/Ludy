@@ -255,9 +255,11 @@ async function loadBriefingDeals(
   ctx: QueryContext,
   sliceMeetings: ReadonlyArray<{ agendaId: string; readableMeetingId: string | null; previousMeetingId: string | null }>,
   allMeetingIds: readonly string[],
-): Promise<Map<string, MorningBriefingDeal[]>> {
+): Promise<{ deals: Map<string, MorningBriefingDeal[]>; more: Set<string> }> {
   const out = new Map<string, MorningBriefingDeal[]>();
-  if (allMeetingIds.length === 0) return out;
+  // The agenda rows whose related deals were cut at the cap (#7528): one more deal is read than shown, so a deal past the cap is seen.
+  const more = new Set<string>();
+  if (allMeetingIds.length === 0) return { deals: out, more };
   const linkRows = await ctx.trx
     .selectFrom('ludy_meetings.meeting_link')
     .select(['meeting_id', 'party_id', 'deal_id'])
@@ -318,7 +320,7 @@ async function loadBriefingDeals(
       }
     }
   }
-  if (!crmInstalled || partyByAgendaId.size === 0) return out;
+  if (!crmInstalled || partyByAgendaId.size === 0) return { deals: out, more };
 
   let stageNamesPromise: Promise<Map<string, string>> | undefined;
   const getStageNames = (): Promise<Map<string, string>> =>
@@ -332,6 +334,7 @@ async function loadBriefingDeals(
     })());
 
   const dealsByParty = new Map<string, MorningBriefingDeal[]>();
+  const partiesWithMore = new Set<string>();
   for (const partyId of new Set(partyByAgendaId.values())) {
     if (!crmInstalled) break;
     const listed = await ctx.query<{
@@ -339,13 +342,15 @@ async function loadBriefingDeals(
     }>('crm.deal.list', {
       partyId,
       status: 'open',
-      limit: MORNING_BRIEFING_CAPS.dealsPerMeetingMax,
+      limit: MORNING_BRIEFING_CAPS.dealsPerMeetingMax + 1,
     });
     if (listed.status === 'not_installed') {
       crmInstalled = false;
       break;
     }
-    const openDeals = listed.value.items.filter((d) => d.stageKind === 'open').slice(0, MORNING_BRIEFING_CAPS.dealsPerMeetingMax);
+    const allOpen = listed.value.items.filter((d) => d.stageKind === 'open');
+    if (allOpen.length > MORNING_BRIEFING_CAPS.dealsPerMeetingMax) partiesWithMore.add(partyId);
+    const openDeals = allOpen.slice(0, MORNING_BRIEFING_CAPS.dealsPerMeetingMax);
     if (openDeals.length === 0) {
       dealsByParty.set(partyId, []);
       continue;
@@ -370,8 +375,9 @@ async function loadBriefingDeals(
 
   for (const [agendaId, partyId] of partyByAgendaId) {
     out.set(agendaId, dealsByParty.get(partyId) ?? []);
+    if (partiesWithMore.has(partyId)) more.add(agendaId);
   }
-  return out;
+  return { deals: out, more };
 }
 
 export const morningMailContent = defineQuery({
@@ -546,17 +552,17 @@ export const morningMailContent = defineQuery({
             .orderBy('id')
             .execute();
     const decisionsByMeeting = new Map<string, string[]>();
+    // The decisions past the cap are counted and not kept (#7528), so the mail can say how many it left out.
+    const decisionsCutByMeeting = new Map<string, number>();
     for (const r of resultRows) {
       const list = decisionsByMeeting.get(r.meeting_id) ?? [];
-      if (list.length < MORNING_BRIEFING_CAPS.decisionsPerMeetingMax) {
-        const raw = Array.isArray(r.decisions) ? (r.decisions as unknown[]) : [];
-        for (const d of raw) {
-          if (typeof d !== 'string') continue;
-          const cleaned = clampText(d, MORNING_BRIEFING_CAPS.decisionTextMax);
-          if (cleaned === '') continue;
-          list.push(cleaned);
-          if (list.length >= MORNING_BRIEFING_CAPS.decisionsPerMeetingMax) break;
-        }
+      const raw = Array.isArray(r.decisions) ? (r.decisions as unknown[]) : [];
+      for (const d of raw) {
+        if (typeof d !== 'string') continue;
+        const cleaned = clampText(d, MORNING_BRIEFING_CAPS.decisionTextMax);
+        if (cleaned === '') continue;
+        if (list.length < MORNING_BRIEFING_CAPS.decisionsPerMeetingMax) list.push(cleaned);
+        else decisionsCutByMeeting.set(r.meeting_id, (decisionsCutByMeeting.get(r.meeting_id) ?? 0) + 1);
       }
       decisionsByMeeting.set(r.meeting_id, list);
     }
@@ -590,13 +596,18 @@ export const morningMailContent = defineQuery({
           ).rows;
     const flagsByItemId = new Map(flagRows.map((f) => [f.action_item_id, f]));
     const openItemsByMeeting = new Map<string, MorningBriefingOpenItem[]>();
+    const openItemsCutByMeeting = new Map<string, number>();
     for (const item of actionItemRows) {
       const list = openItemsByMeeting.get(item.meeting_id) ?? [];
-      if (list.length >= MORNING_BRIEFING_CAPS.actionItemsPerMeetingMax) continue;
       const flag = flagsByItemId.get(item.id);
       if (!flag || !flag.is_open) continue;
       const text = clampText(item.title, MORNING_BRIEFING_CAPS.actionItemTextMax);
       if (text === '') continue;
+      // An open item past the cap is counted and not kept (#7528).
+      if (list.length >= MORNING_BRIEFING_CAPS.actionItemsPerMeetingMax) {
+        openItemsCutByMeeting.set(item.meeting_id, (openItemsCutByMeeting.get(item.meeting_id) ?? 0) + 1);
+        continue;
+      }
       list.push({
         text,
         dueOn: flag.due_on,
@@ -612,7 +623,7 @@ export const morningMailContent = defineQuery({
       readableMeetingId: row.meeting_id !== null && readableMeetingsById.has(row.meeting_id) ? row.meeting_id : null,
       previousMeetingId: previousByAgendaId.get(row.id) ?? null,
     }));
-    const dealsByAgendaId = await loadBriefingDeals(ctx, slicePairs, allMeetingIds);
+    const { deals: dealsByAgendaId, more: moreDealsAgendaIds } = await loadBriefingDeals(ctx, slicePairs, allMeetingIds);
 
     const vyLinesByMeeting = new Map<string, string[]>();
     if (window.vy_lines && allMeetingIds.length > 0) {
@@ -679,6 +690,9 @@ export const morningMailContent = defineQuery({
         previousDecisions: previousMeetingId ? (decisionsByMeeting.get(previousMeetingId) ?? []) : [],
         openItems: previousMeetingId ? (openItemsByMeeting.get(previousMeetingId) ?? []) : [],
         deals: dealsByAgendaId.get(row.id) ?? [],
+        ...(previousMeetingId && (decisionsCutByMeeting.get(previousMeetingId) ?? 0) > 0 ? { moreDecisions: Math.min(decisionsCutByMeeting.get(previousMeetingId) as number, MORNING_COUNT_MAX) } : {}),
+        ...(previousMeetingId && (openItemsCutByMeeting.get(previousMeetingId) ?? 0) > 0 ? { moreOpenItems: Math.min(openItemsCutByMeeting.get(previousMeetingId) as number, MORNING_COUNT_MAX) } : {}),
+        ...(moreDealsAgendaIds.has(row.id) ? { moreDeals: 1 } : {}),
         ...(vyLines ? { vyLines } : {}),
       };
     });
