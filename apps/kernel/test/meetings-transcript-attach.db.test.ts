@@ -144,6 +144,26 @@ suite('meetings.transcript.attach_file (#7678)', () => {
     expect(JSON.stringify(audit[0]!.detail)).not.toContain('Xin chào');
   });
 
+  it('needs no consent step of its own because no meeting exists without one: the consent columns are NOT NULL, and the attached meeting keeps its own record', async () => {
+    const columns = await sql<{ column_name: string; is_nullable: string }>(
+      `SELECT column_name, is_nullable FROM information_schema.columns
+        WHERE table_schema = 'ludy_meetings' AND table_name = 'meeting' AND column_name IN ('consent_method', 'consent_confirmed_by', 'consent_confirmed_at', 'consent_notice_version')
+        ORDER BY column_name`,
+    );
+    expect(columns.rows).toEqual([
+      { column_name: 'consent_confirmed_at', is_nullable: 'NO' },
+      { column_name: 'consent_confirmed_by', is_nullable: 'NO' },
+      { column_name: 'consent_method', is_nullable: 'NO' },
+      { column_name: 'consent_notice_version', is_nullable: 'NO' },
+    ]);
+    // A meeting made by a platform import, whose consent is the platform's notice, takes the file under the record it already has.
+    const meetingId = await seedMeeting();
+    await sql(`UPDATE ludy_meetings.meeting SET consent_method = 'in_writing', consent_notice_version = '1.0' WHERE org_id = $1::uuid AND id = $2::uuid`, [orgId, meetingId]);
+    await attach('recorder', meetingId);
+    const meeting = (await sql<{ consent_method: string; consent_notice_version: string }>('SELECT consent_method, consent_notice_version FROM ludy_meetings.meeting WHERE org_id = $1::uuid AND id = $2::uuid', [orgId, meetingId])).rows[0];
+    expect(meeting).toEqual({ consent_method: 'in_writing', consent_notice_version: '1.0' });
+  });
+
   it('reads a plain text file with the speaker and time rules of the import, and refuses a bad file without leaving a line', async () => {
     const meetingId = await seedMeeting();
     expect(await refusedWith(attach('recorder', meetingId, { format: 'vtt', text: 'không có dòng WEBVTT\n00:00:01.000 --> 00:00:02.000\nxin chào' }))).toBe('TRANSCRIPT_FILE_INVALID');
