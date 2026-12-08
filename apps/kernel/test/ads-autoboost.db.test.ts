@@ -333,16 +333,16 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
 
     // Hold an uncommitted user edit on the draft row (which locks the row and bumps revision to 2 in the uncommitted version),
     // then start askAbout so it must block on FOR UPDATE, see revision = 2 after COMMIT, and refuse without filing a proposal.
+    type AskOutcome = { ok: true; value: { proposalId: string } } | { ok: false; error: unknown };
     let settled = false;
-    let pendingAsk: Promise<{ ok: true; value: { proposalId: string } } | { ok: false; error: unknown }> | null = null;
-    await admin(async (c) => {
+    const outcome = await admin<AskOutcome>(async (c) => {
       await c.query('BEGIN');
       let committed = false;
       try {
         const token = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '', { userId: o.member, orgId: o.orgId, sessionId: null, aal: 'aal1', mfaAt: null });
         await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, token]);
         await c.query("UPDATE ludy_ads.ad_campaign_draft SET name = 'Tên sửa đồng thời' WHERE org_id = $1 AND id = $2", [o.orgId, draftId]);
-        pendingAsk = askAbout(o, draftId).then(
+        const askPromise: Promise<AskOutcome> = askAbout(o, draftId).then(
           (value) => {
             settled = true;
             return { ok: true as const, value };
@@ -368,14 +368,14 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
         expect(settled).toBe(false);
         await c.query('COMMIT');
         committed = true;
+        return await askPromise;
       } finally {
         if (!committed) await c.query('ROLLBACK').catch(() => undefined);
       }
     });
 
-    const outcome = await pendingAsk;
-    expect(outcome?.ok).toBe(false);
-    if (outcome && !outcome.ok) expect(outcome.error).toMatchObject({ code: 'ADS_AUTOBOOST_NOT_WAITING' });
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.error).toMatchObject({ code: 'ADS_AUTOBOOST_NOT_WAITING' });
     expect(await rows("SELECT 1 FROM ludy_kernel.proposal WHERE org_id = $1 AND command = 'ads.campaign.launch'", [o.orgId])).toHaveLength(0);
 
     // Direct race between draft_save and askAbout: never produces a system-authored proposal for revision > 1.
