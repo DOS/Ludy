@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // What word the recorder just fixed on a line (#6190): exactly one whitespace-separated word differs between the line before and after, with the punctuation around it set aside.
 import { describe, expect, it } from 'vitest';
-import { changedWord } from '../src/lib/word-fix.ts';
+import { changedWord, driftedSegmentIds, tickedAtSameVersion } from '../src/lib/word-fix.ts';
 
 describe('changedWord', () => {
   it('gives the one word that differs, as it was and as it is', () => {
@@ -33,5 +33,29 @@ describe('changedWord', () => {
   it('offers nothing for a word longer than the contract allows', () => {
     expect(changedWord('a', 'b'.repeat(81))).toBeNull();
     expect(changedWord('a', 'b'.repeat(80))).toEqual({ from: 'a', to: 'b'.repeat(80) });
+  });
+});
+
+describe('the version-drift rule of the offer (#7570)', () => {
+  const offered = [
+    { segmentId: 'a', version: 'v2' },
+    { segmentId: 'b', version: 'v1' },
+    { segmentId: 'c', version: 'v1' },
+  ];
+
+  it('flags a line whose version moved on since the recorder last saw it, and one that is new to the list', () => {
+    const seen = new Map([['a', 'v1'], ['b', 'v1']]);
+    expect(driftedSegmentIds(seen, offered)).toEqual(['a', 'c']);
+    expect(driftedSegmentIds(new Map([['a', 'v2'], ['b', 'v1'], ['c', 'v1']]), offered)).toEqual([]);
+  });
+
+  it('flags nothing on the first look, when nothing was seen yet', () => {
+    expect(driftedSegmentIds(new Map(), offered)).toEqual([]);
+  });
+
+  it('keeps a tick only while the line is offered at the version it was ticked at', () => {
+    const ticked = new Map([['a', 'v1'], ['b', 'v1'], ['gone', 'v1']]);
+    expect([...tickedAtSameVersion(ticked, offered)]).toEqual([['b', 'v1']]);
+    expect(tickedAtSameVersion(new Map(), offered).size).toBe(0);
   });
 });

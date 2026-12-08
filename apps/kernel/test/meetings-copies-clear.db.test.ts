@@ -670,6 +670,102 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     expect((await taskRow(dealTask))?.description).toBeNull();
   });
 
+  it('a deal-update note made with an upper-case meeting id goes with the meeting like any other (#7590)', async () => {
+    const gone = await seedMeeting();
+    const keep = await seedMeeting();
+    // The contract's id type takes upper-case hex, and the task keeps the id exactly as it was sent.
+    const task = await seedDealUpdateTask(gone.toUpperCase());
+    const keptTask = await seedDealUpdateTask(keep.toUpperCase());
+    expect((await taskRow(task))?.source_ref).toEqual({ type: 'meetings.meeting', id: gone.toUpperCase(), noteFromSource: true });
+    expect((await taskRow(task))?.description).toContain(CANARY);
+
+    await exec('recorder', 'meetings.meeting.delete', { meetingId: gone });
+    expect((await taskRow(task))?.description).toBeNull();
+    expect((await taskRow(task))?.source_ref).not.toHaveProperty('noteFromSource');
+    // Another meeting's note stays.
+    expect((await taskRow(keptTask))?.description).toContain(CANARY);
+    await noCanaryInAudit();
+  });
+
+  it('the #7590 backfill clears the upper-case-id notes of meetings deleted before, and keeps a live meeting\'s, an edited one and a source id that is no uuid', async () => {
+    const live = await seedMeeting();
+    const liveTask = await seedDealUpdateTask(live.toUpperCase());
+    const goneId = randomUUID();
+    const insertTask = (org: string, desc: string, sourceRef: Record<string, unknown>) =>
+      sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_kernel.task (org_id, title, description, source, source_ref, created_by_type)
+         VALUES ($1, 'Bước tiếp theo', $2, 'human', $3::jsonb, 'user') RETURNING id`,
+        [org, desc, JSON.stringify(sourceRef)],
+      ).then((r) => r[0]?.id as string);
+    const upper = goneId.toUpperCase();
+    const goneMarked = await insertTask(orgId, `${CANARY} marked`, { type: 'meetings.meeting', id: upper, noteFromSource: true });
+    const goneLegacy = await insertTask(orgId, `${CANARY} legacy`, { type: 'meetings.meeting', id: upper });
+    const goneEdited = await insertTask(orgId, 'Người dùng đã sửa', { type: 'meetings.meeting', id: upper });
+    await exec('owner', 'kernel.task.update', { id: goneEdited, description: 'Người dùng đã sửa bản 2' });
+    const foreignGone = await insertTask(foreignOrgId, `${CANARY} foreign`, { type: 'meetings.meeting', id: upper, noteFromSource: true });
+    const notAnId = await insertTask(orgId, `${CANARY} not an id`, { type: 'meetings.meeting', id: 'KHONG-PHAI-ID', noteFromSource: true });
+
+    const { readFileSync } = await import('node:fs');
+    const file = readFileSync(fileURLToPath(new URL('../../../supabase/migrations/20270512120000_ludy_meetings_copies_clear_lower_id.sql', import.meta.url)), 'utf8');
+    const backfill = file.slice(file.indexOf('-- The backfill:'));
+    await admin((c) => c.query(backfill));
+
+    expect((await taskRow(goneMarked))?.description).toBeNull();
+    expect((await taskRow(goneLegacy))?.description).toBeNull();
+    expect((await taskRow(foreignGone, foreignOrgId))?.description).toBeNull();
+    expect((await taskRow(liveTask))?.description).toContain(CANARY);
+    expect((await taskRow(goneEdited))?.description).toBe('Người dùng đã sửa bản 2');
+    // Not a uuid: not this backfill's to touch, and it does not fail on it.
+    expect((await taskRow(notAnId))?.description).toContain(CANARY);
+
+    await admin((c) => c.query(backfill));
+    expect((await taskRow(liveTask))?.description).toContain(CANARY);
+  });
+
+  it('the #7590 backfill also clears an upper-case-id note whose meeting was redacted or draft-shredded after the note was made, in its own org only (#7590)', async () => {
+    const meetings = { redacted: await seedMeeting(), shredded: await seedMeeting(), before: await seedMeeting(), audio: await seedMeeting(), none: await seedMeeting(), foreign: await seedMeeting() };
+    const insertTask = (org: string, desc: string, id: string) =>
+      sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_kernel.task (org_id, title, description, source, source_ref, created_by_type)
+         VALUES ($1, 'Bước tiếp theo', $2, 'human', $3::jsonb, 'user') RETURNING id`,
+        [org, desc, JSON.stringify({ type: 'meetings.meeting', id: id.toUpperCase(), noteFromSource: true })],
+      ).then((r) => r[0]?.id as string);
+    const tasks = {
+      redacted: await insertTask(orgId, `${CANARY} redacted`, meetings.redacted),
+      shredded: await insertTask(orgId, `${CANARY} shredded`, meetings.shredded),
+      before: await insertTask(orgId, `${CANARY} before`, meetings.before),
+      audio: await insertTask(orgId, `${CANARY} audio`, meetings.audio),
+      none: await insertTask(orgId, `${CANARY} none`, meetings.none),
+      foreign: await insertTask(orgId, `${CANARY} foreign`, meetings.foreign),
+    };
+    const later = new Date(Date.now() + 60_000);
+    const earlier = new Date(Date.now() - 86_400_000);
+    const record = (org: string, meetingId: string, command: string, at: Date, detail: Record<string, unknown>) =>
+      sqlAdmin(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, target_type, target_id, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, $4, $5, 'ok', 'meetings.meeting', $6, $7, $8::jsonb)`,
+        [org, at, users.recorder, command, randomUUID(), meetingId, '0'.repeat(64), JSON.stringify(detail)],
+      );
+    // A redaction and an applied draft shred after the note was made clear it; a redaction before the note, a shred of another kind and a meeting with no such row do not; another org's row for the same meeting id does not.
+    await record(orgId, meetings.redacted, 'meetings.transcript.redact', later, { redactedCount: 1 });
+    await record(orgId, meetings.shredded, 'meetings.retention.shred', later, { kind: 'draft', applied: true });
+    await record(orgId, meetings.before, 'meetings.transcript.redact', earlier, { redactedCount: 1 });
+    await record(orgId, meetings.audio, 'meetings.retention.shred', later, { kind: 'audio', applied: true });
+    await record(otherOrgId, meetings.foreign, 'meetings.transcript.redact', later, { redactedCount: 1 });
+
+    const { readFileSync } = await import('node:fs');
+    const file = readFileSync(fileURLToPath(new URL('../../../supabase/migrations/20270512120000_ludy_meetings_copies_clear_lower_id.sql', import.meta.url)), 'utf8');
+    const backfill = file.slice(file.indexOf('-- The backfill:'));
+    await admin((c) => c.query(backfill));
+    expect((await taskRow(tasks.redacted))?.description).toBeNull();
+    expect((await taskRow(tasks.shredded))?.description).toBeNull();
+    expect((await taskRow(tasks.redacted))?.source_ref).not.toHaveProperty('noteFromSource');
+    for (const kept of [tasks.before, tasks.audio, tasks.none, tasks.foreign]) expect((await taskRow(kept))?.description, kept).toContain(CANARY);
+    // A second run changes nothing.
+    await admin((c) => c.query(backfill));
+    expect((await taskRow(tasks.none))?.description).toContain(CANARY);
+  });
+
   it('the #6245 backfill clears deal-update notes of meetings deleted before (marked and legacy) and keeps live, edited, and triage tasks', async () => {
     const live = await seedMeeting();
     const liveTask = await seedDealUpdateTask(live);
