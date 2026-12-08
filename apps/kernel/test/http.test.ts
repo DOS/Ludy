@@ -36,6 +36,13 @@ const FIXTURE = readFileSync(new URL('../../extract/test/fixtures/einvoice-basic
 describe('configuration guards', () => {
   const base = { DATABASE_URL: 'postgres://localhost/x', AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: 'crove-auth' };
 
+  // #7253: the bytes an org's members may upload in 24 hours, in megabytes.
+  it('reads the org upload cap in megabytes, 10 GB by default, and refuses one that is not a whole number of at least 1', () => {
+    expect(loadConfig(base).ORG_LIMIT_UPLOAD_MB_PER_DAY).toBe(10_240);
+    expect(loadConfig({ ...base, ORG_LIMIT_UPLOAD_MB_PER_DAY: '512' }).ORG_LIMIT_UPLOAD_MB_PER_DAY).toBe(512);
+    for (const bad of ['0', '-1', '1.5', 'abc', '100000000']) expect(() => loadConfig({ ...base, ORG_LIMIT_UPLOAD_MB_PER_DAY: bad })).toThrow();
+  });
+
   it('refuses a short JWT secret', () => {
     expect(() => loadConfig({ ...base, AUTH_JWT_SECRET: 'short' })).toThrow(/32 characters/);
   });

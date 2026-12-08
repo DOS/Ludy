@@ -3,7 +3,7 @@
 --
 -- ludy_kernel.org_usage counts what an org used in a sliding 24 hours (#675). Its metric set takes one more value,
 -- `upload_bytes`, written by kernel.file.upload.admit before an upload path stores a blob. The set is replaced in place and
--- validated afterwards, so the table is not locked for a scan. The deferral table keeps its own set: nothing is deferred
+-- validated afterwards (one transaction: the lock is held through the scan of one small row per usage event, which a 2 second lock timeout bounds on the way in). The deferral table keeps its own set: nothing is deferred
 -- for this metric, an upload over the cap is refused.
 SET LOCAL lock_timeout = '2s';
 

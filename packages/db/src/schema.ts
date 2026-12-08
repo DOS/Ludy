@@ -431,7 +431,10 @@ export type UsageDeferralSubject = (typeof USAGE_DEFERRAL_SUBJECTS)[number];
 // The bytes members upload themselves (#7253): counted in the same table and window, checked by kernel.file.upload.admit before
 // the blob is written. Apart from USAGE_METRICS: the worker's deferral and mail machinery never sees it.
 export const UPLOAD_USAGE_METRIC = 'upload_bytes' as const;
-export type OrgUsageTable = Refine<G.KernelOrgUsageTable, { metric: UsageMetric | typeof UPLOAD_USAGE_METRIC }>;
+// The metrics the table's CHECK allows: the ones the worker defers and mails on, and the upload bytes, which only refuse (#7253).
+export const ORG_USAGE_METRICS = [...USAGE_METRICS, UPLOAD_USAGE_METRIC] as const;
+export type OrgUsageMetric = (typeof ORG_USAGE_METRICS)[number];
+export type OrgUsageTable = Refine<G.KernelOrgUsageTable, { metric: OrgUsageMetric }>;
 export type UsageDeferralTable = Refine<G.KernelUsageDeferralTable, { metric: UsageDeferralMetric; subject_type: UsageDeferralSubject }>;
 
 export const AGENT_WAKEUP_STATUSES = ['pending', 'claimed', 'done'] as const;

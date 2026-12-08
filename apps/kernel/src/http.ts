@@ -806,6 +806,9 @@ function problem(c: Context, error: unknown) {
   // The file's key holds its content hash: in the log (with the error), never in the posted line.
   if (error instanceof BlobIntegrityError) opsAlert('[http] ALERT evidence integrity: a stored file does not match its recorded sha256', error);
   else if (domain.status === 500 || store) console.error('[http]', error);
+  // The wait of an org over its upload cap (#7253), where a client that does not show the server's words can read it.
+  const wait = (domain.details as { retryAfterSeconds?: unknown } | undefined)?.retryAfterSeconds;
+  if (domain.code === 'UPLOAD_LIMIT_REACHED' && typeof wait === 'number' && Number.isFinite(wait) && wait > 0) c.header('retry-after', String(Math.ceil(wait)));
   return c.json({ code: domain.code, message: domain.message }, domain.status);
 }
 
@@ -6359,6 +6362,7 @@ export function createHttpApp(deps: HttpDeps) {
         let kind: 'audio' | 'video';
         // The plaintext as it arrives, sealed piece by piece below (#2780): never held whole, and its declared length is checked.
         let source: AsyncIterable<Uint8Array>;
+        let stagedRead = false;
         let declaredLength: number;
         // Why the recording stopped without the recorder's click, when the client says so (A1, #3159): a code from a fixed list in the
         // JSON body, the form or the query, whichever carries the file. Anything else is refused; absent means the recorder stopped it.
@@ -6475,6 +6479,7 @@ export function createHttpApp(deps: HttpDeps) {
           if (direct?.openStaged) {
             // Streamed from the bucket: the declared size is checked against the cap before a byte is read.
             const opened = await direct.openStaged(claim.stagingKey, cap).catch(missing);
+            stagedRead = true;
             source = opened.chunks;
             declaredLength = opened.size;
           } else {
@@ -6560,6 +6565,25 @@ export function createHttpApp(deps: HttpDeps) {
         if (!keys || !dataKey) throw new Error('media keys were not prepared');
         const { keyId, wrappedKey, binding } = keys;
 
+        // The org's daily upload cap (#7253) before anything is written, and before a video is sealed for its audio to be extracted:
+        // the bytes counted are the ones the member uploaded (the video when audio is extracted from it). An extension or desktop
+        // token is not counted here (its scope does not reach the command; the upload is still bounded per meeting: one media
+        // per kind, per-kind size caps), and the follow-up #7256 counts it later.
+        if (!user.extension) {
+          try {
+            if (!Number.isSafeInteger(declaredLength) || declaredLength < 1) throw new DomainError('NO_FILE', 400, 'Tệp rỗng');
+            await admitUploadBytes(user, orgId, declaredLength);
+          } catch (error) {
+            // A staged read is open on a connection: an unstarted generator never runs its own cleanup, so start it and close it.
+            if (stagedRead) {
+              const open = source[Symbol.asyncIterator]();
+              await open.next().catch(() => undefined);
+              await open.return?.(undefined as never).catch(() => undefined);
+            }
+            throw error;
+          }
+        }
+
         // The video of an `extract=audio` upload is sealed under a throwaway key, streamed to crove-media and deleted; what is sealed below, and recorded,
         // is only the Opus audio it returned (audio cap, audio container, measured like any audio): the video is never stored (#3337).
         if (extract) {
@@ -6574,14 +6598,6 @@ export function createHttpApp(deps: HttpDeps) {
           });
           source = onepiece(extracted.audio);
           declaredLength = extracted.audio.length;
-        }
-
-        // The org's daily upload cap (#7253) before anything is written: the sealed bytes are the file's (the audio alone after
-        // an extraction). An extension or desktop token is not counted here (its scope does not reach the command; the upload is
-        // still bounded per meeting: one media per kind, per-kind size caps), and the follow-up #7256 counts it later.
-        if (!user.extension) {
-          if (!Number.isSafeInteger(declaredLength) || declaredLength < 1) throw new DomainError('NO_FILE', 400, 'Tệp rỗng');
-          await admitUploadBytes(user, orgId, declaredLength);
         }
 
         // Sealed as it streams: the container is sniffed from the first bytes, the cap is counted as the bytes arrive, and the
