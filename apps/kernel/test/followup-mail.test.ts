@@ -62,9 +62,34 @@ describe('renderFollowupMail', () => {
   });
 
   it('refuses merge data that is not what the template needs', () => {
-    expect(() => renderFollowupMail({ ...MAIL, extra: 1 }, { replyTo: null })).toThrow();
     expect(() => renderFollowupMail({ ...MAIL, lang: 'fr' }, { replyTo: null })).toThrow();
     // The payload of a meeting that was erased is gone: the queue hands the template `{}`, and the mail is not sent (TEMPLATE_DATA), never sent empty.
     expect(() => renderFollowupMail({}, { replyTo: null })).toThrow();
+  });
+
+  // A worker still on the old contract meets a payload the new kernel wrote with a key it does not know (a rolling deploy, #7251): the mail renders as if the key were not there, instead of failing for good (TEMPLATE_DATA).
+  it('renders merge data that carries a key this worker does not know, and says nothing of it', () => {
+    const plain = renderFollowupMail(MAIL, { replyTo: null });
+    const stamp = [{ id: '00000000-0000-4000-8000-000000000002', fp: 'a'.repeat(32) }];
+    const withKey = renderFollowupMail({ ...MAIL, stamp, newer: { deep: ['x'] } }, { replyTo: null });
+    expect(withKey).toEqual(plain);
+    expect(withKey.text).not.toContain('newer');
+    expect(withKey.html).not.toContain('aaaaaaaa');
+    // Also inside the facts and an item (a later contract may add one there), and in a personal note.
+    const nested = { ...MAIL, facts: { ...MAIL.facts, tag: 1, items: MAIL.facts.items.map((i) => ({ ...i, extra: true })) } };
+    expect(renderFollowupMail(nested, { replyTo: null })).toEqual(plain);
+    const note = { style: 'personal_note', lang: 'vi', org: 'Công ty', batch: MAIL.batch, body: 'Cảm ơn bạn đã dành thời gian.' };
+    expect(renderFollowupMail({ ...note, stamp }, { replyTo: null })).toEqual(renderFollowupMail(note, { replyTo: null }));
+  });
+
+  it('still refuses a payload that misses a key, has a wrong type or is too long, whatever else it carries', () => {
+    const { greeting: _greeting, ...noGreeting } = MAIL;
+    expect(() => renderFollowupMail({ ...noGreeting, stamp: [] }, { replyTo: null })).toThrow();
+    expect(() => renderFollowupMail({ ...MAIL, greeting: 5, stamp: [] }, { replyTo: null })).toThrow();
+    expect(() => renderFollowupMail({ ...MAIL, facts: { ...MAIL.facts, items: [{ title: 'Gửi', who: 'An' }] } }, { replyTo: null })).toThrow();
+    expect(() => renderFollowupMail({ ...MAIL, lead: 'x'.repeat(100_000), stamp: [] }, { replyTo: null })).toThrow();
+    const note = { style: 'personal_note', lang: 'vi', org: 'Công ty', batch: MAIL.batch };
+    expect(() => renderFollowupMail({ ...note, stamp: [] }, { replyTo: null })).toThrow();
+    expect(() => renderFollowupMail({ ...note, body: '', stamp: [] }, { replyTo: null })).toThrow();
   });
 });
