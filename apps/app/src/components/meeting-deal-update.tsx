@@ -44,7 +44,7 @@ export function DroppedHint({ count }: { count: number }) {
   const t = useTranslations('meetings.dealUpdate');
   if (count <= 0) return null;
   return (
-    <span data-testid="deal-update-dropped">{t('dropped', { count: String(count) })}</span>
+    <span data-testid="deal-update-dropped">{t('dropped', { count })}</span>
   );
 }
 
