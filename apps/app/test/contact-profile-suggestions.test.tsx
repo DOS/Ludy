@@ -55,6 +55,7 @@ function makeSuggestions(overrides: Partial<ContactProfileSuggestionsData> = {})
 const testState = vi.hoisted(() => ({
   queryClient: null as unknown as QueryClient,
   suggestions: null as ContactProfileSuggestionsData | null,
+  suggestionsGate: null as (() => Promise<void>) | null,
   extractCalls: [] as Array<Record<string, unknown>>,
   extractResponse: null as ContactProfileExtractOutput | null,
   extractError: null as unknown,
@@ -79,7 +80,10 @@ vi.mock('../src/lib/api.ts', async () => {
             return {
               queryKey: opts?.input !== undefined ? [...path, opts.input] : path,
               queryFn: async () => {
-                if (route === 'crm.contacts.profileSuggestions') return testState.suggestions;
+                if (route === 'crm.contacts.profileSuggestions') {
+                  if (testState.suggestionsGate) await testState.suggestionsGate();
+                  return testState.suggestions;
+                }
                 return {};
               },
             };
@@ -177,6 +181,7 @@ describe('ContactProfileSuggestions (#6494)', () => {
     (globalThis as Record<string, unknown>).window = { localStorage: storageMock };
     testState.queryClient.clear();
     testState.suggestions = makeSuggestions();
+    testState.suggestionsGate = null;
     testState.extractCalls = [];
     testState.extractResponse = null;
     testState.extractError = null;
@@ -490,5 +495,85 @@ describe('ContactProfileSuggestions (#6494)', () => {
 
     const errorText = root.querySelector('[data-testid="profile-suggestions-error"]')?.textContent ?? '';
     expect(errorText).toContain('Thông tin này vừa được người khác sửa');
+  });
+
+  it('disables Apply and Apply all while suggestions are refetching after apply so rapid clicks cannot send a stale version (#6505)', async () => {
+    let releaseRefetch: () => void = () => undefined;
+    const refetchStarted = new Promise<void>((resolveStarted) => {
+      testState.suggestionsGate = () => {
+        resolveStarted();
+        return new Promise<void>((resolveRelease) => {
+          releaseRefetch = resolveRelease;
+        });
+      };
+    });
+
+    const root = await mountSuggestions('vi');
+    const applyPhone = root.querySelector('[data-testid="profile-suggestion-apply-phone"]');
+    const applyTaxCode = root.querySelector('[data-testid="profile-suggestion-apply-taxCode"]');
+    const applyAll = root.querySelector('[data-testid="profile-suggestions-apply-all"]');
+    expect(applyPhone).not.toBeNull();
+    expect(applyTaxCode).not.toBeNull();
+    expect(applyAll).not.toBeNull();
+    expect(applyPhone!.disabled).toBe(false);
+    expect(applyTaxCode!.disabled).toBe(false);
+    expect(applyAll!.disabled).toBe(false);
+
+    const refreshed = makeSuggestions({
+      currentParty: {
+        ...makeSuggestions().currentParty,
+        phone: '0912345678',
+        version: 4,
+      },
+      fields: [makeSuggestions().fields[1]!],
+    });
+    testState.suggestions = refreshed;
+
+    await act(async () => {
+      clickNode(applyPhone!);
+    });
+    await waitUntil(() => testState.updateCalls.length === 1, 'initial single apply call');
+    await refetchStarted;
+
+    await waitUntil(() => {
+      const btn = root.querySelector('[data-testid="profile-suggestions-apply-all"]');
+      return btn !== null && btn.disabled === true;
+    }, 'Apply all disabled while refetching');
+
+    const sectionDuringRefetch = root.querySelector('[data-testid="contact-profile-suggestions"]');
+    const taxCodeDuringRefetch = root.querySelector('[data-testid="profile-suggestion-apply-taxCode"]');
+    const applyAllDuringRefetch = root.querySelector('[data-testid="profile-suggestions-apply-all"]');
+    expect(sectionDuringRefetch?.getAttribute('aria-busy')).toBe('true');
+    expect(taxCodeDuringRefetch?.disabled).toBe(true);
+    expect(applyAllDuringRefetch?.disabled).toBe(true);
+
+    await act(async () => {
+      clickNode(applyAllDuringRefetch!);
+      clickNode(taxCodeDuringRefetch!);
+    });
+    expect(testState.updateCalls).toHaveLength(1);
+
+    testState.suggestionsGate = null;
+    await act(async () => {
+      releaseRefetch();
+    });
+    await waitUntil(() => {
+      const btn = root.querySelector('[data-testid="profile-suggestion-apply-taxCode"]');
+      return root.querySelector('[data-testid="profile-suggestion-phone"]') === null && btn !== null && btn.disabled === false;
+    }, 'remaining suggestion re-enabled after refetch');
+
+    expect(root.querySelector('[data-testid="contact-profile-suggestions"]')?.getAttribute('aria-busy')).toBeNull();
+
+    const taxCodeAfterRefetch = root.querySelector('[data-testid="profile-suggestion-apply-taxCode"]');
+    await act(async () => {
+      clickNode(taxCodeAfterRefetch!);
+    });
+    await waitUntil(() => testState.updateCalls.length === 2, 'second apply call with refreshed version');
+    expect(testState.updateCalls[1]).toMatchObject({
+      partyId: PARTY_ID,
+      version: 4,
+      phone: '0912345678',
+      taxCode: '0123456780',
+    });
   });
 });
