@@ -253,6 +253,7 @@ describe('personal-data registry: projects (#2591)', () => {
         'ludy_projects.project_milestone.description',
         'ludy_projects.project_goal.title',
         'ludy_projects.project_goal.description',
+        'ludy_projects.project_goal.last_checkin_note',
         'ludy_projects.project_saved_view.name',
         'ludy_projects.project_saved_view.filters',
         'ludy_projects.project_task_field_value.text_value',
