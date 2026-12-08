@@ -120,6 +120,7 @@ suite('eSign Slice 15a normalized Folders, Starred & recipient initials on Postg
         title,
         routingMode: 'sequential',
         sourceKind,
+        ...(sourceKind !== 'standalone' ? { sourceId: randomUUID() } : {}),
         sourceFileId: pdf.fileId,
       },
       { actor: asUser(actorUserId), orgId },
