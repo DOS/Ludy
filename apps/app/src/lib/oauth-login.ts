@@ -30,6 +30,8 @@ export interface OauthSignInConfig {
 export const OAUTH_STORAGE_KEY = 'ludy-oauth-login';
 export const OAUTH_MFA_ATTEMPT_KEY = 'ludy-oauth-mfa-attempted';
 export const OAUTH_MFA_ATTEMPT_TTL_MS = 5 * 60_000;
+export const OAUTH_STEP_UP_ATTEMPT_KEY = 'ludy-oauth-step-up-attempt';
+export const OAUTH_STEP_UP_ATTEMPT_TTL_MS = 15 * 60_000;
 export const OAUTH_LOGIN_ATTEMPT_KEY = 'ludy-oauth-login-attempted';
 export const OAUTH_LOGIN_ATTEMPT_TTL_MS = 2 * 60_000;
 export const OAUTH_REDIRECT_SETTLE_MS = 8_000;
@@ -89,6 +91,88 @@ export function clearOauthMfaAttempt(storage?: HostedStorage | null): void {
   } catch {
     // Ignore storage removal failures in restricted browsing modes.
   }
+}
+
+// The step-up round trip to the identity provider (#7255). A Supabase Auth OAuth 2.1 server ignores `prompt=login` and redeems
+// every authorization code into a NEW session whose only `amr` entry is `oauth_provider/authorization_code` (aal1), whatever
+// second factor the person passed on the provider's own page; the kernel then answers STEP_UP_REQUIRED again, forever. Before
+// the redirect the dialog records the session it leaves from; when it opens again on a different session (the provider did sign
+// the person in again) whose token still has no second-factor `amr` entry, re-verifying cannot help, and the dialog says so
+// instead of offering the same button. This only words the screen: the claims are read, not verified, and the kernel's rule
+// (a second factor in the last 5 minutes) is unchanged.
+// The `amr` methods that prove a second factor: the kernel's set (apps/kernel/src/auth.ts, SECOND_FACTORS).
+const SECOND_FACTOR_AMR = new Set(['totp', 'mfa/totp', 'phone', 'mfa/phone', 'webauthn', 'mfa/webauthn']);
+
+// True when the token's `amr` names a second factor as the kernel reads it (mfaTimestamp): an entry whose `method` is in the
+// set and whose `timestamp` is a finite number.
+export function tokenHasSecondFactor(claims: Record<string, unknown> | null): boolean {
+  const amr = claims?.['amr'];
+  if (!Array.isArray(amr)) return false;
+  return amr.some((entry) => {
+    if (!entry || typeof entry !== 'object') return false;
+    const { method, timestamp } = entry as { method?: unknown; timestamp?: unknown };
+    return typeof method === 'string' && SECOND_FACTOR_AMR.has(method) && typeof timestamp === 'number' && Number.isFinite(timestamp);
+  });
+}
+
+function tokenSessionId(accessToken: string | null): string | null {
+  const id = accessToken ? jwtClaims(accessToken)?.['session_id'] : undefined;
+  return typeof id === 'string' && id !== '' ? id.toLowerCase() : null;
+}
+
+// Records, before the step-up redirect, when it started and the session it leaves from (null when there is none).
+export function markOauthStepUpAttempt(accessToken: string | null, deps?: { storage?: HostedStorage | null; now?: () => number }): void {
+  const storage = deps?.storage !== undefined ? deps.storage : defaultSessionStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(OAUTH_STEP_UP_ATTEMPT_KEY, JSON.stringify({ at: (deps?.now ?? Date.now)(), sessionId: tokenSessionId(accessToken) }));
+  } catch {
+    // Ignore storage write failures in restricted browsing modes.
+  }
+}
+
+export function clearOauthStepUpAttempt(storage?: HostedStorage | null): void {
+  const target = storage !== undefined ? storage : defaultSessionStorage();
+  if (!target) return;
+  try {
+    target.removeItem(OAUTH_STEP_UP_ATTEMPT_KEY);
+  } catch {
+    // Ignore storage removal failures in restricted browsing modes.
+  }
+}
+
+// 'noSecondFactor' when a step-up round trip started from this tab in the last OAUTH_STEP_UP_ATTEMPT_TTL_MS came back on a
+// new session whose token names no second factor; 'none' otherwise (no attempt, the same session because the person did not
+// finish on the provider, or a token that names a second factor). An expired or unreadable record is removed.
+export function oauthStepUpOutcome(accessToken: string | null, deps?: { storage?: HostedStorage | null; now?: () => number }): 'none' | 'noSecondFactor' {
+  const storage = deps?.storage !== undefined ? deps.storage : defaultSessionStorage();
+  if (!storage) return 'none';
+  let raw: string | null = null;
+  try {
+    raw = storage.getItem(OAUTH_STEP_UP_ATTEMPT_KEY);
+  } catch {
+    return 'none';
+  }
+  if (raw === null) return 'none';
+  let record: { at?: unknown; sessionId?: unknown } | null = null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    record = parsed !== null && typeof parsed === 'object' ? (parsed as { at?: unknown; sessionId?: unknown }) : null;
+  } catch {
+    record = null;
+  }
+  const now = (deps?.now ?? Date.now)();
+  const at = record?.at;
+  const left = record?.sessionId;
+  const valid =
+    typeof at === 'number' && Number.isFinite(at) && now - at < OAUTH_STEP_UP_ATTEMPT_TTL_MS && at <= now + 60_000 && (left === null || typeof left === 'string');
+  if (!valid) {
+    clearOauthStepUpAttempt(storage);
+    return 'none';
+  }
+  const current = tokenSessionId(accessToken);
+  if (accessToken === null || current === null || current === left) return 'none';
+  return tokenHasSecondFactor(jwtClaims(accessToken)) ? 'none' : 'noSecondFactor';
 }
 
 // Tab-scoped loop guard for OAuth /login auto-redirect (#6961): if the user returns from the identity provider via

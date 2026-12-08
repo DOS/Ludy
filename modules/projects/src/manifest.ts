@@ -199,6 +199,7 @@ export const projectsManifest = defineModule({
           'created_by',
           'created_at',
           'updated_at',
+          'source_meeting_id',
         ],
         { title: 'pii', body_md: 'pii' },
       ),
