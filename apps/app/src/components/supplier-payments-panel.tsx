@@ -106,7 +106,11 @@ export function SupplierPaymentsPanel({ names }: { names: ReadonlyMap<string, st
   const live = new Set((list.data ?? []).filter((p) => p.status === 'approved' || p.status === 'paid').map((p) => p.purchaseDocumentId));
   const stale = (list.data ?? []).filter((p) => p.status === 'stale' && !live.has(p.purchaseDocumentId));
   // A list that could not be read is not an empty one: say so and offer the retry, so a person does not think nothing waits to be paid (DESIGN.md 5.3).
-  if (list.error && !list.data) return <LoadError error={list.error} refetch={() => list.refetch()} isFetching={list.isFetching} />;
+  if (list.error && !list.data) return (
+      <div className="mb-6">
+        <LoadError error={list.error} refetch={() => list.refetch()} isFetching={list.isFetching} />
+      </div>
+    );
   if (approved.length === 0 && stale.length === 0) return null;
   const staleNames = [...new Set(stale.map((p) => names.get(p.partyId) ?? ''))].filter(Boolean).join(', ');
   const stepUp = isStepUpRequired(download.error);

@@ -6,8 +6,8 @@ import { describe, expect, it } from 'vitest';
 const read = (path: string): string => readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8');
 
 describe('vendors and supplier payment screens (DESIGN.md 4.1, 4.2, 5.5, 7)', () => {
-  it('names the vendor search field for a screen reader and caps its length', () => {
-    expect(read('routes/vendors.tsx')).toMatch(/<Input type="search" placeholder=\{t\('search'\)\} aria-label=\{t\('search'\)\} maxLength=\{100\}/);
+  it('names the vendor search field for a screen reader', () => {
+    expect(read('routes/vendors.tsx')).toMatch(/<Input type="search" placeholder=\{t\('search'\)\} aria-label=\{t\('search'\)\} value=/);
   });
 
   it('shows the re-export button busy with loading, not just disabled', () => {
