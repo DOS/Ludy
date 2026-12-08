@@ -112,13 +112,18 @@ export function MeetingDecisionsAsk({ slug, filters }: { slug: string; filters: 
   });
 
   // The answer is about the scope it was asked under (#7572): when a scope filter changes, it goes, with the question it answered, so it never stands beside another register.
+  // The question goes while rendering, so no frame shows the old answer beside the new filters; the mutation is reset right after the render commits.
   const scopeKey = JSON.stringify(decisionScope(filters));
-  const lastScope = useRef(scopeKey);
-  useEffect(() => {
-    if (lastScope.current === scopeKey) return;
-    lastScope.current = scopeKey;
-    ask.reset();
+  const [prevScopeKey, setPrevScopeKey] = useState(scopeKey);
+  if (scopeKey !== prevScopeKey) {
+    setPrevScopeKey(scopeKey);
     setAsked(null);
+  }
+  const lastResetScope = useRef(scopeKey);
+  useEffect(() => {
+    if (lastResetScope.current === scopeKey) return;
+    lastResetScope.current = scopeKey;
+    ask.reset();
   }, [scopeKey, ask]);
 
   const blocked = askBlocked(status.data, ai.status);
