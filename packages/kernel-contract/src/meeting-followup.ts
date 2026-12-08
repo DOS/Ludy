@@ -296,6 +296,7 @@ export const zFollowupWordingAsk = zMeetingRef.extend({
   versionLanguage: zMeetingLanguage.optional(),
   hint: z.string().trim().max(FOLLOWUP_HINT_MAX).optional(),
 });
+export type FollowupWordingAsk = z.infer<typeof zFollowupWordingAsk>;
 export const zFollowupWording = z.strictObject({
   ai: z.enum(FOLLOWUP_AI_STATES),
   words: z.strictObject({ lead: z.string(), closing: z.string() }).nullable(),
