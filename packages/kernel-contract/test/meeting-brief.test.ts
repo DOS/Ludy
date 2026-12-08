@@ -278,3 +278,27 @@ describe('amounts and targets', () => {
     expect(zBriefTarget.safeParse({ meetingId: ID, agendaId: ID }).success).toBe(false);
   });
 });
+
+// #7315: the owner a fact line names is the one the page shows. The page shows the live holder of the task, or the seat's title; Vy must not be handed a drafted name the page no longer shows.
+describe('the owner of an open item', () => {
+  const ownerLine = (over: Partial<BriefFacts['items'][number]>): string => (briefLines(facts({ items: [item(over)] })).find((l) => l.kind === 'item') as { text: string }).text;
+
+  it('is the drafted name when the task has not moved', () => {
+    expect(ownerLine({ who: 'Lan', whoUserId: ID })).toContain('owner: Lan');
+    expect(ownerLine({ who: 'Lan', whoUserId: null, whoMoved: false })).toContain('owner: Lan');
+  });
+
+  it('is left out when the task now sits with another seat holder', () => {
+    const text = ownerLine({ who: 'Lan', whoUserId: ID, whoMoved: true });
+    expect(text).not.toContain('owner:');
+    expect(text).not.toContain('Lan');
+  });
+
+  it('is the seat\'s title when the seat has no holder, as the page shows it', () => {
+    expect(ownerLine({ who: 'Lan', whoUserId: null, assigneeSeat: 'Kế toán trưởng' })).toContain('owner: Kế toán trưởng');
+  });
+
+  it('names nobody for an item with no owner', () => {
+    expect(ownerLine({ who: '', whoUserId: null })).not.toContain('owner:');
+  });
+});

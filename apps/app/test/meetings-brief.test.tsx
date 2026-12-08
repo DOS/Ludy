@@ -101,6 +101,19 @@ describe('the brief before a meeting', () => {
     expect(html).toMatch(/<span class="inline-flex h-5[^"]*">1<\/span>[\s\S]*<span class="inline-flex h-5[^"]*">4<\/span>/);
   });
 
+  it('says what the caps left out of a brief, and nothing when nothing was left out (#7309)', () => {
+    const cut = render(facts({ omitted: { decisions: 3, items: 2, moreDeals: true } }), { status: status() });
+    expect(cut).toContain('data-testid="brief-more-decisions"');
+    expect(cut).toContain('data-testid="brief-more-items"');
+    expect(cut).toContain('data-testid="brief-more-deals"');
+    expect(cut).toContain('And 3 more.');
+    expect(cut).toContain('And 2 more.');
+    expect(cut).toContain(en.meetings.brief.moreDeals);
+    const whole = render(facts(), { status: status() });
+    expect(whole).not.toContain('brief-more-');
+    expect(render(facts({ omitted: { decisions: 0, items: 0, moreDeals: false } }), { status: status() })).not.toContain('brief-more-');
+  });
+
   it('shows no card at all with nothing to say, or while the facts are not here yet (a reader of nothing is told nothing)', () => {
     expect(render(EMPTY, { status: status() })).toBe('');
     expect(render(undefined, { status: status() })).toBe('');

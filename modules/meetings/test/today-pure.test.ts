@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The pure parts of the Today view (#3955, review follow-ups of #3968): the time the day's events occupy, and the CRM stage names being read once for the whole day.
 import { describe, expect, it, vi } from 'vitest';
-import { stageNamesOnce } from '../src/brief.ts';
+import { capDeals, stageNamesOnce } from '../src/brief.ts';
 import { dedupeCachedEvents } from '../src/agenda.ts';
 import { occupiedMinutes } from '../src/today.ts';
 
@@ -26,6 +26,21 @@ describe('occupiedMinutes', () => {
   it('counts nothing for no event, an event that ends before it starts or one with no time', () => {
     expect(occupiedMinutes([])).toBe(0);
     expect(occupiedMinutes([ev('10:00', '09:00'), { startsAt: 'x', endsAt: at('10:00') }])).toBe(0);
+  });
+});
+
+describe('capDeals (#7309)', () => {
+  const deals = (n: number) => Array.from({ length: n }, (_, i) => `d${i + 1}`);
+
+  it('keeps the first five and says there are more when a sixth is there, or the CRM list has a next page', () => {
+    expect(capDeals(deals(6), null)).toEqual({ kept: ['d1', 'd2', 'd3', 'd4', 'd5'], more: true });
+    expect(capDeals(deals(5), { id: 'x' })).toEqual({ kept: deals(5), more: true });
+  });
+
+  it('says nothing is left out when the customer has five deals or fewer and no next page', () => {
+    expect(capDeals(deals(5), null)).toEqual({ kept: deals(5), more: false });
+    expect(capDeals(deals(2), undefined)).toEqual({ kept: deals(2), more: false });
+    expect(capDeals([], null)).toEqual({ kept: [], more: false });
   });
 });
 
