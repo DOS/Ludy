@@ -294,6 +294,32 @@ export const zProjectCustomFieldArchiveResult = z.strictObject({
 });
 export type ProjectCustomFieldArchiveResult = z.infer<typeof zProjectCustomFieldArchiveResult>;
 
+export const PROJECT_CUSTOM_FIELD_REORDER_DUPLICATE_ISSUE = {
+  message: 'Field IDs must be unique',
+  path: ['fieldIds'],
+};
+
+export function uniqueCustomFieldReorderIds(v: { fieldIds: readonly string[] }): boolean {
+  return new Set(v.fieldIds).size === v.fieldIds.length;
+}
+
+export const zProjectCustomFieldReorderFields = z.strictObject({
+  projectId: zId,
+  fieldIds: z.array(zId).min(1).max(PROJECT_CUSTOM_FIELDS_MAX),
+});
+
+export const zProjectCustomFieldReorderInput = zProjectCustomFieldReorderFields.refine(
+  uniqueCustomFieldReorderIds,
+  PROJECT_CUSTOM_FIELD_REORDER_DUPLICATE_ISSUE,
+);
+export type ProjectCustomFieldReorderInput = z.infer<typeof zProjectCustomFieldReorderInput>;
+
+export const zProjectCustomFieldReorderResult = z.strictObject({
+  projectId: zId,
+  fields: z.array(zProjectCustomField),
+});
+export type ProjectCustomFieldReorderResult = z.infer<typeof zProjectCustomFieldReorderResult>;
+
 export const zProjectTaskSetCustomFieldInput = z.strictObject({
   projectId: zId,
   taskId: zId,

@@ -21517,6 +21517,35 @@ export const vi = {
       filterAddBtn: 'Áp dụng lọc',
       filterClearBtn: 'Xóa lọc trường',
       filterRemoveAria: 'Xóa điều kiện lọc {name}',
+      moveUpAria: 'Đưa trường "{name}" lên trên',
+      moveDownAria: 'Đưa trường "{name}" xuống dưới',
+      inlineEditAria: 'Sửa "{field}" cho việc "{task}"',
+      inlineToggleAria: 'Bật/tắt "{field}" cho việc "{task}"',
+      inlineOpenLinkAria: 'Mở liên kết "{field}" trong tab mới',
+      packs: {
+        heading: 'Bộ trường mẫu cho doanh nghiệp Việt',
+        hint: 'Thêm nhanh các trường hay dùng chỉ với 1 lần bấm. Trường trùng mã hoặc tên sẽ tự động bỏ qua.',
+        addCountBtn: 'Thêm +{count} trường',
+        alreadyInstalled: 'Đã có đủ',
+        capReachedBtn: 'Đã đủ 15 trường',
+        appliedToast: 'Đã thêm {count} trường tùy chỉnh từ bộ mẫu.',
+        agency_client: {
+          name: 'Agency / Khách hàng',
+          desc: 'Khách hàng, Ngân sách (VND), Hạn nghiệm thu, Kênh giao tiếp',
+        },
+        software_release: {
+          name: 'Phần mềm / Phát hành',
+          desc: 'Phiên bản, Môi trường, Link tài liệu, Đã kiểm thử',
+        },
+        marketing_campaign: {
+          name: 'Marketing / Chiến dịch',
+          desc: 'Kênh chạy, Ngân sách QC (VND), KPI mục tiêu, Link thiết kế',
+        },
+        order_ops: {
+          name: 'Đơn hàng / Vận hành',
+          desc: 'Mã đơn, Giá trị đơn (VND), Trạng thái giao, Đã thu tiền',
+        },
+      },
     },
     automations: {
       heading: 'Tự động hóa & @Vy',
@@ -30831,6 +30860,7 @@ export const vi = {
         archive: 'Lưu trữ trường tùy chỉnh của dự án',
         create: 'Tạo trường tùy chỉnh cho dự án',
         list: 'Xem danh sách trường tùy chỉnh của dự án',
+        reorder: 'Sắp xếp lại thứ tự trường tùy chỉnh của dự án',
         update: 'Cập nhật trường tùy chỉnh của dự án',
       },
       dependency: {
