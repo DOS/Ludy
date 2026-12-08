@@ -43,6 +43,8 @@ const CATALOG_ALLOWED = ['ludy_kernel.task', 'ludy_meetings.action_item', 'ludy_
 // The notes metadata table holds these columns and no other: no body, no excerpt, no preview.
 const NOTE_META_COLUMNS = ['archived_at', 'author_user_id', 'created_at', 'id', 'notebook_id', 'org_id', 'pinned', 'tags', 'title', 'updated_at'];
 // Rows that are a member's own though another member's tag is on them: the meeting someone recorded and named them an attendee of.
+// A word in the unpublished result and action item of a meeting (see seedMeeting).
+const DRAFT_WORD = 'DRAFT7647';
 const withMark = (who: string) => `with:${who}`;
 const privateWord = (table: string) => (table === 'ludy_notes.note' ? 'private note' : 'attendees meeting');
 
@@ -123,7 +125,7 @@ suite("what a member-bound MCP grant reads of a member's own private work (#7647
     await execAs(owner, 'notes.note.create', { title: `${tag(owner)} ${visibility} note`, body: `${tag(owner)} text of a ${visibility} note`, visibility, tags: [] }, org);
   }
   // A meeting as the commands make it: a summary, an action item, published; an attendee when one is named (their own row too).
-  async function seedMeeting(org: string, recorder: string, visibility: 'org' | 'attendees', attendee?: string) {
+  async function seedMeeting(org: string, recorder: string, visibility: 'org' | 'attendees', attendee?: string, publish = true) {
     const meetingId = randomUUID();
     const kind = attendee ? 'shared' : visibility === 'org' ? 'org' : 'attendees';
     const mark = attendee ? ` ${withMark(attendee)}` : '';
@@ -133,9 +135,11 @@ suite("what a member-bound MCP grant reads of a member's own private work (#7647
       [org, meetingId, users[recorder], visibility, `${tag(recorder)} ${kind} meeting${mark}`],
     );
     if (attendee) await sqlAdmin('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [org, randomUUID(), meetingId, users[attendee]]);
-    await execAs(recorder, 'meetings.summary.save', { meetingId, summary: `${tag(recorder)} summary${mark}`, decisions: [`${tag(recorder)} decision${mark}`] }, org);
-    await execAs(recorder, 'meetings.action_item.create', { meetingId, title: `${tag(recorder)} item${mark}`, who: 'An', whoUserId: null, when: 'thứ sáu', whenDate: null, transcriptSeconds: 5 }, org);
-    await execAs(recorder, 'meetings.result.publish', { meetingId, confirmed: true }, org);
+    // An unpublished result and item carry the word DRAFT: the model's draft is tainted, and only published minutes may reach an agent, so no member grant may read them.
+    const stage = publish ? '' : `${DRAFT_WORD} `;
+    await execAs(recorder, 'meetings.summary.save', { meetingId, summary: `${tag(recorder)} ${stage}summary${mark}`, decisions: [`${tag(recorder)} ${stage}decision${mark}`] }, org);
+    await execAs(recorder, 'meetings.action_item.create', { meetingId, title: `${tag(recorder)} ${stage}item${mark}`, who: 'An', whoUserId: null, when: 'thứ sáu', whenDate: null, transcriptSeconds: 5 }, org);
+    if (publish) await execAs(recorder, 'meetings.result.publish', { meetingId, confirmed: true }, org);
   }
   // The seat a member holds, and a task assigned to it. Bob's seat reports to Alice's: a supervisor does not own the tasks of the seat under them.
   async function seedSeat(org: string, who: string, reportsTo: string | null): Promise<string> {
@@ -187,6 +191,8 @@ suite("what a member-bound MCP grant reads of a member's own private work (#7647
       await seedMeeting(orgA, who, 'org');
     }
     await seedMeeting(orgA, 'alice', 'attendees', 'bob');
+    // A meeting of Alice's whose result and action item are still drafts, Bob an attendee: neither grant may read them, in any table.
+    await seedMeeting(orgA, 'alice', 'attendees', 'bob', false);
     const aliceSeat = await seedSeat(orgA, 'alice', null);
     const bobSeat = await seedSeat(orgA, 'bob', aliceSeat);
     await seedTask(orgA, 'alice', aliceSeat);
@@ -226,6 +232,10 @@ suite("what a member-bound MCP grant reads of a member's own private work (#7647
       const rows = (await rowsOf(personCtx(orgA, users.alice as string), table)).join('\n');
       expect(rows, `alice reads her own row of ${table}`).toContain(tag('alice'));
     }
+    // The drafts exist and their recorder reads them as a person, so the cases below that find none in a member context mean something.
+    for (const table of ['ludy_meetings.meeting_result', 'ludy_meetings.action_item']) {
+      expect((await rowsOf(personCtx(orgA, users.alice as string), table)).join('\n'), `alice reads her own draft in ${table}`).toContain(DRAFT_WORD);
+    }
   });
 
   it("closes the private notes and meetings to a member context unless the catalog lists their table, and never reads another member's row from a listed one", async () => {
@@ -237,7 +247,10 @@ suite("what a member-bound MCP grant reads of a member's own private work (#7647
           expect(rows, `${who} reads a row of ${table}, which the catalog does not list`).toEqual([]);
           continue;
         }
-        for (const row of rows) expect(isOthers(row, who), `${who}'s grant reads a row of another member in ${table}: ${row.slice(0, 120)}`).toBe(false);
+        for (const row of rows) {
+          expect(isOthers(row, who), `${who}'s grant reads a row of another member in ${table}: ${row.slice(0, 120)}`).toBe(false);
+          expect(row, `${who}'s grant reads an unpublished result or item in ${table}`).not.toContain(DRAFT_WORD);
+        }
       }
     }
   });
@@ -251,6 +264,7 @@ suite("what a member-bound MCP grant reads of a member's own private work (#7647
           expect(own.has(row), `${who}'s grant reads a row of ${table} that ${who} does not: ${row.slice(0, 120)}`).toBe(true);
           expect(isOthers(row, who), `${who}'s grant reads a row of another member in ${table}: ${row.slice(0, 120)}`).toBe(false);
           expect(row, `${who}'s grant reads a row of another org in ${table}`).not.toContain(tag('foreign'));
+          expect(row, `${who}'s grant reads an unpublished result or item in ${table}: only published minutes may reach an agent`).not.toContain(DRAFT_WORD);
         }
         // The red team must not pass over an empty table: Alice and Bob each hold rows in every table, so each grant reads one.
         if (who === 'alice' || who === 'bob') expect(rows.some((r) => r.includes(tag(who))), `${who}'s grant reads no row of its own in ${table}`).toBe(true);
@@ -296,7 +310,25 @@ suite("what a member-bound MCP grant reads of a member's own private work (#7647
       expect(rel?.cols, `${table} is an org table`).toContain('org_id');
       expect(['r', 'p'], `${table} is a table (a view has no policy of its own)`).toContain(rel?.kind);
       expect(rel?.rls, `${table} has row security`).toBe(true);
-      if (table === 'ludy_notes.note_meta') expect(rel?.cols, 'the notes metadata table holds these columns and no other').toEqual(NOTE_META_COLUMNS);
+      if (table === 'ludy_notes.note_meta') {
+        expect(rel?.cols, 'the notes metadata table holds these columns and no other').toEqual(NOTE_META_COLUMNS);
+        // The types as well as the names: a text column that could hold a note's body is a title with a cap, tags an array of text (not jsonb), the rest ids, flags and times.
+        const types = (
+          await sqlAdmin<{ column_name: string; data_type: string; udt_name: string }>(
+            `SELECT column_name::text, data_type::text, udt_name::text FROM information_schema.columns WHERE table_schema = 'ludy_notes' AND table_name = 'note_meta'`,
+          )
+        ).rows;
+        const typeOf = (c: string) => types.find((t) => t.column_name === c);
+        for (const c of ['org_id', 'id', 'author_user_id', 'notebook_id']) expect(typeOf(c)?.udt_name, `note_meta.${c} is a uuid`).toBe('uuid');
+        for (const c of ['created_at', 'updated_at', 'archived_at']) expect(typeOf(c)?.data_type, `note_meta.${c} is a timestamptz`).toBe('timestamp with time zone');
+        expect(typeOf('pinned')?.data_type, 'note_meta.pinned is a boolean').toBe('boolean');
+        expect(typeOf('title')?.data_type, 'note_meta.title is text').toBe('text');
+        expect(typeOf('tags')?.udt_name, 'note_meta.tags is an array of text, not jsonb').toBe('_text');
+        const checks = (await sqlAdmin<{ d: string }>(`SELECT pg_get_constraintdef(c.oid) AS d FROM pg_constraint c WHERE c.conrelid = 'ludy_notes.note_meta'::regclass AND c.contype = 'c'`)).rows.map((r) => r.d);
+        const cap = checks.find((d) => /length\(/.test(d) && /title/.test(d));
+        expect(cap, 'note_meta.title has a length cap (a CHECK on length(title))').toBeDefined();
+        expect(Math.max(...((cap ?? '').match(/\d+/g) ?? ['999']).map(Number)), 'the cap on note_meta.title is at most 200 characters, as a note title is').toBeLessThanOrEqual(200);
+      }
       expect(rel?.cols, `${table} holds a note body`).not.toContain('body');
     }
     // The table of the notes themselves, which holds the text, is never listed.

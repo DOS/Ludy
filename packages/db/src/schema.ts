@@ -352,6 +352,12 @@ export type AiRunStatus = (typeof AI_RUN_STATUSES)[number];
 
 export type AiRunTable = Refine<G.KernelAiRunTable, { status: Generated<AiRunStatus> }>;
 
+// How a metered model call ended (ludy_kernel.ai_step, #7279): succeeded; unusable (paid, the answer was not); cut_off (an abort or a deadline settled it); failed (released, counted nothing); refused (the budget refused it).
+export const AI_STEP_OUTCOMES = ['succeeded', 'unusable', 'cut_off', 'failed', 'refused'] as const;
+export type AiStepOutcome = (typeof AI_STEP_OUTCOMES)[number];
+
+export type AiStepTable = Refine<G.KernelAiStepTable, { outcome: AiStepOutcome }>;
+
 export const TASK_STATUSES = ['todo', 'in_progress', 'waiting', 'in_review', 'done', 'cancelled'] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 export const TASK_KINDS = ['general', 'proposal_review', 'escalation', 'delegation'] as const;
@@ -3259,6 +3265,7 @@ type Refined = Tables<{
   'ludy_kernel.agent': AgentTable;
   'ludy_kernel.position': PositionTable;
   'ludy_kernel.ai_run': AiRunTable;
+  'ludy_kernel.ai_step': AiStepTable;
   'ludy_kernel.task': TaskTable;
   'ludy_kernel.task_comment': TaskCommentTable;
   'ludy_kernel.agent_wakeup': AgentWakeupTable;
