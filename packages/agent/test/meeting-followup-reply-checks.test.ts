@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { describe, expect, it } from 'vitest';
+import { checkFollowupReply } from '../src/member-vy/index.ts';
+import { confirmationOffItem } from '../src/member-vy/meeting-followup-reply-checks.ts';
+
+const reply = (text: string) => [{ address: 'khach@example.test', receivedAt: '2026-12-03T10:00:00.000Z', text }];
+const confirm = (item: { title: string; who: string; when: string }, text: string, quote: string) =>
+  checkFollowupReply(JSON.stringify({ items: [{ n: 1, status: 'confirmed', r: 1, quote }] }), [item], reply(text));
+
+const contract = { title: 'Gửi hợp đồng bản cuối', who: 'Lan', when: 'thứ Sáu' };
+const price = { title: 'Chốt giá lô đầu 10 triệu', who: 'Minh', when: '' };
+const appendix = { title: 'Cập nhật phụ lục giá', who: 'Hà', when: '20/12' };
+
+describe('a confirmed badge is checked against its item (#7190)', () => {
+  it('turns the four scenarios of the issue into no_word', () => {
+    // A negation the quote left out.
+    expect(confirm(contract, 'Không đồng ý với thứ Sáu', 'đồng ý với thứ Sáu')).toEqual({
+      items: [{ n: 1, status: 'no_word', r: null, quote: null }],
+      dropped: 1,
+    });
+    // Another amount than the item's.
+    expect(confirm(price, 'Bên anh chốt 8 triệu cho lô đầu nhé.', 'chốt 8 triệu cho lô đầu').items[0]).toEqual({ n: 1, status: 'no_word', r: null, quote: null });
+    // Another date than the item's.
+    expect(confirm(appendix, '25/12 thì được nhé anh.', '25/12 thì được').items[0]).toEqual({ n: 1, status: 'no_word', r: null, quote: null });
+    // A bare thanks.
+    expect(confirm(contract, 'Cảm ơn anh. Em sẽ báo lại.', 'Cảm ơn anh').items[0]).toEqual({ n: 1, status: 'no_word', r: null, quote: null });
+  });
+
+  it('keeps a confirmation that agrees with its item', () => {
+    expect(confirm(price, 'Giá lô đầu 10 triệu thì được, anh cứ làm.', 'Giá lô đầu 10 triệu thì được').items[0]).toMatchObject({ status: 'confirmed' });
+    expect(confirm(appendix, 'Phụ lục giá ngày 20/12 thì được.', 'Phụ lục giá ngày 20/12 thì được').items[0]).toMatchObject({ status: 'confirmed' });
+    expect(confirm(contract, 'Hợp đồng bản cuối OK rồi, gửi qua để ký nhé.', 'Hợp đồng bản cuối OK rồi').items[0]).toMatchObject({ status: 'confirmed' });
+    expect(confirm(contract, 'Đồng ý với thứ Sáu nhé.', 'Đồng ý với thứ Sáu').items[0]).toMatchObject({ status: 'confirmed' });
+    // A thanks that also answers the item is more than a thanks.
+    expect(confirm(contract, 'Cảm ơn anh, hợp đồng bản cuối OK.', 'Cảm ơn anh, hợp đồng bản cuối OK').items[0]).toMatchObject({ status: 'confirmed' });
+  });
+
+  it('never touches a disputed badge', () => {
+    const out = checkFollowupReply(
+      JSON.stringify({ items: [{ n: 1, status: 'disputed', r: 1, quote: 'chốt 8 triệu' }] }),
+      [price],
+      reply('Bên anh chốt 8 triệu thôi.'),
+    );
+    expect(out.items[0]).toMatchObject({ status: 'disputed', quote: 'chốt 8 triệu' });
+    expect(out.dropped).toBe(0);
+  });
+
+  it('reads the sentence of the quote, so a figure outside the quote still counts', () => {
+    expect(confirmationOffItem(price, 'Đồng ý nhé, chốt 8 triệu.', 'Đồng ý nhé')).toBe(true);
+    expect(confirmationOffItem(price, 'Đồng ý nhé. Chốt 8 triệu cho lô sau.', 'Đồng ý nhé')).toBe(false);
+  });
+
+  it('refuses a quote that starts right after a negation word, in either language', () => {
+    expect(confirmationOffItem(contract, 'Chưa, đồng ý với thứ Sáu thì khó.', 'đồng ý với thứ Sáu')).toBe(true);
+    // A clause of the sentence that the quote leaves out holds the negation.
+    expect(confirmationOffItem(contract, 'We do not agree, the Friday date is fine for the contract.', 'the Friday date is fine for the contract')).toBe(true);
+    expect(confirmationOffItem({ title: 'Send the final contract', who: 'Lan', when: 'Friday' }, "We can't agree to Friday.", 'agree to Friday')).toBe(true);
+  });
+
+  it('does not take a figure of the quote that is the item as a contradiction, and keeps a no-figure item open', () => {
+    expect(confirmationOffItem({ title: 'Giao 5 thùng', who: 'Lan', when: '' }, 'Giao 5 thùng, thanh toán 3 triệu.', 'Giao 5 thùng')).toBe(false);
+    expect(confirmationOffItem(contract, 'Thứ Sáu thì được.', 'Thứ Sáu thì được')).toBe(false);
+    expect(confirmationOffItem(contract, 'Thứ Hai thì được.', 'Thứ Hai thì được')).toBe(true);
+  });
+});
