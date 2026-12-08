@@ -66,7 +66,7 @@ type MailStampKind = 'stamped' | 'legacy' | 'purged';
 
 // What a sent follow-up mail carried as its items stood at the send (#7191, #7508): item id -> the fingerprint of its words written into the payload.
 // A mail whose payload a retention purge dropped is 'purged' and says nothing; a pre-stamp mail whose payload still exists without `stamp` is 'legacy'; a stamped mail is 'stamped'.
-function parseMailStamp(payload: unknown): { stampKind: MailStampKind; stamp: ReadonlyMap<string, string> } {
+function readFollowupStamp(payload: unknown): { stampKind: MailStampKind; stamp: ReadonlyMap<string, string> } {
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
     return { stampKind: 'purged', stamp: new Map() };
   }
@@ -141,7 +141,7 @@ async function loadFollowupMailAndIdentities(
                 provider: m.provider,
                 provider_message_id: m.provider_message_id,
                 created_at: m.created_at,
-                ...parseMailStamp(m.payload),
+                ...readFollowupStamp(m.payload),
               },
             ],
       )
