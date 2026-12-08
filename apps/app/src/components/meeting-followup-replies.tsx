@@ -5,7 +5,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
-import { FOLLOWUP_REPLY_ITEMS_MAX, type FollowupReplies, type FollowupReplyCheckAnswer, type FollowupReplyStatus } from '@ludy/kernel-contract';
+import { FOLLOWUP_REPLY_ITEMS_MAX, FOLLOWUP_REPLY_MESSAGE_CHARS_MAX, type FollowupReplies, type FollowupReplyCheckAnswer, type FollowupReplyStatus } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { AiActionButton } from './ai-action-button.tsx';
 import { conversationInboxInstalled } from './task-conversation-link.tsx';
@@ -59,6 +59,11 @@ function CutNotes({ answer }: { answer: FollowupReplyCheckAnswer }) {
       {answer.mailsCut !== undefined && (
         <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-mails-cut">
           {t('vy.cutMails', { count: answer.mailsCut })}
+        </p>
+      )}
+      {answer.repliesClipped !== undefined && (
+        <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-replies-clipped">
+          {t('vy.repliesClipped', { count: answer.repliesClipped, max: String(FOLLOWUP_REPLY_MESSAGE_CHARS_MAX) })}
         </p>
       )}
     </>

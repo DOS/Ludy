@@ -177,9 +177,12 @@ describe('runMeetingFollowupReply carries the clipped mark of a reply to the che
     const whole = await answerFor(false);
     expect(whole.items).toMatchObject([{ status: 'confirmed', quote: OK_LINE }]);
     expect(whole.dropped).toBe(0);
+    expect(whole.repliesClipped).toBeUndefined();
 
     const cut = await answerFor(true);
     expect(cut.items).toMatchObject([{ status: 'no_word', quote: null, address: null }]);
     expect(cut.dropped).toBe(1);
+    // The answer says how many replies were cut, so the panel can say a retraction after the cut is not seen (#7634).
+    expect(cut.repliesClipped).toBe(1);
   });
 });

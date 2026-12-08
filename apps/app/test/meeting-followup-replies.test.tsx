@@ -284,6 +284,29 @@ describe('MeetingFollowupReplies', () => {
     expect(enHtml).toContain('first 1,500 characters');
   });
 
+  // #7634: a reply read only to its first 1,500 characters is said on the panel, with the results and with "nothing to check".
+  it('says how many replies were read only in part, and nothing when none was', () => {
+    const status = { replyStatus: { meetingId: MEETING, enabled: true, reason: null } } as const;
+    const answer = (extra: Partial<FollowupReplyCheckAnswer>): FollowupReplyCheckAnswer => ({
+      state: 'checked',
+      errorCode: null,
+      dropped: 0,
+      items: [{ itemId: '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a03', title: 'Confirm price appendix', status: 'no_word', quote: null, address: null, conversationId: null, repliedAt: null }],
+      ...extra,
+    });
+    const one = panel(ONE_REPLY, 'en', { ...status, vyAnswer: answer({ repliesClipped: 1 }) });
+    expect(one).toContain('followup-replies-vy-replies-clipped');
+    expect(one).toContain('1 reply was read only to its first 1500 characters');
+    const many = panel(ONE_REPLY, 'en', { ...status, vyAnswer: answer({ repliesClipped: 3 }) });
+    expect(many).toContain('3 replies were read only to their first 1500 characters');
+    const vi = panel(ONE_REPLY, 'vi', { ...status, vyAnswer: answer({ repliesClipped: 2 }) });
+    expect(vi).toContain('2 thư chỉ được đọc 1500 ký tự đầu');
+    expect(vi).not.toMatch(/[–—]/);
+    const none = panel(ONE_REPLY, 'en', { ...status, vyAnswer: { state: 'none', errorCode: null, items: [], dropped: 0, repliesClipped: 1 } });
+    expect(none).toContain('followup-replies-vy-replies-clipped');
+    expect(panel(ONE_REPLY, 'en', { ...status, vyAnswer: answer({}) })).not.toContain('followup-replies-vy-replies-clipped');
+  });
+
   // #7511: "nothing to check" must not hide that the caps left something out.
   it('says what the caps left out also when there is nothing to check (#7511)', () => {
     const none: FollowupReplyCheckAnswer = { state: 'none', errorCode: null, items: [], dropped: 0, itemsCut: 2, repliesCut: 1, mailsCut: 3 };
