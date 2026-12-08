@@ -49,6 +49,32 @@ describe('checkFollowupReply (#6299)', () => {
     ]);
   });
 
+  it('never lets a confirmation rest on a reply that was cut short, and keeps a dispute and an unclipped reply (#7623)', () => {
+    const thread = [
+      { address: 'khach@example.test', receivedAt: '2026-12-03T10:00:00.000Z', text: 'Mục hợp đồng bản cuối OK rồi, gửi qua để ký nhé.', clipped: true },
+      { address: 'khac@example.test', receivedAt: '2026-12-03T12:00:00.000Z', text: 'Lịch giao hàng đợt 1 OK nhé.' },
+      { address: 'khach3@example.test', receivedAt: '2026-12-03T13:00:00.000Z', text: 'Phụ lục giá thì chưa được, dời sang 20/12 giúp anh.', clipped: true },
+    ];
+    const out = checkFollowupReply(
+      JSON.stringify({
+        items: [
+          { n: 1, status: 'confirmed', r: 1, quote: 'Mục hợp đồng bản cuối OK rồi, gửi qua để ký nhé.' },
+          { n: 2, status: 'confirmed', r: 2, quote: 'Lịch giao hàng đợt 1 OK nhé.' },
+          { n: 3, status: 'disputed', r: 3, quote: 'chưa được, dời sang 20/12' },
+        ],
+      }),
+      items,
+      thread,
+    );
+    // Item 1 rests on a clipped reply, so a retraction after the cut would not be seen: no_word. The unclipped confirmation and the dispute from a clipped reply stand.
+    expect(out.dropped).toBe(1);
+    expect(out.items).toEqual([
+      { n: 1, status: 'no_word', r: null, quote: null },
+      { n: 2, status: 'confirmed', r: 2, quote: 'Lịch giao hàng đợt 1 OK nhé.' },
+      { n: 3, status: 'disputed', r: 3, quote: 'chưa được, dời sang 20/12' },
+    ]);
+  });
+
   it('does not let an older OK stand when a newer reply from the same address exists, and keeps the newest one (#7191)', () => {
     const thread = [
       { address: 'khach@example.test', receivedAt: '2026-12-04T09:00:00.000Z', text: 'Xin lỗi, mục hợp đồng bản cuối chưa duyệt được, anh rút lại lời đồng ý hôm qua.' },
