@@ -167,8 +167,11 @@ suite('the minutes link for people outside the org (#4822)', () => {
     const link = await makeLink(id);
     const page = await view(link.token);
     expect(page).toMatchObject({ title: 'Họp với Công ty A', summary: 'Tóm tắt đã xuất bản', decisions: ['Chốt giá', 'Gửi hợp đồng'], orgName: 'Công ty Chia Sẻ' });
-    expect(page?.actionItems).toEqual([{ text: 'Gửi báo giá', owner: 'Lan', due: 'thứ sáu' }]);
+    // An item is its text and its due day: the owner's name ('Lan', who_drafted of the published item) does not reach a person outside the org (#7415).
+    expect(page?.actionItems).toEqual([{ text: 'Gửi báo giá', due: 'thứ sáu' }]);
     const text = JSON.stringify(page);
+    expect(text).not.toContain('Lan');
+    expect(text).not.toContain('owner');
     expect(text).not.toContain('BÍ MẬT');
     await view(link.token);
     const row = await sqlAdmin<{ views: number; first_viewed_at: Date | null }>('SELECT views, first_viewed_at FROM ludy_meetings.minutes_link WHERE org_id = $1 AND id = $2', [orgId, link.linkId]);

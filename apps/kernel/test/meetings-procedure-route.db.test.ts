@@ -338,6 +338,40 @@ suite('the recorder\'s Vy procedure route and save (#5888)', () => {
     expect(await notesOf(meetingId)).toEqual([]);
   });
 
+  it('gives the rate ticket back when no model call is made: a transcript too long to send and a refusal before the run starts, so the next click is not turned away (#7382)', async () => {
+    // One draft a minute for this member: a click that kept its ticket would turn the next click away as busy.
+    const budget = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 100 });
+    const big = await seedMeeting('recorder', Array.from({ length: 100 }, (_, i): [number, number, string] => [i * 10, i * 10 + 5, 'x'.repeat(700)]));
+    const runsBefore = (await runs()).length;
+    expect(await ask('recorder', big, { budget })).toMatchObject({ errorCode: 'PROCEDURE_TOO_LONG' });
+    expect(modelCalls).toBe(0);
+    // Refused before a run exists (#7382): no failed run row, and the recording's audio is not locked by a click that made nothing.
+    expect((await runs()).length).toBe(runsBefore);
+    expect((await sqlAdmin<{ audio_used_at: string | null }>(`SELECT audio_used_at FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2`, [orgId, big])).rows[0]?.audio_used_at).toBeNull();
+    const fine = await seedMeeting('recorder');
+    // A kill switch refuses before the run starts, and the ticket comes back as well.
+    await sqlAdmin(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'org', '*', $2)`, [orgId, users.owner]);
+    try {
+      expect(await ask('recorder', fine, { budget })).toMatchObject({ errorCode: 'AI_BUDGET_EXHAUSTED' });
+    } finally {
+      await sqlAdmin(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1`, [orgId, users.owner]);
+    }
+    expect(modelCalls).toBe(0);
+    // The same budget still lets one draft through (it would be refused as busy with the ticket spent), and that one asks the model.
+    expect(await refuses(ask('recorder', fine, { budget }))).toBeNull();
+    expect(modelCalls).toBe(1);
+  });
+
+  it('still refuses a meeting with no lines with the start command\'s own code and gives the ticket back (#7382)', async () => {
+    const budget = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 100 });
+    const empty = await seedMeeting('recorder', []);
+    // The size check before the start reads the lines first; no lines is the start command's to refuse, as before, and the ticket goes back.
+    expect(await refuses(ask('recorder', empty, { budget }))).toBe('TRANSCRIPT_EMPTY');
+    const fine = await seedMeeting('recorder');
+    expect(await refuses(ask('recorder', fine, { budget }))).toBeNull();
+    expect(modelCalls).toBe(1);
+  });
+
   it('status reflects model, meter, deployment switch, vy.use, kill switches and budget (#7380)', async () => {
     const meetingId = await seedMeeting('recorder');
     expect(await procedureStatusOf(deps(), orgId, asUser('recorder'), meetingId)).toEqual({ meetingId, enabled: true, reason: null });

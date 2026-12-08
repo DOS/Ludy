@@ -61,6 +61,7 @@ import {
 } from './automations.ts';
 export type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource };
 import {
+  projectGoalAiCheckinSource,
   projectGoalCommands,
   projectGoalCreate,
   projectGoalDelete,
@@ -71,6 +72,7 @@ import {
   projectGoalUpdate,
   projectsSettingsGet,
   projectsSettingsGoalsToggle,
+  type ProjectGoalAiCheckinSource,
 } from './goals.ts';
 import {
   projectMilestoneCommands,
@@ -468,6 +470,7 @@ export {
   projectMilestoneDelete,
   projectMilestoneList,
   projectMilestoneUpdate,
+  projectGoalAiCheckinSource,
   projectGoalCreate,
   projectGoalDelete,
   projectGoalLink,
@@ -476,6 +479,7 @@ export {
   projectGoalUpdate,
   projectsSettingsGet,
   projectsSettingsGoalsToggle,
+  type ProjectGoalAiCheckinSource,
   projectIssueTemplateCreate,
   projectIssueTemplateDelete,
   projectIssueTemplateList,

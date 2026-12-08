@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Who did the talking in a meeting (#4765, reused by L26 sales insights #4920): each speaker's talk time and share of it, turns and longest monologue, worked out in code from the transcript
+// Who did the talking in a meeting (#4765; the web page is its only reader today): each speaker's talk time and share of it, turns and longest monologue, worked out in code from the transcript
 // lines (speaker label, start and end seconds). Overlapping lines of one speaker are counted once; a line with no text or no length counts for nothing.
 
 export interface TalkLine {
