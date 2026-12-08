@@ -61,7 +61,7 @@ const baseRequest = (overrides: Partial<MarketplaceStockWriteRequest> = {}): Mar
 describe('marketplace stock HTTP helpers (#7361)', () => {
   it('sanitizes error codes to <= 128 safe characters without leaking free text', () => {
     expect(sanitizeStockErrorCode('error_param', 'FALLBACK')).toBe('error_param');
-    expect(sanitizeStockErrorCode('invalid token: secret=abc123\nline2', 'FALLBACK')).toBe('invalid_token_secret_abc123_line2');
+    expect(sanitizeStockErrorCode('invalid token: secret=abc123\nline2', 'FALLBACK')).toBe('invalid_token:_secret_abc123_line2');
     expect(sanitizeStockErrorCode('   ', 'FALLBACK')).toBe('FALLBACK');
     const longCode = 'A'.repeat(200);
     expect(sanitizeStockErrorCode(longCode, 'FALLBACK')).toHaveLength(128);

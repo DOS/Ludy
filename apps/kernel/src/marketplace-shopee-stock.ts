@@ -60,7 +60,7 @@ export function createShopeeStockWriter(options: ShopeeStockWriterOptions = {}):
         return { outcome: 'failed', errorCode: 'INVALID_PLATFORM_SKU_ID' };
       }
 
-      const locationId = req.platformWarehouseId !== null ? req.platformWarehouseId.trim() : null;
+      const locationId = req.platformWarehouseId?.trim() ?? null;
       if (locationId !== null && locationId.length > 0 && !SAFE_LOCATION_ID_RE.test(locationId)) {
         return { outcome: 'failed', errorCode: 'INVALID_PLATFORM_WAREHOUSE_ID' };
       }

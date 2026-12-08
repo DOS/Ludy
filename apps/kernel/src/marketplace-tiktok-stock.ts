@@ -57,7 +57,7 @@ export function createTiktokStockWriter(options: TiktokStockWriterOptions = {}):
         return { outcome: 'failed', errorCode: 'INVALID_PLATFORM_SKU_ID' };
       }
 
-      const warehouseId = req.platformWarehouseId !== null ? req.platformWarehouseId.trim() : null;
+      const warehouseId = req.platformWarehouseId?.trim() ?? null;
       if (warehouseId !== null && warehouseId.length > 0 && !SAFE_PATH_ID_RE.test(warehouseId)) {
         return { outcome: 'failed', errorCode: 'INVALID_PLATFORM_WAREHOUSE_ID' };
       }

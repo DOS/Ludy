@@ -67,7 +67,7 @@ export function createLazadaStockWriter(options: LazadaStockWriterOptions = {}):
         return { outcome: 'failed', errorCode: 'INVALID_PLATFORM_SKU_ID' };
       }
 
-      const sellerSku = req.sellerSku !== null ? req.sellerSku.trim() : null;
+      const sellerSku = req.sellerSku?.trim() ?? null;
       if (sellerSku !== null && (sellerSku.length > 128 || hasControlChar(sellerSku))) {
         return { outcome: 'failed', errorCode: 'INVALID_SELLER_SKU' };
       }

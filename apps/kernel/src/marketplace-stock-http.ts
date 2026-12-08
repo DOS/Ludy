@@ -4,7 +4,7 @@
 // Strictly enforces HTTPS, allowlisted host, zero redirects, bounded response size, and fail-closed fate
 // classification: timeouts, 5xx, network errors, redirects, malformed 2xx JSON, and exhausted 429 retries
 // always end as `ambiguous` and are NEVER blindly retried after the platform may have accepted the write.
-import type { MarketplaceStockWriter } from '@ludy/mod-finance';
+import type { MarketplaceStockWriteOutcome, MarketplaceStockWriteRequest, MarketplaceStockWriter } from '@ludy/mod-finance';
 import { readCappedAnswer, type Fetch } from './marketplace-adapter-kit.ts';
 import { resolvePartnerSecret, type PartnerApp } from './marketplace-partner-app.ts';
 
@@ -97,13 +97,13 @@ export async function executeStockWriteHttp(options: StockHttpOptions, buildRequ
     }
 
     if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
-      await response.body?.cancel().catch(() => undefined);
+      await response.body?.cancel?.().catch(() => undefined);
       return { kind: 'ambiguous', errorCode: 'REDIRECT_REFUSED' };
     }
 
     if (response.status === 429) {
       const retryAfterHeader = response.headers.get('retry-after');
-      await response.body?.cancel().catch(() => undefined);
+      await response.body?.cancel?.().catch(() => undefined);
       if (attempt < maxRetries) {
         const retryAfterMs = parseRetryAfterMs(retryAfterHeader, now().getTime());
         const backoffMs = Math.min(STOCK_WRITE_MAX_RETRY_AFTER_MS, STOCK_WRITE_BASE_BACKOFF_MS * 2 ** attempt);
@@ -114,7 +114,7 @@ export async function executeStockWriteHttp(options: StockHttpOptions, buildRequ
     }
 
     if (response.status >= 500) {
-      await response.body?.cancel().catch(() => undefined);
+      await response.body?.cancel?.().catch(() => undefined);
       return { kind: 'ambiguous', errorCode: `HTTP_${response.status}` };
     }
 
@@ -155,7 +155,7 @@ export function withPartnerAppStockWriter(writer: MarketplaceStockWriter, app: P
     id: writer.id,
     offline: writer.offline,
     minSpacingMs: writer.minSpacingMs,
-    async updateStock(credential, req) {
+    async updateStock(credential: string, req: MarketplaceStockWriteRequest): Promise<MarketplaceStockWriteOutcome> {
       const resolved = resolvePartnerSecret(credential, app);
       if ('problem' in resolved) {
         return { outcome: 'failed', errorCode: resolved.problem };
