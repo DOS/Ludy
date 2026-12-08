@@ -494,9 +494,11 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
     const live = await save({ sourceMeetingId: otherMeetingId });
     for (let pass = 0; pass < 2; pass += 1) {
       await exec('member', 'projects.portal.update.save_draft', { portalLinkId: link.link.id, updateId: live.update.id, title: MARK, bodyMd: 'Nội dung CANARY-HOP-XOA lấy từ cuộc họp.', aiAssisted: true });
-      expect(byId(await rows(), live.update.id).source_meeting_id).toBe(otherMeetingId);
+      const linked = await sqlAdmin<{ source_meeting_id: string | null }>('SELECT source_meeting_id FROM ludy_projects.portal_update WHERE org_id = $1 AND id = $2', [orgId, live.update.id]);
+      expect(linked.rows[0]?.source_meeting_id).toBe(otherMeetingId);
     }
   });
+
   it('a draft cannot be linked to a meeting its writer cannot read: a deleted meeting, another member\'s private meeting and an unknown id are refused, an own or org-wide meeting is accepted (#7203)', async () => {
     const proj = await exec<{ projectId: string }>('member', 'projects.project.create', { name: 'Dự án Liên kết Họp', visibility: 'org' });
     const link = await createPortalLink('member', proj.projectId, 'Cổng liên kết họp');

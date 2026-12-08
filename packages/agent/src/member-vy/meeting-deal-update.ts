@@ -2,7 +2,8 @@
 // The recorder's Vy proposing the update of a deal after a meeting linked to it (#4766, ADR-0049 stage A): one next step and one short note, from the published summary, decisions and
 // action items. One call through the member-Vy ports with nonce-fenced untrusted data blocks, then code decides what shows:
 //  - the answer must be exactly {"nextStep": {"text": string, "item": number|null}|null, "note": string|null}; anything else is refused whole;
-//  - the DATE of the next step is never the model's: it is the parsed date of the numbered action item the model points at ("item"), so a date shows only when the meeting itself wrote one;
+//  - the DATE of the next step is never the model's: it is the parsed date of the numbered action item the model points at ("item"), so a date shows only when the meeting itself wrote one, and only when the step
+//    is about that item (it shares the key words of the item's title, #7185: otherwise the step keeps its text and loses the date);
 //  - each text is cleaned (invisible, bidi and control characters out), kept to its length, and held to the checks the follow-up note has (no link, address, phone or long digit run, no
 //    figure, date or currency the minutes do not write) and to the checks the summary and translation features have (#7184): no name the minutes do not hold (the example name in the
 //    prompt included), no date with day and month swapped, no weekday, relative day or number in words the minutes do not write, and, for the note, no negation turned around; and its amounts
@@ -18,6 +19,7 @@ import { swappedDateGuard } from '../meeting-translation-dates.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { negationFlippedAgainst } from '../translation-negation.ts';
 import { amountPairingGuard } from './amount-pairing.ts';
+import { stepTiesToItem } from './meeting-deal-update-step.ts';
 import { FollowupNoteError, assertGroundedPlainText, cleanFollowupNoteBody } from './meeting-followup-note.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -62,7 +64,8 @@ export interface MeetingDealUpdateInput {
 }
 
 export interface DealUpdateProposal {
-  nextStep: { text: string; dueOn: string | null; itemNumber: number | null } | null;
+  // `dueItemTitle` is the title of the action item the date comes from (the card shows it beside the date), null when there is no date.
+  nextStep: { text: string; dueOn: string | null; itemNumber: number | null; dueItemTitle: string | null } | null;
   note: string | null;
   // How many of the two parts the checks dropped (0 to 2).
   dropped: number;
@@ -180,8 +183,10 @@ export function checkDealUpdate(raw: string, input: Pick<MeetingDealUpdateInput,
     // A number that is not on the list drops the step: it points at nothing the meeting wrote.
     if (text === null || (typeof item === 'number' && picked === undefined)) dropped += 1;
     else {
-      const dueOn = picked?.whenDate !== null && picked?.whenDate !== undefined && DAY.test(picked.whenDate) ? picked.whenDate : null;
-      nextStep = { text, dueOn, itemNumber: typeof item === 'number' ? item : null };
+      // The date is the item's only when the step is about that item (#7185): a step that names one job and cites another loses the date and names no item.
+      const tied = typeof item === 'number' && stepTiesToItem(text, input.facts.items, item - 1);
+      const dueOn = tied && picked?.whenDate !== null && picked?.whenDate !== undefined && DAY.test(picked.whenDate) ? picked.whenDate : null;
+      nextStep = { text, dueOn, itemNumber: tied && typeof item === 'number' ? item : null, dueItemTitle: dueOn === null || picked === undefined ? null : picked.title };
     }
   }
 

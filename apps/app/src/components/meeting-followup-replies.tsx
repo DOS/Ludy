@@ -136,6 +136,12 @@ function FollowupRepliesList({
         </p>
       )}
 
+      {replied > 0 && (replyStatus?.reason === 'forbidden' || replyStatus?.reason === 'paused' || replyStatus?.reason === 'budget') && (
+        <p className="text-xs text-muted-foreground" role="status" data-testid="followup-replies-vy-unavailable">
+          {t(`vy.unavailable.${replyStatus.reason}`)}
+        </p>
+      )}
+
       {replied > 0 && replyStatus?.enabled && (
         <div className="space-y-2 pt-2" data-testid="followup-replies-vy">
           <AiActionButton

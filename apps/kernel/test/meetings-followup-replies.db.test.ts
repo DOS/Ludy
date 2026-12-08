@@ -441,6 +441,27 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
       await runtime.execute('kernel.conversation.auto_draft_set', { autoDraft: true }, { actor: asUser('owner'), orgId });
     }
 
+    // A kill switch of the org stops the button as it stops the click (#7197): the status says so before reply_start would refuse.
+    const [engaged] = await sql<{ id: string }>('INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, $2, $3, $4) RETURNING id', [orgId, 'org', '*', users.owner]);
+    try {
+      expect(await runtime.query<FollowupReplyStatus>('meetings.followup.reply_status', { meetingId: m }, { actor: asUser('recorder'), orgId })).toEqual({
+        meetingId: m,
+        enabled: false,
+        reason: 'paused',
+      });
+      // And the runner says what the status says (#7197): a stop answers AI_STOPPED, with no call made.
+      const stopped = replyRunner(() => '{}');
+      expect(await runMeetingFollowupReply(stopped.deps, orgId, asUser('recorder'), m)).toMatchObject({ state: 'failed', errorCode: 'AI_STOPPED' });
+      expect(stopped.calls()).toBe(0);
+    } finally {
+      await sql('UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = engaged_by WHERE org_id = $1 AND id = $2', [orgId, engaged?.id]);
+    }
+    expect(await runtime.query<FollowupReplyStatus>('meetings.followup.reply_status', { meetingId: m }, { actor: asUser('recorder'), orgId })).toEqual({
+      meetingId: m,
+      enabled: true,
+      reason: null,
+    });
+
     expect(await refuses(runtime.query('meetings.followup.reply_facts', { meetingId: m }, { actor: asUser('other'), orgId }))).toBe('FORBIDDEN');
     expect(await refuses(runtime.query('meetings.followup.reply_facts', { meetingId: m }, { actor: asUser('viewer'), orgId }))).toBe('FORBIDDEN');
     expect(await refuses(runtime.execute('meetings.followup.reply_start', { meetingId: m }, { actor: asUser('other'), orgId }))).toBe('FORBIDDEN');
