@@ -21,7 +21,8 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { DataTable, Empty, ErrorText, TableSkeleton } from './ui.tsx';
+import { DateInput, hasInvalidDate } from './date-input.tsx';
+import { DataTable, Empty, ErrorText, LoadError, TableSkeleton } from './ui.tsx';
 
 const NUM = 'text-right tabular-nums';
 const POSITIVE_QTY_RE = /^(?:0|[1-9][0-9]{0,13})(?:\.[0-9]{1,6})?$/;
@@ -334,7 +335,7 @@ export function StockTransfersSection({
         {suggestions.isPending ? (
           <p className="mt-2 text-sm text-subtle-foreground">...</p>
         ) : suggestions.error ? (
-          <ErrorText>{errorMessage(suggestions.error)}</ErrorText>
+          <LoadError error={suggestions.error} refetch={suggestions.refetch} isFetching={suggestions.isFetching} />
         ) : suggestData ? (
           <>
             <p className="mt-2 text-sm text-foreground">{suggestData.explanation}</p>
@@ -397,13 +398,7 @@ export function StockTransfersSection({
             </div>
             <div className="space-y-1">
               <Label htmlFor="stock-transfer-date">{t('date')}</Label>
-              <Input
-                id="stock-transfer-date"
-                className="min-h-11"
-                type="date"
-                value={transferDate}
-                onChange={(e) => setTransferDate(e.target.value)}
-              />
+              <DateInput id="stock-transfer-date" inputClassName="min-h-11" className="w-44" value={transferDate} onChange={setTransferDate} />
             </div>
             <div className="space-y-1">
               <Label htmlFor="stock-transfer-from">{t('fromWarehouse')}</Label>
@@ -558,7 +553,13 @@ export function StockTransfersSection({
               className="min-h-11"
               loading={createDraft.isPending}
               disabled={!formReady || createDraft.isPending}
-              onClick={() =>
+              onClick={(event) => {
+                // Not a form: a half-typed day would otherwise be sent as the last whole one, so the block is asked first.
+                const block = event.currentTarget.closest('[data-testid="stock-transfer-form"]');
+                if (block && hasInvalidDate(block)) {
+                  document.getElementById('stock-transfer-date')?.focus();
+                  return;
+                }
                 createDraft.mutate({
                   ...(legalEntityId ? { legalEntityId } : {}),
                   ...(transferNo.trim() ? { transferNo: transferNo.trim() } : {}),
@@ -571,8 +572,8 @@ export function StockTransfersSection({
                     quantity: l.quantity.trim(),
                     ...(l.lotId ? { lotId: l.lotId } : {}),
                   })),
-                })
-              }
+                });
+              }}
               data-testid="stock-transfer-save"
             >
               {t('saveDraft')}
@@ -589,7 +590,7 @@ export function StockTransfersSection({
       {transfers.isPending ? (
         <TableSkeleton columns={6} />
       ) : transfers.error ? (
-        <ErrorText>{errorMessage(transfers.error)}</ErrorText>
+        <LoadError error={transfers.error} refetch={transfers.refetch} isFetching={transfers.isFetching} />
       ) : list.length === 0 ? (
         <Empty title={t('empty')} />
       ) : (
