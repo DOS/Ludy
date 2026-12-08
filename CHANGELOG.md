@@ -2,6 +2,14 @@
 
 What changed in each release that reaches the pilot. A release is a `v*` tag of `main`, deployed by `.github/workflows/deploy.yml`; how to cut one is in [docs/product-owner-config.md](docs/product-owner-config.md) ("Branches, environments and gates"). Pull request numbers link the detail. Releases `v0.3.5` through `v0.3.12` were published on GitHub Releases with per-PR Vietnamese release notes; the summary below covers the cumulative changes from `v0.3.12` through `v0.3.13` (227 non-merge commits, 92 migrations).
 
+## v0.3.31 (2026-12-08)
+
+Promotion from `dev` to `main` across Batches 18a, 18b-1, and 18b-2 (#7209, #7238, #7243; 24 non-merge commits since `v0.3.30`, 7 migrations `20270510050000` through `20270510070200`).
+
+- **Ludy Engage & Ads Hardening** (#7221, #7209; Closes #6539, #6817, #6818): locks the draft row with `.forUpdate()` and guards `revision === 1` in `ads.autoboost.prepare_approval` to close the concurrent over-cap TOCTOU window (#7221), alongside Engage proposal outcome wakes (`#6817`), Dy/Uy wake wave 2 (`#6818`), and over-cap auto-boost approval Inbox items (`#6539`).
+- **Finance Multi-Warehouse & Inter-Warehouse Transfers** (#7137, #7165, #7170; Refs #7040, #7041, #2525): adds multiple warehouses, per-warehouse stock reports (`20270510050000_ludy_finance_stock_warehouse.sql`), inter-warehouse stock transfers, and Ly rebalancing suggestions (`20270510070000_ludy_finance_stock_transfer.sql`).
+- **Meetings Bot RTMS, AI Translation/Summary Guards & Projects Automations** (#7111, #7119, #7142, #7146, #7149, #7161, #7163, #7166, #7169, #7171, #7174, #7182, #7198, #7200, #7202, #7205, #7097, #7115, #7131, #7211): ships RTMS doorbell launch/end definers and egress/chunk hardening, strict numeric/negation/date/name refusal guards across Meetings translations and summaries, Projects automation rules triggered by published meeting minutes, HR Stage 15 Step 0 invariant pre-registration, and the Wave 15D OKR plan.
+
 ## v0.3.28 (2026-12-08)
 
 Promotion from `dev` to `main` for Batch 17 (#7120; 14 non-merge commits since `v0.3.27`, 1 additive migration `20270509080000_ludy_finance_stock_costing.sql`).
