@@ -58,6 +58,9 @@ describe('nextMeetingWordIn', () => {
       'phù hợp khách hàng',
       'phu hop voi ngan sach',
       'Mua hộp để quà',
+      'Giao bản vẽ cho khách',
+      'Giao bàn ghế mới',
+      'Giao bán hàng cho đại lý',
       'Hợp lại hai bảng',
       'hop luc voi doi tac',
       'hop de thong nhat',
@@ -86,6 +89,15 @@ describe('nextMeetingWordIn', () => {
 describe('nextMeetingCandidates', () => {
   const today = '2026-12-03';
 
+  it('reads "giao ban" as a meeting however it is cased, spaced or hyphenated, and not "giao bản", "giao bàn" or "giao bán" (#7564)', () => {
+    for (const text of ['Giao ban', 'GIAO BAN đầu tuần', 'giao-ban tuần', 'Giao  ban\u00a0sáng thứ Hai', 'Giao ban tuần sau', 'giao ban']) expect(nextMeetingWordIn(text), text).toBe(true);
+    // The same words as NFD text keep their accents apart.
+    for (const text of ['Giao ba\u0309n ve\u0303 cho khách', 'Giao ba\u0300n ghế', 'Giao ba\u0301n hàng']) expect(nextMeetingWordIn(text), text).toBe(false);
+    // A text typed with no accents at all cannot be told apart and is read as the meeting, as "hop lai" is.
+    expect(nextMeetingWordIn('giao ban ve cho khach')).toBe(true);
+    expect(nextMeetingCandidates([item('Giao bản vẽ cho khách', '2026-12-09'), item('Giao bàn ghế', '2026-12-09')], today)).toEqual([]);
+  });
+
   it('proposes the whenDate of an item that names a meeting, earliest first, one for each day', () => {
     const items = [item('Họp lại với khách A', '2026-12-10'), item('Gặp lại chị Lan', '2026-12-08'), item('Hẹn khách B', '2026-12-10'), item('Gửi báo giá', '2026-12-05')];
     expect(nextMeetingCandidates(items, today)).toEqual([
@@ -99,6 +111,14 @@ describe('nextMeetingCandidates', () => {
     // The words say a day and a meeting, but no whenDate was read from them: nothing is proposed, whatever the text says.
     expect(nextMeetingCandidates([item('Họp lại với khách A', null, 'thứ Ba tuần sau 10h')], today)).toEqual([]);
     expect(nextMeetingCandidates([item('Họp lại ngày 2026-12-09', null, '2026-12-09')], today)).toEqual([]);
+  });
+
+  it('proposes the day of a paperwork item whose "when" words name a meeting, and none for one whose words name no meeting (#7563)', () => {
+    // "Prepare the report" for "the Wednesday giao ban": that meeting exists on that day, so the day is right to offer.
+    expect(nextMeetingCandidates([item('Gửi biên bản cuộc họp', '2026-12-12', 'sau cuộc họp thứ Sáu')], today)).toEqual([{ day: '2026-12-12', itemTitle: 'Gửi biên bản cuộc họp' }]);
+    // The paperwork alone, with no meeting named anywhere, is not a meeting.
+    expect(nextMeetingCandidates([item('Gửi biên bản', '2026-12-12', 'thứ Sáu')], today)).toEqual([]);
+    expect(nextMeetingCandidates([item('Chuẩn bị tài liệu', '2026-12-12', 'trước thứ Sáu'), item('Send the minutes', '2026-12-12', 'by Friday')], today)).toEqual([]);
   });
 
   it('gives nothing for a false friend without a day, and with a day only the item that names a meeting', () => {

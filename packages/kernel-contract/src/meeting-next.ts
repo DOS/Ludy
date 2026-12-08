@@ -28,14 +28,18 @@ const TITLE_MAX = 200;
 // How an item's words are read for a meeting. Vietnamese "họp" (to meet), "hợp" (to suit: "phù hợp", "hợp đồng", "hợp lý", "hợp quy") and "hộp" (a box) all fold to "hop", so the folded text alone cannot tell them apart:
 // - the word "họp" with its dot below (the one letter that "hợp" and "hộp" do not have) names a meeting by itself, in any case and any normalization;
 // - a text typed with no accents at all ("hop lai voi khach") is read by the folded phrases of HOP_PHRASES, except where "phu hop" (phù hợp) is in it;
+// - "giao ban" (the weekly meeting) is read on the letters as written: "giao bản" (a drawing), "giao bàn" (a table) and "giao bán" (to sell) fold to the same letters, so a text with those accents is not a meeting, while "giao ban" with
+//   no accent on "ban", and a text typed with no accents at all, is (#7564);
 // - the other phrases do not collide and are read folded; whole words only, every run of spaces, hyphens and other marks counts as one space ("stand-up", a non-breaking space).
 // English "review", "sync", "check in" and "catch up" are not listed because they are as often a task as a meeting; "gặp" is listed only in the phrases that mean meeting someone ("gặp khó khăn", "gặp lỗi" are not meetings);
 // a bare "hẹn" is not listed ("hẹn trả lời khách" is a promise to reply). An item about the paperwork of a meeting (the minutes, notes, documents, preparing it) is not the meeting: its due day is not the meeting's.
 const HOP_PHRASES: readonly string[] = ['cuoc hop', 'buoi hop', 'hop lai', 'hop tiep', 'hop voi', 'hop giao ban', 'hop tuan', 'hop thang', 'hop team', 'hop nhom', 'hop khach', 'hop vao'];
-const OTHER_PHRASES: readonly string[] = ['hen gap', 'hen hop', 'giao ban', 'gap lai', 'gap mat', 'gap khach', 'gap doi tac', 'gap nha cung cap', 'meeting', 'stand up', 'standup', 'call with'];
+const OTHER_PHRASES: readonly string[] = ['hen gap', 'hen hop', 'gap lai', 'gap mat', 'gap khach', 'gap doi tac', 'gap nha cung cap', 'meeting', 'stand up', 'standup', 'call with'];
 const PAPERWORK: readonly string[] = ['bien ban', 'minutes', 'notes', 'tai lieu', 'chuan bi', 'prepare'];
 // "họp" with the dot below, as a whole word, in the text as written (NFC, lower case).
 const HOP_DOT_BELOW = new RegExp(`(?:^|[^\\p{L}\\p{N}])h${String.fromCodePoint(0x1ecd)}p(?:[^\\p{L}\\p{N}]|$)`, 'u');
+// "giao ban" as whole words in the text as written: the letters of "ban" carry no accent, so "bản", "bàn" and "bán" (letters of their own) are not it.
+const GIAO_BAN = /(?:^|[^\p{L}\p{N}])giao[^\p{L}\p{N}]+ban(?:[^\p{L}\p{N}]|$)/u;
 
 /** Whether the words of an item (its title or its "when" words) name a meeting. See the notes above for what is and is not read as one. */
 export function nextMeetingWordIn(text: string): boolean {
@@ -45,6 +49,7 @@ export function nextMeetingWordIn(text: string): boolean {
   if (folded === '') return false;
   if (PAPERWORK.some((word) => foldedTextHasWord(folded, word))) return false;
   if (HOP_DOT_BELOW.test(raw)) return true;
+  if (GIAO_BAN.test(raw)) return true;
   // A text with no accent at all, typed so: the folded phrases of "hop", unless it says "phù hợp".
   const unaccented = raw.replace(/[^a-z0-9]+/gu, ' ').trim() === folded;
   if (unaccented && !foldedTextHasWord(folded, 'phu hop') && HOP_PHRASES.some((phrase) => foldedTextHasWord(folded, phrase))) return true;

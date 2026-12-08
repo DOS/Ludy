@@ -247,6 +247,18 @@ export const meetingLinkList = defineQuery({
   },
 });
 
+// For some meetings the caller reads: how many decisions of the published minutes each holds and how many published action items are still open (the same open-items read as the series and the week's card, so
+// the cards agree). Counts only: no decision and no item text. Read under the caller's own row security (a published result is read by the readers of its meeting); `ids` are meetings the caller already reads.
+async function publishedCountsOf(ctx: QueryContext, ids: readonly string[]): Promise<Map<string, { decisions: number; openItems: number }>> {
+  const out = new Map<string, { decisions: number; openItems: number }>();
+  if (ids.length === 0) return out;
+  const results = await ctx.trx.selectFrom('ludy_meetings.meeting_result').select(['meeting_id', 'decisions']).where('org_id', '=', ctx.orgId).where('stage', '=', 'published').where('meeting_id', 'in', [...ids]).execute();
+  const decisionsOf = new Map(results.map((r) => [r.meeting_id, (Array.isArray(r.decisions) ? (r.decisions as unknown[]) : []).filter((d): d is string => typeof d === 'string' && d.trim() !== '').length] as const));
+  const openByMeeting = await openItemsOfBatch(ctx.trx, ctx.orgId, [...ids]);
+  for (const id of ids) out.set(id, { decisions: decisionsOf.get(id) ?? 0, openItems: (openByMeeting.get(id) ?? []).length });
+  return out;
+}
+
 // The meetings linked to one party, deal or calendar event, as the caller may read them. The join runs under the policies of both tables, so a meeting the
 // caller does not read (attendees-only, someone else's) is not a row here, and neither is its title.
 export const meetingsOfTarget = defineQuery({
@@ -269,6 +281,9 @@ export const meetingsOfTarget = defineQuery({
       .orderBy('m.id', 'desc')
       .limit(input.limit ?? MEETING_LINK_PAGE)
       .execute();
+    // The card's two counts (L47, as the project card shows them): how many decisions are published and how many published action items are still open, so a contact's or a deal's panel says what was agreed and what is
+    // still open without opening each meeting. Counts only; a meeting the caller does not read is no row here, so it has no count either.
+    const counts = await publishedCountsOf(ctx, rows.map((r) => r.meeting_id));
     return rows.map((r) => ({
       linkId: r.link_id,
       meetingId: r.meeting_id,
@@ -277,6 +292,8 @@ export const meetingsOfTarget = defineQuery({
       status: r.status as MeetingStatus,
       visibility: r.visibility as MeetingVisibility,
       recorderUserId: r.recorder_user_id,
+      decisions: counts.get(r.meeting_id)?.decisions ?? 0,
+      openItems: counts.get(r.meeting_id)?.openItems ?? 0,
     }));
   },
 });
@@ -304,18 +321,14 @@ export const meetingLinkProjectCard = defineQuery({
       .limit(PROJECT_MEETINGS_MAX)
       .execute();
     if (rows.length === 0) return [];
-    const ids = rows.map((r) => r.meeting_id);
-    // Published decisions only, read under the caller's own row security (a published result is read by the readers of its meeting).
-    const results = await ctx.trx.selectFrom('ludy_meetings.meeting_result').select(['meeting_id', 'decisions']).where('org_id', '=', ctx.orgId).where('stage', '=', 'published').where('meeting_id', 'in', ids).execute();
-    const decisionsOf = new Map(results.map((r) => [r.meeting_id, (Array.isArray(r.decisions) ? (r.decisions as unknown[]) : []).filter((d): d is string => typeof d === 'string' && d.trim() !== '').length] as const));
-    const openByMeeting = await openItemsOfBatch(ctx.trx, ctx.orgId, ids);
+    const counts = await publishedCountsOf(ctx, rows.map((r) => r.meeting_id));
     return rows.map((r) => ({
       meetingId: r.meeting_id,
       title: r.title,
       startedAt: new Date(r.started_at).toISOString(),
       visibility: r.visibility as MeetingVisibility,
-      decisions: decisionsOf.get(r.meeting_id) ?? 0,
-      openItems: (openByMeeting.get(r.meeting_id) ?? []).length,
+      decisions: counts.get(r.meeting_id)?.decisions ?? 0,
+      openItems: counts.get(r.meeting_id)?.openItems ?? 0,
     }));
   },
 });

@@ -23,6 +23,8 @@ import { contactsIn } from './meeting-translation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 
+export { MAIL_LABEL_WORDS } from './meeting-followup-reply-checks.ts';
+
 const FOLLOWUP_REPLY_LIMITS = {
   items: 20,
   replies: 10,
