@@ -426,6 +426,53 @@ suite("Vy's brief before a meeting (#3543)", () => {
     expect((await facts('lan', { meetingId: s.current })).decisions).toHaveLength(2);
   });
 
+  // The retention of a meeting's text ends it for every reader (#7316): the Vietnam day on which it ends is the first day it is gone.
+  const expireText = (meetingId: string) => sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = (timezone('Asia/Ho_Chi_Minh', now()))::date WHERE org_id = $1 AND id = $2`, [orgId, meetingId]);
+
+  it('does not take as the previous meeting one whose text period has ended: the one before it is read, and with none left there is no brief (#7316)', async () => {
+    const series = randomUUID();
+    const older = await meeting('rec', 'Giao ban tháng trước', -14 * 24 * 60, ['lan'], series);
+    const ended = await meeting('rec', 'Giao ban đã hết hạn lưu', -7 * 24 * 60, ['lan'], series);
+    const current = await meeting('rec', 'Giao ban tuần này', -10, ['lan'], series);
+    await publish(older, ['Quyết định của buổi cũ hơn']);
+    await publish(ended, ['Quyết định đã hết hạn lưu']);
+    await item(ended, 'Việc của buổi đã hết hạn lưu');
+    await expireText(ended);
+    const out = await facts('lan', { meetingId: current });
+    expect(out.previous).toMatchObject({ meetingId: older, title: 'Giao ban tháng trước' });
+    expect(out.decisions).toEqual(['Quyết định của buổi cũ hơn']);
+    expect(out.items).toEqual([]);
+    expect(JSON.stringify(out)).not.toMatch(/hết hạn lưu/u);
+    // A series whose only earlier meeting has ended has nothing to say.
+    const lone = randomUUID();
+    const gone = await meeting('rec', 'Buổi duy nhất đã hết hạn', -7 * 24 * 60, ['lan'], lone);
+    const next = await meeting('rec', 'Buổi sau', -10, ['lan'], lone);
+    await publish(gone, ['Quyết định không còn']);
+    await expireText(gone);
+    expect(await facts('lan', { meetingId: next })).toEqual({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, receivable: null, sign: null, empty: true });
+  });
+
+  it('names the previous meeting that has only a draft result and draft items, and lists none of them: only what is published is a fact (#7316)', async () => {
+    const series = randomUUID();
+    const earlier = await meeting('rec', 'Giao ban tuần trước', -7 * 24 * 60, ['lan'], series);
+    const current = await meeting('rec', 'Giao ban tuần này', -10, ['lan'], series);
+    await sqlAdmin(`INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage) VALUES ($1, $2, 'Tóm tắt nháp', $3::jsonb, 'manual', 'draft')`, [orgId, earlier, JSON.stringify(['Quyết định nháp chưa đăng'])]);
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds)
+       VALUES ($1, $2, $3, 'Việc nháp chưa đăng', 'Lan', $4, 'thứ sáu', 'draft', 'suggested', NULL, false, 10)`,
+      [orgId, randomUUID(), earlier, users.lan],
+    );
+    const out = await facts('lan', { meetingId: current });
+    expect(out.previous).toMatchObject({ meetingId: earlier });
+    expect(out.decisions).toEqual([]);
+    expect(out.items).toEqual([]);
+    expect(out.empty).toBe(true);
+    expect(JSON.stringify(out)).not.toMatch(/nháp/u);
+    // Once the result is published, its decisions are the facts.
+    await publish(earlier, ['Quyết định đã đăng']);
+    expect((await facts('lan', { meetingId: current })).decisions).toEqual(['Quyết định đã đăng']);
+  });
+
   it('prepares an upcoming calendar event of the member\'s own agenda, from the series of the event; another member\'s event is not found', async () => {
     const s = await seeded(['lan', 'nam']);
     // The meeting of this week is not recorded yet: the event is what comes after the previous one.

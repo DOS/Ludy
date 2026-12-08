@@ -169,7 +169,18 @@ describe('the brief before a meeting', () => {
 
 describe('the answer of Vy', () => {
   const answer = (over: Partial<BriefAnswer> = {}): BriefAnswer => ({ state: 'written', errorCode: null, sentences: [{ text: 'Buổi trước chốt giá 15.000.000 đồng.', facts: [1, 4] }], dropped: 0, ...over });
-  const show = (a: BriefAnswer) => render(undefined, { node: <BriefResult answer={a} /> });
+  const show = (a: BriefAnswer, pageKey?: string) => render(undefined, { node: <BriefResult answer={a} {...(pageKey === undefined ? {} : { pageKey })} /> });
+
+  // #7311: the answer carries the key of the facts it was written from; the page compares it with the key of the lines it shows.
+  it('says so when the facts changed since the page read them, even if there are as many of them', () => {
+    expect(show(answer({ factsKey: '0123456789abcdef' }), '0123456789abcdef')).not.toContain('data-testid="brief-stale"');
+    const stale = show(answer({ factsKey: '0123456789abcdef' }), 'fedcba9876543210');
+    expect(stale).toContain('data-testid="brief-stale"');
+    expect(stale).toContain(en.meetings.brief.stale);
+    // An answer with no key, or a page that has none to compare, says nothing.
+    expect(show(answer({}), 'fedcba9876543210')).not.toContain('data-testid="brief-stale"');
+    expect(show(answer({ factsKey: '0123456789abcdef' }))).not.toContain('data-testid="brief-stale"');
+  });
 
   it('shows each sentence as text with the numbers of the facts it rests on, and that it is not stored', () => {
     const html = show(answer({ sentences: [{ text: 'Đọc <b>kỹ</b> trước khi họp.', facts: [1, 4] }], dropped: 2 }));

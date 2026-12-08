@@ -91,10 +91,10 @@ suite('the opt-in morning notice of the day\'s meetings (#3955)', () => {
     const registry = { commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] };
     runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(registry);
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registry);
-    for (const key of ['owner', 'lan', 'nam', 'quiet', 'muted', 'odd', 'gone', 'busy', 'twin', 'pa', 'pb', 'pc', 'pd', 'racer', 'push_ok', 'push_muted', 'push_gone', 'push_off', 'push_fail', 'zoner']) users[key] = await upsertIdentity(createDb(appPool), { issuer: 'morning', subject: key, email: `${key}@morning.test`, name: key });
+    for (const key of ['owner', 'lan', 'nam', 'quiet', 'muted', 'odd', 'gone', 'busy', 'twin', 'pa', 'pb', 'pc', 'pd', 'racer', 'push_ok', 'push_muted', 'push_gone', 'push_off', 'push_fail', 'zoner', 'win']) users[key] = await upsertIdentity(createDb(appPool), { issuer: 'morning', subject: key, email: `${key}@morning.test`, name: key });
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Buổi Sáng')).orgId;
     await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member'), ($1, $6, 'member'), ($1, $7, 'member'), ($1, $8, 'member')`, [orgId, users.lan, users.nam, users.quiet, users.muted, users.odd, users.gone, users.busy]);
-    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) SELECT $1, u, 'member' FROM unnest($2::uuid[]) u`, [orgId, [users.twin, users.pa, users.pb, users.pc, users.pd, users.racer, users.push_ok, users.push_muted, users.push_gone, users.push_off, users.push_fail, users.zoner]]);
+    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) SELECT $1, u, 'member' FROM unnest($2::uuid[]) u`, [orgId, [users.twin, users.pa, users.pb, users.pc, users.pd, users.racer, users.push_ok, users.push_muted, users.push_gone, users.push_off, users.push_fail, users.zoner, users.win]]);
   }, 300_000);
 
   afterAll(async () => {
@@ -289,6 +289,58 @@ suite('the opt-in morning notice of the day\'s meetings (#3955)', () => {
     const now = await localNow(ZONE);
     await set('twin', { enabled: true, minute: Math.max(0, now.minute - 10), timeZone: ZONE, language: 'vi' });
     expect((await sqlAdmin<{ events: number }>(`SELECT events FROM ludy_meetings.morning_notices_due(10, $1, $2)`, [orgId, users.twin])).rows).toEqual([{ events: 2 }]);
+  });
+
+  // The window of a day (#7316): from the chosen minute for up to 6 hours, in the member's own clock, and never into the next local day. The definer reads the database's now(), so each case picks, from zones
+  // an hour apart, one whose local minute of the day is where the case needs it, and sets the chosen minute from that (4 minutes of margin, so the clock moving on does not change the answer).
+  // Limit, stated: a day with 23 or 25 hours (a clock change) cannot be reached this way, since the definer's today is the real today; its window is read in local clock minutes, so it is 6 hours of the wall clock.
+  const WINDOW_ZONES = [
+    'Pacific/Pago_Pago', 'Pacific/Honolulu', 'America/Anchorage', 'America/Los_Angeles', 'America/Denver', 'America/Chicago', 'America/New_York', 'America/Halifax', 'America/Sao_Paulo', 'Atlantic/Azores',
+    'Europe/London', 'Europe/Paris', 'Europe/Athens', 'Europe/Moscow', 'Asia/Dubai', 'Asia/Karachi', 'Asia/Dhaka', 'Asia/Ho_Chi_Minh', 'Asia/Shanghai', 'Asia/Tokyo', 'Australia/Brisbane', 'Pacific/Noumea',
+    'Pacific/Auckland', 'Pacific/Tongatapu', 'Pacific/Kiritimati',
+  ];
+  async function zoneWithMinute(from: number, to: number): Promise<{ zone: string; minute: number }> {
+    for (const zone of WINDOW_ZONES) {
+      const { minute } = await localNow(zone);
+      if (minute >= from && minute <= to) return { zone, minute };
+    }
+    throw new Error(`no zone has a local minute between ${from} and ${to}`);
+  }
+  const dueRows = async (minute: number, zone: string) => {
+    await set('win', { enabled: true, minute, timeZone: zone, language: 'vi' });
+    return (await sqlAdmin<{ events: number }>(`SELECT events FROM ludy_meetings.morning_notices_due(10, $1, $2)`, [orgId, users.win])).rows;
+  };
+
+  it('is due from the chosen minute for up to 6 hours, and not before it nor after that', async () => {
+    if (connections.win === undefined) await connect('win');
+    await eventNow('win');
+    try {
+      const { zone, minute } = await zoneWithMinute(370, 1380);
+      expect(await dueRows(minute - 10, zone), 'ten minutes after the chosen minute').toEqual([{ events: 1 }]);
+      expect(await dueRows(minute - 356, zone), 'four minutes before the window ends').toEqual([{ events: 1 }]);
+      expect(await dueRows(minute - 364, zone), 'four minutes past the window').toEqual([]);
+      expect(await dueRows(minute + 20, zone), 'a chosen minute not come yet').toEqual([]);
+    } finally {
+      await set('win', { enabled: false });
+      await sqlAdmin('DELETE FROM ludy_meetings.calendar_agenda WHERE org_id = $1 AND user_id = $2', [orgId, users.win]);
+    }
+  });
+
+  it('cuts the window at local midnight: a late chosen time is still due before midnight, and is not due after it', async () => {
+    if (connections.win === undefined) await connect('win');
+    await eventNow('win');
+    try {
+      // Before midnight: a chosen minute whose 6 hours run past midnight is due at its own hour.
+      const late = await zoneWithMinute(1100, 1420);
+      expect(await dueRows(late.minute - 10, late.zone), 'before midnight').toEqual([{ events: 1 }]);
+      // After midnight there: 23:00 of the day before still has 6 hours to run in a plain reading, and is not due on the new day; the chosen minute 00:00 is.
+      const early = await zoneWithMinute(0, 300);
+      expect(await dueRows(1380, early.zone), 'a 23:00 chosen minute on the next day').toEqual([]);
+      expect(await dueRows(0, early.zone), 'midnight, within its own 6 hours').toEqual([{ events: 1 }]);
+    } finally {
+      await set('win', { enabled: false });
+      await sqlAdmin('DELETE FROM ludy_meetings.calendar_agenda WHERE org_id = $1 AND user_id = $2', [orgId, users.win]);
+    }
   });
 
   it('hands out the due members in no fixed order, so a pass that is cut short does not give the same first ones every time', async () => {

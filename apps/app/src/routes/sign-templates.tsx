@@ -36,7 +36,12 @@ import {
 import { FieldOptionsAndAttachmentEditor } from '../components/sign/field-options-editor.tsx';
 import { FieldLogicEditor } from '../components/sign/field-logic-editor.tsx';
 import { FieldOverlayLayer } from '../components/sign/field-placer.tsx';
-import type { SignFieldCondition, SignFieldFormula, SignQuoteTableRowInput } from '@ludy/kernel-contract';
+import type {
+  SignFieldCondition,
+  SignFieldFormula,
+  SignIntakeCheckResult,
+  SignQuoteTableRowInput,
+} from '@ludy/kernel-contract';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { SignTemplatePacketManager } from '../components/sign/sign-template-packet-manager.tsx';
@@ -710,6 +715,10 @@ export function DirectLinkCard({
   onTogglePublicHub,
   onRotate,
   onCopyUrl,
+  onRunIntakeCheck,
+  intakeResult,
+  intakePending,
+  intakeError,
 }: {
   detail: SignTemplateDetail;
   freshDirectUrl: string | null;
@@ -721,6 +730,10 @@ export function DirectLinkCard({
   onTogglePublicHub?: ((listedOnPublicHub: boolean) => void) | undefined;
   onRotate: () => void;
   onCopyUrl: (url: string) => void;
+  onRunIntakeCheck?: (() => void) | undefined;
+  intakeResult?: SignIntakeCheckResult | null | undefined;
+  intakePending?: boolean | undefined;
+  intakeError?: string | null | undefined;
 }) {
   const t = useTranslations('sign.templates');
   const eligibility = isDirectLinkEligible(detail);
@@ -837,6 +850,75 @@ export function DirectLinkCard({
                 ) : (
                   <p className="text-xs text-muted-foreground">{t('directLinkActiveNoSecret')}</p>
                 )}
+              </div>
+            ) : null}
+
+            {onRunIntakeCheck ? (
+              <div className="space-y-2.5 border-t border-border pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <p className="text-xs font-medium text-foreground">{t('intakeCheckTitle')}</p>
+                    <p className="text-xs text-muted-foreground">{t('intakeCheckHint')}</p>
+                  </div>
+                  <AiActionButton
+                    aiModule="sign"
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="min-h-11 sm:min-h-9"
+                    loading={Boolean(intakePending)}
+                    onClick={onRunIntakeCheck}
+                    data-testid="sign-tpl-intake-check-btn"
+                  >
+                    {t('intakeCheckButton')}
+                  </AiActionButton>
+                </div>
+                {intakeError ? <ErrorText>{intakeError}</ErrorText> : null}
+                {intakeResult ? (
+                  <div
+                    className="space-y-2 rounded-md border border-border bg-muted/30 p-3 text-xs"
+                    data-testid="sign-tpl-intake-check-result"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-medium text-foreground">{intakeResult.summary}</p>
+                      {intakeResult.proposedByAi ? (
+                        <Badge variant="secondary">{t('intakeCheckAiBadge')}</Badge>
+                      ) : (
+                        <Badge variant="outline">{t('intakeCheckDeterministicBadge')}</Badge>
+                      )}
+                    </div>
+                    {intakeResult.findings.length > 0 ? (
+                      <ul className="space-y-1.5">
+                        {intakeResult.findings.map((finding, idx) => (
+                          <li
+                            key={`${finding.code}-${finding.fieldKey ?? idx}`}
+                            className="rounded border border-border/70 bg-card px-2.5 py-2"
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge
+                                variant={
+                                  finding.severity === 'critical'
+                                    ? 'destructive'
+                                    : finding.severity === 'warn'
+                                      ? 'warning'
+                                      : 'outline'
+                                }
+                              >
+                                {finding.severity === 'critical'
+                                  ? t('intakeSeverityCritical')
+                                  : finding.severity === 'warn'
+                                    ? t('intakeSeverityWarn')
+                                    : t('intakeSeverityInfo')}
+                              </Badge>
+                              <span className="font-medium text-foreground">{finding.title}</span>
+                            </div>
+                            <p className="mt-1 text-muted-foreground">{finding.detail}</p>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
             ) : null}
           </>
@@ -1891,6 +1973,25 @@ export function SignTemplatesPage() {
     onError: (err) => toast(errorMessage(err), 'error'),
   });
 
+  const [templateIntakeCheckResult, setTemplateIntakeCheckResult] = useState<{
+    templateId: string;
+    result: SignIntakeCheckResult;
+  } | null>(null);
+  const [templateIntakeCheckError, setTemplateIntakeCheckError] = useState<{
+    templateId: string;
+    message: string;
+  } | null>(null);
+  const templateIntakeCheckMutation = useMutation({
+    mutationFn: (vars: { templateId: string; language: 'vi' | 'en' }) => signApi.checkIntake(vars),
+    onSuccess: (result, vars) => {
+      setTemplateIntakeCheckError(null);
+      setTemplateIntakeCheckResult({ templateId: vars.templateId, result });
+    },
+    onError: (err, vars) => {
+      setTemplateIntakeCheckError({ templateId: vars.templateId, message: errorMessage(err) });
+    },
+  });
+
   const fieldsMutation = useMutation({
     mutationFn: (vars: {
       templateId: string;
@@ -2899,6 +3000,23 @@ export function SignTemplatesPage() {
                     })
                   }
                   onCopyUrl={(url) => void handleCopy(url)}
+                  onRunIntakeCheck={() =>
+                    templateIntakeCheckMutation.mutate({
+                      templateId: detail.template.id,
+                      language: locale === 'en' ? 'en' : 'vi',
+                    })
+                  }
+                  intakeResult={
+                    templateIntakeCheckResult?.templateId === detail.template.id
+                      ? templateIntakeCheckResult.result
+                      : null
+                  }
+                  intakePending={templateIntakeCheckMutation.isPending}
+                  intakeError={
+                    templateIntakeCheckError?.templateId === detail.template.id
+                      ? templateIntakeCheckError.message
+                      : null
+                  }
                 />
 
                 {canEditTemplateSharedSummary ||
