@@ -344,4 +344,76 @@ suite('stock lots, FEFO, and expiry warnings (#7042)', () => {
     expect(mainAfter[0]?.onHand).toBe('10');
     expect(branchAfter[0]?.onHand).toBe('0');
   });
+
+  it('scopes stock counts per lot for both confirm_empty and proposal adjustment confirmation', async () => {
+    const o = await org();
+    const { id: itemId } = await makeItem(o, 'CNT-LOT-1', true);
+    const { id: lot1 } = await execute<{ id: string }>(o, 'finance.stock_lot.save', {
+      itemId,
+      lotCode: 'CNT-L1',
+      expiryDate: '2026-12-01',
+    });
+    const { id: lot2 } = await execute<{ id: string }>(o, 'finance.stock_lot.save', {
+      itemId,
+      lotCode: 'CNT-L2',
+      expiryDate: '2027-01-15',
+    });
+
+    await execute(o, 'finance.stock_move.record', { itemId, date: '2026-10-01', quantity: '5', lotId: lot1 });
+    await execute(o, 'finance.stock_move.record', { itemId, date: '2026-10-01', quantity: '8', lotId: lot2 });
+
+    // 1. Both lots match books -> confirm_empty succeeds.
+    const { id: emptyCountId } = await execute<{ id: string }>(
+      o,
+      'finance.stock_count.create',
+      {
+        legalEntityId: o.entityId,
+        countDate: '2026-10-02',
+        lossNormPercent: '0',
+        lines: [
+          { itemId, lotId: lot1, countedQuantity: '5' },
+          { itemId, lotId: lot2, countedQuantity: '8' },
+        ],
+      },
+      o.member,
+    );
+    await expect(execute(o, 'finance.stock_count.confirm_empty', { countId: emptyCountId }, o.member)).resolves.toEqual({
+      id: emptyCountId,
+    });
+
+    // 2. One lot has a shortage (-2), the other matches books (0) -> confirm via proposal adjusts only lot1.
+    const { id: diffCountId } = await execute<{ id: string }>(
+      o,
+      'finance.stock_count.create',
+      {
+        legalEntityId: o.entityId,
+        countDate: '2026-10-03',
+        lossNormPercent: '0',
+        lines: [
+          { itemId, lotId: lot1, countedQuantity: '3', unitCost: '10000' },
+          { itemId, lotId: lot2, countedQuantity: '8', unitCost: '10000' },
+        ],
+      },
+      o.member,
+    );
+    const { proposalId } = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      { command: 'finance.stock.count_confirm', input: { countId: diffCountId } },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const detail = await rt.query<{ revision: number }>(
+      'kernel.inbox.get',
+      { id: proposalId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    await rt.execute(
+      'kernel.proposal.approve',
+      { id: proposalId, revision: detail.revision },
+      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const lotsAfter = await query<StockLot[]>(o, 'finance.stock_lot.list', { itemId });
+    expect(lotsAfter.find((l) => l.id === lot1)?.onHand).toBe('3');
+    expect(lotsAfter.find((l) => l.id === lot2)?.onHand).toBe('8');
+  });
 });

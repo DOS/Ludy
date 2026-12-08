@@ -231,32 +231,63 @@ interface Built {
   hash: string;
 }
 
-function fingerprint(result: CountResult): string {
-  const rows = result.lines.map((l) => [l.itemId, l.bookQuantity, l.countedQuantity, l.difference, l.unitCost, l.value, l.withinNorm]);
+function fingerprint(result: CountResult, lines: readonly LineRow[]): string {
+  const rows = result.lines.map((l, idx) => [
+    l.itemId,
+    lines[idx]?.lot_id ?? null,
+    l.bookQuantity,
+    l.countedQuantity,
+    l.difference,
+    l.unitCost,
+    l.value,
+    l.withinNorm,
+  ]);
   return createHash('sha256').update(JSON.stringify(rows)).digest('hex');
 }
 
 async function buildCount(ctx: Ctx, head: CountHead, lines: readonly LineRow[], books?: Map<string, { bookQuantity: string; averageCost: string | null }>): Promise<Built> {
   const figures = books ?? (await bookFigures(ctx, head.legal_entity_id, head.count_date, head.warehouse_id));
   const items = await loadItems(ctx, lines.map((l) => l.item_id));
+  const lotIds = [...new Set(lines.map((l) => l.lot_id).filter((id): id is string => id !== null))];
+  let lotQtyById: Map<string, string> | null = null;
+  if (lotIds.length > 0) {
+    const wh = head.warehouse_id ? await loadWarehouseForRead(ctx, head.warehouse_id, head.legal_entity_id) : null;
+    const { rows } = await sql<{ lot_id: string; qty: string }>`
+      SELECT m.lot_id::text AS lot_id, coalesce(pg_catalog.sum(m.quantity), 0)::text AS qty
+      FROM ludy_finance.stock_move m
+      WHERE m.org_id = ${ctx.orgId}::uuid
+        AND m.legal_entity_id = ${head.legal_entity_id}::uuid
+        AND m.lot_id = ANY (${lotIds}::uuid[])
+        AND m.move_date <= ${head.count_date}::date
+        ${
+          wh
+            ? wh.isDefault
+              ? sql`AND (m.warehouse_id = ${wh.id}::uuid OR m.warehouse_id IS NULL)`
+              : sql`AND m.warehouse_id = ${wh.id}::uuid`
+            : sql``
+        }
+      GROUP BY m.lot_id`.execute(ctx.trx);
+    lotQtyById = new Map(rows.map((r) => [r.lot_id, money(r.qty).toFixed()]));
+  }
   const inputs: CountItem[] = lines.map((line) => {
     const item = items.get(line.item_id);
     if (!item) throw new DomainError('STOCK_ITEM_NOT_FOUND', 404, 'Không tìm thấy mặt hàng này');
     const book = figures.get(line.item_id);
+    const bookQuantity = line.lot_id !== null ? (lotQtyById?.get(line.lot_id) ?? '0') : (book?.bookQuantity ?? '0');
     return {
       itemId: item.id,
       code: item.code,
       name: item.name,
       unit: item.unit,
       stockAccount: item.stock_account,
-      bookQuantity: book?.bookQuantity ?? '0',
+      bookQuantity,
       averageCost: book?.averageCost ?? null,
       countedQuantity: line.counted_quantity,
       unitCost: line.unit_cost,
     };
   });
   const result = countDifferences(inputs, head.loss_norm_percent);
-  return { head, worked: result, hash: fingerprint(result) };
+  return { head, worked: result, hash: fingerprint(result, lines) };
 }
 
 async function assertLedgerOpen(ctx: QueryContext, countDate: string, legalEntityId: string) {

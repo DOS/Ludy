@@ -113,7 +113,7 @@ function ItemForm({ initial, legalEntityId, locked, onClose }: { initial: ItemFo
           </NativeSelect>
         </div>
       </div>
-      <div className="mt-3 flex items-start gap-2">
+      <div className="mt-3 flex min-h-11 items-start gap-2">
         <input
           id={`${id}-track-lots`}
           type="checkbox"
