@@ -650,6 +650,8 @@ export const noteFromMeetingProcedure = defineCommand({
       .where('author_user_id', '=', userId)
       .where('source_meeting_id', '=', input.meetingId)
       .where(sql<boolean>`${input.runId}::uuid = ANY(summary_run_ids)`)
+      // A note in the trash is no note: the person removed it, and the same proposal may be saved again (#7513), as the summary note is (it filters the trash too).
+      .where('deleted_at', 'is', null)
       .executeTakeFirst();
     if (already) throw new DomainError('PROCEDURE_ALREADY_SAVED', 409, 'Quy trình này đã được lưu thành ghi chú rồi');
     const row = await ctx.trx
@@ -795,6 +797,25 @@ function stateCommand(name: string, change: (now: Date) => { pinned?: boolean; a
             'Bạn đã có ghi chú tóm tắt đang hoạt động cho cuộc họp này; hãy xóa ghi chú đó trước khi khôi phục',
           );
         }
+      }
+      // One live note a run (#7513): a procedure note in the trash can be saved again from the same proposal, so restoring one while another live note holds the same run would make two of it.
+      if (isRestore && before.deleted_at !== null && before.source_meeting_id && before.source_kind === 'procedure') {
+        const runIds = (await ctx.trx.selectFrom('ludy_notes.note').select('summary_run_ids').where('org_id', '=', ctx.orgId).where('id', '=', input.noteId).executeTakeFirst())?.summary_run_ids ?? [];
+        const sameRun =
+          runIds.length === 0
+            ? undefined
+            : await ctx.trx
+                .selectFrom('ludy_notes.note')
+                .select('id')
+                .where('org_id', '=', ctx.orgId)
+                .where('author_user_id', '=', before.author_user_id)
+                .where('source_meeting_id', '=', before.source_meeting_id)
+                .where('source_kind', '=', 'procedure')
+                .where('deleted_at', 'is', null)
+                .where('id', '<>', input.noteId)
+                .where(sql<boolean>`summary_run_ids && ${sql.val(runIds)}::uuid[]`)
+                .executeTakeFirst();
+        if (sameRun) throw new DomainError('PROCEDURE_ALREADY_SAVED', 409, 'Quy trình này đã được lưu thành một ghi chú khác đang hoạt động; hãy xóa ghi chú đó trước khi khôi phục');
       }
       const set = change(ctx.now);
       if (isRestore) {

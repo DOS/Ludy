@@ -276,6 +276,22 @@ describe('MeetingFollowupReplies', () => {
     expect(plain).not.toContain('followup-replies-vy-replies-cut');
     // The list is built without reading the text of the replies; the note says what the button does instead of denying that any text is read.
     expect(enHtml).toContain('only the button below');
+    // The blind spots of the judging are said on the panel (#7597): the 1,500 characters read of a reply and a retraction that is not a reply to our mail.
+    expect(enHtml).toContain('first 1,500 characters');
+  });
+
+  // #7511: "nothing to check" must not hide that the caps left something out.
+  it('says what the caps left out also when there is nothing to check (#7511)', () => {
+    const none: FollowupReplyCheckAnswer = { state: 'none', errorCode: null, items: [], dropped: 0, itemsCut: 2, repliesCut: 1 };
+    const status = { replyStatus: { meetingId: MEETING, enabled: true, reason: null } } as const;
+    const html = panel(ONE_REPLY, 'en', { ...status, vyAnswer: none });
+    expect(html).toContain('followup-replies-vy-none');
+    expect(html).toContain('2 more action items beyond the first 20 were not checked.');
+    expect(html).toContain('1 older reply was not read');
+    const plain = panel(ONE_REPLY, 'en', { ...status, vyAnswer: { state: 'none', errorCode: null, items: [], dropped: 0 } });
+    expect(plain).toContain('followup-replies-vy-none');
+    expect(plain).not.toContain('followup-replies-vy-items-cut');
+    expect(plain).not.toContain('followup-replies-vy-replies-cut');
   });
 
   it('keeps vi and en i18n keys matched for followupReplies and commands.meetings.followup', () => {

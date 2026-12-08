@@ -11,7 +11,7 @@ What this review rests on instead:
 
 - **The requirement as recorded in the issue and the plan** (research of 2026-11-14, not re-read here): the policy in force from 2026-08-01 requires the data an extension collects to be necessary for one disclosed purpose, every collection to be prominently disclosed, and the most common refusal is a permission that is asked and not used; the review points the issue lists (single purpose, permissions asked versus used, prominent disclosure before the first recording, the privacy policy saying where audio is processed and for how long, the data-safety answers, no remote code, limited use).
 - **General knowledge of the long-standing store policies**, from before this session and **unchecked against the current text**: that is why each verdict below is "the extension against the requirement as summarized", and why every store-side wording is a person's item to confirm.
-- **The code and the texts of this repository**, which were read: each piece of evidence below is a file and line of the repository.
+- **The code and the texts of this repository**, which were read: each piece of evidence below cites the relevant files and symbols of the repository.
 
 A verdict here is therefore a statement about the extension. It is not a statement that the store will accept it.
 

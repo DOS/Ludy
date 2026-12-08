@@ -791,6 +791,7 @@ export const KERNEL_ERROR_CODES = [
   'TRANSCRIPT_MERGE_DIFFERENT_SPEAKERS',
   'TRANSCRIPT_MERGE_CHAPTER_ANCHOR',
   'WORD_LOOKALIKES_BUSY',
+  'WORD_LOOKALIKES_TOO_LONG',
   // The follow-up email of a meeting (L3, #2590, #4292).
   'NO_PUBLISHED_SUMMARY',
   'NO_DRAFT_SUMMARY',
@@ -2826,6 +2827,7 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'VIDEO_NOT_FOUND',
   'VIDEO_TICKET_INVALID',
   'WORD_LOOKALIKES_BUSY',
+  'WORD_LOOKALIKES_TOO_LONG',
 ]);
 
 export function isKernelErrorCode(code: string): code is KernelErrorCode {
