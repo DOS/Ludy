@@ -53,18 +53,11 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 // not gate on org_app_on on purpose (a stream that ended must end its capture even when the app was switched off meanwhile, a keeping duty). They write org rows, so the promotion target is CHECKED (which
 // verifies the org_app_on claim in the SQL body) for ring and launch claim; the date is the longest this may stay pending.
 const BOT_RTMS_PENDING: PendingEntry = { reason: '#7112 (meeting bot RTMS wiring, launch route not built yet)', expires: '2027-01-31' };
-// Publishing the action items the recorder accepted in the draft (#7522): the definer is pre-registered before the migration that creates it (two-step escape hatch); the next PR lands it and promotes the entry to EXEMPT.
-const ACCEPTED_PUBLISH_PENDING: PendingEntry = { reason: '#7522 (publish moves the accepted draft items through a recorder-only definer)', expires: '2027-01-31' };
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
     'ludy_meetings.bot_rtms_launch_claim(text)',
     'orgless launch claim for the bot agent (claims one bound, unlaunched session and replaces its grant hash in one statement; only a waiting, unexpired session; org_app_on, active tenant and recorder checked in SQL; reached only through the launch route behind the deployment secret, which waits for the owner decision on ADR-0052)',
     BOT_RTMS_PENDING,
-  ],
-  [
-    'ludy_meetings.action_item_publish_accepted(uuid)',
-    'sealed-context definer (requires ctx_org_id and a user actor and refuses unless the context is the meeting\'s recorder, checked again under the row lock); only reachable after the Runtime has run the recorder-only meetings.result.publish; moves the accepted draft action items of that meeting to published (the table\'s update policy covers suggested items only, so the tenant role cannot) and returns their ids, never text; a tainted item is refused (#7522)',
-    ACCEPTED_PUBLISH_PENDING,
   ],
 ];
 
