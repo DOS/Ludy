@@ -297,7 +297,7 @@ suite('Projects Wave 15E Slice 3: Goal Health, Cycle Start & Milestone Completed
       projectId,
       milestoneId: milestone.id,
       status: 'completed',
-      previousStatus: 'planned',
+      previousStatus: 'open',
     });
 
     const { rule: cycleRule } = await exec<{ rule: ProjectAutomationRuleView }>(
