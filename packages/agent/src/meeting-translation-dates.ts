@@ -95,7 +95,7 @@ const ENGLISH_WEEKDAYS: Readonly<Record<string, number>> = { monday: 1, tuesday:
 const VIETNAMESE_WEEKDAYS: Readonly<Record<string, number>> = { hai: 1, ba: 2, tư: 3, năm: 4, sáu: 5, bảy: 6, '2': 1, '3': 2, '4': 3, '5': 4, '6': 5, '7': 6 };
 const ENGLISH_WEEKDAY = /\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b/gu;
 // A noun an ordinal follows ("lần thứ ba" is the third time, "bước thứ hai" the second step): "thứ ba" after one is a number in a series, not Tuesday (#7173). Any other "thứ hai" is read as the weekday, as before.
-const ORDINAL_NOUNS = 'lần|bước|đợt|vòng|hạng|phần|mục|điều|khoản|giải|hồi|chương|tập|câu|cấp|người|đứa|vị {1,3}trí|lý {1,3}do';
+const ORDINAL_NOUNS = 'lần|bước|đợt|vòng|hạng|phần|mục|điều|khoản|giải|hồi|chương|tập|câu|cấp|người|đứa|vị {1,3}trí|lý {1,3}do|tuần|tháng|năm|quý';
 const VIETNAMESE_WEEKDAY = new RegExp(`(?<![\\p{L}\\p{N}])(?:(${ORDINAL_NOUNS}) {1,3})?thứ {1,3}(hai|ba|tư|năm|sáu|bảy|[2-7])(?![\\p{L}\\p{N}])`, 'gu');
 const SUNDAY_VI = /(?<![\p{L}\p{N}])chủ {1,3}nhật(?![\p{L}\p{N}])/u;
 

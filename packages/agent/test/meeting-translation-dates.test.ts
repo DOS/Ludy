@@ -95,7 +95,9 @@ describe('checkSegment marks a date or weekday the translation changes', () => {
 // The three false marks of #7173: a Vietnamese ordinal read as a weekday, a month-first source, and a dash pair read as a date.
 describe('a faithful translation is not marked for an ordinal, a month-first date or a range (#7173)', () => {
   it('reads "thứ ba" after a noun an ordinal follows as a number in a series, and any other "thứ ba" as the weekday', () => {
-    expect([...weekdaysIn('Đây là lần thứ ba, bước thứ hai, đợt thứ năm')]).toEqual([]);
+    expect([...weekdaysIn('Đây là lần thứ ba, bước thứ hai, đợt thứ năm, tuần thứ tư, tháng thứ sáu, năm thứ hai, quý thứ ba')]).toEqual([]);
+    // A weekday after a time word that is not its ordinal noun is still the weekday.
+    expect([...weekdaysIn('Họp tuần sau vào thứ tư')]).toEqual([3]);
     expect([...weekdaysIn('Họp vào thứ ba, lần thứ hai')]).toEqual([2]);
     expect([...weekdaysIn('thứ hai tuần sau')]).toEqual([1]);
     expect([...weekdaysIn('Người thứ năm và vị trí thứ 2')]).toEqual([]);
