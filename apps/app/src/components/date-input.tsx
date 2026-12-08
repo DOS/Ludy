@@ -115,3 +115,12 @@ export function DateInput({
 export function hasInvalidDate(form: ParentNode): boolean {
   return [...form.querySelectorAll('input')].some((input) => input.validity.customError);
 }
+
+// A save by a button that is no form's submit: the block that holds its fields is marked `data-date-block`. Answers true, with the first bad field focused, when the block holds a half-typed
+// or out-of-range date, so the click stops there instead of saving the last valid value (DESIGN.md 4.2, 5.5).
+export function datesBlockSave(button: Element): boolean {
+  const block = button.closest('[data-date-block]');
+  if (!block || !hasInvalidDate(block)) return false;
+  block.querySelector<HTMLElement>('input[aria-invalid="true"]')?.focus();
+  return true;
+}
