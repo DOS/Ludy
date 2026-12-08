@@ -19,6 +19,7 @@ import { privateText, revealPrivateText, type PrivateText } from '../private-tex
 import { nameGuard } from './added-names.ts';
 import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glossary.ts';
 import { swappedDateGuard } from './meeting-translation-dates.ts';
+import { negationFlippedAgainst, negationGuard } from './translation-negation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 
@@ -281,6 +282,10 @@ export function checkSummary(
   // A date with day and month swapped, or a weekday the transcript never says (#7180): the figures above are a set, so "5/3" passes when the transcript says "3/5". An item's "when" that fails it is blanked,
   // so no machine date (and no "clean" item) is made from it; a line that fails it is removed like one with a foreign figure.
   const swappedDate = swappedDateGuard(transcriptText);
+  // A negation dropped or added (#7179: "chưa chốt" written as "đã chốt"). A line that rests on a transcript second (an item) is compared with the clause of that very line; a line that rests on none (a
+  // sentence, a decision) is refused only when no clause of the transcript supports its polarity. Heuristic for vi and en: silent when it cannot tell.
+  const flipsAnywhere = negationGuard(transcriptText);
+  const textAt = (second: number): string => segments.filter((s) => second >= Math.floor(s.startSeconds) && second <= Math.ceil(s.endSeconds)).map((s) => s.text).join(' ');
   // A name nobody said (#7138): a capitalised word in the middle of a line that the transcript, a speaker label, the attendees or the glossary does not hold (the same marks-folded spelling counts).
   // The line is removed like one with a foreign figure; the summary has no per-line mark to show instead.
   const nameSources = [transcriptText, ...segments.map((s) => s.speakerLabel), ...attendees, ...glossary];
@@ -289,6 +294,7 @@ export function checkSummary(
   const bad = (text: string): boolean =>
     foreign(text) ||
     swappedDate(text) ||
+    flipsAnywhere(text) ||
     hasContact(text) ||
     hasStealthControls(text) ||
     hasPromptMarkupLeak(text) ||
@@ -373,10 +379,14 @@ export function checkSummary(
         /(?<![\p{L}\p{N}_.%+-])[\p{L}\p{N}_%+-]+(?:\.[\p{L}\p{N}_%+-]+)*@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+(?![\p{L}\p{N}-])/giu,
         ' ',
       );
+      const claimedSecond = entry.seconds;
+      const citedSecond =
+        typeof claimedSecond === 'number' && Number.isInteger(claimedSecond) && segments.some((s) => claimedSecond >= Math.floor(s.startSeconds) && claimedSecond <= Math.ceil(s.endSeconds)) ? claimedSecond : null;
       if (
         title === '' ||
         foreign(title) ||
         swappedDate(title) ||
+        (citedSecond !== null ? negationFlippedAgainst(textAt(citedSecond), title) : flipsAnywhere(title)) ||
         addsName(title) ||
         hasStealthControls(entry.title) ||
         hasPromptMarkupLeak(entry.title) ||
@@ -564,6 +574,8 @@ export function checkEnhanced(raw: string, segments: readonly SummarySegment[], 
   const foreign = (text: string): boolean => numbersIn(text).some((n) => !known.has(n));
   // A date with day and month swapped, or a weekday nobody said (#7180), against the transcript and the recorder's notes.
   const swappedDate = swappedDateGuard([...segments.map((s) => s.text), ...notes].join('\n'));
+  // A negation dropped or added against the transcript line a added line rests on (#7179).
+  const textAt = (second: number): string => segments.filter((s) => second >= Math.floor(s.startSeconds) && second <= Math.ceil(s.endSeconds)).map((s) => s.text).join(' ');
   // A name nobody said (#7138): the transcript, a speaker label or the recorder's own notes must hold every capitalised mid-sentence word of a line Vy adds, or the line is dropped like one with a foreign figure.
   const addsName = nameGuard([...segments.map((s) => s.text), ...segments.map((s) => s.speakerLabel), ...notes], { prose: true, foldMarks: true });
   let dropped = 0;
@@ -609,7 +621,7 @@ export function checkEnhanced(raw: string, segments: readonly SummarySegment[], 
         }
         // Every line Vy adds rests on a real moment of the transcript, has no figure nobody said and no way to reach someone off the page.
         const real = typeof seconds === 'number' && Number.isInteger(seconds) && segments.some((s) => seconds >= Math.floor(s.startSeconds) && seconds <= Math.ceil(s.endSeconds));
-        if (!real || foreign(text) || swappedDate(text) || addsName(text) || hasContact(text) || hasStealthControls(text) || hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text) || (!hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n')) && hasUngroundedMoneyOrScaleWords(text)) || addedCount >= ENHANCE_LIMITS.addedLines || addedTotal + text.length + 1 > ENHANCE_LIMITS.totalChars - ownTotal) {
+        if (!real || foreign(text) || swappedDate(text) || negationFlippedAgainst(textAt(seconds as number), text) || addsName(text) || hasContact(text) || hasStealthControls(text) || hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text) || (!hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n')) && hasUngroundedMoneyOrScaleWords(text)) || addedCount >= ENHANCE_LIMITS.addedLines || addedTotal + text.length + 1 > ENHANCE_LIMITS.totalChars - ownTotal) {
           dropped += 1;
           continue;
         }

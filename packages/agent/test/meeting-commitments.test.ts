@@ -249,3 +249,13 @@ describe('checkCommitments: a date with day and month swapped, or a weekday nobo
     expect(out.dropped).toBe(2);
   });
 });
+
+describe('checkCommitments: a negation dropped or added (#7179)', () => {
+  it('removes a line that turns around the line it rests on, and keeps the faithful one', () => {
+    const said = [seg(0, 5, 'Lan', 'Về hợp đồng thì em chưa chốt, chờ khách phản hồi.')];
+    const line = (text: string) => ({ kind: 'decision', text, second: 0 });
+    const out = checkCommitments(json({ speakers: [{ label: 'Lan', lines: [line('Hợp đồng đã chốt.'), line('Hợp đồng chưa chốt.')] }] }), said);
+    expect(out.speakers[0]?.lines.map((l) => l.text)).toEqual(['Hợp đồng chưa chốt.']);
+    expect(out.dropped).toBe(1);
+  });
+});
