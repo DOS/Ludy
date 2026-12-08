@@ -92,7 +92,7 @@ async function openBillsOfSupplier(ctx: QueryContext, keptId: string, today: str
 }
 
 // The 331 balance of one supplier (a party and the parties marked as its duplicates are one) in one legal entity as of `today`, never below zero: the credit minus the debit of its lines.
-async function ownBalance(ctx: QueryContext, entity: string, keptId: string, today: string): Promise<Decimal> {
+async function ownBalance(ctx: QueryContext, entity: string, keptId: string, today: string): Promise<InstanceType<typeof Decimal>> {
   const { rows } = await sql<{ balance: string }>`
     SELECT coalesce(pg_catalog.sum(l.credit - l.debit), 0)::text AS balance
       FROM ludy_finance.journal_line l
