@@ -10,6 +10,7 @@
 // Nothing here reads a database, names a table or command, or persists anything (the boundary test pins that).
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { AskError, ASK_LIMITS, checkAnswer, checkSentence, figuresIn, sameFigure, type AskLine, type CheckedAnswer, type CheckedSentence } from './meeting-ask.ts';
+import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 
@@ -72,10 +73,20 @@ function figuresHold(sentence: CheckedSentence, facts: readonly { text: string }
 }
 
 /**
+ * Whether a kept sentence says no number in words ("hai tuần", "twenty") and no weekday or relative date ("thứ Sáu", "ngày mai", "next week") that its cited facts do not say (#7307): the digit checks above
+ * cannot see these, and the model is never given today's date, so a day word it writes is invented. The same two checks as the answers over published decisions (checkDecisionSentence), against the cited facts only,
+ * plus `pageWords`: the words the page itself says about its own period (the digest card is "this week"), which a sentence may repeat without a fact.
+ */
+function wordsHold(sentence: CheckedSentence, facts: readonly { text: string }[], pageWords: string): boolean {
+  const cited = [...sentence.cites.map((n) => (facts[n - 1] as { text: string }).text), pageWords].join('\n');
+  return numberWordsGrounded(sentence.text, cited) && dayWordsGrounded(sentence.text, cited);
+}
+
+/**
  * The model's answer ({"sentences":[{"text":"...","cites":[1,2]}]}), checked sentence by sentence by the rules of asking across meetings, and kept to BRIEF_LIMITS.sentences. An answer that is not such an
  * object throws BRIEF_UNPARSABLE. The sentences past the third are dropped and counted. An answer with no sentence left is valid and empty: the model said the facts say nothing, or none of it held up.
  */
-export function checkBrief(raw: string, facts: readonly AskLine[], options: { sharedNames?: boolean } = {}): CheckedAnswer {
+export function checkBrief(raw: string, facts: readonly AskLine[], options: { sharedNames?: boolean; pageWords?: string } = {}): CheckedAnswer {
   let checked: CheckedAnswer;
   try {
     // All the facts of one brief are about one meeting and one customer, so a sentence may name whom any fact names (the customer sits in a deal line, the decision in another); the digest keeps to the cited facts.
@@ -84,8 +95,8 @@ export function checkBrief(raw: string, facts: readonly AskLine[], options: { sh
     if (error instanceof AskError) throw new BriefError('BRIEF_UNPARSABLE');
     throw error;
   }
-  // A sentence over the bound, or with a date or a figure the cited facts do not write, is dropped and counted like the ones the checks above dropped.
-  const sound = checked.sentences.filter((s) => s.text.length <= BRIEF_LIMITS.sentenceChars && figuresHold(s, facts));
+  // A sentence over the bound, or with a date, a figure, a number in words or a day word the cited facts do not write, is dropped and counted like the ones the checks above dropped.
+  const sound = checked.sentences.filter((s) => s.text.length <= BRIEF_LIMITS.sentenceChars && figuresHold(s, facts) && wordsHold(s, facts, options.pageWords ?? ''));
   const kept = sound.slice(0, BRIEF_LIMITS.sentences);
   return { sentences: kept, dropped: Math.min(checked.dropped + (checked.sentences.length - kept.length), ASK_LIMITS.droppedMax) };
 }

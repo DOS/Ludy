@@ -39,7 +39,8 @@ export class DigestError extends Error {
  */
 export function checkDigest(raw: string, facts: readonly AskLine[]): CheckedAnswer {
   try {
-    return checkBrief(raw, facts, { sharedNames: false });
+    // The card is titled "This week", so a sentence may say "tuần này" without a fact saying it; every other day word needs a cited fact (#7307).
+    return checkBrief(raw, facts, { sharedNames: false, pageWords: 'tuần này\nthis week' });
   } catch (error: unknown) {
     if (error instanceof BriefError) throw new DigestError('DIGEST_UNPARSABLE');
     throw error;

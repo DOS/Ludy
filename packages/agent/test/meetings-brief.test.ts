@@ -29,6 +29,43 @@ describe('checkBrief', () => {
     expect(out).toEqual({ sentences: [{ text: 'Buổi trước chốt giá 15.000.000 đồng.', cites: [1] }], dropped: 0 });
   });
 
+  // #7307: the digit checks cannot see a number written in words or a weekday or relative day, and the model is never given today's date.
+  it('drops a sentence that says a number in words or a weekday or relative day no cited fact says', () => {
+    const out = checkBrief(
+      answer([
+        { text: 'Báo giá cần gửi trong hai tuần tới.', cites: [2] },
+        { text: 'Hợp đồng kéo dài ba tháng.', cites: [3] },
+        { text: 'Báo giá cần gửi trước thứ sáu.', cites: [2] },
+        { text: 'Báo giá phải gửi ngày mai.', cites: [2] },
+        { text: 'The quote is due next week.', cites: [2] },
+      ]),
+      facts,
+    );
+    expect(out).toEqual({ sentences: [], dropped: 5 });
+  });
+
+  it('keeps the same words when a cited fact says them', () => {
+    const own = [
+      { text: 'Open item: Gửi báo giá trong hai tuần (owner: Lan; status: in progress)' },
+      { text: 'Decision of the last meeting: họp lại vào thứ sáu tuần sau' },
+    ];
+    const out = checkBrief(
+      answer([
+        { text: 'Cần gửi báo giá trong hai tuần.', cites: [1] },
+        { text: 'Sẽ họp lại vào thứ sáu tuần sau.', cites: [2] },
+      ]),
+      own,
+    );
+    expect(out.dropped).toBe(0);
+    expect(out.sentences.map((s) => s.text)).toEqual(['Cần gửi báo giá trong hai tuần.', 'Sẽ họp lại vào thứ sáu tuần sau.']);
+  });
+
+  it('judges the words against the cited facts only, not the other facts of the brief', () => {
+    const own = [{ text: 'Open item: Gửi báo giá (owner: Lan)' }, { text: 'Decision of the last meeting: họp lại vào thứ sáu' }];
+    const out = checkBrief(answer([{ text: 'Cần gửi báo giá vào thứ sáu.', cites: [1] }]), own);
+    expect(out).toEqual({ sentences: [], dropped: 1 });
+  });
+
   it('drops a sentence with a number, an amount or a date no cited fact writes, one that cites nothing, and a link', () => {
     const out = checkBrief(
       answer([
