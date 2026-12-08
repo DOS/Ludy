@@ -33,7 +33,9 @@ BEGIN
     RAISE EXCEPTION 'COWORKER_PROVISION_WORKER_ONLY' USING ERRCODE = '42501';
   END IF;
   -- Only an org the sweep can list: a closed or unknown org (a purge may have committed meanwhile) gets no row that nothing would ever delete.
-  IF NOT EXISTS (SELECT 1 FROM ludy_kernel.tenant t WHERE t.org_id = p_org_id AND t.status IN ('active', 'offboarding')) THEN
+  -- FOR KEY SHARE holds the tenant row against a concurrent org_purge (which closes it) until this transaction ends, so no row is left behind for a closed org.
+  PERFORM 1 FROM ludy_kernel.tenant t WHERE t.org_id = p_org_id AND t.status IN ('active', 'offboarding') FOR KEY SHARE;
+  IF NOT FOUND THEN
     RETURN 0;
   END IF;
   INSERT INTO ludy_kernel.coworker_provision_retry AS r (org_id, failures, next_attempt_at, updated_at)

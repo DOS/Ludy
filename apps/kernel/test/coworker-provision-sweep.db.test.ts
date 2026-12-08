@@ -328,9 +328,12 @@ suite('org provisioning sweep (#7278)', () => {
     const lines: string[] = [];
     const original = console.error;
     console.error = (...args: unknown[]) => void lines.push(args.map(String).join(' '));
+    // One worker's marker of what it already logged (a fresh backoff per pass would log again).
+    const backoff = createCoworkerProvisionBackoff();
+    const worker = () => sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port, backoff });
     try {
       for (let i = 0; i < COWORKER_STUCK_AFTER + 2; i += 1) {
-        await pass();
+        await worker();
         await retryDue(a);
       }
     } finally {
@@ -471,10 +474,13 @@ suite('org provisioning sweep (#7278)', () => {
     const lines: string[] = [];
     const original = console.error;
     console.error = (...args: unknown[]) => void lines.push(args.map(String).join(' '));
+    // One worker's marker of what it already logged (a fresh backoff per pass would log again).
+    const backoff = createCoworkerProvisionBackoff();
+    const worker = () => sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port, backoff });
     try {
       for (let i = 0; i < COWORKER_STUCK_AFTER + 2; i += 1) {
         await makeDue();
-        await pass();
+        await worker();
       }
     } finally {
       console.error = original;

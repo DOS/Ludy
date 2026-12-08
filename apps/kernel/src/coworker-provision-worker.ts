@@ -52,10 +52,12 @@ const backoffMs = (failures: number): number => Math.min(BACKOFF_BASE_MS * 2 ** 
 
 export interface CoworkerProvisionBackoff {
   gateway: { failures: number; retryAt: number };
+  // Orgs and queue entries already logged as stuck by this worker, so the log fires once when the count first reaches the threshold even if the write of an earlier try was lost.
+  stuckLogged: Set<string>;
 }
 
 export function createCoworkerProvisionBackoff(): CoworkerProvisionBackoff {
-  return { gateway: { failures: 0, retryAt: 0 } };
+  return { gateway: { failures: 0, retryAt: 0 }, stuckLogged: new Set() };
 }
 
 // Writes an org's retry state. A failing write is only logged: it must not end the pass or hide the answer already counted (the next due list simply lists the org again).
@@ -132,8 +134,9 @@ export async function sweepCoworkerProvisioning(deps: {
         break;
       }
       const failures = await recordRetry(deps.workerDb, row.org_id, true);
-      if (failures === COWORKER_STUCK_AFTER) {
-        console.error(`[coworker-provision] STUCK ${row.action} org ${row.org_id.slice(0, 8)} failures ${COWORKER_STUCK_AFTER} code`, codeOf(error));
+      if (failures !== null && failures >= COWORKER_STUCK_AFTER && !backoff.stuckLogged.has(row.org_id)) {
+        backoff.stuckLogged.add(row.org_id);
+        console.error(`[coworker-provision] STUCK ${row.action} org ${row.org_id.slice(0, 8)} failures ${failures} code`, codeOf(error));
       }
     }
   }
@@ -156,8 +159,10 @@ export async function sweepCoworkerProvisioning(deps: {
           break;
         }
         const { rows } = await sql<{ failures: number }>`SELECT ludy_kernel.coworker_agent_end_fail(${entry.org_id}::uuid, ${entry.id}::uuid) AS failures`.execute(deps.workerDb);
-        if (rows[0]?.failures === COWORKER_STUCK_AFTER) {
-          console.error(`[coworker-provision] STUCK agent-end org ${entry.org_id.slice(0, 8)} failures ${COWORKER_STUCK_AFTER} code`, codeOf(error));
+        const endFailures = rows[0]?.failures ?? 0;
+        if (endFailures >= COWORKER_STUCK_AFTER && !backoff.stuckLogged.has(entry.id)) {
+          backoff.stuckLogged.add(entry.id);
+          console.error(`[coworker-provision] STUCK agent-end org ${entry.org_id.slice(0, 8)} failures ${endFailures} code`, codeOf(error));
         }
         continue;
       }
