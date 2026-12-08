@@ -799,7 +799,7 @@ function stateCommand(name: string, change: (now: Date) => { pinned?: boolean; a
         }
       }
       // One live note a run (#7513): a procedure note in the trash can be saved again from the same proposal, so restoring one while another live note holds the same run would make two of it.
-      if (isRestore && before.deleted_at !== null && sourceMeta?.source_meeting_id && sourceMeta.source_kind === 'procedure') {
+      if (isRestore && before.deleted_at !== null && before.source_meeting_id && before.source_kind === 'procedure') {
         const runIds = (await ctx.trx.selectFrom('ludy_notes.note').select('summary_run_ids').where('org_id', '=', ctx.orgId).where('id', '=', input.noteId).executeTakeFirst())?.summary_run_ids ?? [];
         const sameRun =
           runIds.length === 0
@@ -809,7 +809,7 @@ function stateCommand(name: string, change: (now: Date) => { pinned?: boolean; a
                 .select('id')
                 .where('org_id', '=', ctx.orgId)
                 .where('author_user_id', '=', before.author_user_id)
-                .where('source_meeting_id', '=', sourceMeta.source_meeting_id)
+                .where('source_meeting_id', '=', before.source_meeting_id)
                 .where('source_kind', '=', 'procedure')
                 .where('deleted_at', 'is', null)
                 .where('id', '<>', input.noteId)
