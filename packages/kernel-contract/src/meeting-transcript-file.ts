@@ -296,16 +296,18 @@ function headerDrafts(lines: string[]): Draft[] | null {
   if (![...names.values()].some((n) => n >= 2)) return null;
   const drafts: Draft[] = [];
   for (const h of heads) {
-    // The name is the file's text like any other: a tag in it, or one that an entity decodes to, is refused as in a "Name:" label and a voice tag.
-    const label = clean(decodeEntities(h.label));
-    if (MARKUP_LEFT_RE.test(h.label) || MARKUP_LEFT_RE.test(label)) throw new TranscriptFileError('MARKUP', h.line);
-    const cleaned = clean(h.body.map((b) => b.text).join(' '));
+    // The name is the file's text like any other: a tag in it is refused as in a "Name:" label and a voice tag. An entity cannot be in it (`nameOk` refuses a `;`), so it is not decoded.
+    if (MARKUP_LEFT_RE.test(h.label)) throw new TranscriptFileError('MARKUP', h.line);
+    // The lines of a turn joined are held to the cap of one line, as a cue's text is (`cueText`), before any work on them.
+    const joined = h.body.map((b) => b.text).join(' ');
+    if (joined.length > TRANSCRIPT_FILE_LINE_MAX) throw new TranscriptFileError('LINE_TOO_LONG', h.line);
+    const cleaned = clean(joined);
     if (MARKUP_LEFT_RE.test(cleaned)) throw new TranscriptFileError('MARKUP', (h.body.find((b) => MARKUP_LEFT_RE.test(clean(b.text))) ?? { line: h.line + 1 }).line);
     const text = clean(decodeEntities(cleaned));
     if (MARKUP_LEFT_RE.test(text)) throw new TranscriptFileError('MARKUP', (h.body.find((b) => MARKUP_LEFT_RE.test(clean(decodeEntities(clean(b.text))))) ?? { line: h.line + 1 }).line);
     if (text === '') continue;
     if (h.start > SECONDS_MAX) throw new TranscriptFileError('TOO_LONG', h.line);
-    drafts.push({ start: h.start, end: null, text, label, certain: true, line: h.line });
+    drafts.push({ start: h.start, end: null, text, label: h.label, certain: true, line: h.line });
   }
   return drafts;
 }
