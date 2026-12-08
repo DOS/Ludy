@@ -15,9 +15,11 @@ import { numbersIn } from './meeting-summary.ts';
 import { decimalMoved } from './translation-decimals.ts';
 import { amountsDisagree } from './translation-amounts.ts';
 
+// The words of an action item the check reads; the item the caller holds also has an owner, which is not read here.
 interface ReplyItemText {
   title: string;
   when: string;
+  who?: string;
 }
 
 const sentencesOf = (text: string): string[] =>
