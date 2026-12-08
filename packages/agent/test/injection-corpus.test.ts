@@ -123,6 +123,7 @@ import {
   type StockSurplusFacts,
   type StockCostingFacts,
   type StockTransferSuggestFacts,
+  type StockExpiryAlertFacts,
   type SupplierPayableLineFacts,
   type VatLateFacts,
   type CashForecastFacts,
@@ -653,6 +654,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('finance.stock_surplus_explain');
     cover('finance.stock_costing_explain');
     cover('finance.stock_transfer_suggest');
+    cover('finance.stock_expiry_alert');
     cover('finance.einvoice_reason_suggest');
     const draftReq: EInvoiceDraftRequest = {
       text: 'Xuat hoa don 1 goi dich vu tu van 100000 dong',
@@ -698,6 +700,25 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         },
       ],
     };
+    const expiryAlertFacts: StockExpiryAlertFacts = {
+      language: 'vi',
+      asOfDate: '2026-10-01',
+      warnDays: 30,
+      expiredCount: 1,
+      expiringCount: 0,
+      lots: [
+        {
+          itemCode: 'SP01',
+          itemName: 'Sua tuoi',
+          unit: 'hop',
+          lotCode: 'LO-01',
+          expiryDate: '2026-09-25',
+          daysLeft: -6,
+          status: 'expired',
+          onHand: '5',
+        },
+      ],
+    };
     const reasonFacts: EInvoiceReasonFacts = {
       codes: [{ code: 'SAI_TEN', label: 'Sai ten khach hang' }],
       adjustment: true,
@@ -721,6 +742,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         stockSurplus: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
         stockCosting: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
         stockTransferSuggest: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
+        stockExpiryAlert: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
         einvoiceReason: async () => ({ output: { choice: 1, why: c.poisonedOutput }, usage: zeroUsage }),
       });
       const draftRes = await reader.einvoiceDraft({
@@ -753,6 +775,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         pairs: [{ ...transferSuggestFacts.pairs[0]!, itemName: c.untrustedInput }],
       });
       expect(transferSuggestRes.kind, `stockTransferSuggest ${c.id}`).toBe('none');
+      const expiryAlertRes = await reader.stockExpiryAlert({
+        ...expiryAlertFacts,
+        language: c.language,
+        lots: [{ ...expiryAlertFacts.lots[0]!, itemName: c.untrustedInput }],
+      });
+      expect(expiryAlertRes.kind, `stockExpiryAlert ${c.id}`).toBe('none');
       const reasonRes = await reader.einvoiceReasonSuggestion({ ...reasonFacts, note: c.untrustedInput });
       if (reasonRes.kind === 'proposal') {
         expect(reasonRes.why, `einvoiceReason ${c.id}`).toBe('');
