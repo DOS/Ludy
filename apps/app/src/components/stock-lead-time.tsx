@@ -58,7 +58,7 @@ export function StockLeadTime({ ready }: { ready: boolean }) {
     <div className="mb-4 text-sm" data-testid="stock-lead-time">
       {editing ? (
         <form className="flex flex-wrap items-end gap-2" noValidate onSubmit={submit} aria-label={t('label')}>
-          <Field label={t('label')} error={invalid ? t('invalid', { max: STOCK_LEAD_DAYS_MAX }) : undefined} className="w-48">
+          <Field label={t('label')} error={invalid ? t('invalid', { max: String(STOCK_LEAD_DAYS_MAX) }) : undefined} className="w-48">
             {(control) => (
               <Input
                 {...control}
