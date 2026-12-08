@@ -33,6 +33,18 @@ import {
   zHrActionFeedResult,
 } from './hr-today.ts';
 import {
+  zHrChatChannel,
+  zHrChatChannelListResult,
+  zHrChatChannelRemove,
+  zHrChatChannelToggle,
+  zHrChatSaveInput,
+  zHrChatTestInput,
+  zHrChatTestResult,
+  zHrSelfChatLinkRevoke,
+  zHrSelfChatLinkSave,
+  zHrSelfChatLinkState,
+} from './hr-stage15.ts';
+import {
   zHrPitAuthorizationAttachEnvelope,
   zHrPitAuthorizationPdfAsk,
   zHrPitAuthorizationPdfResult,
@@ -1120,6 +1132,11 @@ export const hrContract = {
       submit: oc.input(zHrSelfPitAuthorizationSubmit).output(zHrSelfPitAuthorizationSubmitResult),
       pdf: oc.input(zHrPitAuthorizationPdfAsk).output(zHrPitAuthorizationPdfResult),
     },
+    chatLink: {
+      get: oc.input(z.strictObject({})).output(zHrSelfChatLinkState),
+      save: oc.input(zHrSelfChatLinkSave).output(zHrSelfChatLinkState),
+      revoke: oc.input(zHrSelfChatLinkRevoke).output(zHrSelfChatLinkState),
+    },
   },
   shifts: {
     templates: {
@@ -1576,5 +1593,13 @@ export const hrContract = {
   // Stage 14A (S14-1, #6971): Weekly HR Unified Action Feed & 0 VND Vy Brief.
   today: {
     actionFeed: oc.input(zHrActionFeedAsk).output(zHrActionFeedResult),
+  },
+  // Stage 15 (S15-1, #7126): HR chat notifications (Telegram Bot & Slack Incoming Webhook).
+  chat: {
+    channels: oc.input(z.strictObject({})).output(zHrChatChannelListResult),
+    save: oc.input(zHrChatSaveInput).output(zHrChatChannel),
+    toggle: oc.input(zHrChatChannelToggle).output(zHrChatChannel),
+    remove: oc.input(zHrChatChannelRemove).output(z.strictObject({ removed: z.boolean() })),
+    test: oc.input(zHrChatTestInput).output(zHrChatTestResult),
   },
 };

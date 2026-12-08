@@ -46,7 +46,7 @@ type InlineKeyboard = { text: string; url: string }[][];
 
 // settings.telegram.buttons (#1017) as Telegram's inline keyboard: null without any, 'invalid' when they are not rows
 // of { text, url } within the limits with https links (sent as they are would be refused, or worse, opened).
-function keyboardOf(settings: Readonly<Record<string, unknown>> | undefined): InlineKeyboard | 'invalid' | null {
+export function keyboardOf(settings: Readonly<Record<string, unknown>> | undefined): InlineKeyboard | 'invalid' | null {
   const raw = settings?.telegram;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const buttons = (raw as { buttons?: unknown }).buttons;
@@ -283,9 +283,22 @@ export function telegramChatTargetOf(secret: string): TelegramChatTarget | null 
 }
 
 // One line of plain text (no parse mode, so nothing in it is markup) without a link preview. Throws TelegramError.
-export async function sendTelegramText(target: TelegramChatTarget, text: string, fetchImpl?: Fetch): Promise<void> {
+export async function sendTelegramText(
+  target: TelegramChatTarget,
+  text: string,
+  fetchImpl?: Fetch,
+  options?: { settings?: Readonly<Record<string, unknown>> },
+): Promise<void> {
   if (text.length === 0 || utf16(text) > TELEGRAM_TEXT_MAX) throw new TelegramError(400, { description: 'message text is empty or too long' });
-  await new TelegramClient(fetchImpl, 15_000).call(target.botToken, 'sendMessage', { chat_id: target.chatId, text, link_preview_options: { is_disabled: true } });
+  const keyboard = keyboardOf(options?.settings);
+  if (keyboard === 'invalid') throw new TelegramError(400, { description: 'invalid button settings' });
+  const markup = keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {};
+  await new TelegramClient(fetchImpl, 15_000).call(target.botToken, 'sendMessage', {
+    chat_id: target.chatId,
+    text,
+    link_preview_options: { is_disabled: true },
+    ...markup,
+  });
 }
 
 const textOf = (content: { body: string; linkUrl: string | null }) => {
