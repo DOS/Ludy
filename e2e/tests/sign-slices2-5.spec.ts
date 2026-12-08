@@ -84,8 +84,9 @@ test.describe('eSign Slices 2-5 E2E', () => {
     await signInNewUser(page, email);
     const slug = await createOrg(page, 'E2E eSign S24');
 
-    await page.getByRole('navigation').getByRole('link', { name: 'eSign', exact: true }).click();
-    await page.getByRole('list', { name: 'Các thẻ của màn hình' }).getByRole('link', { name: 'Mẫu tài liệu', exact: true }).click();
+    const nav = page.getByRole('navigation');
+    await nav.getByRole('link', { name: 'eSign', exact: true }).click();
+    await nav.getByRole('link', { name: 'Mẫu tài liệu', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/templates`));
 
     const templateTitle = `Service Addendum Template ${Date.now()}`;
