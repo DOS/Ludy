@@ -305,9 +305,9 @@ suite('a series of meetings (#3542)', () => {
     await item(earlier, 'Việc không ghế', { task: 'todo' });
     const out = (await openItems('lan', current)).items;
     const by = (title: string) => out.find((i) => i.title === title);
-    expect(by('Việc đã giao lại')).toMatchObject({ whoUserId: users.nam, assigneeSeat: 'Ghế thử A' });
-    expect(by('Việc ghế trống')).toMatchObject({ whoUserId: users.lan, assigneeSeat: 'Ghế thử B' });
-    expect(by('Việc không ghế')).toMatchObject({ whoUserId: users.lan, assigneeSeat: null });
+    expect(by('Việc đã giao lại')).toMatchObject({ whoUserId: users.nam, assigneeSeat: 'Ghế thử A', whoMoved: true });
+    expect(by('Việc ghế trống')).toMatchObject({ whoUserId: users.lan, assigneeSeat: 'Ghế thử B', whoMoved: false });
+    expect(by('Việc không ghế')).toMatchObject({ whoUserId: users.lan, assigneeSeat: null, whoMoved: false });
   });
 
   it('does not list the items of a previous meeting whose text period has ended', async () => {
