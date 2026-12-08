@@ -239,9 +239,13 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
     ).toEqual([]);
     const answer = JSON.stringify(found);
     for (const secret of [TITLE, LINE, SUMMARY, 'Tuấn', 'Chương về', 'Nghe nói qua', 'Ghi chú riêng']) expect(answer, secret).not.toContain(secret);
-    const audit = JSON.stringify(
-      await admin(async (c) => (await c.query(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.find'`, [orgId])).rows),
+    const auditRows = await admin(
+      async (c) => (await c.query<{ command: string; detail: unknown }>(`SELECT command, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.find'`, [orgId])).rows,
     );
+    // The secret loop below proves nothing on an empty read: the finder must have written its audit row (#7518, as #7498 did for the erase read).
+    expect(auditRows.length, 'the find audit row exists').toBeGreaterThan(0);
+    for (const row of auditRows) expect(row.command).toBe('kernel.personal_data.find');
+    const audit = JSON.stringify(auditRows);
     for (const secret of [EMAIL, TITLE, LINE, SUMMARY, 'Chương về', 'Nghe nói qua', 'Ghi chú riêng']) expect(audit, secret).not.toContain(secret);
   });
 
