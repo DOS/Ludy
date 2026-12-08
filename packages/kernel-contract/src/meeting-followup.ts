@@ -374,6 +374,12 @@ export const zFollowupSent = z.strictObject({
 });
 export type FollowupSent = z.infer<typeof zFollowupSent>;
 
+// The action items a mail carried, as they stood when it went out (#7191): the item and a fingerprint of its words. A customer's reply is judged only against an item whose words still are
+// what the mail said (an edit after the send changes the fingerprint), so an old OK is never read as an OK to the new text. Optional so a mail queued before this field keeps validating.
+export const FOLLOWUP_STAMP_MAX = 50;
+const zFollowupStamp = z.array(z.strictObject({ id: zId, fp: z.string().regex(/^[0-9a-f]{32}$/) })).max(FOLLOWUP_STAMP_MAX);
+export type FollowupStamp = z.infer<typeof zFollowupStamp>;
+
 // The merge data of one queued mail (mail_message.payload), validated strictly at the send and read again by the worker's template (tolerantly, see zFollowupMailRead below):
 // keeps structured payloads 100% backward-compatible for any already-queued mail rows, and supports personal_note payloads.
 const zFollowupStructuredMail = z.strictObject({
@@ -385,6 +391,7 @@ const zFollowupStructuredMail = z.strictObject({
   lead: z.string().max(FOLLOWUP_LEAD_MAX),
   closing: z.string().max(FOLLOWUP_CLOSING_MAX),
   facts: zFollowupFacts,
+  stamp: zFollowupStamp.optional(),
 });
 const zFollowupPersonalNoteMail = z.strictObject({
   style: z.literal('personal_note'),
@@ -392,6 +399,7 @@ const zFollowupPersonalNoteMail = z.strictObject({
   org: z.string().max(200),
   batch: zId,
   body: z.string().min(1).max(FOLLOWUP_NOTE_MAX),
+  stamp: zFollowupStamp.optional(),
 });
 export const zFollowupMail = z.union([zFollowupStructuredMail, zFollowupPersonalNoteMail]);
 export type FollowupMail = z.infer<typeof zFollowupMail>;
