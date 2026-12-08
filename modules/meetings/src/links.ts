@@ -436,7 +436,10 @@ export const meetingLinkSuggest = defineQuery({
     const deals: MeetingLinkSuggested['deals'] = [];
     if (!hasDeal) {
       for (const c of invitedAll) {
-        for (const d of c.deals) deals.push({ dealId: d.dealId, title: d.title, partyId: c.partyId, partyName: c.contactName, invited: true });
+        for (const d of c.deals) {
+          // One deal once, even when two invited contacts both lead to it.
+          if (!deals.some((x) => x.dealId === d.dealId)) deals.push({ dealId: d.dealId, title: d.title, partyId: c.partyId, partyName: c.contactName, invited: true });
+        }
       }
       for (const d of named.deals) {
         if (!deals.some((x) => x.dealId === d.dealId)) deals.push({ ...d, invited: false });
