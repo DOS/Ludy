@@ -36,6 +36,8 @@ const SUMMARY = `Chốt giá, gửi báo giá tới ${EMAIL}`;
 // The other rows of a meeting that hold the value (#7446): a chapter title (kind 6), a label (kind 7), a live preview line (kind 8, the recorder's alone) and the recorder's rough note (kind 5, the recorder's alone).
 // The hidden meeting's own text must not reach the owner or the admin; the shared meeting's chapter and label are rows they read, its live line and note are not.
 const CHAPTER = `Chương về ${EMAIL}`;
+// The shared meeting's chapter has a title of its own: the owner reads that row, so the finder may list it, and the marker words of the hidden meeting's rows must not be in it.
+const SHARED_CHAPTER = `Phần chung về ${EMAIL}`;
 const LIVE = `Nghe nói qua ${EMAIL}`;
 const NOTE = `Ghi chú riêng ${EMAIL}`;
 // The definers the personal-data step adds (plan L5), by exact signature, with who may call each: the owner's counts, notice and erase are an owner's alone (the counts are an
@@ -126,8 +128,8 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
     );
 
   // One chapter, one label, one live preview line and one rough note of a meeting, each holding the value (the recorder made the label; a meeting holds one note).
-  async function insertExtraRows(c: pg.Client, meeting: string, ids: { chapter: string; label: string; live: string; note: string }, opts: { chapterStage: 'draft' | 'published' }): Promise<void> {
-    await c.query(`INSERT INTO ludy_meetings.meeting_chapter (org_id, id, meeting_id, stage, position, title, start_seconds, tainted) VALUES ($1, $2, $3, $4, 1, $5, 0, false)`, [orgId, ids.chapter, meeting, opts.chapterStage, CHAPTER]);
+  async function insertExtraRows(c: pg.Client, meeting: string, ids: { chapter: string; label: string; live: string; note: string }, opts: { chapterStage: 'draft' | 'published'; chapterTitle: string }): Promise<void> {
+    await c.query(`INSERT INTO ludy_meetings.meeting_chapter (org_id, id, meeting_id, stage, position, title, start_seconds, tainted) VALUES ($1, $2, $3, $4, 1, $5, 0, false)`, [orgId, ids.chapter, meeting, opts.chapterStage, opts.chapterTitle]);
     await c.query(`INSERT INTO ludy_meetings.meeting_label (org_id, id, meeting_id, label, created_by) VALUES ($1, $2, $3, $4, $5)`, [orgId, ids.label, meeting, EMAIL, users.recorder]);
     await c.query(`INSERT INTO ludy_meetings.live_line (org_id, id, meeting_id, seq, start_seconds, end_seconds, text) VALUES ($1, $2, $3, 0, 0, 10, $4)`, [orgId, ids.live, meeting, LIVE]);
     await c.query(`INSERT INTO ludy_meetings.meeting_note (org_id, id, meeting_id, body) VALUES ($1, $2, $3, $4)`, [orgId, ids.note, meeting, NOTE]);
@@ -189,7 +191,7 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
       await c.query(`INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage) VALUES ($1, $2, $3, 0, 10, 'Tuấn', $4, 'published')`, [orgId, segmentId, meetingId, LINE]);
       await c.query(`INSERT INTO ludy_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage) VALUES ($1, $2, $3, $4, $5::jsonb, 'manual', 'draft')`, [orgId, resultId, meetingId, SUMMARY, JSON.stringify([`Gửi ${EMAIL}`])]);
       await c.query(`INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage) VALUES ($1, $2, $3, $4, 'Tuấn', 'thứ sáu', 'draft')`, [orgId, itemId, meetingId, `Gửi báo giá tới ${EMAIL}`]);
-      await insertExtraRows(c, meetingId, extra.hidden, { chapterStage: 'draft' });
+      await insertExtraRows(c, meetingId, extra.hidden, { chapterStage: 'draft', chapterTitle: CHAPTER });
     });
     // The admin is no reader of the hidden meeting, and not its recorder: row security gives them none of it.
     await admin(async (c) => {
@@ -205,7 +207,7 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
         [orgId, shared, users.recorder],
       );
       await c.query(`INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage) VALUES ($1, $2, $3, 0, 10, 'Hà', $4, 'published')`, [orgId, sharedSegmentId, shared, `Gửi về ${EMAIL}`]);
-      await insertExtraRows(c, shared, extra.shared, { chapterStage: 'published' });
+      await insertExtraRows(c, shared, extra.shared, { chapterStage: 'published', chapterTitle: SHARED_CHAPTER });
     });
     const installed = await api.execute<{ agentId: string; positionId: string }>('kernel.agent.template.install', { templateKey: 'finance.chief_accountant', reportsTo: null }, { actor: asMfa(users.owner), orgId });
     await api.execute('kernel.task.create', { title: 'Việc thử', assigneePositionId: installed.positionId }, { actor: asUser(users.owner), orgId });
@@ -346,8 +348,9 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
         );
         // The chapter, label, live line and note rows hold the value again too (an erasure earlier in this file may have redacted some of them), so that the check below finds what it should.
         await admin(async (c) => {
-          const ids = (key: 'chapter' | 'label' | 'live' | 'note') => [extra.shared[key], extra.hidden[key]];
-          await c.query(`UPDATE ludy_meetings.meeting_chapter SET title = $3 WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgId, ids('chapter'), CHAPTER]);
+          const ids = (key: 'label' | 'live' | 'note') => [extra.shared[key], extra.hidden[key]];
+          await c.query(`UPDATE ludy_meetings.meeting_chapter SET title = $3 WHERE org_id = $1 AND id = $2`, [orgId, extra.hidden.chapter, CHAPTER]);
+          await c.query(`UPDATE ludy_meetings.meeting_chapter SET title = $3 WHERE org_id = $1 AND id = $2`, [orgId, extra.shared.chapter, SHARED_CHAPTER]);
           await c.query(`UPDATE ludy_meetings.meeting_label SET label = $3 WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgId, ids('label'), EMAIL]);
           await c.query(`UPDATE ludy_meetings.live_line SET text = $3 WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgId, ids('live'), LIVE]);
           await c.query(`UPDATE ludy_meetings.meeting_note SET body = $3 WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgId, ids('note'), NOTE]);
