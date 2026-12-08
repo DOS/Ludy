@@ -25,7 +25,7 @@ export interface Finding {
   // verification stopped, or the archive fell behind (issue #1997). archive_marker: the newest verification marker in the
   // WORM store is old or cannot be trusted, read from the store alone (issue #2082). extraction: document readings kept
   // failing at the reading service (issue #1998). wal_archive: the database's WAL archiving (issue #2120) is stuck or
-  // behind, so the point-in-time recovery window is not growing.
+  // behind, so the point-in-time recovery window is not growing. disk: free space on a watched path ran low (issue #7228).
   check:
     | 'outbox'
     | 'inbound'
@@ -41,7 +41,8 @@ export interface Finding {
     | 'archive_lag'
     | 'archive_marker'
     | 'extraction'
-    | 'wal_archive';
+    | 'wal_archive'
+    | 'disk';
   message: string;
   value: number | null;
   threshold: number | null;

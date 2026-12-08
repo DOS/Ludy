@@ -17,6 +17,7 @@
 // /auth/v1 proxy at PUBLIC_URL, or PUBLIC_AUTH_URL when Auth is hosted elsewhere, or PROBER_AUTH_URL to name another
 // path), and an `auth` finding goes out after PROBER_AUTH_MISSES failed answers in a row. Before, nobody learned of an
 // Auth outage until a member could not sign in.
+import { statfs } from 'node:fs/promises';
 import { createS3Client } from '@ludy/kernel-runtime';
 import pg from 'pg';
 import { z } from 'zod';
@@ -111,6 +112,20 @@ const schema = z.object({
   // How many probes in a row Auth must fail to answer before it alerts (one blip is not an outage); 0: no Auth check.
   PROBER_AUTH_MISSES: z.preprocess(unsetWhenBlank, z.coerce.number().int().min(0).max(100).default(2)),
   PROBER_AUTH_TIMEOUT_SECONDS: z.preprocess(unsetWhenBlank, z.coerce.number().int().min(1).max(60).default(10)),
+  // Free disk space (#7228), read from the prober's own filesystem: a path is low when its free share falls under the
+  // percent or its free size under the megabytes. A full disk stops PostgreSQL and the file store. Either 0 turns that
+  // test off; both 0 turns the check off (a database hosted elsewhere, whose disk the prober cannot see).
+  PROBER_MIN_DISK_FREE_PERCENT: z.preprocess(unsetWhenBlank, z.coerce.number().int().min(0).max(90).default(10)),
+  PROBER_MIN_DISK_FREE_MB: z.preprocess(unsetWhenBlank, z.coerce.number().int().min(0).max(100_000_000).default(2048)),
+  // The paths whose disks are read, comma-separated and absolute. Default `/`: in a Docker container that is the host's
+  // Docker data root, where the named volumes of `db` and the file store live. Mount another disk read-only to watch it.
+  PROBER_DISK_PATHS: optional.pipe(
+    z
+      .string()
+      .transform((v) => v.split(',').map((p) => p.trim()).filter((p) => p !== ''))
+      .pipe(z.array(z.string().startsWith('/').max(255)).min(1).max(8))
+      .optional(),
+  ),
 });
 
 // The verification marker check's own settings (#2082), parsed apart from the rest (#2094): a bad one disables only that
@@ -175,6 +190,15 @@ export interface ProberConfig {
   // workerKey: the error is the worker's key in the prober's own environment (a prober run from the shared .env). The pilot
   // preflight reads the prober as Compose runs it, without that key, so it never sees this one.
   archiveMarker?: ({ maxAgeSeconds: number } & ({ store: ArchiveStoreSettings } | { error: string; workerKey?: true })) | undefined;
+  // The disk space check (#7228); unset, or both limits 0: off.
+  disk?: DiskSettings | undefined;
+}
+
+export interface DiskSettings {
+  paths: readonly string[];
+  // 0: that test is off.
+  minFreePercent: number;
+  minFreeBytes: number;
 }
 
 export type ArchiveStoreSettings =
@@ -256,6 +280,10 @@ export function loadProberConfig(env: NodeJS.ProcessEnv = process.env, everySeco
     authMisses: raw.PROBER_AUTH_MISSES,
     authTimeoutSeconds: raw.PROBER_AUTH_TIMEOUT_SECONDS,
     archiveMarker: archiveMarkerSettings(env),
+    disk:
+      raw.PROBER_MIN_DISK_FREE_PERCENT > 0 || raw.PROBER_MIN_DISK_FREE_MB > 0
+        ? { paths: raw.PROBER_DISK_PATHS ?? ['/'], minFreePercent: raw.PROBER_MIN_DISK_FREE_PERCENT, minFreeBytes: raw.PROBER_MIN_DISK_FREE_MB * 1024 * 1024 }
+        : undefined,
   };
 }
 
@@ -682,7 +710,11 @@ export interface ProbeDeps {
   // When the probe loop started (runProber): with no marker in the store yet, the check waits the marker limit from then,
   // so the first nightly run after an upgrade can write one.
   startedAt?: Date;
+  // Replaces fs.promises.statfs (tests).
+  statfs?: StatFs;
 }
+
+export type StatFs = (path: string) => Promise<{ bsize: number; blocks: number; bavail: number }>;
 
 // The miss count a probe loop starts with: as if the probe before had missed Auth, so a restart during an Auth outage
 // keeps the alert open (the first miss alerts at once) instead of sending a recovery the next miss takes back.
@@ -710,6 +742,45 @@ export async function checkAuth(config: ProberConfig, deps: ProbeDeps): Promise<
     const code = typeof cause?.code === 'string' && /^[A-Z_]{3,40}$/.test(cause.code) ? cause.code : null;
     return { ok: false, reason: code ? `connection failed: ${code}` : 'connection failed' };
   }
+}
+
+const MIB = 1024 * 1024;
+const GIB = 1024 * MIB;
+const size = (bytes: number) => (bytes >= GIB ? `${(bytes / GIB).toFixed(1)} GiB` : `${Math.round(bytes / MIB)} MiB`);
+
+// The disk space check (#7228): null when every configured path has room, else one `disk` finding naming each path that
+// is low or cannot be read. `bavail` is what a process without privileges may still write, which is what PostgreSQL has.
+// Only the system's error code is reported for an unreadable path, never its message.
+export async function checkDisk(settings: DiskSettings | undefined, deps: Pick<ProbeDeps, 'statfs'> = {}): Promise<Finding | null> {
+  if (!settings || (settings.minFreePercent <= 0 && settings.minFreeBytes <= 0)) return null;
+  const read = deps.statfs ?? ((path: string) => statfs(path));
+  const limits = [settings.minFreePercent > 0 ? `${settings.minFreePercent}%` : null, settings.minFreeBytes > 0 ? size(settings.minFreeBytes) : null].filter((l) => l !== null).join(' or ');
+  const problems: string[] = [];
+  let lowest: number | null = null;
+  for (const path of settings.paths) {
+    try {
+      const fs = await read(path);
+      const total = fs.blocks * fs.bsize;
+      // A filesystem that reports no blocks (a pseudo filesystem) has no space to run out of.
+      if (!(total > 0)) continue;
+      const free = fs.bavail * fs.bsize;
+      const share = (free / total) * 100;
+      if ((settings.minFreePercent > 0 && share < settings.minFreePercent) || (settings.minFreeBytes > 0 && free < settings.minFreeBytes)) {
+        problems.push(`${path} has ${size(free)} free of ${size(total)} (${share.toFixed(1)}%, limit ${limits})`);
+        lowest = lowest === null ? share : Math.min(lowest, share);
+      }
+    } catch (e) {
+      const code = (e as { code?: unknown } | null)?.code;
+      problems.push(`${path} cannot be read (${typeof code === 'string' && /^[A-Z_]{3,40}$/.test(code) ? code : 'error'})`);
+    }
+  }
+  if (problems.length === 0) return null;
+  return {
+    check: 'disk',
+    value: lowest === null ? null : Math.round(lowest * 10) / 10,
+    threshold: settings.minFreePercent > 0 ? settings.minFreePercent : null,
+    message: `disk space is low: ${problems.join('; ')}. A full disk stops PostgreSQL and the file store (docs/runbooks/incidents.md, section 1)`,
+  };
 }
 
 function alertSink(config: ProberConfig, deps: ProbeDeps): AlertSink {
@@ -863,6 +934,9 @@ async function probe(config: ProberConfig, deps: ProbeDeps): Promise<{ code: num
         }
       : null;
   if (auth && !auth.ok && !authFinding) error(`[prober] Supabase Auth did not answer (${auth.reason}); ${authState.misses} of ${authLimit} misses before it alerts`);
+  // Free disk space (#7228): read from this host and counted even when the database turns out unreadable, which a full
+  // disk often causes.
+  const diskFinding = await checkDisk(config.disk, deps);
   // The verification marker (#2082), from the WORM store alone and before the database is read, notified through a gate
   // the database does not hold: a database owner who stops the verification can neither hide nor silence it.
   let markerDelivered = true;
@@ -884,6 +958,10 @@ async function probe(config: ProberConfig, deps: ProbeDeps): Promise<{ code: num
     const reason = (e instanceof Error ? e.message : String(e)).replace(/\s+/g, ' ').trim();
     error(`[prober] FAIL probe: could not read ludy_kernel.health(): ${reason}`);
     const findings: Finding[] = [{ check: 'probe', value: null, threshold: null, message: `the prober could not read ludy_kernel.health(): ${reason}` }];
+    if (diskFinding) {
+      findings.push(diskFinding);
+      error(`[prober] FAIL ${diskFinding.check}: ${diskFinding.message}`);
+    }
     const result = await outage.decide('probe', now);
     const sent = (await notify(outage, result, notification(result, { instance: config.instance, at }, findings))) && markerDelivered;
     return { code: sent ? EXIT.probeFailed : EXIT.deliveryFailed, failing: null, at: now };
@@ -895,6 +973,7 @@ async function probe(config: ProberConfig, deps: ProbeDeps): Promise<{ code: num
 
   const findings = evaluateHealth(health, config.thresholds, config.deadLetterWindowSeconds);
   if (authFinding) findings.push(authFinding);
+  if (diskFinding) findings.push(diskFinding);
   if (findings.length === 0) {
     log(
       `[prober] ok: outbox ${health.outbox_pending} pending, inbound ${health.inbound_pending} pending, ` +
