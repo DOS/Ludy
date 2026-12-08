@@ -17,7 +17,7 @@ import { Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { notesCommands, notesQueries } from '@ludy/mod-notes';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
-import { runMeetingProcedure, type MeetingSummaryDeps } from '../src/member-vy-ports.ts';
+import { procedureStatusOf, runMeetingProcedure, type MeetingSummaryDeps } from '../src/member-vy-ports.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -187,6 +187,8 @@ suite('the recorder\'s Vy procedure route and save (#5888)', () => {
     const meetingId = await seedMeeting('recorder');
     setSummaryEnabled(false);
     expect(await refuses(ask('recorder', meetingId))).toBe('SUMMARY_OFF');
+    // The status the card asks first says the same, so no button is shown with the switch off (#7387): `meetings.procedure.status` itself, not only the run.
+    expect(await runtime.query('meetings.procedure.status', { meetingId }, { actor: asUser('recorder'), orgId })).toMatchObject({ meetingId, enabled: false, reason: 'off' });
     setSummaryEnabled(true);
     expect(await refuses(ask('recorder', meetingId, { model: null }))).toBe('SUMMARY_OFF');
     expect(modelCalls).toBe(0);
@@ -229,9 +231,10 @@ suite('the recorder\'s Vy procedure route and save (#5888)', () => {
     expect(logged.join('\n')).not.toContain('evil@example.com');
   });
 
-  it('says "no proposal" for an unusable, empty or refused answer, with no run id, and names a model failure and a timeout by a fixed code', async () => {
+  it('says "no proposal" for an empty or refused answer, and names an unreadable answer, a model failure and a timeout by a fixed code, all with no run id', async () => {
     const meetingId = await seedMeeting('recorder');
-    expect(await ask('recorder', meetingId, { model: model('not json at all') })).toEqual({ runId: null, proposal: null, reason: 'empty', errorCode: null, dropped: 0 });
+    // An answer that cannot be read at all is a failure of the run with its own code, not "no procedure" (#7383); the failed run is stored.
+    expect(await ask('recorder', meetingId, { model: model('not json at all') })).toEqual({ runId: null, proposal: null, reason: 'failed', errorCode: 'PROCEDURE_UNPARSABLE', dropped: 0 });
     expect(await ask('recorder', meetingId, { model: model(JSON.stringify({ title: '', steps: [] })) })).toEqual({ runId: null, proposal: null, reason: 'empty', errorCode: null, dropped: 0 });
     // Only a step resting on a line that does not exist: every step is refused.
     expect(await ask('recorder', meetingId, { model: model(JSON.stringify({ title: 'Quy trình', steps: [step('Một bước.', [999])] })) })).toEqual({ runId: null, proposal: null, reason: 'refused', errorCode: null, dropped: 1 });
@@ -333,5 +336,77 @@ suite('the recorder\'s Vy procedure route and save (#5888)', () => {
     // The erasure rewrote the line and dropped every private result of the meeting (#5950): the run is gone, whatever its key was. A changed source that keeps the result is PROCEDURE_STALE (the correction test above).
     expect(await refuses(save('owner', meetingId, runId))).toBe('PROCEDURE_RESULT_GONE');
     expect(await notesOf(meetingId)).toEqual([]);
+  });
+
+  it('gives the rate ticket back when no model call is made: a transcript too long to send and a refusal before the run starts, so the next click is not turned away (#7382)', async () => {
+    // One draft a minute for this member: a click that kept its ticket would turn the next click away as busy.
+    const budget = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 100 });
+    const big = await seedMeeting('recorder', Array.from({ length: 100 }, (_, i): [number, number, string] => [i * 10, i * 10 + 5, 'x'.repeat(700)]));
+    const runsBefore = (await runs()).length;
+    expect(await ask('recorder', big, { budget })).toMatchObject({ errorCode: 'PROCEDURE_TOO_LONG' });
+    expect(modelCalls).toBe(0);
+    // Refused before a run exists (#7382): no failed run row, and the recording's audio is not locked by a click that made nothing.
+    expect((await runs()).length).toBe(runsBefore);
+    expect((await sqlAdmin<{ audio_used_at: string | null }>(`SELECT audio_used_at FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2`, [orgId, big])).rows[0]?.audio_used_at).toBeNull();
+    const fine = await seedMeeting('recorder');
+    // A kill switch refuses before the run starts, and the ticket comes back as well.
+    await sqlAdmin(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'org', '*', $2)`, [orgId, users.owner]);
+    try {
+      expect(await ask('recorder', fine, { budget })).toMatchObject({ errorCode: 'AI_BUDGET_EXHAUSTED' });
+    } finally {
+      await sqlAdmin(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1`, [orgId, users.owner]);
+    }
+    expect(modelCalls).toBe(0);
+    // The same budget still lets one draft through (it would be refused as busy with the ticket spent), and that one asks the model.
+    expect(await refuses(ask('recorder', fine, { budget }))).toBeNull();
+    expect(modelCalls).toBe(1);
+  });
+
+  it('still refuses a meeting with no lines with the start command\'s own code and gives the ticket back (#7382)', async () => {
+    const budget = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 100 });
+    const empty = await seedMeeting('recorder', []);
+    // The size check before the start reads the lines first; no lines is the start command's to refuse, as before, and the ticket goes back.
+    expect(await refuses(ask('recorder', empty, { budget }))).toBe('TRANSCRIPT_EMPTY');
+    const fine = await seedMeeting('recorder');
+    expect(await refuses(ask('recorder', fine, { budget }))).toBeNull();
+    expect(modelCalls).toBe(1);
+  });
+
+  it('status reflects model, meter, deployment switch, vy.use, kill switches and budget (#7380)', async () => {
+    const meetingId = await seedMeeting('recorder');
+    expect(await procedureStatusOf(deps(), orgId, asUser('recorder'), meetingId)).toEqual({ meetingId, enabled: true, reason: null });
+    expect(await procedureStatusOf(deps({ model: null }), orgId, asUser('recorder'), meetingId)).toEqual({ meetingId, enabled: false, reason: 'off' });
+    expect(await procedureStatusOf(deps({ meter: () => null }), orgId, asUser('recorder'), meetingId)).toEqual({ meetingId, enabled: false, reason: 'off' });
+
+    setSummaryEnabled(false);
+    try {
+      expect(await procedureStatusOf(deps(), orgId, asUser('recorder'), meetingId)).toEqual({ meetingId, enabled: false, reason: 'off' });
+    } finally {
+      setSummaryEnabled(true);
+    }
+
+    await exec('owner', 'kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: false });
+    try {
+      expect(await procedureStatusOf(deps(), orgId, asUser('recorder'), meetingId)).toEqual({ meetingId, enabled: false, reason: 'forbidden' });
+      expect(await refuses(ask('recorder', meetingId))).toBe('VY_NOT_ALLOWED');
+    } finally {
+      await exec('owner', 'kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: null });
+    }
+
+    await sqlAdmin(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'module', 'meetings', $2)`, [orgId, users.owner]);
+    try {
+      expect(await procedureStatusOf(deps(), orgId, asUser('recorder'), meetingId)).toEqual({ meetingId, enabled: false, reason: 'paused' });
+      expect(await ask('recorder', meetingId)).toEqual({ runId: null, proposal: null, reason: 'failed', errorCode: 'AI_BUDGET_EXHAUSTED', dropped: 0 });
+    } finally {
+      await sqlAdmin(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND released_at IS NULL`, [orgId, users.owner]);
+    }
+
+    await sqlAdmin(`INSERT INTO ludy_kernel.budget_policy (org_id, scope, target, monthly_limit, warn_percent, hard_stop, updated_by) VALUES ($1, 'org', '*', 0, 80, true, $2)`, [orgId, users.owner]);
+    try {
+      expect(await procedureStatusOf(deps(), orgId, asUser('recorder'), meetingId)).toEqual({ meetingId, enabled: false, reason: 'budget' });
+    } finally {
+      await sqlAdmin(`DELETE FROM ludy_kernel.budget_policy WHERE org_id = $1 AND scope = 'org' AND target = '*'`, [orgId]);
+    }
+    expect(modelCalls).toBe(0);
   });
 });

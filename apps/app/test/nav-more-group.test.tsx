@@ -17,7 +17,7 @@ vi.mock('../src/lib/auth.ts', () => ({
 vi.mock('../src/lib/api-base.ts', () => ({ serverOrigin: () => 'https://app.ludy.vn' }));
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ to, params, children, ...rest }: { to: string; params?: Record<string, string>; children: React.ReactNode } & Record<string, unknown>) => {
-    const { activeOptions: _a, ...anchor } = rest;
+    const { activeOptions: _a, search: _s, ...anchor } = rest;
     return (
       <a href={to.replace('$slug', params?.slug ?? '')} {...anchor}>
         {children}
@@ -349,11 +349,30 @@ describe('the Engage menu: Hội thoại, Liên hệ, Cơ hội, Bài đăng, an
 
   it('draws one list with no group heading and no item named like the app, the last three folded', () => {
     const html = shell('/o/acme/social/inbox');
-    expect(menuNames(html)).toEqual(['Hội thoại', 'Liên hệ', 'Cơ hội', 'Bài đăng', 'Lịch hẹn', 'Quảng cáo', 'Báo cáo']);
+    expect(menuNames(html)).toEqual([
+      'Hội thoại',
+      'Mới',
+      'Đang chờ',
+      'Đã xong',
+      'Liên hệ',
+      'Khách hàng',
+      'Công ty',
+      'Cơ hội',
+      'Bài đăng',
+      'Lịch đăng',
+      'Kênh đã kết nối',
+      'Ý tưởng',
+      'Trang bio',
+      'Nguồn tin',
+      'Lịch hẹn',
+      'Quảng cáo',
+      'Báo cáo',
+    ]);
     expect(menuNames(shell('/o/acme/social/inbox', 'en'))).not.toContain('Engage');
     expect(html).not.toMatch(/<p id="[^"]*-(inbox|crm|marketing)"/);
     expect(moreButton(html)).toContain('aria-expanded="false"');
-    for (const gone of ['companies', 'social/notifications']) expect(html, gone).not.toContain(`href="/o/acme/${gone}"`);
+    expect(html).toContain('href="/o/acme/companies"');
+    expect(html).not.toContain('href="/o/acme/social/notifications"');
     expect(Object.keys(viMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more']);
   });
 

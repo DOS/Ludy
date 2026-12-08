@@ -79,15 +79,55 @@ describe('a date or weekday the translation changes', () => {
 });
 
 describe('checkSegment marks a date or weekday the translation changes', () => {
-  it('warns, keeping the text with the existing figures mark, for each of the three scenarios', () => {
-    expect(checkSegment(seg('Họp ngày 5/11 với khách'), 'Meeting on 11/5 with the customer')).toMatchObject({ state: 'warn', codes: ['NUMBER_DROPPED'] });
-    expect(checkSegment(seg('Họp ngày 14.11.2026 với khách'), 'Meeting on 11.14.2026 with the customer')).toMatchObject({ state: 'warn', codes: ['NUMBER_DROPPED'] });
-    expect(checkSegment(seg('Họp với khách vào thứ hai'), 'Meet the customer on Tuesday')).toMatchObject({ state: 'warn', codes: ['NUMBER_DROPPED'] });
+  it('warns, keeping the text with the date mark (#7167), for each of the three scenarios', () => {
+    expect(checkSegment(seg('Họp ngày 5/11 với khách'), 'Meeting on 11/5 with the customer')).toMatchObject({ state: 'warn', codes: ['DATE_CHANGED'] });
+    expect(checkSegment(seg('Họp ngày 14.11.2026 với khách'), 'Meeting on 11.14.2026 with the customer')).toMatchObject({ state: 'warn', codes: ['DATE_CHANGED'] });
+    expect(checkSegment(seg('Họp với khách vào thứ hai'), 'Meet the customer on Tuesday')).toMatchObject({ state: 'warn', codes: ['DATE_CHANGED'] });
   });
 
   it('keeps one mark when a figure is also dropped, and leaves a faithful date and weekday as they were', () => {
     expect(checkSegment(seg('Họp ngày 14/11 với khách'), 'Meeting on November 14 with the customer').codes).toEqual(['NUMBER_DROPPED']);
     expect(checkSegment(seg('Họp ngày 14/11/2026 với khách'), 'Meeting on 14.11.2026 with the customer')).toMatchObject({ state: 'ok', codes: [] });
     expect(checkSegment(seg('Họp với khách vào thứ hai'), 'Meet the customer on Monday')).toMatchObject({ state: 'ok', codes: [] });
+  });
+});
+
+// The three false marks of #7173: a Vietnamese ordinal read as a weekday, a month-first source, and a dash pair read as a date.
+describe('a faithful translation is not marked for an ordinal, a month-first date or a range (#7173)', () => {
+  it('reads "thứ ba" after a noun an ordinal follows as a number in a series, and any other "thứ ba" as the weekday', () => {
+    expect([...weekdaysIn('Đây là lần thứ ba, bước thứ hai, đợt thứ năm, tuần thứ tư, tháng thứ sáu, năm thứ hai, quý thứ ba')]).toEqual([]);
+    // A weekday after a time word that is not its ordinal noun is still the weekday.
+    expect([...weekdaysIn('Họp tuần sau vào thứ tư')]).toEqual([3]);
+    expect([...weekdaysIn('Họp vào thứ ba, lần thứ hai')]).toEqual([2]);
+    expect([...weekdaysIn('thứ hai tuần sau')]).toEqual([1]);
+    expect([...weekdaysIn('Người thứ năm và vị trí thứ 2')]).toEqual([]);
+    expect(datesOrWeekdaysDiffer('The meeting is on Monday, the third time', 'Họp vào thứ hai, lần thứ ba')).toBe(false);
+    // A weekday the translation really changes is still found beside an ordinal.
+    expect(datesOrWeekdaysDiffer('The meeting is on Monday, the third time', 'Họp vào thứ ba, lần thứ ba')).toBe(true);
+  });
+
+  it('reads a source whose second number is past 12 month first, and refuses a pair no calendar holds', () => {
+    expect(datesIn('on 11/25', true)).toEqual([{ day: 25, month: 11 }]);
+    expect(datesIn('on 11/25/2026', true)).toEqual([{ day: 25, month: 11, year: 2026 }]);
+    expect(datesIn('on 25/11', true)).toEqual([{ day: 25, month: 11 }]);
+    expect(datesIn('score 25/25', true)).toEqual([]);
+    expect(datesIn('rating 0/5')).toEqual([]);
+    expect(datesIn('rating 0/5', true)).toEqual([]);
+    // A translation is still read day first, so one that writes a date month first is another date (the point of #7157).
+    expect(datesIn('on 11/25')).toEqual([{ day: 11, month: 25 }]);
+    expect(datesOrWeekdaysDiffer('Meeting on 11/25/2026', 'Họp ngày 25 tháng 11 năm 2026')).toBe(false);
+    expect(datesOrWeekdaysDiffer('Họp ngày 25/11/2026', 'Meeting on 11/25/2026')).toBe(true);
+    // An ambiguous date is still read day first, so a swap of it is still found.
+    expect(datesOrWeekdaysDiffer('giao ngày 5/11', 'deliver on 11/5')).toBe(true);
+    expect(datesOrWeekdaysDiffer('Meeting on 11/25/2026', 'Họp ngày 26 tháng 11 năm 2026')).toBe(true);
+  });
+
+  it('reads a dash pair as a date only with a year, so a range of people is no date', () => {
+    expect(datesIn('5-10 người')).toEqual([]);
+    expect(datesIn('hạn 14-11')).toEqual([]);
+    expect(datesIn('hạn 14-11-2026')).toEqual([{ day: 14, month: 11, year: 2026 }]);
+    expect(datesIn('hạn 14-11-26')).toEqual([{ day: 14, month: 11, year: 2026 }]);
+    expect(datesOrWeekdaysDiffer('Cần 5-10 người, họp ngày 14/11', 'Need 5 to 10 people, meeting on November 14')).toBe(false);
+    expect(datesOrWeekdaysDiffer('Cần 5-10 người, họp ngày 14/11', 'Need 5 people, meeting on 10 November')).toBe(true);
   });
 });

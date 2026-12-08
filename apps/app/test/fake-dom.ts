@@ -362,6 +362,8 @@ export class FakeDomNode {
   reportValidity(): boolean {
     return true;
   }
+  // No custom message is ever kept here, so the field is never invalid on its own (a real one reports a half-typed date this way).
+  readonly validity = { customError: false };
   setCustomValidity(_message: string): void {}
   contains(node: FakeDomNode | null): boolean {
     let cur = node;

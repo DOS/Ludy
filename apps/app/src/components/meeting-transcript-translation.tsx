@@ -50,7 +50,7 @@ export function TranslatedLine({ part, to }: { part: Part; to: string }) {
           <span className="whitespace-pre-wrap">{part.text}</span>
           {part.codes.map((code) => (
             <Badge key={code} variant="outline" className="ml-1" data-testid="translation-mark">
-              {t(`marks.${code as 'NUMBER_DROPPED' | 'NAME_ADDED'}`)}
+              {t(`marks.${code as 'NUMBER_DROPPED' | 'NAME_ADDED' | 'DATE_CHANGED'}`)}
             </Badge>
           ))}
         </>

@@ -5,8 +5,14 @@
 import { sql } from 'kysely';
 import { kernelManifest } from '@ludy/kernel';
 import {
+  PROJECT_GOAL_CHECKINS_LIMIT,
+  PROJECT_GOAL_HEALTHS,
+  PROJECT_GOAL_MAX_ACTIVE_CHILDREN,
+  PROJECT_GOAL_STALE_DAYS,
   auditValue,
   tableWrite,
+  zProjectGoalCheckinInput,
+  zProjectGoalCheckinsInput,
   zProjectGoalCreateInput,
   zProjectGoalDeleteInput,
   zProjectGoalLinkInput,
@@ -20,11 +26,15 @@ import {
   type HrOkrAlignmentOptionsAsk,
   type HrOkrAlignmentOptionsResult,
   type ProjectGoalAlignmentBadge,
+  type ProjectGoalCheckinItem,
+  type ProjectGoalCheckinsResult,
   type ProjectGoalDeleteResult,
+  type ProjectGoalHealth,
   type ProjectGoalHrAlignment,
   type ProjectGoalLinkResult,
   type ProjectGoalLinkView,
   type ProjectGoalListResult,
+  type ProjectGoalMetricType,
   type ProjectGoalMutateResult,
   type ProjectGoalProgressMode,
   type ProjectGoalStatus,
@@ -35,6 +45,7 @@ import {
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { projectsManifest } from './manifest.ts';
+import { loadProjectsAiMeta } from './roadmap.ts';
 import {
   MANAGERS,
   READERS,
@@ -63,13 +74,22 @@ const goalLinkNotFound = () => new DomainError('PROJECT_GOAL_LINK_NOT_FOUND', 40
 interface GoalRow {
   org_id: string;
   id: string;
+  parent_goal_id: string | null;
   title: string;
   description: string | null;
   quarter: string | null;
   target_date: string | null;
   status: ProjectGoalStatus;
+  health: ProjectGoalHealth;
   progress_mode: ProjectGoalProgressMode;
+  metric_type: ProjectGoalMetricType;
+  target_value: string | null;
+  current_value: string | null;
+  unit: string | null;
   manual_progress_pct: string;
+  last_checkin_note: string | null;
+  last_checkin_at: Date | null;
+  last_checkin_by: string | null;
   owner_user_id: string | null;
   hr_okr_objective_id: string | null;
   hr_okr_key_result_id: string | null;
@@ -88,6 +108,9 @@ interface JoinedGoalLinkRow {
   milestone_id: string | null;
   milestone_name: string | null;
   milestone_status: string | null;
+  task_id: string | null;
+  task_title: string | null;
+  task_status: string | null;
   created_at: Date;
 }
 
@@ -96,12 +119,51 @@ export function formatGoalPct(val: ReturnType<typeof money>): string {
   return fixed.replace(/\.00$/, '').replace(/(\.\d)0$/, '$1');
 }
 
+function normalizeGoalDecimal(value: string | null): string | null {
+  if (value === null) return null;
+  const fixed = money(value).toDecimalPlaces(4).toFixed();
+  if (!fixed.includes('.')) return fixed;
+  return fixed.replace(/0+$/, '').replace(/\.$/, '');
+}
+
 function computeGoalAutoPct(done: number, total: number): string {
   if (total <= 0 || done <= 0) return '0';
   const pct = money(String(done)).div(String(total)).mul(100);
   if (pct.lte(0)) return '0';
   if (pct.gte(100)) return '100';
   return formatGoalPct(pct);
+}
+
+function computeGoalMetricPct(currentValue: string | null, targetValue: string | null): string {
+  if (targetValue === null) return '0';
+  const target = money(targetValue);
+  if (target.lte(0)) return '0';
+  const current = currentValue === null ? money('0') : money(currentValue);
+  if (current.lte(0)) return '0';
+  const pct = current.div(target).mul(100);
+  if (pct.gte(100)) return '100';
+  return formatGoalPct(pct);
+}
+
+const STALE_CHECKIN_MS = PROJECT_GOAL_STALE_DAYS * 24 * 60 * 60 * 1000;
+
+function isGoalCheckinStale(
+  row: Pick<GoalRow, 'status' | 'last_checkin_at' | 'created_at'>,
+  nowMs: number,
+): boolean {
+  if (row.status !== 'active') return false;
+  const refDate = row.last_checkin_at ?? row.created_at;
+  return nowMs - new Date(refDate).getTime() > STALE_CHECKIN_MS;
+}
+
+function normalizeOptionalTrimmedText(value: string | null | undefined): string | null {
+  if (value === undefined || value === null) return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function isProjectGoalHealth(value: unknown): value is ProjectGoalHealth {
+  return typeof value === 'string' && (PROJECT_GOAL_HEALTHS as readonly string[]).includes(value);
 }
 
 function canEditGoalRow(ctx: QueryContext, row: Pick<GoalRow, 'owner_user_id' | 'created_by'>, userId: string): boolean {
@@ -279,7 +341,30 @@ async function computeGoalRollupsAndViews(
 ): Promise<ProjectGoalView[]> {
   if (rows.length === 0) return [];
   const userId = userOf(ctx.actor);
-  const goalIds = rows.map((r) => r.id);
+  const rowIdSet = new Set(rows.map((r) => r.id));
+  const topLevelIds = rows.filter((r) => r.parent_goal_id === null).map((r) => r.id);
+
+  // Load any non-archived child KRs of top-level objectives not already in `rows` so
+  // `childGoalCount` and `auto_children` rollups stay accurate under single-goal loads or filters.
+  const extraChildRows: GoalRow[] =
+    topLevelIds.length > 0
+      ? await ctx.trx
+          .selectFrom('ludy_projects.project_goal')
+          .selectAll()
+          .where('org_id', '=', ctx.orgId)
+          .where('parent_goal_id', 'in', topLevelIds)
+          .where('status', '<>', 'archived')
+          .execute()
+      : [];
+
+  const allRows: GoalRow[] = [...rows];
+  for (const child of extraChildRows) {
+    if (!rowIdSet.has(child.id)) {
+      allRows.push(child);
+      rowIdSet.add(child.id);
+    }
+  }
+  const allGoalIds = allRows.map((r) => r.id);
 
   // Caller RLS (#2604 project_visibility) filters out links targeting hidden private projects automatically.
   const { rows: linkRows } = await sql<JoinedGoalLinkRow>`
@@ -292,6 +377,9 @@ async function computeGoalRollupsAndViews(
            l.milestone_id,
            m.name AS milestone_name,
            m.status AS milestone_status,
+           l.task_id,
+           t.title AS task_title,
+           t.status AS task_status,
            l.created_at
       FROM ludy_projects.project_goal_link l
       JOIN ludy_projects.project p
@@ -300,8 +388,11 @@ async function computeGoalRollupsAndViews(
       LEFT JOIN ludy_projects.project_milestone m
         ON m.org_id = l.org_id
        AND m.id = l.milestone_id
+      LEFT JOIN ludy_kernel.task t
+        ON t.org_id = l.org_id
+       AND t.id = l.task_id
      WHERE l.org_id = ${ctx.orgId}::uuid
-       AND l.goal_id = ANY(${goalIds}::uuid[])
+       AND l.goal_id = ANY(${allGoalIds}::uuid[])
      ORDER BY l.created_at ASC, l.id ASC`.execute(ctx.trx);
 
   const linksByGoal = new Map<string, JoinedGoalLinkRow[]>();
@@ -309,7 +400,7 @@ async function computeGoalRollupsAndViews(
   const autoMilestonesProjectIds = new Set<string>();
   const modeByGoal = new Map<string, ProjectGoalProgressMode>();
 
-  for (const g of rows) {
+  for (const g of allRows) {
     modeByGoal.set(g.id, g.progress_mode);
   }
   for (const l of linkRows) {
@@ -317,14 +408,20 @@ async function computeGoalRollupsAndViews(
     list.push(l);
     linksByGoal.set(l.goal_id, list);
     const mode = modeByGoal.get(l.goal_id);
-    if (mode === 'auto_tasks' || mode === 'manual') {
-      autoTasksProjectIds.add(l.project_id);
-    } else if (mode === 'auto_milestones') {
+    if (mode === 'auto_milestones') {
       autoMilestonesProjectIds.add(l.project_id);
+    } else {
+      autoTasksProjectIds.add(l.project_id);
     }
   }
 
-  const ownerIds = rows.map((r) => r.owner_user_id).filter((id): id is string => id !== null);
+  const profileIds = Array.from(
+    new Set(
+      rows
+        .flatMap((r) => [r.owner_user_id, r.last_checkin_by])
+        .filter((id): id is string => id !== null),
+    ),
+  );
   const wantedHrObjIds = Array.from(
     new Set(rows.map((r) => r.hr_okr_objective_id).filter((id): id is string => id !== null)),
   );
@@ -338,7 +435,7 @@ async function computeGoalRollupsAndViews(
     (wantedHrObjIds.length > 0 || wantedHrKrIds.length > 0);
 
   const [profiles, taskProgressResult, milestoneProgressResult, hrLookupResult] = await Promise.all([
-    memberProfilesMap(ctx.trx, ownerIds),
+    memberProfilesMap(ctx.trx, profileIds),
     autoTasksProjectIds.size > 0
       ? sql<VisibleTaskProgressRow>`
           SELECT pt.project_id,
@@ -388,7 +485,84 @@ async function computeGoalRollupsAndViews(
     milestonesByProject.set(m.project_id, list);
   }
 
+  const computeBaseRollup = (row: GoalRow): {
+    computedProgressPct: string;
+    visibleDoneCount: number;
+    visibleTotalCount: number;
+  } => {
+    const joinedLinks = linksByGoal.get(row.id) ?? [];
+    const manualPct = formatGoalPct(money(row.manual_progress_pct));
+
+    if (row.progress_mode === 'metric') {
+      return {
+        computedProgressPct: computeGoalMetricPct(row.current_value, row.target_value),
+        visibleDoneCount: 0,
+        visibleTotalCount: 0,
+      };
+    }
+
+    if (row.progress_mode === 'auto_tasks') {
+      const seenTasks = new Set<string>();
+      const doneTasks = new Set<string>();
+      for (const l of joinedLinks) {
+        const projTasks = tasksByProject.get(l.project_id) ?? [];
+        for (const t of projTasks) {
+          if (l.task_id !== null && t.task_id !== l.task_id) continue;
+          if (l.milestone_id !== null && t.milestone_id !== l.milestone_id) continue;
+          seenTasks.add(t.task_id);
+          if (t.status === 'done') doneTasks.add(t.task_id);
+        }
+      }
+      const total = seenTasks.size;
+      const done = doneTasks.size;
+      return {
+        computedProgressPct: computeGoalAutoPct(done, total),
+        visibleDoneCount: done,
+        visibleTotalCount: total,
+      };
+    }
+
+    if (row.progress_mode === 'auto_milestones') {
+      const seenMilestones = new Set<string>();
+      const doneMilestones = new Set<string>();
+      for (const l of joinedLinks) {
+        if (l.task_id !== null) continue;
+        const projMilestones = milestonesByProject.get(l.project_id) ?? [];
+        for (const m of projMilestones) {
+          if (l.milestone_id !== null && m.id !== l.milestone_id) continue;
+          seenMilestones.add(m.id);
+          if (m.status === 'completed') doneMilestones.add(m.id);
+        }
+      }
+      const total = seenMilestones.size;
+      const done = doneMilestones.size;
+      return {
+        computedProgressPct: computeGoalAutoPct(done, total),
+        visibleDoneCount: done,
+        visibleTotalCount: total,
+      };
+    }
+
+    return {
+      computedProgressPct: manualPct,
+      visibleDoneCount: 0,
+      visibleTotalCount: 0,
+    };
+  };
+
+  // Precompute non-archived child KR progress for parent objectives (max depth 1, no recursion).
+  const activeChildrenByParent = new Map<string, string[]>();
+  for (const row of allRows) {
+    if (row.parent_goal_id !== null && row.status !== 'archived') {
+      const childRollup = computeBaseRollup(row);
+      const list = activeChildrenByParent.get(row.parent_goal_id) ?? [];
+      list.push(childRollup.computedProgressPct);
+      activeChildrenByParent.set(row.parent_goal_id, list);
+    }
+  }
+
   const hrMaps = buildHrAlignmentMaps(hrLookupResult.objectives);
+  const nowMs = Date.now();
 
   return rows.map((row) => {
     const joinedLinks = linksByGoal.get(row.id) ?? [];
@@ -396,7 +570,7 @@ async function computeGoalRollupsAndViews(
       let doneCount = 0;
       let totalCount = 0;
       let overdueCount = 0;
-      if (row.progress_mode === 'auto_milestones') {
+      if (row.progress_mode === 'auto_milestones' && l.task_id === null) {
         const projMilestones = milestonesByProject.get(l.project_id) ?? [];
         for (const m of projMilestones) {
           if (l.milestone_id !== null && m.id !== l.milestone_id) continue;
@@ -407,6 +581,7 @@ async function computeGoalRollupsAndViews(
       } else {
         const projTasks = tasksByProject.get(l.project_id) ?? [];
         for (const t of projTasks) {
+          if (l.task_id !== null && t.task_id !== l.task_id) continue;
           if (l.milestone_id !== null && t.milestone_id !== l.milestone_id) continue;
           totalCount += 1;
           if (t.status === 'done') doneCount += 1;
@@ -422,6 +597,9 @@ async function computeGoalRollupsAndViews(
         milestoneId: l.milestone_id,
         milestoneName: l.milestone_name,
         milestoneStatus: l.milestone_status,
+        taskId: l.task_id,
+        taskTitle: l.task_title,
+        taskStatus: l.task_status,
         doneCount,
         totalCount,
         overdueCount,
@@ -435,52 +613,56 @@ async function computeGoalRollupsAndViews(
     });
 
     const manualPct = formatGoalPct(money(row.manual_progress_pct));
+    const activeChildPcts = activeChildrenByParent.get(row.id) ?? [];
     let visibleDoneCount = 0;
     let visibleTotalCount = 0;
     let computedProgressPct = manualPct;
 
-    if (row.progress_mode === 'auto_tasks') {
-      const seenTasks = new Set<string>();
-      const doneTasks = new Set<string>();
-      for (const l of joinedLinks) {
-        const projTasks = tasksByProject.get(l.project_id) ?? [];
-        for (const t of projTasks) {
-          if (l.milestone_id !== null && t.milestone_id !== l.milestone_id) continue;
-          seenTasks.add(t.task_id);
-          if (t.status === 'done') doneTasks.add(t.task_id);
+    if (row.progress_mode === 'auto_children') {
+      visibleTotalCount = activeChildPcts.length;
+      if (activeChildPcts.length === 0) {
+        computedProgressPct = '0';
+      } else {
+        let sum = money('0');
+        for (const childPctText of activeChildPcts) {
+          const childPct = money(childPctText);
+          sum = sum.plus(childPct);
+          if (childPct.gte(100)) visibleDoneCount += 1;
         }
+        const avg = sum.div(String(activeChildPcts.length));
+        computedProgressPct = avg.lte(0) ? '0' : avg.gte(100) ? '100' : formatGoalPct(avg);
       }
-      visibleTotalCount = seenTasks.size;
-      visibleDoneCount = doneTasks.size;
-      computedProgressPct = computeGoalAutoPct(visibleDoneCount, visibleTotalCount);
-    } else if (row.progress_mode === 'auto_milestones') {
-      const seenMilestones = new Set<string>();
-      const doneMilestones = new Set<string>();
-      for (const l of joinedLinks) {
-        const projMilestones = milestonesByProject.get(l.project_id) ?? [];
-        for (const m of projMilestones) {
-          if (l.milestone_id !== null && m.id !== l.milestone_id) continue;
-          seenMilestones.add(m.id);
-          if (m.status === 'completed') doneMilestones.add(m.id);
-        }
-      }
-      visibleTotalCount = seenMilestones.size;
-      visibleDoneCount = doneMilestones.size;
-      computedProgressPct = computeGoalAutoPct(visibleDoneCount, visibleTotalCount);
+    } else {
+      const base = computeBaseRollup(row);
+      computedProgressPct = base.computedProgressPct;
+      visibleDoneCount = base.visibleDoneCount;
+      visibleTotalCount = base.visibleTotalCount;
     }
 
     return {
       id: row.id,
+      parentGoalId: row.parent_goal_id,
       title: row.title,
       description: row.description,
       quarter: row.quarter,
       targetDate: row.target_date,
       status: row.status,
+      health: row.health,
       progressMode: row.progress_mode,
+      metricType: row.metric_type,
+      targetValue: normalizeGoalDecimal(row.target_value),
+      currentValue: normalizeGoalDecimal(row.current_value),
+      unit: row.unit,
       manualProgressPct: manualPct,
       computedProgressPct,
       visibleDoneCount,
       visibleTotalCount,
+      childGoalCount: activeChildPcts.length,
+      lastCheckinNote: row.last_checkin_note,
+      lastCheckinAt: row.last_checkin_at ? new Date(row.last_checkin_at).toISOString() : null,
+      lastCheckinBy: row.last_checkin_by,
+      lastCheckinByName: ownerDisplayName(profiles, row.last_checkin_by),
+      staleCheckin: isGoalCheckinStale(row, nowMs),
       ownerUserId: row.owner_user_id,
       ownerName: ownerDisplayName(profiles, row.owner_user_id),
       hrOkrObjectiveId: row.hr_okr_objective_id,
@@ -530,10 +712,12 @@ export async function loadProjectAlignedGoalsSummary(
     link_id: string;
     goal_id: string;
     milestone_id: string | null;
+    task_id: string | null;
   }>`
     SELECT l.id AS link_id,
            l.goal_id,
-           l.milestone_id
+           l.milestone_id,
+           l.task_id
       FROM ludy_projects.project_goal_link l
       JOIN ludy_projects.project_goal g
         ON g.org_id = l.org_id
@@ -573,9 +757,9 @@ export async function loadProjectAlignedGoalsSummary(
       progressMode: goal.progressMode,
       computedProgressPct: goal.computedProgressPct,
     };
-    if (link.milestone_id === null) {
+    if (link.milestone_id === null && link.task_id === null) {
       projectGoals.push(badge);
-    } else {
+    } else if (link.milestone_id !== null) {
       const list = milestoneGoals.get(link.milestone_id) ?? [];
       list.push(badge);
       milestoneGoals.set(link.milestone_id, list);
@@ -796,6 +980,53 @@ export const projectGoalList = defineQuery({
   },
 });
 
+async function assertValidParentGoal(
+  trx: Trx,
+  orgId: string,
+  parentGoalId: string,
+  options: { excludeGoalId?: string | undefined; checkActiveCap: boolean },
+): Promise<void> {
+  const parent = await trx
+    .selectFrom('ludy_projects.project_goal')
+    .select(['id', 'parent_goal_id', 'status'])
+    .where('org_id', '=', orgId)
+    .where('id', '=', parentGoalId)
+    .executeTakeFirst();
+  if (!parent) {
+    throw new DomainError('PROJECT_GOAL_PARENT_NOT_FOUND', 404, 'Không tìm thấy mục tiêu cha');
+  }
+  if (parent.parent_goal_id !== null) {
+    throw new DomainError(
+      'PROJECT_GOAL_MAX_DEPTH_EXCEEDED',
+      422,
+      'Chỉ hỗ trợ tối đa 1 cấp (Mục tiêu -> Kết quả then chốt)',
+    );
+  }
+  if (parent.status === 'archived') {
+    throw new DomainError('PROJECT_GOAL_ARCHIVED', 409, 'Không thể gắn kết quả then chốt vào mục tiêu đã lưu trữ');
+  }
+  if (options.checkActiveCap) {
+    let countQuery = trx
+      .selectFrom('ludy_projects.project_goal')
+      .select((eb) => eb.fn.countAll<string>().as('n'))
+      .where('org_id', '=', orgId)
+      .where('parent_goal_id', '=', parentGoalId)
+      .where('status', '<>', 'archived');
+    if (options.excludeGoalId) {
+      countQuery = countQuery.where('id', '<>', options.excludeGoalId);
+    }
+    const countRow = await countQuery.executeTakeFirst();
+    const activeChildren = Number(countRow?.n ?? '0');
+    if (activeChildren >= PROJECT_GOAL_MAX_ACTIVE_CHILDREN) {
+      throw new DomainError(
+        'PROJECT_GOAL_MAX_CHILDREN',
+        409,
+        `Mỗi mục tiêu chỉ hỗ trợ tối đa ${PROJECT_GOAL_MAX_ACTIVE_CHILDREN} kết quả then chốt đang hoạt động`,
+      );
+    }
+  }
+}
+
 export const projectGoalCreate = defineCommand({
   name: 'projects.goal.create',
   input: zProjectGoalCreateInput,
@@ -804,12 +1035,18 @@ export const projectGoalCreate = defineCommand({
   access: WRITERS,
   writes: [
     tableWrite(TABLES, 'ludy_projects', 'project_goal', [
+      'parent_goal_id',
       'title',
       'description',
       'quarter',
       'target_date',
       'status',
+      'health',
       'progress_mode',
+      'metric_type',
+      'target_value',
+      'current_value',
+      'unit',
       'manual_progress_pct',
       'owner_user_id',
       'hr_okr_objective_id',
@@ -820,6 +1057,11 @@ export const projectGoalCreate = defineCommand({
   handler: async (ctx, input): Promise<ProjectGoalMutateResult> => {
     const userId = userOf(ctx.actor);
     await assertProjectsGoalsEnabled(ctx.trx, ctx.orgId);
+
+    const parentGoalId = input.parentGoalId ?? null;
+    if (parentGoalId !== null) {
+      await assertValidParentGoal(ctx.trx, ctx.orgId, parentGoalId, { checkActiveCap: true });
+    }
 
     const ownerUserId = input.ownerUserId === undefined ? userId : input.ownerUserId;
     if (ownerUserId !== null) {
@@ -833,16 +1075,30 @@ export const projectGoalCreate = defineCommand({
       input.hrOkrKeyResultId ?? null,
     );
 
+    const targetValue = input.targetValue !== undefined && input.targetValue !== null
+      ? normalizeGoalDecimal(input.targetValue)
+      : null;
+    const currentValue = input.currentValue !== undefined && input.currentValue !== null
+      ? normalizeGoalDecimal(input.currentValue)
+      : null;
+    const unit = normalizeOptionalTrimmedText(input.unit);
+
     const created = await ctx.trx
       .insertInto('ludy_projects.project_goal')
       .values({
         org_id: ctx.orgId,
+        parent_goal_id: parentGoalId,
         title: input.title,
         description: descriptionOf(input.description),
         quarter: input.quarter ?? null,
         target_date: input.targetDate ?? null,
         status: input.status ?? 'active',
+        health: input.health ?? 'on_track',
         progress_mode: input.progressMode ?? 'auto_tasks',
+        metric_type: input.metricType ?? 'percent',
+        target_value: targetValue,
+        current_value: currentValue,
+        unit,
         manual_progress_pct: manualPct,
         owner_user_id: ownerUserId,
         hr_okr_objective_id: bridge.objectiveId,
@@ -857,9 +1113,11 @@ export const projectGoalCreate = defineCommand({
     const auditedProgressMode = input.progressMode ?? 'auto_tasks';
     ctx.audit({
       goalId: created.id,
+      parentGoalId,
       title: auditValue(PROJECT_GOAL, 'title', input.title),
       quarter: auditedQuarter,
       status: auditedStatus,
+      health: input.health ?? 'on_track',
       progressMode: auditedProgressMode,
       hrOkrObjectiveId: bridge.objectiveId,
       hrOkrKeyResultId: bridge.keyResultId,
@@ -878,12 +1136,18 @@ export const projectGoalUpdate = defineCommand({
   access: WRITERS,
   writes: [
     tableWrite(TABLES, 'ludy_projects', 'project_goal', [
+      'parent_goal_id',
       'title',
       'description',
       'quarter',
       'target_date',
       'status',
+      'health',
       'progress_mode',
+      'metric_type',
+      'target_value',
+      'current_value',
+      'unit',
       'manual_progress_pct',
       'owner_user_id',
       'hr_okr_objective_id',
@@ -906,6 +1170,45 @@ export const projectGoalUpdate = defineCommand({
 
     if (!canEditGoalRow(ctx, existing, userId)) {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ quản trị viên hoặc chủ sở hữu mục tiêu mới sửa được mục tiêu này');
+    }
+
+    const nextStatus = input.status ?? existing.status;
+    const nextParentGoalId = input.parentGoalId !== undefined ? input.parentGoalId : existing.parent_goal_id;
+    const parentChanged = input.parentGoalId !== undefined && input.parentGoalId !== existing.parent_goal_id;
+
+    if (parentChanged) {
+      if (nextParentGoalId === existing.id) {
+        throw new DomainError('PROJECT_GOAL_SELF_PARENT', 422, 'Mục tiêu không thể tự làm mục tiêu cha của chính nó');
+      }
+      if (nextParentGoalId !== null) {
+        const hasChild = await ctx.trx
+          .selectFrom('ludy_projects.project_goal')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('parent_goal_id', '=', existing.id)
+          .limit(1)
+          .executeTakeFirst();
+        if (hasChild) {
+          throw new DomainError(
+            'PROJECT_GOAL_HAS_CHILDREN',
+            422,
+            'Mục tiêu đang có kết quả then chốt con nên không thể chuyển thành mục tiêu con',
+          );
+        }
+        await assertValidParentGoal(ctx.trx, ctx.orgId, nextParentGoalId, {
+          excludeGoalId: existing.id,
+          checkActiveCap: nextStatus !== 'archived',
+        });
+      }
+    } else if (
+      nextParentGoalId !== null &&
+      existing.status === 'archived' &&
+      nextStatus !== 'archived'
+    ) {
+      await assertValidParentGoal(ctx.trx, ctx.orgId, nextParentGoalId, {
+        excludeGoalId: existing.id,
+        checkActiveCap: true,
+      });
     }
 
     const nextOwnerUserId = input.ownerUserId;
@@ -960,12 +1263,22 @@ export const projectGoalUpdate = defineCommand({
     await ctx.trx
       .updateTable('ludy_projects.project_goal')
       .set({
+        ...(parentChanged ? { parent_goal_id: nextParentGoalId } : {}),
         ...(input.title !== undefined ? { title: input.title } : {}),
         ...(input.description !== undefined ? { description: descriptionOf(input.description) } : {}),
         ...(input.quarter !== undefined ? { quarter: input.quarter } : {}),
         ...(input.targetDate !== undefined ? { target_date: input.targetDate } : {}),
         ...(input.status !== undefined ? { status: input.status } : {}),
+        ...(input.health !== undefined ? { health: input.health } : {}),
         ...(input.progressMode !== undefined ? { progress_mode: input.progressMode } : {}),
+        ...(input.metricType !== undefined ? { metric_type: input.metricType } : {}),
+        ...(input.targetValue !== undefined
+          ? { target_value: input.targetValue === null ? null : normalizeGoalDecimal(input.targetValue) }
+          : {}),
+        ...(input.currentValue !== undefined
+          ? { current_value: input.currentValue === null ? null : normalizeGoalDecimal(input.currentValue) }
+          : {}),
+        ...(input.unit !== undefined ? { unit: normalizeOptionalTrimmedText(input.unit) } : {}),
         ...(input.manualProgressPct !== undefined
           ? { manual_progress_pct: formatGoalPct(money(input.manualProgressPct)) }
           : {}),
@@ -988,8 +1301,10 @@ export const projectGoalUpdate = defineCommand({
     const auditedProgressMode = input.progressMode ?? existing.progress_mode;
     ctx.audit({
       goalId: existing.id,
+      parentGoalId: nextParentGoalId,
       ...(input.title !== undefined ? { title: auditValue(PROJECT_GOAL, 'title', input.title) } : {}),
       status: auditedStatus,
+      health: input.health ?? existing.health,
       progressMode: auditedProgressMode,
       hrOkrObjectiveId: nextHrObjectiveId,
       hrOkrKeyResultId: nextHrKeyResultId,
@@ -1044,7 +1359,7 @@ export const projectGoalLink = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
-  writes: [tableWrite(TABLES, 'ludy_projects', 'project_goal_link', ['goal_id', 'project_id', 'milestone_id', 'created_by'])],
+  writes: [tableWrite(TABLES, 'ludy_projects', 'project_goal_link', ['goal_id', 'project_id', 'milestone_id', 'task_id', 'created_by'])],
   target: goalTarget,
   handler: async (ctx, input): Promise<ProjectGoalLinkResult> => {
     const userId = userOf(ctx.actor);
@@ -1058,7 +1373,7 @@ export const projectGoalLink = defineCommand({
       .executeTakeFirst();
     if (!goal) throw goalNotFound();
     if (goal.status === 'archived') {
-      throw new DomainError('PROJECT_GOAL_ARCHIVED', 409, 'Không thể gắn dự án hoặc cột mốc vào mục tiêu đã lưu trữ');
+      throw new DomainError('PROJECT_GOAL_ARCHIVED', 409, 'Không thể gắn dự án, cột mốc hoặc công việc vào mục tiêu đã lưu trữ');
     }
 
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
@@ -1066,6 +1381,15 @@ export const projectGoalLink = defineCommand({
     assertNotArchived(project);
 
     const milestoneId = input.milestoneId ?? null;
+    const taskId = input.taskId ?? null;
+    if (milestoneId !== null && taskId !== null) {
+      throw new DomainError(
+        'PROJECT_GOAL_LINK_INVALID_TARGET',
+        422,
+        'Chỉ chọn cột mốc hoặc công việc cho mỗi liên kết mục tiêu',
+      );
+    }
+
     if (milestoneId !== null) {
       const milestone = await ctx.trx
         .selectFrom('ludy_projects.project_milestone')
@@ -1082,6 +1406,19 @@ export const projectGoalLink = defineCommand({
       }
     }
 
+    if (taskId !== null) {
+      const projectTask = await ctx.trx
+        .selectFrom('ludy_projects.project_task')
+        .select(['task_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('task_id', '=', taskId)
+        .executeTakeFirst();
+      if (!projectTask) {
+        throw new DomainError('TASK_NOT_FOUND', 404, 'Không tìm thấy công việc này trong dự án');
+      }
+    }
+
     let dupQuery = ctx.trx
       .selectFrom('ludy_projects.project_goal_link')
       .select('id')
@@ -1092,6 +1429,10 @@ export const projectGoalLink = defineCommand({
       milestoneId === null
         ? dupQuery.where('milestone_id', 'is', null)
         : dupQuery.where('milestone_id', '=', milestoneId);
+    dupQuery =
+      taskId === null
+        ? dupQuery.where('task_id', 'is', null)
+        : dupQuery.where('task_id', '=', taskId);
     const existingLink = await dupQuery.executeTakeFirst();
 
     if (existingLink) {
@@ -1100,6 +1441,7 @@ export const projectGoalLink = defineCommand({
         goalId: goal.id,
         projectId: project.id,
         milestoneId,
+        taskId,
       };
     }
 
@@ -1110,6 +1452,7 @@ export const projectGoalLink = defineCommand({
         goal_id: goal.id,
         project_id: project.id,
         milestone_id: milestoneId,
+        task_id: taskId,
         created_by: userId,
       })
       .returning('id')
@@ -1119,6 +1462,7 @@ export const projectGoalLink = defineCommand({
       goalId: goal.id,
       projectId: project.id,
       milestoneId,
+      taskId,
       linkId: inserted.id,
     });
 
@@ -1127,6 +1471,7 @@ export const projectGoalLink = defineCommand({
       goalId: goal.id,
       projectId: project.id,
       milestoneId,
+      taskId,
     };
   },
 });
@@ -1146,23 +1491,27 @@ export const projectGoalUnlink = defineCommand({
     const userId = userOf(ctx.actor);
     await assertProjectsGoalsEnabled(ctx.trx, ctx.orgId);
 
-    let linkRow: { id: string; goal_id: string; project_id: string; milestone_id: string | null } | undefined;
+    let linkRow:
+      | { id: string; goal_id: string; project_id: string; milestone_id: string | null; task_id: string | null }
+      | undefined;
     if ('linkId' in input) {
       linkRow = await ctx.trx
         .selectFrom('ludy_projects.project_goal_link')
-        .select(['id', 'goal_id', 'project_id', 'milestone_id'])
+        .select(['id', 'goal_id', 'project_id', 'milestone_id', 'task_id'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.linkId)
         .executeTakeFirst();
     } else {
       const milestoneId = input.milestoneId ?? null;
+      const taskId = input.taskId ?? null;
       let q = ctx.trx
         .selectFrom('ludy_projects.project_goal_link')
-        .select(['id', 'goal_id', 'project_id', 'milestone_id'])
+        .select(['id', 'goal_id', 'project_id', 'milestone_id', 'task_id'])
         .where('org_id', '=', ctx.orgId)
         .where('goal_id', '=', input.goalId)
         .where('project_id', '=', input.projectId);
       q = milestoneId === null ? q.where('milestone_id', 'is', null) : q.where('milestone_id', '=', milestoneId);
+      q = taskId === null ? q.where('task_id', 'is', null) : q.where('task_id', '=', taskId);
       linkRow = await q.executeTakeFirst();
     }
 
@@ -1194,6 +1543,7 @@ export const projectGoalUnlink = defineCommand({
       goalId: linkRow.goal_id,
       projectId: linkRow.project_id,
       milestoneId: linkRow.milestone_id,
+      taskId: linkRow.task_id,
     });
 
     return {
@@ -1201,7 +1551,143 @@ export const projectGoalUnlink = defineCommand({
       goalId: linkRow.goal_id,
       projectId: linkRow.project_id,
       milestoneId: linkRow.milestone_id,
+      taskId: linkRow.task_id,
     };
+  },
+});
+
+export const projectGoalCheckin = defineCommand({
+  name: 'projects.goal.checkin',
+  input: zProjectGoalCheckinInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_goal', [
+      'health',
+      'current_value',
+      'manual_progress_pct',
+      'last_checkin_note',
+      'last_checkin_at',
+      'last_checkin_by',
+      'updated_at',
+    ]),
+  ],
+  target: goalTarget,
+  handler: async (ctx, input): Promise<ProjectGoalMutateResult> => {
+    const userId = userOf(ctx.actor);
+    await assertProjectsGoalsEnabled(ctx.trx, ctx.orgId);
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_projects.project_goal')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.goalId)
+      .executeTakeFirst();
+    if (!existing) throw goalNotFound();
+
+    if (!canEditGoalRow(ctx, existing, userId)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ quản trị viên hoặc chủ sở hữu mục tiêu mới cập nhật tiến độ mục tiêu này');
+    }
+    if (existing.status === 'archived') {
+      throw new DomainError('PROJECT_GOAL_ARCHIVED', 409, 'Không thể cập nhật tiến độ cho mục tiêu đã lưu trữ');
+    }
+
+    const checkinSummary = normalizeOptionalTrimmedText(input.note);
+    const notePresent = checkinSummary !== null;
+    await ctx.trx
+      .updateTable('ludy_projects.project_goal')
+      .set({
+        health: input.health,
+        ...(input.currentValue !== undefined
+          ? { current_value: input.currentValue === null ? null : normalizeGoalDecimal(input.currentValue) }
+          : {}),
+        ...(input.manualProgressPct !== undefined
+          ? { manual_progress_pct: formatGoalPct(money(input.manualProgressPct)) }
+          : {}),
+        last_checkin_note: checkinSummary,
+        last_checkin_at: ctx.now,
+        last_checkin_by: userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .executeTakeFirst();
+
+    const goal = await loadSingleGoalView(ctx, existing.id);
+
+    ctx.audit({
+      goalId: existing.id,
+      health: input.health,
+      progressPct: goal.computedProgressPct,
+      currentValue: goal.currentValue,
+      hasNote: notePresent,
+    });
+
+    return { goalId: existing.id, goal };
+  },
+});
+
+export const projectGoalCheckins = defineQuery({
+  name: 'projects.goal.checkins',
+  input: zProjectGoalCheckinsInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectGoalCheckinsResult> => {
+    userOf(ctx.actor);
+    await assertProjectsGoalsEnabled(ctx.trx, ctx.orgId);
+
+    const goal = await ctx.trx
+      .selectFrom('ludy_projects.project_goal')
+      .select(['id', 'created_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.goalId)
+      .executeTakeFirst();
+    if (!goal) throw goalNotFound();
+
+    const { rows: events } = await sql<{
+      id: string;
+      occurred_at: Date;
+      actor_id: string | null;
+      detail: Record<string, unknown> | null;
+    }>`
+      SELECT e.id::text AS id,
+             e.occurred_at,
+             e.actor_id,
+             e.detail
+        FROM ludy_kernel.audit_event e
+       WHERE e.org_id = ${ctx.orgId}::uuid
+         AND e.occurred_at >= ${goal.created_at}
+         AND e.command = 'projects.goal.checkin'
+         AND e.target_type = 'projects.project_goal'
+         AND e.target_id = ${goal.id}::uuid
+         AND e.outcome = 'ok'
+       ORDER BY e.occurred_at DESC, e.id DESC
+       LIMIT ${PROJECT_GOAL_CHECKINS_LIMIT}`.execute(ctx.trx);
+
+    const actorIds = Array.from(
+      new Set(events.map((e) => e.actor_id).filter((id): id is string => id !== null)),
+    );
+    const profiles = await memberProfilesMap(ctx.trx, actorIds);
+
+    const checkins: ProjectGoalCheckinItem[] = events.map((ev) => {
+      const detail = ev.detail && typeof ev.detail === 'object' ? ev.detail : null;
+      const health: ProjectGoalHealth = isProjectGoalHealth(detail?.health) ? detail.health : 'on_track';
+      const progressPct = typeof detail?.progressPct === 'string' ? detail.progressPct : null;
+      const currentValue = typeof detail?.currentValue === 'string' ? detail.currentValue : null;
+      const hasNote = detail?.hasNote === true;
+      return {
+        id: ev.id,
+        occurredAt: new Date(ev.occurred_at).toISOString(),
+        actorId: ev.actor_id,
+        actorName: ownerDisplayName(profiles, ev.actor_id),
+        health,
+        progressPct,
+        currentValue,
+        hasNote,
+      };
+    });
+
+    return { goalId: goal.id, checkins };
   },
 });
 
@@ -1212,6 +1698,94 @@ export const projectGoalCommands = [
   projectGoalDelete,
   projectGoalLink,
   projectGoalUnlink,
+  projectGoalCheckin,
 ];
 
-export const projectGoalQueries = [projectsSettingsGet, projectGoalList];
+export interface ProjectGoalAiCheckinSource {
+  goal: ProjectGoalView;
+  childKrs: ProjectGoalView[];
+  recentCheckins: Array<{
+    occurredAt: string;
+    health: ProjectGoalHealth;
+    progressPct: string | null;
+    currentValue: string | null;
+    hasNote: boolean;
+  }>;
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+}
+
+export const projectGoalAiCheckinSource = defineQuery({
+  name: 'projects.goal.ai_checkin_source',
+  input: zProjectGoalCheckinsInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectGoalAiCheckinSource> => {
+    userOf(ctx.actor);
+    await assertProjectsGoalsEnabled(ctx.trx, ctx.orgId);
+
+    const goal = await loadSingleGoalView(ctx, input.goalId);
+
+    let childKrs: ProjectGoalView[] = [];
+    if (goal.parentGoalId === null) {
+      const childRows = await ctx.trx
+        .selectFrom('ludy_projects.project_goal')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('parent_goal_id', '=', goal.id)
+        .where('status', '!=', 'archived')
+        .orderBy('created_at', 'asc')
+        .limit(PROJECT_GOAL_MAX_ACTIVE_CHILDREN)
+        .execute();
+      if (childRows.length > 0) {
+        childKrs = await computeGoalRollupsAndViews(ctx, childRows as unknown as GoalRow[]);
+      }
+    }
+
+    const { rows: events } = await sql<{
+      occurred_at: Date;
+      detail: Record<string, unknown> | null;
+    }>`
+      SELECT e.occurred_at,
+             e.detail
+        FROM ludy_kernel.audit_event e
+       WHERE e.org_id = ${ctx.orgId}::uuid
+         AND e.occurred_at >= ${new Date(goal.createdAt)}
+         AND e.command = 'projects.goal.checkin'
+         AND e.target_type = 'projects.project_goal'
+         AND e.target_id = ${goal.id}::uuid
+         AND e.outcome = 'ok'
+       ORDER BY e.occurred_at DESC, e.id DESC
+       LIMIT 5`.execute(ctx.trx);
+
+    const recentCheckins = events.map((ev) => {
+      const detail = ev.detail && typeof ev.detail === 'object' ? ev.detail : null;
+      const health: ProjectGoalHealth = isProjectGoalHealth(detail?.health) ? detail.health : 'on_track';
+      const progressPct = typeof detail?.progressPct === 'string' ? detail.progressPct : null;
+      const currentValue = typeof detail?.currentValue === 'string' ? detail.currentValue : null;
+      const hasNote = detail?.hasNote === true;
+      return {
+        occurredAt: new Date(ev.occurred_at).toISOString(),
+        health,
+        progressPct,
+        currentValue,
+        hasNote,
+      };
+    });
+
+    const aiMeta = await loadProjectsAiMeta(ctx.trx, ctx.orgId);
+    return {
+      goal,
+      childKrs,
+      recentCheckins,
+      aiStopped: aiMeta.aiStopped,
+      aiBudgetSpent: aiMeta.aiBudgetSpent,
+    };
+  },
+});
+
+export const projectGoalQueries = [
+  projectsSettingsGet,
+  projectGoalList,
+  projectGoalCheckins,
+  projectGoalAiCheckinSource,
+];

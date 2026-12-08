@@ -233,6 +233,8 @@ export const AI_FEATURES = {
   // Vy's natural-language automation rule builder & Tier 2 non-destructive task/portal suggestions (#6621, ADR-0066 §D-3): zero tools, <<< >>> fenced untrusted content, tainted draft/proposal outputs only.
   'projects.automation_rule_draft': 'projects',
   'projects.automation_vy_suggest': 'projects',
+  // Vy's weekly Goal check-in draft (#7215, Wave 15D Slice 3): <<< >>> fenced goal context, 3-bullet summary + suggested health with 100% deterministic AI-off fallback; human edits and submits projects.goal.checkin.
+  'projects.goal_checkin_draft': 'projects',
   // Ly's pseudonymized recruiting screening brief and interview focus questions (#3403 Stage 3 slice 3b-1 / #3413): reads alias C1, role facts, readiness flags, and scrubbed untrusted notes only; never decides hire or reject.
   'hr.recruiting_brief': 'hr',
   // Ly's pseudonymized JD-CV criteria screening explainer (#6972 Stage 14B S14-2): reads alias C1, deterministic match %, criteria breakdown, and optional scrubbed notes only; never auto-rejects or disqualifies.
@@ -329,6 +331,8 @@ export const AI_FEATURES = {
   'sign.approval_brief': 'sign',
   // Vy (the general manager) drafting localized (vi/en) invite or reminder copy across formal/friendly/concise tones (#6410, Slice 10a): zero tools, <<< >>> fenced title/role/recipient, output guards, and 100% deterministic template fallback when AI is off.
   'sign.invite_draft': 'sign',
+  // Vy (the general manager) checking Direct Link template intake variables/roles or submitted counterparty values (#7354, Slice 16): zero tools, zero PDF fulltext, <<< >>> fenced metadata only, 100% deterministic fallback when AI is off.
+  'sign.intake_check': 'sign',
   // Member-scoped Vy summarizing one readable note (notes N8, #1677, ADR-0049): stores a private member_vy_result until the author explicitly accepts it.
   'notes.summary': 'notes',
   // Member-scoped Vy suggesting personal to-dos from one readable note (notes N8, #1677, ADR-0049): stores private suggestions until the reader explicitly confirms them.

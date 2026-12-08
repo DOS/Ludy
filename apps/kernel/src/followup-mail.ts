@@ -2,7 +2,7 @@
 // The follow-up mail of a meeting (L3, #2590, #4292, template meetings.followup): meetings.followup.send stored the cleaned words and facts (for structured layout) or
 // the cleaned personal note body (for personal_note) as the mail's merge data; the worker renders them here. Every text is escaped, and the mail holds no link and no token.
 // The Reply-To is the org's conversation address (#2439) when the deployment receives mail and the org has one, so an answer reaches the Inbox; with none the mail has no Reply-To.
-import { FOLLOWUP_MAIL_TEMPLATE, followupClean, zFollowupMail, type FollowupMail, type FollowupStructuredMail } from '@ludy/kernel-contract';
+import { FOLLOWUP_MAIL_TEMPLATE, followupClean, zFollowupMailRead, type FollowupMail, type FollowupStructuredMail } from '@ludy/kernel-contract';
 import type { MailTemplate } from './mail-queue.ts';
 
 export { FOLLOWUP_MAIL_TEMPLATE };
@@ -79,7 +79,8 @@ const itemLine = (item: FollowupStructuredMail['facts']['items'][number], lang: 
 };
 
 export function renderFollowupMail(raw: unknown, context: { replyTo: string | null; brand?: string }): { text: string; html: string; replyTo?: string } {
-  const mail: FollowupMail = zFollowupMail.parse(raw);
+  // Read tolerantly (unknown keys dropped, required keys and types still checked): see zFollowupMailRead (#7251).
+  const mail: FollowupMail = zFollowupMailRead.parse(raw);
   const t = LABELS[mail.lang];
   const brand = context.brand ?? 'Ludy';
   if (mail.style === 'personal_note') {

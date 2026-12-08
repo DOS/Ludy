@@ -17,7 +17,7 @@ vi.mock('../src/lib/api.ts', async () => {
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
-        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')), retryOnMount: false });
         if (prop === 'mutationOptions') return (options: object) => ({ mutationFn: () => Promise.resolve(), ...options });
         if (prop === 'key') return () => path;
         return node([...path, prop]);
@@ -96,6 +96,21 @@ describe('cancel an approved supplier payment, and name a stale one (#7272)', ()
     expect(otherInvoice).toContain('supplier-payments-stale');
   });
 
+  it('says the list could not be read, with a retry, instead of showing nothing', () => {
+    setActiveLocale('en');
+    cache.current.getQueryCache().build(cache.current, { queryKey: ['supplierPayment', 'list'] }).setState({ status: 'error', error: new Error('Could not load'), fetchStatus: 'idle', data: undefined });
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <SupplierPaymentsPanel names={names} />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(html).toContain('data-testid="load-error"');
+    expect(html).toContain('data-testid="load-error-retry"');
+    expect(html).not.toContain('data-testid="supplier-payments"');
+  });
+
   it('names no supplier when none is loaded yet, without empty brackets', () => {
     setActiveLocale('en');
     cache.current.setQueryData(['supplierPayment', 'list'], [{ ...base, status: 'stale' }]);
@@ -124,6 +139,9 @@ describe('cancel an approved supplier payment, and name a stale one (#7272)', ()
     const plain = open(base);
     expect(plain).toContain('data-testid="supplier-payment-cancel-form"');
     expect(plain).toContain('data-testid="supplier-payment-cancel-reason"');
+    // A visible label above the field, which names it; the placeholder is not the label (DESIGN.md 4.2).
+    expect(plain).toMatch(/<label[^>]*for="([^"]+)"[^>]*>Reason for cancelling<\/label>/);
+    expect(plain).not.toMatch(/data-testid="supplier-payment-cancel-reason"[^>]*placeholder=/);
     const confirm = /<button[^>]*data-testid="supplier-payment-cancel-confirm"[^>]*>/.exec(plain)?.[0] ?? '';
     // The attribute itself, not the `disabled:` utility classes in the class list.
     expect(confirm).toMatch(/ disabled(?:=""| |>)/);

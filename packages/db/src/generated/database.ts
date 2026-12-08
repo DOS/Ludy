@@ -6335,6 +6335,7 @@ export interface ProjectsProjectGoalLinkTable {
   milestone_id: ColumnType<string | null, string | null, NotGranted>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  task_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_projects.project_goal */
@@ -6354,6 +6355,15 @@ export interface ProjectsProjectGoalTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  parent_goal_id: string | null;
+  health: Generated<string>;
+  metric_type: Generated<string>;
+  target_value: string | null;
+  current_value: string | null;
+  unit: string | null;
+  last_checkin_note: string | null;
+  last_checkin_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  last_checkin_by: string | null;
 }
 
 /** ludy_projects.project_issue_template */

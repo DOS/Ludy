@@ -161,8 +161,8 @@ describe('title candidates', () => {
   const segments: SummarySegment[] = [{ startSeconds: 0, endSeconds: 30, speakerLabel: 'Quân', text: 'Chào mọi người, chị Nguyễn Thị Hằng gửi báo giá hôm nay.' }];
 
   it('keeps a candidate with a name of the transcript or a speaker, drops one with another, never reads a Title Case candidate', () => {
-    const out = checkTitles(JSON.stringify({ titles: ['Báo giá của chị Hằng', 'Báo giá do Quân gửi', 'Chốt giá với anh Hùng', 'Kế Hoạch Báo Giá Quý Này'] }), segments);
-    expect(out.titles).toEqual(['Báo giá của chị Hằng', 'Báo giá do Quân gửi', 'Kế Hoạch Báo Giá Quý Này']);
+    const out = checkTitles(JSON.stringify({ titles: ['Báo giá của chị Hằng', 'Báo giá do Quân gửi', 'Chốt giá với anh Hùng', 'Kế Hoạch Báo Giá Khách Hàng'] }), segments);
+    expect(out.titles).toEqual(['Báo giá của chị Hằng', 'Báo giá do Quân gửi', 'Kế Hoạch Báo Giá Khách Hàng']);
     expect(out.dropped).toBe(1);
   });
 

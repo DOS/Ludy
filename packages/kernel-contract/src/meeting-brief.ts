@@ -183,6 +183,8 @@ export const zBriefFacts = z.strictObject({
   sign: zBriefSign.nullable().default(null),
   // Nothing to say: no decision, no open item, no open deal and no supplier/receivable/eSign facts. The page then shows no brief at all.
   empty: z.boolean(),
+  // What the caps left out, present only when something was (#7309): how many more decisions and open items there are than listed, and whether the customer has more open deals than the first BRIEF_DEALS_MAX.
+  omitted: z.strictObject({ decisions: z.number().int().min(0), items: z.number().int().min(0), moreDeals: z.boolean() }).optional(),
 });
 export type BriefFacts = z.infer<typeof zBriefFacts>;
 
@@ -194,12 +196,34 @@ export const zBriefSentence = z.strictObject({
   facts: z.array(z.number().int().min(1).max(BRIEF_LINES_MAX)).min(1).max(6),
 });
 export type BriefSentence = z.infer<typeof zBriefSentence>;
+/**
+ * A short key of the texts of a numbered fact list (two FNV-1a lanes, 16 hex characters): an answer carries the key of the lines it was written from and the page compares it with the key of the lines it shows,
+ * so a citation that now points at another fact is noticed even when the count did not change (#7311). A hint for a warning, not a security check; pure, no clock, no crypto.
+ */
+export function factsKeyOf(texts: readonly string[]): string {
+  let a = 0x811c9dc5;
+  let b = 0x9e3779b9;
+  for (let i = 0; i < texts.length; i += 1) {
+    const text = `${i + 1}\u0000${texts[i] ?? ''}\u0001`;
+    for (let j = 0; j < text.length; j += 1) {
+      const code = text.charCodeAt(j);
+      a = Math.imul(a ^ code, 0x01000193) >>> 0;
+      b = Math.imul(b ^ ((code << 1) | 1), 0x85ebca6b) >>> 0;
+      b = (b ^ (b >>> 13)) >>> 0;
+    }
+  }
+  return a.toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0');
+}
+export const zFactsKey = z.string().regex(/^[0-9a-f]{16}$/);
+
 export const zBriefAnswer = z.strictObject({
   state: z.enum(BRIEF_STATES),
   errorCode: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/).nullable(),
   sentences: z.array(zBriefSentence).max(BRIEF_SENTENCES_MAX),
   // How many sentences code removed for want of a valid citation, a quoted phrase or a figure the cited facts hold.
   dropped: z.number().int().min(0).max(100),
+  // The key of the numbered facts the answer was written from (`factsKeyOf`), for the page to compare with its own lines; absent on a failure and on an answer from before the key existed.
+  factsKey: zFactsKey.optional(),
 });
 export type BriefAnswer = z.infer<typeof zBriefAnswer>;
 
@@ -270,6 +294,15 @@ const VN = 'Asia/Ho_Chi_Minh';
 /** The Vietnam calendar day (YYYY-MM-DD) of an ISO instant: a day a task is due is 00:00 there, which is the evening of the day before in UTC, so a plain slice of the instant is a day early. */
 export const vnDateOf = (iso: string): string => zonedDate(VN, Date.parse(iso));
 
+/**
+ * The owner a fact line names for an open item (#7315): the one the page shows, so a sentence of Vy's never names someone the page does not. The drafted name, unless the task has since moved to another
+ * seat holder (then no owner is named) or sits with a seat nobody holds (then the seat's title, as the page shows it). Empty when nobody is named.
+ */
+export const briefItemOwner = (item: { who: string; whoUserId: string | null; assigneeSeat: string | null; whoMoved?: boolean | undefined }): string => {
+  if (item.whoMoved === true) return '';
+  if (item.whoUserId === null && item.assigneeSeat !== null) return item.assigneeSeat;
+  return item.who;
+};
 /** The day an open item is due, as the page shows it and the model is given it: the live task's due day when it has one (it is what the task says now), else the day said in the meeting. */
 export const briefItemDue = (item: { due: string | null; whenDate: string | null }): string | null => (item.due !== null ? vnDateOf(item.due) : item.whenDate);
 const oneLine = (value: string, max: number): string => Array.from(value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').trim()).slice(0, max).join('');
@@ -291,7 +324,7 @@ export function briefLines(facts: BriefFacts): BriefLine[] {
     const source: BriefSource = { type: 'meeting', id: facts.previous.meetingId };
     for (const decision of facts.decisions) lines.push({ kind: 'decision', text: `Decision of the last meeting: ${oneLine(decision, TEXT_CHARS)}`, source });
     for (const item of facts.items) {
-      const owner = item.whoUserId !== null || item.who !== '' ? oneLine(item.who, 100) : '';
+      const owner = oneLine(briefItemOwner(item), 100);
       const parts = [
         item.assigned ? 'accepted as a task' : 'not given to anyone yet',
         ...(owner !== '' ? [`owner: ${owner}`] : []),
