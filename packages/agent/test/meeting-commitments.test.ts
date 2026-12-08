@@ -276,3 +276,50 @@ describe('checkCommitments: a negation dropped or added (#7179)', () => {
     expect(out.dropped).toBe(0);
   });
 });
+
+// What a figure comparison misses, judged against the very line a commitment cites (#7377, #7378): a person the line does not name, a number in words, and a weekday or relative date.
+describe('checkCommitments: a name, a number in words and a day word the cited line does not hold (#7377, #7378)', () => {
+  const SAID: SummarySegment[] = [
+    seg(0, 10, 'Lan', 'Tuần sau em gửi hợp đồng.'),
+    seg(30, 40, 'Nam', 'Em gửi báo giá trước thứ Hai.'),
+    seg(65, 80, 'Lan', 'Em gửi hợp đồng cho anh Hùng trong ba ngày.'),
+    seg(100, 110, 'Lan', 'Hôm nay em gửi bản nháp. Họp lại thứ Sáu.'),
+  ];
+  const only = (label: string, text: string, second: number) => json({ speakers: [{ label, lines: [{ kind: 'commitment', text, second }] }] });
+  const texts = (raw: string) => checkCommitments(raw, SAID).speakers.map((s) => s.lines.map((l) => l.text));
+
+  it('drops a person nobody named in the cited line, and keeps the speaker\'s own name, a name the line holds and the line without a name', () => {
+    expect(codeOf(() => checkCommitments(only('Lan', 'Lan nhờ anh Hùng gửi hợp đồng.', 0), SAID))).toBe('COMMITMENTS_EMPTY');
+    expect(texts(only('Lan', 'Lan gửi hợp đồng tuần sau.', 0))).toEqual([['Lan gửi hợp đồng tuần sau.']]);
+    expect(texts(only('Lan', 'Gửi hợp đồng cho anh Hùng trong ba ngày.', 65))).toEqual([['Gửi hợp đồng cho anh Hùng trong ba ngày.']]);
+    // The same name at a second whose line does not hold it is dropped, though another line of the meeting does.
+    expect(codeOf(() => checkCommitments(only('Lan', 'Gửi hợp đồng cho anh Hùng tuần sau.', 0), SAID))).toBe('COMMITMENTS_EMPTY');
+  });
+
+  it('drops a number in words the cited line writes another way, and keeps the one it writes', () => {
+    expect(codeOf(() => checkCommitments(only('Lan', 'Gửi hợp đồng cho anh Hùng trong năm ngày.', 65), SAID))).toBe('COMMITMENTS_EMPTY');
+    expect(texts(only('Lan', 'Gửi hợp đồng cho anh Hùng trong ba ngày.', 65))).toEqual([['Gửi hợp đồng cho anh Hùng trong ba ngày.']]);
+  });
+
+  it('drops a relative day or a weekday the cited line does not say, said by another speaker or at another second, and keeps the one it says', () => {
+    // "hôm nay" kept as "ngày mai".
+    expect(codeOf(() => checkCommitments(only('Lan', 'Gửi bản nháp ngày mai.', 100), SAID))).toBe('COMMITMENTS_EMPTY');
+    expect(texts(only('Lan', 'Gửi bản nháp hôm nay.', 100))).toEqual([['Gửi bản nháp hôm nay.']]);
+    // "thứ Hai" is Nam's, at 0:30; "thứ Sáu" is Lan's own at 1:40: neither is the day of the line a commitment rests on at 0:00.
+    expect(codeOf(() => checkCommitments(only('Lan', 'Gửi hợp đồng trước thứ Hai.', 0), SAID))).toBe('COMMITMENTS_EMPTY');
+    expect(codeOf(() => checkCommitments(only('Lan', 'Gửi hợp đồng trước thứ Sáu.', 0), SAID))).toBe('COMMITMENTS_EMPTY');
+    expect(texts(only('Nam', 'Gửi báo giá trước thứ Hai.', 30))).toEqual([['Gửi báo giá trước thứ Hai.']]);
+    expect(texts(only('Lan', 'Họp lại thứ Sáu.', 100))).toEqual([['Họp lại thứ Sáu.']]);
+    // A line that says no day word is still free to say none.
+    expect(texts(only('Lan', 'Gửi hợp đồng.', 0))).toEqual([['Gửi hợp đồng.']]);
+  });
+
+  it('counts a dropped line and keeps the faithful twin beside it in the same answer', () => {
+    const both = json({
+      speakers: [{ label: 'Lan', lines: [{ kind: 'commitment', text: 'Lan nhờ anh Hùng gửi hợp đồng.', second: 0 }, { kind: 'commitment', text: 'Gửi hợp đồng tuần sau.', second: 0 }] }],
+    });
+    const out = checkCommitments(both, SAID);
+    expect(out.speakers[0]?.lines.map((l) => l.text)).toEqual(['Gửi hợp đồng tuần sau.']);
+    expect(out.dropped).toBe(1);
+  });
+});
