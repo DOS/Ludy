@@ -110,6 +110,7 @@ suite('Projects Wave 15E Slice 1: Proposal Draft Editing & Approval Inbox (#7477
     const { taskId } = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
       projectId,
       title: 'Implement proposal draft hydration',
+      assigneePositionId: null,
     });
 
     const { rule } = await exec<{ rule: ProjectAutomationRuleView }>(
@@ -312,6 +313,7 @@ suite('Projects Wave 15E Slice 1: Proposal Draft Editing & Approval Inbox (#7477
     const { taskId } = await exec<{ taskId: string }>(ownerA.userId, orgA.orgId, 'projects.task.create', {
       projectId,
       title: 'Private task',
+      assigneePositionId: null,
     });
 
     const { proposal } = await exec<{ proposal: ProjectAutomationProposalView }>(
@@ -363,7 +365,7 @@ suite('Projects Wave 15E Slice 1: Proposal Draft Editing & Approval Inbox (#7477
       ownerA.userId,
       orgA.orgId,
       'projects.task.create',
-      { projectId: openProjectId, title: 'Open task' },
+      { projectId: openProjectId, title: 'Open task', assigneePositionId: null },
     );
     const { proposal: openProposal } = await exec<{ proposal: ProjectAutomationProposalView }>(
       ownerA.userId,
