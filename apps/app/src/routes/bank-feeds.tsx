@@ -14,7 +14,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { DateInput } from '../components/date-input.tsx';
+import { DateInput, hasInvalidDate } from '../components/date-input.tsx';
 import { ErrorText, FieldError, fieldControl, focusFirstInvalid, LoadError, RowsSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { serverOrigin } from '../lib/api-base.ts';
@@ -353,6 +353,11 @@ function AccountRow({
   );
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    // A half-typed or out-of-range day never reaches the server as the old one: this form is `noValidate`, so it asks (#3649).
+    if (hasInvalidDate(event.currentTarget)) {
+      focusFirstInvalid(event.currentTarget);
+      return;
+    }
     if (!fields.checkAll(['bankAccount'])) {
       focusFirstInvalid(event.currentTarget);
       return;

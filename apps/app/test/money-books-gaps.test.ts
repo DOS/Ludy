@@ -23,6 +23,10 @@ describe('bank and books screens (DESIGN.md 4.1, 5.3, 5.5, 7)', () => {
     expect(feeds).toContain('listed.error && !listed.data');
   });
 
+  it('stops the feed mapping form on a half-typed day instead of sending the old one', () => {
+    expect(read('routes/bank-feeds.tsx')).toMatch(/if \(hasInvalidDate\(event\.currentTarget\)\)/);
+  });
+
   it('has no native date input in the bank feed and CIT cards, and no raw link-styled button in the bank screens', () => {
     expect(read('routes/bank-feeds.tsx')).not.toContain('type="date"');
     expect(read('routes/cit-estimate-card.tsx')).not.toContain('type="date"');

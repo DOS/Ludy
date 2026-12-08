@@ -166,7 +166,7 @@ export function ChartOfAccountsCard({ canManage }: { canManage: boolean }) {
       <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
       {accounts.isLoading ? (
         <RowsSkeleton />
-      ) : accounts.error ? (
+      ) : accounts.error && !accounts.data ? (
         <LoadError error={accounts.error} refetch={accounts.refetch} isFetching={accounts.isFetching} />
       ) : (
         <>
