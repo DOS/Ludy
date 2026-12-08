@@ -78,7 +78,7 @@ import { DEFAULT_EXPORT_RETENTION_DAYS, runOrgExport } from './org-export.ts';
 import { archiveOutbox } from './outbox-retention.ts';
 import { RETENTION_CRON, RETENTION_TZ, expireExports, runRetention, sweepInboundBlobs, sweepOrgOrphanBlobs, sweepStaging, sweepTmpBlobs } from './retention.ts';
 import { pruneMarketplaceColumnChecks, runMarketplacePurge, runMarketplaceRetention } from './marketplace-retention.ts';
-import { runMarketplaceStockPush, type MarketplaceStockPushJob } from './marketplace-stock-push-job.ts';
+import { MAX_STOCK_PUSH_ROUNDS, runMarketplaceStockPush, type MarketplaceStockPushJob } from './marketplace-stock-push-job.ts';
 import { runBankStatementRetention } from './bank-statement-retention.ts';
 import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
@@ -2894,12 +2894,20 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     });
   }
 
-  // Marketplace stock write-back (#7360, Build 14e-1, Refs #2525): commit-before-send stock push job using dedicated write-only writers.
+  // Marketplace stock write-back (#7360, #7361, Build 14e-1/14e-2, Refs #2525): commit-before-send stock push job using dedicated write-only writers.
+  // Drains >100-item batches across bounded rounds (up to MAX_STOCK_PUSH_ROUNDS * 100 = 500 items, matching MAX_LISTINGS_PER_BATCH) without extra out-of-relay sends.
   const marketplaceStockWriters = deps.channels?.marketplaceStockWriters;
   if (finance && marketplaceBroker && marketplaceStockWriters && Object.keys(marketplaceStockWriters).length > 0) {
     await boss.work<MarketplaceStockPushJob>(QUEUES.marketplaceStockPush, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
-      await runMarketplaceStockPush({ runtime: deps.runtime, broker: marketplaceBroker, writers: marketplaceStockWriters }, job.data);
+      const startRound = typeof job.data.round === 'number' && Number.isInteger(job.data.round) && job.data.round >= 1 ? job.data.round : 1;
+      for (let round = startRound; round <= MAX_STOCK_PUSH_ROUNDS; round++) {
+        const outcome = await runMarketplaceStockPush(
+          { runtime: deps.runtime, broker: marketplaceBroker, writers: marketplaceStockWriters },
+          { ...job.data, round },
+        );
+        if (!outcome.hasMore) break;
+      }
     });
   }
 

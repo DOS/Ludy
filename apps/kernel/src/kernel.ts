@@ -195,6 +195,10 @@ import { TIKTOK_TOKEN_HOSTS, TiktokRefresher } from './marketplace-tiktok-token.
 import { TIKTOK_HOSTS, tiktokCaller } from './marketplace-tiktok.ts';
 import { tiktokMarketplace } from './marketplace-tiktok-orders.ts';
 import { withTiktokAuthorize } from './marketplace-tiktok-authorize.ts';
+import { createLazadaStockWriter } from './marketplace-lazada-stock.ts';
+import { createShopeeStockWriter } from './marketplace-shopee-stock.ts';
+import { withPartnerAppStockWriter } from './marketplace-stock-http.ts';
+import { createTiktokStockWriter } from './marketplace-tiktok-stock.ts';
 
 // Identity (ADR-0027, ADR-0028): who the caller is and whether their session still holds. When
 // sessions.liveCheckForR3 is true, the authenticator must set confirmLive on each user, or every R3 command fails
@@ -812,15 +816,41 @@ export function marketplaceProvidersOf(
   return out;
 }
 
-// Dedicated write-only stock writers (#7360, Build 14e-1): off by default (MARKETPLACE_STOCK_WRITEBACK_PROVIDERS='').
-// Slice 1 registers the offline `sandbox` writer; dormant real platform writers (Shopee, TikTok Shop, Lazada) land in Slice 2.
+// Dedicated write-only stock writers (#7360, #7361, Build 14e-1/14e-2): off by default (MARKETPLACE_STOCK_WRITEBACK_PROVIDERS='').
+// Real platform writers (shopee, tiktok_shop, lazada) are registered ONLY when BOTH explicitly listed in
+// MARKETPLACE_STOCK_WRITEBACK_PROVIDERS AND their partner app env credentials are configured.
 export function marketplaceStockWritersOf(
-  config: Partial<Pick<Config, 'MARKETPLACE_STOCK_WRITEBACK_PROVIDERS'>>,
+  config: Partial<
+    Pick<
+      Config,
+      | 'MARKETPLACE_STOCK_WRITEBACK_PROVIDERS'
+      | 'MARKETPLACE_SHOPEE_PARTNER_ID'
+      | 'MARKETPLACE_SHOPEE_PARTNER_KEY'
+      | 'MARKETPLACE_TIKTOK_APP_KEY'
+      | 'MARKETPLACE_TIKTOK_APP_SECRET'
+      | 'MARKETPLACE_TIKTOK_SERVICE_ID'
+      | 'MARKETPLACE_LAZADA_APP_KEY'
+      | 'MARKETPLACE_LAZADA_APP_SECRET'
+    >
+  >,
 ): Readonly<Record<string, MarketplaceStockWriter>> {
   const out: Record<string, MarketplaceStockWriter> = {};
   for (const raw of (config.MARKETPLACE_STOCK_WRITEBACK_PROVIDERS ?? '').split(',')) {
     const id = raw.trim();
     if (id === 'sandbox' && isMarketplaceAdapter(id)) out[id] = sandboxMarketplaceStockWriter;
+    if (id === 'shopee' && isMarketplaceAdapter(id)) {
+      const partner = shopeePartnerApp(config);
+      if (partner) out[id] = withPartnerAppStockWriter(createShopeeStockWriter(), partner);
+    }
+    if (id === 'tiktok_shop' && isMarketplaceAdapter(id) && config.MARKETPLACE_TIKTOK_APP_KEY && config.MARKETPLACE_TIKTOK_APP_SECRET) {
+      const base = createTiktokStockWriter();
+      const partner = tiktokPartnerApp(config);
+      out[id] = partner ? withPartnerAppStockWriter(base, partner) : base;
+    }
+    if (id === 'lazada' && isMarketplaceAdapter(id)) {
+      const partner = lazadaPartnerApp(config);
+      if (partner) out[id] = withPartnerAppStockWriter(createLazadaStockWriter(), partner);
+    }
   }
   return out;
 }
