@@ -49,7 +49,9 @@ export interface StockMoveWrite {
     // The delivery of a line of a CRM sales order (#2818, ADR-0050): one forward move per (order, line), a return is a reversal.
     | { type: 'crm_order_line'; orderId: string; lineNo: number }
     // A partial return of the goods of a sale (#3712): a stock-in of the same item that names the sale's stock-out it gives back; an undo is a reversal of it.
-    | { type: 'sale_return'; returnOfMoveId: string };
+    | { type: 'sale_return'; returnOfMoveId: string }
+    // An inter-warehouse stock transfer (#7041): paired out (-qty) and in (+qty) moves written together on confirmation.
+    | { type: 'transfer'; transferLineId: string; side: 'out' | 'in' };
 }
 
 // The date a move is written with. A month the entity has closed takes no move (the database refuses one, 20261124020000), and a non-count move dated on or before an item's latest
@@ -139,6 +141,8 @@ export async function writeStockMove(ctx: CommandContext, move: StockMoveWrite):
       return_of_move_id: move.source.type === 'sale_return' ? move.source.returnOfMoveId : null,
       is_opening: move.source.type === 'manual' && move.source.opening === true,
       warehouse_id: move.warehouseId ?? null,
+      transfer_line_id: move.source.type === 'transfer' ? move.source.transferLineId : null,
+      transfer_side: move.source.type === 'transfer' ? move.source.side : null,
       created_by: userId,
     })
     .returning('id')
@@ -310,6 +314,13 @@ export const stockMoveReverse = defineCommand({
     if (move.is_opening) throw new DomainError('STOCK_MOVE_OPENING', 409, 'Phát sinh tồn đầu kỳ không đảo được');
     // The stock an order line moved follows the line's own shipment and a person's "goods back" answer (#4355); reversing it alone would leave the line shipped with nothing to move again.
     if (move.source_type === 'count') throw new DomainError('STOCK_MOVE_COUNT', 409, 'Phát sinh này là điều chỉnh của một lần kiểm kê nên không đảo được; hãy kiểm kê lại');
+    if (move.source_type === 'transfer') {
+      throw new DomainError(
+        'STOCK_MOVE_TRANSFER_USE_REVERSE',
+        409,
+        'Phát sinh này thuộc phiếu chuyển kho nội bộ nên không đảo lẻ từng dòng; hãy đảo toàn bộ phiếu chuyển kho',
+      );
+    }
     if (move.source_type === 'order_line') throw new DomainError('STOCK_MOVE_ORDER_LINE', 409, 'Phát sinh này đến từ đơn hàng sàn nên không đảo riêng được; hãy bỏ gán dòng đơn hàng đó, hoặc, nếu hàng đã về, xác nhận "hàng đã về" ở việc cần làm để nhập lại kho');
     const done = await ctx.trx.selectFrom('ludy_finance.stock_move').select('id').where('org_id', '=', ctx.orgId).where('reverses_move_id', '=', move.id).executeTakeFirst();
     if (done) throw new DomainError('STOCK_MOVE_REVERSED', 409, 'Phát sinh kho này đã được đảo');

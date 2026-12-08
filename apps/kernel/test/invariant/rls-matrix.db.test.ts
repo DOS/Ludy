@@ -158,9 +158,7 @@ const PENDING_TABLES = new Set<string>([
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
   'ludy_finance.stock_period_layer',
-  // #7041 (Inter-warehouse transfers, Build 14c, step 0; Refs #2525): transfer header and append-only transfer lines. Lands before their tables.
-  'ludy_finance.stock_transfer',
-  'ludy_finance.stock_transfer_line',
+  // #7041 (Inter-warehouse transfers, Build 14c; Refs #2525): ludy_finance.stock_transfer and ludy_finance.stock_transfer_line graduated to active RLS checks in Step 1.
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
   // Stage 15 HR (#7123, #7126, Step 0): chat notification channel config, sealed target envelope, delivery log, and member opt-in / PDPL consent link.
   'ludy_hr.chat_channel',

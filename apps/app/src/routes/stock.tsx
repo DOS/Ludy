@@ -22,6 +22,7 @@ import { LowStock, SuggestBar, SuggestionChip, lineKey, useLineSuggestions, type
 import { StockCounts } from '../components/stock-counts.tsx';
 import { StockCostingCard } from '../components/stock-costing.tsx';
 import { StockOpeningPanel } from '../components/stock-opening-panel.tsx';
+import { StockTransfersSection } from '../components/stock-transfers.tsx';
 import { StockWarehousesCard } from '../components/stock-warehouses.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { DataTable, Empty, ErrorText, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
@@ -196,6 +197,7 @@ function MovesPanel({ item, canWrite, onClose }: { item: StockItem; canWrite: bo
                   m.source !== 'reversal' &&
                   m.source !== 'order_line' &&
                   m.source !== 'count' &&
+                  m.source !== 'transfer' &&
                   (confirming === m.id ? (
                     <span className="inline-flex items-center gap-2">
                       <Input
@@ -814,6 +816,15 @@ export function StockPage() {
       {setActive.error && <ErrorText>{errorMessage(setActive.error)}</ErrorText>}
       <StockOpeningPanel key={`opening-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} items={list} warehouses={activeWarehouses} canRecord={canRecordOpening} />
       <StockWarehousesCard key={`warehouses-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canManage={canRecordOpening} />
+      <StockTransfersSection
+        key={`transfers-${entity.legalEntityId ?? 'all'}`}
+        legalEntityId={entity.legalEntityId}
+        ready={entity.ready}
+        items={list}
+        warehouses={activeWarehouses}
+        canWrite={canWrite}
+        canReverse={canRecordOpening}
+      />
       <StockCostingCard key={`costing-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canManage={canRecordOpening} />
       {/* Keyed by the entity: the open card is dropped when the entity on screen changes. */}
       <ReportSection key={entity.legalEntityId ?? 'all'} legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} warehouses={activeWarehouses} />
