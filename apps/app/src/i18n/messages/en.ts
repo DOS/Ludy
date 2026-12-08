@@ -7522,6 +7522,14 @@ export const en = {
         quiet: 'There is no line for {finance} to look at, or no item to choose from yet.',
       },
     },
+    // The suppliers' delivery days the running-low list uses, set by owners and admins (#7283).
+    leadTime: {
+      label: 'Days the suppliers take to deliver',
+      value: 'Suppliers deliver in {days, plural, one {# day} other {# days}}',
+      change: 'Change',
+      save: 'Save',
+      invalid: 'Enter a whole number of days from 1 to {max}.',
+    },
     // Items running low and the reorder message (#2514).
     low: {
       title: 'Running low',

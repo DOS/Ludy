@@ -7523,6 +7523,14 @@ export const vi = {
         quiet: 'Chưa có dòng nào để {finance} xem, hoặc chưa có mặt hàng để chọn.',
       },
     },
+    // The suppliers' delivery days the running-low list uses, set by owners and admins (#7283).
+    leadTime: {
+      label: 'Số ngày nhà cung cấp giao hàng',
+      value: 'Nhà cung cấp giao hàng trong {days, plural, other {# ngày}}',
+      change: 'Đổi',
+      save: 'Lưu',
+      invalid: 'Nhập số ngày nguyên từ 1 đến {max}.',
+    },
     // Items running low and the reorder message (#2514).
     low: {
       title: 'Hàng sắp hết',
