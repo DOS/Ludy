@@ -1,69 +1,249 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The received invoices that can be asked for payment (#3113 S4b, #3701): `finance.supplier_payment.payable`, a read for owners and admins behind the "Ask to pay" list of the vendors page. An invoice
-// is listed when it is a purchase of the org that is not voided, has an amount, has no payment that is approved or paid, and has no request waiting for approval: the conditions under which
-// finance.supplier_payment.record is accepted (refuseDuplicate). Each row also says whether the supplier has exactly one active bank account (`ready`), none or several (the request would be refused for
-// those, so the screen says what to do first), and the day of the supplier's latest account change when it is inside the last SUPPLIER_BANK_CHANGE_DAYS days, so a person sees a changed account
-// before asking. Facts only: the supplier's name, the invoice's number, day and amount; never a bank, a number or a holder. Nothing is decided here: the request, its checks and its approval are the
-// finance.supplier_payment.record proposal's, unchanged.
+// The received invoices that can be asked for payment (#3113 S4b, #3701, #7608): `finance.supplier_payment.payable`, a read for owners and admins behind the "Ask to pay" list of the vendors page.
+// An invoice is listed when it is a purchase of the org that is not voided, has an amount, has no approved or paid supplier payment, has no request waiting for approval, has no active FX settlement,
+// and its full book total is still open on the supplier's 331 payable ledger for that legal entity (deduplicated across merged duplicate parties). Plain cash/bank vouchers post to 331 without linking
+// to a specific bill, so each supplier's 331 credit balance is first reserved for approved/pending supplier payments (oldest first) and then laid over unreserved bills newest first (FIFO: plain vouchers
+// settle the oldest bills first). Partially settled bills are hidden because the supplier payment flow pays an invoice in full.
+// Each row also says whether the supplier has exactly one active bank account (`ready`), none or several, and the day of the supplier's latest account change inside the last SUPPLIER_BANK_CHANGE_DAYS
+// days. Facts only: the supplier's name, the invoice's number, day and amount; never a bank, a number or a holder.
 import { sql } from 'kysely';
 import { SUPPLIER_BANK_CHANGE_DAYS, SUPPLIER_PAYABLE_MAX, SUPPLIER_PAYMENT_COMMAND, zSupplierPayableList, type SupplierPayableList } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { z } from 'zod';
-import { defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
-import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
-import { latestRevision } from './source-entry.ts';
+import { allocateAskablePayables, type SupplierPayableCandidate } from './domain/supplier-payable.ts';
+import { settledFxAmountsByDocument } from './fx-settlement.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
+const SUPPLIER_PAYABLE_SCAN_MAX = 2000;
 
 type Row = {
   id: string;
+  legal_entity_id: string;
   party_id: string;
+  kept_party_id: string;
   party_name: string | null;
+  invoice_series: string;
   invoice_number: string | null;
   invoice_date: string;
   total: string;
   currency: string;
+  party_balance: string;
+  is_reserved: boolean;
   accounts: number;
   changed_on: string | null;
 };
+
+type LedgerCandidateRow = {
+  id: string;
+  invoice_series: string;
+  invoice_number: string | null;
+  invoice_date: string;
+  total: string;
+  currency: string;
+  is_reserved: boolean;
+};
+
+function ledgerSettledError(): DomainError {
+  return new DomainError('SUPPLIER_PAYMENT_LEDGER_SETTLED', 409, 'Hóa đơn này đã được thanh toán (hoặc thanh toán một phần) trên sổ công nợ 331');
+}
+
+function toCandidate(
+  r: Pick<LedgerCandidateRow, 'id' | 'invoice_date' | 'invoice_series' | 'invoice_number' | 'total' | 'is_reserved'>,
+  fxSettled: Map<string, { settledBookVnd: ReturnType<typeof money> }>,
+): SupplierPayableCandidate {
+  const fx = fxSettled.get(r.id.toLowerCase());
+  return {
+    id: r.id,
+    invoiceDate: r.invoice_date,
+    invoiceSeries: r.invoice_series,
+    invoiceNumber: r.invoice_number ?? '',
+    total: r.total,
+    isReserved: r.is_reserved,
+    fxSettledBookVnd: fx ? fx.settledBookVnd.toFixed() : undefined,
+    hasActiveFxSettlement: fx !== undefined,
+  };
+}
+
+export async function assertInvoiceOpenOnPayableLedger(
+  ctx: QueryContext,
+  params: { legalEntityId: string; keptPartyId: string; documentId: string; excludeProposalId?: string },
+): Promise<void> {
+  const docId = params.documentId.toLowerCase();
+  const { rows: balRows } = await sql<{ balance: string }>`
+    SELECT coalesce(pg_catalog.sum(l.credit - l.debit), 0)::text AS balance
+      FROM ludy_finance.journal_line l
+      JOIN ludy_kernel.party x ON x.org_id = l.org_id AND x.id = l.party_id
+     WHERE l.org_id = ${ctx.orgId}::uuid
+       AND l.legal_entity_id = ${params.legalEntityId}::uuid
+       AND l.account_code LIKE '331%'
+       AND coalesce(x.duplicate_of, x.id) = ${params.keptPartyId}::uuid`.execute(ctx.trx);
+  const balance = balRows[0]?.balance ?? '0';
+  if (money(balance).lessThanOrEqualTo(0)) {
+    throw ledgerSettledError();
+  }
+
+  const { rows } = await sql<LedgerCandidateRow>`
+    WITH candidates AS (
+      SELECT d.id,
+             coalesce(d.invoice_series, '') AS invoice_series,
+             d.invoice_number,
+             d.invoice_date::text AS invoice_date,
+             d.invoice_date AS invoice_date_raw,
+             d.total,
+             d.currency,
+             (
+               EXISTS (SELECT 1 FROM ludy_finance.supplier_payment sp WHERE sp.org_id = d.org_id AND sp.purchase_document_id = d.id AND sp.status = 'approved')
+               OR EXISTS (
+                 SELECT 1 FROM ludy_kernel.proposal q
+                  WHERE q.org_id = d.org_id
+                    AND q.command = ${SUPPLIER_PAYMENT_COMMAND}
+                    AND q.status = 'pending'
+                    AND pg_catalog.lower(q.payload ->> 'purchaseDocumentId') = d.id::text
+                    ${params.excludeProposalId ? sql`AND q.id <> ${params.excludeProposalId}::uuid` : sql``}
+               )
+             ) AS is_reserved
+        FROM ludy_finance.purchase_document d
+        JOIN ludy_kernel.party pa ON pa.org_id = d.org_id AND pa.id = d.party_id
+       WHERE d.org_id = ${ctx.orgId}::uuid
+         AND d.legal_entity_id = ${params.legalEntityId}::uuid
+         AND coalesce(pa.duplicate_of, pa.id) = ${params.keptPartyId}::uuid
+         AND d.direction = 'purchase'
+         AND d.total > 0
+         AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = d.org_id AND v.document_id = d.id)
+         AND NOT EXISTS (SELECT 1 FROM ludy_finance.supplier_payment sp WHERE sp.org_id = d.org_id AND sp.purchase_document_id = d.id AND sp.status = 'paid')
+    ),
+    bounded AS (
+      SELECT c.*,
+             coalesce(
+               pg_catalog.sum(CASE WHEN NOT c.is_reserved AND pg_catalog.upper(pg_catalog.btrim(c.currency)) = 'VND' THEN c.total ELSE 0 END) OVER (
+                 ORDER BY c.invoice_date_raw DESC
+                 RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+               ), 0
+             ) - coalesce(
+               pg_catalog.sum(CASE WHEN NOT c.is_reserved AND pg_catalog.upper(pg_catalog.btrim(c.currency)) = 'VND' THEN c.total ELSE 0 END) OVER (
+                 PARTITION BY c.invoice_date_raw
+               ), 0
+             ) AS strictly_newer_vnd_total
+        FROM candidates c
+    )
+    SELECT b.id, b.invoice_series, b.invoice_number, b.invoice_date, b.total::text AS total, b.currency, b.is_reserved
+      FROM bounded b
+     WHERE b.is_reserved
+        OR b.strictly_newer_vnd_total < ${balance}::numeric
+        OR b.id = ${docId}::uuid`.execute(ctx.trx);
+
+  const fxIds = rows.filter((r) => r.currency.trim().toUpperCase() !== 'VND').map((r) => r.id);
+  const fxSettled = await settledFxAmountsByDocument(ctx, fxIds);
+  const askable = allocateAskablePayables(
+    rows.map((r) => toCandidate(r, fxSettled)),
+    balance,
+  );
+  if (!askable.has(docId)) {
+    throw ledgerSettledError();
+  }
+}
 
 export const supplierPaymentPayable = defineQuery({
   name: 'finance.supplier_payment.payable',
   input: z.strictObject({}),
   access: MANAGERS,
   handler: async (ctx): Promise<SupplierPayableList> => {
-    // One more than the cap says that older invoices were left out.
     const { rows } = await sql<Row>`
-      SELECT d.id, d.party_id, pa.name AS party_name, d.invoice_number, d.invoice_date::text AS invoice_date, d.total::text AS total, d.currency,
-             (SELECT count(*)::int FROM ludy_finance.supplier_bank_account a WHERE a.org_id = d.org_id AND a.party_id = d.party_id AND a.status = 'active') AS accounts,
-             (SELECT to_char(max(c.changed_at) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
-                FROM ludy_finance.supplier_bank_account_change c
-               WHERE c.org_id = d.org_id AND c.party_id = d.party_id AND c.changed_at >= pg_catalog.now() - (${SUPPLIER_BANK_CHANGE_DAYS}::int * interval '1 day')) AS changed_on
-        FROM ludy_finance.purchase_document d
-        LEFT JOIN ludy_kernel.party pa ON pa.org_id = d.org_id AND pa.id = d.party_id
-       WHERE d.org_id = ${ctx.orgId}::uuid AND d.direction = 'purchase' AND d.total > 0
-         AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = d.org_id AND v.document_id = d.id)
-         AND NOT EXISTS (SELECT 1 FROM ludy_finance.supplier_payment sp WHERE sp.org_id = d.org_id AND sp.purchase_document_id = d.id AND sp.status IN ('approved', 'paid'))
-         AND NOT EXISTS (SELECT 1 FROM ludy_kernel.proposal q WHERE q.org_id = d.org_id AND q.command = ${SUPPLIER_PAYMENT_COMMAND} AND q.status = 'pending'
-                           AND pg_catalog.lower(q.payload ->> 'purchaseDocumentId') = d.id::text)
-         AND NOT EXISTS (
-               SELECT 1
-                 FROM ludy_finance.cash_voucher cv
-                 CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(cv.fx_settlements) AS elem
-                WHERE cv.org_id = d.org_id
-                  AND cv.fx_settlements IS NOT NULL
-                  AND pg_catalog.lower(elem ->> 'documentId')::uuid = d.id
-                  AND NOT EXISTS (
-                    SELECT 1 FROM ludy_finance.journal_entry e
-                     WHERE e.org_id = cv.org_id AND e.source_type = ${VOUCHER_SOURCE} AND e.source_id = cv.id
-                       AND e.reverses_entry_id IS NULL AND ${latestRevision('e')}
-                       AND EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)
-                  )
-             )
-       ORDER BY d.invoice_date, d.id
-       LIMIT ${SUPPLIER_PAYABLE_MAX + 1}`.execute(ctx.trx);
-    const shown = rows.slice(0, SUPPLIER_PAYABLE_MAX);
+      WITH owed AS (
+        SELECT l.legal_entity_id,
+               coalesce(x.duplicate_of, x.id) AS kept_party_id,
+               pg_catalog.sum(l.credit - l.debit) AS balance
+          FROM ludy_finance.journal_line l
+          JOIN ludy_kernel.party x ON x.org_id = l.org_id AND x.id = l.party_id
+         WHERE l.org_id = ${ctx.orgId}::uuid
+           AND l.account_code LIKE '331%'
+         GROUP BY l.legal_entity_id, coalesce(x.duplicate_of, x.id)
+        HAVING pg_catalog.sum(l.credit - l.debit) > 0
+      ),
+      candidates AS (
+        SELECT d.id,
+               d.legal_entity_id,
+               d.party_id,
+               coalesce(pa.duplicate_of, pa.id) AS kept_party_id,
+               pa.name AS party_name,
+               coalesce(d.invoice_series, '') AS invoice_series,
+               d.invoice_number,
+               d.invoice_date::text AS invoice_date,
+               d.invoice_date AS invoice_date_raw,
+               d.total,
+               d.currency,
+               o.balance AS party_balance,
+               (
+                 EXISTS (SELECT 1 FROM ludy_finance.supplier_payment sp WHERE sp.org_id = d.org_id AND sp.purchase_document_id = d.id AND sp.status = 'approved')
+                 OR EXISTS (SELECT 1 FROM ludy_kernel.proposal q WHERE q.org_id = d.org_id AND q.command = ${SUPPLIER_PAYMENT_COMMAND} AND q.status = 'pending' AND pg_catalog.lower(q.payload ->> 'purchaseDocumentId') = d.id::text)
+               ) AS is_reserved
+          FROM ludy_finance.purchase_document d
+          JOIN ludy_kernel.party pa ON pa.org_id = d.org_id AND pa.id = d.party_id
+          JOIN owed o ON o.legal_entity_id = d.legal_entity_id AND o.kept_party_id = coalesce(pa.duplicate_of, pa.id)
+         WHERE d.org_id = ${ctx.orgId}::uuid
+           AND d.direction = 'purchase'
+           AND d.total > 0
+           AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = d.org_id AND v.document_id = d.id)
+           AND NOT EXISTS (SELECT 1 FROM ludy_finance.supplier_payment sp WHERE sp.org_id = d.org_id AND sp.purchase_document_id = d.id AND sp.status = 'paid')
+      ),
+      bounded AS (
+        SELECT c.*,
+               coalesce(
+                 pg_catalog.sum(CASE WHEN NOT c.is_reserved AND pg_catalog.upper(pg_catalog.btrim(c.currency)) = 'VND' THEN c.total ELSE 0 END) OVER (
+                   PARTITION BY c.legal_entity_id, c.kept_party_id
+                   ORDER BY c.invoice_date_raw DESC
+                   RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                 ), 0
+               ) - coalesce(
+                 pg_catalog.sum(CASE WHEN NOT c.is_reserved AND pg_catalog.upper(pg_catalog.btrim(c.currency)) = 'VND' THEN c.total ELSE 0 END) OVER (
+                   PARTITION BY c.legal_entity_id, c.kept_party_id, c.invoice_date_raw
+                 ), 0
+               ) AS strictly_newer_vnd_total
+          FROM candidates c
+      )
+      SELECT b.id, b.legal_entity_id, b.party_id, b.kept_party_id, b.party_name, b.invoice_series, b.invoice_number, b.invoice_date,
+             b.total::text AS total, b.currency, b.party_balance::text AS party_balance, b.is_reserved,
+             (SELECT count(*)::int FROM ludy_finance.supplier_bank_account a WHERE a.org_id = ${ctx.orgId}::uuid AND a.party_id = b.party_id AND a.status = 'active') AS accounts,
+             (SELECT to_char(max(ch.changed_at) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
+                FROM ludy_finance.supplier_bank_account_change ch
+               WHERE ch.org_id = ${ctx.orgId}::uuid AND ch.party_id = b.party_id AND ch.changed_at >= pg_catalog.now() - (${SUPPLIER_BANK_CHANGE_DAYS}::int * interval '1 day')) AS changed_on
+        FROM bounded b
+       WHERE b.is_reserved OR b.strictly_newer_vnd_total < b.party_balance
+       ORDER BY b.invoice_date_raw ASC, b.id ASC
+       LIMIT ${SUPPLIER_PAYABLE_SCAN_MAX + 1}`.execute(ctx.trx);
+
+    const scanTruncated = rows.length > SUPPLIER_PAYABLE_SCAN_MAX;
+    const scanned = rows.slice(0, SUPPLIER_PAYABLE_SCAN_MAX);
+
+    const fxIds = scanned.filter((r) => r.currency.trim().toUpperCase() !== 'VND').map((r) => r.id);
+    const fxSettled = await settledFxAmountsByDocument(ctx, fxIds);
+
+    const byGroup = new Map<string, Row[]>();
+    for (const row of scanned) {
+      const key = `${row.legal_entity_id}:${row.kept_party_id}`;
+      const list = byGroup.get(key);
+      if (list) list.push(row);
+      else byGroup.set(key, [row]);
+    }
+
+    const surviving: Row[] = [];
+    for (const group of byGroup.values()) {
+      const balance = group[0]?.party_balance ?? '0';
+      const askable = allocateAskablePayables(
+        group.map((r) => toCandidate(r, fxSettled)),
+        balance,
+      );
+      for (const row of group) {
+        if (askable.has(row.id.toLowerCase())) {
+          surviving.push(row);
+        }
+      }
+    }
+
+    surviving.sort((a, b) => a.invoice_date.localeCompare(b.invoice_date) || a.id.localeCompare(b.id));
+    const shown = surviving.slice(0, SUPPLIER_PAYABLE_MAX);
     return zSupplierPayableList.parse({
       items: shown.map((r) => ({
         purchaseDocumentId: r.id,
@@ -76,7 +256,7 @@ export const supplierPaymentPayable = defineQuery({
         account: r.accounts === 1 ? 'ready' : r.accounts === 0 ? 'none' : 'many',
         accountChangedOn: r.changed_on,
       })),
-      more: rows.length > SUPPLIER_PAYABLE_MAX,
+      more: surviving.length > SUPPLIER_PAYABLE_MAX || scanTruncated,
     });
   },
 });

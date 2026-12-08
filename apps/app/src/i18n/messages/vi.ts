@@ -2314,7 +2314,7 @@ export const vi = {
     payable: {
       title: 'Hóa đơn cần chi',
       none: 'Hiện không có hóa đơn nào đang chờ chi.',
-      hint: 'Hóa đơn mua vào chưa có khoản chi. "Xin chi" gửi đề xuất chờ duyệt vào Hộp thư: một người khác duyệt (hoặc bạn, với xác thực hai lớp mới và giữ 24 giờ nếu tài khoản mới). Ludy không chuyển tiền.',
+      hint: 'Hóa đơn mua vào chưa được thanh toán (hóa đơn đã chi đủ hoặc một phần qua phiếu chi, báo Nợ hoặc chứng từ ngoại tệ sẽ không hiện ở đây). "Xin chi" gửi đề xuất chờ duyệt vào Hộp thư: một người khác duyệt (hoặc bạn, với xác thực hai lớp mới và giữ 24 giờ nếu tài khoản mới). Ludy không chuyển tiền.',
       ask: 'Xin chi',
       askOf: 'Xin chi cho {name}, hóa đơn {number}',
       confirm: 'Việc này gửi đề xuất chi hóa đơn này vào tài khoản ngân hàng nhà cung cấp đã lưu. Đề xuất chờ người có quyền duyệt trong Hộp thư. Ludy không chuyển tiền.',
@@ -27034,6 +27034,7 @@ export const vi = {
       SUPPLIER_PAYMENT_NO_ACCOUNT: 'Nhà cung cấp này chưa có tài khoản ngân hàng; hãy thêm tài khoản trước.',
       SUPPLIER_PAYMENT_ACCOUNT_AMBIGUOUS: 'Nhà cung cấp này có nhiều tài khoản đang dùng; hãy ngừng các tài khoản cũ trước.',
       SUPPLIER_PAYMENT_EXISTS: 'Hóa đơn này đã có khoản chi được duyệt.',
+      SUPPLIER_PAYMENT_LEDGER_SETTLED: 'Hóa đơn này đã được thanh toán (hoặc thanh toán một phần) trên sổ công nợ 331.',
       SUPPLIER_PAYMENT_PENDING: 'Hóa đơn này đã có đề xuất chi đang chờ duyệt.',
       SUPPLIER_PAYMENT_CHANGED: 'Tài khoản hoặc hóa đơn đã thay đổi từ lúc đề xuất; hãy tạo đề xuất mới.',
       SUPPLIER_PAYMENT_NOT_APPROVED: 'Khoản chi này không còn ở trạng thái đã duyệt.',
