@@ -16,7 +16,7 @@ import {
   hasUngroundedMoneyOrScaleWords,
   numberWordsIn,
 } from '../injection-guards.ts';
-import { dayWordsGrounded } from '../day-words.ts';
+import { dayWordsIn } from '../day-words.ts';
 import { privateText, revealPrivateText, type PrivateText } from '../private-text.ts';
 import { nameGuard } from '../added-names.ts';
 import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glossary.ts';
@@ -578,7 +578,8 @@ export function checkEnhanced(raw: string, segments: readonly SummarySegment[], 
   // notes say them too (#7692; the same words the answers across meetings check). Imported from the two small modules, not from meeting-grounding, which imports the answers' module that imports this one.
   const sourceText = [...segments.map((s) => s.text), ...notes].join('\n');
   const heldNumberWords = new Set(numberWordsIn(sourceText));
-  const ungroundedWords = (text: string): boolean => numberWordsIn(text).some((w) => !heldNumberWords.has(w)) || !dayWordsGrounded(text, sourceText);
+  const heldDayWords = new Set(dayWordsIn(sourceText));
+  const ungroundedWords = (text: string): boolean => numberWordsIn(text).some((w) => !heldNumberWords.has(w)) || dayWordsIn(text).some((d) => !heldDayWords.has(d));
   // A date with day and month swapped, or a weekday nobody said (#7180), against the transcript and the recorder's notes.
   const swappedDate = swappedDateGuard([...segments.map((s) => s.text), ...notes].join('\n'));
   // A line rests on a real moment: an amount in it that keeps the digits of one said there but changes the scale or the currency (#7178) is judged against the lines of that moment and the recorder's notes.
