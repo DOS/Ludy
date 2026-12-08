@@ -10430,7 +10430,7 @@ export const vi = {
     // Vy của chính người ghi liệt kê mỗi người nói đã cam kết hay quyết định gì, khi bấm (#3954).
     commitments: {
       title: 'Ai cam kết làm gì',
-      desc: 'Vy đọc bản ghi lời nói và liệt kê, với mỗi người nói, việc họ nói sẽ làm và điều họ nói đã quyết định. Mỗi dòng mở bản ghi lời nói đúng chỗ họ nói. Không có gì được lưu, chia sẻ hay thành việc cần làm từ đây. Vy có thể sai.',
+      desc: 'Vy đọc bản ghi lời nói và liệt kê, với mỗi người nói, việc họ nói sẽ làm và điều họ nói đã quyết định. Mỗi dòng mở bản ghi lời nói đúng chỗ họ nói. Không có gì được lưu, chia sẻ hay thành việc cần làm từ đây. Vy có thể sai: một dòng vẫn có thể bỏ sót điều kiện ("nếu khách đồng ý") hay việc đó của ai, nên hãy mở dòng đó ra xem.',
       button: 'Liệt kê cam kết',
       restart: 'Hỏi lại',
       running: 'Vy đang đọc bản ghi lời nói…',

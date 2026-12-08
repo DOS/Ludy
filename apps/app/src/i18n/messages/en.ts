@@ -10429,7 +10429,7 @@ export const en = {
     // The recorder's own Vy lists what each speaker committed to or decided, on a click (#3954).
     commitments: {
       title: 'Who committed to what',
-      desc: 'Vy reads the transcript and lists, for each speaker, what they said they would do and what they said was decided. Each line opens the transcript where it was said. Nothing is saved, shared or made a task from here. Vy can be wrong.',
+      desc: 'Vy reads the transcript and lists, for each speaker, what they said they would do and what they said was decided. Each line opens the transcript where it was said. Nothing is saved, shared or made a task from here. Vy can be wrong: a line can still miss a condition ("if the client agrees") or whose task it was, so open the line.',
       button: 'List commitments',
       restart: 'Ask again',
       running: 'Vy is reading the transcript…',
