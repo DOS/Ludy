@@ -156,7 +156,7 @@ suite('meetings.transcript.attach_file (#7678)', () => {
       { column_name: 'consent_method', is_nullable: 'NO' },
       { column_name: 'consent_notice_version', is_nullable: 'NO' },
     ]);
-    // A meeting made by a platform import, whose consent is the platform's notice, takes the file under the record it already has.
+    // A meeting made by a written-consent method keeps that consent record, unchanged, when a file is attached (a platform import is refused instead: IMPORT_ONLY, below).
     const meetingId = await seedMeeting();
     await sql(`UPDATE ludy_meetings.meeting SET consent_method = 'in_writing', consent_notice_version = '1.0' WHERE org_id = $1::uuid AND id = $2::uuid`, [orgId, meetingId]);
     await attach('recorder', meetingId);
@@ -195,7 +195,7 @@ suite('meetings.transcript.attach_file (#7678)', () => {
     expect((await lines(published)).map((l) => l.text)).toEqual(['Dòng đã công bố']);
   });
 
-  it('is refused while a transcription of the meeting is running, while a platform transcript waits to be imported, and while the recording is still being heard from; it works once each is over', async () => {
+  it('is refused while a transcription of the meeting is running, while a platform transcript waits to be imported, and while the recording is still being heard from; it works once a transcription and a capture are over', async () => {
     // A transcription run of this meeting.
     const running = await seedMeeting();
     const run = await exec<{ runId: string }>('recorder', 'kernel.member_vy.run.start', { feature: 'meetings.transcribe', subjectType: 'meeting', subjectId: running });
@@ -215,7 +215,9 @@ suite('meetings.transcript.attach_file (#7678)', () => {
     );
     expect(await refusedWith(attach('recorder', claimed))).toBe('IMPORT_PENDING');
     await sql(`UPDATE ludy_kernel.meeting_platform_recording SET status = 'imported', staging_key = NULL WHERE org_id = $1::uuid AND id = $2::uuid`, [orgId, recordingId]);
-    expect(await attach('recorder', claimed)).toMatchObject({ stored: 3 });
+    // Once the import is over the meeting still came from a platform, so a file is refused for another reason: its consent covers that recording alone (IMPORT_ONLY, #7691).
+    expect(await refusedWith(attach('recorder', claimed))).toBe('IMPORT_ONLY');
+    expect(await lines(claimed)).toEqual([]);
 
     // A platform recording that is still importing or staged will be claimed next: its transcript would replace the lines of the file, so it refuses too.
     const staged = await seedMeeting();
