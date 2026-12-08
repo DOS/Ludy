@@ -3,7 +3,7 @@
 // double negation; a fair translation (an implicit negator, a figure of speech, a question tag, "not only ... but also", "không gian") is kept. The check is a heuristic for vi and en.
 import { describe, expect, it } from 'vitest';
 import { checkSegment, type TranslationSegmentInput } from '../src/member-vy/meeting-translation.ts';
-import { negationFlipped, negationFlippedAgainst, negationGuard } from '../src/member-vy/translation-negation.ts';
+import { negationFlipped, negationFlippedAgainst, negationGuard } from '../src/translation-negation.ts';
 
 const seg = (text: string, key = 'summary'): TranslationSegmentInput => ({ key, text });
 const refusedForNegation = (source: string, answer: string, to?: 'vi' | 'en' | 'zh') => {

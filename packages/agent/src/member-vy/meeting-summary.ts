@@ -16,10 +16,10 @@ import {
   hasUngroundedMoneyOrScaleWords,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText, type PrivateText } from '../private-text.ts';
-import { nameGuard } from './added-names.ts';
+import { nameGuard } from '../added-names.ts';
 import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glossary.ts';
-import { swappedDateGuard } from './meeting-translation-dates.ts';
-import { negationFlippedAgainst, negationGuard } from './translation-negation.ts';
+import { swappedDateGuard } from '../meeting-translation-dates.ts';
+import { negationFlippedAgainst, negationGuard } from '../translation-negation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 

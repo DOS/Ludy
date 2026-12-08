@@ -14,7 +14,7 @@ import {
   hasStealthControls,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
-import { nameGuard } from './added-names.ts';
+import { nameGuard } from '../added-names.ts';
 import { hasBareLink } from './meeting-ask.ts';
 import { statesDoneAction } from './meeting-decision-conflict.ts';
 import { FollowupNoteError, assertGroundedPlainText, cleanFollowupNoteBody } from './meeting-followup-note.ts';
