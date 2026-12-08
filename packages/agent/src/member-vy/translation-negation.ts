@@ -158,11 +158,49 @@ const EN_SMALL = ['the', 'an', 'of', 'to', 'for', 'with', 'and', 'in', 'on', 'at
 const SMALL_WORDS = new Set([...VI_SMALL, ...EN_SMALL]);
 const contentWords = (text: string): Set<string> => new Set((normalize(text).match(/[\p{L}\p{N}]{2,}/gu) ?? []).filter((word) => !NEGATION_WORDS.has(word) && !SMALL_WORDS.has(word)));
 // A clause ends at a sentence mark (the mark stays: a "?" tells a question tag), a comma, a line break, or where a conjunction or "without" opens another clause ("... cho khách mà không cần hợp đồng").
-const clausesOf = (text: string): string[] =>
-  text
-    .split(/(?<=[.!?。;:])\s+|\n+|,(?=\s)|\s+(?:mà|nhưng|but|while)\s+|\s+(?=without\b)/iu)
-    .map((part) => part.trim())
-    .filter((part) => part !== '');
+// A linear scan, with no pattern that can backtrack on a run of white space: the text is a model's or a speaker's.
+const CLAUSE_MARKS = '.!?。;:';
+const CONJUNCTIONS = new Set(['mà', 'nhưng', 'but', 'while']);
+const isSpace = (ch: string): boolean => ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
+function clausesOf(text: string): string[] {
+  const pieces: string[] = [];
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i] as string;
+    const next = i + 1 < text.length ? (text[i + 1] as string) : ' ';
+    if (ch === '\n') {
+      pieces.push(text.slice(start, i));
+      start = i + 1;
+    } else if (CLAUSE_MARKS.includes(ch) && isSpace(next)) {
+      pieces.push(text.slice(start, i + 1));
+      start = i + 1;
+    } else if (ch === ',' && isSpace(next)) {
+      pieces.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  pieces.push(text.slice(start));
+  const clauses: string[] = [];
+  for (const piece of pieces) {
+    let words: string[] = [];
+    for (const word of piece.split(/\s+/u)) {
+      if (word === '') continue;
+      const lower = word.toLowerCase();
+      if (CONJUNCTIONS.has(lower)) {
+        if (words.length > 0) clauses.push(words.join(' '));
+        words = [];
+        continue;
+      }
+      if (lower === 'without' && words.length > 0) {
+        clauses.push(words.join(' '));
+        words = [];
+      }
+      words.push(word);
+    }
+    if (words.length > 0) clauses.push(words.join(' '));
+  }
+  return clauses;
+}
 // A clause the line may be compared with: not a run-on (a long unpunctuated stretch of speech cannot be aligned with one line), and the line must be mostly made of its words.
 const MAX_CLAUSE_WORDS = 25;
 const MIN_SHARE = 0.6;
