@@ -89,6 +89,14 @@ suite('the sealed context of a member-bound MCP grant and its catalog (#2975, sl
   // policy that reads it AND a row in `mcp_member_table`, never by one of the two alone (step 0 of #7647: this holds with the catalog empty, as now, and with the private tools' rows once they land).
   it('opts a table in to a member grant by both a catalog row and a policy that reads the sealed member, and by nothing else but the two mail tables pinned since #3858', async () => {
     await admin(async (c) => {
+      const writes = (
+        await c.query(
+          `SELECT format('%I.%I.%s', n.nspname, r.relname, p.polname) AS t
+           FROM pg_policy p JOIN pg_class r ON r.oid = p.polrelid JOIN pg_namespace n ON n.oid = r.relnamespace
+           WHERE p.polcmd <> 'r' AND ${POLICY_TEXT} ~* '(ctx_mcp_member_id|[a-z_]+_mcp_member[a-z_]*\\()'`,
+        )
+      ).rows.map((r: { t: string }) => r.t);
+      expect(writes, 'a write policy that reads the sealed member').toEqual([]);
       const readers = (
         await c.query(
           `SELECT DISTINCT format('%I.%I', n.nspname, r.relname) AS t

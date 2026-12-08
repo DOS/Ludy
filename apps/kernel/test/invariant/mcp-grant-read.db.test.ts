@@ -399,7 +399,15 @@ suite('what a sealed MCP grant context reads of Hộp thư and the CRM, and that
        WHERE s.nspname IN ('ludy_kernel', 'ludy_crm') ORDER BY 1, 2`,
     );
     const naming = rows.filter((p) => /mcp_company|mcp_member|ctx_mcp_member_id|conversation_access_mcp_member/.test(p.text));
-    expect(naming.map((p) => `${p.t}.${p.n}.${p.cmd}`)).toEqual(['ludy_kernel.conversation.conversation_scope_read.r', 'ludy_kernel.conversation_message.conversation_message_scope_read.r']);
+    // Besides the two mail read policies, a read policy of a table the member catalog lists may read the sealed member (the private tools of #7647 add such rows; the catalog is empty today).
+    const catalog = (await sqlAdmin<{ table_name: string }>(`SELECT table_name FROM ludy_kernel.mcp_member_table`)).rows.map((r) => r.table_name);
+    const mail = ['ludy_kernel.conversation.conversation_scope_read.r', 'ludy_kernel.conversation_message.conversation_message_scope_read.r'];
+    for (const p of naming.filter((x) => !mail.includes(`${x.t}.${x.n}.${x.cmd}`))) {
+      expect(catalog, `${p.t}.${p.n} names the member helper and its table is not in the member catalog`).toContain(p.t);
+      expect(p.cmd, `${p.t}.${p.n}`).toBe('r');
+      expect(p.text, `${p.t}.${p.n} names the company kind`).not.toMatch(/mcp_company/);
+    }
+    expect(naming.map((p) => `${p.t}.${p.n}.${p.cmd}`).filter((x) => mail.includes(x))).toEqual(mail);
     for (const p of rows.filter((x) => x.cmd !== 'r')) expect(p.text, `${p.t}.${p.n}`).not.toMatch(/mcp_company|mcp_member|ctx_mcp_member_id|conversation_access_mcp_member/);
     // The tables that follow a thread's own row, and the CRM tables, carry no kind of their own.
     for (const p of rows.filter((x) => /conversation_(note|identity)$|ludy_crm\./.test(x.t))) expect(p.text, `${p.t}.${p.n}`).not.toMatch(/mcp_company|mcp_member/);
@@ -439,12 +447,20 @@ suite('what a sealed MCP grant context reads of Hộp thư and the CRM, and that
       expect(def).toMatch(/SECURITY DEFINER/);
       expect(def).toMatch(/ctx_mcp_member_id/);
     });
-    // The functions that read the sealed member helper: this one, the helper itself and the two older ones that already name it (the agent write guard, which refuses a member grant every write, and the input hash). A new reader would open a table to a member grant unseen, so the set is exact.
+    // The functions that read the sealed member helper: this one, the helper itself and the two older ones that already name it (the agent write guard, which refuses a member grant every write, and the input hash). A new reader would open a table to a member grant unseen, so the set is exact (but for the `is_mcp_member_*` read helpers checked below).
     const readers = await sqlAdmin<{ n: string }>(
       `SELECT p.oid::regprocedure::text AS n FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace
        WHERE s.nspname NOT LIKE 'pg\\_%' AND s.nspname <> 'information_schema' AND p.prokind IN ('f', 'p') AND pg_get_functiondef(p.oid) ~* 'ctx_mcp_member_id' ORDER BY 1`,
     );
-    expect(readers.rows.map((r) => r.n)).toEqual([
+    // A read helper for a catalogued table, named `is_mcp_member_*` in any schema (#7647 step 0), is let in if it is stable, pinned and a definer; no other new reader is.
+    const helpers = readers.rows.map((r) => r.n).filter((n) => /\.is_mcp_member_[a-z0-9_]+\(/.test(n));
+    for (const h of helpers) {
+      const d = (await sqlAdmin<{ d: string; vol: string }>(`SELECT pg_get_functiondef(p.oid) AS d, p.provolatile AS vol FROM pg_proc p WHERE p.oid = $1::regprocedure`, [h])).rows[0];
+      expect(d?.vol, `${h} is stable`).toBe('s');
+      expect(d?.d, `${h} pins its search path`).toMatch(/SET search_path TO 'pg_catalog', 'pg_temp'|SET search_path TO pg_catalog, pg_temp/);
+      expect(d?.d, `${h} is a definer`).toMatch(/SECURITY DEFINER/);
+    }
+    expect(readers.rows.map((r) => r.n).filter((n) => !helpers.includes(n))).toEqual([
       'ludy_kernel.agent_write_guard()',
       'ludy_kernel.command_input_hash(text,text,text)',
       'ludy_kernel.conversation_access_mcp_member(text,uuid)',

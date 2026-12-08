@@ -4,8 +4,9 @@
 // (the catalog is empty, so a member context reads nothing private) and keeps holding when those rows land, so step 1 changes no test of the suite:
 // - a note or a meeting another member holds in private is never read by a member context, in any table of the catalog or out of it, and a member context never reads a row its own person does not;
 // - a table the catalog does not list is closed to a member context (the private notes and meetings are today);
-// - a catalog row names an org table with row security (a view only with `security_invoker`), never a relation that holds a note body or a transcript: a note's text reaches no tool, only the
-//   member's confirmation puts it anywhere (the V9 rule), so the tool may read metadata and the catalog may not hold the text;
+// - a catalog row names an org TABLE with row security and a policy of its own (never a view: a view has no policy, and one that read the sealed member would fail the Vy background net), and never a
+//   relation that holds a note body or a transcript: a note's text reaches no tool, only the member's confirmation puts it anywhere (the V9 rule). Notes therefore enter the catalog as a metadata
+//   table of their own (title, notebook, dates, tags; no body), kept by the note's own commands, never as `ludy_notes.note`;
 // - another org's rows, and a sealed member who is not a member of the org, read nothing.
 // The tables are found in the catalog at run time, never listed here, so a row added in step 1 is held to every case without a change to this file.
 // The sealed contexts are written by the superuser (ctx_write) in the exact shape the entries write, then read as ludy_tenant; no entry or tool of the feature is needed.
@@ -100,6 +101,10 @@ suite("what a member-bound MCP grant reads of a member's own private work (#7647
     );
   }
 
+  async function seedTask(org: string, owner: string) {
+    await sqlAdmin(`INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, created_by_id) VALUES ($1, $2, $3, 'human', 'user', $4)`, [org, randomUUID(), `${tag(owner)} task`, users[owner]]);
+  }
+
   beforeAll(async () => {
     if (!ADMIN) return;
     const root = new pg.Client({ connectionString: ADMIN });
@@ -129,12 +134,14 @@ suite("what a member-bound MCP grant reads of a member's own private work (#7647
       await seedNote(orgA, who, 'org');
       await seedMeeting(orgA, who, 'attendees');
       await seedMeeting(orgA, who, 'org');
+      await seedTask(orgA, who);
     }
     // Another org holds the same kinds of rows, which no member of org A may read.
     await seedNote(orgB, 'foreign', 'private');
     await seedNote(orgB, 'foreign', 'org');
     await seedMeeting(orgB, 'foreign', 'attendees');
     await seedMeeting(orgB, 'foreign', 'org');
+    await seedTask(orgB, 'foreign');
   }, 300_000);
 
   afterAll(async () => {
@@ -168,13 +175,13 @@ suite("what a member-bound MCP grant reads of a member's own private work (#7647
         }
         const text = rows.join('\n');
         for (const other of ['alice', 'bob', 'owner'].filter((o) => o !== who)) {
-          expect(text, `${who}'s grant reads ${other}'s private row of ${table}`).not.toContain(`${tag(other)} ${privateWord(table)}`);
+          expect(text, `${who}'s grant reads ${other}'s row of ${table}`).not.toContain(tag(other));
         }
       }
     }
   });
 
-  it("reads, in every table the catalog lists (whatever it is), no row its own person does not read, no row of another org, and no row tagged to another member's private work", async () => {
+  it("reads, in every table the catalog lists (whatever it is), no row its own person does not read, no row of another org, and no row of another member at all (shared or private: only their own)", async () => {
     for (const table of await catalog()) {
       for (const who of ['alice', 'bob', 'carol', 'owner']) {
         const own = new Set(await rowsOf(personCtx(orgA, users[who] as string, roleOf(who)), table));
@@ -182,7 +189,7 @@ suite("what a member-bound MCP grant reads of a member's own private work (#7647
         for (const row of rows) expect(own.has(row), `${who}'s grant reads a row of ${table} that ${who} does not: ${row.slice(0, 120)}`).toBe(true);
         const text = rows.join('\n');
         for (const other of ['alice', 'bob', 'owner'].filter((o) => o !== who)) {
-          expect(text, `${who}'s grant reads a private row of ${other} in ${table}`).not.toMatch(new RegExp(`\\[7647:${other}\\] (private note|attendees meeting)`));
+          expect(text, `${who}'s grant reads a row of ${other} in ${table}, a member reads only their own`).not.toContain(tag(other));
         }
         expect(text, `${who}'s grant reads a row of another org in ${table}`).not.toContain(tag('foreign'));
       }
@@ -200,13 +207,12 @@ suite("what a member-bound MCP grant reads of a member's own private work (#7647
     }
   });
 
-  it('lists only org tables with row security (a view only with security_invoker) and no relation that holds a note body or a transcript', async () => {
+  it('lists only org tables with row security (never a view) and no relation that holds a note body or a transcript', async () => {
     for (const table of await catalog()) {
       const [schema, name] = table.split('.') as [string, string];
       const rel = (
-        await sqlAdmin<{ kind: string; rls: boolean; invoker: boolean; cols: string[] }>(
+        await sqlAdmin<{ kind: string; rls: boolean; cols: string[] }>(
           `SELECT c.relkind::text AS kind, c.relrowsecurity AS rls,
-                  coalesce(c.reloptions::text[] @> ARRAY['security_invoker=true'], false) AS invoker,
                   ARRAY(SELECT a.attname::text FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS cols
            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2`,
           [schema, name],
@@ -214,8 +220,8 @@ suite("what a member-bound MCP grant reads of a member's own private work (#7647
       ).rows[0];
       expect(rel, `${table} exists`).toBeDefined();
       expect(rel?.cols, `${table} is an org table`).toContain('org_id');
-      if (rel?.kind === 'r') expect(rel.rls, `${table} has row security`).toBe(true);
-      else expect(rel?.invoker, `${table} is a view with security_invoker`).toBe(true);
+      expect(['r', 'p'], `${table} is a table (a view has no policy of its own)`).toContain(rel?.kind);
+      expect(rel?.rls, `${table} has row security`).toBe(true);
       expect(rel?.cols, `${table} holds a note body`).not.toContain('body');
       expect(name, `${table} holds a transcript`).not.toMatch(/transcript/);
       expect(rel?.cols, `${table} holds a transcript`).not.toContain('transcript');
