@@ -276,6 +276,8 @@ describe('MeetingFollowupReplies', () => {
     expect(plain).not.toContain('followup-replies-vy-replies-cut');
     // The list is built without reading the text of the replies; the note says what the button does instead of denying that any text is read.
     expect(enHtml).toContain('only the button below');
+    // The blind spots of the judging are said on the panel (#7597): the 1,500 characters read of a reply and a retraction that is not a reply to our mail.
+    expect(enHtml).toContain('first 1,500 characters');
   });
 
   it('keeps vi and en i18n keys matched for followupReplies and commands.meetings.followup', () => {
