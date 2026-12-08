@@ -146,9 +146,6 @@ export function TaxCodeField({ taxCode, canManage, name, address }: { taxCode: s
               />
             )}
           </TaxCodeFieldRow>
-          <FieldError id={inputId} className="w-full">
-            {fields.of('taxCode')}
-          </FieldError>
           <Button loading={save.isPending} type="submit" size="sm">
             {t('taxCodeSave')}
           </Button>
@@ -162,6 +159,10 @@ export function TaxCodeField({ taxCode, canManage, name, address }: { taxCode: s
           >
             {tc('cancel')}
           </Button>
+          {/* After the buttons, so an error shown on blur never moves them from under a click on Cancel. */}
+          <FieldError id={inputId} className="w-full">
+            {fields.of('taxCode')}
+          </FieldError>
         </form>
       ) : (
         <dd className="flex flex-wrap items-center gap-2">
