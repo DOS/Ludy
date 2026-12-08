@@ -371,6 +371,7 @@ suite('the series nudge (#3542)', () => {
     // The next pass, with the command working, tells Lan (nothing was written for her) and nobody twice.
     expect(await sweep()).toEqual({ found: 1, sent: 1, failures: 0 });
     expect(await notices()).toHaveLength(3);
+  });
 
   // #7447: the series id has no org in it, so one person who connects the same recurring event in two orgs has the same series id in both. The definer's org filters are all that keeps the nudge of one org
   // from reading the other's meetings: another org's previous meeting and open item must neither send a notice here nor change its count.
