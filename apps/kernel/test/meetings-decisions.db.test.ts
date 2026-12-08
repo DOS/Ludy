@@ -345,4 +345,25 @@ suite('the decision register (#6257)', () => {
     expect(noModules.dealOptions).toEqual([]);
     expect(noModules.projectOptions).toEqual([]);
   });
+  // #7574: an attendees-only meeting reached through a deal or a project is still only for its real readers.
+  it('lists a decision of an attendees-only meeting through a deal or a project only for its recorder and its readers (#7574)', async () => {
+    const deal = randomUUID();
+    const project = randomUUID();
+    const m = await meeting({ visibility: 'attendees', readers: ['lan'], decisions: ['Quyết định kín tìm qua liên kết'] });
+    await link(m, 'deal_id', deal);
+    await link(m, 'project_id', project);
+    for (const scope of [{ dealId: deal }, { projectId: project }]) {
+      expect(texts(await list('lan', scope))).toEqual(['Quyết định kín tìm qua liên kết']);
+      expect(texts(await list('rec', scope))).toEqual(['Quyết định kín tìm qua liên kết']);
+      expect(texts(await list('other', scope))).toEqual([]);
+    }
+  });
+
+  // #7574: the recorder's real delete takes the decisions out of the register with the meeting.
+  it('drops the decisions of a meeting the recorder deletes with the real command (#7574)', async () => {
+    const m = await meeting({ decisions: ['Quyết định sẽ mất cùng cuộc họp'] });
+    expect(texts(await list('lan'))).toEqual(['Quyết định sẽ mất cùng cuộc họp']);
+    await runtime.execute('meetings.meeting.delete', { meetingId: m }, { actor: asUser('rec'), orgId });
+    expect(texts(await list('lan'))).toEqual([]);
+  });
 });
