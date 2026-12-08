@@ -630,4 +630,71 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     // The page of the kind lists the same meetings through the generic query.
     expect((await query<MeetingOfTarget[]>('other', 'meetings.link.by_target', { kind: 'project', targetId: project })).map((r) => r.meetingId)).toEqual([shared]);
   });
+
+  it('lists a meeting with no start time under the day it was made, and leaves out one past its text day, on the card and on the page of the kind (#7515, #7516)', async () => {
+    const project = (await exec<{ projectId: string }>('recorder', 'projects.project.create', { name: 'Dự án ngày họp', visibility: 'org' })).projectId;
+    const live = await meeting('recorder', 'Họp còn hạn', 'org');
+    const undated = await meeting('recorder', 'Họp chưa có giờ bắt đầu', 'org');
+    const expired = await meeting('recorder', 'Họp quá hạn lưu văn bản', 'org');
+    for (const m of [live, undated, expired]) await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'project', targetId: project });
+    // One meeting has no start time, so its day is the day it was made; another is past its text day, which the nightly job has not run for.
+    await admin((c) => c.query("UPDATE ludy_meetings.meeting SET started_at = NULL, created_at = '2026-03-04T05:06:07Z' WHERE org_id = $1 AND id = $2", [orgId, undated]));
+    await admin((c) => c.query('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2', [orgId, expired]));
+    const card = await query<ProjectMeeting[]>('recorder', 'meetings.link.project_card', { projectId: project });
+    // The newest first, the undated one with its creation day (never without a day), and no row, no title of the expired one.
+    expect(card.map((r) => r.meetingId)).toEqual([live, undated]);
+    expect(card[1]).toMatchObject({ title: 'Họp chưa có giờ bắt đầu', startedAt: '2026-03-04T05:06:07.000Z' });
+    expect(card[0]!.startedAt).toEqual(expect.any(String));
+    expect(JSON.stringify(card)).not.toContain('quá hạn');
+    // The page of the kind leaves the expired meeting out the same way.
+    const page = await query<MeetingOfTarget[]>('recorder', 'meetings.link.by_target', { kind: 'project', targetId: project });
+    expect(page.map((r) => r.meetingId)).toEqual([live, undated]);
+    expect(JSON.stringify(page)).not.toContain('quá hạn');
+  });
+
+  it("gives a contact's and a deal's meetings the counts of the project's card: published decisions and published open items, per meeting, only for the meetings the caller reads (L47)", async () => {
+    const p = await party('Công ty Số Đếm');
+    const d = await deal('recorder', p);
+    const shared = await meeting('recorder', 'Họp có quyết định', 'org');
+    const quiet = await meeting('recorder', 'Họp chưa có kết quả', 'org');
+    const closed = await meeting('recorder', SECRET_TITLE, 'attendees');
+    for (const m of [shared, quiet, closed]) {
+      await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'party', targetId: p });
+      await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'deal', targetId: d });
+    }
+    await admin(async (c) => {
+      // The shared meeting: two published decisions (one blank), a draft decision that is not counted, one published item still open and one draft item that is not counted. The attendees-only one has its own.
+      await c.query(`INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage) VALUES ($1, $2, 'Tóm tắt', '["Chốt giá", "Chốt ngày", "  "]'::jsonb, 'manual', 'published')`, [orgId, shared]);
+      await c.query(`INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage) VALUES ($1, $2, 'Nháp', '["Chỉ là nháp"]'::jsonb, 'manual', 'draft')`, [orgId, shared]);
+      await c.query(`INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage) VALUES ($1, $2, 'Kín', '["Chuyện nội bộ"]'::jsonb, 'manual', 'published')`, [orgId, closed]);
+      for (const stage of ['published', 'draft']) {
+        await c.query(
+          `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds)
+           VALUES ($1, $2, $3, $4, 'Lan', $5, 'thứ sáu', $6, 'suggested', NULL, false, 10)`,
+          [orgId, randomUUID(), shared, `Việc ${stage}`, users.recorder, stage],
+        );
+      }
+    });
+    for (const [kind, targetId] of [['party', p], ['deal', d]] as const) {
+      // The recorder reads all three: counts per meeting, zero where nothing is published.
+      const mine = await query<MeetingOfTarget[]>('recorder', 'meetings.link.by_target', { kind, targetId });
+      expect(mine.find((r) => r.meetingId === shared), kind).toMatchObject({ decisions: 2, openItems: 1 });
+      expect(mine.find((r) => r.meetingId === quiet), kind).toMatchObject({ decisions: 0, openItems: 0 });
+      expect(mine.find((r) => r.meetingId === closed), kind).toMatchObject({ decisions: 1, openItems: 0 });
+      // Another member reads the org-shared meetings only: no row, no title and no count of the attendees-only one.
+      const theirs = await query<MeetingOfTarget[]>('other', 'meetings.link.by_target', { kind, targetId });
+      expect(theirs.map((r) => r.meetingId).sort(), kind).toEqual([quiet, shared].sort());
+      expect(theirs.find((r) => r.meetingId === shared), kind).toMatchObject({ decisions: 2, openItems: 1 });
+      expect(JSON.stringify(theirs)).not.toContain('Chuyện nội bộ');
+      expect(JSON.stringify(theirs)).not.toContain(SECRET_TITLE);
+    }
+    // No text of a decision or an item reaches the answer, only the numbers.
+    expect(JSON.stringify(await query<MeetingOfTarget[]>('recorder', 'meetings.link.by_target', { kind: 'party', targetId: p }))).not.toContain('Chốt giá');
+    // The card of a project and this page say the same numbers (one helper).
+    const project = (await exec<{ projectId: string }>('recorder', 'projects.project.create', { name: 'Dự án đếm', visibility: 'org' })).projectId;
+    await exec('recorder', 'meetings.link.add', { meetingId: shared, kind: 'project', targetId: project });
+    const card = await query<ProjectMeeting[]>('recorder', 'meetings.link.project_card', { projectId: project });
+    const page = await query<MeetingOfTarget[]>('recorder', 'meetings.link.by_target', { kind: 'project', targetId: project });
+    expect(page.map((r) => [r.meetingId, r.decisions, r.openItems])).toEqual(card.map((r) => [r.meetingId, r.decisions, r.openItems]));
+  });
 });

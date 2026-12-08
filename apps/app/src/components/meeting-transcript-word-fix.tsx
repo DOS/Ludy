@@ -29,7 +29,8 @@ function clock(seconds: number): string {
 }
 
 function invalidateAfterWordFix(): void {
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.key() });
+  // Narrow to transcript.get: redactCandidates is a sensitive audit-logged scan and refetches when the redaction dialog opens (#7525).
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key() });
 }
@@ -129,7 +130,7 @@ export function WordFixOffer({
     },
     onError: () => {
       key.current = crypto.randomUUID();
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
       void offer.refetch();
     },
   });
@@ -402,7 +403,7 @@ function WordLookalikeCard({
     onError: () => {
       key.current = crypto.randomUUID();
       setTicked(new Map());
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
       void orpc.meetings.transcript.wordMatches
         .call({ meetingId, from: suggestion.token })
         .then((res) => setMatchesData({ matches: res.matches, capped: res.capped }))

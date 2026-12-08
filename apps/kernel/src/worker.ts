@@ -4,7 +4,7 @@ import { CompiledQuery, sql, type Transaction } from 'kysely';
 import pg from 'pg';
 import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
-import { isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday } from '@ludy/kernel-contract';
+import { isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday } from '@ludy/kernel-contract';
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits } from '@ludy/kernel';
 import { aiDocumentFailure, type AdsCampaignWriter, type ConversationWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
@@ -5233,6 +5233,53 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     projectId: row.payload.projectId,
                     cycleId: row.payload.cycleId,
                   };
+                } else if (
+                  row.type === 'projects.cycle.started' &&
+                  typeof row.payload.projectId === 'string' &&
+                  typeof row.payload.cycleId === 'string'
+                ) {
+                  dispatchJob = {
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    triggerEvent: 'cycle.started',
+                    projectId: row.payload.projectId,
+                    cycleId: row.payload.cycleId,
+                  };
+                } else if (
+                  row.type === 'projects.milestone.updated' &&
+                  row.payload.status === 'completed' &&
+                  row.payload.previousStatus !== 'completed' &&
+                  typeof row.payload.projectId === 'string' &&
+                  typeof row.payload.milestoneId === 'string'
+                ) {
+                  dispatchJob = {
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    triggerEvent: 'milestone.completed',
+                    projectId: row.payload.projectId,
+                    milestoneId: row.payload.milestoneId,
+                  };
+                } else if (
+                  row.type === 'projects.goal.health_changed' &&
+                  typeof row.payload.goalId === 'string' &&
+                  (row.payload.health === 'on_track' ||
+                    row.payload.health === 'at_risk' ||
+                    row.payload.health === 'off_track') &&
+                  Array.isArray(row.payload.projectIds)
+                ) {
+                  const linkedProjectIds = row.payload.projectIds
+                    .filter((id): id is string => typeof id === 'string')
+                    .slice(0, PROJECT_AUTOMATION_GOAL_FANOUT_MAX);
+                  if (linkedProjectIds.length > 0) {
+                    dispatchJob = {
+                      orgId: row.org_id,
+                      eventId: row.event_id,
+                      triggerEvent: 'goal.health_changed',
+                      goalId: row.payload.goalId,
+                      goalHealth: row.payload.health,
+                      projectIds: linkedProjectIds,
+                    };
+                  }
                 } else if (row.type === MINUTES_PUBLISHED_EVENT && typeof row.payload.meetingId === 'string') {
                   // The minutes of an org-visible meeting were published (#7090): the event carries the meeting's id and the instant, no word of the minutes. The rules it may start are found when the job runs.
                   dispatchJob = {

@@ -102,8 +102,10 @@ const HOME_EVENT_MAX_HOURS = 12;
 const HOME_COUNT_MAX = 200;
 
 /**
- * How many of the member's calendar events that ended earlier today (Vietnam day) are meetings with nothing recorded: no meeting linked to the event, and none of the member's own that started or ended within
- * AGENDA_OVERLAP_MINUTES of it (the rule `meetings.agenda.suggest` uses to find the event of a recording). `now` is the clock.
+ * How many of the member's calendar events that ended earlier today (Vietnam day) are meetings with nothing recorded: no meeting linked to the event, and none the member recorded or was added to as a reader that
+ * started or ended within AGENDA_OVERLAP_MINUTES of it (the overlap rule `meetings.agenda.suggest` uses to find the event of a recording). A colleague's recording of the call the member was invited to counts as recorded
+ * (#7506: the member reads it on their list); a meeting the member merely could read, such as an org-wide one nobody added them to, does not, so an unrelated meeting of the same hour never hides their own call.
+ * The read runs as the member, so row security still decides which of those meetings they see. `now` is the clock.
  */
 export async function unrecordedEventsToday(trx: Trx, orgId: string, userId: string, now: Date): Promise<number> {
   const dayStart = new Date(vnDayStart(vnDay(now)));
@@ -115,7 +117,9 @@ export async function unrecordedEventsToday(trx: Trx, orgId: string, userId: str
     .where(sql<boolean>`a.ends_at - a.starts_at <= ${`${HOME_EVENT_MAX_HOURS} hours`}::interval`)
     .where(sql<boolean>`NOT EXISTS (
       SELECT 1 FROM ludy_meetings.meeting m
-      WHERE m.org_id = a.org_id AND m.recorder_user_id = ${userId}::uuid AND m.started_at IS NOT NULL
+      WHERE m.org_id = a.org_id AND m.started_at IS NOT NULL
+        AND (m.recorder_user_id = ${userId}::uuid
+          OR EXISTS (SELECT 1 FROM ludy_meetings.meeting_reader r WHERE r.org_id = m.org_id AND r.meeting_id = m.id AND r.user_id = ${userId}::uuid))
         AND m.started_at < a.ends_at + ${overlap}::interval
         AND coalesce(m.ended_at, m.started_at + pg_catalog.make_interval(secs => coalesce(m.length_seconds, 0))) > a.starts_at - ${overlap}::interval)`)
     .orderBy('a.starts_at')

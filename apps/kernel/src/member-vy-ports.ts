@@ -1987,10 +1987,22 @@ export async function runMeetingFollowupReply(
       ticket.refund?.();
       return none();
     }
+    const itemNumberById = new Map(facts.items.map((item, idx) => [item.id, idx + 1]));
     const modelInput = {
       language: facts.language,
       items: facts.items.map((item) => ({ title: item.title, who: item.who, when: item.when })),
-      replies: facts.replies.map((reply) => ({ address: reply.address, receivedAt: reply.receivedAt, text: reply.text })),
+      replies: facts.replies.map((reply) => ({
+        address: reply.address,
+        receivedAt: reply.receivedAt,
+        text: reply.text,
+        itemNumbers:
+          reply.itemIds === undefined
+            ? undefined
+            : reply.itemIds.flatMap((id) => {
+                const n = itemNumberById.get(id);
+                return n === undefined ? [] : [n];
+              }),
+      })),
     };
     if (serializeFollowupReplySubject(modelInput).tooLong) {
       ticket.refund?.();
@@ -2077,7 +2089,14 @@ export async function runMeetingFollowupReply(
       console.error('[meetings-followup-reply] run failed: AI_STOPPED');
       return failed('AI_STOPPED');
     }
-    return { state: 'checked', errorCode: null, items: mapped, dropped: answer.dropped };
+    return {
+      state: 'checked',
+      errorCode: null,
+      items: mapped,
+      dropped: answer.dropped,
+      ...(facts.itemsCut !== undefined ? { itemsCut: facts.itemsCut } : {}),
+      ...(facts.repliesCut !== undefined ? { repliesCut: facts.repliesCut } : {}),
+    };
   } finally {
     ticket.release();
   }

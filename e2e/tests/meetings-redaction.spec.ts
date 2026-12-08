@@ -165,7 +165,7 @@ test('recorder reviews PII candidates, confirms redaction without blocking publi
 
       const disclosures = dialog.getByTestId('redaction-disclosures');
       await expect(disclosures).toContainText('không thể hoàn tác');
-      await expect(disclosures).toContainText('xóa toàn bộ kết quả Vy riêng và bản dịch nháp');
+      await expect(disclosures).toContainText('của các thành viên khác đã nhờ Vy, cùng bản dịch nháp của bạn');
       await expect(disclosures).toContainText('Bản ghi âm và video không bị chỉnh sửa');
       await expect(disclosures).toContainText('chỉ chạy bằng mã (không gọi AI)');
 
