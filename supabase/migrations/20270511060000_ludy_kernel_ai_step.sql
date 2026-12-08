@@ -5,7 +5,7 @@
 --                              request id. Ids, counts, money and fixed codes only: no prompt, answer, name, email or free text (the column privacy check is on the issue).
 --                              Written only through kernel.ai.step.record (Runtime.execute); never edited.
 -- ludy_kernel.ai_step_prune    deletes rows older than p_keep_days (the worker passes 180), at most p_batch per call; worker-only, no tenant context.
--- ludy_kernel.org_purge        restated verbatim from 20270511020000_ludy_kernel_org_purge_hr_stage15.sql with ludy_kernel.ai_step added to v_kernel_first.
+-- ludy_kernel.org_purge        restated verbatim from 20270511050000_ludy_finance_stock_lot.sql with ludy_kernel.ai_step added to v_kernel_first.
 SET LOCAL lock_timeout = '2s';
 
 CREATE TABLE IF NOT EXISTS ludy_kernel.ai_step (
@@ -437,8 +437,18 @@ BEGIN
     v_deleted := v_deleted || pg_catalog.jsonb_build_object(v_t, v_n);
   END LOOP;
 
+  DELETE FROM ludy_finance.stock_lot l
+  WHERE l.org_id = v_org
+    AND NOT EXISTS (SELECT 1 FROM ludy_finance.stock_move m WHERE m.org_id = v_org AND m.lot_id = l.id)
+    AND NOT EXISTS (SELECT 1 FROM ludy_finance.stock_transfer_line tl WHERE tl.org_id = v_org AND tl.lot_id = l.id)
+    AND NOT EXISTS (SELECT 1 FROM ludy_finance.stock_count_line cl WHERE cl.org_id = v_org AND cl.lot_id = l.id);
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.stock_lot', v_n);
+
   DELETE FROM ludy_finance.stock_item i
-  WHERE i.org_id = v_org AND NOT EXISTS (SELECT 1 FROM ludy_finance.stock_move m WHERE m.org_id = v_org AND m.item_id = i.id);
+  WHERE i.org_id = v_org
+    AND NOT EXISTS (SELECT 1 FROM ludy_finance.stock_move m WHERE m.org_id = v_org AND m.item_id = i.id)
+    AND NOT EXISTS (SELECT 1 FROM ludy_finance.stock_lot l WHERE l.org_id = v_org AND l.item_id = i.id);
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.stock_item', v_n);
 
@@ -514,6 +524,7 @@ BEGIN
     'ludy_social.post_variant', pg_catalog.cardinality(v_keep_variant),
     'ludy_social.post', pg_catalog.cardinality(v_keep_post),
     'ludy_kernel.channel_connection', pg_catalog.cardinality(v_keep_connection),
+    'ludy_finance.stock_lot', (SELECT pg_catalog.count(*) FROM ludy_finance.stock_lot l WHERE l.org_id = v_org),
     'ludy_finance.stock_item', (SELECT pg_catalog.count(*) FROM ludy_finance.stock_item i WHERE i.org_id = v_org));
 
   UPDATE ludy_kernel.tenant t SET status = 'closed' WHERE t.org_id = v_org;

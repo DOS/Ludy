@@ -174,16 +174,21 @@ import {
   zProjectSavedViewSaveUpdateInput,
   zProjectSavedViewSetSharedInput,
   zProjectSavedViewSetSharedResult,
+  zProjectGoalCheckinInput,
+  zProjectGoalCheckinsInput,
+  zProjectGoalCheckinsResult,
   zProjectGoalCreateInput,
   zProjectGoalDeleteInput,
   zProjectGoalDeleteResult,
-  zProjectGoalLinkInput,
+  zProjectGoalLinkFields,
+  validProjectGoalLinkTarget,
+  PROJECT_GOAL_LINK_TARGET_ISSUE,
   zProjectGoalLinkResult,
   zProjectGoalListInput,
   zProjectGoalListResult,
   zProjectGoalMutateResult,
   zProjectGoalUnlinkByIdInput,
-  zProjectGoalUnlinkByTupleInput,
+  zProjectGoalUnlinkByTupleFields,
   zProjectGoalUnlinkResult,
   zProjectGoalUpdateFields,
   validProjectGoalUpdateInput,
@@ -716,6 +721,8 @@ import {
   zSignBrandingSaveResult,
   zSignInviteDraftInput,
   zSignInviteDraftResult,
+  zSignIntakeCheckInput,
+  zSignIntakeCheckResult,
   zSignEnvelopeExtendExpiryInput,
   zSignEnvelopeExtendExpiryResult,
   zSignReminderSettingsGetResult,
@@ -1089,15 +1096,25 @@ export const projectsContract = {
       )
       .output(zProjectGoalMutateResult),
     delete: oc.input(zProjectGoalDeleteInput.extend({ idempotencyKey: zId })).output(zProjectGoalDeleteResult),
-    link: oc.input(zProjectGoalLinkInput.extend({ idempotencyKey: zId })).output(zProjectGoalLinkResult),
+    link: oc
+      .input(
+        zProjectGoalLinkFields
+          .extend({ idempotencyKey: zId })
+          .refine(validProjectGoalLinkTarget, PROJECT_GOAL_LINK_TARGET_ISSUE),
+      )
+      .output(zProjectGoalLinkResult),
     unlink: oc
       .input(
         z.union([
           zProjectGoalUnlinkByIdInput.extend({ idempotencyKey: zId }),
-          zProjectGoalUnlinkByTupleInput.extend({ idempotencyKey: zId }),
+          zProjectGoalUnlinkByTupleFields
+            .extend({ idempotencyKey: zId })
+            .refine(validProjectGoalLinkTarget, PROJECT_GOAL_LINK_TARGET_ISSUE),
         ]),
       )
       .output(zProjectGoalUnlinkResult),
+    checkin: oc.input(zProjectGoalCheckinInput.extend({ idempotencyKey: zId })).output(zProjectGoalMutateResult),
+    checkins: oc.input(zProjectGoalCheckinsInput).output(zProjectGoalCheckinsResult),
   },
   milestones: {
     list: oc.input(zProjectMilestonesListInput).output(zProjectMilestonesListResult),
@@ -1363,6 +1380,7 @@ export const signContract = {
     suggest_logic: oc.input(zSignAiSuggestLogicInput).output(zSignAiSuggestLogicResult),
     post_seal_draft: oc.input(zSignPostSealDraftInput).output(zSignPostSealDraftResult),
     draft_invite: oc.input(zSignInviteDraftInput).output(zSignInviteDraftResult),
+    intake_check: oc.input(zSignIntakeCheckInput).output(zSignIntakeCheckResult),
   },
   acceptance: {
     draft_summary: oc.input(zSignAcceptanceDraftInput).output(zSignAcceptanceDraftResult),

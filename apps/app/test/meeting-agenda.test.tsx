@@ -171,6 +171,22 @@ describe('TodayAgenda', () => {
     client.current.setQueryData(['meetings', 'today', 'facts'], todayOf([event({})]));
     expect(renderToStaticMarkup(wrap(<TodayAgenda slug="acme" />))).toBe('');
   });
+  it('says when the day is cut: more events than are listed, and the facts read for the first events only (#7309)', () => {
+    reset();
+    const cut = { ...todayOf([event({}), event({ id: 'a2', title: 'Chốt báo giá' })], {}, 60), moreEvents: true, briefsFor: 20 };
+    client.current.setQueryData(['meetings', 'today', 'facts'], cut);
+    const html = renderToStaticMarkup(wrap(<TodayAgenda slug="acme" />));
+    expect(html).toContain('data-testid="meeting-agenda-more"');
+    expect(html).toContain('This day has more events than the 2 listed');
+    expect(html).toContain('data-testid="meeting-agenda-briefs-for"');
+    expect(html).toContain('read for the first 20 events only');
+    // A day that is not cut says neither.
+    client.current.setQueryData(['meetings', 'today', 'facts'], todayOf([event({})], {}, 60));
+    const whole = renderToStaticMarkup(wrap(<TodayAgenda slug="acme" />));
+    expect(whole).not.toContain('meeting-agenda-more');
+    expect(whole).not.toContain('meeting-agenda-briefs-for');
+  });
+
   it('says how many meetings there are today and how long they take in all', () => {
     reset();
     client.current.setQueryData(['meetings', 'today', 'facts'], todayOf([event({}), event({ id: 'a2', title: 'Chốt báo giá' })], {}, 150));

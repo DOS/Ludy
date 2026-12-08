@@ -274,6 +274,7 @@ function createStubRuntime() {
     stockSurplus: async () => ({ output: { sentence: 'Hang thua tri gia 150.000 dong dang cho xu ly.' }, usage: zeroUsage }),
     stockCosting: async () => ({ output: { sentence: 'Nam 2026 ap dung phuong phap FIFO theo tung lo nhap.' }, usage: zeroUsage }),
     stockTransferSuggest: async () => ({ output: { sentence: 'Nen chuyen 10 goi Ca phe rang xay tu Kho chinh sang Kho chi nhanh de tranh het hang.' }, usage: zeroUsage }),
+    stockExpiryAlert: async () => ({ output: { sentence: 'Co 1 lo het han va 1 lo sap het han trong 30 ngay; can tach rieng lo LO-01 va uu tien FEFO lo LO-02.' }, usage: zeroUsage }),
     einvoiceReason: async () => ({ output: { choice: 1, why: 'Mo ta noi sai thong tin khach hang.' }, usage: zeroUsage }),
     laborCheck: async () => ({
       output: {
@@ -1149,6 +1150,21 @@ function createStubRuntime() {
           subject: 'Moi ky tai lieu: Hop dong cung cap dich vu phan mem',
           message:
             'Kinh gui Tran Van Nam, Cong ty TNHH Minh Anh moi ban xem xet va ky tai lieu voi vai tro Giam doc Ben B.',
+        },
+        usage: zeroUsage,
+      }),
+      intakeCheck: async () => ({
+        output: {
+          summary: 'Bieu mau lien ket ky truc tiep da day du vai tro va truong thong tin co ban.',
+          findings: [
+            {
+              severity: 'info',
+              code: 'MISSING_ADDRESS',
+              fieldKey: null,
+              title: 'Goi y bo sung dia chi doanh nghiep',
+              detail: 'Them truong dia chi giup day du thong tin phap ly khi ky ket.',
+            },
+          ],
         },
         usage: zeroUsage,
       }),

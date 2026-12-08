@@ -8,7 +8,7 @@
 // This file holds the shapes and the pure numbering both sides use (the model call is in packages/agent, the card in apps/app). No model call, database or network access here.
 import { z } from 'zod';
 import { zAskStatus } from './meeting-ask.ts';
-import { BRIEF_SENTENCE_CHARS_MAX, BRIEF_SENTENCES_MAX, BRIEF_STATES, briefItemDue, vnDateOf } from './meeting-brief.ts';
+import { BRIEF_SENTENCE_CHARS_MAX, BRIEF_SENTENCES_MAX, BRIEF_STATES, briefItemDue, briefItemOwner, vnDateOf, zFactsKey } from './meeting-brief.ts';
 import { zSeriesOpenItem } from './meetings.ts';
 import { zId } from './schemas.ts';
 
@@ -61,6 +61,8 @@ export const zDigestAnswer = z.strictObject({
   dropped: z.number().int().min(0).max(100),
   // How many numbered facts the answer was written from. The card compares it with its own count: when the lists changed since the card read them, the numbers a sentence cites may point at other facts, and the card says so.
   lines: z.number().int().min(0).max(DIGEST_LINES_MAX),
+  // The key of those numbered facts (`factsKeyOf`): the card compares it with the key of its own lines, so a changed fact behind an unchanged count is noticed too (#7311).
+  factsKey: zFactsKey.optional(),
 });
 export type DigestAnswer = z.infer<typeof zDigestAnswer>;
 
@@ -94,7 +96,7 @@ export function digestLines(facts: DigestFacts): DigestLine[] {
     const where = { meeting: flat(meeting.title, 120), date: vnDateOf(meeting.startedAt) };
     for (const decision of meeting.decisions) lines.push({ kind: 'decision', text: flat(decision, TEXT_CHARS), ...where, meetingId: meeting.meetingId });
     for (const item of meeting.items) {
-      const owner = item.whoUserId !== null || item.who !== '' ? flat(item.who, 100) : '';
+      const owner = flat(briefItemOwner(item), 100);
       const parts = [
         item.assigned ? 'accepted as a task' : 'not given to anyone yet',
         ...(owner !== '' ? [`owner: ${owner}`] : []),

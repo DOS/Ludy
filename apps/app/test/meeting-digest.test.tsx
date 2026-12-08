@@ -153,7 +153,15 @@ describe('MeetingDigest', () => {
 
 describe('DigestResult', () => {
   const answer = (over: Partial<DigestAnswer>): DigestAnswer => ({ state: 'written', errorCode: null, sentences: [{ text: 'Tuần này đã chốt giá gói kế toán 15.000.000 đồng.', facts: [1] }], dropped: 0, lines: 5, ...over });
-  const show = (a: DigestAnswer, count?: number) => render(undefined, { node: <DigestResult answer={a} {...(count === undefined ? {} : { count })} /> });
+  const show = (a: DigestAnswer, count?: number, pageKey?: string) =>
+    render(undefined, { node: <DigestResult answer={a} {...(count === undefined ? {} : { count })} {...(pageKey === undefined ? {} : { pageKey })} /> });
+
+  // #7311: the same number of facts is not the same facts: the key of their texts is compared too.
+  it('says so when a fact changed behind an unchanged count', () => {
+    expect(show(answer({ lines: 5, factsKey: '0123456789abcdef' }), 5, '0123456789abcdef')).not.toContain('data-testid="digest-stale"');
+    expect(show(answer({ lines: 5, factsKey: '0123456789abcdef' }), 5, 'fedcba9876543210')).toContain('data-testid="digest-stale"');
+    expect(show(answer({ lines: 5 }), 5, 'fedcba9876543210')).not.toContain('data-testid="digest-stale"');
+  });
 
   it('shows the sentences as text with the numbers of the facts they rest on, and what was left out', () => {
     const html = show(answer({ dropped: 2 }));

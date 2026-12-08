@@ -5,6 +5,7 @@
 import { MEETING_TITLE_MAX, cleanTemplateText, zMeetingRename, zMeetingRenamed, zSummaryRef, zSummaryStart, zSummaryStarted, zSummaryStatus } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { sql } from 'kysely';
+import { vyReason } from './ask.ts';
 import { lockMeetingMedia, markAudioUsed } from './media-record.ts';
 import { isSummaryEnabled } from './summary-run.ts';
 import { ROLES, openMeeting, userOf } from './transcript.ts';
@@ -40,7 +41,7 @@ export const titleStart = defineCommand({
   },
 });
 
-// Whether this deployment lets the recorder's Vy suggest a title, for the button.
+// Whether the recorder's Vy may suggest a title now (the recorder, the deployment's switch, vy.use, kill switches and budget), for the button.
 export const titleStatus = defineQuery({
   name: 'meetings.title.status',
   input: zSummaryRef,
@@ -48,7 +49,7 @@ export const titleStatus = defineQuery({
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
     const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    const reason = !isSummaryEnabled() ? ('off' as const) : meeting.recorder_user_id !== userId ? ('not_recorder' as const) : null;
+    const reason = meeting.recorder_user_id !== userId ? ('not_recorder' as const) : await vyReason(ctx);
     return zSummaryStatus.parse({ meetingId: input.meetingId, enabled: reason === null, reason });
   },
 });

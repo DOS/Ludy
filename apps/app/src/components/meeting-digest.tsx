@@ -7,7 +7,7 @@ import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { DIGEST_DAYS, digestLines, vnDateOf, type DigestAnswer, type DigestAsk, type DigestFacts } from '@ludy/kernel-contract';
+import { DIGEST_DAYS, digestLines, factsKeyOf, vnDateOf, type DigestAnswer, type DigestAsk, type DigestFacts } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -37,6 +37,8 @@ export function MeetingDigest({ slug }: { slug: string }) {
   // The card stays on screen while another window loads (the picker the member just used must not vanish).
   const facts = useQuery({ ...orpc.meetings.digest.facts.queryOptions({ input: { days } }), ...READ_ONCE, placeholderData: keepPreviousData });
   const data = facts.data;
+  // The numbered facts once per render: the count and the key both read them (#7311).
+  const lines = data ? digestLines(data) : [];
   // The first read failed: the error stands alone. A window the member picked failed: the card stays with its picker (they may pick another window) and the error sits in it, so the focus is not lost (WCAG 2.4.3).
   if (facts.error && !data && !picked) return <ErrorText>{errorMessage(facts.error)}</ErrorText>;
   // Nothing else is shown until the facts have been read.
@@ -88,7 +90,7 @@ export function MeetingDigest({ slug }: { slug: string }) {
                 {t('cut')}
               </p>
             )}
-            <VyWords key={days} days={days} count={digestLines(data).length} />
+            <VyWords key={days} days={days} count={lines.length} pageKey={factsKeyOf(lines.map((l) => `${l.date}\u0002${l.meeting}\u0002${l.text}`))} />
           </>
         )}
       </CardContent>
@@ -133,7 +135,7 @@ function Meetings({ slug, facts }: { slug: string; facts: DigestFacts }) {
 }
 
 // The click: Vy's two or three sentences. Absent when AI is off (no model, the deployment's switch, no right to work with Vy), with the reason said when the member could expect it to be there.
-function VyWords({ days, count }: { days: DigestAsk['days']; count: number }) {
+function VyWords({ days, count, pageKey }: { days: DigestAsk['days']; count: number; pageKey: string }) {
   const t = useTranslations('meetings.digest');
   const ask = useTranslations('meetings.ask');
   const f = useFormat();
@@ -164,14 +166,14 @@ function VyWords({ days, count }: { days: DigestAsk['days']; count: number }) {
       <div aria-live="polite" className="space-y-2">
         {recap.isPending && <p className="text-xs">{t('running')}</p>}
         {recap.error && <ErrorText>{errorMessage(recap.error)}</ErrorText>}
-        {recap.data && <DigestResult answer={recap.data} count={count} />}
+        {recap.data && <DigestResult answer={recap.data} count={count} pageKey={pageKey} />}
       </div>
     </div>
   );
 }
 
 // The answer from the server's answer alone: the sentences with the numbers of the facts they rest on, or "nothing to add", or the fixed words of a failure.
-export function DigestResult({ answer, count }: { answer: DigestAnswer; count?: number }) {
+export function DigestResult({ answer, count, pageKey }: { answer: DigestAnswer; count?: number; pageKey?: string }) {
   const t = useTranslations('meetings.digest');
   if (answer.state === 'written') {
     return (
@@ -186,7 +188,7 @@ export function DigestResult({ answer, count }: { answer: DigestAnswer; count?: 
           ))}
         </ol>
         {answer.dropped > 0 && <p className="text-xs text-muted-foreground">{t('dropped', { count: String(answer.dropped) })}</p>}
-        {count !== undefined && answer.lines !== count && (
+        {((count !== undefined && answer.lines !== count) || (pageKey !== undefined && answer.factsKey !== undefined && answer.factsKey !== pageKey)) && (
           <p className="text-xs text-destructive" role="status" data-testid="digest-stale">
             {t('stale')}
           </p>

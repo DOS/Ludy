@@ -42,6 +42,59 @@ type DirectOtpView = Extract<PublicDirectSignViewState, { state: 'otp_required' 
 
 const SIMPLE_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+export type DirectFieldHintCode =
+  | 'placeholder'
+  | 'taxCodeFormat'
+  | 'cccdFormat'
+  | 'phoneFormat'
+  | 'amountFormat';
+
+const DIRECT_TAX_CODE_KEY_RE = /(?:^|[_\-\s])(mst|tax[_\s]?code|ma[_\s]?so[_\s]?thue)(?:$|[_\-\s])/iu;
+const DIRECT_CCCD_KEY_RE = /(?:^|[_\-\s])(cccd|cmnd|id[_\s]?number|so[_\s]?cccd|so[_\s]?cmnd)(?:$|[_\-\s])/iu;
+const DIRECT_PHONE_KEY_RE = /(?:^|[_\-\s])(phone|sdt|so[_\s]?dien[_\s]?thoai|dien[_\s]?thoai|tel|mobile)(?:$|[_\-\s])/iu;
+const DIRECT_AMOUNT_KEY_RE = /(?:^|[_\-\s])(amount|price|total|fee|gia|tien|deposit|so[_\s]?luong|qty|quantity)(?:$|[_\-\s])/iu;
+const DIRECT_PLACEHOLDER_RE = /^(?:test|testing|xxx+|asdf+|qwerty|123456+|abc+|n\/a|na|none|null|tbd|todo|sample|demo)$/i;
+const DIRECT_TAX_CODE_VAL_RE = /^\d{10}(?:-\d{3})?$/;
+const DIRECT_CCCD_VAL_RE = /^(?:\d{9}|\d{12})$/;
+const DIRECT_PHONE_VAL_RE = /^0\d{9}$/;
+
+/** Pure human-readable label derived from a template merge variable key. */
+export function formatDirectMergeVarLabel(varKey: string): string {
+  const spaced = varKey
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!spaced) return varKey;
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+/** 100% client-side deterministic Vietnam SME format hint for Direct Link form fields (never blocks submit). */
+export function validateDirectFieldHint(varKey: string, rawValue: string): DirectFieldHintCode | null {
+  const value = rawValue.trim();
+  if (!value) return null;
+  if (value.includes('{{') || value.includes('}}')) return null;
+
+  if (DIRECT_PLACEHOLDER_RE.test(value)) {
+    return 'placeholder';
+  }
+  if (DIRECT_TAX_CODE_KEY_RE.test(varKey)) {
+    return DIRECT_TAX_CODE_VAL_RE.test(value.replace(/\s+/g, '')) ? null : 'taxCodeFormat';
+  }
+  if (DIRECT_CCCD_KEY_RE.test(varKey)) {
+    return DIRECT_CCCD_VAL_RE.test(value.replace(/\s+/g, '')) ? null : 'cccdFormat';
+  }
+  if (DIRECT_PHONE_KEY_RE.test(varKey)) {
+    return DIRECT_PHONE_VAL_RE.test(value.replace(/[\s.-]+/g, '')) ? null : 'phoneFormat';
+  }
+  if (DIRECT_AMOUNT_KEY_RE.test(varKey)) {
+    const normalized = value.replace(/[\s,._](?=\d{3}(?:\D|$))/g, '').replace(/,/g, '.');
+    if (!/^\d+(?:\.\d+)?$/.test(normalized)) return 'amountFormat';
+    return /[1-9]/.test(normalized) ? null : 'amountFormat';
+  }
+  return null;
+}
+
 function isOtpRequiredError(error: unknown): error is PublicSignError {
   return (
     error instanceof PublicSignError &&
@@ -297,9 +350,37 @@ export function SignDirectReadyView({
   const emailLocked = Boolean(viewState.otpVerified && viewState.verifiedEmail);
   const mergeVars = viewState.mergeVariables ?? [];
   const ctaBrand = getBrandedCtaAttributes(viewState.branding);
+  const [touchedFields, setTouchedFields] = useState<Record<string, boolean>>({});
+  const [mobilePdfOpen, setMobilePdfOpen] = useState(false);
+
+  const markFieldTouched = (key: string) => {
+    setTouchedFields((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
+  };
 
   return (
     <div className="space-y-4" data-testid="sign-direct-ready">
+      <nav
+        aria-label={t('stepperAriaLabel')}
+        className="flex flex-wrap items-center gap-2 rounded-xl border border-border/80 bg-card px-3.5 py-2.5 shadow-sm"
+        data-testid="sign-direct-stepper"
+      >
+        <div className="flex items-center gap-2 text-xs font-semibold text-primary sm:text-sm" aria-current="step">
+          <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground">
+            1
+          </span>
+          <span>{t('stepFillInfo')}</span>
+        </div>
+        <span aria-hidden="true" className="text-xs text-muted-foreground">
+          /
+        </span>
+        <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground sm:text-sm">
+          <span className="flex size-6 shrink-0 items-center justify-center rounded-full border border-border bg-muted text-xs font-medium text-muted-foreground">
+            2
+          </span>
+          <span>{t('stepReviewAndSign')}</span>
+        </div>
+      </nav>
+
       <Card>
         <CardHeader className="space-y-2 pb-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -339,128 +420,185 @@ export function SignDirectReadyView({
         />
       ) : null}
 
-      <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base">{t('recipientCardTitle')}</CardTitle>
-          <CardDescription>
-            {isApprover ? t('recipientCardHintApprover') : t('recipientCardHintSigner')}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={onStart} className="space-y-3" data-testid="sign-direct-start-form">
-            {startError ? <ErrorText>{startError}</ErrorText> : null}
+      <div className="grid gap-4 lg:grid-cols-12 lg:items-start">
+        <Card className="lg:col-span-7">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">{t('recipientCardTitle')}</CardTitle>
+            <CardDescription>
+              {isApprover ? t('recipientCardHintApprover') : t('recipientCardHintSigner')}
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={onStart} className="space-y-4" data-testid="sign-direct-start-form">
+              {startError ? <ErrorText>{startError}</ErrorText> : null}
 
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="direct-recipient-name">{t('nameLabel')}</Label>
-                <Input
-                  id="direct-recipient-name"
-                  autoComplete="name"
-                  maxLength={200}
-                  placeholder={t('namePlaceholder')}
-                  value={name}
-                  onChange={(e) => onNameChange(e.target.value)}
-                  className="min-h-11"
-                  data-testid="direct-recipient-name-input"
-                />
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="direct-recipient-name">{t('nameLabel')}</Label>
+                  <Input
+                    id="direct-recipient-name"
+                    autoComplete="name"
+                    maxLength={200}
+                    placeholder={t('namePlaceholder')}
+                    value={name}
+                    onBlur={() => markFieldTouched('__name__')}
+                    onChange={(e) => onNameChange(e.target.value)}
+                    className="min-h-11"
+                    data-testid="direct-recipient-name-input"
+                  />
+                  {touchedFields['__name__'] && validateDirectFieldHint('name', name) === 'placeholder' ? (
+                    <p
+                      className="text-xs text-warning"
+                      role="status"
+                      data-testid="direct-recipient-name-hint"
+                    >
+                      {t('fieldHints.placeholder')}
+                    </p>
+                  ) : null}
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="direct-recipient-email">
+                    {viewState.emailRequired ? t('emailLabel') : t('emailOptionalLabel')}
+                  </Label>
+                  <Input
+                    id="direct-recipient-email"
+                    type="email"
+                    inputMode="email"
+                    autoComplete="email"
+                    maxLength={254}
+                    placeholder={t('emailPlaceholder')}
+                    value={emailLocked && viewState.verifiedEmail ? viewState.verifiedEmail : email}
+                    readOnly={emailLocked}
+                    disabled={emailLocked}
+                    onChange={(e) => onEmailChange(e.target.value)}
+                    className="min-h-11"
+                    data-testid="direct-recipient-email-input"
+                  />
+                </div>
               </div>
 
-              <div className="space-y-1.5">
-                <Label htmlFor="direct-recipient-email">
-                  {viewState.emailRequired ? t('emailLabel') : t('emailOptionalLabel')}
-                </Label>
-                <Input
-                  id="direct-recipient-email"
-                  type="email"
-                  inputMode="email"
-                  autoComplete="email"
-                  maxLength={254}
-                  placeholder={t('emailPlaceholder')}
-                  value={emailLocked && viewState.verifiedEmail ? viewState.verifiedEmail : email}
-                  readOnly={emailLocked}
-                  disabled={emailLocked}
-                  onChange={(e) => onEmailChange(e.target.value)}
-                  className="min-h-11"
-                  data-testid="direct-recipient-email-input"
-                />
-              </div>
-            </div>
+              {viewState.hasCountersigner ? (
+                <div
+                  className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+                  data-testid="direct-countersigner-banner"
+                >
+                  {viewState.countersignerRoleLabel
+                    ? t('countersignHintWithRole', { role: viewState.countersignerRoleLabel })
+                    : t('countersignHintGeneric')}
+                </div>
+              ) : null}
 
-            {viewState.hasCountersigner ? (
-              <div
-                className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
-                data-testid="direct-countersigner-banner"
+              {mergeVars.length > 0 ? (
+                <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5" data-testid="direct-merge-vars-section">
+                  <div className="space-y-0.5">
+                    <p className="text-sm font-medium text-foreground">{t('mergeVarsHeading')}</p>
+                    <p className="text-xs text-muted-foreground">{t('mergeVarsHint')}</p>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {mergeVars.map((varKey) => {
+                      const inputId = `direct-merge-var-${varKey}`;
+                      const currentVal =
+                        mergeValues && Object.hasOwn(mergeValues, varKey) ? (mergeValues[varKey] ?? '') : '';
+                      const hintCode =
+                        touchedFields[varKey] || currentVal.trim().length > 0
+                          ? validateDirectFieldHint(varKey, currentVal)
+                          : null;
+                      const humanLabel = formatDirectMergeVarLabel(varKey);
+                      return (
+                        <div key={varKey} className="space-y-1.5">
+                          <Label htmlFor={inputId} className="flex items-baseline justify-between gap-2">
+                            <span className="truncate">{humanLabel}</span>
+                            {humanLabel.toLowerCase() !== varKey.toLowerCase() ? (
+                              <span className="shrink-0 font-mono text-[11px] font-normal text-muted-foreground">
+                                {varKey}
+                              </span>
+                            ) : null}
+                          </Label>
+                          <Input
+                            id={inputId}
+                            maxLength={500}
+                            value={currentVal}
+                            onBlur={() => markFieldTouched(varKey)}
+                            onChange={(e) => {
+                              markFieldTouched(varKey);
+                              onMergeValueChange?.(varKey, e.target.value);
+                            }}
+                            className="min-h-11"
+                            data-testid={`direct-merge-var-${varKey}`}
+                          />
+                          {hintCode ? (
+                            <p
+                              className="text-xs text-warning"
+                              role="status"
+                              data-testid={`direct-merge-hint-${varKey}`}
+                            >
+                              {t(`fieldHints.${hintCode}`)}
+                            </p>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
+              <Button
+                type="submit"
+                className={cn('min-h-11 w-full', ctaBrand.className)}
+                style={ctaBrand.style}
+                {...(ctaBrand['data-sign-branded-cta'] ? { 'data-sign-branded-cta': ctaBrand['data-sign-branded-cta'] } : {})}
+                loading={starting}
+                data-testid="direct-start-btn"
               >
-                {viewState.countersignerRoleLabel
-                  ? t('countersignHintWithRole', { role: viewState.countersignerRoleLabel })
-                  : t('countersignHintGeneric')}
-              </div>
-            ) : null}
+                {starting
+                  ? t('startingButton')
+                  : isApprover
+                    ? t('startButtonApprover')
+                    : t('startButtonSigner', { count: String(viewState.fieldCount) })}
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
 
-            {mergeVars.length > 0 ? (
-              <div className="space-y-3 rounded-md border border-border bg-muted/30 p-3" data-testid="direct-merge-vars-section">
-                <div className="space-y-0.5">
-                  <p className="text-sm font-medium text-foreground">{t('mergeVarsHeading')}</p>
-                  <p className="text-xs text-muted-foreground">{t('mergeVarsHint')}</p>
-                </div>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {mergeVars.map((varKey) => {
-                    const inputId = `direct-merge-var-${varKey}`;
-                    return (
-                      <div key={varKey} className="space-y-1.5">
-                        <Label htmlFor={inputId}>{varKey}</Label>
-                        <Input
-                          id={inputId}
-                          maxLength={500}
-                          value={mergeValues && Object.hasOwn(mergeValues, varKey) ? (mergeValues[varKey] ?? '') : ''}
-                          onChange={(e) => onMergeValueChange?.(varKey, e.target.value)}
-                          className="min-h-11"
-                          data-testid={`direct-merge-var-${varKey}`}
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : null}
-
-            <Button
-              type="submit"
-              className={cn('min-h-11 w-full', ctaBrand.className)}
-              style={ctaBrand.style}
-              {...(ctaBrand['data-sign-branded-cta'] ? { 'data-sign-branded-cta': ctaBrand['data-sign-branded-cta'] } : {})}
-              loading={starting}
-              data-testid="direct-start-btn"
-            >
-              {starting
-                ? t('startingButton')
-                : isApprover
-                  ? t('startButtonApprover')
-                  : t('startButtonSigner', { count: String(viewState.fieldCount) })}
-            </Button>
-          </form>
-        </CardContent>
-      </Card>
-
-      <div className="space-y-2" data-testid="sign-direct-pdf-preview">
-        {pdfError ? (
-          <ErrorText>{pdfError}</ErrorText>
-        ) : loadingPdf && !pdfBytes ? (
-          <Card>
-            <CardContent className="py-8 text-center text-sm text-muted-foreground">
-              {t('pdfLoading')}
-            </CardContent>
-          </Card>
-        ) : (
-          <PdfCanvasViewer
-            pdfBytes={pdfBytes}
-            pageNumber={pageNumber}
-            pageCount={viewState.pageCount}
-            scale={scale}
-            onPageChange={onPageChange}
-            onScaleChange={onScaleChange}
-          />
-        )}
+        <div className="space-y-2 lg:col-span-5">
+          <Button
+            type="button"
+            variant="outline"
+            className="min-h-11 w-full justify-between lg:hidden"
+            aria-expanded={mobilePdfOpen}
+            onClick={() => setMobilePdfOpen((prev) => !prev)}
+            data-testid="sign-direct-pdf-toggle-btn"
+          >
+            <span>{mobilePdfOpen ? t('hidePdfPreview') : t('showPdfPreview')}</span>
+            <span className="text-xs text-muted-foreground">
+              {t('pdfPagesBadge', { count: String(viewState.pageCount) })}
+            </span>
+          </Button>
+          <div
+            className={cn('space-y-2', mobilePdfOpen ? 'block' : 'hidden lg:block')}
+            data-testid="sign-direct-pdf-preview"
+          >
+            {pdfError ? (
+              <ErrorText>{pdfError}</ErrorText>
+            ) : loadingPdf && !pdfBytes ? (
+              <Card>
+                <CardContent className="py-8 text-center text-sm text-muted-foreground">
+                  {t('pdfLoading')}
+                </CardContent>
+              </Card>
+            ) : (
+              <PdfCanvasViewer
+                pdfBytes={pdfBytes}
+                pageNumber={pageNumber}
+                pageCount={viewState.pageCount}
+                scale={scale}
+                onPageChange={onPageChange}
+                onScaleChange={onScaleChange}
+              />
+            )}
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -774,7 +912,7 @@ export function SignDirectPage() {
         rightContent={<span className="text-xs leading-relaxed text-muted-foreground">{t('securityNote')}</span>}
       />
 
-      <main className="mx-auto w-full max-w-3xl flex-1 px-3 py-5 pb-20 sm:px-6">
+      <main className="mx-auto w-full max-w-5xl flex-1 px-3 py-5 pb-20 sm:px-6">
         {!token || viewError ? (
           <Card data-testid="sign-direct-invalid">
             <CardHeader>
