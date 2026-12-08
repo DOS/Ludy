@@ -33,6 +33,11 @@ const EMAIL = 'khach.hang@congty.example';
 const TITLE = 'Họp báo giá cho anh Tuấn';
 const LINE = `Anh Tuấn nói gửi hợp đồng về ${EMAIL} nhé`;
 const SUMMARY = `Chốt giá, gửi báo giá tới ${EMAIL}`;
+// The other rows of a meeting that hold the value (#7446): a chapter title (kind 6), a label (kind 7), a live preview line (kind 8, the recorder's alone) and the recorder's rough note (kind 5, the recorder's alone).
+// The hidden meeting's own text must not reach the owner or the admin; the shared meeting's chapter and label are rows they read, its live line and note are not.
+const CHAPTER = `Chương về ${EMAIL}`;
+const LIVE = `Nghe nói qua ${EMAIL}`;
+const NOTE = `Ghi chú riêng ${EMAIL}`;
 // The definers the personal-data step adds (plan L5), by exact signature, with who may call each: the owner's counts, notice and erase are an owner's alone (the counts are an
 // oracle for a guessed value, #1972); the row ids the finder reads only an owner or an admin may ask for, and they are ids of rows the caller can read anyway.
 const PERSONAL_DEFINERS: Record<string, 'owner' | 'admin'> = {
@@ -45,7 +50,7 @@ const PERSONAL_DEFINERS: Record<string, 'owner' | 'admin'> = {
   'ludy_meetings.personal_row_ids(text, text)': 'admin',
 };
 // What the kind code of a personal_row_ids answer stands for.
-const ROW_KIND_TABLE: Record<number, string> = { 1: 'transcript_segment', 2: 'meeting_result', 3: 'action_item', 4: 'meeting', 5: 'meeting_note' };
+const ROW_KIND_TABLE: Record<number, string> = { 1: 'transcript_segment', 2: 'meeting_result', 3: 'action_item', 4: 'meeting', 5: 'meeting_note', 6: 'meeting_chapter', 7: 'meeting_label', 8: 'live_line' };
 
 suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
   const dbName = `ludy_test_meetings_personal_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -61,6 +66,8 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
   let itemId = '';
   let sharedMeetingId = '';
   let sharedSegmentId = '';
+  // The chapter, label, live line and note of the hidden meeting and of the shared one.
+  const extra = { hidden: { chapter: '', label: '', live: '', note: '' }, shared: { chapter: '', label: '', live: '', note: '' } };
   const users = { owner: '', admin: '', recorder: '', member: '', viewer: '' };
   let agent = { agentId: '', runId: '' };
   let api: Runtime;
@@ -118,6 +125,14 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
       ]),
     );
 
+  // One chapter, one label, one live preview line and one rough note of a meeting, each holding the value (the recorder made the label; a meeting holds one note).
+  async function insertExtraRows(c: pg.Client, meeting: string, ids: { chapter: string; label: string; live: string; note: string }, opts: { chapterStage: 'draft' | 'published' }): Promise<void> {
+    await c.query(`INSERT INTO ludy_meetings.meeting_chapter (org_id, id, meeting_id, stage, position, title, start_seconds, tainted) VALUES ($1, $2, $3, $4, 1, $5, 0, false)`, [orgId, ids.chapter, meeting, opts.chapterStage, CHAPTER]);
+    await c.query(`INSERT INTO ludy_meetings.meeting_label (org_id, id, meeting_id, label, created_by) VALUES ($1, $2, $3, $4, $5)`, [orgId, ids.label, meeting, EMAIL, users.recorder]);
+    await c.query(`INSERT INTO ludy_meetings.live_line (org_id, id, meeting_id, seq, start_seconds, end_seconds, text) VALUES ($1, $2, $3, 0, 0, 10, $4)`, [orgId, ids.live, meeting, LIVE]);
+    await c.query(`INSERT INTO ludy_meetings.meeting_note (org_id, id, meeting_id, body) VALUES ($1, $2, $3, $4)`, [orgId, ids.note, meeting, NOTE]);
+  }
+
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
@@ -156,6 +171,7 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
     itemId = randomUUID();
     sharedMeetingId = randomUUID();
     sharedSegmentId = randomUUID();
+    for (const group of [extra.hidden, extra.shared]) for (const key of Object.keys(group) as Array<keyof typeof group>) group[key] = randomUUID();
     await admin(async (c) => {
       await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'viewer')`, [
         orgId,
@@ -173,6 +189,7 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
       await c.query(`INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage) VALUES ($1, $2, $3, 0, 10, 'Tuấn', $4, 'published')`, [orgId, segmentId, meetingId, LINE]);
       await c.query(`INSERT INTO ludy_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage) VALUES ($1, $2, $3, $4, $5::jsonb, 'manual', 'draft')`, [orgId, resultId, meetingId, SUMMARY, JSON.stringify([`Gửi ${EMAIL}`])]);
       await c.query(`INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage) VALUES ($1, $2, $3, $4, 'Tuấn', 'thứ sáu', 'draft')`, [orgId, itemId, meetingId, `Gửi báo giá tới ${EMAIL}`]);
+      await insertExtraRows(c, meetingId, extra.hidden, { chapterStage: 'draft' });
     });
     // The admin is no reader of the hidden meeting, and not its recorder: row security gives them none of it.
     await admin(async (c) => {
@@ -188,6 +205,7 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
         [orgId, shared, users.recorder],
       );
       await c.query(`INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage) VALUES ($1, $2, $3, 0, 10, 'Hà', $4, 'published')`, [orgId, sharedSegmentId, shared, `Gửi về ${EMAIL}`]);
+      await insertExtraRows(c, shared, extra.shared, { chapterStage: 'published' });
     });
     const installed = await api.execute<{ agentId: string; positionId: string }>('kernel.agent.template.install', { templateKey: 'finance.chief_accountant', reportsTo: null }, { actor: asMfa(users.owner), orgId });
     await api.execute('kernel.task.create', { title: 'Việc thử', assigneePositionId: installed.positionId }, { actor: asUser(users.owner), orgId });
@@ -213,11 +231,11 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
       ),
     ).toEqual([]);
     const answer = JSON.stringify(found);
-    for (const secret of [TITLE, LINE, SUMMARY, 'Tuấn']) expect(answer, secret).not.toContain(secret);
+    for (const secret of [TITLE, LINE, SUMMARY, 'Tuấn', 'Chương về', 'Nghe nói qua', 'Ghi chú riêng']) expect(answer, secret).not.toContain(secret);
     const audit = JSON.stringify(
       await admin(async (c) => (await c.query(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.find'`, [orgId])).rows),
     );
-    for (const secret of [EMAIL, TITLE, LINE, SUMMARY]) expect(audit, secret).not.toContain(secret);
+    for (const secret of [EMAIL, TITLE, LINE, SUMMARY, 'Chương về', 'Nghe nói qua', 'Ghi chú riêng']) expect(audit, secret).not.toContain(secret);
   });
 
   it('leaves the text of a meeting the owner cannot read as it was after an erasure with no notice, and puts none of it in the answer or the audit row', async () => {
@@ -226,7 +244,7 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
     const erased = await api.execute('kernel.personal_data.erase', { value: EMAIL }, { actor: asMfa(users.owner), orgId, idempotencyKey: randomUUID() });
     expect(await textOf()).toBe(before);
     const answer = JSON.stringify(erased);
-    for (const secret of [TITLE, LINE, SUMMARY]) expect(answer, secret).not.toContain(secret);
+    for (const secret of [TITLE, LINE, SUMMARY, 'Chương về', 'Nghe nói qua', 'Ghi chú riêng']) expect(answer, secret).not.toContain(secret);
     const audit = JSON.stringify(
       await admin(async (c) => (await c.query(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.erase'`, [orgId])).rows),
     );
@@ -266,6 +284,15 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
       'ludy_meetings.action_item.title',
       'ludy_meetings.action_item.who_drafted',
       'ludy_meetings.action_item.when_drafted',
+      // The other free-text columns of the meeting schema (#7446): a column added or dropped from this list is a change a reviewer sees here.
+      'ludy_meetings.live_line.text',
+      'ludy_meetings.meeting_note.body',
+      'ludy_meetings.meeting_chapter.title',
+      'ludy_meetings.meeting_label.label',
+      'ludy_meetings.translation.body',
+      'ludy_meetings.minutes_version.body',
+      'ludy_meetings.hook_delivery.body',
+      'ludy_meetings.chat_post_body.body',
     ];
     for (const key of columns) {
       const entry =
@@ -317,6 +344,14 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
         await admin((c) =>
           c.query(`INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage) VALUES ($1, $2, $3, 20, 30, 'Hà', $4, 'published')`, [orgId, freshLine, sharedMeetingId, `Gửi lại về ${EMAIL}`]),
         );
+        // The chapter, label, live line and note rows hold the value again too (an erasure earlier in this file may have redacted some of them), so that the check below finds what it should.
+        await admin(async (c) => {
+          const ids = (key: 'chapter' | 'label' | 'live' | 'note') => [extra.shared[key], extra.hidden[key]];
+          await c.query(`UPDATE ludy_meetings.meeting_chapter SET title = $3 WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgId, ids('chapter'), CHAPTER]);
+          await c.query(`UPDATE ludy_meetings.meeting_label SET label = $3 WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgId, ids('label'), EMAIL]);
+          await c.query(`UPDATE ludy_meetings.live_line SET text = $3 WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgId, ids('live'), LIVE]);
+          await c.query(`UPDATE ludy_meetings.meeting_note SET body = $3 WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgId, ids('note'), NOTE]);
+        });
         // Ids of rows the caller can read anyway, and never one of a meeting they cannot: asked for again under row security, every id is there, and none is the hidden meeting's.
         for (const actor of allowed) {
           const checked = await outcome(
@@ -332,8 +367,12 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
           const named = checked.value.ids.map((r) => r.id);
           // It finds what it should: the shared meeting's line, for the owner and for the admin alike (not a pass because it names nothing).
           expect(named, `${row.sig} finds the shared meeting's line for ${actor.name}`).toContain(freshLine);
-          // And nothing of the hidden meeting: not its meeting row (title), its line, its draft result or its draft item.
-          for (const hidden of [meetingId, segmentId, resultId, itemId]) expect(named, `${row.sig} names a row of the hidden meeting for ${actor.name}`).not.toContain(hidden);
+          // The chapter and the label of the shared meeting are rows they read (kinds 6 and 7), and the readability check above found them under row security.
+          for (const readable of [extra.shared.chapter, extra.shared.label]) expect(named, `${row.sig} finds a chapter or a label of the shared meeting for ${actor.name}`).toContain(readable);
+          // The recorder's live line and rough note are theirs alone (kinds 8 and 5, stage draft): not named to an owner or an admin even on a meeting they read.
+          for (const recorderOnly of [extra.shared.live, extra.shared.note]) expect(named, `${row.sig} names the recorder's own live line or note for ${actor.name}`).not.toContain(recorderOnly);
+          // And nothing of the hidden meeting: not its meeting row (title), its line, its draft result or its draft item, nor its chapter, label, live line or note.
+          for (const hidden of [meetingId, segmentId, resultId, itemId, ...Object.values(extra.hidden)]) expect(named, `${row.sig} names a row of the hidden meeting for ${actor.name}`).not.toContain(hidden);
         }
       }
     }
