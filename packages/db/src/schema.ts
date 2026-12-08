@@ -428,7 +428,13 @@ export const USAGE_DEFERRAL_METRICS = [...USAGE_METRICS, 'ai_budget'] as const;
 export type UsageDeferralMetric = (typeof USAGE_DEFERRAL_METRICS)[number];
 export const USAGE_DEFERRAL_SUBJECTS = ['inbound_email', 'file'] as const;
 export type UsageDeferralSubject = (typeof USAGE_DEFERRAL_SUBJECTS)[number];
-export type OrgUsageTable = Refine<G.KernelOrgUsageTable, { metric: UsageMetric }>;
+// The bytes members upload themselves (#7253): counted in the same table and window, checked by kernel.file.upload.admit before
+// the blob is written. Apart from USAGE_METRICS: the worker's deferral and mail machinery never sees it.
+export const UPLOAD_USAGE_METRIC = 'upload_bytes' as const;
+// The metrics the table's CHECK allows: the ones the worker defers and mails on, and the upload bytes, which only refuse (#7253).
+export const ORG_USAGE_METRICS = [...USAGE_METRICS, UPLOAD_USAGE_METRIC] as const;
+export type OrgUsageMetric = (typeof ORG_USAGE_METRICS)[number];
+export type OrgUsageTable = Refine<G.KernelOrgUsageTable, { metric: OrgUsageMetric }>;
 export type UsageDeferralTable = Refine<G.KernelUsageDeferralTable, { metric: UsageDeferralMetric; subject_type: UsageDeferralSubject }>;
 
 export const AGENT_WAKEUP_STATUSES = ['pending', 'claimed', 'done'] as const;
@@ -626,8 +632,12 @@ export type HouseholdRuleStatus = (typeof HOUSEHOLD_RULE_STATUSES)[number];
 export type HouseholdExpenseGroup = (typeof HOUSEHOLD_EXPENSE_GROUPS)[number];
 export type HouseholdBook = (typeof HOUSEHOLD_BOOKS)[number];
 export type HouseholdReturnForm = (typeof HOUSEHOLD_RETURN_FORMS)[number];
-export const STOCK_MOVE_SOURCES = ['document_line', 'manual', 'reversal', 'order_line', 'count', 'crm_order_line', 'sale_return'] as const;
+export const STOCK_MOVE_SOURCES = ['document_line', 'manual', 'reversal', 'order_line', 'count', 'crm_order_line', 'sale_return', 'transfer'] as const;
 export type StockMoveSource = (typeof STOCK_MOVE_SOURCES)[number];
+export const STOCK_TRANSFER_STATUSES = ['draft', 'confirmed', 'cancelled'] as const;
+export type StockTransferStatus = (typeof STOCK_TRANSFER_STATUSES)[number];
+export const STOCK_TRANSFER_SIDES = ['out', 'in'] as const;
+export type StockTransferSide = (typeof STOCK_TRANSFER_SIDES)[number];
 export type StockItemTable = Refine<
   G.FinanceStockItemTable,
   { kind: ColumnType<StockItemKind, StockItemKind | undefined, G.NotGranted>; trade: Generated<StockTrade>; legal_entity_id: LegalEntityColumn },
@@ -679,10 +689,21 @@ export type StockMoveTable = Refine<
     source_type: ColumnType<StockMoveSource, StockMoveSource, G.NotGranted>;
     order_move: ColumnType<StockOrderMove | null, StockOrderMove | null | undefined, G.NotGranted>;
     warehouse_id: ColumnType<string | null, string | null | undefined, G.NotGranted>;
+    transfer_line_id: ColumnType<string | null, string | null | undefined, G.NotGranted>;
+    transfer_side: ColumnType<StockTransferSide | null, StockTransferSide | null | undefined, G.NotGranted>;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
 >;
+export type StockTransferTable = Refine<
+  G.FinanceStockTransferTable,
+  {
+    status: ColumnType<StockTransferStatus, StockTransferStatus | undefined, StockTransferStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type StockTransferLineTable = Refine<G.FinanceStockTransferLineTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 export type StockWarehouseTable = Refine<G.FinanceStockWarehouseTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 // The close of a month of stock (#2513, #7039): a closed month, what it held of each item, its remaining FIFO layers, and per-entity fiscal-year costing policy.
 export const STOCK_COSTING_METHODS = ['monthly_weighted_average', 'moving_average', 'fifo'] as const;
@@ -853,6 +874,34 @@ export type MarketplaceConnectionTable = Refine<
     last_poll_state: MarketplacePollState | null;
     last_income_poll_state: MarketplacePollState | null;
     authorize_state: MarketplaceAuthorizeState | null;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+// Marketplace stock write-back (#7360, Build 14e-1, Refs #2525): per-connection SKU listing mapping, digest-bound push batch header, and per-listing push item rows.
+export const MARKETPLACE_STOCK_PUSH_BATCH_STATUSES = ['queued', 'running', 'completed', 'partial', 'failed'] as const;
+export type MarketplaceStockPushBatchStatus = (typeof MARKETPLACE_STOCK_PUSH_BATCH_STATUSES)[number];
+export const MARKETPLACE_STOCK_PUSH_ITEM_STATUSES = ['queued', 'sending', 'succeeded', 'failed', 'ambiguous'] as const;
+export type MarketplaceStockPushItemStatus = (typeof MARKETPLACE_STOCK_PUSH_ITEM_STATUSES)[number];
+export type MarketplaceStockListingTable = Refine<
+  G.FinanceMarketplaceStockListingTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type MarketplaceStockPushBatchTable = Refine<
+  G.FinanceMarketplaceStockPushBatchTable,
+  {
+    status: Generated<MarketplaceStockPushBatchStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type MarketplaceStockPushItemTable = Refine<
+  G.FinanceMarketplaceStockPushItemTable,
+  {
+    status: Generated<MarketplaceStockPushItemStatus>;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
@@ -1735,6 +1784,24 @@ export type HrBhxhC12ReconcileTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_CHAT_CHANNEL_KINDS = ['telegram', 'slack'] as const;
+export type HrChatChannelKind = (typeof HR_CHAT_CHANNEL_KINDS)[number];
+export type HrChatChannelTable = Refine<
+  G.HrChatChannelTable,
+  { kind: HrChatChannelKind }
+>;
+export const HR_CHAT_DELIVERY_STATUSES = ['queued', 'sending', 'sent', 'failed', 'skipped', 'ambiguous'] as const;
+export type HrChatDeliveryStatus = (typeof HR_CHAT_DELIVERY_STATUSES)[number];
+export type HrChatDeliveryTable = Refine<
+  G.HrChatDeliveryTable,
+  { status: Generated<HrChatDeliveryStatus> }
+>;
+export const HR_MEMBER_CHAT_LINK_KINDS = ['telegram'] as const;
+export type HrMemberChatLinkKind = (typeof HR_MEMBER_CHAT_LINK_KINDS)[number];
+export type HrMemberChatLinkTable = Refine<
+  G.HrMemberChatLinkTable,
+  { kind: HrMemberChatLinkKind }
+>;
 export type HrWorkplaceGeofenceTable = Refine<
   G.HrWorkplaceGeofenceTable,
   {
@@ -2374,6 +2441,9 @@ export const PROJECT_AUTOMATION_TRIGGER_EVENTS = [
   'task.overdue',
   'meeting.minutes_published',
   'meeting.action_item_overdue',
+  'goal.health_changed',
+  'cycle.started',
+  'milestone.completed',
 ] as const;
 export type ProjectAutomationTriggerEvent = (typeof PROJECT_AUTOMATION_TRIGGER_EVENTS)[number];
 
@@ -2538,8 +2608,14 @@ export type ProjectLabelColorToken = (typeof PROJECT_LABEL_COLOR_TOKENS)[number]
 export const PROJECT_GOAL_STATUSES = ['draft', 'active', 'at_risk', 'achieved', 'archived'] as const;
 export type ProjectGoalStatus = (typeof PROJECT_GOAL_STATUSES)[number];
 
-export const PROJECT_GOAL_PROGRESS_MODES = ['auto_tasks', 'auto_milestones', 'manual'] as const;
+export const PROJECT_GOAL_PROGRESS_MODES = ['auto_tasks', 'auto_milestones', 'auto_children', 'metric', 'manual'] as const;
 export type ProjectGoalProgressMode = (typeof PROJECT_GOAL_PROGRESS_MODES)[number];
+
+export const PROJECT_GOAL_HEALTHS = ['on_track', 'at_risk', 'off_track'] as const;
+export type ProjectGoalHealth = (typeof PROJECT_GOAL_HEALTHS)[number];
+
+export const PROJECT_GOAL_METRIC_TYPES = ['percent', 'number', 'currency'] as const;
+export type ProjectGoalMetricType = (typeof PROJECT_GOAL_METRIC_TYPES)[number];
 
 export const PROJECT_MILESTONE_STATUSES = ['open', 'completed', 'archived'] as const;
 export type ProjectMilestoneStatus = (typeof PROJECT_MILESTONE_STATUSES)[number];
@@ -2571,6 +2647,8 @@ export type ProjectsProjectGoalTable = Refine<
   {
     status: Generated<ProjectGoalStatus>;
     progress_mode: Generated<ProjectGoalProgressMode>;
+    health: Generated<ProjectGoalHealth>;
+    metric_type: Generated<ProjectGoalMetricType>;
   }
 >;
 
@@ -2832,6 +2910,16 @@ export type SignEnvelopeTable = Refine<
   }
 >;
 
+export const SIGN_FOLDER_COLORS = ['slate', 'violet', 'blue', 'emerald', 'amber', 'rose'] as const;
+export type SignFolderColor = (typeof SIGN_FOLDER_COLORS)[number];
+
+export type SignFolderTable = Refine<
+  G.SignFolderTable,
+  {
+    color: SignFolderColor | null;
+  }
+>;
+
 export type SignEnvelopeApprovalStepTable = Refine<
   G.SignEnvelopeApprovalStepTable,
   {
@@ -3015,6 +3103,8 @@ type Refined = Tables<{
   'ludy_hr.candidate': HrCandidateTable;
   'ludy_hr.candidate_email_delivery': HrCandidateEmailDeliveryTable;
   'ludy_hr.candidate_stage_transition': HrCandidateStageTransitionTable;
+  'ludy_hr.chat_channel': HrChatChannelTable;
+  'ludy_hr.chat_delivery': HrChatDeliveryTable;
   'ludy_hr.comp_off_entry': HrCompOffEntryTable;
   'ludy_hr.contract_addendum': HrContractAddendumTable;
   'ludy_hr.department': HrDepartmentTable;
@@ -3032,6 +3122,7 @@ type Refined = Tables<{
   'ludy_hr.kpi_commission_entry': HrKpiCommissionEntryTable;
   'ludy_hr.leave_carryover_entry': HrLeaveCarryoverEntryTable;
   'ludy_hr.leave_request': HrLeaveRequestTable;
+  'ludy_hr.member_chat_link': HrMemberChatLinkTable;
   'ludy_hr.offboarding_task': HrOffboardingTaskTable;
   'ludy_hr.okr_key_result': HrOkrKeyResultTable;
   'ludy_hr.okr_objective': HrOkrObjectiveTable;
@@ -3121,9 +3212,12 @@ type Refined = Tables<{
   'ludy_sign.envelope_comment': SignEnvelopeCommentTable;
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
   'ludy_sign.envelope_document': SignEnvelopeDocumentTable;
+  'ludy_sign.envelope_folder': G.SignEnvelopeFolderTable;
   'ludy_sign.envelope_obligation': SignEnvelopeObligationTable;
   'ludy_sign.envelope_page_text': SignEnvelopePageTextTable;
+  'ludy_sign.envelope_star': G.SignEnvelopeStarTable;
   'ludy_sign.field': SignFieldTable;
+  'ludy_sign.folder': SignFolderTable;
   'ludy_sign.kyc_check': SignKycCheckTable;
   'ludy_sign.member_signature': SignMemberSignatureTable;
   'ludy_sign.org_stamp': SignOrgStampTable;
@@ -3212,6 +3306,9 @@ type Refined = Tables<{
   'ludy_finance.marketplace_column_check': MarketplaceColumnCheckTable;
   'ludy_finance.marketplace_column_profile': MarketplaceColumnProfileTable;
   'ludy_finance.marketplace_connection': MarketplaceConnectionTable;
+  'ludy_finance.marketplace_stock_listing': MarketplaceStockListingTable;
+  'ludy_finance.marketplace_stock_push_batch': MarketplaceStockPushBatchTable;
+  'ludy_finance.marketplace_stock_push_item': MarketplaceStockPushItemTable;
   'ludy_finance.misa_amis_connection': MisaAmisConnectionTable;
   'ludy_finance.misa_amis_match': MisaAmisMatchTable;
   'ludy_finance.misa_amis_match_check': MisaAmisMatchCheckTable;
@@ -3239,6 +3336,8 @@ type Refined = Tables<{
   'ludy_finance.stock_period': StockPeriodTable;
   'ludy_finance.stock_period_item': StockPeriodItemTable;
   'ludy_finance.stock_period_layer': StockPeriodLayerTable;
+  'ludy_finance.stock_transfer': StockTransferTable;
+  'ludy_finance.stock_transfer_line': StockTransferLineTable;
   'ludy_finance.stock_warehouse': StockWarehouseTable;
   'ludy_finance.supplier_bank_account': SupplierBankAccountTable;
   'ludy_finance.supplier_bank_account_change': SupplierBankAccountChangeTable;

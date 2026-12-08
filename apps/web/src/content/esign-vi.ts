@@ -28,7 +28,7 @@ export const esignVi = {
       { name: 'Chọn mẫu hoặc tải tệp', body: 'Dùng 6 mẫu SME Việt Nam cài 1 chạm hoặc tải PDF/Word (.docx).', outcome: 'Hồ sơ sẵn sàng', tone: 'neutral' as const },
       { name: 'Đặt ô ký và duyệt', body: 'Đặt chữ ký, dấu đỏ, công thức VAT và rà sổ tay trước khi gửi.', outcome: 'Sẵn sàng gửi', tone: 'accent' as const },
       { name: 'Gửi qua Zalo hoặc QR', body: 'Gửi đơn hay theo lô; khách ký ngay trên điện thoại không cần tài khoản.', outcome: 'Đã gửi ký', tone: 'ok' as const },
-      { name: 'Niêm phong & thu cọc', body: 'Khoá cứng SHA-256, hiện VietQR nhận cọc sau ký và lưu kho.', outcome: 'Niêm phong xong', tone: 'ok' as const },
+      { name: 'Niêm phong & thu cọc', body: 'Khoá SHA-256, hiện VietQR nhận cọc, xếp thư mục, gắn sao và lưu kho.', outcome: 'Niêm phong xong', tone: 'ok' as const },
     ],
   },
   groups: {
@@ -55,11 +55,11 @@ export const esignVi = {
       },
       {
         id: 'ky-qua-zalo-truc-tiep-va-tai-quay',
-        title: 'Ký di động, QR tại quầy & chụp CCCD',
-        lead: 'Khách mở link Zalo hoặc quét QR tại quầy là ký ngay, không tài khoản hay CAPTCHA.',
+        title: 'Ký dẫn đường, form 2 bước & QR quầy',
+        lead: 'Dẫn từng ô ký trên máy tính và di động, mở link điền form 2 bước không cần tài khoản.',
         points: [
-          'Gắn logo, màu thương hiệu riêng lên trang ký và bật QR tại quầy 1 chạm',
-          'Chụp ảnh CCCD bằng camera sau tự xoá GPS, hỗ trợ OTP email và gia hạn 1 chạm',
+          'Link trực tiếp điền form 2 bước, kiểm tra SĐT/CCCD/MST tức thì và QR tại quầy',
+          'Ký dẫn đường, logo thương hiệu riêng, chụp CCCD xoá GPS và OTP email',
         ],
       },
       {
@@ -68,16 +68,16 @@ export const esignVi = {
         lead: 'Mỗi hợp đồng hoàn tất có chứng chỉ chống sửa đổi và gói ZIP cho kế toán.',
         points: [
           'Khoá cứng chữ ký, dấu đỏ kèm trang Chứng nhận SHA-256 và nhật ký nối chuỗi',
-          'Đối chiếu ảnh CCCD/MST (tự che ********XXXX) và xuất ZIP kiểm toán theo quý',
+          'Đối chiếu CCCD/MST (che ********XXXX), xếp thư mục gắn sao và xuất ZIP quý',
         ],
       },
       {
         id: 'theo-doi-gia-han-va-vy',
-        title: 'Sổ tay rà rủi ro, gia hạn 1 chạm & kho',
-        lead: 'Rà điều khoản trước khi gửi, nối gia hạn nhanh và tìm lại hợp đồng trong vài giây.',
+        title: 'Radar gia hạn, cọc VietQR & sổ tay SME',
+        lead: `Theo dõi hạn gia hạn, nghĩa vụ và cọc VietQR kèm tóm tắt 3 dòng từ ${N.gm}, tắt AI vẫn chạy.`,
         points: [
-          'Sổ tay 6 quy tắc SME (trần phạt 8% Điều 301) kèm câu sửa gợi ý chép 1 chạm',
-          'Tạo gia hạn, phụ lục 1 chạm, tự gỡ cảnh báo cũ và tìm toàn văn theo quyền đọc',
+          `Radar gia hạn, nghĩa vụ & cọc VietQR, nhắc copy sẵn và tóm tắt 3 dòng từ ${N.gm}`,
+          'Sổ tay 6 quy tắc SME (trần phạt 8% Điều 301), nối gia hạn và phụ lục 1 chạm',
         ],
       },
       {
@@ -111,8 +111,8 @@ export const esignVi = {
     lead: `${N.gm} là đồng nghiệp AI điều phối trên Ludy, chạy trong ngân sách khi bạn yêu cầu. Tắt AI vẫn chạy đủ 100% luồng cốt lõi.`,
     doesTitle: `${N.gm} làm`,
     does: [
-      'Gợi ý ô ký, điền sẵn mẫu từ mô tả ngắn và kiểm tra danh sách gửi theo lô',
-      'Rà rủi ro theo sổ tay 6 quy tắc SME, gợi ý câu sửa và trích mốc gia hạn',
+      'Gợi ý ô ký, gợi ý thư mục tự động và rà thông tin khách điền trên form 2 bước',
+      'Rà rủi ro theo sổ tay 6 quy tắc SME, gợi ý câu sửa và tóm tắt 3 dòng gia hạn, cọc',
       'Đọc ảnh CCCD (đã che số) hỗ trợ KYC và trả lời kho hợp đồng kèm số trang',
     ],
     doesNotTitle: `${N.gm} không làm`,
@@ -246,9 +246,9 @@ export const esignVi = {
       nodes: ['Đã ký', 'Niêm phong', 'ZIP quý'],
     },
     obligationsAndPlaybook: {
-      title: 'Gia hạn 1 chạm & Rà điều khoản',
-      sub: 'Sổ tay 6 quy tắc SME',
-      milestones: ['Đã ký', 'Nhắc 30 ngày', 'Gia hạn 1 chạm'],
+      title: 'Radar gia hạn, cọc VietQR & rà rủi ro',
+      sub: `Tóm tắt 3 dòng ${N.gm} · Sổ tay 6 quy tắc`,
+      milestones: ['Radar hạn & cọc', 'Nhắc copy sẵn', 'Gia hạn 1 chạm'],
       diffOld: 'Phạt 12%',
       diffNew: 'Phạt ≤ 8%',
       lineageCode: '2026 -> 2027',
@@ -277,14 +277,14 @@ export const esignVi = {
     ],
     rows: [
       { id: 'self-host-licensing', label: 'Tự cài đặt & thương hiệu riêng', values: ['AGPL-3.0, 0 phí ghế, logo riêng', 'Bản CE tự cài; logo trả phí', 'Chỉ SaaS đóng, phí theo năm', 'SaaS năm + gói lượt ký & CA'] },
-      { id: 'zalo-qr-handoff', label: 'Zalo OA, QR tại quầy & di động', values: ['Zalo OA 3 chế độ + QR 1 chạm', 'Chỉ email và link trực tiếp', 'Email/SMS, không Zalo OA', 'Email, SMS và Zalo ZNS trả phí'] },
+      { id: 'zalo-qr-handoff', label: 'Zalo OA, ký dẫn đường & form 2 bước', values: ['Zalo OA, ký dẫn đường, form 2 bước & QR', 'Chỉ email và link trực tiếp', 'Email/SMS, không Zalo OA', 'Email, SMS và Zalo ZNS trả phí'] },
       { id: 'docx-multi-doc', label: 'Word (.docx), gửi lô & VAT', values: ['Word gốc, gửi lô & công thức VAT', 'LibreOffice; chưa gửi lô/VAT', 'Đủ tính năng ở gói Pro/IAM', 'Word & ký lô; chưa có VAT'] },
       { id: 'post-sign-vietqr', label: 'Đặt cọc VietQR & kế toán', values: ['VietQR 36 ngân hàng + nháp hoá đơn', 'Không hỗ trợ thu tiền/VietQR', 'Thẻ/ACH gói cao, không VietQR', 'Tách riêng sang AMIS Kế toán'] },
       { id: 'vn-signatures-kyc', label: 'Ký nháy, con dấu đỏ & CCCD', values: ['Ký nháy 1 chạm, dấu đỏ, CCCD', 'Ký nháy tay, không kiểm KYC', 'Dấu gói cao, không kiểm CCCD', 'Ký nháy, dấu đỏ & eKYC CCCD'] },
       { id: 'public-ca-decree-337', label: 'Chữ ký số công cộng VN (CA)', values: ['Sandbox PAdES; CA sắp mở', 'X.509 chung, không CA VN', 'CA quốc tế, không Bộ Nội vụ', 'Tích hợp sẵn MISA eSign CA'] },
       { id: 'ai-coworker-parity', label: 'Đồng nghiệp AI & tắt AI', values: [`${N.gm} theo ngân sách; tắt AI đủ`, 'AI giới hạn, không sổ tay VN', 'Iris AI gói IAM, không tắt AI', 'Trình ký mẫu, chưa kèm AI'] },
-      { id: 'renewal-addendum-chain', label: 'So sánh bản sửa & gia hạn', values: ['So sánh từ, Hỏi Đáp & gia hạn', 'Hồ sơ rời, không so sánh sửa', 'Gia hạn ở gói IAM cao cấp', 'Có phụ lục, không so sánh từ'] },
-      { id: 'audit-dossier-zip', label: 'Kho tra cứu & ZIP kiểm toán', values: ['Tìm từng trang & ZIP quý', 'Tìm tiêu đề và tải PDF lẻ', 'Tìm AI & xuất lô ở gói cao', 'Tra cứu trạng thái trên AMIS'] },
+      { id: 'renewal-addendum-chain', label: 'Radar gia hạn, cọc & so sánh sửa', values: ['Radar gia hạn/cọc, tóm tắt 3 dòng & sửa', 'Hồ sơ rời, không so sánh sửa', 'Gia hạn ở gói IAM cao cấp', 'Có phụ lục, không so sánh từ'] },
+      { id: 'audit-dossier-zip', label: 'Thư mục, gắn sao & ZIP kiểm toán', values: ['Thư mục, gắn sao, tìm trang & ZIP quý', 'Tìm tiêu đề và tải PDF lẻ', 'Tìm AI & xuất lô ở gói cao', 'Tra cứu trạng thái trên AMIS'] },
     ],
     note: 'Đối chiếu tính năng đang chạy trên Ludy eSign và tài liệu công khai tháng 12/2026. CA công cộng nằm ở mục Sắp ra mắt.',
   },

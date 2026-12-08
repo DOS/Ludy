@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -261,6 +261,38 @@ suite('the series nudge (#3542)', () => {
     expect(await notices('lan')).toHaveLength(1);
   });
 
+  it('keys a nudge by the same Vietnam day in the command and in the definer, on both sides of Vietnam midnight (17:00 UTC) and of a month and a year (#7450)', async () => {
+    // The definer leaves out a nudge already told by rebuilding the notice's key in SQL, and the command writes that key in code: if the two named a different day around midnight, a nudge would be told twice or never.
+    // The definer cannot be asked at a chosen hour (it reads the database clock), so the two spellings of the day are held side by side at the instants that matter.
+    const instants: Array<[string, string]> = [
+      ['2026-12-08T16:59:59.999Z', '2026-12-08'],
+      ['2026-12-08T17:00:00.000Z', '2026-12-09'],
+      ['2026-12-08T17:00:00.001Z', '2026-12-09'],
+      ['2026-12-31T16:59:59.999Z', '2026-12-31'],
+      ['2026-12-31T17:00:00.000Z', '2027-01-01'],
+      ['2027-02-28T17:00:00.000Z', '2027-03-01'],
+      ['2028-02-28T17:00:00.000Z', '2028-02-29'],
+    ];
+    for (const [at, day] of instants) {
+      const { rows } = await sqlAdmin<{ day: string }>(`SELECT pg_catalog.to_char($1::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS day`, [at]);
+      expect(rows[0]?.day, `SQL day of ${at}`).toBe(day);
+      expect(vnDay(new Date(at)), `code day of ${at}`).toBe(day);
+    }
+    // And on real data, at whatever hour this runs: the key the command wrote is the one the definer rebuilds from the event's start.
+    const series = randomUUID();
+    const earlier = await meeting(-300, ['lan'], series);
+    await item(earlier, 'Việc mở', { task: 'todo' });
+    await calendarEvent('lan', 15, series, { startsAt: sameVnDayStartsAt() });
+    expect(await sweep()).toMatchObject({ found: 1, sent: 1 });
+    const { rows: told } = await sqlAdmin<{ n: string }>(
+      `SELECT count(*)::text AS n FROM ludy_kernel.notification n
+         JOIN ludy_meetings.calendar_agenda a ON a.org_id = n.org_id AND a.user_id = n.user_id
+        WHERE n.org_id = $1 AND n.dedupe_key = 'series:' || a.series_id::text || ':' || pg_catalog.to_char(a.starts_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')`,
+      [orgId],
+    );
+    expect(told[0]?.n).toBe('1');
+  });
+
   it('does not nudge from a calendar that is no longer connected or for an org that turned Meetings off', async () => {
     const series = randomUUID();
     const earlier = await meeting(-300, ['lan', 'nam'], series);
@@ -301,5 +333,115 @@ suite('the series nudge (#3542)', () => {
     // A person cannot run it, nor read what the sweep reads.
     expect(await refuses(appRuntime.execute('meetings.series.nudge', args, { actor: { type: 'user', userId: users.lan as string, aal: 'aal1' }, orgId }))).toMatch(/FORBIDDEN|ACCESS|NOT_ALLOWED/);
     await expect((pools[0] as pg.Pool).query('SELECT * FROM ludy_meetings.series_nudges_due(10)')).rejects.toThrow(/permission denied/);
+  });
+
+  // #7450: the branches of the definer's previous-meeting rule and of its calendar and text-period clauses that no other test would catch if they were removed.
+  it('nudges the recorder of the previous meeting too, though they have no reader row', async () => {
+    const series = randomUUID();
+    // `meeting` is recorded by `rec` and given no readers here: only the recorder branch (`m.recorder_user_id = u.user_id`) can find it for them.
+    const earlier = await meeting(-300, [], series);
+    await item(earlier, 'Việc của người ghi', { task: 'todo', parsed: 'rec' });
+    await calendarEvent('rec', 15, series);
+    expect(await sweep()).toEqual({ found: 1, sent: 1, failures: 0 });
+    const got = await notices('rec');
+    expect(got).toHaveLength(1);
+    expect(got[0]).toMatchObject({ subject_id: earlier, detail: { count: '1' } });
+  });
+
+  it('does not nudge from a calendar the member switched off (read_events), and does again when it is switched on', async () => {
+    const series = randomUUID();
+    const earlier = await meeting(-300, ['lan'], series);
+    await item(earlier, 'Việc mở', { task: 'todo' });
+    const connectionId = await calendarEvent('lan', 15, series);
+    await sqlAdmin('UPDATE ludy_kernel.calendar_connection SET read_events = false WHERE org_id = $1 AND id = $2', [orgId, connectionId]);
+    expect(await sweep()).toEqual({ found: 0, sent: 0, failures: 0 });
+    expect(await notices()).toHaveLength(0);
+    await sqlAdmin('UPDATE ludy_kernel.calendar_connection SET read_events = true WHERE org_id = $1 AND id = $2', [orgId, connectionId]);
+    expect(await sweep()).toEqual({ found: 1, sent: 1, failures: 0 });
+  });
+
+  it('does not nudge about a previous meeting whose text period has ended, though the nightly purge has not run', async () => {
+    const series = randomUUID();
+    const earlier = await meeting(-300, ['lan'], series);
+    await item(earlier, 'Việc mở', { task: 'todo' });
+    await calendarEvent('lan', 15, series);
+    await sqlAdmin('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 2 WHERE org_id = $1 AND id = $2', [orgId, earlier]);
+    expect(await sweep()).toEqual({ found: 0, sent: 0, failures: 0 });
+    expect(await notices()).toHaveLength(0);
+    // The same meeting with its period still running is nudged: the date was the only difference.
+    await sqlAdmin('UPDATE ludy_meetings.meeting SET text_retention_date = current_date + 5 WHERE org_id = $1 AND id = $2', [orgId, earlier]);
+    expect(await sweep()).toEqual({ found: 1, sent: 1, failures: 0 });
+  });
+
+  it('goes on with the other members when the command fails for one: the failure is counted, the rest are told', async () => {
+    const series = randomUUID();
+    const earlier = await meeting(-300, ['lan', 'nam', 'other'], series);
+    for (const who of ['lan', 'nam', 'other']) {
+      await item(earlier, `Việc của ${who}`, { task: 'todo', parsed: who });
+      await calendarEvent(who, 15, series);
+    }
+    // The worker's runtime, but the nudge command of Lan always fails (and its one retry too).
+    const failing = new Proxy(worker, {
+      get(target, prop) {
+        if (prop === 'execute') {
+          return (name: string, input?: { userId?: string }, options?: unknown) =>
+            name === 'meetings.series.nudge' && input?.userId === users.lan ? Promise.reject(new Error('boom')) : (target.execute.bind(target) as unknown as (...args: unknown[]) => Promise<unknown>)(name, input, options);
+        }
+        const value = Reflect.get(target, prop, target) as unknown;
+        return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      expect(await runMeetingsSeriesNudgeSweep({ runtime: failing, workerDb })).toEqual({ found: 3, sent: 2, failures: 1 });
+    } finally {
+      warn.mockRestore();
+    }
+    expect(await notices('lan')).toHaveLength(0);
+    expect(await notices('nam')).toHaveLength(1);
+    expect(await notices('other')).toHaveLength(1);
+    // The next pass, with the command working, tells Lan (nothing was written for her) and nobody twice.
+    expect(await sweep()).toEqual({ found: 1, sent: 1, failures: 0 });
+    expect(await notices()).toHaveLength(3);
+  });
+
+  // #7447: the series id has no org in it, so one person who connects the same recurring event in two orgs has the same series id in both. The definer's org filters are all that keeps the nudge of one org
+  // from reading the other's meetings: another org's previous meeting and open item must neither send a notice here nor change its count.
+  it('does not cross between two orgs that hold the same series id: only an org with its own previous meeting nudges, with its own count', async () => {
+    const series = randomUUID();
+    const other = (await createOrg(appRuntime, { type: 'user', userId: users.owner as string, aal: 'aal1' }, 'Công ty Nhắc việc khác')).orgId;
+    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [other, users.lan]);
+    // The other org holds a previous meeting of the series that Lan read, with two open items of hers.
+    const away = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date, series_id)
+       VALUES ($1, $2, 'Họp bên khác', 'vi', $4, $5, 3600, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365, $6)`,
+      [other, away, users.owner, iso(-300), iso(-240), series],
+    );
+    await sqlAdmin('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [other, randomUUID(), away, users.lan]);
+    for (const title of ['Việc bên khác một', 'Việc bên khác hai']) {
+      const taskId = randomUUID();
+      await sqlAdmin(`INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status) VALUES ($1, $2, $3, 'human', 'system', 'todo')`, [other, taskId, title]);
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds)
+         VALUES ($1, $2, $3, $4, 'Lan', $5, 'thứ sáu', 'published', 'accepted', $6, false, 10)`,
+        [other, randomUUID(), away, title, users.lan, taskId],
+      );
+    }
+    const noticesOther = async () => (await sqlAdmin('SELECT id FROM ludy_kernel.notification WHERE org_id = $1 AND kind = $2', [other, KIND])).rows;
+    // Here Lan has an event of the series within the half hour, but this org has no earlier meeting of it: nothing is sent, in either org.
+    await calendarEvent('lan', 20, series);
+    expect(await sweep()).toMatchObject({ found: 0, sent: 0, failures: 0 });
+    expect(await notices()).toHaveLength(0);
+    expect(await noticesOther()).toHaveLength(0);
+    // With its own previous meeting and one open item the nudge counts that one, never the two of the other org, and names this org's meeting.
+    const own = await meeting(-300, ['lan'], series, 'Họp bên mình');
+    await item(own, 'Việc bên mình', { task: 'todo' });
+    expect(await sweep()).toMatchObject({ found: 1, sent: 1, failures: 0 });
+    const got = await notices('lan');
+    expect(got).toHaveLength(1);
+    expect(got[0]).toMatchObject({ subject_id: own, detail: { count: '1' } });
+    expect(JSON.stringify(got[0])).not.toMatch(/khác|bên khác/);
+    expect(await noticesOther()).toHaveLength(0);
   });
 });

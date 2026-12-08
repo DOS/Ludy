@@ -133,6 +133,30 @@ describe('FollowupForm', () => {
     expect(enabledHtml).not.toContain('data-testid="followup-review"');
   });
 
+  it('shows the minutes beside the text in both layouts, and the footer that is added when sent in the personal note (#7189)', () => {
+    const structured = form(DRAFT, 'en', { initialStyle: 'structured' });
+    const personal = form(DRAFT, 'en', { initialStyle: 'personal_note' });
+    for (const html of [structured, personal]) {
+      expect(html).toContain('data-testid="followup-facts"');
+      expect(html).toContain('Chốt báo giá tuần này.');
+      expect(html).toContain('Giữ giá cũ');
+      expect(html).toContain('Gửi báo giá');
+      expect(html).toContain('thứ sáu');
+    }
+    // The structured mail repeats the facts, the personal note does not: each panel says which, and only the personal note shows the footer the mail gets.
+    expect(structured).toContain(en.meetings.followup.factsNote);
+    expect(structured).not.toContain(en.meetings.followup.factsCompare);
+    expect(personal).toContain(en.meetings.followup.factsCompare);
+    expect(personal).not.toContain(en.meetings.followup.factsNote);
+    expect(personal).toContain('data-testid="followup-footer"');
+    expect(personal).toContain('Thư này được gửi qua Ludy bởi người tổ chức cuộc họp.');
+    expect(structured).not.toContain('data-testid="followup-footer"');
+    // The footer is in the language of the mail, not of the screen.
+    const english = form({ ...DRAFT, lang: 'en' }, 'vi', { initialStyle: 'personal_note' });
+    expect(english).toContain('This message was sent through Ludy by the person who recorded the meeting.');
+    expect(english).not.toContain('Thư này được gửi qua');
+  });
+
   it('is in Vietnamese when asked, and both languages carry every key of the dialog', () => {
     expect(form(DRAFT, 'vi')).toContain(viMessages.meetings.followup.note);
     expect(Object.keys(en.meetings.followup).sort()).toEqual(Object.keys(viMessages.meetings.followup).sort());

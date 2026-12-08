@@ -4,7 +4,8 @@
 // what survives. A speaker is whoever the transcript says (the label or attendee name already on its lines), matched exactly and written back as the transcript spells it: the model never names a person.
 // A line is dropped, never repaired or moved to someone else, when its speaker is not one of the transcript's, its second is not the whole start second of a real line spoken by that same speaker, its
 // kind is not a commitment or a decision, or its text is empty after cleaning, longer than 200 characters, carries a link, an email address, a phone number, a run of 8 or more digits or a figure the
-// cited transcript line does not say, or repeats an earlier line of that speaker. The answer has no field for talk time, tone or any judgment of a person. Nothing here reads a database, names a table or command,
+// cited transcript line does not say, names a person the cited line and the speaker's own label do not hold, says a number in words or a weekday or relative date that cited line does not say (#7377, #7378), a commitment that the cited line reads as a refusal, a question, a condition or another speaker's task (#7384),
+// or repeats an earlier line of that speaker. The answer has no field for talk time, tone or any judgment of a person. Nothing here reads a database, names a table or command,
 // or persists anything (the boundary test pins that); the lines go back to the recorder's browser as plain text and are not stored.
 import {
   hasAutonomousActionDirective,
@@ -14,7 +15,13 @@ import {
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { foldTitleText } from './meeting-chapters.ts';
+import { nameGuard } from '../added-names.ts';
+import { swappedDateGuard } from '../meeting-translation-dates.ts';
+import { swappedAmountGuard } from './translation-amounts.ts';
+import { negationFlippedAgainst } from '../translation-negation.ts';
+import { commitmentNotTheirs } from './commitment-ownership.ts';
 import type { BoundPorts } from './ports.ts';
+import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
 
@@ -73,6 +80,10 @@ export interface MeetingCommitmentsResult {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const wholeSecond = (seconds: number): number => Math.max(0, Math.floor(seconds));
+// Whether a line of text names a person, says a number in words or says a weekday or relative date that the line it cites (the speaker's own words at that second) does not say. A name is read with the checks
+// of the other Vy cards (nameGuard with the marks folded, as meeting-ask does), against that line and the speaker's own label; the number words and day words are the shared ones of meeting-grounding.
+const addsUnsaid = (cited: string, label: string, text: string): boolean =>
+  nameGuard([cited, label], { prose: true, foldMarks: true })(text) || !numberWordsGrounded(text, cited) || !dayWordsGrounded(text, cited);
 // A label as the transcript text writes it (transcriptLines folds spaces and keeps 80 characters): the form a speaker is matched in.
 const labelOf = (value: string): string => value.replace(/\s+/g, ' ').trim().slice(0, 80);
 
@@ -97,6 +108,8 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
   // Who speaks which whole second, and the order speakers first appear in. A speaker's lines are only those that rest on a second this very speaker has, and a figure in a line must be one that
   // very transcript line says (the line the reader opens), not one said anywhere in the meeting.
   const secondsOf = new Map<string, Map<number, Set<string>>>();
+  // The words that very line says, for the polarity check (#7179).
+  const wordsOf = new Map<string, Map<number, string>>();
   for (const s of segments) {
     const label = labelOf(s.speakerLabel);
     if (label === '') continue;
@@ -106,8 +119,16 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
     for (const n of numbersIn(s.text)) figures.add(n);
     bySecond.set(second, figures);
     secondsOf.set(label, bySecond);
+    const said = wordsOf.get(label) ?? new Map<number, string>();
+    said.set(second, [said.get(second), s.text].filter((part) => part !== undefined).join(' '));
+    wordsOf.set(label, said);
   }
   const transcriptHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n'));
+  // A date with day and month swapped, or a weekday nobody said (#7180): the figures are a set per line, so "5/3" passes when the line says "3/5".
+  const swappedDate = swappedDateGuard(segments.map((s) => s.text).join('\n'));
+  // An amount that keeps the digits of one said at the cited second but changes its scale or currency ("2 triệu" kept as "2 tỷ", #7178): judged against the lines that start at that second.
+  const textAt = new Map<number, string>();
+  for (const s of segments) textAt.set(wholeSecond(s.startSeconds), `${textAt.get(wholeSecond(s.startSeconds)) ?? ''}\n${s.text}`);
   const kept = new Map<string, { lines: CommitmentLine[]; seen: Set<string> }>();
   let dropped = 0;
   const drop = () => {
@@ -143,8 +164,17 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
         hasAutonomousActionDirective(text) ||
         (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text)) ||
         text.includes('@') ||
+        swappedDate(text) ||
+        swappedAmountGuard(textAt.get(line.second as number) ?? '')(text) ||
+        // A decision that turns around the line it rests on (#7179: "chưa chốt" written as "đã chốt"); a commitment is what someone will do and may rightly come from a negated clause, so it is not asked.
+        (kind === 'decision' && negationFlippedAgainst(wordsOf.get(label)?.get(line.second as number) ?? '', text)) ||
+        // A commitment the cited speaker did not make (#7384): a refusal, a question, a condition, or another speaker's task. Dropped only when every unit of the line that says it reads that way, so "chưa gửi, mai gửi" keeps.
+        (kind === 'commitment' && commitmentNotTheirs(wordsOf.get(label)?.get(line.second as number) ?? '', text, label, [...secondsOf.keys()].filter((other) => other !== label))) ||
         /\p{Nd}{8}/u.test(text.normalize('NFKC')) ||
         numbersIn(text).some((n) => !bySecond.get(line.second as number)?.has(n)) ||
+        // What a figure comparison misses, against the very line the reader opens (#7377, #7378): a person the line does not name ("Lan nhờ anh Hùng gửi" under a line that names no Hùng), a number in words
+        // ("ba ngày" kept as "năm ngày") and a weekday or relative date ("thứ Hai" said by another speaker, "hôm nay" kept as "ngày mai"). The speaker's own label may be written, since the card is under it.
+        addsUnsaid(wordsOf.get(label)?.get(line.second as number) ?? '', label, text) ||
         into.seen.has(key) ||
         into.lines.length >= COMMITMENT_LIMITS.linesPerSpeaker
       ) {
@@ -180,6 +210,9 @@ const INSTRUCTION = (language: 'vi' | 'en'): string =>
     '"second" is the whole second of the transcript line of that same speaker the line rests on, as a number (for [1:05] it is 65). Write at most 5 lines per speaker. Leave a speaker out if they committed to nothing.',
     'Write only commitments and decisions. Never write how long or how much anyone spoke, anyone\'s tone, mood or attitude, or an opinion of a person. Use only numbers, names and dates that appear in the transcript. Never write a link, an email address or a phone number. Add nothing the transcript does not say.',
   ].join('\n');
+
+/** Whether the transcript fits what the model is sent, by the measure the run itself refuses by: the runner asks before it starts a run, so a transcript too long to send leaves no run row and no audio lock (#7382). */
+export const commitmentsTranscriptFits = (segments: readonly SummarySegment[]): boolean => new TextEncoder().encode(transcriptLines(segments)).length <= COMMITMENT_LIMITS.transcriptBytes;
 
 /** One run of the recorder's Vy over a transcript: the model is asked once, the checks above decide what is kept. */
 export async function listCommitments(input: MeetingCommitmentsInput, ports: BoundPorts): Promise<MeetingCommitmentsResult> {

@@ -30,7 +30,7 @@ import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import { DomainError, unwrapMediaKeyWithSubkey, wrapMediaKeyWithSubkey, type CredentialBroker, type MediaKind, type Runtime, type SystemActor } from '@ludy/kernel-runtime';
 import { SUBJECT_KEY_RESEAL_BATCH, type SealedCalendarCredential, type SealedChannelCredential } from '@ludy/kernel';
-import { MEETING_CHAT_PROVIDER, calendarBinding, type CalendarProvider, type ChatTarget } from '@ludy/kernel-contract';
+import { HR_CHAT_PROVIDER, MEETING_CHAT_PROVIDER, calendarBinding, type CalendarProvider, type ChatTarget } from '@ludy/kernel-contract';
 import { EMAIL_DKIM_PROVIDER } from '@ludy/mod-email';
 import { CHAT_ALERT_PROVIDER, type SealedChatAlert } from '@ludy/mod-social';
 import { caldavUrlHashFromSecret } from './caldav-url-hash.ts';
@@ -41,6 +41,7 @@ const CALENDAR_ACTOR: SystemActor = { type: 'system', component: 'kernel.calenda
 const CHAT_ACTOR: SystemActor = { type: 'system', component: 'social.chat_alert.reseal' };
 const MEDIA_ACTOR: SystemActor = { type: 'system', component: 'meetings.media_key.reseal' };
 const MINUTES_ACTOR: SystemActor = { type: 'system', component: 'meetings.chat.reseal' };
+const HR_ACTOR: SystemActor = { type: 'system', component: 'hr.chat.reseal' };
 export const RESEAL_SWEEP_MS = 10 * 60_000;
 const RESEAL_LIMIT = 200;
 const SUBJECT_ACTOR: SystemActor = { type: 'system', component: 'kernel.subject_key.reseal' };
@@ -142,6 +143,12 @@ export async function resealCredentials(deps: ResealDeps): Promise<ResealOutcome
           console.error('[credential-reseal] minutes channel pass', error instanceof Error ? error.name : typeof error);
         });
       }
+      const hr = deps.runtime.installed('hr');
+      if (hr) {
+        await resealHrChatChannels(deps, db, current, outcome).catch((error: unknown) => {
+          console.error('[credential-reseal] hr chat channel pass', error instanceof Error ? error.name : typeof error);
+        });
+      }
       const { rows: counts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_kernel.credential_key_counts()`.execute(db);
       const { rows: calendarCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_kernel.calendar_credential_key_counts()`.execute(db);
       // Counted whatever is installed: the tables exist with Social left out too (ADR-0031), and a target left under the
@@ -149,6 +156,7 @@ export async function resealCredentials(deps: ResealDeps): Promise<ResealOutcome
       const { rows: chatCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_social.chat_alert_target_key_counts()`.execute(db);
       const { rows: mediaCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_meetings.media_key_counts()`.execute(db);
       const { rows: minutesCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_meetings.chat_target_key_counts()`.execute(db);
+      const { rows: hrChatCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_hr.chat_target_key_counts()`.execute(db);
       const { rows: dkimCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_email.dkim_key_key_counts()`.execute(db);
       const openable = openableKeysOf(deps.broker);
       const unopenable = new Map<string, UnopenableKey>();
@@ -198,6 +206,13 @@ export async function resealCredentials(deps: ResealDeps): Promise<ResealOutcome
         else outcome.leftWaiting += Number(c.active);
         outcome.leftInactive += Number(c.inactive);
         lost(c.key_id, email ? Number(c.active) : 0, email ? 0 : Number(c.active));
+      }
+      for (const c of hrChatCounts) {
+        if (c.key_id === current) continue;
+        if (hr) outcome.leftActive += Number(c.active);
+        else outcome.leftWaiting += Number(c.active);
+        outcome.leftInactive += Number(c.inactive);
+        lost(c.key_id, hr ? Number(c.active) : 0, hr ? 0 : Number(c.active));
       }
       outcome.unopenable = [...unopenable.values()].sort((a, b) => a.keyId.localeCompare(b.keyId));
       return outcome;
@@ -427,6 +442,50 @@ async function resealMinutesChannel(deps: ResealDeps, row: { org_id: string; cha
   const stored = await deps.runtime.execute<{ resealed: boolean }>(
     'meetings.chat.reseal',
     { channelId: row.channel_id, fromKeyId: sealed.keyId, fromSha256: createHash('sha256').update(envelope).digest('hex'), keyId: next.keyId, envelope: next.envelope.toString('base64') },
+    options,
+  );
+  return stored.resealed;
+}
+
+// HR Stage 15 notification channels (#7126): resealed while the channel stands (even if HR app is off, runsWhenOff: true).
+async function resealHrChatChannels(deps: ResealDeps, db: Db, current: string, outcome: ResealOutcome): Promise<void> {
+  let after = null as { sealed: Date; id: string } | null;
+  for (let page = 0; page < RESEAL_PAGES; page += 1) {
+    const { rows } = await sql<{ org_id: string; channel_id: string; key_id: string; sealed_at: Date }>`
+      SELECT org_id, channel_id, key_id, sealed_at FROM ludy_hr.chat_target_reseal_due(${current}, ${RESEAL_LIMIT}::int, ${after?.sealed ?? null}::timestamptz, ${after?.id ?? null}::uuid)
+    `.execute(db);
+    for (const row of rows) {
+      const done = await resealHrChatChannel(deps, row).catch((error: unknown) => {
+        console.error(`[credential-reseal] hr chat channel ${row.channel_id.slice(0, 8)}`, error instanceof Error ? error.name : typeof error);
+        return false;
+      });
+      if (done) outcome.resealed += 1;
+      else outcome.failed += 1;
+    }
+    const last = rows.at(-1);
+    if (!last || rows.length < RESEAL_LIMIT) break;
+    after = { sealed: last.sealed_at, id: last.channel_id };
+  }
+}
+
+async function resealHrChatChannel(deps: ResealDeps, row: { org_id: string; channel_id: string }): Promise<boolean> {
+  const options = { actor: HR_ACTOR, orgId: row.org_id };
+  const sealed = await deps.runtime.query<ChatTarget | null>('hr.chat.target', { channelId: row.channel_id }, options);
+  if (!sealed) return false;
+  const binding = { orgId: row.org_id, provider: HR_CHAT_PROVIDER, externalAccountId: row.channel_id };
+  const envelope = Buffer.from(sealed.envelope, 'base64');
+  let secret: string | null = deps.broker.open({ keyId: sealed.keyId, envelope }, binding);
+  const next = deps.broker.seal(secret, binding);
+  secret = null;
+  const stored = await deps.runtime.execute<{ resealed: boolean }>(
+    'hr.chat.reseal',
+    {
+      channelId: row.channel_id,
+      fromKeyId: sealed.keyId,
+      fromSha256: createHash('sha256').update(envelope).digest('hex'),
+      keyId: next.keyId,
+      envelope: next.envelope.toString('base64'),
+    },
     options,
   );
   return stored.resealed;

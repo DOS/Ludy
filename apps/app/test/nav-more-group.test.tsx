@@ -17,7 +17,7 @@ vi.mock('../src/lib/auth.ts', () => ({
 vi.mock('../src/lib/api-base.ts', () => ({ serverOrigin: () => 'https://app.ludy.vn' }));
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ to, params, children, ...rest }: { to: string; params?: Record<string, string>; children: React.ReactNode } & Record<string, unknown>) => {
-    const { activeOptions: _a, ...anchor } = rest;
+    const { activeOptions: _a, search: _s, ...anchor } = rest;
     return (
       <a href={to.replace('$slug', params?.slug ?? '')} {...anchor}>
         {children}
@@ -92,11 +92,13 @@ describe('the data: a flagged item moves to the foot group, an app with none get
     ]);
     expect(finance?.groups[0]?.items.map((i) => i.label)).toEqual(['accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax']);
     expect(APPS.find((a) => a.id === 'hr')?.groups.at(-1)).toMatchObject({ id: 'more', items: [{ label: 'recruiting' }] });
-    expect(APPS.find((a) => a.id === 'sign')?.groups.at(-1)).toMatchObject({ id: 'more', items: [{ label: 'signVerify' }] });
+    expect(APPS.find((a) => a.id === 'sign')?.groups.map((g) => [g.id, g.items.map((i) => i.label)])).toEqual([
+      ['sign', ['signEnvelopes', 'signTemplates', 'signVerify', 'signSettings']],
+    ]);
   });
 
   it('draws no `more` group in an app with no flagged item', () => {
-    for (const app of APPS.filter((a) => a.id !== 'finance' && a.id !== 'engage' && a.id !== 'hr' && a.id !== 'sign')) expect(app.groups.map((g) => g.id), app.id).not.toContain('more');
+    for (const app of APPS.filter((a) => a.id !== 'finance' && a.id !== 'engage' && a.id !== 'hr')) expect(app.groups.map((g) => g.id), app.id).not.toContain('more');
   });
 
   it('keeps the address, the app and the current-item marker of a flagged item', () => {
@@ -215,23 +217,26 @@ describe('the menu: a collapsed "Thêm" group at the foot, open on one of its sc
     expect(html).not.toContain('hidden=""');
   });
 
-  it('keeps eSign to Hồ sơ ký, folds Xác minh tệp under "Thêm", and marks Hồ sơ ký current on /sign/templates (#4797)', () => {
+  it('shows all 4 eSign screens directly in the left sidebar with no "Thêm" group (#7216)', () => {
     const envelopes = shell('/o/acme/sign/envelopes');
     expect(envelopes).toContain('href="/o/acme/sign/envelopes"');
-    expect(envelopes).not.toContain('href="/o/acme/sign/templates"');
-    expect(envelopes).not.toContain('href="/o/acme/sign/settings"');
-    expect(moreButton(envelopes)).toContain('aria-expanded="false"');
-    expect(moreList(envelopes)).toContain('hidden');
+    expect(envelopes).toContain('href="/o/acme/sign/templates"');
     expect(envelopes).toContain('href="/o/acme/sign/verify"');
+    expect(envelopes).toContain('href="/o/acme/sign/settings"');
+    expect(moreButton(envelopes)).toBe('');
+    expect(envelopes).toMatch(/<a href="\/o\/acme\/sign\/envelopes"[^>]*aria-current="page"/);
 
     const templates = shell('/o/acme/sign/templates');
-    expect(templates).toMatch(/<a href="\/o\/acme\/sign\/envelopes"[^>]*aria-current="page"/);
-    expect(moreButton(templates)).toContain('aria-expanded="false"');
+    expect(templates).toMatch(/<a href="\/o\/acme\/sign\/templates"[^>]*aria-current="page"/);
+    expect(moreButton(templates)).toBe('');
 
     const verify = shell('/o/acme/sign/verify');
-    expect(moreButton(verify)).toContain('aria-expanded="true"');
-    expect(moreList(verify)).not.toContain('hidden');
     expect(verify).toMatch(/<a href="\/o\/acme\/sign\/verify"[^>]*aria-current="page"/);
+    expect(moreButton(verify)).toBe('');
+
+    const settings = shell('/o/acme/sign/settings');
+    expect(settings).toMatch(/<a href="\/o\/acme\/sign\/settings"[^>]*aria-current="page"/);
+    expect(moreButton(settings)).toBe('');
   });
 });
 
@@ -344,11 +349,30 @@ describe('the Engage menu: Hội thoại, Liên hệ, Cơ hội, Bài đăng, an
 
   it('draws one list with no group heading and no item named like the app, the last three folded', () => {
     const html = shell('/o/acme/social/inbox');
-    expect(menuNames(html)).toEqual(['Hội thoại', 'Liên hệ', 'Cơ hội', 'Bài đăng', 'Lịch hẹn', 'Quảng cáo', 'Báo cáo']);
+    expect(menuNames(html)).toEqual([
+      'Hội thoại',
+      'Mới',
+      'Đang chờ',
+      'Đã xong',
+      'Liên hệ',
+      'Khách hàng',
+      'Công ty',
+      'Cơ hội',
+      'Bài đăng',
+      'Lịch đăng',
+      'Kênh đã kết nối',
+      'Ý tưởng',
+      'Trang bio',
+      'Nguồn tin',
+      'Lịch hẹn',
+      'Quảng cáo',
+      'Báo cáo',
+    ]);
     expect(menuNames(shell('/o/acme/social/inbox', 'en'))).not.toContain('Engage');
     expect(html).not.toMatch(/<p id="[^"]*-(inbox|crm|marketing)"/);
     expect(moreButton(html)).toContain('aria-expanded="false"');
-    for (const gone of ['companies', 'social/notifications']) expect(html, gone).not.toContain(`href="/o/acme/${gone}"`);
+    expect(html).toContain('href="/o/acme/companies"');
+    expect(html).not.toContain('href="/o/acme/social/notifications"');
     expect(Object.keys(viMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more']);
   });
 

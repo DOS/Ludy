@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The meetings linked to a contact or a deal (L1, #2587): the title, the day and who may see it. The server returns only the meetings the viewer may read
+// The meetings linked to a contact or a deal (L1, #2587): the title, the day, who may see it and, as the project's card shows them (L47), how many decisions are published and how many published action items are still open. The server returns only the meetings the viewer may read
 // (an attendees-only meeting is not a row for anyone else, and its title never reaches this screen), so an empty list may also mean "none you can read".
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
@@ -40,6 +40,9 @@ export function LinkedMeetings({ kind, targetId }: { kind: Exclude<MeetingLinkKi
               </Link>
               {m.startedAt && <span className="text-xs text-muted-foreground">{f.date(m.startedAt)}</span>}
               <Badge variant="outline">{m.visibility === 'org' ? t('badgeOrg') : t('badgeAttendees')}</Badge>
+              {/* The counts of the project's card (L47): what was decided and what is still open, so a customer's panel says it without opening each meeting. Absent or zero draws nothing. */}
+              {(m.decisions ?? 0) > 0 && <Badge variant="outline">{t('links.projectDecisions', { count: String(m.decisions) })}</Badge>}
+              {(m.openItems ?? 0) > 0 && <Badge variant="outline">{t('links.projectOpen', { count: String(m.openItems) })}</Badge>}
             </li>
           ))}
         </ul>

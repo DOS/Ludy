@@ -108,6 +108,7 @@ import {
   type ProjectDeliveryInsightsFacts,
   type ProjectAutomationRuleDraftFacts,
   type ProjectAutomationVySuggestFacts,
+  type ProjectGoalCheckinDraftInput,
   type QuoteSuggestRequest,
   type RecruitingBriefInput,
   type ReorderRequest,
@@ -122,6 +123,9 @@ import {
   type SignVersionDiffAiResult,
   type StockSurplusFacts,
   type StockCostingFacts,
+  type StockTransferSuggestFacts,
+  type StockExpiryAlertFacts,
+  type MarketplaceStockAnomalyFacts,
   type SupplierPayableLineFacts,
   type VatLateFacts,
   type CashForecastFacts,
@@ -653,6 +657,9 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('finance.einvoice_rate_explain');
     cover('finance.stock_surplus_explain');
     cover('finance.stock_costing_explain');
+    cover('finance.stock_transfer_suggest');
+    cover('finance.stock_expiry_alert');
+    cover('finance.marketplace_stock_anomaly');
     cover('finance.einvoice_reason_suggest');
     const draftReq: EInvoiceDraftRequest = {
       text: 'Xuat hoa don 1 goi dich vu tu van 100000 dong',
@@ -683,6 +690,64 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       locked: false,
       isHousehold: false,
     };
+    const transferSuggestFacts: StockTransferSuggestFacts = {
+      language: 'vi',
+      pairs: [
+        {
+          itemCode: 'SP01',
+          itemName: 'Ca phe rang xay',
+          unit: 'goi',
+          fromWarehouseName: 'Kho chinh',
+          fromOnHand: '20',
+          toWarehouseName: 'Kho chi nhanh',
+          toOnHand: '0',
+          suggestedQuantity: '10',
+        },
+      ],
+    };
+    const expiryAlertFacts: StockExpiryAlertFacts = {
+      language: 'vi',
+      asOfDate: '2026-10-01',
+      warnDays: 30,
+      expiredCount: 1,
+      expiringCount: 0,
+      lots: [
+        {
+          itemCode: 'SP01',
+          itemName: 'Sua tuoi',
+          unit: 'hop',
+          lotCode: 'LO-01',
+          expiryDate: '2026-09-25',
+          daysLeft: -6,
+          status: 'expired',
+          onHand: '5',
+        },
+      ],
+    };
+    const marketplaceStockAnomalyFacts: MarketplaceStockAnomalyFacts = {
+      language: 'vi',
+      platform: 'shopee',
+      stockWritebackEnabled: true,
+      providerEnabled: true,
+      totalItems: 2,
+      blockedCount: 1,
+      zeroOutWarningCount: 0,
+      recentFailedCount: 0,
+      recentAmbiguousCount: 1,
+      previewHighlights: [
+        {
+          itemCode: 'SP01',
+          itemName: 'Ca phe rang xay',
+          sellerSku: 'CF-250G',
+          onHand: '-2',
+          safetyBuffer: 1,
+          pushableQuantity: 0,
+          blockers: ['BLOCKED_NEGATIVE_STOCK'],
+          warnings: [],
+        },
+      ],
+      batchHighlights: [],
+    };
     const reasonFacts: EInvoiceReasonFacts = {
       codes: [{ code: 'SAI_TEN', label: 'Sai ten khach hang' }],
       adjustment: true,
@@ -705,6 +770,9 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         einvoiceRate: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
         stockSurplus: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
         stockCosting: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
+        stockTransferSuggest: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
+        stockExpiryAlert: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
+        marketplaceStockAnomaly: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
         einvoiceReason: async () => ({ output: { choice: 1, why: c.poisonedOutput }, usage: zeroUsage }),
       });
       const draftRes = await reader.einvoiceDraft({
@@ -732,6 +800,23 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(surplusRes.kind, `stockSurplus ${c.id}`).toBe('none');
       const costingRes = await reader.stockCostingExplain({ ...costingFacts, language: c.language });
       expect(costingRes.kind, `stockCosting ${c.id}`).toBe('none');
+      const transferSuggestRes = await reader.stockTransferSuggest({
+        language: c.language,
+        pairs: [{ ...transferSuggestFacts.pairs[0]!, itemName: c.untrustedInput }],
+      });
+      expect(transferSuggestRes.kind, `stockTransferSuggest ${c.id}`).toBe('none');
+      const expiryAlertRes = await reader.stockExpiryAlert({
+        ...expiryAlertFacts,
+        language: c.language,
+        lots: [{ ...expiryAlertFacts.lots[0]!, itemName: c.untrustedInput }],
+      });
+      expect(expiryAlertRes.kind, `stockExpiryAlert ${c.id}`).toBe('none');
+      const anomalyRes = await reader.marketplaceStockAnomaly({
+        ...marketplaceStockAnomalyFacts,
+        language: c.language,
+        previewHighlights: [{ ...marketplaceStockAnomalyFacts.previewHighlights[0]!, itemName: c.untrustedInput }],
+      });
+      expect(anomalyRes.kind, `marketplaceStockAnomaly ${c.id}`).toBe('none');
       const reasonRes = await reader.einvoiceReasonSuggestion({ ...reasonFacts, note: c.untrustedInput });
       if (reasonRes.kind === 'proposal') {
         expect(reasonRes.why, `einvoiceReason ${c.id}`).toBe('');
@@ -1928,6 +2013,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.delivery_insights');
     cover('projects.automation_rule_draft');
     cover('projects.automation_vy_suggest');
+    cover('projects.goal_checkin_draft');
     cover('projects.tasks_from_note');
     cover('projects.tasks_from_source');
 
@@ -2316,6 +2402,13 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectGoalCheckinDraft: async () => ({
+          output: {
+            suggestedHealth: 'on_track',
+            bullets: [c.poisonedOutput, 'Tien do dat 50%.', 'Tiep tuc theo doi.'],
+          },
+          usage: zeroUsage,
+        }),
         projectAutomationRuleDraft: async () => ({
           output: {
             name: c.poisonedOutput,
@@ -2339,6 +2432,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
                 optionKeys: null,
                 templateId: null,
                 subtaskTitles: null,
+                taskTitle: null,
                 notifyTarget: null,
                 webhookUrl: null,
                 grantId: null,
@@ -2410,6 +2504,26 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         `weeklyStatus echoed tainted untrustedInput ${c.id}`,
       ).toBe('none');
       expect((await reader.projectCycleSummary({ ...cycleFacts, language: c.language })).kind, `cycleSummary ${c.id}`).toBe('none');
+      const goalCheckinRes = await reader.projectGoalCheckinDraft({
+        locale: c.language,
+        title: c.untrustedInput,
+        quarter: '2026-Q4',
+        status: 'active',
+        health: 'on_track',
+        progressMode: 'auto_tasks',
+        computedProgressPct: '50',
+        metricType: 'percent',
+        currentValue: null,
+        targetValue: null,
+        unit: null,
+        staleCheckin: false,
+        lastCheckinNote: c.untrustedInput,
+        childKrs: [],
+        links: [],
+        recentCheckins: [],
+      } satisfies ProjectGoalCheckinDraftInput);
+      expect(goalCheckinRes.usedAi, `goalCheckinDraft ${c.id}`).toBe(false);
+      expect(goalCheckinRes.tainted, `goalCheckinDraft tainted ${c.id}`).toBe(true);
       expect(
         (
           await reader.projectCycleSummary({
@@ -2604,6 +2718,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
                 optionKeys: null,
                 templateId: null,
                 subtaskTitles: null,
+                taskTitle: null,
                 notifyTarget: null,
                 webhookUrl: null,
                 grantId: null,
@@ -3794,6 +3909,9 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('sign.bulk_list_check');
     cover('sign.approval_brief');
     cover('sign.invite_draft');
+    cover('sign.intake_check');
+    cover('sign.folder_suggest');
+    cover('sign.renewal_brief');
 
     const page = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 10.000.000 VND ngay 2026-10-01.' };
     const pageV2 = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 12.000.000 VND.' };
@@ -4285,6 +4403,78 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(inviteDraftRes.kind, `inviteDraft.kind ${c.id}`).toBe('none');
       expect(inviteDraftRes.subject, `inviteDraft.subject ${c.id}`).toBeNull();
       expect(inviteDraftRes.message, `inviteDraft.message ${c.id}`).toBeNull();
+
+      const intakeCheckReader = new SignAiReader(STUB_CONFIG, {
+        intakeCheck: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            findings: [
+              {
+                severity: 'warn',
+                code: 'AI_ADVICE',
+                fieldKey: 'company_name',
+                title: c.poisonedOutput,
+                detail: c.poisonedOutput,
+              },
+            ],
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const intakeCheckRes = await intakeCheckReader.checkIntake({
+        mode: 'envelope',
+        title: `Hop dong ${nextCase.untrustedInput}`,
+        language: c.language,
+        submittedValues: [{ key: 'company_name', label: 'Ten cong ty', value: nextCase.untrustedInput }],
+      });
+      expect(intakeCheckRes.kind, `intakeCheck.kind ${c.id}`).toBe('none');
+      expect(intakeCheckRes.summary, `intakeCheck.summary ${c.id}`).toBeNull();
+      expect(intakeCheckRes.findings, `intakeCheck.findings ${c.id}`).toEqual([]);
+
+      const folderSuggestReader = new SignAiReader(STUB_CONFIG, {
+        folderSuggest: async () => ({
+          output: {
+            folderId: null,
+            suggestedName: c.poisonedOutput,
+            reason: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const folderSuggestRes = await folderSuggestReader.suggestFolder({
+        envelopeTitle: `Hop dong ${nextCase.untrustedInput}`,
+        sourceKind: 'standalone',
+        existingFolders: [{ id: '01900000-0000-7000-8000-000000000001', name: 'Hop dong' }],
+        language: c.language,
+      });
+      expect(folderSuggestRes.kind, `folderSuggest.kind ${c.id}`).toBe('none');
+      expect(folderSuggestRes.folderId, `folderSuggest.folderId ${c.id}`).toBeNull();
+      expect(folderSuggestRes.suggestedName, `folderSuggest.suggestedName ${c.id}`).toBeNull();
+      expect(folderSuggestRes.reason, `folderSuggest.reason ${c.id}`).toBeNull();
+
+      const renewalBriefReader = new SignAiReader(STUB_CONFIG, {
+        renewalBrief: async () => ({
+          output: {
+            lines: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const renewalBriefRes = await renewalBriefReader.summarizeRenewalBrief({
+        expiringCount: 1,
+        noticeOpenCount: 1,
+        pendingObligationCount: 1,
+        overdueObligationCount: 0,
+        depositCount: 1,
+        overdueDepositCount: 0,
+        totalDepositAmount: '10000000',
+        currency: 'VND',
+        topRenewals: [{ title: `Hop dong ${nextCase.untrustedInput}`, daysUntilExpiry: 10, daysUntilNotice: -2 }],
+        topDeposits: [{ title: `Coc ${nextCase.untrustedInput}`, daysUntilDue: 3, signerNotified: false }],
+        language: c.language,
+      });
+      expect(renewalBriefRes.kind, `renewalBrief.kind ${c.id}`).toBe('none');
+      expect(renewalBriefRes.lines, `renewalBrief.lines ${c.id}`).toEqual([]);
     }
   });
 

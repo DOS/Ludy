@@ -583,7 +583,8 @@ export type TranscriptMergedLines = z.infer<typeof zTranscriptMergedLines>;
 export const TRANSCRIPT_WORD_MAX = 80;
 // The most lines one call rewrites, and the most the offer lists.
 export const TRANSCRIPT_REPLACE_MAX = 500;
-const TRANSCRIPT_WORD_NOT_ALLOWED_RE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800<>]/u;
+// `[` and `]` are refused too (#7568): the redaction marks are written in brackets, so a word that holds them could forge the placeholder of data that was never there (the agent's own token guard bans them as well).
+const TRANSCRIPT_WORD_NOT_ALLOWED_RE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800<>[\]]/u;
 const TRANSCRIPT_WORD_HIDDEN_MARKS_RE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|\u034f/u;
 export const hasDisallowedTranscriptWordChars = (word: string): boolean => TRANSCRIPT_WORD_NOT_ALLOWED_RE.test(word) || TRANSCRIPT_WORD_HIDDEN_MARKS_RE.test(word);
 const zTranscriptWord = z.string().trim().min(1).max(TRANSCRIPT_WORD_MAX);
@@ -612,11 +613,14 @@ export const zTranscriptWordReplaced = z.strictObject({ meetingId: zId, segments
 
 // "Sửa ở mọi dòng" (#6190, slice 2): on a click, the recorder's own Vy suggests up to TRANSCRIPT_LOOKALIKES_MAX other tokens from the same draft transcript that look like the same mishearing.
 export const TRANSCRIPT_LOOKALIKES_MAX = 5;
+// The most bytes of draft transcript one look-alike run reads (the agent's `WORD_LOOKALIKES_LIMITS.transcriptBytes`, which this package cannot import; a test keeps the two equal): a longer draft is refused after the click, so the
+// status says `too_long` before it.
+export const WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX = 60_000;
 export const zTranscriptWordLookalikesStatusInput = z.strictObject({ meetingId: zId });
 export const zTranscriptWordLookalikesStatus = z.strictObject({
   meetingId: zId,
   available: z.boolean(),
-  reason: z.enum(['off', 'not_recorder', 'not_draft', 'transcribing', 'forbidden', 'paused', 'budget']).nullable(),
+  reason: z.enum(['off', 'not_recorder', 'not_draft', 'transcribing', 'forbidden', 'paused', 'budget', 'too_long']).nullable(),
   estimate: z
     .strictObject({
       inputTokens: z.number().int().min(0),
@@ -1267,8 +1271,9 @@ export const SUMMARY_STATES = ['ready', 'failed'] as const;
 export const zSummaryStart = z.strictObject({ meetingId: zId });
 export const zSummaryStarted = z.strictObject({ meetingId: zId, runId: zId });
 export const zSummaryRef = z.strictObject({ meetingId: zId });
-// `reason` says why not: the deployment's switch is off, or the caller is not the meeting's recorder.
-export const zSummaryStatus = z.strictObject({ meetingId: zId, enabled: z.boolean(), reason: z.enum(['off', 'not_recorder']).nullable() });
+// `reason` says why not: the deployment's switch is off, the member lacks vy.use, a kill switch is engaged, the budget is spent, or the caller is not the meeting's recorder.
+export const zSummaryStatus = z.strictObject({ meetingId: zId, enabled: z.boolean(), reason: z.enum(['off', 'forbidden', 'paused', 'budget', 'not_recorder']).nullable() });
+export type SummaryStatus = z.infer<typeof zSummaryStatus>;
 export const zSummarized = z.strictObject({ meetingId: zId, runId: zId, state: z.enum(SUMMARY_STATES), errorCode: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/).nullable() });
 export type Summarized = z.infer<typeof zSummarized>;
 
@@ -1417,6 +1422,9 @@ export const zMeetingOfTarget = z.strictObject({
   status: zMeetingStatus,
   visibility: zMeetingVisibility,
   recorderUserId: zId,
+  // The counts of the project card (L47, #5887): decisions of the published minutes and published action items still open. Optional so an older reader of the answer keeps working; the server always sets them.
+  decisions: z.number().int().min(0).optional(),
+  openItems: z.number().int().min(0).optional(),
 });
 export type MeetingOfTarget = z.infer<typeof zMeetingOfTarget>;
 
@@ -1464,8 +1472,8 @@ export const zTranslationTarget = z.enum(TRANSLATION_TARGETS);
 export const TRANSLATION_FLAGGED_TARGETS = ['zh', 'ja', 'ko'] as const;
 export type TranslationFlaggedTarget = (typeof TRANSLATION_FLAGGED_TARGETS)[number];
 export const TRANSLATION_STATES = ['ok', 'warn', 'refused'] as const;
-// A fixed word for what code found: a refusal (MISSING, EMPTY, TOO_LONG, UNCHANGED, INVENTED_NUMBER, CONTACT_ADDED, NEGATION_CHANGED) or a warning (NUMBER_DROPPED, NAME_ADDED).
-export const TRANSLATION_CODES = ['MISSING', 'EMPTY', 'TOO_LONG', 'UNCHANGED', 'INVENTED_NUMBER', 'CONTACT_ADDED', 'NUMBER_DROPPED', 'NAME_ADDED', 'NEGATION_CHANGED'] as const;
+// A fixed word for what code found: a refusal (MISSING, EMPTY, TOO_LONG, UNCHANGED, INVENTED_NUMBER, CONTACT_ADDED, NEGATION_CHANGED) or a warning (NUMBER_DROPPED, NAME_ADDED, DATE_CHANGED; a row stored before DATE_CHANGED keeps NUMBER_DROPPED for a changed date, and both are read).
+export const TRANSLATION_CODES = ['MISSING', 'EMPTY', 'TOO_LONG', 'UNCHANGED', 'INVENTED_NUMBER', 'CONTACT_ADDED', 'NUMBER_DROPPED', 'NAME_ADDED', 'NEGATION_CHANGED', 'DATE_CHANGED'] as const;
 export const TRANSLATION_SEGMENTS_MAX = 1 + RESULT_DECISIONS_MAX + ITEMS_PER_MEETING_MAX;
 export const TRANSLATION_SEGMENT_TEXT_MAX = 12_000;
 const zTranslationStage = z.enum(TRANSLATION_STAGES);
@@ -1661,6 +1669,8 @@ export const zSeriesOpenItem = z.strictObject({
   whoUserId: zId.nullable(),
   // The title of the seat the task is with, when it has one (shown when no person is known for the item).
   assigneeSeat: z.string().nullable(),
+  // True when the task now sits with a seat holder other than the person the item was parsed to (#7315): the drafted `who` is then not its owner any more, and the lines Vy is given leave the owner out.
+  whoMoved: z.boolean().optional(),
   when: z.string(),
   whenDate: z.string().nullable(),
   // True when the item was accepted into a task; false is "chưa giao" (a suggestion nobody accepted).
@@ -1668,6 +1678,8 @@ export const zSeriesOpenItem = z.strictObject({
   // The task's live status, or null when the item has no task or the caller cannot read the task.
   taskStatus: z.enum(SERIES_TASK_STATUSES).nullable(),
   due: z.string().nullable(),
+  // True only on the series card, for an accepted item whose task the caller cannot read (#7448): it shows no status, says so, and is not counted as open. Absent otherwise.
+  taskHidden: z.boolean().optional(),
 });
 export type SeriesOpenItem = z.infer<typeof zSeriesOpenItem>;
 export const zSeriesOpenItems = z.strictObject({
@@ -1675,6 +1687,8 @@ export const zSeriesOpenItems = z.strictObject({
   inSeries: z.boolean(),
   previous: z.strictObject({ meetingId: zId, title: z.string(), startedAt: z.string() }).nullable(),
   items: z.array(zSeriesOpenItem).max(SERIES_ITEMS_MAX),
+  // True when the previous meeting held more open items than SERIES_ITEMS_MAX and the list stops there (#7448). Absent otherwise.
+  cut: z.boolean().optional(),
 });
 export type SeriesOpenItems = z.infer<typeof zSeriesOpenItems>;
 

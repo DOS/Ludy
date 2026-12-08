@@ -356,7 +356,7 @@ export const resultPublish = defineCommand({
       .where('meeting_id', '=', input.meetingId)
       .where('stage', '=', 'draft')
       .where('tainted', '=', true)
-      .unionAll(ctx.trx.selectFrom('ludy_meetings.action_item').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft').where('status', '=', 'suggested').where('tainted', '=', true))
+      .unionAll(ctx.trx.selectFrom('ludy_meetings.action_item').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft').where('tainted', '=', true))
       .executeTakeFirst();
     // The same for the draft chapters (#3844); the database refuses a tainted draft chapter too.
     const unreadChapter = await ctx.trx.selectFrom('ludy_meetings.meeting_chapter').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft').where('tainted', '=', true).executeTakeFirst();
@@ -381,15 +381,41 @@ export const resultPublish = defineCommand({
           .executeTakeFirst()) ?? null;
       results = 1;
     }
-    const items = await ctx.trx
+    // The items the recorder accepted in the draft are the meeting's own action items and are shared with it (#7522): the tenant role's update policy covers suggested items only, so a recorder-only database function
+    // moves them (it locks them, refuses one still unread and returns ids, never text); their text is read back below, as the recorder, once they are published. The same transaction holds both moves.
+    let acceptedIds: string[];
+    try {
+      acceptedIds = (await sql<{ item_id: string }>`SELECT item_id FROM ludy_meetings.action_item_publish_accepted(${input.meetingId}::uuid)`.execute(ctx.trx)).rows.map((r) => r.item_id);
+    } catch (error: unknown) {
+      // The unread check above refuses first; a tainted accepted item that appears between that check and the lock is the same refusal.
+      if (error instanceof Error && error.message.includes('MEETINGS_DRAFT_NOT_REVIEWED')) throw new DomainError('DRAFT_NOT_REVIEWED', 409, 'Read the draft Vy wrote before sharing it');
+      // The command's own recorder check ran first; a recorder who changed in between (or a context the definer refuses) is the same refusal as everywhere else.
+      if (error instanceof Error && error.message.includes('MEETINGS_FORBIDDEN')) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can share its summary');
+      throw error;
+    }
+    const acceptedRows =
+      acceptedIds.length === 0
+        ? []
+        : await ctx.trx
+            .selectFrom('ludy_meetings.action_item')
+            .select(['id', 'title', 'who_drafted', 'who_parsed', 'when_parsed', 'tainted', 'source_run_id', 'flags'])
+            .where('org_id', '=', ctx.orgId)
+            .where('meeting_id', '=', input.meetingId)
+            .where('id', 'in', acceptedIds)
+            .where('stage', '=', 'published')
+            .orderBy('created_at')
+            .orderBy('id')
+            .execute();
+    const suggestedRows = await ctx.trx
       .updateTable('ludy_meetings.action_item')
       .set({ stage: 'published', updated_at: sql<Date>`pg_catalog.now()` })
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
       .where('stage', '=', 'draft')
       .where('status', '=', 'suggested')
-      .returning(['id', 'title', 'who_drafted', 'who_parsed', 'when_parsed', 'tainted', 'source_run_id'])
+      .returning(['id', 'title', 'who_drafted', 'who_parsed', 'when_parsed', 'tainted', 'source_run_id', 'flags'])
       .execute();
+    const items = [...acceptedRows, ...suggestedRows];
     // The draft transcript lines (#4899) replace the lines published before them, as the summary and the chapters do: a reader reads the transcript only once the recorder has shared it (ADR-0047 point 3).
     // The tenant role may not set a line's stage nor delete a published line, so the database function does the move (the recorder's user context, the draft lines locked first, the whole publish refused
     // while a line is still the model's and unread); the chapters below are checked against the lines as they stand after the move (the lines this publish shares), so a chapter saved against a line that this publish replaces is refused, not left pointing at nothing.
@@ -430,15 +456,19 @@ export const resultPublish = defineCommand({
     }
     // The highlights readers marked (#4819) are an anchor in seconds and no text, so a replaced line leaves a mark that points at nothing (or, worse, at whichever new line starts at that second). A mark whose start or
     // end second no longer starts a published line is removed with the lines it marked; the recorder may remove any mark of their meeting, and the people who made them find the others as they were.
+    let highlightsRemoved = 0;
     if (lines > 0) {
-      await sql`
+      const gone = await sql<{ one: number }>`
           DELETE FROM ludy_meetings.meeting_highlight h
            WHERE h.org_id = ${ctx.orgId}::uuid AND h.meeting_id = ${input.meetingId}::uuid
              AND (
                NOT EXISTS (SELECT 1 FROM ludy_meetings.transcript_segment s WHERE s.org_id = h.org_id AND s.meeting_id = h.meeting_id AND s.stage = 'published' AND pg_catalog.floor(s.start_seconds)::int = h.start_seconds)
                OR NOT EXISTS (SELECT 1 FROM ludy_meetings.transcript_segment s WHERE s.org_id = h.org_id AND s.meeting_id = h.meeting_id AND s.stage = 'published' AND pg_catalog.floor(s.start_seconds)::int = h.end_seconds)
              )
+          RETURNING 1 AS one
           `.execute(ctx.trx);
+      // A count, never a word: the audit row says how many marks went with the replaced lines (#7432).
+      highlightsRemoved = gone.rows.length;
     }
     if (results === 0 && items.length === 0 && chapters === 0 && lines === 0) throw new DomainError('NOTHING_TO_PUBLISH', 409, 'There is no draft to share');
     // The recorder's own webhook (A6, #3164): when they have one that stands, the event for this publish is stored in this same transaction, and nowhere else. No model, no other reader.
@@ -447,14 +477,19 @@ export const resultPublish = defineCommand({
       resultId: draft?.id ?? null,
       summary: published && published.summary.length > 0 ? published.summary : null,
       decisions: published && Array.isArray(published.decisions) ? published.decisions.filter((d): d is string => typeof d === 'string') : null,
-      items: items.slice(0, 100).map((i) => ({ title: i.title, whoDrafted: i.who_drafted, whenParsed: i.when_parsed })),
+      // An item whose title holds a phone number, an email or a link stays out of the payload (#7589), as it stays out of the portal update, the deal update, the quote check and the MCP read: the receiver is a machine the recorder does not read.
+      // It is left out when the stored flag says so (what the other readers go by) or when the rule says so now for its title, so an item flagged by an earlier version of the rule still stays out.
+      items: items
+        .filter((i) => !(Array.isArray(i.flags) && i.flags.includes('contact_in_title')) && !itemFlags(i.title).includes('contact_in_title'))
+        .slice(0, 100)
+        .map((i) => ({ title: i.title, whoDrafted: i.who_drafted, whenParsed: i.when_parsed })),
     });
     // The wake-up for an agent (#3803): when this call published a result of a meeting the recorder shared with the whole company, one event with the meeting's id and the instant, and no word of the minutes.
     // A publish of items alone, an attendees-only meeting and a refused publish emit nothing. The same transaction stores it, so a rollback sends nothing.
     if (published !== null && (await meetingIsOrgVisible(ctx.trx, ctx.orgId, input.meetingId))) {
       await ctx.emit('meetings.minutes.published', zMinutesPublishedEvent.parse({ meetingId: input.meetingId, publishedAt: published.updated_at.toISOString() }));
     }
-    // The alert for a tracked word in the minutes (#4873): one event with the meeting's id and language when this call published a summary (a publish of items alone emits nothing). Who is told, and
+    // The alert for a tracked word in the minutes (#4873): one event with the meeting's id when this call published a summary (the minutes only: a publish of items or of the transcript lines alone emits nothing, #7434). Who is told, and
     // what they may read, is decided by the worker's dispatch when it runs.
     if (published !== null) await emitTrackerAlert(ctx, input.meetingId);
 
@@ -465,7 +500,7 @@ export const resultPublish = defineCommand({
       if (notesOn) {
         const publishedItems = await ctx.trx
           .selectFrom('ludy_meetings.action_item')
-          .select(['id', 'title', 'who_drafted', 'who_parsed', sql<string | null>`when_parsed::text`.as('when_parsed'), 'tainted', 'source_run_id'])
+          .select(['id', 'title', 'who_drafted', 'who_parsed', 'status', sql<string | null>`when_parsed::text`.as('when_parsed'), 'tainted', 'source_run_id'])
           .where('org_id', '=', ctx.orgId)
           .where('meeting_id', '=', input.meetingId)
           .where('stage', '=', 'published')
@@ -514,7 +549,8 @@ export const resultPublish = defineCommand({
         }
         if (input.createPersonalTodos) {
           const eligible = publishedItems.filter(
-            (item) => (item.who_parsed === null || item.who_parsed === userId) && item.title.trim() !== '',
+            // An accepted item already has its team task (#7522): a personal to-do beside it would be a second copy of the same work.
+            (item) => item.status !== 'accepted' && (item.who_parsed === null || item.who_parsed === userId) && item.title.trim() !== '',
           );
           if (eligible.length > 0) {
             const todoRes = await ctx.tryRun<TodoFromMeetingActionItemsResult>(
@@ -545,6 +581,7 @@ export const resultPublish = defineCommand({
       items: items.length,
       chapters,
       lines,
+      highlightsRemoved,
       ...(wantsHandoff ? { handoffNoteCreated: handoffNoteId !== null, handoffTodoCount: handoffTodoIds.length } : {}),
     });
     return {

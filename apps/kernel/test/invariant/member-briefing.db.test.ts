@@ -142,11 +142,14 @@ suite("member_briefing render-time read-only context invariants (ADR-0049 O1, #5
   let otherOrgSlug = "other-briefing-org";
   let branch = "";
   let dueTz: "UTC" | "Pacific/Honolulu" | "Asia/Tokyo" = "UTC";
+  // The instant the weekly sweep is read at: a Monday, at a time of day that is due in the zone of the seeded notice. It is this week's Monday (09:00 UTC) or, early on a Monday, 13:00 UTC today, never a later week: the
+  // seeded meetings started an hour ago, and a weekly window that counts Vietnam days from the start of the first day (#7371) does not reach back from a Monday a week ahead to a meeting an hour old. The time of day is
+  // what the zone's due check reads, so it is the same as it was.
   const WEEKLY_DUE_NOW_SQL = `CASE
     WHEN pg_catalog.date_part('isodow', pg_catalog.now() AT TIME ZONE 'UTC') = 1
      AND (pg_catalog.now() AT TIME ZONE 'UTC')::time < time '11:00'
     THEN (pg_catalog.date_trunc('week', pg_catalog.now() AT TIME ZONE 'UTC') + interval '13 hours') AT TIME ZONE 'UTC'
-    ELSE (pg_catalog.date_trunc('week', pg_catalog.now() AT TIME ZONE 'UTC') + interval '7 days 9 hours') AT TIME ZONE 'UTC'
+    ELSE (pg_catalog.date_trunc('week', pg_catalog.now() AT TIME ZONE 'UTC') + interval '9 hours') AT TIME ZONE 'UTC'
   END`;
 
   const users = {

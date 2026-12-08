@@ -45,6 +45,7 @@ const DAY_MS = 86_400_000;
 
 interface AgendaRow {
   id: string;
+  external_id: string;
   title: string;
   starts_at: Date;
   ends_at: Date;
@@ -70,7 +71,7 @@ function agendaOf(trx: Trx, orgId: string, userId: string) {
   return trx
     .selectFrom('ludy_meetings.calendar_agenda as a')
     .innerJoin('ludy_kernel.calendar_connection as c', (join) => join.onRef('c.org_id', '=', 'a.org_id').onRef('c.id', '=', 'a.connection_id'))
-    .select(['a.id', 'a.title', 'a.starts_at', 'a.ends_at', 'a.time_zone', 'a.join_url', 'a.invitee_count', 'a.meeting_id', 'a.series_id'])
+    .select(['a.id', 'a.external_id', 'a.title', 'a.starts_at', 'a.ends_at', 'a.time_zone', 'a.join_url', 'a.invitee_count', 'a.meeting_id', 'a.series_id'])
     .where('a.org_id', '=', orgId)
     .where('a.user_id', '=', userId)
     .where('c.status', '=', 'active')
@@ -101,8 +102,10 @@ const HOME_EVENT_MAX_HOURS = 12;
 const HOME_COUNT_MAX = 200;
 
 /**
- * How many of the member's calendar events that ended earlier today (Vietnam day) are meetings with nothing recorded: no meeting linked to the event, and none of the member's own that started or ended within
- * AGENDA_OVERLAP_MINUTES of it (the rule `meetings.agenda.suggest` uses to find the event of a recording). `now` is the clock.
+ * How many of the member's calendar events that ended earlier today (Vietnam day) are meetings with nothing recorded: no meeting linked to the event, and none the member recorded or was added to as a reader that
+ * started or ended within AGENDA_OVERLAP_MINUTES of it (the overlap rule `meetings.agenda.suggest` uses to find the event of a recording). A colleague's recording of the call the member was invited to counts as recorded
+ * (#7506: the member reads it on their list); a meeting the member merely could read, such as an org-wide one nobody added them to, does not, so an unrelated meeting of the same hour never hides their own call.
+ * The read runs as the member, so row security still decides which of those meetings they see. `now` is the clock.
  */
 export async function unrecordedEventsToday(trx: Trx, orgId: string, userId: string, now: Date): Promise<number> {
   const dayStart = new Date(vnDayStart(vnDay(now)));
@@ -110,17 +113,22 @@ export async function unrecordedEventsToday(trx: Trx, orgId: string, userId: str
   const rows = await agendaOf(trx, orgId, userId)
     .where('a.starts_at', '>=', dayStart)
     .where('a.ends_at', '<=', now)
-    .where('a.meeting_id', 'is', null)
     .where(MEETING_LIKE)
     .where(sql<boolean>`a.ends_at - a.starts_at <= ${`${HOME_EVENT_MAX_HOURS} hours`}::interval`)
     .where(sql<boolean>`NOT EXISTS (
       SELECT 1 FROM ludy_meetings.meeting m
-      WHERE m.org_id = a.org_id AND m.recorder_user_id = ${userId}::uuid AND m.started_at IS NOT NULL
+      WHERE m.org_id = a.org_id AND m.started_at IS NOT NULL
+        AND (m.recorder_user_id = ${userId}::uuid
+          OR EXISTS (SELECT 1 FROM ludy_meetings.meeting_reader r WHERE r.org_id = m.org_id AND r.meeting_id = m.id AND r.user_id = ${userId}::uuid))
         AND m.started_at < a.ends_at + ${overlap}::interval
         AND coalesce(m.ended_at, m.started_at + pg_catalog.make_interval(secs => coalesce(m.length_seconds, 0))) > a.starts_at - ${overlap}::interval)`)
-    .limit(HOME_COUNT_MAX)
+    .orderBy('a.starts_at')
+    .orderBy('a.id')
+    .limit(HOME_COUNT_MAX * 2 + 1)
     .execute();
-  return rows.length;
+  // An invite two connected calendars hold is one event (#7505, the same rule as the Today card and the brief, #7310): the copies are merged first, keeping the one already linked to a meeting, and only then is
+  // an event with no meeting counted, so a linked copy hides its unlinked twin. The read holds room for every event twice and one more; the count says "many" past HOME_COUNT_MAX, it is not a list.
+  return Math.min(dedupeCachedEvents(rows).filter((row) => row.meeting_id === null).length, HOME_COUNT_MAX);
 }
 
 /** The member's meetings that start later today (Vietnam day) after `now`: when the next one starts and how many are left, the next one included; null when none is. */
@@ -133,10 +141,12 @@ export async function nextMeetingToday(trx: Trx, orgId: string, userId: string, 
     .where(sql<boolean>`a.ends_at - a.starts_at <= ${`${HOME_EVENT_MAX_HOURS} hours`}::interval`)
     .orderBy('a.starts_at')
     .orderBy('a.id')
-    .limit(HOME_COUNT_MAX)
+    .limit(HOME_COUNT_MAX * 2 + 1)
     .execute();
-  const first = rows[0];
-  return first ? { at: first.starts_at, left: rows.length } : null;
+  // One event once, as above (#7505): an invite on two connected calendars is not "2 left".
+  const events = dedupeCachedEvents(rows);
+  const first = events[0];
+  return first ? { at: first.starts_at, left: Math.min(events.length, HOME_COUNT_MAX) } : null;
 }
 
 // Today's (Vietnam time) or rolling next 7 days' meetings of the member's own calendar, earliest first, with the ones already recorded marked by their meeting.
@@ -150,18 +160,50 @@ export const agendaList = defineQuery({
       : todaysAgenda(ctx.trx, ctx.orgId, userOf(ctx.actor)),
 });
 
-// The body of `meetings.agenda.list`, for the Today view (#3955) to read the same events under the same rules: an empty, disabled answer when no calendar of the member reads events.
-export async function todaysAgenda(trx: Trx, orgId: string, userId: string): Promise<AgendaList> {
+/**
+ * The same event cached on two connections of the member (an invite both calendars hold) is one event: rows with the same external id and start are kept once, the one already recorded when only one of the two is
+ * (#7310; the daily brief and the morning count read it the same way). Order is kept.
+ */
+export function dedupeCachedEvents<T extends { external_id: string; starts_at: Date; meeting_id: string | null }>(rows: readonly T[]): T[] {
+  const at = new Map<string, number>();
+  const out: T[] = [];
+  for (const row of rows) {
+    const key = `${row.external_id}\0${row.starts_at.getTime()}`;
+    const seen = at.get(key);
+    if (seen === undefined) {
+      at.set(key, out.length);
+      out.push(row);
+      continue;
+    }
+    const kept = out[seen];
+    if (kept !== undefined && kept.meeting_id === null && row.meeting_id !== null) out[seen] = row;
+  }
+  return out;
+}
+
+/**
+ * The body of `meetings.agenda.list`, for the Today view (#3955) to read the same events under the same rules: an empty, disabled answer when no calendar of the member reads events. The events are those that
+ * overlap the Vietnam day (one that began yesterday and is still running is there; #7310), each once. `meetingsOnly` (the Today view) also leaves out what Home leaves out: a solo block (no join address and
+ * no invitee) and an event longer than HOME_EVENT_MAX_HOURS (a trip or a conference is a block of the day, not a meeting).
+ */
+export async function todaysAgenda(trx: Trx, orgId: string, userId: string, opts: { meetingsOnly?: boolean; now?: Date } = {}): Promise<AgendaList> {
   if (!(await hasReadableCalendar(trx, orgId, userId))) return zAgendaList.parse({ enabled: false, events: [] });
-  const start = new Date(vnDayStart(vnDay(new Date())));
-  const rows = await agendaOf(trx, orgId, userId)
-    .where('a.starts_at', '>=', start)
-    .where('a.starts_at', '<', new Date(start.getTime() + DAY_MS))
-    .orderBy('a.starts_at')
-    .orderBy('a.id')
-    .limit(AGENDA_LIST_MAX)
-    .execute();
-  return zAgendaList.parse({ enabled: true, events: rows.map(toEvent) });
+  const start = new Date(vnDayStart(vnDay(opts.now ?? new Date())));
+  const end = new Date(start.getTime() + DAY_MS);
+  let query = agendaOf(trx, orgId, userId)
+    .where('a.starts_at', '<', end)
+    .where((eb) => eb.or([eb('a.starts_at', '>=', start), eb('a.ends_at', '>', start)]));
+  if (opts.meetingsOnly) {
+    query = query.where(MEETING_LIKE).where(sql<boolean>`a.ends_at - a.starts_at <= ${`${HOME_EVENT_MAX_HOURS} hours`}::interval`);
+  }
+  // The copies of an event are merged after the read, so the read holds room for every event twice (an invite on two connections) and one more: AGENDA_LIST_MAX * 2 + 1 rows at most, one read, no
+  // read per event (#7309). "More" is said only when more than AGENDA_LIST_MAX distinct events remain after the merge, so a duplicate at the edge neither hides an event nor makes a day look cut. A third copy of
+  // many events, or a day with over AGENDA_LIST_MAX duplicated events, can still use up the room: the list is then cut at what the read held, and says "more" whenever the room itself ran out.
+  const room = AGENDA_LIST_MAX * 2 + 1;
+  const rows = await query.orderBy('a.starts_at').orderBy('a.id').limit(room).execute();
+  const events = dedupeCachedEvents(rows);
+  const more = events.length > AGENDA_LIST_MAX || rows.length >= room;
+  return zAgendaList.parse({ enabled: true, events: events.slice(0, AGENDA_LIST_MAX).map(toEvent), ...(more ? { more: true } : {}) });
 }
 
 // In-progress and upcoming meetings over the next AGENDA_UPCOMING_DAYS rolling 24h window (#4477).
@@ -188,9 +230,10 @@ function hostOf(url: string | null): string | null {
   }
 }
 
-// The extension's "Sắp họp" card (B2, #3166): the member's own next events, at most 5 starting within 30 minutes or running now, none already recorded, with the title, the times and the join host
-// only. It runs for a browser member too (the same rows, the same row security) and for an extension token holding the `agenda` scope and no other; a read is audited naming the token. Time is the
-// only rule here: nothing is matched, suggested or started, and the recording's consent step is the extension's own.
+// The extension's "Sắp họp" card (B2, #3166): the member's own next meetings, at most 5 starting within 30 minutes or running now, none already recorded, with the title, the times and the join host
+// only. Like Home and Today (#7595), it keeps only meeting-like events (a join address or at least one invitee) lasting at most 12 hours and merges twin invites across connected calendars before
+// dropping linked ones, so a linked copy hides its unlinked twin too. It runs for a browser member too (the same rows, the same row security) and for an extension token holding the `agenda` scope
+// and no other; a read is audited naming the token. Nothing is matched, suggested or started, and the recording's consent step is the extension's own.
 export const agendaNext = defineQuery({
   name: 'meetings.agenda.next',
   input: zAgendaNextInput,
@@ -202,7 +245,8 @@ export const agendaNext = defineQuery({
     if (!(await hasReadableCalendar(ctx.trx, ctx.orgId, userId))) return zAgendaNext.parse({ enabled: false, events: [] });
     const now = new Date();
     const rows = await agendaOf(ctx.trx, ctx.orgId, userId)
-      .where('a.meeting_id', 'is', null)
+      .where(MEETING_LIKE)
+      .where(sql<boolean>`a.ends_at - a.starts_at <= ${`${HOME_EVENT_MAX_HOURS} hours`}::interval`)
       // Not one the member already recorded: the extension cannot link an event, so a meeting this member started within the event's time (from 15 minutes before it) hides it from the card.
       .where(
         sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting m WHERE m.org_id = a.org_id AND m.recorder_user_id = ${userId}::uuid AND m.started_at >= a.starts_at - interval '15 minutes' AND m.started_at < a.ends_at)`,
@@ -211,9 +255,10 @@ export const agendaNext = defineQuery({
       .where('a.starts_at', '<=', new Date(now.getTime() + AGENDA_NEXT_MINUTES * 60_000))
       .orderBy('a.starts_at')
       .orderBy('a.id')
-      .limit(AGENDA_NEXT_MAX)
+      .limit(AGENDA_NEXT_MAX * 4)
       .execute();
-    return zAgendaNext.parse({ enabled: true, events: rows.map((r) => ({ title: r.title, startsAt: r.starts_at.toISOString(), endsAt: r.ends_at.toISOString(), joinHost: hostOf(r.join_url) })) });
+    const events = dedupeCachedEvents(rows).filter((r) => r.meeting_id === null).slice(0, AGENDA_NEXT_MAX);
+    return zAgendaNext.parse({ enabled: true, events: events.map((r) => ({ title: r.title, startsAt: r.starts_at.toISOString(), endsAt: r.ends_at.toISOString(), joinHost: hostOf(r.join_url) })) });
   },
 });
 

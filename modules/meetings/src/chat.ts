@@ -48,9 +48,10 @@ import {
   type ChatTarget,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, sha256Hex, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { lockFollowup } from './followup-erase.ts';
 import { meetingFacts, publishedFacts } from './followup.ts';
 import { recorderMeeting } from './results.ts';
-import { openMeeting, userOf } from './transcript.ts';
+import { lockMeeting, openMeeting, userOf } from './transcript.ts';
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
@@ -234,6 +235,11 @@ export const chatPost = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx: CommandContext, input): Promise<ChatPosted> => {
     const { userId } = await recorderMeeting(ctx, input.meetingId, 'post its minutes');
+    // The locks of the follow-up send (#5923), in the same order: the follow-up lock a redaction takes (it drops what is queued under it), then the meeting row, so a redaction running at the same moment has
+    // committed before the facts are read below (a changed text is refused as STALE_CHAT) and its drop has seen every post this one makes (#7588). An erasure takes the meeting rows first and only tries the
+    // follow-up lock: while a post holds it, the erasure answers the retryable PERSONAL_DATA_BUSY and rolls back, and its retry drops the post the click committed. Either way no committed post outlives the erasure with the old text.
+    await lockFollowup(ctx, input.meetingId);
+    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
     await lockChat(ctx, input.meetingId);
     const { message, key } = await messageOf(ctx.trx, ctx.orgId, input.meetingId);
     if (key !== input.factsKey) throw staleChat();

@@ -138,6 +138,23 @@ describe('LinkedMeetings', () => {
     expect(html).toContain('href="/o/$slug/meetings/$id"');
   });
 
+  it("shows each meeting's published-decision and open-item counts as the project's card does, and nothing for an answer without them or with zeros (L47)", () => {
+    asRole('member');
+    client.current.setQueryData(['meetings', 'links', 'byTarget'], [
+      row({ decisions: 3, openItems: 2 }),
+      row({ linkId: 'k2', meetingId: 'm2', title: 'Họp không có số', decisions: 0, openItems: 0 }),
+      row({ linkId: 'k3', meetingId: 'm3', title: 'Họp bản cũ' }),
+    ]);
+    const html = renderToStaticMarkup(wrap(<LinkedMeetings kind="party" targetId="p1" />));
+    expect(html).toContain('3 decisions');
+    expect(html).toContain('2 open items');
+    // A zero count and an answer from an older server (no counts at all) draw no chip.
+    expect(html.match(/ decisions</g)).toHaveLength(1);
+    expect(html.match(/ open items</g)).toHaveLength(1);
+    expect(html).toContain('Họp không có số');
+    expect(html).toContain('Họp bản cũ');
+  });
+
   it('draws nothing but the empty line when the server returned no row (a meeting the viewer may not read is no row, and its title is nowhere)', () => {
     asRole('member');
     client.current.setQueryData(['meetings', 'links', 'byTarget'], []);

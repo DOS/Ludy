@@ -117,6 +117,12 @@ export function hasRedactableOwnText(input: {
   return Boolean(input.place) || (input.labels?.length ?? 0) > 0 || (input.notesBody ?? '').trim().length > 0;
 }
 
+// Whether the meeting holds an action item that is still a draft, whatever its status (#7523): an item the recorder accepted in the draft is scanned by the server like a suggested one (#6071) and is published
+// with the rest (#7522), so a draft that holds only accepted items still has something to review.
+export function hasDraftActionItem(items: ReadonlyArray<{ stage: string }> | null | undefined): boolean {
+  return (items ?? []).some((item) => item.stage === 'draft');
+}
+
 export function canQueryRedactCandidates(input: {
   isRecorder: boolean;
   hasAnyPublished: boolean;

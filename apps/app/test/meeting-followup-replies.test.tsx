@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FollowupReplies, FollowupReplyCheckAnswer, FollowupReplyStatus } from '@ludy/kernel-contract';
+import { en } from '../src/i18n/messages/en.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
@@ -175,9 +176,18 @@ describe('MeetingFollowupReplies', () => {
     expect(autoDraftOffHtml).toContain('followup-replies-vy-auto-draft-off');
     expect(autoDraftOffHtml).not.toContain('followup-replies-vy-button');
 
+    // The member's Vy right, a kill switch and a spent budget say why there is no button (#7197).
+    for (const reason of ['forbidden', 'paused', 'budget'] as const) {
+      const html = panel(ONE_REPLY, 'en', { replyStatus: { meetingId: MEETING, enabled: false, reason } });
+      expect(html).toContain('followup-replies-vy-unavailable');
+      expect(html).toContain(en.meetings.followupReplies.vy.unavailable[reason]);
+      expect(html).not.toContain('followup-replies-vy-button');
+    }
+
     const aiOffHtml = panel(ONE_REPLY, 'en', { replyStatus: { meetingId: MEETING, enabled: false, reason: 'off' } });
     expect(aiOffHtml).not.toContain('followup-replies-vy-button');
     expect(aiOffHtml).not.toContain('followup-replies-vy-auto-draft-off');
+    expect(aiOffHtml).not.toContain('followup-replies-vy-unavailable');
 
     const noRepliesHtml = panel(
       { meetingId: MEETING, recipients: [{ address: 'lan@example.test', repliedAt: null, conversationId: null }], unverified: 0, inboxAccess: true },
@@ -239,6 +249,47 @@ describe('MeetingFollowupReplies', () => {
     expect(viHtml).toContain('Chưa nhắc tới');
     expect(viHtml).toContain('Đã bỏ qua 1 trích dẫn');
     expect(viHtml).not.toMatch(/[–—]/);
+  });
+
+  // #7509: the check reads the newest replies and the first 20 items; when the caps left some out the panel says so, and says nothing when they did not.
+  it('says how many action items and replies the caps left out, and nothing when none was left out (#7509)', () => {
+    const checked = (extra: Partial<FollowupReplyCheckAnswer>): FollowupReplyCheckAnswer => ({
+      state: 'checked',
+      errorCode: null,
+      dropped: 0,
+      items: [{ itemId: '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a03', title: 'Confirm price appendix', status: 'no_word', quote: null, address: null, conversationId: null, repliedAt: null }],
+      ...extra,
+    });
+    const status = { replyStatus: { meetingId: MEETING, enabled: true, reason: null } } as const;
+    const enHtml = panel(ONE_REPLY, 'en', { ...status, vyAnswer: checked({ itemsCut: 3, repliesCut: 2 }) });
+    expect(enHtml).toContain('followup-replies-vy-items-cut');
+    expect(enHtml).toContain('3 more action items beyond the first 20 were not checked.');
+    expect(enHtml).toContain('followup-replies-vy-replies-cut');
+    expect(enHtml).toContain('2 older replies were not read');
+    const viHtml = panel(ONE_REPLY, 'vi', { ...status, vyAnswer: checked({ itemsCut: 1, repliesCut: 4 }) });
+    expect(viHtml).toContain('Còn 1 việc sau 20 việc đầu chưa được đối chiếu.');
+    expect(viHtml).toContain('Còn 4 thư cũ hơn chưa được đọc');
+    expect(viHtml).not.toMatch(/[–—]/);
+    const plain = panel(ONE_REPLY, 'en', { ...status, vyAnswer: checked({}) });
+    expect(plain).toContain('followup-replies-vy-results');
+    expect(plain).not.toContain('followup-replies-vy-items-cut');
+    expect(plain).not.toContain('followup-replies-vy-replies-cut');
+    // The list is built without reading the text of the replies; the note says what the button does instead of denying that any text is read.
+    expect(enHtml).toContain('only the button below');
+  });
+
+  // #7511: "nothing to check" must not hide that the caps left something out.
+  it('says what the caps left out also when there is nothing to check (#7511)', () => {
+    const none: FollowupReplyCheckAnswer = { state: 'none', errorCode: null, items: [], dropped: 0, itemsCut: 2, repliesCut: 1 };
+    const status = { replyStatus: { meetingId: MEETING, enabled: true, reason: null } } as const;
+    const html = panel(ONE_REPLY, 'en', { ...status, vyAnswer: none });
+    expect(html).toContain('followup-replies-vy-none');
+    expect(html).toContain('2 more action items beyond the first 20 were not checked.');
+    expect(html).toContain('1 older reply was not read');
+    const plain = panel(ONE_REPLY, 'en', { ...status, vyAnswer: { state: 'none', errorCode: null, items: [], dropped: 0 } });
+    expect(plain).toContain('followup-replies-vy-none');
+    expect(plain).not.toContain('followup-replies-vy-items-cut');
+    expect(plain).not.toContain('followup-replies-vy-replies-cut');
   });
 
   it('keeps vi and en i18n keys matched for followupReplies and commands.meetings.followup', () => {

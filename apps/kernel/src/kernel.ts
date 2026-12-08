@@ -130,7 +130,7 @@ import { createMisaEInvoiceProvider, createSandboxEInvoiceProvider, misaBlockers
 import { misaTransport } from './einvoice-transport.ts';
 import { createAmisClient, type AmisCallbackKey, type AmisClient, type AmisTransport } from '@ludy/misa-amis';
 import { amisTransport } from './misa-amis-transport.ts';
-import { createSandboxMarketplaceProvider, isMarketplaceAdapter, type MarketplaceProvider } from '@ludy/mod-finance';
+import { createSandboxMarketplaceProvider, isMarketplaceAdapter, sandboxMarketplaceStockWriter, type MarketplaceProvider, type MarketplaceStockWriter } from '@ludy/mod-finance';
 import { LAZADA_HOSTS, lazadaCaller, lazadaMarketplace } from './marketplace-lazada.ts';
 import { lazadaFinance } from './marketplace-lazada-finance.ts';
 import { withLazadaIncome, withShopeeIncome } from './marketplace-income-leg.ts';
@@ -195,6 +195,10 @@ import { TIKTOK_TOKEN_HOSTS, TiktokRefresher } from './marketplace-tiktok-token.
 import { TIKTOK_HOSTS, tiktokCaller } from './marketplace-tiktok.ts';
 import { tiktokMarketplace } from './marketplace-tiktok-orders.ts';
 import { withTiktokAuthorize } from './marketplace-tiktok-authorize.ts';
+import { createLazadaStockWriter } from './marketplace-lazada-stock.ts';
+import { createShopeeStockWriter } from './marketplace-shopee-stock.ts';
+import { withPartnerAppStockWriter } from './marketplace-stock-http.ts';
+import { createTiktokStockWriter } from './marketplace-tiktok-stock.ts';
 
 // Identity (ADR-0027, ADR-0028): who the caller is and whether their session still holds. When
 // sessions.liveCheckForR3 is true, the authenticator must set confirmLive on each user, or every R3 command fails
@@ -263,7 +267,7 @@ export interface KernelAdapters {
           >
         >)
     | null;
-  inboxReader?: (Pick<InboxReader, 'intents' | 'rank' | 'rankCompanies'> & Partial<Pick<InboxReader, 'reminderWords' | 'followupWords' | 'meetingReminderWords' | 'overviewSentence' | 'monthCloseNote' | 'yearEndNote' | 'householdQttNote' | 'expenseVarianceNotes' | 'unusualEntriesNotes' | 'quarterSummaryNotes' | 'citEstimateNote' | 'openingInvoiceDraft' | 'advanceSettleProposal' | 'cashForecastSentence' | 'vatLateSentence' | 'vatWorkingNote' | 'payrollMatchSentence' | 'signDepositMatchSentence' | 'marketplaceLineSentence' | 'marketplaceFeeNotes' | 'marketplaceProposalNote' | 'originalDifferenceNote' | 'marketplaceColumns' | 'supplierPayableLineSentence' | 'bankCandidatesLineSentence' | 'bankLineAccount' | 'misaCheckLineSentence' | 'misaAmisBlockerNotes' | 'stockSurplusNote' | 'stockCostingExplain' | 'einvoiceRateExplanation' | 'einvoiceReasonSuggestion' | 'stockMatch' | 'reorderText' | 'einvoiceDraft' | 'quoteLines' | 'crmFollowupWords' | 'meetingBrief' | 'meetingResearch' | 'extractContactProfile' | 'projectWeeklyStatus' | 'projectCycleSummary' | 'roadmapDedupe' | 'roadmapChangelogDraft' | 'portalStatusDraft' | 'meetingPortalUpdateDraft' | 'roadmapSignalMatch' | 'projectTriageAssist' | 'projectIssueTriageSuggest' | 'projectAutomationRuleDraft' | 'projectAutomationVySuggest' | 'projectWorkloadRebalanceAssist' | 'projectDeliveryInsights' | 'payrollPrepare' | 'payrollFlag' | 'payrollExplain' | 'payrollDiffExplain' | 'laborCheck' | 'recruitingBrief' | 'attendanceAnomalies' | 'cvExtract' | 'hrProbationSummary' | 'hrRequestDraft' | 'hrPolicyQa' | 'hrAddendumCheck' | 'hrContractRenewalCheck' | 'hrOkrCheckinDraft' | 'shiftCoverageSuggest' | 'hrExecutiveDigest' | 'hrRaiseImpactSummary' | 'absenceCoverageSummary' | 'hrPayslipDeliverySummary' | 'hrSalaryAdvanceSummary' | 'hrCertificateComplianceSummary' | 'hrEmployeeDocumentChecklistSummary' | 'hrRecognitionDisciplineSummary' | 'hrApprovalTriage' | 'hrCandidateEmailDraft' | 'hrReviewDraft' | 'hrPitFinalizationSummary' | 'signAcceptanceDraft'>>) | null;
+  inboxReader?: (Pick<InboxReader, 'intents' | 'rank' | 'rankCompanies'> & Partial<Pick<InboxReader, 'reminderWords' | 'followupWords' | 'meetingReminderWords' | 'overviewSentence' | 'monthCloseNote' | 'yearEndNote' | 'householdQttNote' | 'expenseVarianceNotes' | 'unusualEntriesNotes' | 'quarterSummaryNotes' | 'citEstimateNote' | 'openingInvoiceDraft' | 'advanceSettleProposal' | 'cashForecastSentence' | 'vatLateSentence' | 'vatWorkingNote' | 'payrollMatchSentence' | 'signDepositMatchSentence' | 'marketplaceLineSentence' | 'marketplaceFeeNotes' | 'marketplaceProposalNote' | 'originalDifferenceNote' | 'marketplaceColumns' | 'supplierPayableLineSentence' | 'bankCandidatesLineSentence' | 'bankLineAccount' | 'misaCheckLineSentence' | 'misaAmisBlockerNotes' | 'stockSurplusNote' | 'stockCostingExplain' | 'stockTransferSuggest' | 'stockExpiryAlert' | 'marketplaceStockAnomaly' | 'einvoiceRateExplanation' | 'einvoiceReasonSuggestion' | 'stockMatch' | 'reorderText' | 'einvoiceDraft' | 'quoteLines' | 'crmFollowupWords' | 'meetingBrief' | 'meetingResearch' | 'extractContactProfile' | 'projectWeeklyStatus' | 'projectCycleSummary' | 'roadmapDedupe' | 'roadmapChangelogDraft' | 'portalStatusDraft' | 'meetingPortalUpdateDraft' | 'roadmapSignalMatch' | 'projectTriageAssist' | 'projectIssueTriageSuggest' | 'projectAutomationRuleDraft' | 'projectAutomationVySuggest' | 'projectWorkloadRebalanceAssist' | 'projectDeliveryInsights' | 'payrollPrepare' | 'payrollFlag' | 'payrollExplain' | 'payrollDiffExplain' | 'laborCheck' | 'recruitingBrief' | 'attendanceAnomalies' | 'cvExtract' | 'hrProbationSummary' | 'hrRequestDraft' | 'hrPolicyQa' | 'hrAddendumCheck' | 'hrContractRenewalCheck' | 'hrOkrCheckinDraft' | 'shiftCoverageSuggest' | 'hrExecutiveDigest' | 'hrRaiseImpactSummary' | 'absenceCoverageSummary' | 'hrPayslipDeliverySummary' | 'hrSalaryAdvanceSummary' | 'hrCertificateComplianceSummary' | 'hrEmployeeDocumentChecklistSummary' | 'hrRecognitionDisciplineSummary' | 'hrApprovalTriage' | 'hrCandidateEmailDraft' | 'hrReviewDraft' | 'hrPitFinalizationSummary' | 'signAcceptanceDraft'>>) | null;
   storage: BlobStore;
   // Outbound mail (member invites, issue #129); the default logs that nothing was sent.
   mail?: MailProvider;
@@ -422,6 +426,7 @@ export function moduleDefinitions(
           orgCreateLimits: { perDay: config.ORG_CREATE_LIMIT_PER_DAY, total: config.ORG_CREATE_LIMIT_TOTAL },
           inboundRotateLimits: { perDay: config.INBOUND_ROTATE_LIMIT_PER_DAY, total: config.INBOUND_ROTATE_LIMIT_TOTAL },
           uploadBeginLimits: { perMinute: config.UPLOAD_BEGIN_LIMIT_PER_MINUTE },
+          uploadBytesPerDay: String(config.ORG_LIMIT_UPLOAD_MB_PER_DAY * 1024 * 1024),
           inviteLimits: { perRecipientPerDay: config.INVITE_LIMIT_PER_RECIPIENT_PER_DAY },
           messageIdDomain: messageIdDomain(config),
           shippedModules: AVAILABLE_MODULES,
@@ -806,6 +811,44 @@ export function marketplaceProvidersOf(
       // them nothing changes (the seller's own App Key and Secret are sealed per connection).
       const partner = lazadaPartnerApp(config);
       out[id] = partner ? withPartnerApp(authorized, partner) : authorized;
+    }
+  }
+  return out;
+}
+
+// Dedicated write-only stock writers (#7360, #7361, Build 14e-1/14e-2): off by default (MARKETPLACE_STOCK_WRITEBACK_PROVIDERS='').
+// Real platform writers (shopee, tiktok_shop, lazada) are registered ONLY when BOTH explicitly listed in
+// MARKETPLACE_STOCK_WRITEBACK_PROVIDERS AND their partner app env credentials are configured.
+export function marketplaceStockWritersOf(
+  config: Partial<
+    Pick<
+      Config,
+      | 'MARKETPLACE_STOCK_WRITEBACK_PROVIDERS'
+      | 'MARKETPLACE_SHOPEE_PARTNER_ID'
+      | 'MARKETPLACE_SHOPEE_PARTNER_KEY'
+      | 'MARKETPLACE_TIKTOK_APP_KEY'
+      | 'MARKETPLACE_TIKTOK_APP_SECRET'
+      | 'MARKETPLACE_TIKTOK_SERVICE_ID'
+      | 'MARKETPLACE_LAZADA_APP_KEY'
+      | 'MARKETPLACE_LAZADA_APP_SECRET'
+    >
+  >,
+): Readonly<Record<string, MarketplaceStockWriter>> {
+  const out: Record<string, MarketplaceStockWriter> = {};
+  for (const raw of (config.MARKETPLACE_STOCK_WRITEBACK_PROVIDERS ?? '').split(',')) {
+    const id = raw.trim();
+    if (id === 'sandbox' && isMarketplaceAdapter(id)) out[id] = sandboxMarketplaceStockWriter;
+    if (id === 'shopee' && isMarketplaceAdapter(id)) {
+      const partner = shopeePartnerApp(config);
+      if (partner) out[id] = withPartnerAppStockWriter(createShopeeStockWriter(), partner);
+    }
+    if (id === 'tiktok_shop' && isMarketplaceAdapter(id)) {
+      const partner = tiktokPartnerApp(config);
+      if (partner) out[id] = withPartnerAppStockWriter(createTiktokStockWriter(), partner);
+    }
+    if (id === 'lazada' && isMarketplaceAdapter(id)) {
+      const partner = lazadaPartnerApp(config);
+      if (partner) out[id] = withPartnerAppStockWriter(createLazadaStockWriter(), partner);
     }
   }
   return out;
@@ -1338,7 +1381,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           // to open the connection's secret: without it the route is not registered and no raw push can be stored.
           ...(resolved.broker.id !== 'none' ? { marketplacePush: { adapters: Object.keys(marketplaceProvidersOf(config)).filter(isMarketplacePushAdapter), apps: marketplacePartnerAppsOf(config) } } : {}),
           ...(config.GITHUB_APP_WEBHOOK_SECRET ? { githubWebhook: { appWebhookSecret: config.GITHUB_APP_WEBHOOK_SECRET, appWebhookSecretPrevious: config.GITHUB_APP_WEBHOOK_SECRET_PREVIOUS } } : {}),
-          channels: { broker: resolved.broker, sandbox: config.CHANNEL_SANDBOX === 'true', bankFeedSandbox: config.BANK_FEED_SANDBOX === 'true', bankFeedHosted: bankFeedHostedOf(config), einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceAppPush: Object.keys(marketplacePartnerAppsOf(config)), misaAmis: Boolean(config.MISA_AMIS_CLIENT_ID), misaAsp: Boolean(config.MISA_ASP_CLIENT_ID), misaAmisPush: Boolean(config.MISA_AMIS_CLIENT_ID) && config.MISA_AMIS_PUSH === 'on', misaAspPush: Boolean(config.MISA_ASP_CLIENT_ID) && config.MISA_ASP_PUSH === 'on', emailSenderCheck: Boolean(config.INBOUND_AUTHSERV_ID), adsLaunchProviders: Object.keys(adWritersOf(config)), adsPlatforms: adPlatformsOf(config), adsWriteAppShared: metaWriteAppShared(config), bluesky: config.CHANNEL_BLUESKY === 'true', telegram: config.CHANNEL_TELEGRAM === 'true', mastodon: config.CHANNEL_MASTODON === 'true', discord: config.CHANNEL_DISCORD === 'true', wordpress: config.CHANNEL_WORDPRESS === 'true', ...(whatsappApp(config) && config.CHANNEL_WHATSAPP_VERIFY_TOKEN ? { whatsapp: whatsappApp(config) } : {}), connectors: channelConnectors(config), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}), ...(config.GITHUB_APP_CLIENT_ID && config.GITHUB_APP_CLIENT_SECRET ? { appOAuth: { clientId: config.GITHUB_APP_CLIENT_ID, clientSecret: config.GITHUB_APP_CLIENT_SECRET } } : {}) }), gitlab: createGitlabClient({ transport: createGitlabTransport() }), bitbucket: createBitbucketClient({ transport: createBitbucketTransport() }), publicUrl: appUrl(config), apiUrl: config.PUBLIC_URL, ...(config.MEDIA_PEXELS_API_KEY ? { stockPhotos: createPexels({ apiKey: config.MEDIA_PEXELS_API_KEY, store }) } : {}), mediaUrls: createMediaUrls({ store }), ...(vapid ? { push: { publicKey: vapid.publicKey } } : {}), ...(resolved.nativePush ? { nativePush: true } : {}), ...(resolved.emailWriter ? { emailWriter: resolved.emailWriter } : {}) },
+          channels: { broker: resolved.broker, sandbox: config.CHANNEL_SANDBOX === 'true', bankFeedSandbox: config.BANK_FEED_SANDBOX === 'true', bankFeedHosted: bankFeedHostedOf(config), einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceStockWritebackProviders: Object.keys(marketplaceStockWritersOf(config)), marketplaceAppPush: Object.keys(marketplacePartnerAppsOf(config)), misaAmis: Boolean(config.MISA_AMIS_CLIENT_ID), misaAsp: Boolean(config.MISA_ASP_CLIENT_ID), misaAmisPush: Boolean(config.MISA_AMIS_CLIENT_ID) && config.MISA_AMIS_PUSH === 'on', misaAspPush: Boolean(config.MISA_ASP_CLIENT_ID) && config.MISA_ASP_PUSH === 'on', emailSenderCheck: Boolean(config.INBOUND_AUTHSERV_ID), adsLaunchProviders: Object.keys(adWritersOf(config)), adsPlatforms: adPlatformsOf(config), adsWriteAppShared: metaWriteAppShared(config), bluesky: config.CHANNEL_BLUESKY === 'true', telegram: config.CHANNEL_TELEGRAM === 'true', mastodon: config.CHANNEL_MASTODON === 'true', discord: config.CHANNEL_DISCORD === 'true', wordpress: config.CHANNEL_WORDPRESS === 'true', ...(whatsappApp(config) && config.CHANNEL_WHATSAPP_VERIFY_TOKEN ? { whatsapp: whatsappApp(config) } : {}), connectors: channelConnectors(config), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}), ...(config.GITHUB_APP_CLIENT_ID && config.GITHUB_APP_CLIENT_SECRET ? { appOAuth: { clientId: config.GITHUB_APP_CLIENT_ID, clientSecret: config.GITHUB_APP_CLIENT_SECRET } } : {}) }), gitlab: createGitlabClient({ transport: createGitlabTransport() }), bitbucket: createBitbucketClient({ transport: createBitbucketTransport() }), publicUrl: appUrl(config), apiUrl: config.PUBLIC_URL, ...(config.MEDIA_PEXELS_API_KEY ? { stockPhotos: createPexels({ apiKey: config.MEDIA_PEXELS_API_KEY, store }) } : {}), mediaUrls: createMediaUrls({ store }), ...(vapid ? { push: { publicKey: vapid.publicKey } } : {}), ...(resolved.nativePush ? { nativePush: true } : {}), ...(resolved.emailWriter ? { emailWriter: resolved.emailWriter } : {}) },
           ...(stream ? { stream } : {}),
           ...(resolved.externalAgentChat ? { externalAgentChat: resolved.externalAgentChat } : {}),
           // An API process of its own waits in /readyz for its workers' build (#1952); the single "all" process is its
@@ -1402,7 +1445,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             // The audio of a video-only platform recording (C2a, #3306): crove-media extracts it; without MEDIA_URL the extractor is not configured and such a recording fails `no_audio`.
             meetingsImportExtractor: mediaAudioExtractorFor(config.MEDIA_URL, config.MEDIA_CALL_TIMEOUT_MS),
             ...(config.MEDIA_MAX_INPUT_BYTES ? { meetingsImportMediaInputBytes: config.MEDIA_MAX_INPUT_BYTES } : {}),
-            channels: { broker: resolved.broker, einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplacePartnerApps: marketplacePartnerAppsOf(config), ...(config.MISA_AMIS_CLIENT_ID ? { misaAmis: misaAmisClientOf(config) as AmisClient, ...(config.MISA_AMIS_PUSH === 'on' ? { misaAmisPush: true } : {}) } : {}), ...(config.MISA_ASP_CLIENT_ID ? { misaAsp: misaAspClientOf(config) as AmisClient, ...(config.MISA_ASP_PUSH === 'on' ? { misaAspPush: true } : {}) } : {}), conversationHistory: config.CHANNEL_ZALO_HISTORY === 'true', facebookHistory: config.CHANNEL_FACEBOOK_HISTORY === 'true', threadsHistory: config.CHANNEL_THREADS_HISTORY === 'true', youtubeHistory: config.CHANNEL_YOUTUBE_HISTORY === 'true', googleBusinessHistory: config.CHANNEL_GOOGLE_BUSINESS_HISTORY === 'true', conversationMediaHosts: zaloMediaHostsOf(config.CHANNEL_ZALO_MEDIA_HOSTS), conversationMediaHostsBy: { whatsapp: zaloMediaHostsOf(config.CHANNEL_WHATSAPP_MEDIA_HOSTS) }, conversationAdapters: channelConversationAdapters(config), publishers: channelPublishers(config), refreshers: channelRefreshers(config), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), shippingCarriers: { ghn: createGhnShippingAdapter() }, github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}) }), gitlab: createGitlabClient({ transport: createGitlabTransport() }), bitbucket: createBitbucketClient({ transport: createBitbucketTransport() }), bankFeeds: bankFeedProviders({ sandbox: config.BANK_FEED_SANDBOX === 'true', sandboxWebhookSecret: config.BANK_FEED_SANDBOX_WEBHOOK_SECRET }), bankFeedHosted: bankFeedHostedOf(config), adPlatforms: adPlatformsOf(config), adRevokers: adRevokersOf(config), adWriters: adWritersOf(config), adPausers: adPausersOf(config), adActivators: adActivatorsOf(config), adManagers: adManagersOf(config), adStateReaders: adStateReadersOf(config) },
+            channels: { broker: resolved.broker, einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceStockWriters: marketplaceStockWritersOf(config), marketplacePartnerApps: marketplacePartnerAppsOf(config), ...(config.MISA_AMIS_CLIENT_ID ? { misaAmis: misaAmisClientOf(config) as AmisClient, ...(config.MISA_AMIS_PUSH === 'on' ? { misaAmisPush: true } : {}) } : {}), ...(config.MISA_ASP_CLIENT_ID ? { misaAsp: misaAspClientOf(config) as AmisClient, ...(config.MISA_ASP_PUSH === 'on' ? { misaAspPush: true } : {}) } : {}), conversationHistory: config.CHANNEL_ZALO_HISTORY === 'true', facebookHistory: config.CHANNEL_FACEBOOK_HISTORY === 'true', threadsHistory: config.CHANNEL_THREADS_HISTORY === 'true', youtubeHistory: config.CHANNEL_YOUTUBE_HISTORY === 'true', googleBusinessHistory: config.CHANNEL_GOOGLE_BUSINESS_HISTORY === 'true', conversationMediaHosts: zaloMediaHostsOf(config.CHANNEL_ZALO_MEDIA_HOSTS), conversationMediaHostsBy: { whatsapp: zaloMediaHostsOf(config.CHANNEL_WHATSAPP_MEDIA_HOSTS) }, conversationAdapters: channelConversationAdapters(config), publishers: channelPublishers(config), refreshers: channelRefreshers(config), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), shippingCarriers: { ghn: createGhnShippingAdapter() }, github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}) }), gitlab: createGitlabClient({ transport: createGitlabTransport() }), bitbucket: createBitbucketClient({ transport: createBitbucketTransport() }), bankFeeds: bankFeedProviders({ sandbox: config.BANK_FEED_SANDBOX === 'true', sandboxWebhookSecret: config.BANK_FEED_SANDBOX_WEBHOOK_SECRET }), bankFeedHosted: bankFeedHostedOf(config), adPlatforms: adPlatformsOf(config), adRevokers: adRevokersOf(config), adWriters: adWritersOf(config), adPausers: adPausersOf(config), adActivators: adActivatorsOf(config), adManagers: adManagersOf(config), adStateReaders: adStateReadersOf(config) },
             publicUrl: config.PUBLIC_URL,
             appUrl: appUrl(config),
             brand: config.BRAND_NAME,

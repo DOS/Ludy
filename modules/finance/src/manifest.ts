@@ -37,7 +37,7 @@ export const financeManifest = defineModule({
       chart_account: columns(['regime', 'version', 'code', 'name', 'parent_code']),
       // What a person told Ludy about an entity and tax year for the CIT estimate (#6774): numbers, dates and a flag, no names or free text.
       cit_year_input: columns(['org_id', 'id', 'legal_entity_id', 'tax_year', 'founded_on', 'filed_revenue', 'expected_revenue', 'related_company', 'updated_by', 'created_at', 'updated_at']),
-      collection_setting: columns(['org_id', 'id', 'terms_days', 'weekly_item', 'stock_lead_days', 'set_by', 'created_at', 'updated_at']),
+      collection_setting: columns(['org_id', 'id', 'terms_days', 'weekly_item', 'stock_lead_days', 'stock_expiry_warn_days', 'set_by', 'created_at', 'updated_at']),
       customer_collection: columns(['org_id', 'id', 'party_id', 'terms_days', 'paused_until', 'set_by', 'created_at', 'updated_at']),
       depreciation_line: columns(['org_id', 'id', 'asset_id', 'month', 'amount', 'entry_id', 'created_at', 'legal_entity_id', 'generation']),
       einvoice_connection: columns(['org_id', 'id', 'legal_entity_id', 'channel_connection_id', 'provider', 'last_test_state', 'last_tested_at', 'created_by', 'created_at'], { seller_tax_code: 'national_id_if_individual' }),
@@ -66,7 +66,7 @@ export const financeManifest = defineModule({
       marketplace_column_check: columns(['org_id', 'id', 'file_id', 'platform', 'assignments', 'state', 'failure', 'refusal', 'requested_by', 'requested_at', 'finished_at', 'sheet'], { preview: 'pii' }),
       // The mapping of a marketplace report's columns a person confirmed (#4037): header texts of the mapped columns and their standard fields; no cell value, no sample, no buyer column.
       marketplace_column_profile: columns(['org_id', 'id', 'platform', 'header_row', 'columns', 'header_digest', 'confirmed_by', 'confirmed_at']),
-      marketplace_connection: columns(['org_id', 'id', 'legal_entity_id', 'channel_connection_id', 'provider', 'platform', 'last_test_state', 'last_tested_at', 'poll_cursor', 'last_polled_at', 'last_poll_state', 'last_income_polled_at', 'last_income_poll_state', 'orders_waiting', 'created_by', 'created_at', 'app_key', 'authorize_state', 'authorize_state_hash', 'authorize_expires_at', 'authorize_by', 'authorize_code_key_id', 'reauthorize_by', 'authorize_pending_at', 'seller_ref', 'partner_app', 'auto_confirm'], { authorize_code_envelope: 'sensitive' }),
+      marketplace_connection: columns(['org_id', 'id', 'legal_entity_id', 'channel_connection_id', 'provider', 'platform', 'last_test_state', 'last_tested_at', 'poll_cursor', 'last_polled_at', 'last_poll_state', 'last_income_polled_at', 'last_income_poll_state', 'orders_waiting', 'created_by', 'created_at', 'app_key', 'authorize_state', 'authorize_state_hash', 'authorize_expires_at', 'authorize_by', 'authorize_code_key_id', 'reauthorize_by', 'authorize_pending_at', 'seller_ref', 'partner_app', 'auto_confirm', 'stock_writeback_enabled'], { authorize_code_envelope: 'sensitive' }),
       // The link between a marketplace connection and the staged file its poll ingested (#4250): ids and times only. It outlives the connection with no connection id and the time the connection went (#4284), so a purge can find the files.
       marketplace_connection_file: columns(['org_id', 'id', 'marketplace_connection_id', 'file_id', 'created_at', 'disconnected_at', 'ingested_by_system']),
       // A marketplace connection's push hook key (#4316, S1 of #4315): only the SHA-256 of the key in the address, the generation/token, the dates and the count of refused pushes; definer-only.
@@ -74,6 +74,9 @@ export const financeManifest = defineModule({
       // A raw push waiting for the worker (#4316): the dedupe key, the header as sent and the body as bytes (treated as personal data), deleted when the worker claims it or after ten minutes; definer-only.
       marketplace_hook_notice: columns(['org_id', 'id', 'hook_id', 'dedupe_key', 'authorization_header', 'received_at'], { body: 'pii', request_url: 'pii' }),
       marketplace_party: columns(['org_id', 'id', 'legal_entity_id', 'platform', 'party_id', 'created_by', 'created_at']),
+      marketplace_stock_listing: columns(['org_id', 'id', 'legal_entity_id', 'connection_id', 'item_id', 'warehouse_id', 'platform_item_id', 'platform_sku_id', 'platform_warehouse_id', 'seller_sku', 'safety_buffer', 'enabled', 'last_pushed_quantity', 'last_pushed_at', 'created_by', 'created_at', 'updated_at']),
+      marketplace_stock_push_batch: columns(['org_id', 'id', 'legal_entity_id', 'connection_id', 'batch_digest', 'status', 'requested_by', 'requested_at', 'completed_at', 'total_items', 'succeeded_items', 'failed_items', 'ambiguous_items', 'created_at', 'updated_at']),
+      marketplace_stock_push_item: columns(['org_id', 'id', 'legal_entity_id', 'batch_id', 'listing_id', 'item_id', 'warehouse_id', 'expected_on_hand', 'safety_buffer', 'pushed_quantity', 'status', 'error_code', 'provider_request_id', 'sent_at', 'completed_at', 'created_at', 'updated_at']),
       marketplace_vat_rate: columns(['org_id', 'id', 'legal_entity_id', 'effective_from', 'method', 'vat_percent', 'created_by', 'created_at']),
       misa_amis_callback_pending: columns(['seq', 'org_refid', 'voucher_type', 'org_company_code', 'success', 'error_code', 'received_at', 'claimed_at', 'product'], { error_message: 'sensitive' }),
       // The item lookup columns (#4153): the typed search term and, for at most 10 minutes, the firm's own item codes and names are classified like a catalogue name (misa_amis_match.candidate_name); the member who asked, the dates and the fixed failure code are internal.
@@ -99,12 +102,15 @@ export const financeManifest = defineModule({
       stock_alias: columns(['org_id', 'id', 'legal_entity_id', 'item_id', 'source', 'alias_key', 'factor', 'source_unit', 'created_by', 'created_at']),
       stock_costing_policy: columns(['org_id', 'id', 'legal_entity_id', 'fiscal_year', 'method', 'set_by', 'created_at', 'updated_at']),
       stock_count: columns(['org_id', 'id', 'legal_entity_id', 'count_date', 'status', 'note', 'loss_norm_percent', 'created_by', 'created_at', 'confirmed_by', 'confirmed_at', 'voucher_id', 'warehouse_id']),
-      stock_count_line: columns(['org_id', 'id', 'legal_entity_id', 'count_id', 'item_id', 'counted_quantity', 'unit_cost']),
-      stock_item: columns(['org_id', 'id', 'legal_entity_id', 'code', 'name', 'unit', 'kind', 'stock_account', 'trade', 'active', 'created_by', 'created_at', 'updated_at']),
-      stock_move: columns(['org_id', 'id', 'legal_entity_id', 'item_id', 'move_date', 'quantity', 'source_type', 'document_id', 'line_no', 'line_attempt', 'order_line_id', 'order_move', 'order_attempt', 'count_line_id', 'amount', 'crm_order_id', 'crm_order_line_no', 'reverses_move_id', 'return_of_move_id', 'is_opening', 'warehouse_id', 'created_by', 'created_at']),
+      stock_count_line: columns(['org_id', 'id', 'legal_entity_id', 'count_id', 'item_id', 'counted_quantity', 'unit_cost', 'lot_id']),
+      stock_item: columns(['org_id', 'id', 'legal_entity_id', 'code', 'name', 'unit', 'kind', 'stock_account', 'trade', 'active', 'track_lots', 'created_by', 'created_at', 'updated_at']),
+      stock_lot: columns(['org_id', 'id', 'legal_entity_id', 'item_id', 'lot_code', 'manufacture_date', 'expiry_date', 'note', 'active', 'created_by', 'created_at', 'updated_at']),
+      stock_move: columns(['org_id', 'id', 'legal_entity_id', 'item_id', 'move_date', 'quantity', 'source_type', 'document_id', 'line_no', 'line_attempt', 'order_line_id', 'order_move', 'order_attempt', 'count_line_id', 'amount', 'crm_order_id', 'crm_order_line_no', 'reverses_move_id', 'return_of_move_id', 'is_opening', 'warehouse_id', 'transfer_line_id', 'transfer_side', 'lot_id', 'created_by', 'created_at']),
       stock_period: columns(['org_id', 'id', 'legal_entity_id', 'period_month', 'voucher_id', 'total_cost', 'closed_by', 'closed_at', 'costing_method']),
       stock_period_item: columns(['org_id', 'id', 'legal_entity_id', 'period_id', 'item_id', 'opening_quantity', 'opening_value', 'in_quantity', 'in_value', 'out_quantity', 'out_value', 'closing_quantity', 'closing_value', 'unit_cost']),
       stock_period_layer: columns(['org_id', 'id', 'legal_entity_id', 'period_id', 'item_id', 'layer_seq', 'source_date', 'source_move_id', 'remaining_quantity', 'unit_cost', 'remaining_value']),
+      stock_transfer: columns(['org_id', 'id', 'legal_entity_id', 'transfer_no', 'transfer_date', 'from_warehouse_id', 'to_warehouse_id', 'status', 'note', 'created_by', 'confirmed_by', 'confirmed_at', 'created_at', 'updated_at']),
+      stock_transfer_line: columns(['org_id', 'id', 'legal_entity_id', 'transfer_id', 'line_no', 'item_id', 'quantity', 'lot_id']),
       stock_warehouse: columns(['org_id', 'id', 'legal_entity_id', 'code', 'name', 'address', 'is_default', 'active', 'created_by', 'created_at', 'updated_at']),
       supplier_bank_account: columns(['org_id', 'id', 'party_id', 'bank_name', 'hash_key_id', 'status', 'retired_at', 'created_by', 'created_at'], { account_holder_sealed: 'payment', number_sealed: 'payment', number_hash: 'payment', last4: 'payment' }),
       supplier_bank_account_change: columns(['org_id', 'id', 'party_id', 'account_id', 'kind', 'changed_by', 'changed_at', 'step_up_at'], { old_number_hash: 'payment', new_number_hash: 'payment' }),
@@ -145,8 +151,10 @@ export const financeManifest = defineModule({
     { type: 'finance.misa_amis_push', table: 'misa_amis_push', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.purchase_document', table: 'purchase_document', legalEntityScoped: true, audit: 'append_only' },
     { type: 'finance.stock_item', table: 'stock_item', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.stock_lot', table: 'stock_lot', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.stock_move', table: 'stock_move', legalEntityScoped: true, audit: 'append_only' },
     { type: 'finance.stock_period', table: 'stock_period', legalEntityScoped: true, audit: 'append_only' },
+    { type: 'finance.stock_transfer', table: 'stock_transfer', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.stock_warehouse', table: 'stock_warehouse', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.supplier_bank_account', table: 'supplier_bank_account', legalEntityScoped: false, audit: 'command' },
     { type: 'finance.supplier_bank_account_change', table: 'supplier_bank_account_change', legalEntityScoped: false, audit: 'command' },

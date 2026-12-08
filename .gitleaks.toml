@@ -25,6 +25,14 @@ regexes = ['''^whk_[0-9a-f]{8}$''']
 description = "made-up publishable keys of the deploy tests"
 regexes = ['''sb_publishable_(?:TESTKEY|1234567890| with space 1234)''']
 
+# Made-up keys of the facts of a brief or digest answer (#7311, apps/app/test/meetings-brief.test.tsx and meeting-digest.test.tsx): the test hands a card
+# an answer key and a page key to compare, and the generic key rule takes the field name `factsKey` for a credential. The two values are invented
+# (a counting run of hex digits, and the same run reversed) and belong to nothing. The pattern is anchored to exactly those two strings, whatever the
+# file or commit (the scan reads the branch's whole history), and clears no other 16-digit value.
+[[allowlists]]
+description = "made-up facts keys of the brief and digest answer tests"
+regexes = ['''^(?:0123456789abcdef|fedcba9876543210)$''']
+
 [[rules]]
 id = "g1-supabase-project-url"
 description = "Supabase project URL or DB host (G1)"

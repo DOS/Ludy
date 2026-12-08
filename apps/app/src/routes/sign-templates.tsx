@@ -36,7 +36,12 @@ import {
 import { FieldOptionsAndAttachmentEditor } from '../components/sign/field-options-editor.tsx';
 import { FieldLogicEditor } from '../components/sign/field-logic-editor.tsx';
 import { FieldOverlayLayer } from '../components/sign/field-placer.tsx';
-import type { SignFieldCondition, SignFieldFormula, SignQuoteTableRowInput } from '@ludy/kernel-contract';
+import type {
+  SignFieldCondition,
+  SignFieldFormula,
+  SignIntakeCheckResult,
+  SignQuoteTableRowInput,
+} from '@ludy/kernel-contract';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { SignTemplatePacketManager } from '../components/sign/sign-template-packet-manager.tsx';
@@ -710,6 +715,10 @@ export function DirectLinkCard({
   onTogglePublicHub,
   onRotate,
   onCopyUrl,
+  onRunIntakeCheck,
+  intakeResult,
+  intakePending,
+  intakeError,
 }: {
   detail: SignTemplateDetail;
   freshDirectUrl: string | null;
@@ -721,6 +730,10 @@ export function DirectLinkCard({
   onTogglePublicHub?: ((listedOnPublicHub: boolean) => void) | undefined;
   onRotate: () => void;
   onCopyUrl: (url: string) => void;
+  onRunIntakeCheck?: (() => void) | undefined;
+  intakeResult?: SignIntakeCheckResult | null | undefined;
+  intakePending?: boolean | undefined;
+  intakeError?: string | null | undefined;
 }) {
   const t = useTranslations('sign.templates');
   const eligibility = isDirectLinkEligible(detail);
@@ -837,6 +850,75 @@ export function DirectLinkCard({
                 ) : (
                   <p className="text-xs text-muted-foreground">{t('directLinkActiveNoSecret')}</p>
                 )}
+              </div>
+            ) : null}
+
+            {onRunIntakeCheck ? (
+              <div className="space-y-2.5 border-t border-border pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <p className="text-xs font-medium text-foreground">{t('intakeCheckTitle')}</p>
+                    <p className="text-xs text-muted-foreground">{t('intakeCheckHint')}</p>
+                  </div>
+                  <AiActionButton
+                    aiModule="sign"
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="min-h-11 sm:min-h-9"
+                    loading={Boolean(intakePending)}
+                    onClick={onRunIntakeCheck}
+                    data-testid="sign-tpl-intake-check-btn"
+                  >
+                    {t('intakeCheckButton')}
+                  </AiActionButton>
+                </div>
+                {intakeError ? <ErrorText>{intakeError}</ErrorText> : null}
+                {intakeResult ? (
+                  <div
+                    className="space-y-2 rounded-md border border-border bg-muted/30 p-3 text-xs"
+                    data-testid="sign-tpl-intake-check-result"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-medium text-foreground">{intakeResult.summary}</p>
+                      {intakeResult.proposedByAi ? (
+                        <Badge variant="secondary">{t('intakeCheckAiBadge')}</Badge>
+                      ) : (
+                        <Badge variant="outline">{t('intakeCheckDeterministicBadge')}</Badge>
+                      )}
+                    </div>
+                    {intakeResult.findings.length > 0 ? (
+                      <ul className="space-y-1.5">
+                        {intakeResult.findings.map((finding, idx) => (
+                          <li
+                            key={`${finding.code}-${finding.fieldKey ?? idx}`}
+                            className="rounded border border-border/70 bg-card px-2.5 py-2"
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge
+                                variant={
+                                  finding.severity === 'critical'
+                                    ? 'destructive'
+                                    : finding.severity === 'warn'
+                                      ? 'warning'
+                                      : 'outline'
+                                }
+                              >
+                                {finding.severity === 'critical'
+                                  ? t('intakeSeverityCritical')
+                                  : finding.severity === 'warn'
+                                    ? t('intakeSeverityWarn')
+                                    : t('intakeSeverityInfo')}
+                              </Badge>
+                              <span className="font-medium text-foreground">{finding.title}</span>
+                            </div>
+                            <p className="mt-1 text-muted-foreground">{finding.detail}</p>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
             ) : null}
           </>
@@ -1891,6 +1973,25 @@ export function SignTemplatesPage() {
     onError: (err) => toast(errorMessage(err), 'error'),
   });
 
+  const [templateIntakeCheckResult, setTemplateIntakeCheckResult] = useState<{
+    templateId: string;
+    result: SignIntakeCheckResult;
+  } | null>(null);
+  const [templateIntakeCheckError, setTemplateIntakeCheckError] = useState<{
+    templateId: string;
+    message: string;
+  } | null>(null);
+  const templateIntakeCheckMutation = useMutation({
+    mutationFn: (vars: { templateId: string; language: 'vi' | 'en' }) => signApi.checkIntake(vars),
+    onSuccess: (result, vars) => {
+      setTemplateIntakeCheckError(null);
+      setTemplateIntakeCheckResult({ templateId: vars.templateId, result });
+    },
+    onError: (err, vars) => {
+      setTemplateIntakeCheckError({ templateId: vars.templateId, message: errorMessage(err) });
+    },
+  });
+
   const fieldsMutation = useMutation({
     mutationFn: (vars: {
       templateId: string;
@@ -2327,7 +2428,7 @@ export function SignTemplatesPage() {
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 px-3 py-4 sm:px-6">
+    <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 px-3 py-4 sm:px-6">
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
@@ -2337,37 +2438,77 @@ export function SignTemplatesPage() {
               <Link
                 to="/o/$slug/sign/bulk"
                 params={{ slug }}
-                className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11')}
+                className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11 gap-1.5')}
                 data-testid="sign-tpl-bulk-page-link"
               >
-                {t('bulkSendPageButton')}
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.75"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="size-4 shrink-0"
+                  aria-hidden="true"
+                >
+                  <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                  <circle cx="9" cy="7" r="4" />
+                  <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+                  <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+                </svg>
+                <span>{t('bulkSendPageButton')}</span>
               </Link>
             ) : null}
             <Button
               type="button"
               variant="outline"
-              className="min-h-11"
+              className="min-h-11 gap-1.5"
               onClick={() => {
                 setDrafterInitialKind(undefined);
                 setDrafterOpen(true);
               }}
               data-testid="sign-tpl-open-drafter-btn"
             >
-              {tSign('drafter.openButton')}
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="size-4 shrink-0"
+                aria-hidden="true"
+              >
+                <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z" />
+              </svg>
+              <span>{tSign('drafter.openButton')}</span>
             </Button>
             <Button
               type="button"
-              className="min-h-11"
+              className="min-h-11 gap-1.5"
               onClick={() => setCreateOpen(true)}
               data-testid="sign-tpl-new-btn"
             >
-              {t('createButton')}
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="size-4 shrink-0"
+                aria-hidden="true"
+              >
+                <path d="M5 12h14" />
+                <path d="M12 5v14" />
+              </svg>
+              <span>{t('createButton')}</span>
             </Button>
           </div>
         }
       />
 
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <Tabs
           value={tab}
           onValueChange={(next) => {
@@ -2384,10 +2525,26 @@ export function SignTemplatesPage() {
           </TabsList>
         </Tabs>
 
-        <div className="w-full space-y-1 sm:w-64">
-          <Label htmlFor="sign-tpl-search">{t('searchLabel')}</Label>
+        <div className="relative w-full sm:w-72">
+          <Label htmlFor="sign-tpl-search" className="sr-only">
+            {t('searchLabel')}
+          </Label>
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+            aria-hidden="true"
+          >
+            <circle cx="11" cy="11" r="8" />
+            <path d="m21 21-4.3-4.3" />
+          </svg>
           <Input
             id="sign-tpl-search"
+            className="pl-9"
             value={searchQuery}
             placeholder={t('searchPlaceholder')}
             onChange={(e) => {
@@ -2448,35 +2605,41 @@ export function SignTemplatesPage() {
               setDrafterOpen(true);
             }}
           />
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[320px_minmax(0,1fr)]">
-          <div className="min-w-0 space-y-2">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[300px_minmax(0,1fr)]">
+          <div className="min-w-0 space-y-1.5">
             {items.map((item) => {
               const isSelected = item.id === resolvedSelectedId;
               return (
                 <button
                   key={item.id}
                   type="button"
+                  aria-current={isSelected ? 'true' : undefined}
                   onClick={() => {
                     pendingCreatedIdRef.current = null;
                     setSelectedId(item.id);
                   }}
-                  className={`w-full rounded-lg border p-3 text-left transition-colors ${
-                    isSelected ? 'border-primary bg-primary/5' : 'border-border bg-card hover:bg-muted/40'
-                  }`}
+                  className={cn(
+                    'w-full rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1',
+                    isSelected
+                      ? 'border-primary/60 bg-primary/5 ring-1 ring-primary/15'
+                      : 'border-border bg-card hover:bg-muted/40',
+                  )}
                   data-testid={`sign-tpl-item-${item.id}`}
                 >
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <span className="min-w-0 flex-1 truncate font-medium text-foreground">{item.title}</span>
-                    <Badge variant={TEMPLATE_BADGE_VARIANT[item.status]}>{t(`status.${item.status}`)}</Badge>
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{item.title}</span>
+                    <Badge variant={TEMPLATE_BADGE_VARIANT[item.status]} className="shrink-0">
+                      {t(`status.${item.status}`)}
+                    </Badge>
                   </div>
-                  <p className="mt-1 text-xs text-muted-foreground">
+                  <p className="mt-0.5 text-xs text-muted-foreground">
                     {t('roleSummary', { roles: String(item.roleCount), fields: String(item.fieldCount) })}
                   </p>
                   {item.directLink?.enabled ||
                   (item.mergeVariables?.length ?? 0) > 0 ||
                   (item.documentCount ?? 1) > 1 ||
                   (item.approverCount ?? 0) > 0 ? (
-                    <div className="mt-2 flex flex-wrap gap-1.5">
+                    <div className="mt-1.5 flex flex-wrap gap-1">
                       {(item.approverCount ?? 0) > 0 ? (
                         <Badge variant="outline" data-testid={`sign-tpl-approvers-badge-${item.id}`}>
                           {t('approvers.countBadge', { count: String(item.approverCount) })}
@@ -2837,6 +3000,23 @@ export function SignTemplatesPage() {
                     })
                   }
                   onCopyUrl={(url) => void handleCopy(url)}
+                  onRunIntakeCheck={() =>
+                    templateIntakeCheckMutation.mutate({
+                      templateId: detail.template.id,
+                      language: locale === 'en' ? 'en' : 'vi',
+                    })
+                  }
+                  intakeResult={
+                    templateIntakeCheckResult?.templateId === detail.template.id
+                      ? templateIntakeCheckResult.result
+                      : null
+                  }
+                  intakePending={templateIntakeCheckMutation.isPending}
+                  intakeError={
+                    templateIntakeCheckError?.templateId === detail.template.id
+                      ? templateIntakeCheckError.message
+                      : null
+                  }
                 />
 
                 {canEditTemplateSharedSummary ||

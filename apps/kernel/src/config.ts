@@ -377,6 +377,10 @@ const schema = z.object({
   ORG_LIMIT_INBOUND_EMAILS_PER_DAY: z.coerce.number().int().min(1).max(999_999).default(300),
   ORG_LIMIT_ATTACHMENT_MB_PER_DAY: z.coerce.number().int().min(1).max(999_999).default(1000),
   ORG_LIMIT_EXTRACTION_PAGES_PER_DAY: z.coerce.number().int().min(1).max(999_999).default(1500),
+  // The bytes an org's members may upload in any 24 hours, in megabytes (#7253): checked before a file is written on
+  // POST /api/files, the staged-upload claim, the meeting media stream and the sign docx upload. A file the org already
+  // stores adds nothing. Past it an upload is refused with UPLOAD_LIMIT_REACHED, and so is one whose count cannot be read.
+  ORG_LIMIT_UPLOAD_MB_PER_DAY: z.coerce.number().int().min(1).max(99_999_999).default(10_240),
   // Customer mail to the org's conversation address (#2439) has a budget of its own, so spam on a published address never defers an invoice.
   ORG_LIMIT_CONVERSATION_EMAILS_PER_DAY: z.coerce.number().int().min(1).max(999_999).default(300),
   ORG_LIMIT_AI_COST_PER_DAY: z.string().regex(/^\d{1,9}(\.\d{1,6})?$/).default('20'),
@@ -473,6 +477,11 @@ const schema = z.object({
     .refine((value) => value.split(',').every((id) => id.trim() === '' || /^[a-z][a-z0-9_]{0,21}$/.test(id.trim())), 'a comma-separated list of adapter ids'),
   // Comma-separated adapter ids whose income leg is active (#4306); defaults empty so an unverified income reader (such as Lazada before #2522) stays off until explicitly enabled.
   MARKETPLACE_INCOME_PROVIDERS: z
+    .string()
+    .default('')
+    .refine((value) => value.split(',').every((id) => id.trim() === '' || /^[a-z][a-z0-9_]{0,21}$/.test(id.trim())), 'a comma-separated list of adapter ids'),
+  // Comma-separated adapter ids whose outbound stock write-back writer is active (#7360, Build 14e-1, Refs #2525); defaults empty so no real platform receives stock writes until explicitly opted in.
+  MARKETPLACE_STOCK_WRITEBACK_PROVIDERS: z
     .string()
     .default('')
     .refine((value) => value.split(',').every((id) => id.trim() === '' || /^[a-z][a-z0-9_]{0,21}$/.test(id.trim())), 'a comma-separated list of adapter ids'),
@@ -1684,6 +1693,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // compose falls back to MARKETPLACE_PROVIDERS=sandbox, so a public deployment that runs the finance module must set it to an empty list.
     if (config.MARKETPLACE_PROVIDERS.split(',').some((id) => id.trim() === 'sandbox') && (config.LUDY_MODULES as readonly string[]).includes('finance')) {
       throw new Error('MARKETPLACE_PROVIDERS=sandbox offers made-up marketplace orders to the stock book; it is for local development only: set MARKETPLACE_PROVIDERS to an empty list');
+    }
+    if (config.MARKETPLACE_STOCK_WRITEBACK_PROVIDERS.split(',').some((id) => id.trim() === 'sandbox') && (config.LUDY_MODULES as readonly string[]).includes('finance')) {
+      throw new Error('MARKETPLACE_STOCK_WRITEBACK_PROVIDERS=sandbox is an offline mock stock writer for local development only: set MARKETPLACE_STOCK_WRITEBACK_PROVIDERS to an empty list');
     }
     // ADR-0044 point 8 (#2502): the offline provider "issues" invoices that the intake reads into sales of the books, so it stays on development deployments. docker compose
     // falls back to EINVOICE_SANDBOX=true, so a public deployment that runs the finance module must set it to false.

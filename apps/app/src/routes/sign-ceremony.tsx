@@ -558,6 +558,114 @@ export function canSubmitCeremony(params: {
   );
 }
 
+type CeremonyStatusIconKind =
+  | 'check'
+  | 'x'
+  | 'alert'
+  | 'link-off'
+  | 'clock'
+  | 'preparing'
+  | 'forward'
+  | 'ban'
+  | 'shield'
+  | 'smartphone';
+
+type CeremonyStatusTone = 'success' | 'warning' | 'destructive' | 'brand' | 'muted';
+
+const CEREMONY_STATUS_TONE_CLASSES: Record<CeremonyStatusTone, string> = {
+  success: 'border-success/30 bg-success/10 text-success',
+  warning: 'border-warning/30 bg-warning/10 text-warning',
+  destructive: 'border-destructive/30 bg-destructive/10 text-destructive',
+  brand: 'border-primary/30 bg-primary/10 text-primary',
+  muted: 'border-border bg-muted/60 text-muted-foreground',
+};
+
+function CeremonyStatusIcon({
+  kind,
+  tone,
+}: {
+  kind: CeremonyStatusIconKind;
+  tone: CeremonyStatusTone;
+}) {
+  return (
+    <div
+      className={cn(
+        'mx-auto mb-2 flex size-12 items-center justify-center rounded-full border',
+        CEREMONY_STATUS_TONE_CLASSES[tone],
+      )}
+    >
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.75}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+        className="size-6"
+      >
+        {kind === 'check' ? (
+          <>
+            <circle cx="12" cy="12" r="9" />
+            <path d="m8.5 12.5 2.5 2.5 4.5-5" />
+          </>
+        ) : kind === 'x' ? (
+          <>
+            <circle cx="12" cy="12" r="9" />
+            <path d="m15 9-6 6" />
+            <path d="m9 9 6 6" />
+          </>
+        ) : kind === 'alert' ? (
+          <>
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 8v4" />
+            <path d="M12 16h.01" />
+          </>
+        ) : kind === 'link-off' ? (
+          <>
+            <path d="M9 17H7A5 5 0 0 1 7 7h2" />
+            <path d="M15 7h2a5 5 0 0 1 4 8" />
+            <path d="m3 3 18 18" />
+          </>
+        ) : kind === 'clock' ? (
+          <>
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 7v5l3 2" />
+          </>
+        ) : kind === 'preparing' ? (
+          <>
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+            <path d="M14 2v6h6" />
+            <path d="M9 14h6" />
+            <path d="M9 18h4" />
+          </>
+        ) : kind === 'forward' ? (
+          <>
+            <polyline points="15 17 20 12 15 7" />
+            <path d="M4 18v-2a4 4 0 0 1 4-4h12" />
+          </>
+        ) : kind === 'ban' ? (
+          <>
+            <circle cx="12" cy="12" r="9" />
+            <path d="m5.6 5.6 12.8 12.8" />
+          </>
+        ) : kind === 'shield' ? (
+          <>
+            <path d="M12 3 5 6v6c0 5 3.5 7.5 7 9 3.5-1.5 7-4 7-9V6l-7-3z" />
+            <path d="M12 11v3" />
+            <path d="M12 8h.01" />
+          </>
+        ) : (
+          <>
+            <rect x="6" y="2" width="12" height="20" rx="2" />
+            <path d="M12 18h.01" />
+          </>
+        )}
+      </svg>
+    </div>
+  );
+}
+
 export function SignInPersonHandoffCard({
   title,
   outcome,
@@ -575,9 +683,13 @@ export function SignInPersonHandoffCard({
       : t(isApprover ? 'inPersonApproverCompletedTitle' : 'inPersonCompletedTitle');
 
   return (
-    <Card className="mx-auto max-w-lg border-primary/40" data-testid="sign-ceremony-in-person-handoff">
-      <CardHeader className="space-y-2">
-        <div className="flex flex-wrap items-center gap-2">
+    <Card className="mx-auto max-w-lg border-primary/40 text-center" data-testid="sign-ceremony-in-person-handoff">
+      <CardHeader className="space-y-2 pt-6">
+        <CeremonyStatusIcon
+          kind={outcome === 'declined' ? 'x' : 'check'}
+          tone={outcome === 'declined' ? 'destructive' : 'success'}
+        />
+        <div className="flex flex-wrap items-center justify-center gap-2">
           <Badge variant="brand" data-testid="ceremony-in-person-badge">
             {t('inPersonBadge')}
           </Badge>
@@ -585,7 +697,7 @@ export function SignInPersonHandoffCard({
         <CardTitle className="text-lg">{heading}</CardTitle>
         <CardDescription className="font-medium text-foreground">{title}</CardDescription>
       </CardHeader>
-      <CardContent className="space-y-2 text-sm text-muted-foreground">
+      <CardContent className="space-y-2 pb-6 text-sm text-muted-foreground">
         <p>{t('inPersonHandoffHint')}</p>
       </CardContent>
     </Card>
@@ -595,12 +707,13 @@ export function SignInPersonHandoffCard({
 export function SignCeremonyQrEndedCard({ title }: { title: string }) {
   const tQr = useTranslations('sign.qrHandoff');
   return (
-    <Card className="mx-auto max-w-lg" data-testid="sign-ceremony-qr-ended">
-      <CardHeader>
-        <CardTitle>{tQr('qrEndedTitle')}</CardTitle>
+    <Card className="mx-auto max-w-lg text-center" data-testid="sign-ceremony-qr-ended">
+      <CardHeader className="pt-6">
+        <CeremonyStatusIcon kind="smartphone" tone="brand" />
+        <CardTitle className="text-lg">{tQr('qrEndedTitle')}</CardTitle>
         <CardDescription className="font-medium text-foreground">{title}</CardDescription>
       </CardHeader>
-      <CardContent className="text-sm text-muted-foreground">
+      <CardContent className="pb-6 text-sm text-muted-foreground">
         <p>{tQr('qrEndedHint')}</p>
       </CardContent>
     </Card>
@@ -701,8 +814,11 @@ export function SignCeremonyPage() {
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [commentSubmitting, setCommentSubmitting] = useState(false);
   const [commentError, setCommentError] = useState<string | null>(null);
+  const [activeFieldId, setActiveFieldId] = useState<string | null>(null);
+  const [hasStartedGuided, setHasStartedGuided] = useState(false);
 
   const fieldCardRefs = useRef<Record<string, HTMLElement | null>>({});
+  const overlayFieldRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const qrButtonRef = useRef<HTMLButtonElement | null>(null);
   const commentsButtonRef = useRef<HTMLButtonElement | null>(null);
   const requestGenRef = useRef(0);
@@ -718,6 +834,8 @@ export function SignCeremonyPage() {
     setCommentsOpen(false);
     setCommentSubmitting(false);
     setCommentError(null);
+    setActiveFieldId(null);
+    setHasStartedGuided(false);
     setViewState(null);
     setLoadingView(false);
     setViewError(null);
@@ -1058,6 +1176,8 @@ export function SignCeremonyPage() {
           attachment: uploaded,
         },
       }));
+      const nextRemaining = incompleteRequired.find((f) => f.id !== fieldId);
+      setActiveFieldId(nextRemaining?.id ?? null);
       toast(t('attachmentUploadedToast'));
     } catch (error) {
       if (isOtpRequiredError(error)) {
@@ -1179,6 +1299,8 @@ export function SignCeremonyPage() {
   const handleJumpToNext = () => {
     const nextField = incompleteRequired[0];
     if (!nextField) return;
+    setHasStartedGuided(true);
+    setActiveFieldId(nextField.id);
     const targetDoc =
       readyDocs.find((d) => d.id === (nextField.documentId ?? readyDoc1Id ?? null)) ?? readyDocs[0] ?? null;
     const targetDocKey = targetDoc?.id ?? 'doc-1';
@@ -1187,8 +1309,13 @@ export function SignCeremonyPage() {
     } else {
       setPageNumber(nextField.pageNumber);
     }
-    const el = fieldCardRefs.current[nextField.id];
-    el?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    const overlayEl = overlayFieldRefs.current[nextField.id];
+    const cardEl = fieldCardRefs.current[nextField.id];
+    if (overlayEl) {
+      overlayEl.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    } else {
+      cardEl?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    }
     if (nextField.fieldType === 'signature' || nextField.fieldType === 'initials' || nextField.fieldType === 'stamp') {
       setPadFieldId(nextField.id);
     } else {
@@ -1514,22 +1641,24 @@ export function SignCeremonyPage() {
         {qrHandoffEndedTitle !== null ? (
           <SignCeremonyQrEndedCard title={qrHandoffEndedTitle} />
         ) : !token || viewError ? (
-          <Card data-testid="sign-ceremony-invalid">
-            <CardHeader>
-              <CardTitle>{t('invalidTitle')}</CardTitle>
+          <Card className="mx-auto max-w-lg text-center" data-testid="sign-ceremony-invalid">
+            <CardHeader className="py-6">
+              <CeremonyStatusIcon kind="link-off" tone="muted" />
+              <CardTitle className="text-lg">{t('invalidTitle')}</CardTitle>
               <CardDescription>{viewError || t('invalidHint')}</CardDescription>
             </CardHeader>
           </Card>
         ) : loadingView ? (
           <ListSkeleton rows={4} />
         ) : viewState?.state === 'preparing' ? (
-          <Card data-testid="sign-ceremony-preparing">
-            <CardHeader>
-              <CardTitle>{t('preparingTitle')}</CardTitle>
+          <Card className="mx-auto max-w-lg text-center" data-testid="sign-ceremony-preparing">
+            <CardHeader className="pt-6">
+              <CeremonyStatusIcon kind="preparing" tone="brand" />
+              <CardTitle className="text-lg">{t('preparingTitle')}</CardTitle>
               <CardDescription>{preparingTimedOut ? t('preparingTimeoutHint') : t('preparingHint')}</CardDescription>
             </CardHeader>
             {preparingTimedOut && token ? (
-              <CardContent className="pt-0">
+              <CardContent className="pt-0 pb-6">
                 <Button
                   type="button"
                   variant="outline"
@@ -1546,16 +1675,18 @@ export function SignCeremonyPage() {
             ) : null}
           </Card>
         ) : viewState?.state === 'prepare_failed' ? (
-          <Card data-testid="sign-ceremony-prepare-failed">
-            <CardHeader>
-              <CardTitle>{t('prepareFailedTitle')}</CardTitle>
+          <Card className="mx-auto max-w-lg text-center" data-testid="sign-ceremony-prepare-failed">
+            <CardHeader className="py-6">
+              <CeremonyStatusIcon kind="alert" tone="destructive" />
+              <CardTitle className="text-lg">{t('prepareFailedTitle')}</CardTitle>
               <CardDescription>{t('prepareFailedHint')}</CardDescription>
             </CardHeader>
           </Card>
         ) : viewState?.state === 'waiting_turn' ? (
-          <Card data-testid="sign-ceremony-waiting">
-            <CardHeader>
-              <CardTitle>{t('waitingTitle')}</CardTitle>
+          <Card className="mx-auto max-w-lg text-center" data-testid="sign-ceremony-waiting">
+            <CardHeader className="py-6">
+              <CeremonyStatusIcon kind="clock" tone="warning" />
+              <CardTitle className="text-lg">{t('waitingTitle')}</CardTitle>
               <CardDescription>{t('waitingHint', { order: String(viewState.order) })}</CardDescription>
             </CardHeader>
           </Card>
@@ -1566,10 +1697,13 @@ export function SignCeremonyPage() {
             signerRole={viewState.signerRole}
           />
         ) : viewState?.state === 'already_completed' ? (
-          <>
-            <Card data-testid="sign-ceremony-completed">
-              <CardHeader>
-                <CardTitle>{t(viewState.signerRole === 'approver' ? 'approverCompletedTitle' : 'completedTitle')}</CardTitle>
+          <div className="space-y-4">
+            <Card className="mx-auto max-w-lg text-center" data-testid="sign-ceremony-completed">
+              <CardHeader className="py-6">
+                <CeremonyStatusIcon kind="check" tone="success" />
+                <CardTitle className="text-lg">
+                  {t(viewState.signerRole === 'approver' ? 'approverCompletedTitle' : 'completedTitle')}
+                </CardTitle>
                 <CardDescription>
                   {t(viewState.signerRole === 'approver' ? 'approverCompletedHint' : 'completedHint')}
                 </CardDescription>
@@ -1578,17 +1712,21 @@ export function SignCeremonyPage() {
             {viewState.deposit && token ? (
               <SignCeremonyDepositCard token={token} deposit={viewState.deposit} />
             ) : null}
-          </>
+          </div>
         ) : viewState?.state === 'declined' ? (
-          <Card data-testid="sign-ceremony-declined">
-            <CardHeader>
-              <CardTitle>{t(viewState.signerRole === 'approver' ? 'approverDeclinedTitle' : 'declinedTitle')}</CardTitle>
+          <Card className="mx-auto max-w-lg text-center" data-testid="sign-ceremony-declined">
+            <CardHeader className="py-6">
+              <CeremonyStatusIcon kind="x" tone="destructive" />
+              <CardTitle className="text-lg">
+                {t(viewState.signerRole === 'approver' ? 'approverDeclinedTitle' : 'declinedTitle')}
+              </CardTitle>
             </CardHeader>
           </Card>
         ) : viewState?.state === 'delegated' ? (
-          <Card data-testid="sign-ceremony-delegated">
-            <CardHeader>
-              <CardTitle>{t('delegatedTitle')}</CardTitle>
+          <Card className="mx-auto max-w-lg text-center" data-testid="sign-ceremony-delegated">
+            <CardHeader className="py-6">
+              <CeremonyStatusIcon kind="forward" tone="brand" />
+              <CardTitle className="text-lg">{t('delegatedTitle')}</CardTitle>
               <CardDescription>
                 {t('delegatedHint', {
                   name: viewState.delegateName,
@@ -1598,21 +1736,24 @@ export function SignCeremonyPage() {
             </CardHeader>
           </Card>
         ) : viewState?.state === 'voided' ? (
-          <Card data-testid="sign-ceremony-voided">
-            <CardHeader>
-              <CardTitle>{t('voidedTitle')}</CardTitle>
+          <Card className="mx-auto max-w-lg text-center" data-testid="sign-ceremony-voided">
+            <CardHeader className="py-6">
+              <CeremonyStatusIcon kind="ban" tone="muted" />
+              <CardTitle className="text-lg">{t('voidedTitle')}</CardTitle>
             </CardHeader>
           </Card>
         ) : viewState?.state === 'expired' ? (
-          <Card data-testid="sign-ceremony-expired">
-            <CardHeader>
-              <CardTitle>{t('expiredTitle')}</CardTitle>
+          <Card className="mx-auto max-w-lg text-center" data-testid="sign-ceremony-expired">
+            <CardHeader className="py-6">
+              <CeremonyStatusIcon kind="clock" tone="warning" />
+              <CardTitle className="text-lg">{t('expiredTitle')}</CardTitle>
             </CardHeader>
           </Card>
         ) : viewState?.state === 'otp_required' ? (
           <Card className="mx-auto max-w-md" data-testid="sign-ceremony-otp">
-            <CardHeader>
-              <CardTitle>{t('otpTitle')}</CardTitle>
+            <CardHeader className="pt-6 text-center">
+              <CeremonyStatusIcon kind="shield" tone="brand" />
+              <CardTitle className="text-lg">{t('otpTitle')}</CardTitle>
               <CardDescription>{t('otpHint', { email: viewState.maskedEmail ?? '' })}</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -1805,8 +1946,15 @@ export function SignCeremonyPage() {
               if (!ok) return;
               await sync?.reloadIfStillCurrent(viewState.orgName, setSavedSignatures);
             }}
+            activeFieldId={activeFieldId}
+            hasStartedGuided={hasStartedGuided}
+            onActiveFieldChange={setActiveFieldId}
+            onGuidedStarted={() => setHasStartedGuided(true)}
             setFieldCardRef={(fieldId, el) => {
               fieldCardRefs.current[fieldId] = el;
+            }}
+            setOverlayFieldRef={(fieldId, el) => {
+              overlayFieldRefs.current[fieldId] = el;
             }}
           />
         ) : null}
@@ -1904,7 +2052,12 @@ export interface SignCeremonyReadyViewProps {
     signatureTypedText?: string | null;
     signaturePngBase64: string;
   }) => Promise<void> | void;
+  activeFieldId?: string | null | undefined;
+  hasStartedGuided?: boolean | undefined;
+  onActiveFieldChange?: ((fieldId: string | null) => void) | undefined;
+  onGuidedStarted?: (() => void) | undefined;
   setFieldCardRef?: (fieldId: string, el: HTMLDivElement | null) => void;
+  setOverlayFieldRef?: (fieldId: string, el: HTMLButtonElement | null) => void;
 }
 
 export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
@@ -1976,23 +2129,86 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
   const progressPercent =
     totalRequiredCount > 0 ? Math.min(100, Math.round((completedRequiredCount / totalRequiredCount) * 100)) : 100;
   const consentCardRef = useRef<HTMLDivElement | null>(null);
+  const localOverlayFieldRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const [uncontrolledActiveFieldId, setUncontrolledActiveFieldId] = useState<string | null>(null);
+  const [uncontrolledHasStarted, setUncontrolledHasStarted] = useState(false);
+  const [consentHighlighted, setConsentHighlighted] = useState(false);
+  const consentHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const handleMobileFinishClick = () => {
+  useEffect(() => {
+    return () => {
+      if (consentHighlightTimerRef.current !== null) {
+        clearTimeout(consentHighlightTimerRef.current);
+      }
+    };
+  }, []);
+
+  const resolvedActiveFieldId =
+    props.activeFieldId !== undefined ? props.activeFieldId : uncontrolledActiveFieldId;
+  const resolvedHasStarted =
+    props.hasStartedGuided !== undefined ? props.hasStartedGuided : uncontrolledHasStarted;
+  const setResolvedActiveFieldId = useCallback(
+    (fieldId: string | null) => {
+      if (props.onActiveFieldChange) {
+        props.onActiveFieldChange(fieldId);
+      } else {
+        setUncontrolledActiveFieldId(fieldId);
+      }
+    },
+    [props.onActiveFieldChange],
+  );
+
+  const advanceActiveFieldAfter = useCallback(
+    (completedIds: readonly string[]) => {
+      const doneSet = new Set(completedIds);
+      const next = incompleteRequired.find((f) => !doneSet.has(f.id));
+      setResolvedActiveFieldId(next?.id ?? null);
+    },
+    [incompleteRequired, setResolvedActiveFieldId],
+  );
+
+  const triggerGuidedJump = () => {
+    const nextField = incompleteRequired[0];
+    if (!nextField) return;
+    if (props.onGuidedStarted) {
+      props.onGuidedStarted();
+    } else {
+      setUncontrolledHasStarted(true);
+    }
+    setResolvedActiveFieldId(nextField.id);
+    localOverlayFieldRefs.current[nextField.id]?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    props.onJumpToNext();
+  };
+
+  const handleGuidedFinishClick = () => {
     if (props.canSubmit && props.consentChecked) {
       props.onSubmit();
       return;
     }
     consentCardRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
     document.getElementById('ceremony-consent-input')?.focus();
+    setConsentHighlighted(true);
+    if (consentHighlightTimerRef.current !== null) {
+      clearTimeout(consentHighlightTimerRef.current);
+    }
+    consentHighlightTimerRef.current = setTimeout(() => {
+      setConsentHighlighted(false);
+      consentHighlightTimerRef.current = null;
+    }, 2500);
   };
+
+  const nextIncompleteField = incompleteRequired[0] ?? null;
+  const nextIncompleteLabel = nextIncompleteField
+    ? nextIncompleteField.label || tField(`types.${nextIncompleteField.fieldType}`)
+    : '';
 
   return (
     <div
       className={cn('space-y-4', !isApproverCeremony ? 'pb-28 sm:pb-8' : '')}
       data-testid="sign-ceremony-ready"
     >
-      <div className="sticky top-2 z-30 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card/95 px-2.5 py-2 sm:px-3 sm:py-2.5">
-        <div className="min-w-0 flex-1">
+      <div className="sticky top-2 z-20 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border/80 bg-card/95 px-3 py-2.5 shadow-sm backdrop-blur sm:static sm:px-4 sm:py-3">
+        <div className="min-w-0 flex-1 space-y-0.5">
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <h1 className="min-w-0 truncate text-sm font-semibold text-foreground sm:text-base">{viewState.title}</h1>
             {isApproverCeremony ? (
@@ -2003,7 +2219,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
           </div>
           <p className="truncate text-xs text-muted-foreground">
             {viewState.signerName}
-            {viewState.roleLabel ? ` (${viewState.roleLabel})` : ''}
+            {viewState.roleLabel ? ` · ${viewState.roleLabel}` : ''}
           </p>
           {viewState.delegatedFromName ? (
             <p className="truncate text-xs text-muted-foreground" data-testid="ceremony-delegated-from">
@@ -2011,7 +2227,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
             </p>
           ) : null}
         </div>
-        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {viewState.commentsEnabled && !isInPerson && props.onCommentsOpenChange ? (
             <CeremonyCommentsTrigger
               count={(viewState.comments ?? []).length}
@@ -2042,7 +2258,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                 type="button"
                 size="sm"
                 className={cn('min-h-11', !isApproverCeremony ? 'hidden sm:inline-flex' : '')}
-                onClick={props.onJumpToNext}
+                onClick={triggerGuidedJump}
                 data-testid="ceremony-jump-next"
               >
                 {t('jumpNext')}
@@ -2055,6 +2271,77 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
           ) : null}
         </div>
       </div>
+
+      {!isApproverCeremony ? (
+        <div
+          className="hidden sm:flex sticky top-3 z-30 items-center justify-between gap-4 rounded-xl border border-border/80 bg-card/95 px-4 py-2.5 shadow-sm backdrop-blur"
+          data-testid="ceremony-desktop-guided-bar"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="truncate font-medium text-foreground" data-testid="ceremony-desktop-status">
+                  {incompleteRequired.length === 0
+                    ? t('guidedAllDoneStatus')
+                    : t('mobileDockCounter', {
+                        completed: String(completedRequiredCount),
+                        total: String(totalRequiredCount),
+                      })}
+                </span>
+                <span className="shrink-0 text-muted-foreground tabular-nums">{progressPercent}%</span>
+              </div>
+              <div
+                role="progressbar"
+                aria-valuenow={completedRequiredCount}
+                aria-valuemin={0}
+                aria-valuemax={Math.max(1, totalRequiredCount)}
+                aria-label={t('mobileDockProgressAria', {
+                  completed: String(completedRequiredCount),
+                  total: String(totalRequiredCount),
+                })}
+                className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+                data-testid="ceremony-desktop-progress"
+              >
+                <div
+                  className="h-full rounded-full bg-primary transition-all"
+                  style={{ width: `${progressPercent}%` }}
+                />
+              </div>
+            </div>
+          </div>
+
+          {incompleteRequired.length > 0 ? (
+            <Button
+              type="button"
+              size="sm"
+              className="min-h-11 shrink-0"
+              onClick={triggerGuidedJump}
+              data-testid="ceremony-desktop-next-btn"
+            >
+              {completedRequiredCount === 0 && !resolvedHasStarted
+                ? t('guidedStartSigning')
+                : t('guidedNextField', {
+                    label: nextIncompleteLabel,
+                    count: String(incompleteRequired.length),
+                  })}
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              size="sm"
+              className={cn('min-h-11 shrink-0', submitCtaBrand.className)}
+              style={submitCtaBrand.style}
+              {...(submitCtaBrand['data-sign-branded-cta'] ? { 'data-sign-branded-cta': submitCtaBrand['data-sign-branded-cta'] } : {})}
+              loading={props.submitting}
+              disabled={props.submitting}
+              onClick={handleGuidedFinishClick}
+              data-testid="ceremony-desktop-finish-btn"
+            >
+              {t('guidedReviewAndFinish')}
+            </Button>
+          )}
+        </div>
+      ) : null}
 
       {viewState.message ? (
         <div
@@ -2132,11 +2419,19 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                     : null;
                 const isSig =
                   field.fieldType === 'signature' || field.fieldType === 'initials' || field.fieldType === 'stamp';
+                const isActive = resolvedActiveFieldId === field.id;
                 return (
                   <button
                     key={field.id}
+                    ref={(el) => {
+                      localOverlayFieldRefs.current[field.id] = el;
+                      props.setOverlayFieldRef?.(field.id, el);
+                    }}
                     type="button"
+                    data-testid={`ceremony-overlay-field-${field.id}`}
+                    data-active={isActive ? 'true' : undefined}
                     onClick={() => {
+                      setResolvedActiveFieldId(field.id);
                       if (isSig && !isApproverCeremony) {
                         props.onOpenPad(field.id);
                       } else {
@@ -2155,8 +2450,9 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                       height: `${field.hNorm * 100}%`,
                     }}
                     className={cn(
-                      'pointer-events-auto absolute flex items-center justify-center rounded border-2 p-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1',
+                      'pointer-events-auto absolute flex items-center justify-center rounded border-2 p-1 text-xs font-medium transition-shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1',
                       filled ? 'border-success bg-success/10 text-success' : 'border-primary bg-primary/10 text-primary',
+                      isActive ? 'ring-2 ring-primary ring-offset-2' : '',
                     )}
                   >
                     {answer?.signaturePngDataUrl ? (
@@ -2225,6 +2521,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                 field.fieldType === 'signature' || field.fieldType === 'initials'
                   ? (props.savedSignatures ?? []).find((item) => item.kind === field.fieldType) ?? null
                   : null;
+              const isActiveCard = resolvedActiveFieldId === field.id;
               return (
                 <div
                   key={field.id}
@@ -2232,11 +2529,39 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                     props.setFieldCardRef?.(field.id, el);
                   }}
                   tabIndex={-1}
-                  className="flex flex-col gap-2 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between"
+                  data-testid={`ceremony-field-card-${field.id}`}
+                  data-active={isActiveCard ? 'true' : undefined}
+                  className={cn(
+                    'flex flex-col gap-2.5 rounded-lg border p-3 transition-all sm:flex-row sm:items-center sm:justify-between',
+                    filled
+                      ? 'border-success/30 bg-success/5'
+                      : field.required
+                        ? 'border-primary/30 bg-card'
+                        : 'border-border bg-card',
+                    isActiveCard ? 'ring-2 ring-primary ring-offset-2' : '',
+                  )}
                 >
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-medium">{fieldLabel}</span>
+                      {filled ? (
+                        <svg
+                          viewBox="0 0 20 20"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth={2}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                          className="size-4 shrink-0 text-success"
+                        >
+                          <path d="m4.5 10.5 3.5 3.5 7.5-7.5" />
+                        </svg>
+                      ) : field.required ? (
+                        <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-primary" />
+                      ) : null}
+                      <span className={cn('text-sm font-medium', filled ? 'text-muted-foreground' : 'text-foreground')}>
+                        {fieldLabel}
+                      </span>
                       <Badge variant={filled ? 'success' : 'outline'}>
                         {filled
                           ? field.fieldType === 'stamp'
@@ -2302,6 +2627,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                                 }),
                               );
                             }
+                            advanceActiveFieldAfter(targets.map((target) => target.id));
                           }}
                           data-testid={`ceremony-quick-saved-btn-${field.id}`}
                         >
@@ -2334,9 +2660,13 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                       <Checkbox
                         id={`ceremony-field-checkbox-${field.id}`}
                         checked={Boolean(answer?.valueChecked)}
-                        onCheckedChange={(checked) =>
-                          props.onUpdateAnswer(field.id, (prev) => ({ ...prev, valueChecked: Boolean(checked) }))
-                        }
+                        onCheckedChange={(checked) => {
+                          const nextChecked = Boolean(checked);
+                          props.onUpdateAnswer(field.id, (prev) => ({ ...prev, valueChecked: nextChecked }));
+                          if (nextChecked) {
+                            advanceActiveFieldAfter([field.id]);
+                          }
+                        }}
                       />
                       <span>{field.label || t('checkboxLabel')}</span>
                     </label>
@@ -2349,9 +2679,13 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                         id={`ceremony-field-input-${field.id}`}
                         className="min-h-11 w-full"
                         value={answer?.valueText ?? ''}
-                        onChange={(e) =>
-                          props.onUpdateAnswer(field.id, (prev) => ({ ...prev, valueText: e.target.value }))
-                        }
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          props.onUpdateAnswer(field.id, (prev) => ({ ...prev, valueText: val }));
+                          if (val.trim()) {
+                            advanceActiveFieldAfter([field.id]);
+                          }
+                        }}
                         data-testid={`ceremony-dropdown-${field.id}`}
                       >
                         <NativeSelectOption value="">{t('dropdownPlaceholder')}</NativeSelectOption>
@@ -2394,9 +2728,10 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                                 name={`ceremony-radio-${field.id}`}
                                 value={opt}
                                 checked={checked}
-                                onChange={() =>
-                                  props.onUpdateAnswer(field.id, (prev) => ({ ...prev, valueText: opt }))
-                                }
+                                onChange={() => {
+                                  props.onUpdateAnswer(field.id, (prev) => ({ ...prev, valueText: opt }));
+                                  advanceActiveFieldAfter([field.id]);
+                                }}
                                 className="size-4 shrink-0 accent-primary"
                               />
                               <span className="min-w-0 break-words">{opt}</span>
@@ -2543,9 +2878,16 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                         className="min-h-11 font-mono"
                         placeholder={t('numberPlaceholder')}
                         value={answer?.valueText ?? ''}
+                        onFocus={() => setResolvedActiveFieldId(field.id)}
                         onChange={(e) =>
                           props.onUpdateAnswer(field.id, (prev) => ({ ...prev, valueText: e.target.value }))
                         }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && (e.currentTarget.value ?? '').trim()) {
+                            e.preventDefault();
+                            advanceActiveFieldAfter([field.id]);
+                          }
+                        }}
                       />
                     </div>
                   ) : (
@@ -2558,9 +2900,16 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                         className="min-h-11"
                         placeholder={t('textPlaceholder')}
                         value={answer?.valueText ?? ''}
+                        onFocus={() => setResolvedActiveFieldId(field.id)}
                         onChange={(e) =>
                           props.onUpdateAnswer(field.id, (prev) => ({ ...prev, valueText: e.target.value }))
                         }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && (e.currentTarget.value ?? '').trim()) {
+                            e.preventDefault();
+                            advanceActiveFieldAfter([field.id]);
+                          }
+                        }}
                       />
                     </div>
                   )}
@@ -2572,8 +2921,14 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
       ) : null}
 
       <div ref={consentCardRef}>
-        <Card>
-          <CardContent className="space-y-4 p-4">
+        <Card
+          className={cn(
+            'border-border/80 shadow-sm transition-shadow',
+            consentHighlighted ? 'ring-2 ring-primary ring-offset-2' : '',
+          )}
+          data-testid="ceremony-consent-card"
+        >
+          <CardContent className="space-y-4 p-4 sm:p-5">
           {packetDocuments.length > 1 ? (
             <p className="text-xs text-muted-foreground" data-testid="ceremony-multi-doc-consent-note">
               {tPacket('singleConsentAllDocsNotice', { count: String(packetDocuments.length) })}
@@ -2581,12 +2936,15 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
           ) : null}
           <label
             htmlFor="ceremony-consent-input"
-            className="flex min-h-11 cursor-pointer items-start gap-3 text-sm"
+            className="flex min-h-11 cursor-pointer items-start gap-3 text-sm leading-relaxed"
           >
             <Checkbox
               id="ceremony-consent-input"
               checked={props.consentChecked}
-              onCheckedChange={(checked) => props.onConsentChange(Boolean(checked))}
+              onCheckedChange={(checked) => {
+                setConsentHighlighted(false);
+                props.onConsentChange(Boolean(checked));
+              }}
               className="mt-1"
               data-testid="ceremony-consent-checkbox"
             />
@@ -2603,7 +2961,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
             </div>
           ) : null}
 
-          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-between">
+          <div className="flex flex-col-reverse gap-2.5 border-t border-border/60 pt-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex flex-col gap-2 sm:flex-row">
               <Button
                 type="button"
@@ -2679,7 +3037,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
               <Button
                 type="button"
                 className="min-h-11 w-full"
-                onClick={props.onJumpToNext}
+                onClick={triggerGuidedJump}
                 data-testid="ceremony-mobile-next-btn"
               >
                 {t('mobileDockNextField', { count: String(incompleteRequired.length) })}
@@ -2692,7 +3050,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                 {...(submitCtaBrand['data-sign-branded-cta'] ? { 'data-sign-branded-cta': submitCtaBrand['data-sign-branded-cta'] } : {})}
                 loading={props.submitting}
                 disabled={props.submitting}
-                onClick={handleMobileFinishClick}
+                onClick={handleGuidedFinishClick}
                 data-testid="ceremony-mobile-finish-btn"
               >
                 {t('submitButton')}
@@ -2716,11 +3074,13 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                 onOpenChange={(next) => !next && props.onOpenPad(null)}
                 onConfirm={({ pngDataUrl }) => {
                   if (!props.padFieldId) return;
-                  props.onUpdateAnswer(props.padFieldId, (prev) =>
+                  const doneId = props.padFieldId;
+                  props.onUpdateAnswer(doneId, (prev) =>
                     withPreservedCeremonyFieldValues(prev, {
                       signaturePngDataUrl: pngDataUrl,
                     }),
                   );
+                  advanceActiveFieldAfter([doneId]);
                 }}
               />
             );
@@ -2752,6 +3112,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                     }),
                   );
                 }
+                advanceActiveFieldAfter(targets);
                 if (saveForNextTime && props.onSaveSignatureProfile) {
                   void props.onSaveSignatureProfile({
                     kind: padMode,

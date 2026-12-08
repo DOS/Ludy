@@ -9,10 +9,10 @@ import { useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
-import { Card, CardContent } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
-import { Label } from '@ludy/ui/components/label';
+import { cn } from '@ludy/ui/lib/utils';
 import { Empty, ErrorText } from '../ui.tsx';
+import { StarIcon } from './sign-icons.tsx';
 import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage } from '../../lib/api.ts';
 import { AiActionButton } from '../ai-action-button.tsx';
@@ -48,6 +48,8 @@ export interface ContractVaultBarProps {
   initialPortfolioSummary?: SignVaultPortfolioSummaryResult | null | undefined;
   pendingEnvelopeIds?: ReadonlySet<string> | undefined;
   onOpenPendingEnvelope?: ((envelopeId: string) => void) | undefined;
+  starredOnly?: boolean | undefined;
+  onToggleStarred?: (() => void) | undefined;
 }
 
 export function ContractVaultBar({
@@ -58,6 +60,8 @@ export function ContractVaultBar({
   initialPortfolioSummary,
   pendingEnvelopeIds,
   onOpenPendingEnvelope,
+  starredOnly = false,
+  onToggleStarred,
 }: ContractVaultBarProps) {
   const t = useTranslations('sign');
   const f = useFormat();
@@ -181,192 +185,156 @@ export function ContractVaultBar({
       portfolioSummary.risks.kycNeedsReviewCount > 0);
 
   return (
-    <Card data-testid="sign-contract-vault-card">
-      <CardContent className="space-y-4 p-4">
-        <div className="space-y-1">
-          <h2 className="text-sm font-semibold text-foreground">{t('vault.heading')}</h2>
-          <p className="text-xs text-muted-foreground">{t('vault.hint')}</p>
-        </div>
-
-        {portfolioSummary !== null ? (
-          portfolioSummary.totalEnvelopes === 0 ? (
-            <p className="text-xs text-muted-foreground" data-testid="sign-vault-portfolio-empty">
-              {t('vault.portfolio.empty')}
-            </p>
-          ) : (
-            <div className="space-y-2" data-testid="sign-vault-portfolio-summary">
-              <p className="text-xs font-medium text-muted-foreground">
-                {t('vault.portfolio.title', { date: f.date(portfolioSummary.asOfDate) })}
-              </p>
-              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-                <div className="rounded-lg border border-border bg-muted/30 p-2.5 space-y-1">
-                  <p className="text-xs font-medium text-muted-foreground">
-                    {t('vault.portfolio.totalLabel', {
-                      total: String(portfolioSummary.totalEnvelopes),
-                    })}
-                  </p>
-                  <p className="text-xs text-foreground">
-                    {t('vault.portfolio.statusBreakdown', {
-                      active: String(portfolioSummary.statusCounts.activeCount),
-                      completed: String(portfolioSummary.statusCounts.completedCount),
-                      draft: String(portfolioSummary.statusCounts.draftCount),
-                      closed: String(portfolioSummary.statusCounts.closedCount),
-                    })}
-                  </p>
-                </div>
-
-                <div className="rounded-lg border border-border bg-muted/30 p-2.5 space-y-1">
-                  {portfolioSummary.currencyTotals.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">{t('vault.portfolio.noValues')}</p>
-                  ) : (
-                    portfolioSummary.currencyTotals.map((cur) => (
-                      <div key={cur.currency} className="space-y-0.5">
-                        <p className="text-xs font-medium text-muted-foreground">
-                          {t('vault.portfolio.valueLabel', { currency: cur.currency })}
-                        </p>
-                        <p className="font-mono text-sm font-semibold tabular-nums text-foreground">
-                          {f.money(cur.totalValue, cur.currency)}
-                        </p>
-                        <p className="text-[11px] text-muted-foreground">
-                          {t('vault.portfolio.valueBreakdown', {
-                            active: f.money(cur.activeValue, cur.currency),
-                            completed: f.money(cur.completedValue, cur.currency),
-                          })}
-                        </p>
-                      </div>
-                    ))
-                  )}
-                </div>
-
-                <div className="rounded-lg border border-border bg-muted/30 p-2.5 space-y-1.5">
-                  <p className="text-xs font-medium text-muted-foreground">
-                    {t('vault.portfolio.expiringLabel')}
-                  </p>
-                  <div className="flex flex-wrap gap-1.5">
-                    <Badge variant={portfolioSummary.expiring.within30Days.count > 0 ? 'warning' : 'outline'}>
-                      {t('vault.portfolio.expiring30', {
-                        count: String(portfolioSummary.expiring.within30Days.count),
-                      })}
-                    </Badge>
-                    <Badge variant="outline">
-                      {t('vault.portfolio.expiring60', {
-                        count: String(portfolioSummary.expiring.within60Days.count),
-                      })}
-                    </Badge>
-                    <Badge variant="outline">
-                      {t('vault.portfolio.expiring90', {
-                        count: String(portfolioSummary.expiring.within90Days.count),
-                      })}
-                    </Badge>
-                    {portfolioSummary.expiring.overdueExpired.count > 0 ? (
-                      <Badge variant="destructive">
-                        {t('vault.portfolio.overdueLabel', {
-                          count: String(portfolioSummary.expiring.overdueExpired.count),
-                        })}
-                      </Badge>
-                    ) : null}
-                  </div>
-                </div>
-
-                <div className="rounded-lg border border-border bg-muted/30 p-2.5 space-y-1.5">
-                  <p className="text-xs font-medium text-muted-foreground">
-                    {t('vault.portfolio.riskLabel')}
-                  </p>
-                  {!hasRiskAlerts ? (
-                    <p className="text-xs text-muted-foreground">{t('vault.portfolio.allClear')}</p>
-                  ) : (
-                    <div className="flex flex-wrap gap-1.5">
-                      {portfolioSummary.risks.playbookOpenRiskEnvelopes > 0 ? (
-                        <Badge
-                          variant={
-                            portfolioSummary.risks.playbookFailFindings > 0 ? 'destructive' : 'warning'
-                          }
-                        >
-                          {t('vault.portfolio.playbookRisk', {
-                            count: String(portfolioSummary.risks.playbookOpenRiskEnvelopes),
-                            fail: String(portfolioSummary.risks.playbookFailFindings),
-                            warn: String(portfolioSummary.risks.playbookWarnFindings),
-                          })}
-                        </Badge>
-                      ) : null}
-                      {portfolioSummary.risks.kycPendingCount > 0 ||
-                      portfolioSummary.risks.kycMismatchCount > 0 ||
-                      portfolioSummary.risks.kycNeedsReviewCount > 0 ? (
-                        <Badge
-                          variant={
-                            portfolioSummary.risks.kycMismatchCount > 0 ? 'destructive' : 'warning'
-                          }
-                        >
-                          {t('vault.portfolio.kycRisk', {
-                            pending: String(portfolioSummary.risks.kycPendingCount),
-                            mismatch: String(portfolioSummary.risks.kycMismatchCount),
-                            review: String(portfolioSummary.risks.kycNeedsReviewCount),
-                          })}
-                        </Badge>
-                      ) : null}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          )
-        ) : null}
-
-        <form onSubmit={handleSubmitSearch} className="flex flex-col gap-2 sm:flex-row sm:items-end">
-          <div className="flex-1 space-y-1.5">
-            <Label htmlFor="sign-vault-question-input" className="text-xs font-medium">
-              {t('vault.inputLabel')}
-            </Label>
-            <Input
-              id="sign-vault-question-input"
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-              placeholder={t('vault.inputPlaceholder')}
-              maxLength={500}
-              className="max-md:min-h-11"
-              data-testid="sign-vault-question-input"
-            />
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="submit"
-              variant="outline"
+    <div
+      className="space-y-2"
+      data-testid="sign-contract-vault-card"
+    >
+      <form onSubmit={handleSubmitSearch} className="flex flex-col gap-2 sm:flex-row sm:items-center">
+        <Input
+          id="sign-vault-question-input"
+          aria-label={t('vault.inputLabel')}
+          value={question}
+          onChange={(e) => setQuestion(e.target.value)}
+          placeholder={t('vault.placeholderShort')}
+          maxLength={500}
+          className="flex-1 max-md:min-h-11"
+          data-testid="sign-vault-question-input"
+        />
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="submit"
+            variant="outline"
+            size="sm"
+            disabled={!trimmedQuestion || isBusy}
+            loading={searchMutation.isPending}
+            className="max-md:min-h-11"
+            data-testid="sign-vault-search-btn"
+          >
+            {t('vault.searchButton')}
+          </Button>
+          {canAskVy ? (
+            <AiActionButton
+              aiModule="sign"
+              type="button"
+              size="sm"
               disabled={!trimmedQuestion || isBusy}
-              loading={searchMutation.isPending}
+              loading={askMutation.isPending}
+              onClick={handleAskVy}
               className="max-md:min-h-11"
-              data-testid="sign-vault-search-btn"
+              data-testid="sign-vault-ask-btn"
             >
-              {t('vault.searchButton')}
+              {askMutation.isPending ? t('vault.askingVy') : t('vault.askVyButton')}
+            </AiActionButton>
+          ) : null}
+          {onToggleStarred ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-pressed={starredOnly}
+              onClick={onToggleStarred}
+              className={cn(
+                'gap-1.5 max-md:min-h-11',
+                starredOnly ? 'border-warning/60 bg-warning/10 text-foreground' : 'text-muted-foreground',
+              )}
+              data-testid="sign-filter-starred-btn"
+            >
+              <StarIcon
+                filled={starredOnly}
+                className={cn('size-3.5', starredOnly ? 'text-warning' : 'text-muted-foreground')}
+              />
+              <span>{t('starred.filterPill')}</span>
             </Button>
-            {canAskVy ? (
-              <AiActionButton
-                aiModule="sign"
-                type="button"
-                disabled={!trimmedQuestion || isBusy}
-                loading={askMutation.isPending}
-                onClick={handleAskVy}
-                className="max-md:min-h-11"
-                data-testid="sign-vault-ask-btn"
-              >
-                {askMutation.isPending ? t('vault.askingVy') : t('vault.askVyButton')}
-              </AiActionButton>
-            ) : null}
-            {result !== null || question.length > 0 ? (
-              <Button
-                type="button"
-                variant="ghost"
-                disabled={isBusy}
-                onClick={handleClear}
-                className="max-md:min-h-11"
-                data-testid="sign-vault-clear-btn"
-              >
-                {t('vault.clearButton')}
-              </Button>
-            ) : null}
-          </div>
-        </form>
+          ) : null}
+          {result !== null || question.length > 0 ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={isBusy}
+              onClick={handleClear}
+              className="max-md:min-h-11"
+              data-testid="sign-vault-clear-btn"
+            >
+              {t('vault.clearButton')}
+            </Button>
+          ) : null}
+        </div>
+      </form>
 
-        {activeError ? <ErrorText>{activeError}</ErrorText> : null}
+      {portfolioSummary !== null && portfolioSummary.totalEnvelopes > 0 ? (
+        <div
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground"
+          data-testid="sign-vault-portfolio-summary"
+        >
+          <span className="font-medium text-foreground">
+            {t('vault.portfolio.totalLabel', {
+              total: String(portfolioSummary.totalEnvelopes),
+            })}
+          </span>
+          <span className="text-muted-foreground">
+            {t('vault.portfolio.statusBreakdown', {
+              active: String(portfolioSummary.statusCounts.activeCount),
+              completed: String(portfolioSummary.statusCounts.completedCount),
+              draft: String(portfolioSummary.statusCounts.draftCount),
+              closed: String(portfolioSummary.statusCounts.closedCount),
+            })}
+          </span>
+          {portfolioSummary.currencyTotals.map((cur) => (
+            <span key={cur.currency} className="font-mono font-medium tabular-nums text-foreground">
+              {f.money(cur.totalValue, cur.currency)}
+            </span>
+          ))}
+          {portfolioSummary.expiring.within30Days.count > 0 ? (
+            <Badge variant="warning">
+              {t('vault.portfolio.expiring30', {
+                count: String(portfolioSummary.expiring.within30Days.count),
+              })}
+            </Badge>
+          ) : null}
+          {portfolioSummary.expiring.overdueExpired.count > 0 ? (
+            <Badge variant="destructive">
+              {t('vault.portfolio.overdueLabel', {
+                count: String(portfolioSummary.expiring.overdueExpired.count),
+              })}
+            </Badge>
+          ) : null}
+          {hasRiskAlerts ? (
+            <>
+              {portfolioSummary.risks.playbookOpenRiskEnvelopes > 0 ? (
+                <Badge
+                  variant={
+                    portfolioSummary.risks.playbookFailFindings > 0 ? 'destructive' : 'warning'
+                  }
+                >
+                  {t('vault.portfolio.playbookRisk', {
+                    count: String(portfolioSummary.risks.playbookOpenRiskEnvelopes),
+                    fail: String(portfolioSummary.risks.playbookFailFindings),
+                    warn: String(portfolioSummary.risks.playbookWarnFindings),
+                  })}
+                </Badge>
+              ) : null}
+              {portfolioSummary.risks.kycPendingCount > 0 ||
+              portfolioSummary.risks.kycMismatchCount > 0 ||
+              portfolioSummary.risks.kycNeedsReviewCount > 0 ? (
+                <Badge
+                  variant={
+                    portfolioSummary.risks.kycMismatchCount > 0 ? 'destructive' : 'warning'
+                  }
+                >
+                  {t('vault.portfolio.kycRisk', {
+                    pending: String(portfolioSummary.risks.kycPendingCount),
+                    mismatch: String(portfolioSummary.risks.kycMismatchCount),
+                    review: String(portfolioSummary.risks.kycNeedsReviewCount),
+                  })}
+                </Badge>
+              ) : null}
+            </>
+          ) : null}
+        </div>
+      ) : null}
+
+      {activeError ? <ErrorText>{activeError}</ErrorText> : null}
 
         {aiNoticeKey ? (
           <Alert data-testid="sign-vault-ai-notice">
@@ -519,8 +487,7 @@ export function ContractVaultBar({
               </div>
             </div>
           )
-        ) : null}
-      </CardContent>
-    </Card>
+      ) : null}
+    </div>
   );
 }

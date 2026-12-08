@@ -36,10 +36,11 @@ const page = (over: Partial<MinutesPage> = {}): MinutesPage => ({
   summary: 'Chốt báo giá tuần này.\nGiao hàng thứ sáu <b>không</b> đổi.',
   decisions: ['Giữ giá cũ', 'Dời họp sang thứ ba <script>alert(1)</script>'],
   actionItems: [
-    { text: 'Gửi báo giá cho khách ABC', owner: 'An', due: '2026-11-28' },
-    { text: 'Đặt lịch giao hàng', owner: '', due: 'thứ sáu' },
-    { text: 'Kiểm tra kho', owner: 'Bình', due: null },
+    { text: 'Gửi báo giá cho khách ABC', due: '2026-11-28' },
+    { text: 'Đặt lịch giao hàng', due: 'thứ sáu' },
+    { text: 'Kiểm tra kho', due: null },
   ],
+  leftOut: 0,
   orgName: 'Công ty TNHH Hoa Mai',
   ...over,
 });
@@ -87,13 +88,29 @@ describe('the shared minutes page (#4822)', () => {
     expect(html).toContain('Chốt báo giá tuần này.');
     expect(html).toContain('Giữ giá cũ');
     expect(html).toContain('Gửi báo giá cho khách ABC');
-    expect(html).toContain('Người phụ trách: An');
-    // A due day is formatted for the reader; free text stays as the recorder wrote it; no owner or no due leaves that part out.
+    // A due day is formatted for the reader; free text stays as the recorder wrote it; no due leaves that line out. No owner is shown (#7415): the page has no owner line, and a page that still carried one is not shown with it.
     expect(html).toContain('Hạn: 28/11/2026');
     expect(html).toContain('Hạn: thứ sáu');
-    expect(html).not.toContain('Người phụ trách: <');
+    expect(html).not.toContain('Người phụ trách');
+    expect(html.match(/Hạn:/g)).toHaveLength(2);
     expect(html.match(/data-testid="minutes-action"/g)).toHaveLength(3);
     expect(titles).toContain('Họp giao ban tuần 47');
+  });
+
+  it('says how many action items were left out for holding a contact detail, as a count, in both languages, and says nothing when none was (#7589)', () => {
+    expect(renderPage('vi', page())).not.toContain('minutes-left-out');
+    const one = renderPage('en', page({ leftOut: 1 }));
+    expect(one).toContain('data-testid="minutes-left-out"');
+    expect(one).toContain('1 more action item is not shown here because it holds a contact detail.');
+    expect(renderPage('en', page({ leftOut: 3 }))).toContain('3 more action items are not shown here because they hold contact details.');
+    const vi = renderPage('vi', page({ leftOut: 2 }));
+    expect(vi).toContain('2 việc khác không hiển thị ở đây vì có chứa thông tin liên hệ.');
+    for (const html of [one, vi]) expect(html).not.toMatch(/[–—]/);
+    // Every item left out: only the note, never "no action items were assigned"; and with nothing left out an empty list still says so.
+    const allOut = renderPage('en', page({ actionItems: [], leftOut: 2 }));
+    expect(allOut).toContain('2 more action items are not shown here');
+    expect(allOut).not.toContain('No action items were assigned');
+    expect(renderPage('en', page({ actionItems: [], leftOut: 0 }))).toContain('No action items were assigned');
   });
 
   it('says it is read-only and offers print, not a form, an edit or an account', () => {
@@ -208,12 +225,22 @@ describe('the shared minutes page (#4822)', () => {
     }
   });
 
+  it('shows no owner even when an older answer still carries one (#7415)', () => {
+    const stale = page({ actionItems: [{ text: 'Gửi báo giá', owner: 'Chị Lan', due: 'thứ sáu' } as unknown as MinutesPage['actionItems'][number]] });
+    for (const locale of ['vi', 'en'] as const) {
+      const html = renderPage(locale, stale);
+      expect(html).toContain('Gửi báo giá');
+      expect(html).not.toContain('Chị Lan');
+    }
+  });
+
   it('speaks English too', () => {
     const html = renderPage('en', page());
     expect(html).toContain('Minutes shared by Công ty TNHH Hoa Mai');
     expect(html).toContain('Decisions');
     expect(html).toContain('Action items');
-    expect(html).toContain('Owner: An');
+    expect(html).toContain('Due: ');
+    expect(html).not.toContain('Owner');
     expect(html).toContain('Print or save as PDF');
   });
 

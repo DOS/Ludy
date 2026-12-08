@@ -1262,8 +1262,8 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
   const itemsOf = (candidates: TranscriptRedactCandidates['candidates']) =>
     candidates.map((c) => ({ surface: c.surface, targetId: c.targetId, decisionIndex: null, kind: c.kind, startPos: c.startPos, version: c.version }));
 
-  // An accepted draft action item is scanned like any other draft item (#6071): publishing moves only the suggested ones, but the follow-up mail drafted from the draft and the draft translations read EVERY
-  // draft item whatever its status, so a value left in it would go out. Its task was made from the title as it was and keeps it; the result says how many.
+  // An accepted draft action item is scanned like any other draft item (#6071): the follow-up mail drafted from the draft and the draft translations read EVERY draft item whatever its status, so a value left
+  // in it would go out, and the publish shares it with the rest (#7522), so it must be scanned before it reaches the readers. Its task was made from the title as it was and keeps it; the result says how many.
   it('scans and redacts an accepted draft action item, so the follow-up draft no longer carries the value, and says its task keeps the title (#6071)', async () => {
     const meetingId = await seedMeeting({ readers: ['attendee'], title: 'Họp có việc đã nhận' });
     const withTask = randomUUID();
@@ -1477,6 +1477,87 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
     for (const id of [suggested, published, elsewhere]) expect((await itemRow(id)).title).toContain(PHONE_PII);
     // The same call again is stale (the stamp moved).
     expect(await writeOf('recorder', meetingId, [accepted], [stamp], good)).toMatchObject({ ok: false, message: expect.stringContaining('REDACTION_STALE') });
+  });
+
+  // The publish moves the items the recorder accepted in the draft through one recorder-only definer (#7522): the tenant role's update policy covers suggested items only and stays so.
+  it('the accepted-item publish definer: recorder only, accepted draft items of the meeting only, a tainted one refuses the whole call, and it returns ids and nothing else (#7522)', async () => {
+    const meetingId = await seedMeeting({ readers: ['attendee'], title: 'Họp công bố việc đã nhận' });
+    const otherMeeting = await seedMeeting({ readers: ['attendee'], title: 'Họp khác' });
+    const mk = async (meeting: string, stage: 'draft' | 'published', status: 'suggested' | 'accepted', title: string, tainted = false) => {
+      const id = randomUUID();
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage, status, tainted) VALUES ($1, $2, $3, $4, 'Anh Hùng', 'thứ Sáu', $5, $6, $7)`,
+        [orgId, id, meeting, title, stage, status, tainted],
+      );
+      return id;
+    };
+    const publishOf = (who: string, meeting: string) => asDefiner(who, 'SELECT item_id FROM ludy_meetings.action_item_publish_accepted($1::uuid)', [meeting]);
+    const accepted = await mk(meetingId, 'draft', 'accepted', 'Gửi báo giá tuần này');
+    const acceptedToo = await mk(meetingId, 'draft', 'accepted', 'Chốt lịch giao hàng');
+    const suggested = await mk(meetingId, 'draft', 'suggested', 'Việc còn đang gợi ý');
+    const published = await mk(meetingId, 'published', 'accepted', 'Việc đã công bố từ trước');
+    const elsewhere = await mk(otherMeeting, 'draft', 'accepted', 'Việc của họp khác');
+    const snapshot = async () => Object.fromEntries(await Promise.all([accepted, acceptedToo, suggested, published, elsewhere].map(async (id) => [id, await itemRow(id)] as const)));
+    const before = await snapshot();
+
+    // Who: not the recorder (a reader, a viewer, an admin, the owner). Refused, and nothing moved.
+    for (const who of ['attendee', 'viewer', 'admin', 'owner']) {
+      expect(await publishOf(who, meetingId), `as ${who}`).toMatchObject({ ok: false, code: '42501', message: expect.stringContaining('MEETINGS_FORBIDDEN') });
+    }
+    expect(await snapshot()).toEqual(before);
+
+    // A tainted accepted item (the model's text the recorder has not read) refuses the whole call: none of the others moves either.
+    const unread = await mk(meetingId, 'draft', 'accepted', 'Việc do Vy viết, chưa đọc', true);
+    expect(await publishOf('recorder', meetingId)).toMatchObject({ ok: false, message: expect.stringContaining('MEETINGS_DRAFT_NOT_REVIEWED') });
+    expect((await snapshot())[accepted]).toEqual(before[accepted]);
+    expect((await itemRow(unread)).stage).toBe('draft');
+    await sqlAdmin('DELETE FROM ludy_meetings.action_item WHERE org_id = $1 AND id = $2', [orgId, unread]);
+
+    // The recorder: the accepted draft items of this meeting move to published, the call returns their ids and no other column, and nothing else of them changes.
+    const done = await publishOf('recorder', meetingId);
+    expect(done.ok).toBe(true);
+    const rows = (done as { value: Array<Record<string, unknown>> }).value;
+    expect(rows.map((r) => Object.keys(r))).toEqual([['item_id'], ['item_id']]);
+    expect(rows.map((r) => r.item_id).sort()).toEqual([accepted, acceptedToo].sort());
+    const after = await snapshot();
+    for (const id of [accepted, acceptedToo]) {
+      expect(after[id]).toMatchObject({ stage: 'published', status: 'accepted', title: before[id]!.title, task_id: before[id]!.task_id, flags: before[id]!.flags });
+    }
+    // The suggested item, the item already published and the other meeting's item were not touched.
+    for (const id of [suggested, published, elsewhere]) expect(after[id]).toEqual(before[id]);
+    // Again: nothing left to move, and no error.
+    expect(await publishOf('recorder', meetingId)).toMatchObject({ ok: true, value: [] });
+
+    // Other contexts the definer refuses (#7522): a user of another org (in their own org, naming this org's meeting), and a context that is no user (the system context of this org).
+    const lateItem = await mk(meetingId, 'draft', 'accepted', 'Việc nhận sau khi đã công bố');
+    const foreignOrg = (await sqlAdmin<{ org_id: string }>('SELECT org_id FROM ludy_kernel.tenant_member WHERE user_id = $1 ORDER BY org_id LIMIT 1', [users.outsider]))[0]?.org_id;
+    expect(foreignOrg).toBeDefined();
+    const inContext = async (enter: (c: pg.Client) => Promise<void>): Promise<DefinerOutcome> =>
+      admin(async (c) => {
+        try {
+          await c.query('BEGIN');
+          await enter(c);
+          const rows = (await c.query('SELECT item_id FROM ludy_meetings.action_item_publish_accepted($1::uuid)', [meetingId])).rows;
+          await c.query('COMMIT');
+          return { ok: true as const, value: rows };
+        } catch (error) {
+          await c.query('ROLLBACK').catch(() => {});
+          const e = error as { code?: string; message?: string };
+          return { ok: false as const, code: e.code ?? '', message: e.message ?? '' };
+        }
+      });
+    expect(await inContext((c) => c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [foreignOrg, contextToken(users.outsider as string, foreignOrg as string)]).then(() => undefined))).toMatchObject({ ok: false, code: '42501' });
+    expect(await inContext((c) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]).then(() => undefined))).toMatchObject({ ok: false, code: '42501' });
+    expect((await itemRow(lateItem)).stage).toBe('draft');
+    // Not PUBLIC, and not anon or authenticated where such roles exist, may execute it (the migration revokes it from PUBLIC and every other ludy_* role, and grants it to the tenant role and the app login).
+    const grants = await sqlAdmin<{ who: string; may: boolean }>(
+      `SELECT 'public' AS who, pg_catalog.has_function_privilege('public', 'ludy_meetings.action_item_publish_accepted(uuid)', 'EXECUTE') AS may
+       UNION ALL
+       SELECT r.rolname, pg_catalog.has_function_privilege(r.oid, 'ludy_meetings.action_item_publish_accepted(uuid)', 'EXECUTE')
+         FROM pg_catalog.pg_roles r
+        WHERE r.rolname IN ('anon', 'authenticated')`,
+    );
+    expect(grants.filter((g) => g.may).map((g) => g.who)).toEqual([]);
   });
 
   it('the accepted-item write puts exactly the fixed mark of each kind, the five of the contract (#6071)', async () => {

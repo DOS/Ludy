@@ -33,6 +33,23 @@ import {
   zHrActionFeedResult,
 } from './hr-today.ts';
 import {
+  zHrChatChannel,
+  zHrChatChannelListResult,
+  zHrChatChannelRemove,
+  zHrChatChannelToggle,
+  zHrChatRemindersResult,
+  zHrChatRemindersTrigger,
+  zHrChatSaveInput,
+  zHrChatTestInput,
+  zHrChatTestResult,
+  zHrPayslipChatNotifyInput,
+  zHrPayslipChatNotifyResult,
+  zHrPayslipChatStatusResult,
+  zHrSelfChatLinkRevoke,
+  zHrSelfChatLinkSave,
+  zHrSelfChatLinkState,
+} from './hr-stage15.ts';
+import {
   zHrPitAuthorizationAttachEnvelope,
   zHrPitAuthorizationPdfAsk,
   zHrPitAuthorizationPdfResult,
@@ -1120,6 +1137,11 @@ export const hrContract = {
       submit: oc.input(zHrSelfPitAuthorizationSubmit).output(zHrSelfPitAuthorizationSubmitResult),
       pdf: oc.input(zHrPitAuthorizationPdfAsk).output(zHrPitAuthorizationPdfResult),
     },
+    chatLink: {
+      get: oc.input(z.strictObject({})).output(zHrSelfChatLinkState),
+      save: oc.input(zHrSelfChatLinkSave).output(zHrSelfChatLinkState),
+      revoke: oc.input(zHrSelfChatLinkRevoke).output(zHrSelfChatLinkState),
+    },
   },
   shifts: {
     templates: {
@@ -1437,6 +1459,8 @@ export const hrContract = {
       emailList: oc.input(zHrPayslipEmailList).output(zHrPayslipEmailListResult),
       emailSend: oc.input(zHrPayslipEmailSend).output(zHrPayslipEmailSendResult),
       emailDeliverySummary: oc.input(zHrPayslipDeliverySummaryAsk).output(zHrPayslipDeliverySummaryResult),
+      chatStatus: oc.input(zHrPayslipChatNotifyInput).output(zHrPayslipChatStatusResult),
+      chatNotify: oc.input(zHrPayslipChatNotifyInput).output(zHrPayslipChatNotifyResult),
     },
   },
   policies: {
@@ -1576,5 +1600,15 @@ export const hrContract = {
   // Stage 14A (S14-1, #6971): Weekly HR Unified Action Feed & 0 VND Vy Brief.
   today: {
     actionFeed: oc.input(zHrActionFeedAsk).output(zHrActionFeedResult),
+  },
+  // Stage 15 (S15-1, #7126 & S15-2, #7127): HR chat notifications and deterministic attendance/approval reminders.
+  chat: {
+    channels: oc.input(z.strictObject({})).output(zHrChatChannelListResult),
+    save: oc.input(zHrChatSaveInput).output(zHrChatChannel),
+    toggle: oc.input(zHrChatChannelToggle).output(zHrChatChannel),
+    remove: oc.input(zHrChatChannelRemove).output(z.strictObject({ removed: z.boolean() })),
+    test: oc.input(zHrChatTestInput).output(zHrChatTestResult),
+    remindersPreview: oc.input(zHrChatRemindersTrigger).output(zHrChatRemindersResult),
+    remindersRun: oc.input(zHrChatRemindersTrigger).output(zHrChatRemindersResult),
   },
 };

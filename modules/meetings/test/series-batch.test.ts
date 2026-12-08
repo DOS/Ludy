@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
 import { SERIES_ITEMS_MAX } from '@ludy/kernel-contract';
-import { openItemsOf, openItemsOfBatch } from '../src/series.ts';
+import { openItemsOf, openItemsOfBatch, seriesCardItemsOf } from '../src/series.ts';
 
 interface FakeRow {
   meeting_id: string;
@@ -102,6 +102,7 @@ describe('openItemsOfBatch (#6546)', () => {
         assigneeSeat: 'Sales',
         when: 'thứ sáu',
         whenDate: null,
+        whoMoved: true,
         assigned: true,
         taskStatus: 'todo',
         due: '2026-12-01T00:00:00.000Z',
@@ -114,12 +115,65 @@ describe('openItemsOfBatch (#6546)', () => {
         assigneeSeat: null,
         when: 'thứ sáu',
         whenDate: '2026-12-05',
+        whoMoved: false,
         assigned: false,
         taskStatus: null,
         due: null,
       },
     ]);
     expect(map.get(m2)).toHaveLength(SERIES_ITEMS_MAX);
+  });
+
+  // #7315: the drafted name no longer says who has the task when its seat is held by someone other than the person the item was parsed to (or by anyone when nobody was parsed).
+  it('marks an item whose task moved to another seat holder, and only that one', async () => {
+    const m = '00000000-0000-4000-8000-000000000003';
+    const fake = makeFakeTrx([
+      row(m, 'moved', { seat_holder: 'u-nam', who_parsed: 'u-lan' }),
+      row(m, 'moved-unparsed', { seat_holder: 'u-nam', who_parsed: null }),
+      row(m, 'same-person', { seat_holder: 'u-lan', who_parsed: 'u-lan' }),
+      row(m, 'vacant-seat', { seat_title: 'Sales', seat_holder: null, who_parsed: 'u-lan' }),
+      row(m, 'no-seat', { seat_holder: null, who_parsed: null }),
+    ]);
+    const items = (await openItemsOfBatch(fake.trx, 'org-1', [m])).get(m) ?? [];
+    expect(items.map((i) => [i.id, i.whoMoved])).toEqual([
+      ['moved', true],
+      ['moved-unparsed', true],
+      ['same-person', false],
+      ['vacant-seat', false],
+      ['no-seat', false],
+    ]);
+  });
+
+  // #7448: an accepted item whose task the caller cannot read (row security hides it: a private project they are not part of) has no status. Every reader keeps listing it, as the digest and the weekly notice
+  // count it as open on purpose; only the series card asks for it to be marked hidden, with no status.
+  it('keeps listing an item whose task the caller cannot read, and marks it hidden only for the series card', async () => {
+    const m = '00000000-0000-4000-8000-000000000004';
+    const rows = [
+      row(m, 'visible', { status: 'accepted', task_id: 't1', task_status: 'todo' }),
+      row(m, 'hidden', { status: 'accepted', task_id: 't2', task_status: null }),
+      row(m, 'suggested'),
+    ];
+    const open = (await openItemsOfBatch(makeFakeTrx(rows).trx, 'org-1', [m])).get(m) ?? [];
+    expect(open.map((i) => i.id)).toEqual(['visible', 'hidden', 'suggested']);
+    expect(open.some((i) => 'taskHidden' in i)).toBe(false);
+    const card = await seriesCardItemsOf(makeFakeTrx(rows).trx, 'org-1', m);
+    expect(card.cut).toBe(false);
+    expect(card.items.map((i) => [i.id, i.taskStatus, i.taskHidden ?? false])).toEqual([
+      ['visible', 'todo', false],
+      ['hidden', null, true],
+      ['suggested', null, false],
+    ]);
+  });
+
+  // #7448: the list stops at SERIES_ITEMS_MAX, and the card is told so.
+  it('says the list was cut at SERIES_ITEMS_MAX only when there was more behind it', async () => {
+    const m = '00000000-0000-4000-8000-000000000005';
+    const exact = Array.from({ length: SERIES_ITEMS_MAX }, (_, idx) => row(m, `x-${idx}`));
+    expect(await seriesCardItemsOf(makeFakeTrx(exact).trx, 'org-1', m)).toMatchObject({ cut: false });
+    const more = [...exact, row(m, 'one-more')];
+    const card = await seriesCardItemsOf(makeFakeTrx(more).trx, 'org-1', m);
+    expect(card.cut).toBe(true);
+    expect(card.items).toHaveLength(SERIES_ITEMS_MAX);
   });
 
   it('delegates openItemsOf to the same batch query', async () => {

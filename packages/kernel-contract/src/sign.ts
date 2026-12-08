@@ -929,6 +929,20 @@ export const zSignDetectedTag = z
   });
 export type SignDetectedTag = z.infer<typeof zSignDetectedTag>;
 
+export const SIGN_FOLDER_COLORS = ['slate', 'violet', 'blue', 'emerald', 'amber', 'rose'] as const;
+export type SignFolderColor = (typeof SIGN_FOLDER_COLORS)[number];
+export const zSignFolderColor = z.enum(SIGN_FOLDER_COLORS);
+export const SIGN_FOLDER_NAME_MAX = 80;
+export const SIGN_ENVELOPE_SEARCH_MAX = 200;
+
+export const zSignEnvelopeRecipientSummary = z.strictObject({
+  displayName: z.string(),
+  initials: z.string(),
+  status: zSignSignerStatus,
+  signerRole: z.enum(['signer', 'approver']),
+});
+export type SignEnvelopeRecipientSummary = z.infer<typeof zSignEnvelopeRecipientSummary>;
+
 export const zSignEnvelopeSignerSummary = z.strictObject({
   total: z.number().int().min(0),
   signed: z.number().int().min(0),
@@ -965,6 +979,10 @@ export const zSignEnvelopeSummary = z.strictObject({
   approvalStatus: zSignApprovalStatus.optional(),
   approvalRound: z.number().int().nonnegative().optional(),
   waitingForMyApproval: z.boolean().optional(),
+  folderId: zId.nullable().optional(),
+  folderName: z.string().nullable().optional(),
+  starred: z.boolean().optional(),
+  recipients: z.array(zSignEnvelopeRecipientSummary).optional(),
 });
 
 export const SIGN_BY_SOURCE_MAX = 50;
@@ -972,9 +990,18 @@ export const SIGN_BY_SOURCE_MAX = 50;
 export const zSignEnvelopeListInput = z.strictObject({
   status: zSignEnvelopeStatus.optional(),
   sourceKind: zSignSourceKind.optional(),
+  folderId: zId.optional(),
+  unfiled: z.boolean().optional(),
+  starredOnly: z.boolean().optional(),
+  search: z.string().max(SIGN_ENVELOPE_SEARCH_MAX).optional(),
   limit: z.number().int().min(1).max(100).optional(),
+  offset: z.number().int().min(0).max(10_000).optional(),
 });
-export const zSignEnvelopeListResult = z.strictObject({ items: z.array(zSignEnvelopeSummary) });
+export const zSignEnvelopeListResult = z.strictObject({
+  items: z.array(zSignEnvelopeSummary),
+  totalCount: z.number().int().min(0).optional(),
+  hasMore: z.boolean().optional(),
+});
 
 export const zSignEnvelopeBySourceInput = z.strictObject({
   sourceKind: zSignSourceKind,
@@ -2875,9 +2902,52 @@ export const zSignObligationRenewalListItem = z.strictObject({
 });
 export type SignObligationRenewalListItem = z.infer<typeof zSignObligationRenewalListItem>;
 
+export const zSignRadarDepositItem = z.strictObject({
+  envelopeId: zId,
+  title: z.string(),
+  amount: z.string(),
+  currency: z.string(),
+  memoToken: z.string(),
+  dueDays: z.number().int().nullable(),
+  dueDate: zSignObligationDate.nullable(),
+  daysUntilDue: z.number().int().nullable(),
+  completedAt: z.string().nullable(),
+  signerNoticeAt: z.string().nullable(),
+  financeBankAccount: z.string().nullable().optional(),
+  signerName: z.string().nullable().optional(),
+});
+export type SignRadarDepositItem = z.infer<typeof zSignRadarDepositItem>;
+
+export const zSignObligationRenewalsSummary = z.strictObject({
+  expiringCount: z.number().int().min(0),
+  obligationCount: z.number().int().min(0),
+  depositCount: z.number().int().min(0),
+  overdueDepositCount: z.number().int().min(0),
+  totalDepositAmount: z.string(),
+});
+export type SignObligationRenewalsSummary = z.infer<typeof zSignObligationRenewalsSummary>;
+
 export const zSignObligationRenewalsListResult = z.strictObject({
   items: z.array(zSignObligationRenewalListItem),
+  deposits: z.array(zSignRadarDepositItem).optional(),
+  summary: zSignObligationRenewalsSummary.optional(),
 });
+export type SignObligationRenewalsListResult = z.infer<typeof zSignObligationRenewalsListResult>;
+
+export const zSignRenewalBriefInput = z.strictObject({
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type SignRenewalBriefInput = z.infer<typeof zSignRenewalBriefInput>;
+
+export const zSignRenewalBriefResult = z.strictObject({
+  ai: z.enum(['used', 'off', 'budget', 'busy', 'failed']),
+  source: z.enum(['ai', 'deterministic']),
+  tainted: z.literal(true),
+  proposedByAi: z.boolean(),
+  lines: z.array(z.string()).min(1).max(3),
+  language: z.enum(['vi', 'en']),
+});
+export type SignRenewalBriefResult = z.infer<typeof zSignRenewalBriefResult>;
 
 export const zSignObligationExtractInput = z.strictObject({
   envelopeId: zId,
@@ -4518,6 +4588,38 @@ export const zSignInviteDraftResult = z.strictObject({
 });
 export type SignInviteDraftResult = z.infer<typeof zSignInviteDraftResult>;
 
+export const zSignIntakeCheckInput = z
+  .strictObject({
+    templateId: zId.optional(),
+    envelopeId: zId.optional(),
+    language: z.enum(['vi', 'en']).default('vi'),
+  })
+  .refine((v) => Boolean(v.templateId) !== Boolean(v.envelopeId), {
+    message: 'Provide either templateId or envelopeId',
+  });
+export type SignIntakeCheckInput = z.infer<typeof zSignIntakeCheckInput>;
+
+export const zSignIntakeCheckFinding = z.strictObject({
+  severity: z.enum(['info', 'warn', 'critical']),
+  code: z.string(),
+  fieldKey: z.string().nullable(),
+  title: z.string(),
+  detail: z.string(),
+  proposedByAi: z.boolean(),
+});
+export type SignIntakeCheckFindingContract = z.infer<typeof zSignIntakeCheckFinding>;
+
+export const zSignIntakeCheckResult = z.strictObject({
+  ai: z.enum(['used', 'off', 'budget', 'busy', 'failed']),
+  mode: z.enum(['template', 'envelope']),
+  tainted: z.literal(true),
+  proposedByAi: z.boolean(),
+  summary: z.string(),
+  findings: z.array(zSignIntakeCheckFinding),
+  language: z.enum(['vi', 'en']),
+});
+export type SignIntakeCheckResult = z.infer<typeof zSignIntakeCheckResult>;
+
 // Custom org auto-reminder cadence settings & per-envelope schedule (Slice 11a, #6519; Slice 11B-a, #6592).
 export const zSignReminderSettings = z.strictObject({
   autoRemindEnabled: z.boolean(),
@@ -4618,3 +4720,110 @@ export const zSignEnvelopeExtendExpiryResult = z.strictObject({
   previousExpiresAt: z.string().nullable(),
 });
 export type SignEnvelopeExtendExpiryResult = z.infer<typeof zSignEnvelopeExtendExpiryResult>;
+
+// Folders & Starred envelopes (Slice 15a, #7353).
+export const zSignFolderSummary = z.strictObject({
+  id: zId,
+  name: z.string(),
+  color: zSignFolderColor.nullable(),
+  envelopeCount: z.number().int().min(0),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type SignFolderSummary = z.infer<typeof zSignFolderSummary>;
+
+export const zSignFolderListResult = z.strictObject({
+  items: z.array(zSignFolderSummary),
+  unfiledCount: z.number().int().min(0),
+  starredCount: z.number().int().min(0),
+});
+export type SignFolderListResult = z.infer<typeof zSignFolderListResult>;
+
+export const zSignFolderCreateInput = z.strictObject({
+  name: z.string().min(1).max(SIGN_FOLDER_NAME_MAX * 2),
+  color: zSignFolderColor.nullable().optional(),
+  idempotencyKey: zId.optional(),
+});
+export type SignFolderCreateInput = z.infer<typeof zSignFolderCreateInput>;
+
+export const zSignFolderCreateResult = z.strictObject({
+  id: zId,
+  name: z.string(),
+  color: zSignFolderColor.nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type SignFolderCreateResult = z.infer<typeof zSignFolderCreateResult>;
+
+export const zSignFolderRenameInput = z.strictObject({
+  folderId: zId,
+  name: z.string().min(1).max(SIGN_FOLDER_NAME_MAX * 2),
+  color: zSignFolderColor.nullable().optional(),
+  idempotencyKey: zId.optional(),
+});
+export type SignFolderRenameInput = z.infer<typeof zSignFolderRenameInput>;
+
+export const zSignFolderRenameResult = z.strictObject({
+  id: zId,
+  name: z.string(),
+  color: zSignFolderColor.nullable(),
+  updatedAt: z.string(),
+});
+export type SignFolderRenameResult = z.infer<typeof zSignFolderRenameResult>;
+
+export const zSignFolderDeleteInput = z.strictObject({
+  folderId: zId,
+  idempotencyKey: zId.optional(),
+});
+export type SignFolderDeleteInput = z.infer<typeof zSignFolderDeleteInput>;
+
+export const zSignFolderDeleteResult = z.strictObject({
+  folderId: zId,
+  deleted: z.literal(true),
+});
+export type SignFolderDeleteResult = z.infer<typeof zSignFolderDeleteResult>;
+
+export const zSignEnvelopeFolderSetInput = z.strictObject({
+  envelopeId: zId,
+  folderId: zId.nullable(),
+  idempotencyKey: zId.optional(),
+});
+export type SignEnvelopeFolderSetInput = z.infer<typeof zSignEnvelopeFolderSetInput>;
+
+export const zSignEnvelopeFolderSetResult = z.strictObject({
+  envelopeId: zId,
+  folderId: zId.nullable(),
+  folderName: z.string().nullable(),
+});
+export type SignEnvelopeFolderSetResult = z.infer<typeof zSignEnvelopeFolderSetResult>;
+
+export const zSignEnvelopeStarSetInput = z.strictObject({
+  envelopeId: zId,
+  starred: z.boolean(),
+  idempotencyKey: zId.optional(),
+});
+export type SignEnvelopeStarSetInput = z.infer<typeof zSignEnvelopeStarSetInput>;
+
+export const zSignEnvelopeStarSetResult = z.strictObject({
+  envelopeId: zId,
+  starred: z.boolean(),
+});
+export type SignEnvelopeStarSetResult = z.infer<typeof zSignEnvelopeStarSetResult>;
+
+// Vy folder suggestion for an envelope (Slice 15b, #7483).
+export const zSignFolderSuggestInput = z.strictObject({
+  envelopeId: zId,
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type SignFolderSuggestInput = z.infer<typeof zSignFolderSuggestInput>;
+
+export const zSignFolderSuggestResult = z.strictObject({
+  ai: z.enum(['used', 'off', 'budget', 'busy', 'failed']),
+  tainted: z.literal(true),
+  proposedByAi: z.boolean(),
+  folderId: zId.nullable(),
+  suggestedName: z.string(),
+  reason: z.string(),
+  language: z.enum(['vi', 'en']),
+});
+export type SignFolderSuggestResult = z.infer<typeof zSignFolderSuggestResult>;

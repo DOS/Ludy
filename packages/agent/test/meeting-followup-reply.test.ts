@@ -49,6 +49,44 @@ describe('checkFollowupReply (#6299)', () => {
     ]);
   });
 
+  it('does not let an older OK stand when a newer reply from the same address exists, and keeps the newest one (#7191)', () => {
+    const thread = [
+      { address: 'khach@example.test', receivedAt: '2026-12-04T09:00:00.000Z', text: 'Xin lỗi, mục hợp đồng bản cuối chưa duyệt được, anh rút lại lời đồng ý hôm qua.' },
+      { address: 'khach@example.test', receivedAt: '2026-12-03T10:00:00.000Z', text: 'Mục hợp đồng bản cuối OK rồi, gửi qua để ký nhé.' },
+      { address: 'khac@example.test', receivedAt: '2026-12-03T12:00:00.000Z', text: 'Lịch giao hàng đợt 1 OK nhé.' },
+    ];
+    const out = checkFollowupReply(
+      JSON.stringify({
+        items: [
+          { n: 1, status: 'confirmed', r: 2, quote: 'Mục hợp đồng bản cuối OK rồi, gửi qua để ký nhé.' },
+          { n: 2, status: 'confirmed', r: 3, quote: 'Lịch giao hàng đợt 1 OK nhé.' },
+          { n: 3, status: 'disputed', r: 1, quote: 'anh rút lại lời đồng ý hôm qua.' },
+        ],
+      }),
+      items,
+      thread,
+    );
+    // Item 1 cites the older reply of an address that wrote again: it falls back to no_word. A reply with no newer one from its address, and a dispute, stand.
+    expect(out.dropped).toBe(1);
+    expect(out.items).toEqual([
+      { n: 1, status: 'no_word', r: null, quote: null },
+      { n: 2, status: 'confirmed', r: 3, quote: 'Lịch giao hàng đợt 1 OK nhé.' },
+      { n: 3, status: 'disputed', r: 1, quote: 'anh rút lại lời đồng ý hôm qua.' },
+    ]);
+    // The other way round: the newest reply of the address is the OK and the older one the retraction: a confirmation that cites the newest reply stands.
+    const reversed = [
+      { address: 'khach@example.test', receivedAt: '2026-12-04T09:00:00.000Z', text: 'Mục hợp đồng bản cuối OK rồi, gửi qua để ký nhé.' },
+      { address: 'khach@example.test', receivedAt: '2026-12-03T10:00:00.000Z', text: 'Xin lỗi, mục hợp đồng bản cuối chưa duyệt được.' },
+    ];
+    const newest = checkFollowupReply(
+      JSON.stringify({ items: [{ n: 1, status: 'confirmed', r: 1, quote: 'Mục hợp đồng bản cuối OK rồi, gửi qua để ký nhé.' }] }),
+      items,
+      reversed,
+    );
+    expect(newest.items[0]).toEqual({ n: 1, status: 'confirmed', r: 1, quote: 'Mục hợp đồng bản cuối OK rồi, gửi qua để ký nhé.' });
+    expect(newest.dropped).toBe(0);
+  });
+
   it('drops fabricated quotes, out-of-range indices, links, stealth controls, and duplicate items cleanly', () => {
     const out = checkFollowupReply(
       JSON.stringify({
@@ -94,6 +132,63 @@ describe('checkFollowupReply (#6299)', () => {
     expect(captured.prompt?.feature).toBe('meetings.followup_reply');
     expect(captured.prompt?.user).not.toContain('khach@example.test');
     expect(res.answer.items[0]).toEqual({ n: 1, status: 'confirmed', r: 1, quote: 'Mục hợp đồng bản cuối OK rồi' });
+  });
+
+  it('drops confirmed and disputed entries when the cited reply did not carry that item and omits itemNumbers from the prompt (#7508)', async () => {
+    const scopedReplies = [
+      {
+        address: 'lan@example.test',
+        receivedAt: '2026-12-03T10:00:00.000Z',
+        text: 'Mục hợp đồng bản cuối OK rồi. Lịch giao hàng đợt 1 OK nhé. Phụ lục giá chưa ổn đâu.',
+        itemNumbers: [2],
+      },
+      {
+        address: 'minh@example.test',
+        receivedAt: '2026-12-04T10:00:00.000Z',
+        text: 'Mục hợp đồng bản cuối OK rồi. Lịch giao hàng đợt 1 dời sang tuần sau nhé.',
+        itemNumbers: [1, 2],
+      },
+    ];
+    const droppedOut = checkFollowupReply(
+      JSON.stringify({
+        items: [
+          { n: 1, status: 'confirmed', r: 1, quote: 'Mục hợp đồng bản cuối OK rồi.' },
+          { n: 2, status: 'confirmed', r: 1, quote: 'Lịch giao hàng đợt 1 OK nhé.' },
+          { n: 3, status: 'disputed', r: 1, quote: 'Phụ lục giá chưa ổn đâu.' },
+        ],
+      }),
+      items,
+      scopedReplies,
+    );
+    expect(droppedOut.dropped).toBe(2);
+    expect(droppedOut.items).toEqual([
+      { n: 1, status: 'no_word', r: null, quote: null },
+      { n: 2, status: 'confirmed', r: 1, quote: 'Lịch giao hàng đợt 1 OK nhé.' },
+      { n: 3, status: 'no_word', r: null, quote: null },
+    ]);
+
+    const captured: { prompt: ModelPrompt | null } = { prompt: null };
+    const keptOut = await checkMeetingFollowupReplies(
+      { language: 'vi', items, replies: scopedReplies },
+      portsWith(
+        JSON.stringify({
+          items: [
+            { n: 1, status: 'confirmed', r: 2, quote: 'Mục hợp đồng bản cuối OK rồi.' },
+            { n: 2, status: 'disputed', r: 2, quote: 'Lịch giao hàng đợt 1 dời sang tuần sau nhé.' },
+          ],
+        }),
+        (p) => {
+          captured.prompt = p;
+        },
+      ),
+    );
+    expect(captured.prompt?.user).not.toContain('itemNumbers');
+    expect(keptOut.answer.dropped).toBe(0);
+    expect(keptOut.answer.items).toEqual([
+      { n: 1, status: 'confirmed', r: 2, quote: 'Mục hợp đồng bản cuối OK rồi.' },
+      { n: 2, status: 'disputed', r: 2, quote: 'Lịch giao hàng đợt 1 dời sang tuần sau nhé.' },
+      { n: 3, status: 'no_word', r: null, quote: null },
+    ]);
   });
 
   it('throws FOLLOWUP_REPLY_NOTHING when items or replies are empty', async () => {

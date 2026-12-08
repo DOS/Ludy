@@ -121,22 +121,22 @@ export function MinutesPageView({ view, onRetry }: { view: MinutesView; onRetry?
               {t('actions')}
             </h2>
             {page.actionItems.length === 0 ? (
-              <p className="text-muted-foreground">{t('noActions')}</p>
+              // Every item left out for holding a contact detail: only the note below says so, not "no action items were assigned", which would be untrue.
+              page.leftOut === 0 && <p className="text-muted-foreground">{t('noActions')}</p>
             ) : (
               <ul role="list" className="divide-y divide-border border-y border-border" data-testid="minutes-actions">
                 {page.actionItems.map((a, i) => (
                   <li key={i} className="space-y-0.5 py-3 print:break-inside-avoid" data-testid="minutes-action">
                     <p className="break-words whitespace-pre-line font-medium text-foreground">{a.text}</p>
-                    {(a.owner.trim() !== '' || a.due !== null) && (
-                      <p className="break-words text-muted-foreground">
-                        {[a.owner.trim() !== '' ? t('owner', { owner: a.owner }) : '', a.due !== null && a.due !== '' ? t('due', { due: ISO_DAY.test(a.due) ? f.date(a.due) : a.due }) : '']
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </p>
-                    )}
+                    {a.due && <p className="break-words text-muted-foreground">{t('due', { due: ISO_DAY.test(a.due) ? f.date(a.due) : a.due })}</p>}
                   </li>
                 ))}
               </ul>
+            )}
+            {page.leftOut > 0 && (
+              <p className="text-xs text-muted-foreground" data-testid="minutes-left-out">
+                {t('leftOut', { count: page.leftOut })}
+              </p>
             )}
           </section>
         </article>

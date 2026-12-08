@@ -83,6 +83,16 @@ async function generateSummary(
         }
       : {}),
     ...(source.timeThisWeek ? { timeThisWeek: source.timeThisWeek } : {}),
+    ...(source.goals && source.goals.length > 0
+      ? {
+          goals: source.goals.map((g) => ({
+            title: plainLine(g.title, PROJECT_WEEKLY_STATUS_TITLE_CHARS),
+            quarter: g.quarter,
+            status: g.status,
+            computedProgressPct: g.computedProgressPct,
+          })),
+        }
+      : {}),
     tasks: {
       doneThisWeek: toProjectTaskFacts(source.tasks.doneThisWeek),
       overdue: toProjectTaskFacts(source.tasks.overdue),
@@ -136,6 +146,7 @@ export async function prepareProjectWeeklyStatus(
     tasks: source.tasks,
     ...(bottlenecks.length > 0 ? { bottlenecks } : {}),
     ...(source.timeThisWeek ? { timeThisWeek: source.timeThisWeek } : {}),
+    ...(source.goals && source.goals.length > 0 ? { goals: source.goals } : {}),
     hiddenByEntityCount: source.hiddenByEntityCount,
     sentences: aiOut.sentences,
     truncated: source.truncated,

@@ -146,7 +146,7 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/booking-page.ts': { modules: ['crm'], why: 'public booking routes, registered only when crm is installed (http.ts)' },
   'apps/kernel/src/calendar-feed.ts': { modules: ['social'], why: 'the post calendar feed, served only when social is installed (http.ts)' },
   'apps/kernel/src/crm-worker.ts': { modules: ['crm'], why: 'the contact import staging sweep, worked and scheduled only when crm is installed (worker.ts)' },
-  'apps/kernel/src/credential-reseal.ts': { modules: ['email', 'meetings', 'social'], why: 'the DKIM keys of sender domains are resealed only when email is installed, and counted whatever is installed; the chat alert targets are resealed only when social is installed; media keys are resealed only when meetings is installed; the channel credentials are kernel work' },
+  'apps/kernel/src/credential-reseal.ts': { modules: ['email', 'hr', 'meetings', 'social'], why: 'the DKIM keys of sender domains are resealed only when email is installed, and counted whatever is installed; the chat alert targets are resealed only when social is installed; HR chat notification targets (ludy_hr.chat_channel_target, #7126) are resealed even when hr is turned off (runsWhenOff) via worker definers; media keys are resealed only when meetings is installed; the channel credentials are kernel work' },
   'apps/kernel/src/marketplace-push-hook.ts': { modules: ['finance'], why: "the route's half of a marketplace push (#4346, #4315): the lookup of a hook by its key's hash and the put of the raw push, both crove_finance definers of the API login, run only when finance is installed (http.ts)" },
   'apps/kernel/src/marketplace-push-relay.ts': { modules: ['finance'], why: "the worker's relay of a marketplace's signed push (#4327, #4315): the worker-only crove_finance definers that claim and delete the waiting pushes, count a refused one and sweep the old ones, run only when finance is installed (worker.ts)" },
   'apps/kernel/src/bank-statement-retention.ts': { modules: ['finance'], why: "the nightly deletion of the staged rows of a decided bank statement (#2195): the worker-only ludy_finance definers, run only when finance is installed (worker.ts)" },
@@ -162,6 +162,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/hr-careers-http.ts': {
     modules: ['hr'],
     why: 'the orgless opt-in public careers portal opening list and application routes (ludy_hr.public_careers_* definers, #5383), registered only when hr is installed (http.ts)',
+  },
+  'apps/kernel/src/hr-chat-sweep.ts': {
+    modules: ['hr'],
+    why: 'the HR chat notification delivery sweep (#7126): calls ludy_hr.chat_delivery_open as the worker login and verifies runtime.appOn(orgId, "hr") before dispatching deliveries, run only when hr is installed (worker.ts)',
   },
   'apps/kernel/src/hr-interview-booking-http.ts': {
     modules: ['hr'],
@@ -184,8 +188,8 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     why: 'claims and sweeps deleted project task attachment keys queued by trigger via worker-only ludy_projects.task_attachment_blob_claim and task_attachment_blob_done definers (#6340, ADR-0064), worked only when projects is installed (worker.ts)',
   },
   'apps/kernel/src/projects-automations-worker.ts': {
-    modules: ['projects'],
-    why: 'projects automation overdue sweep calling ludy_projects.automation_overdue_due (#6621, ADR-0066), worked and scheduled only when projects is installed (worker.ts)',
+    modules: ['meetings', 'projects'],
+    why: 'projects automation overdue sweep calling ludy_projects.automation_overdue_due (#6621, ADR-0066), and the meeting action item overdue sweep calling the worker-only ludy_meetings.automation_overdue_orgs and automation_overdue_action_items with ludy_projects.automation_meeting_rules (ids only, #7090), worked and scheduled only when projects is installed, the meeting sweep only when meetings is too (worker.ts)',
   },
   'apps/kernel/src/projects-portal.ts': { modules: ['projects'], why: 'the orgless client portal view, OTP request/verify, and tainted feedback submission routes (ludy_projects.portal_link_view, portal_link_open, portal_otp_request, portal_otp_verify, portal_feedback_submit definers, #5893, #5894, ADR-0062), registered only when projects is installed (http.ts)' },
   'apps/kernel/src/projects-portal-worker.ts': { modules: ['projects'], why: 'the nightly client portal OTP retention sweep (ludy_projects.cleanup_portal_otp_due_orgs, #5894, ADR-0062), worked and scheduled only when projects is installed (worker.ts)' },

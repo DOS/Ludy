@@ -82,6 +82,34 @@ describe('checkTemplateSuggestion', () => {
   });
 });
 
+describe('checkTemplateSuggestion: a name, a number in words and a day word the cited line does not hold (#7417)', () => {
+  const SAID: SummarySegment[] = [
+    seg(0, 10, 'Lan', 'Anh Hùng hẹn giao hàng trước thứ sáu.'),
+    seg(20, 30, 'Nam', 'Khách muốn giao hàng trước thứ sáu.'),
+    seg(40, 50, 'Lan', 'Khách hẹn giao trong ba tuần.'),
+  ];
+  const suggest = (reason: string, second: number) => codeOf(() => checkTemplateSuggestion(json({ template: 'customer', reason, second }), SAID));
+
+  it('drops a person nobody named in the cited line, and keeps the name a cited line holds', () => {
+    expect(suggest('Anh Hùng hẹn giao hàng.', 20)).toBe('TEMPLATE_SUGGEST_EMPTY');
+    expect(suggest('Anh Hùng hẹn giao hàng.', 0)).toBeNull();
+    expect(suggest('Khách muốn giao hàng.', 20)).toBeNull();
+  });
+
+  it('drops a number in words the cited line does not write, and keeps the one it writes', () => {
+    expect(suggest('Khách hẹn giao trong ba tuần.', 20)).toBe('TEMPLATE_SUGGEST_EMPTY');
+    expect(suggest('Khách hẹn giao trong hai tuần.', 40)).toBe('TEMPLATE_SUGGEST_EMPTY');
+    expect(suggest('Khách hẹn giao trong ba tuần.', 40)).toBeNull();
+  });
+
+  it('drops a weekday the cited line does not say, and keeps the one it says', () => {
+    expect(suggest('Khách muốn giao hàng trước thứ hai.', 20)).toBe('TEMPLATE_SUGGEST_EMPTY');
+    expect(suggest('Khách muốn giao hàng trước thứ sáu.', 20)).toBeNull();
+    // "thứ sáu" is said at 0:00 and 0:20, not at 0:40: only the cited line counts.
+    expect(suggest('Khách hẹn giao trước thứ sáu.', 40)).toBe('TEMPLATE_SUGGEST_EMPTY');
+  });
+});
+
 describe('suggestMeetingTemplate', () => {
   it('asks once under its own meter key with the transcript between random tags, and returns the checked suggestion', async () => {
     const fake = fakeModel(json(GOOD));

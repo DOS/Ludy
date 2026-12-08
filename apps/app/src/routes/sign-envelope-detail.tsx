@@ -2,21 +2,29 @@
 // Envelope detail, pure-JS PDF field placer, Vy AI proposal overlays, send confirmation, and audit evidence (#3325).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
-import { useTranslations } from 'use-intl';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@ludy/ui/components/dropdown-menu';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { cn } from '@ludy/ui/lib/utils';
 import { FieldOptionsAndAttachmentEditor } from '../components/sign/field-options-editor.tsx';
 import { FieldLogicEditor } from '../components/sign/field-logic-editor.tsx';
 import { FieldOverlayLayer } from '../components/sign/field-placer.tsx';
-import type { SignAiSuggestLogicResult } from '@ludy/kernel-contract';
+import type { SignAiSuggestLogicResult, SignIntakeCheckResult } from '@ludy/kernel-contract';
 import {
   DocxWarningsAlert,
   clearCreatedDocxWarnings,
@@ -368,6 +376,61 @@ export function filterPendingProposalsForSigners(
   return proposals.filter((p) => assignableIds.has(p.signerId) && !dismissed.has(p.proposalId));
 }
 
+function DetailSidebarSection({
+  title,
+  badge,
+  defaultOpen = false,
+  autoOpen = false,
+  testId,
+  children,
+}: {
+  title: string;
+  badge?: ReactNode;
+  defaultOpen?: boolean;
+  autoOpen?: boolean;
+  testId?: string;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen || autoOpen);
+
+  useEffect(() => {
+    if (autoOpen) {
+      setOpen(true);
+    }
+  }, [autoOpen]);
+
+  return (
+    <details
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+      className="group rounded-lg border border-border bg-card"
+      data-testid={testId}
+    >
+      <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-foreground select-none hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 [&::-webkit-details-marker]:hidden">
+        <span className="min-w-0 truncate">{title}</span>
+        <span className="flex shrink-0 items-center gap-1.5">
+          {badge}
+          <svg
+            viewBox="0 0 20 20"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.75}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            className="size-4 text-muted-foreground transition-transform duration-150 group-open:rotate-180"
+          >
+            <path d="M5 7.5 10 12.5 15 7.5" />
+          </svg>
+        </span>
+      </summary>
+      <div className="border-t border-border/60 [&_[data-slot=card]]:border-0 [&_[data-slot=card]]:bg-transparent [&_[data-slot=card]]:py-3 [&_[data-slot=card]]:shadow-none [&_[data-slot=card]]:ring-0 [&_[data-slot=card-title]]:hidden">
+        {children}
+      </div>
+    </details>
+  );
+}
+
 export function MintedZaloLinksCard({
   mintedLinks,
   signers,
@@ -599,14 +662,17 @@ export function SignEnvelopeDetailPage() {
       : { queryKey: ['org', 'get', 'noop'], queryFn: async () => null, enabled: false },
   );
   useModulesVersion();
-  const socialOn = (() => {
+  const activeModules = (() => {
     try {
       const mods = installedModules();
-      return Array.isArray(mods) && mods.includes('social');
+      return Array.isArray(mods) ? mods : [];
     } catch {
-      return false;
+      return [];
     }
   })();
+  const socialOn = activeModules.includes('social');
+  const hasFinance = activeModules.includes('finance');
+  const hasCrm = activeModules.includes('crm');
   const reminderSettingsOrpc = (
     orpc as { sign?: { reminderSettings?: typeof orpc.sign.reminderSettings } } | undefined
   )?.sign?.reminderSettings;
@@ -719,7 +785,34 @@ export function SignEnvelopeDetailPage() {
   const signers = useMemo(() => detailQuery.data?.signers ?? [], [detailQuery.data?.signers]);
   const assignableSigners = useMemo(() => signers.filter((s) => s.signerRole !== 'cc'), [signers]);
   const isDraft = envelope?.status === 'draft';
+  const hasUploadedAttachments = Boolean(detailQuery.data?.fields.some((fItem) => Boolean(fItem.attachmentFileId)));
+  const kycGateQuery = useQuery({
+    queryKey: ['sign', 'kyc', id],
+    queryFn: () => signApi.listKycChecks(id),
+    enabled: Boolean(id) && Boolean(envelope) && !isDraft && hasUploadedAttachments,
+  });
+  const showKycSection = Boolean(
+    !isDraft &&
+      hasUploadedAttachments &&
+      !kycGateQuery.isPending &&
+      (Boolean(kycGateQuery.error) || (kycGateQuery.data?.items.length ?? 0) > 0),
+  );
   const roleHere = meQuery.data?.orgs.find((o) => o.slug === slug)?.role ?? orgQuery.data?.role;
+  const locale = useLocale();
+  const [envelopeIntakeCheckState, setEnvelopeIntakeCheckState] = useState<{
+    envelopeId: string;
+    result: SignIntakeCheckResult | null;
+    error: string | null;
+  }>({ envelopeId: '', result: null, error: null });
+  const envelopeIntakeCheckMutation = useMutation({
+    mutationFn: (vars: { envelopeId: string; language: 'vi' | 'en' }) => signApi.checkIntake(vars),
+    onSuccess: (result, vars) => {
+      setEnvelopeIntakeCheckState({ envelopeId: vars.envelopeId, result, error: null });
+    },
+    onError: (err, vars) => {
+      setEnvelopeIntakeCheckState({ envelopeId: vars.envelopeId, result: null, error: errorMessage(err) });
+    },
+  });
   const currentUserId = meQuery.data?.userId ?? null;
   const noticeOrg =
     meQuery.data?.orgs.find((o) => o.slug === slug)?.orgId ??
@@ -2020,15 +2113,26 @@ export function SignEnvelopeDetailPage() {
     canUseClauseComments && (meQuery.data ? Boolean(roleHere && roleHere !== 'viewer') : orgQuery.data ? canWriteSign : false),
   );
 
+  const hasSecondaryDownloadMenu = Boolean(
+    !isDraft &&
+      (primarySource?.sourceFileId ||
+        envelope.sourceFileId ||
+        envelope.sealedFileId ||
+        envelope.certificateFileId ||
+        envelope.certificateCode),
+  );
+
   return (
     <div className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Link to="/o/$slug/sign/envelopes" params={{ slug }} className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
           {t('actions.backToList')}
         </Link>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <Badge variant="outline">{t(`statuses.${envelope.status}`)}</Badge>
-          <Badge variant="secondary">{t(`inspectStatuses.${envelope.inspectStatus}`)}</Badge>
+          {isDraft || envelope.inspectStatus !== 'passed' ? (
+            <Badge variant="secondary">{t(`inspectStatuses.${envelope.inspectStatus}`)}</Badge>
+          ) : null}
           {envelope.allowDelegation ? (
             <Badge variant="outline" data-testid="sign-allow-delegation-badge">
               {t('allowDelegationBadge')}
@@ -2042,9 +2146,9 @@ export function SignEnvelopeDetailPage() {
 
       <PageHeader
         title={envelope.title}
-        subtitle={`${t(`routing.${envelope.routingMode}`)} - ${t('fieldsCount', { count: String(draftFields.length) })}`}
+        subtitle={`${t(`routing.${envelope.routingMode}`)} · ${t('fieldsCount', { count: String(draftFields.length) })}`}
         actions={
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <VyClauseTrigger
               open={vyOpen}
               onToggle={() => setVyOpen((v) => !v)}
@@ -2129,11 +2233,6 @@ export function SignEnvelopeDetailPage() {
                 ) : null}
               </>
             ) : null}
-            {canVoid && (envelope.status === 'sent' || envelope.status === 'in_progress') ? (
-              <Button type="button" variant="destructive" onClick={() => setVoidDialogOpen(true)}>
-                {t('actions.void')}
-              </Button>
-            ) : null}
             {canRemind &&
             (envelope.status === 'sent' || envelope.status === 'in_progress') &&
             eligibleEmailSigners.length > 0 ? (
@@ -2195,6 +2294,16 @@ export function SignEnvelopeDetailPage() {
                 {t('revision.openButton')}
               </Button>
             ) : null}
+            {canVoid && (envelope.status === 'sent' || envelope.status === 'in_progress') ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive max-md:min-h-11"
+                onClick={() => setVoidDialogOpen(true)}
+              >
+                {t('actions.void')}
+              </Button>
+            ) : null}
             {envelope.status === 'declined' ? (
               envelope.declineAcknowledgedAt ? (
                 <Badge variant="outline" data-testid="sign-decline-acked-badge">
@@ -2211,6 +2320,60 @@ export function SignEnvelopeDetailPage() {
                   {t('actions.acknowledgeDecline')}
                 </Button>
               ) : null
+            ) : null}
+            {hasSecondaryDownloadMenu ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  className={cn(buttonVariants({ variant: 'outline' }), 'gap-1.5 max-md:min-h-11')}
+                  data-testid="sign-detail-more-menu-btn"
+                >
+                  <span>{t('detailSections.moreActions')}</span>
+                  <NavIcon name="expand" className="text-muted-foreground" />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-auto min-w-52">
+                  {primarySource?.sourceFileId ?? envelope.sourceFileId ? (
+                    <DropdownMenuItem
+                      onClick={() =>
+                        void handleDownload(primarySource?.sourceFileId ?? envelope.sourceFileId, `${envelope.id}-source.pdf`)
+                      }
+                    >
+                      {t('actions.downloadOriginal')}
+                    </DropdownMenuItem>
+                  ) : null}
+                  {envelope.sealedFileId ? (
+                    <DropdownMenuItem
+                      onClick={() =>
+                        void handleDownload(envelope.sealedFileId, `${envelope.certificateCode ?? envelope.id}-sealed.pdf`)
+                      }
+                    >
+                      {t('actions.downloadSealed')}
+                    </DropdownMenuItem>
+                  ) : null}
+                  {envelope.certificateFileId ? (
+                    <DropdownMenuItem
+                      onClick={() =>
+                        void handleDownload(
+                          envelope.certificateFileId,
+                          `${envelope.certificateCode ?? envelope.id}-certificate.json`,
+                        )
+                      }
+                    >
+                      {t('actions.downloadCertificate')}
+                    </DropdownMenuItem>
+                  ) : null}
+                  <DropdownMenuItem
+                    disabled={downloadingDossierZip}
+                    onClick={() => void handleDownloadDossierZip()}
+                  >
+                    {t('actions.downloadDossierZip')}
+                  </DropdownMenuItem>
+                  {envelope.certificateCode ? (
+                    <DropdownMenuItem onClick={() => void copyDigest(envelope.certificateCode!)}>
+                      {t('detailSections.copyCertificateCode')}
+                    </DropdownMenuItem>
+                  ) : null}
+                </DropdownMenuContent>
+              </DropdownMenu>
             ) : null}
           </div>
         }
@@ -2327,6 +2490,87 @@ export function SignEnvelopeDetailPage() {
         sendDisabledReason={readinessIssue ? t(`sendConfirm.readyHints.${readinessIssue}`) : null}
       />
 
+      {envelope.isDirectLink ? (
+        <Card data-testid="sign-envelope-intake-check-card">
+          <CardHeader className="pb-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <CardTitle className="text-base">{t('templates.envelopeIntakeCheckTitle')}</CardTitle>
+                <CardDescription>{t('templates.envelopeIntakeCheckHint')}</CardDescription>
+              </div>
+              <AiActionButton
+                aiModule="sign"
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11 sm:min-h-9"
+                loading={envelopeIntakeCheckMutation.isPending}
+                onClick={() =>
+                  envelopeIntakeCheckMutation.mutate({
+                    envelopeId: envelope.id,
+                    language: locale === 'en' ? 'en' : 'vi',
+                  })
+                }
+                data-testid="sign-envelope-intake-check-btn"
+              >
+                {t('templates.envelopeIntakeCheckButton')}
+              </AiActionButton>
+            </div>
+          </CardHeader>
+          {envelopeIntakeCheckState.envelopeId === envelope.id &&
+          (envelopeIntakeCheckState.error || envelopeIntakeCheckState.result) ? (
+            <CardContent className="space-y-2 pt-0 text-xs">
+              {envelopeIntakeCheckState.error ? <ErrorText>{envelopeIntakeCheckState.error}</ErrorText> : null}
+              {envelopeIntakeCheckState.result ? (
+                <div
+                  className="space-y-2 rounded-md border border-border bg-muted/30 p-3"
+                  data-testid="sign-envelope-intake-check-result"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-medium text-foreground">{envelopeIntakeCheckState.result.summary}</p>
+                    {envelopeIntakeCheckState.result.proposedByAi ? (
+                      <Badge variant="secondary">{t('templates.intakeCheckAiBadge')}</Badge>
+                    ) : (
+                      <Badge variant="outline">{t('templates.intakeCheckDeterministicBadge')}</Badge>
+                    )}
+                  </div>
+                  {envelopeIntakeCheckState.result.findings.length > 0 ? (
+                    <ul className="space-y-1.5">
+                      {envelopeIntakeCheckState.result.findings.map((finding, idx) => (
+                        <li
+                          key={`${finding.code}-${finding.fieldKey ?? idx}`}
+                          className="rounded border border-border/70 bg-card px-2.5 py-2"
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge
+                              variant={
+                                finding.severity === 'critical'
+                                  ? 'destructive'
+                                  : finding.severity === 'warn'
+                                    ? 'warning'
+                                    : 'outline'
+                              }
+                            >
+                              {finding.severity === 'critical'
+                                ? t('templates.intakeSeverityCritical')
+                                : finding.severity === 'warn'
+                                  ? t('templates.intakeSeverityWarn')
+                                  : t('templates.intakeSeverityInfo')}
+                            </Badge>
+                            <span className="font-medium text-foreground">{finding.title}</span>
+                          </div>
+                          <p className="mt-1 text-muted-foreground">{finding.detail}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </div>
+              ) : null}
+            </CardContent>
+          ) : null}
+        </Card>
+      ) : null}
+
       <MintedZaloLinksCard
         mintedLinks={mintedLinks}
         signers={signers}
@@ -2427,11 +2671,13 @@ export function SignEnvelopeDetailPage() {
           />
 
           {canEditDraft ? (
-            <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-sm">{t('saveMetadata')}</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-2.5">
+            <DetailSidebarSection
+              key={`${envelope.id}-settings`}
+              title={t('detailSections.settings')}
+              defaultOpen
+              testId="sign-detail-settings-section"
+            >
+              <div className="space-y-2.5 p-3">
                 <div className="space-y-1">
                   <Label htmlFor="env-title-input" className="text-xs">
                     {t('titleLabel')}
@@ -2563,8 +2809,8 @@ export function SignEnvelopeDetailPage() {
                 >
                   {t('saveMetadata')}
                 </Button>
-              </CardContent>
-            </Card>
+              </div>
+            </DetailSidebarSection>
           ) : null}
         </div>
 
@@ -2828,160 +3074,7 @@ export function SignEnvelopeDetailPage() {
           />
         </div>
 
-        <div className="min-w-0 space-y-4">
-          <SignDepositConfigCard
-            slug={slug}
-            envelopeId={envelope.id}
-            envelopeStatus={envelope.status}
-            sourceKind={envelope.sourceKind}
-            canEditDraft={canEditDraft}
-            deposit={detailQuery.data?.deposit ?? null}
-            fields={draftFields}
-            onDownloadFile={(fileId, filename) => handleDownload(fileId, filename)}
-          />
-
-          {envelope.status === 'draft' ||
-          envelope.status === 'sent' ||
-          envelope.status === 'in_progress' ||
-          Boolean(envelope.autoRemindCadenceEnabled) ? (
-            <SignEnvelopeCadenceCard
-              envelopeId={envelope.id}
-              envelopeStatus={envelope.status}
-              autoRemindCadenceEnabled={envelope.autoRemindCadenceEnabled}
-              reminderFirstDays={envelope.reminderFirstDays}
-              reminderRepeatDays={envelope.reminderRepeatDays}
-              reminderMaxCount={envelope.reminderMaxCount}
-              reminderCustomNote={envelope.reminderCustomNote}
-              canEdit={canEditCadence}
-              expiresAt={envelope.expiresAt}
-              canExtendExpiry={canExtendExpiry}
-              onOpenExtendExpiry={() => {
-                extendExpiryMutation.reset();
-                setExtendExpiryOpen(true);
-              }}
-              hasStalledSigner={hasStalledSigner}
-              canManualRemind={canRemind && eligibleEmailSigners.length > 0}
-              onOpenSmartRemind={() => openSmartRemindDialog(null)}
-              saving={saveCadenceMutation.isPending}
-              saveError={saveCadenceMutation.error}
-              onSave={async (input) => {
-                await saveCadenceMutation.mutateAsync(input);
-              }}
-            />
-          ) : null}
-
-          {envelope.status === 'completed' &&
-          envelope.sealStatus === 'sealed' &&
-          envelope.sourceKind !== 'hr_contract' &&
-          envelope.sourceKind !== 'meeting_minutes' ? (
-            <PostSealBridgeCard
-              slug={slug}
-              envelope={envelope}
-              deposit={detailQuery.data?.deposit ?? null}
-              canEdit={Boolean(roleHere && roleHere !== 'viewer')}
-            />
-          ) : null}
-
-          {envelope.status === 'completed' ? (
-            <EnvelopeObligationsCard
-              slug={slug}
-              envelopeId={envelope.id}
-              sourceFileId={primarySource?.sourceFileId ?? envelope.sourceFileId}
-              pdfBytes={primarySource?.reusableDoc1Bytes ?? null}
-              onJumpToPage={(targetPage) => {
-                const doc1Pages = Math.max(1, documents[0]?.pageCount ?? envelope.pageCount ?? effectivePageCount);
-                setActiveDocKey(doc1Id ?? 'doc-1');
-                setPageNumber(Math.min(doc1Pages, Math.max(1, targetPage)));
-              }}
-              onOpenFollowup={canCreateFollowup ? () => setFollowupOpen(true) : undefined}
-            />
-          ) : null}
-
-          <EnvelopeLineageCard
-            slug={slug}
-            envelopeId={envelope.id}
-            parentEnvelopeId={envelope.parentEnvelopeId ?? null}
-            onCompareWithPrevious={(parentId) => setDiffParentId(parentId)}
-          />
-
-          {canUseClauseComments ? (
-            <EnvelopeCommentsCard
-              envelopeId={envelope.id}
-              canWrite={canWriteClauseComments}
-              envelopeStatus={envelope.status}
-              signerStatusesById={Object.fromEntries(signers.map((s) => [s.id, s.status]))}
-              signerOtpRequiredById={Object.fromEntries(signers.map((s) => [s.id, s.requireEmailOtp]))}
-              pdfBytes={primarySource?.reusableDoc1Bytes ?? null}
-              activeDocIndex={activeDoc?.docIndex ?? 1}
-              loadDocumentPdfBytes={async (documentId, docIndex) => {
-                const matched =
-                  (documentId ? documents.find((d) => d.id === documentId) : null) ??
-                  documents.find((d) => d.docIndex === docIndex) ??
-                  documents[0];
-                const targetFileId = matched?.fileId ?? (docIndex === 1 ? envelope.sourceFileId : null);
-                if (!targetFileId) return null;
-                if (!isViewingSealedUnified && activeDoc?.docIndex === docIndex && pdfQuery.data) {
-                  return pdfQuery.data;
-                }
-                return downloadSignPdfBytes(targetFileId);
-              }}
-              onJumpToPage={(targetDocIndex, targetPage) => {
-                if (isViewingSealedUnified) {
-                  let offset = 0;
-                  for (const doc of documents) {
-                    if (doc.docIndex < targetDocIndex) {
-                      offset += Math.max(0, doc.pageCount ?? 0);
-                    }
-                  }
-                  const targetDoc = documents.find((d) => d.docIndex === targetDocIndex);
-                  const maxDocPage = Math.max(1, targetDoc?.pageCount ?? envelope.pageCount ?? effectivePageCount);
-                  const clampedDocPage = Math.min(maxDocPage, Math.max(1, targetPage));
-                  setPageNumber(Math.min(effectivePageCount, Math.max(1, offset + clampedDocPage)));
-                  return;
-                }
-                const targetDoc = documents.find((d) => d.docIndex === targetDocIndex) ?? documents[0];
-                const targetPages = Math.max(1, targetDoc?.pageCount ?? envelope.pageCount ?? effectivePageCount);
-                setActiveDocKey(targetDoc?.id ?? doc1Id ?? 'doc-1');
-                setPageNumber(Math.min(targetPages, Math.max(1, targetPage)));
-              }}
-            />
-          ) : null}
-
-          {!isDraft ? (
-            <div ref={kycSectionRef} tabIndex={-1}>
-              <EnvelopeKycCard
-                envelopeId={envelope.id}
-                hasUploadedAttachments={Boolean(detailQuery.data?.fields.some((fItem) => Boolean(fItem.attachmentFileId)))}
-                onDownloadAttachment={(fileId, filename) => handleDownload(fileId, filename)}
-              />
-            </div>
-          ) : null}
-
-          <EnvelopePlaybookCard
-            envelopeId={envelope.id}
-            sourceFileId={primarySource?.sourceFileId ?? envelope.sourceFileId}
-            inspectStatus={envelope.inspectStatus}
-            pdfBytes={primarySource?.reusableDoc1Bytes ?? null}
-            onJumpToPage={(targetPage) => {
-              const doc1Pages = Math.max(1, documents[0]?.pageCount ?? envelope.pageCount ?? effectivePageCount);
-              setActiveDocKey(doc1Id ?? 'doc-1');
-              setPageNumber(Math.min(doc1Pages, Math.max(1, targetPage)));
-            }}
-          />
-
-          {canEditSharedSummary || Boolean(envelope.sharedSummary) || Boolean(envelope.shareSummaryWithSigners) ? (
-            <SenderSharedSummaryEditor
-              recordKey={`env-${envelope.id}`}
-              initialShare={Boolean(envelope.shareSummaryWithSigners)}
-              initialSummary={envelope.sharedSummary ?? null}
-              pageCount={documents[0]?.pageCount ?? envelope.pageCount ?? detectedPages}
-              aiAnalysis={effectiveAi}
-              editable={canEditSharedSummary}
-              saving={sharedSummaryMutation.isPending}
-              onSave={(payload) => sharedSummaryMutation.mutateAsync(payload)}
-            />
-          ) : null}
-
+        <div className="min-w-0 space-y-3">
           {canEditDraft && selectedField ? (
             <Card data-testid="field-inspector-card">
               <CardHeader className="pb-2">
@@ -3179,12 +3272,240 @@ export function SignEnvelopeDetailPage() {
             </Card>
           ) : null}
 
+          {envelope.sourceKind !== 'hr_contract' &&
+          envelope.sourceKind !== 'meeting_minutes' &&
+          (canEditDraft || Boolean(detailQuery.data?.deposit)) ? (
+            <DetailSidebarSection
+              key={`${envelope.id}-deposit`}
+              title={t('detailSections.deposit')}
+              defaultOpen
+              autoOpen={Boolean(detailQuery.data?.deposit)}
+              testId="sign-detail-deposit-section"
+            >
+              <SignDepositConfigCard
+                slug={slug}
+                envelopeId={envelope.id}
+                envelopeStatus={envelope.status}
+                sourceKind={envelope.sourceKind}
+                canEditDraft={canEditDraft}
+                deposit={detailQuery.data?.deposit ?? null}
+                fields={draftFields}
+                onDownloadFile={(fileId, filename) => handleDownload(fileId, filename)}
+              />
+            </DetailSidebarSection>
+          ) : null}
+
+          {envelope.status === 'draft' ||
+          envelope.status === 'sent' ||
+          envelope.status === 'in_progress' ||
+          Boolean(envelope.autoRemindCadenceEnabled) ? (
+            <DetailSidebarSection
+              key={`${envelope.id}-reminders`}
+              title={t('detailSections.reminders')}
+              defaultOpen
+              autoOpen={Boolean(envelope.autoRemindCadenceEnabled) || hasStalledSigner}
+              testId="sign-detail-reminders-section"
+            >
+              <SignEnvelopeCadenceCard
+                envelopeId={envelope.id}
+                envelopeStatus={envelope.status}
+                autoRemindCadenceEnabled={envelope.autoRemindCadenceEnabled}
+                reminderFirstDays={envelope.reminderFirstDays}
+                reminderRepeatDays={envelope.reminderRepeatDays}
+                reminderMaxCount={envelope.reminderMaxCount}
+                reminderCustomNote={envelope.reminderCustomNote}
+                canEdit={canEditCadence}
+                expiresAt={envelope.expiresAt}
+                canExtendExpiry={canExtendExpiry}
+                onOpenExtendExpiry={() => {
+                  extendExpiryMutation.reset();
+                  setExtendExpiryOpen(true);
+                }}
+                hasStalledSigner={hasStalledSigner}
+                canManualRemind={canRemind && eligibleEmailSigners.length > 0}
+                onOpenSmartRemind={() => openSmartRemindDialog(null)}
+                saving={saveCadenceMutation.isPending}
+                saveError={saveCadenceMutation.error}
+                onSave={async (input) => {
+                  await saveCadenceMutation.mutateAsync(input);
+                }}
+              />
+            </DetailSidebarSection>
+          ) : null}
+
+          {envelope.status === 'completed' &&
+          envelope.sealStatus === 'sealed' &&
+          envelope.sourceKind !== 'hr_contract' &&
+          envelope.sourceKind !== 'meeting_minutes' &&
+          (hasFinance || (hasCrm && (envelope.sourceKind === 'crm_quote' || envelope.sourceKind === 'crm_order'))) ? (
+            <DetailSidebarSection
+              key={`${envelope.id}-post-seal`}
+              title={t('detailSections.postSeal')}
+              defaultOpen
+              testId="sign-detail-post-seal-section"
+            >
+              <PostSealBridgeCard
+                slug={slug}
+                envelope={envelope}
+                deposit={detailQuery.data?.deposit ?? null}
+                canEdit={Boolean(roleHere && roleHere !== 'viewer')}
+              />
+            </DetailSidebarSection>
+          ) : null}
+
+          {envelope.status === 'completed' ? (
+            <DetailSidebarSection
+              key={`${envelope.id}-obligations`}
+              title={t('detailSections.obligations')}
+              defaultOpen
+              testId="sign-detail-obligations-section"
+            >
+              <EnvelopeObligationsCard
+                slug={slug}
+                envelopeId={envelope.id}
+                sourceFileId={primarySource?.sourceFileId ?? envelope.sourceFileId}
+                pdfBytes={primarySource?.reusableDoc1Bytes ?? null}
+                onJumpToPage={(targetPage) => {
+                  const doc1Pages = Math.max(1, documents[0]?.pageCount ?? envelope.pageCount ?? effectivePageCount);
+                  setActiveDocKey(doc1Id ?? 'doc-1');
+                  setPageNumber(Math.min(doc1Pages, Math.max(1, targetPage)));
+                }}
+                onOpenFollowup={canCreateFollowup ? () => setFollowupOpen(true) : undefined}
+              />
+            </DetailSidebarSection>
+          ) : null}
+
+          <EnvelopeLineageCard
+            slug={slug}
+            envelopeId={envelope.id}
+            parentEnvelopeId={envelope.parentEnvelopeId ?? null}
+            onCompareWithPrevious={(parentId) => setDiffParentId(parentId)}
+          />
+
+          {canUseClauseComments ? (
+            <DetailSidebarSection
+              key={`${envelope.id}-comments`}
+              title={t('detailSections.comments')}
+              defaultOpen
+              testId="sign-detail-comments-section"
+            >
+              <EnvelopeCommentsCard
+                envelopeId={envelope.id}
+                canWrite={canWriteClauseComments}
+                envelopeStatus={envelope.status}
+                signerStatusesById={Object.fromEntries(signers.map((s) => [s.id, s.status]))}
+                signerOtpRequiredById={Object.fromEntries(signers.map((s) => [s.id, s.requireEmailOtp]))}
+                pdfBytes={primarySource?.reusableDoc1Bytes ?? null}
+                activeDocIndex={activeDoc?.docIndex ?? 1}
+                loadDocumentPdfBytes={async (documentId, docIndex) => {
+                  const matched =
+                    (documentId ? documents.find((d) => d.id === documentId) : null) ??
+                    documents.find((d) => d.docIndex === docIndex) ??
+                    documents[0];
+                  const targetFileId = matched?.fileId ?? (docIndex === 1 ? envelope.sourceFileId : null);
+                  if (!targetFileId) return null;
+                  if (!isViewingSealedUnified && activeDoc?.docIndex === docIndex && pdfQuery.data) {
+                    return pdfQuery.data;
+                  }
+                  return downloadSignPdfBytes(targetFileId);
+                }}
+                onJumpToPage={(targetDocIndex, targetPage) => {
+                  if (isViewingSealedUnified) {
+                    let offset = 0;
+                    for (const doc of documents) {
+                      if (doc.docIndex < targetDocIndex) {
+                        offset += Math.max(0, doc.pageCount ?? 0);
+                      }
+                    }
+                    const targetDoc = documents.find((d) => d.docIndex === targetDocIndex);
+                    const maxDocPage = Math.max(1, targetDoc?.pageCount ?? envelope.pageCount ?? effectivePageCount);
+                    const clampedDocPage = Math.min(maxDocPage, Math.max(1, targetPage));
+                    setPageNumber(Math.min(effectivePageCount, Math.max(1, offset + clampedDocPage)));
+                    return;
+                  }
+                  const targetDoc = documents.find((d) => d.docIndex === targetDocIndex) ?? documents[0];
+                  const targetPages = Math.max(1, targetDoc?.pageCount ?? envelope.pageCount ?? effectivePageCount);
+                  setActiveDocKey(targetDoc?.id ?? doc1Id ?? 'doc-1');
+                  setPageNumber(Math.min(targetPages, Math.max(1, targetPage)));
+                }}
+              />
+            </DetailSidebarSection>
+          ) : null}
+
+          {showKycSection ? (
+            <div ref={kycSectionRef} tabIndex={-1}>
+              <DetailSidebarSection
+                key={`${envelope.id}-kyc`}
+                title={t('detailSections.kyc')}
+                defaultOpen
+                testId="sign-detail-kyc-section"
+              >
+                <EnvelopeKycCard
+                  envelopeId={envelope.id}
+                  hasUploadedAttachments={hasUploadedAttachments}
+                  onDownloadAttachment={(fileId, filename) => handleDownload(fileId, filename)}
+                />
+              </DetailSidebarSection>
+            </div>
+          ) : null}
+
+          <DetailSidebarSection
+            key={`${envelope.id}-playbook`}
+            title={t('detailSections.playbook')}
+            defaultOpen
+            testId="sign-detail-playbook-section"
+          >
+            <EnvelopePlaybookCard
+              envelopeId={envelope.id}
+              sourceFileId={primarySource?.sourceFileId ?? envelope.sourceFileId}
+              inspectStatus={envelope.inspectStatus}
+              pdfBytes={primarySource?.reusableDoc1Bytes ?? null}
+              onJumpToPage={(targetPage) => {
+                const doc1Pages = Math.max(1, documents[0]?.pageCount ?? envelope.pageCount ?? effectivePageCount);
+                setActiveDocKey(doc1Id ?? 'doc-1');
+                setPageNumber(Math.min(doc1Pages, Math.max(1, targetPage)));
+              }}
+            />
+          </DetailSidebarSection>
+
+          {canEditSharedSummary || Boolean(envelope.sharedSummary) || Boolean(envelope.shareSummaryWithSigners) ? (
+            <DetailSidebarSection
+              key={`${envelope.id}-shared-summary`}
+              title={t('detailSections.sharedSummary')}
+              defaultOpen={Boolean(envelope.sharedSummary) || Boolean(envelope.shareSummaryWithSigners)}
+              autoOpen={Boolean(envelope.sharedSummary) || Boolean(envelope.shareSummaryWithSigners)}
+              testId="sign-detail-shared-summary-section"
+            >
+              <SenderSharedSummaryEditor
+                recordKey={`env-${envelope.id}`}
+                initialShare={Boolean(envelope.shareSummaryWithSigners)}
+                initialSummary={envelope.sharedSummary ?? null}
+                pageCount={documents[0]?.pageCount ?? envelope.pageCount ?? detectedPages}
+                aiAnalysis={effectiveAi}
+                editable={canEditSharedSummary}
+                saving={sharedSummaryMutation.isPending}
+                onSave={(payload) => sharedSummaryMutation.mutateAsync(payload)}
+              />
+            </DetailSidebarSection>
+          ) : null}
+
           {!isDraft ? (
-            <Card data-testid="sign-evidence-card">
-              <CardHeader className="pb-2">
-                <CardTitle className="text-sm">{t('evidence.title')}</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-3 text-xs">
+            <DetailSidebarSection
+              key={`${envelope.id}-evidence`}
+              title={t('evidence.title')}
+              defaultOpen={envelope.status !== 'draft'}
+              autoOpen={envelope.status !== 'draft'}
+              badge={
+                verifyQuery.data ? (
+                  <Badge variant={verifyQuery.data.valid ? 'success' : 'destructive'} className="text-[10px]">
+                    {verifyQuery.data.eventChain.count}
+                  </Badge>
+                ) : null
+              }
+              testId="sign-detail-evidence-section"
+            >
+              <Card data-testid="sign-evidence-card">
+                <CardContent className="space-y-3 pt-3 text-xs">
                 {verifyQuery.data ? (
                   <Badge variant={verifyQuery.data.valid ? 'success' : 'destructive'}>
                     {verifyQuery.data.valid
@@ -3476,6 +3797,7 @@ export function SignEnvelopeDetailPage() {
                 ) : null}
               </CardContent>
             </Card>
+            </DetailSidebarSection>
           ) : null}
         </div>
       </div>

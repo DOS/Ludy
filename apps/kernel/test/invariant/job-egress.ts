@@ -71,6 +71,10 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   // The campaign drafter of packages/agent (ads W1b, #2295): the model reads a Social post and the account's caps and writes
   // a campaign plan, which the system context stores as a draft for a person to read, edit and submit.
   adsCampaignWriter: ['provider:ai'],
+  // The provisioning port of packages/agent (#7278, #5673): the sweep that creates an org's default Vy and ends a disabled one calls the agent gateway the operator names in AGENT_GATEWAY_URL
+  // (an endpoint outside the deployment, through the adapter's own client, which keeps to that one host); unset, the port is the no-op one and reaches nothing. Classified before the field exists
+  // (step 0, the PENDING_DEPS rule below), so the base copy of this suite already knows it when the field lands.
+  agentProvisioning: ['provider:agent_gateway'],
   extract: [],
   inboundDomain: [],
   // Supabase Auth.
@@ -125,6 +129,10 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   'channels.einvoiceProviders': ['provider:einvoice'],
   // The marketplace providers of modules/finance (#2519): the offline sandbox reaches no host, and a real adapter binds its API and token calls to its platform's allowlisted hosts through hostBoundFetch. Only the poll job reaches the field.
   'channels.marketplaceProviders': ['provider:marketplace'],
+  // The marketplace stock write-back writers of modules/finance (#7360, Build 14e-1, step 0; Refs #2525): write-only stock adapters separate from the read-only order readers.
+  // The offline sandbox reaches no host, and dormant real writers bind strictly to their platform's allowlisted hosts via hostBoundFetch (zero redirects). Only the stock push job reaches the field.
+  // Classified before the field exists (step 0, as for channels.misaAmis and channels.shippingCarriers: the base copy of this suite must know it when the field lands).
+  'channels.marketplaceStockWriters': ['provider:marketplace'],
   // The MISA AMIS Kế toán client (@ludy/misa-amis, #3854 S2b, #3885): one client built from the deployment's integrator ClientID over a transport bound to developer.misa.vn by the egress guard
   // (guardedRequest, https and that host only). Only the connection-test job reaches the field (a later slice's push job adds itself). Classified before the field exists (step 0, the base copy of
   // this suite must know it when the field lands).
@@ -178,6 +186,7 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
 // base copy already knows it. Remove the entry once the field is on the base branch.
 export const PENDING_DEPS: Readonly<Record<string, string>> = {
   meetingsBriefWriter: '#5073',
+  agentProvisioning: '#7278',
 };
 
 // What the classification of WorkerDeps gets wrong (#1663), given its top-level fields: a field DEPS_REACH does not

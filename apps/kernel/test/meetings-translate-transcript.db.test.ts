@@ -364,7 +364,39 @@ suite("the member's Vy translating the transcript (E2, #3185)", () => {
     expect((await rawStatus('attendee', meetingId)).remaining).toBe(1);
   });
 
-  it('an answer that cannot be used at all is final for its lines, so one odd chunk does not hold the rest of the transcript back; a failed call keeps nothing and is asked again', async () => {
+  it('asks a chunk once more after one unusable answer, and refuses it for good only when the second is unusable too (#7159)', async () => {
+    const lines = ['Dòng một: giá 100.000.', 'Dòng hai: giá 200.000.', 'Dòng ba: giá 300.000.'];
+    const garbage = { text: 'I cannot help with that.', usage: { inputTokens: 10, outputTokens: 5 } };
+    // One bad answer, then a good one: the chunk is translated, and the model was asked twice for it.
+    const once = await seedMeeting();
+    await seedLines(once, 'published', lines);
+    let calls = 0;
+    const good = translating();
+    const flaky: ModelPort = { generate: async (who, prompt) => (++calls === 1 ? garbage : good.generate(who, prompt)) };
+    expect(await batch('attendee', once, flaky)).toMatchObject({ state: 'ready', errorCode: null });
+    expect(calls).toBe(2);
+    const kept = await parts('attendee', once);
+    expect(kept.parts).toHaveLength(3);
+    expect(kept.parts.every((p) => p.state !== 'refused')).toBe(true);
+    expect((await rawStatus('attendee', once)).remaining).toBe(0);
+    // Two bad answers: refused for good, and asked no more than twice.
+    const twice = await seedMeeting();
+    await seedLines(twice, 'published', lines);
+    let bad = 0;
+    const always: ModelPort = { generate: async () => (++bad, garbage) };
+    expect(await batch('attendee', twice, always)).toMatchObject({ state: 'ready', errorCode: null });
+    expect(bad).toBe(2);
+    expect((await parts('attendee', twice)).parts.every((p) => p.state === 'refused' && p.codes[0] === 'EMPTY')).toBe(true);
+    // A failed call is not retried inside the request (the next click asks again), as before.
+    const down = await seedMeeting();
+    await seedLines(down, 'published', lines);
+    let failures = 0;
+    const failing: ModelPort = { generate: async () => (++failures, Promise.reject(new Error('provider down'))) };
+    expect(await batch('attendee', down, failing)).toMatchObject({ state: 'failed', translated: 0 });
+    expect(failures).toBe(1);
+  }, 120_000);
+
+  it('an answer that cannot be used at all, twice, is final for its lines, so one odd chunk does not hold the rest of the transcript back; a failed call keeps nothing and is asked again', async () => {
     const meetingId = await seedMeeting();
     const ids = await seedLines(meetingId, 'published', Array.from({ length: 40 }, (_, i) => speech(5000 + i)));
     const total = (await rawStatus('attendee', meetingId)).chunksTotal;

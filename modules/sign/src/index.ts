@@ -396,6 +396,18 @@ export {
   type SignMailBranding,
 } from './branding.ts';
 export {
+  computeRecipientInitials,
+  normalizeSignFolderName,
+  signEnvelopeFolderSet,
+  signEnvelopeStarSet,
+  signFolderCommands,
+  signFolderCreate,
+  signFolderDelete,
+  signFolderList,
+  signFolderQueries,
+  signFolderRename,
+} from './folders.ts';
+export {
   DEFAULT_SIGN_REMINDER_SETTINGS,
   envelopeCadenceColumnsOf,
   envelopeExtendExpiry,
@@ -411,4 +423,9 @@ export {
   type EnvelopeReminderCadenceDefaults,
   type OrgReminderDefaults,
 } from './reminders.ts';
-export type { SignInviteDraftSource } from './queries.ts';
+export type {
+  SignInviteDraftSource,
+  SignIntakeCheckSource,
+  SignFolderSuggestSource,
+  SignRenewalBriefSource,
+} from './queries.ts';

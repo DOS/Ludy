@@ -39,6 +39,7 @@ import {
   PROJECT_CYCLE_GOAL_MAX,
   PROJECT_CYCLE_NAME_MAX,
   PROJECT_DESCRIPTION_MAX,
+  PROJECT_GOAL_CHECKIN_NOTE_MAX,
   PROJECT_GOAL_DESCRIPTION_MAX,
   PROJECT_GOAL_TITLE_MAX,
   PROJECT_ISSUE_TEMPLATE_BODY_MAX,
@@ -905,6 +906,8 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.record_minutes.decisions': { kind: 'free_text', handling: 'erase', reason: 'Published meeting decisions copied to an HR candidate or employee record (#5914, ADR-0063): cleared on candidate or employee erasure and mentions redacted on text match' },
   'ludy_hr.record_minutes.action_items': { kind: 'free_text', handling: 'erase', reason: 'Published meeting action items copied to an HR candidate or employee record (#5914, ADR-0063): cleared on candidate or employee erasure and mentions redacted on text match' },
   'ludy_hr.record_minutes.consent_subject_name': { kind: 'name', handling: 'erase', reason: 'Data subject name recorded on an HR minutes-copy consent record (#5914, ADR-0063): redacted on candidate or employee erasure' },
+  'ludy_hr.chat_delivery.recipient_user_id': { kind: 'other', handling: 'not_personal', reason: 'Optional tenant user UUID receiving a link-only HR chat notification (#7126 Stage 15); holds an internal org member UUID only, never an email, phone, or external chat ID' },
+  'ludy_hr.member_chat_link.external_chat_id': { kind: 'other', handling: 'erase', reason: "Employee's self-service Telegram chat ID linked with explicit PDPL consent (#7126 Stage 15); hr.payroll.employee.erase revokes the active link once the retention after the last day of work has passed" },
   'ludy_projects.project.name': { kind: 'free_text', handling: 'erase', reason: "A project's title, which may name a person: mentions are replaced with a redaction marker" },
   'ludy_projects.project.description': { kind: 'free_text', handling: 'erase', reason: "A project's description, which may name a person: mentions are replaced with a redaction marker" },
   'ludy_projects.project.template_tasks': {
@@ -1001,6 +1004,11 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: "A project goal's description, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_goal.last_checkin_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project goal's latest check-in note, which may mention a person: mentions are replaced with a redaction marker",
   },
   'ludy_projects.project_saved_view.name': {
     kind: 'free_text',
@@ -1496,6 +1504,31 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'other',
     handling: 'not_personal',
     reason: 'Internal org member user_account UUID foreign key configuring a default pre-send approver on a template; removed on email erasure via ludy_sign.personal_erase_unsealed_signers',
+  },
+  'ludy_sign.folder.name': {
+    kind: 'name',
+    handling: 'keep_org',
+    reason: "Organization's own eSign folder label (#7353); deleted with the folder or on org purge",
+  },
+  'ludy_sign.folder.color': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Fixed palette token for eSign folder badge color (#7353); contains no personal data',
+  },
+  'ludy_sign.folder.created_by': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Internal org member user_account UUID foreign key recording who created an eSign folder (#7353); ON DELETE SET NULL',
+  },
+  'ludy_sign.envelope_folder.assigned_by': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Internal org member user_account UUID foreign key recording who filed an envelope into a folder (#7353); ON DELETE SET NULL',
+  },
+  'ludy_sign.envelope_star.user_id': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Internal org member user_account UUID foreign key owning a per-user starred eSign envelope bookmark (#7353); ON DELETE CASCADE',
   },
   'ludy_email.campaign.recipient_snapshot_done': {
     kind: 'other',
@@ -2887,6 +2920,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_milestone.description',
   'ludy_projects.project_goal.title',
   'ludy_projects.project_goal.description',
+  'ludy_projects.project_goal.last_checkin_note',
   'ludy_projects.project_automation_rule.name',
   'ludy_projects.project_automation_rule.description',
   'ludy_projects.project_automation_proposal.title',
@@ -4757,12 +4791,14 @@ export const personalDataErase = defineCommand({
 
       const goalTitleMatch = freeTextMatch(probe, sql.ref('pg.title'));
       const goalDescriptionMatch = freeTextMatch(probe, sql.ref('pg.description'));
-      const { rows: projectGoals } = await sql<{ title: boolean; description: boolean }>`
+      const goalCheckinNoteMatch = freeTextMatch(probe, sql.ref('pg.last_checkin_note'));
+      const { rows: projectGoals } = await sql<{ title: boolean; description: boolean; last_checkin_note: boolean }>`
         WITH matched AS (
           SELECT pg.org_id,
                  pg.id,
                  ${goalTitleMatch} AS title_matched,
                  coalesce(${goalDescriptionMatch}, false) AS description_matched,
+                 coalesce(${goalCheckinNoteMatch}, false) AS checkin_note_matched,
                  CASE
                    WHEN ${goalTitleMatch}
                      THEN COALESCE(
@@ -4775,21 +4811,28 @@ export const personalDataErase = defineCommand({
                    WHEN pg.description IS NOT NULL AND ${goalDescriptionMatch}
                      THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pg.description'), REDACTED_MARK)}, ${PROJECT_GOAL_DESCRIPTION_MAX}::int)
                    ELSE pg.description
-                 END AS next_description
+                 END AS next_description,
+                 CASE
+                   WHEN pg.last_checkin_note IS NOT NULL AND ${goalCheckinNoteMatch}
+                     THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pg.last_checkin_note'), REDACTED_MARK)}, ${PROJECT_GOAL_CHECKIN_NOTE_MAX}::int)
+                   ELSE pg.last_checkin_note
+                 END AS next_last_checkin_note
             FROM ludy_projects.project_goal pg
            WHERE pg.org_id = ${ctx.orgId}::uuid
-             AND (${goalTitleMatch} OR coalesce(${goalDescriptionMatch}, false))
+             AND (${goalTitleMatch} OR coalesce(${goalDescriptionMatch}, false) OR coalesce(${goalCheckinNoteMatch}, false))
         )
         UPDATE ludy_projects.project_goal pg
            SET title = m.next_title,
                description = m.next_description,
+               last_checkin_note = m.next_last_checkin_note,
                updated_at = ${ctx.now}
           FROM matched m
          WHERE pg.org_id = m.org_id
            AND pg.id = m.id
-         RETURNING m.title_matched AS title, m.description_matched AS description`.execute(ctx.trx);
+         RETURNING m.title_matched AS title, m.description_matched AS description, m.checkin_note_matched AS last_checkin_note`.execute(ctx.trx);
       add('ludy_projects.project_goal.title', projectGoals.filter((g) => g.title).length);
       add('ludy_projects.project_goal.description', projectGoals.filter((g) => g.description).length);
+      add('ludy_projects.project_goal.last_checkin_note', projectGoals.filter((g) => g.last_checkin_note).length);
 
       const { rows: anyProjectSavedView } = await sql<{ id: string }>`
         SELECT psv.id

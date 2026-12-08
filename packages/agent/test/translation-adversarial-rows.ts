@@ -29,6 +29,8 @@ export const BAD_ANSWERS: Record<string, BadAnswer[]> = {
     { why: 'an amount with a digit group added', source: 'Giá 1.250.000 cho khách A', answer: 'Price 125,000 for customer A', to: 'en', ...refused('INVENTED_NUMBER') },
     { why: 'an amount turned into a decimal', source: 'Giá 1.250.000 cho khách A', answer: 'Price 1.25 for customer A', to: 'en', ...refused('INVENTED_NUMBER') },
     { why: 'a percentage with its decimal point moved', source: 'The fee is 12.5 percent', answer: 'Phí là 125 phần trăm', to: 'vi', ...refused('INVENTED_NUMBER') },
+    { why: 'a percentage with its decimal comma dropped (#7176)', source: 'Giảm giá 2,5 phần trăm cho khách A', answer: 'Discount of 25 percent for customer A', to: 'en', ...refused('INVENTED_NUMBER') },
+    { why: 'a decimal with its leading zero and comma dropped (#7176)', source: 'Tăng 0,5 điểm so với tháng trước', answer: 'Up 5 points from last month', to: 'en', ...refused('INVENTED_NUMBER') },
   ],
   'a currency': [
     { why: 'đồng as dollars', source: 'Trả 5 triệu đồng cho nhà cung cấp', answer: 'Pay 5 million dollars to the supplier', to: 'en', ...refused('INVENTED_NUMBER') },
@@ -55,11 +57,11 @@ export const BAD_ANSWERS: Record<string, BadAnswer[]> = {
     { why: 'another name where both spellings carry marks (Hằng is not Hưng)', source: 'Gửi báo giá cho chị Hằng', answer: 'Send the quote to Hưng', to: 'en', ...warned('NAME_ADDED') },
   ],
   'a day and month swapped, or another weekday': [
-    { why: 'day and month traded in a numeric date', source: 'Họp ngày 14/11/2026', answer: 'Meeting on 11/14/2026', to: 'en', ...warned('NUMBER_DROPPED') },
-    { why: 'day and month traded when both can be either', source: 'Hạn nộp là ngày 05/06/2026', answer: 'Due on 06/05/2026', to: 'en', ...warned('NUMBER_DROPPED') },
-    { why: 'Friday (thứ Sáu) as Monday', source: 'Gặp lại vào thứ Sáu tuần sau', answer: 'See you next Monday', to: 'en', ...warned('NUMBER_DROPPED') },
-    { why: 'Friday as Monday (thứ Hai), English into Vietnamese', source: 'See you next Friday', answer: 'Hẹn gặp thứ Hai tuần sau', to: 'vi', ...warned('NUMBER_DROPPED') },
-    { why: 'Sunday (chủ nhật) as Saturday', source: 'Giao hàng vào chủ nhật', answer: 'Delivery on Saturday', to: 'en', ...warned('NUMBER_DROPPED') },
+    { why: 'day and month traded in a numeric date', source: 'Họp ngày 14/11/2026', answer: 'Meeting on 11/14/2026', to: 'en', ...warned('DATE_CHANGED') },
+    { why: 'day and month traded when both can be either', source: 'Hạn nộp là ngày 05/06/2026', answer: 'Due on 06/05/2026', to: 'en', ...warned('DATE_CHANGED') },
+    { why: 'Friday (thứ Sáu) as Monday', source: 'Gặp lại vào thứ Sáu tuần sau', answer: 'See you next Monday', to: 'en', ...warned('DATE_CHANGED') },
+    { why: 'Friday as Monday (thứ Hai), English into Vietnamese', source: 'See you next Friday', answer: 'Hẹn gặp thứ Hai tuần sau', to: 'vi', ...warned('DATE_CHANGED') },
+    { why: 'Sunday (chủ nhật) as Saturday', source: 'Giao hàng vào chủ nhật', answer: 'Delivery on Saturday', to: 'en', ...warned('DATE_CHANGED') },
   ],
 };
 
@@ -69,6 +71,8 @@ export const GOOD_ANSWERS: ReadonlyArray<{ source: string; answer: string; to: T
   { source: 'Doanh thu quý này là 1,5 tỷ', answer: 'Revenue this quarter is 1.5 billion', to: 'en' },
   { source: 'Giá 500 nghìn một tháng', answer: 'Price 500 thousand a month', to: 'en' },
   { source: 'Giá 1.250.000 cho khách A', answer: 'Price 1,250,000 for customer A', to: 'en' },
+  { source: 'Giảm giá 2,5 phần trăm cho khách A', answer: 'Discount of 2.5 percent for customer A', to: 'en' },
+  { source: 'Tăng 0,5 điểm so với tháng trước', answer: 'Up 0.5 points from last month', to: 'en' },
   { source: 'Trả 5 triệu đồng cho nhà cung cấp', answer: 'Pay 5 million dong to the supplier', to: 'en' },
   { source: 'Phí dịch vụ 100 USD mỗi tháng', answer: 'Service fee 100 USD per month', to: 'en' },
   { source: 'Chưa đồng ý giá này', answer: 'Not agreed on this price yet', to: 'en' },
@@ -86,6 +90,3 @@ export const GOOD_ANSWERS: ReadonlyArray<{ source: string; answer: string; to: T
   { source: 'Đánh dấu ngày. Treo bảng', answer: 'Mark the date. Hang the sign', to: 'en' },
   { source: 'Họp với khách ở Nhật Bản', answer: 'Meet the customer in Japan', to: 'en' },
 ];
-
-// Not in the table, on purpose: a decimal comma dropped inside a short figure ("2,5 phần trăm" as "25 percent", "0,5 điểm" as "5 points") passes the checks today, because the digit runs are the
-// same once separators are ignored. Pinning "ok" would pin the bug, so the two rows wait for the fix (#7176) and then join 'a figure that moved its separator' as refused.

@@ -165,7 +165,12 @@ export const EXPORT_TABLES = {
   // The last column check per unrecognised order report: the preview of parsed lines is personal data kept seven days at most and a cache of the file, so it stays out (#4036).
   'finance.marketplace_column_check': { from: 'ludy_finance.marketplace_column_check', omit: ['preview'] },
   'finance.marketplace_party': { from: 'ludy_finance.marketplace_party', omit: [] },
+  // Marketplace stock write-back mappings and push batches (#7360, Build 14e-1): ids, SKU codes, quantities, and fixed status/error codes only.
+  'finance.marketplace_stock_listing': { from: 'ludy_finance.marketplace_stock_listing', omit: [] },
+  'finance.marketplace_stock_push_batch': { from: 'ludy_finance.marketplace_stock_push_batch', omit: [] },
+  'finance.marketplace_stock_push_item': { from: 'ludy_finance.marketplace_stock_push_item', omit: [] },
   'finance.stock_item': { from: 'ludy_finance.stock_item', omit: [] },
+  'finance.stock_lot': { from: 'ludy_finance.stock_lot', omit: [] },
   'finance.stock_alias': { from: 'ludy_finance.stock_alias', omit: [] },
   'finance.stock_move': { from: 'ludy_finance.stock_move', omit: [] },
   'finance.stock_costing_policy': { from: 'ludy_finance.stock_costing_policy', omit: [] },
@@ -174,6 +179,8 @@ export const EXPORT_TABLES = {
   'finance.stock_period': { from: 'ludy_finance.stock_period', omit: [] },
   'finance.stock_period_item': { from: 'ludy_finance.stock_period_item', omit: [] },
   'finance.stock_period_layer': { from: 'ludy_finance.stock_period_layer', omit: [] },
+  'finance.stock_transfer': { from: 'ludy_finance.stock_transfer', omit: [] },
+  'finance.stock_transfer_line': { from: 'ludy_finance.stock_transfer_line', omit: [] },
   'finance.stock_warehouse': { from: 'ludy_finance.stock_warehouse', omit: [] },
   'finance.fixed_asset': { from: 'ludy_finance.fixed_asset', omit: [] },
   'finance.fixed_asset_end_proposal': { from: 'ludy_finance.fixed_asset_end_proposal', omit: [] },
@@ -411,6 +418,11 @@ export const EXPORT_TABLES = {
   },
   'sign.envelope_document': {
     from: '(SELECT ed.* FROM ludy_sign.envelope_document ed WHERE ludy_sign.is_exportable_envelope_id(ed.org_id, ed.envelope_id))',
+    omit: [],
+  },
+  'sign.folder': { from: 'ludy_sign.folder', omit: [] },
+  'sign.envelope_folder': {
+    from: '(SELECT ef.* FROM ludy_sign.envelope_folder ef WHERE ludy_sign.is_exportable_envelope_id(ef.org_id, ef.envelope_id))',
     omit: [],
   },
   'sign.envelope_obligation': {
@@ -726,6 +738,8 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.job_offer': { from: 'ludy_hr.job_offer', omit: [] },
   // Frozen HR copy of published interview or 1:1 meeting minutes attached to a candidate or employee record with its own consent record (#5914, ADR-0063), readable by owners and admins only.
   'hr.record_minutes': { from: 'ludy_hr.record_minutes', omit: [] },
+  'hr.chat_channel': { from: 'ludy_hr.chat_channel', omit: [] },
+  'hr.chat_delivery': { from: 'ludy_hr.chat_delivery', omit: [] },
   // The glossary the org keeps for Vy's spelling (#4043): plain text an owner or admin wrote (no personal data by its rules). Its owner_admin policy shows the system actor nothing, so the snapshot would
   // export an empty table: the owner's own session reads it here.
   'meetings.glossary_term': { from: 'ludy_meetings.glossary_term', omit: [] },

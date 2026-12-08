@@ -214,6 +214,40 @@ suite('search across readable meetings (#2589, L2)', () => {
     expect([beyond.hits.length, beyond.hasMore, beyond.capped]).toEqual([0, false, true]);
   }, 120_000);
 
+  // #7449: text typed with the marks apart (NFD, as some keyboards and pastes leave it) and a capital Đ are folded like the rest; the stored text is returned as it was written.
+  it('finds text stored in NFD and with a capital Đ, by a query typed either way', async () => {
+    const m = await meeting('recorder', 'Họp đặt cọc', 'attendees');
+    const upper = 'ĐẶT CỌC trước ba mươi phần trăm';
+    const decomposed = 'Chị Hà đặt cọc hôm qua'.normalize('NFD');
+    expect(decomposed).not.toBe(decomposed.normalize('NFC'));
+    await line(m, upper, 'published', 11);
+    await line(m, decomposed, 'published', 25);
+    const both = [upper, decomposed].sort();
+    for (const q of ['dat coc', 'ĐẶT CỌC', 'đặt cọc', 'đặt cọc'.normalize('NFD'), 'ĐẶT CỌC'.normalize('NFD'), 'DAT COC']) expect(await found('recorder', q), q).toEqual(both);
+    expect(await found('recorder', 'dat coc ba muoi')).toEqual([upper]);
+  });
+
+  // #7449: a member who stops being a reader, or a member of the org, stops finding the lines at once: the readers rule is read at the time of the search, not copied.
+  it('stops finding a meeting\'s lines for a reader who is removed, and for a member who leaves the org', async () => {
+    const named = await meeting('recorder', 'Họp phiếu bầu kín', 'attendees', ['attendee']);
+    await line(named, 'Kiểm phiếu bầu xanh vào chiều nay', 'published', 5);
+    const shared = await meeting('recorder', 'Họp phiếu bầu chung', 'org');
+    await line(shared, 'Phiếu bầu chung của cả công ty', 'published', 9);
+    expect(await found('attendee', 'phieu bau')).toEqual(['Kiểm phiếu bầu xanh vào chiều nay', 'Phiếu bầu chung của cả công ty'].sort());
+    // The reader row goes: the attendees-only meeting is no longer theirs, the shared one still is.
+    await sqlAdmin('DELETE FROM ludy_meetings.meeting_reader WHERE org_id = $1 AND meeting_id = $2 AND user_id = $3', [orgId, named, users.attendee]);
+    expect(await found('attendee', 'phieu bau')).toEqual(['Phiếu bầu chung của cả công ty']);
+    // The member leaves the org: the search is refused, and comes back with the membership.
+    expect(await found('stranger', 'phieu bau')).toEqual(['Phiếu bầu chung của cả công ty']);
+    await sqlAdmin('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, users.stranger]);
+    try {
+      await expect(search('stranger', 'phieu bau')).rejects.toMatchObject({ status: 403, code: expect.stringMatching(/^(NOT_A_MEMBER|FORBIDDEN)$/) });
+    } finally {
+      await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, users.stranger]);
+    }
+    expect(await found('stranger', 'phieu bau')).toEqual(['Phiếu bầu chung của cả công ty']);
+  });
+
   it('keeps another org out, both ways', async () => {
     const foreign = await meeting('outsider', 'Họp org khác', 'org', [], otherOrgId);
     await line(foreign, 'Giá vàng hôm nay tăng mạnh', 'published', 3, otherOrgId);

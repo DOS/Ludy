@@ -4,7 +4,7 @@
 //      and Vietnamese public CA providers gated behind #62 legal review).
 //   2. Member-private saved signature & initials profile (author-only RLS) and corporate/title PNG stamps.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -209,7 +209,10 @@ export function SignSettingsView({
 
   return (
     <div className="space-y-6" data-testid="sign-settings-page">
-      <PageHeader title={t('title')} subtitle={t('subtitle')} />
+      <div className="space-y-1">
+        <h2 className="text-base font-semibold tracking-tight text-foreground">{t('title')}</h2>
+        <p className="text-sm text-muted-foreground">{t('subtitle')}</p>
+      </div>
 
       {!canEdit ? (
         <Alert data-testid="sign-ca-readonly-banner">
@@ -1491,8 +1494,123 @@ export function SignApiKeysSection({ slug, role }: { slug: string | null; role: 
   );
 }
 
+function SettingsCollapsibleSection({
+  id,
+  title,
+  children,
+}: {
+  id: string;
+  title: string;
+  children: ReactNode;
+}) {
+  return (
+    <section id={id} className="scroll-mt-20">
+      <details open className="group rounded-xl border border-border bg-card">
+        <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-xl px-4 py-3 text-sm font-semibold text-foreground select-none hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 [&::-webkit-details-marker]:hidden">
+          <span className="min-w-0 truncate">{title}</span>
+          <svg
+            viewBox="0 0 20 20"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.75}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            className="size-4 shrink-0 text-muted-foreground transition-transform duration-150 group-open:rotate-180"
+          >
+            <path d="M5 7.5 10 12.5 15 7.5" />
+          </svg>
+        </summary>
+        <div className="border-t border-border/60 [&_[data-slot=card]]:border-0 [&_[data-slot=card]]:bg-transparent [&_[data-slot=card]]:py-3 [&_[data-slot=card]]:shadow-none [&_[data-slot=card]]:ring-0 [&_[data-slot=card-title]]:hidden">
+          {children}
+        </div>
+      </details>
+    </section>
+  );
+}
+
+function SettingsNavIcon({ kind }: { kind: 'branding' | 'reminders' | 'profiles' | 'deposit' | 'playbook' | 'api-keys' | 'ca' | 'webhooks' }) {
+  const common = {
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.75,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+    className: 'size-3.5 shrink-0 text-muted-foreground',
+    'aria-hidden': true as const,
+  };
+  switch (kind) {
+    case 'branding':
+      return (
+        <svg {...common}>
+          <circle cx="13.5" cy="6.5" r="0.5" fill="currentColor" />
+          <circle cx="17.5" cy="10.5" r="0.5" fill="currentColor" />
+          <circle cx="8.5" cy="7.5" r="0.5" fill="currentColor" />
+          <circle cx="6.5" cy="12.5" r="0.5" fill="currentColor" />
+          <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-4.9-4.5-8.6-10-8.6z" />
+        </svg>
+      );
+    case 'reminders':
+      return (
+        <svg {...common}>
+          <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+          <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+        </svg>
+      );
+    case 'profiles':
+      return (
+        <svg {...common}>
+          <path d="M12 20h9" />
+          <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+        </svg>
+      );
+    case 'deposit':
+      return (
+        <svg {...common}>
+          <rect width="20" height="14" x="2" y="5" rx="2" />
+          <line x1="2" x2="22" y1="10" y2="10" />
+        </svg>
+      );
+    case 'playbook':
+      return (
+        <svg {...common}>
+          <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
+        </svg>
+      );
+    case 'api-keys':
+      return (
+        <svg {...common}>
+          <circle cx="7.5" cy="15.5" r="5.5" />
+          <path d="m21 2-9.6 9.6" />
+          <path d="m15.5 7.5 3 3L22 7l-3-3" />
+        </svg>
+      );
+    case 'ca':
+      return (
+        <svg {...common}>
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          <path d="m9 12 2 2 4-4" />
+        </svg>
+      );
+    case 'webhooks':
+      return (
+        <svg {...common}>
+          <path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2" />
+          <path d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06" />
+          <path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8" />
+        </svg>
+      );
+  }
+}
+
 export function SignSettingsPage() {
   const t = useTranslations('sign.ca');
+  const tSettings = useTranslations('sign.settings');
+  const tBranding = useTranslations('sign.branding');
+  const tReminders = useTranslations('sign.reminders');
+  const tDeposit = useTranslations('sign.depositProfile');
+  const tPlaybook = useTranslations('sign.playbook');
   const orgQuery = useQuery(orpc.org.get.queryOptions());
   const settingsQuery = useQuery({
     queryKey: ['sign', 'ca-settings'],
@@ -1559,47 +1677,119 @@ export function SignSettingsPage() {
   const canRenderProfilesSection =
     !orgQuery.isPending && Boolean(orgQuery.data?.role && orgQuery.data.role !== 'viewer');
 
+  const navItems: Array<{
+    id: string;
+    kind: 'branding' | 'reminders' | 'profiles' | 'deposit' | 'playbook' | 'api-keys' | 'ca' | 'webhooks';
+    label: string;
+  }> = [
+    ...(!orgQuery.isPending
+      ? [
+          { id: 'settings-branding', kind: 'branding' as const, label: tSettings('navBranding') },
+          { id: 'settings-reminders', kind: 'reminders' as const, label: tSettings('navReminders') },
+        ]
+      : []),
+    ...(canRenderProfilesSection
+      ? [
+          { id: 'settings-profiles', kind: 'profiles' as const, label: tSettings('navProfiles') },
+          { id: 'settings-deposit', kind: 'deposit' as const, label: tSettings('navDeposit') },
+        ]
+      : []),
+    { id: 'settings-playbook', kind: 'playbook' as const, label: tSettings('navPlaybook') },
+    { id: 'settings-api-keys', kind: 'api-keys' as const, label: tSettings('navApiKeys') },
+    { id: 'settings-ca', kind: 'ca' as const, label: tSettings('navCa') },
+    ...(!orgQuery.isPending
+      ? [{ id: 'settings-webhooks', kind: 'webhooks' as const, label: tSettings('navWebhooks') }]
+      : []),
+  ];
+
   return (
-    <div className="space-y-8">
+    <div className="mx-auto w-full max-w-5xl space-y-6">
+      <PageHeader title={tSettings('pageTitle')} subtitle={tSettings('pageSubtitle')} />
+
+      <nav
+        aria-label={tSettings('navLabel')}
+        data-testid="sign-settings-nav"
+        className="flex flex-wrap items-center gap-1.5 border-b border-border/60 pb-3"
+      >
+        {navItems.map((item) => (
+          <a
+            key={item.id}
+            href={`#${item.id}`}
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
+          >
+            <SettingsNavIcon kind={item.kind} />
+            <span>{item.label}</span>
+          </a>
+        ))}
+      </nav>
+
       {!orgQuery.isPending ? (
         <>
-          <SignBrandingCard slug={slug} role={orgQuery.data?.role} orgName={orgName} />
-          <SignReminderSettingsCard slug={slug} role={orgQuery.data?.role} />
+          <SettingsCollapsibleSection id="settings-branding" title={tBranding('title')}>
+            <SignBrandingCard slug={slug} role={orgQuery.data?.role} orgName={orgName} />
+          </SettingsCollapsibleSection>
+          <SettingsCollapsibleSection id="settings-reminders" title={tReminders('title')}>
+            <SignReminderSettingsCard slug={slug} role={orgQuery.data?.role} />
+          </SettingsCollapsibleSection>
         </>
       ) : null}
-      {canRenderProfilesSection ? <SignMemberSignaturesAndStampsSection slug={slug} /> : null}
-      {canRenderProfilesSection ? <SignDepositProfileSettingsCard slug={slug} /> : null}
-      <PlaybookRulesCard slug={slug} role={orgQuery.data?.role} />
-      <SignApiKeysSection slug={slug} role={orgQuery.data?.role} />
-      {orgQuery.isPending || settingsQuery.isPending ? (
-        <ListSkeleton />
-      ) : settingsQuery.error ? (
-        <ErrorText>{errorMessage(settingsQuery.error)}</ErrorText>
-      ) : (
-        <SignSettingsView
-          role={orgQuery.data?.role}
-          settings={settingsQuery.data}
-          busyProvider={busyProvider}
-          onSaveSandbox={({ label, certRef }) =>
-            saveMutation.mutate({ provider: 'sandbox', label, certRef })
-          }
-          onSaveLiveProvider={(provider, { label, certRef, credentials }) =>
-            saveMutation.mutate({
-              provider,
-              label,
-              certRef,
-              credentials,
-            })
-          }
-          onTestConnection={(connectionId, provider) =>
-            testMutation.mutate({ connectionId, provider })
-          }
-          onDisableConnection={(connectionId, provider) =>
-            disableMutation.mutate({ connectionId, provider })
-          }
-        />
-      )}
-      {!orgQuery.isPending ? <SignWebhooksSection role={orgQuery.data?.role} /> : null}
+
+      {canRenderProfilesSection ? (
+        <section id="settings-profiles" className="scroll-mt-20">
+          <SignMemberSignaturesAndStampsSection slug={slug} />
+        </section>
+      ) : null}
+
+      {canRenderProfilesSection ? (
+        <SettingsCollapsibleSection id="settings-deposit" title={tDeposit('title')}>
+          <SignDepositProfileSettingsCard slug={slug} />
+        </SettingsCollapsibleSection>
+      ) : null}
+
+      <SettingsCollapsibleSection id="settings-playbook" title={tPlaybook('settingsTitle')}>
+        <PlaybookRulesCard slug={slug} role={orgQuery.data?.role} />
+      </SettingsCollapsibleSection>
+
+      <section id="settings-api-keys" className="scroll-mt-20">
+        <SignApiKeysSection slug={slug} role={orgQuery.data?.role} />
+      </section>
+
+      <section id="settings-ca" className="scroll-mt-20">
+        {orgQuery.isPending || settingsQuery.isPending ? (
+          <ListSkeleton />
+        ) : settingsQuery.error ? (
+          <ErrorText>{errorMessage(settingsQuery.error)}</ErrorText>
+        ) : (
+          <SignSettingsView
+            role={orgQuery.data?.role}
+            settings={settingsQuery.data}
+            busyProvider={busyProvider}
+            onSaveSandbox={({ label, certRef }) =>
+              saveMutation.mutate({ provider: 'sandbox', label, certRef })
+            }
+            onSaveLiveProvider={(provider, { label, certRef, credentials }) =>
+              saveMutation.mutate({
+                provider,
+                label,
+                certRef,
+                credentials,
+              })
+            }
+            onTestConnection={(connectionId, provider) =>
+              testMutation.mutate({ connectionId, provider })
+            }
+            onDisableConnection={(connectionId, provider) =>
+              disableMutation.mutate({ connectionId, provider })
+            }
+          />
+        )}
+      </section>
+
+      {!orgQuery.isPending ? (
+        <section id="settings-webhooks" className="scroll-mt-20">
+          <SignWebhooksSection role={orgQuery.data?.role} />
+        </section>
+      ) : null}
     </div>
   );
 }

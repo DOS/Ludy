@@ -346,3 +346,79 @@ describe('analyzeSalesInsight', () => {
     expect(fake.seen).toHaveLength(0);
   });
 });
+
+describe('checkSalesInsight: what the cited lines do not say (#7430)', () => {
+  it('drops a weekday, a number in words and a quoted phrase the cited lines do not write, and keeps the faithful twin of each', () => {
+    const out = checkSalesInsight(
+      json({
+        concerns: [
+          // L2 never quotes this phrase.
+          { text: 'Khách nói "giá này quá đắt" so với dự kiến.', lineIds: [L2] },
+          // The twin quotes L2 word for word.
+          { text: 'Khách nói "phí triển khai 120 triệu hơi cao".', lineIds: [L2] },
+        ],
+        buyingSignals: [],
+        nextSteps: [
+          // L4 says "chiều nay", never a weekday or two weeks.
+          { text: 'Gửi bảng báo giá trước thứ Sáu.', owner: 'Lan', lineIds: [L4] },
+          { text: 'Hoàn tất hợp đồng trong hai tuần.', owner: 'Lan', lineIds: [L4] },
+          // The twin says the day L4 says.
+          { text: 'Gửi bảng báo giá chiều nay.', owner: 'Lan', lineIds: [L4] },
+        ],
+      }),
+      SEGMENTS,
+    );
+    expect(out.dropped).toBe(3);
+    expect(out.concerns.map((c) => c.text)).toEqual(['Khách nói "phí triển khai 120 triệu hơi cao".']);
+    expect(out.nextSteps.map((s) => s.text)).toEqual(['Gửi bảng báo giá chiều nay.']);
+  });
+
+  it('drops a text that names a person the cited lines do not, and keeps one that names a person they do', () => {
+    const out = checkSalesInsight(
+      json({
+        concerns: [
+          { text: 'Khách nhờ chị Hằng kiểm tra lại phí triển khai.', lineIds: [L2] },
+          // L1 names "anh Minh" and is spoken by Lan.
+          { text: 'Lan giới thiệu gói phần mềm kế toán cho anh Minh.', lineIds: [L1] },
+        ],
+        buyingSignals: [],
+        nextSteps: [],
+      }),
+      SEGMENTS,
+    );
+    expect(out.dropped).toBe(1);
+    expect(out.concerns.map((c) => c.text)).toEqual(['Lan giới thiệu gói phần mềm kế toán cho anh Minh.']);
+  });
+
+  it('drops a next step whose owner is nobody of the call, and keeps a speaker of the call as the owner even when another line is cited', () => {
+    const out = checkSalesInsight(
+      json({
+        concerns: [],
+        buyingSignals: [],
+        nextSteps: [
+          { text: 'Gửi bảng báo giá chi tiết.', owner: 'Hùng', lineIds: [L4] },
+          // "Anh Minh" speaks L2 and L3; the step cites Lan's line L4.
+          { text: 'Gửi bảng báo giá chi tiết.', owner: 'Anh Minh', lineIds: [L4] },
+          // No owner at all is a different claim and stays.
+          { text: 'Chạy thử vào tháng 12.', owner: null, lineIds: [L3] },
+        ],
+      }),
+      SEGMENTS,
+    );
+    expect(out.dropped).toBe(1);
+    // Steps come in the order of the first line they cite: L3 (no owner) before L4.
+    expect(out.nextSteps.map((s) => s.owner)).toEqual([null, 'Anh Minh']);
+  });
+
+  it('lets a name that code supplies (the deal, a mapped person) through, and drops it when code supplied nothing', () => {
+    const reply = json({
+      concerns: [],
+      buyingSignals: [],
+      nextSteps: [{ text: 'Gửi báo giá cho Hoàng Anh.', owner: 'Hà', lineIds: [L4] }],
+    });
+    expect(checkSalesInsight(reply, SEGMENTS).nextSteps).toEqual([]);
+    const trusted = checkSalesInsight(reply, SEGMENTS, ['Công ty Hoàng Anh', 'Hà']);
+    expect(trusted.dropped).toBe(0);
+    expect(trusted.nextSteps).toHaveLength(1);
+  });
+});

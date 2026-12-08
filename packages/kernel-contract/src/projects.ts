@@ -11,10 +11,13 @@ import {
   zProjectBulkCustomFieldUpdateItem,
   zProjectCustomField,
   zProjectCustomFieldFilter,
+  zProjectCustomFieldRollup,
+  zProjectCustomFieldSortDirection,
   zProjectTaskCustomFieldValue,
   type ProjectBulkCustomFieldUpdateItem,
 } from './projects-custom-fields.ts';
-import { zProjectGoalAlignmentBadge } from './projects-goals.ts';
+import { zHrOkrQuarter } from './hr-okr.ts';
+import { zProjectGoalAlignmentBadge, zProjectGoalStatus } from './projects-goals.ts';
 import { zId, zLocalDate, zPositionStatus, zRole, zTaskChecklist, zTaskChecklistStepView, zTaskStatus } from './schemas.ts';
 
 export const PROJECT_NAME_MAX = 200;
@@ -465,6 +468,14 @@ export const zProjectTaskCreate = z.strictObject({
   milestoneId: zId.nullable().optional(),
   labelIds: z.array(zId).max(PROJECT_TASK_LABELS_MAX).optional(),
   templateId: zId.optional(),
+  customFields: z
+    .array(zProjectBulkCustomFieldUpdateItem)
+    .max(PROJECT_CUSTOM_FIELDS_MAX)
+    .refine(
+      (items) => new Set(items.map((item) => item.fieldId)).size === items.length,
+      'Custom field IDs must be unique',
+    )
+    .optional(),
 });
 export type ProjectTaskCreateInput = z.infer<typeof zProjectTaskCreate>;
 
@@ -483,6 +494,7 @@ export const zProjectSummary = z.object({
   openTaskCount: z.number().int().nonnegative(),
   doneTaskCount: z.number().int().nonnegative(),
   canManage: z.boolean(),
+  goals: z.array(zProjectGoalAlignmentBadge).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -622,6 +634,7 @@ export type ProjectCycleFilter = z.infer<typeof zProjectCycleFilter>;
 export const zProjectListInput = z.strictObject({
   status: z.array(zProjectStatus).max(4).optional(),
   search: z.string().trim().min(1).max(120).optional(),
+  goalId: zId.optional(),
   cursor: zId.optional(),
   limit: z.number().int().min(1).max(PROJECT_LIST_LIMIT).optional(),
 });
@@ -680,9 +693,12 @@ export const zProjectBoardInput = z.strictObject({
   labelId: zId.optional(),
   labelIds: z.array(zId).max(PROJECT_BOARD_FILTER_LABELS_MAX).optional(),
   milestoneId: zId.optional(),
+  goalId: zId.optional(),
   customFields: z.array(zProjectCustomFieldFilter).max(PROJECT_CUSTOM_FIELD_FILTER_MAX).optional(),
   filters: zFilterAstShape.optional(),
   sort: zSavedViewSortShape.nullable().optional(),
+  sortByCustomFieldId: zId.optional(),
+  sortDirection: zProjectCustomFieldSortDirection.optional(),
 });
 export type ProjectBoardInput = z.infer<typeof zProjectBoardInput>;
 
@@ -698,6 +714,7 @@ export const zProjectBoard = z.object({
   milestones: z.array(zProjectMilestone).optional(),
   issueTemplates: z.array(zProjectIssueTemplate).optional(),
   customFields: z.array(zProjectCustomField).optional(),
+  customFieldRollups: z.array(zProjectCustomFieldRollup).optional(),
   tasks: z.array(zProjectTaskCard),
   activeCycle: zProjectCycle.nullable().optional(),
   totalVisible: z.number().int().nonnegative(),
@@ -819,6 +836,15 @@ export const zProjectWeeklyStatusTimeSummary = z.strictObject({
 });
 export type ProjectWeeklyStatusTimeSummary = z.infer<typeof zProjectWeeklyStatusTimeSummary>;
 
+export const zProjectWeeklyStatusGoal = z.strictObject({
+  id: zId,
+  title: z.string(),
+  quarter: zHrOkrQuarter.nullable(),
+  status: zProjectGoalStatus,
+  computedProgressPct: z.string(),
+});
+export type ProjectWeeklyStatusGoal = z.infer<typeof zProjectWeeklyStatusGoal>;
+
 export const zProjectWeeklyStatus = z.strictObject({
   ai: z.enum(PROJECT_WEEKLY_STATUS_STATES),
   project: z.strictObject({
@@ -838,6 +864,7 @@ export const zProjectWeeklyStatus = z.strictObject({
   tasks: zProjectWeeklyStatusTasks,
   bottlenecks: z.array(zProjectWeeklyStatusBottleneck).optional(),
   timeThisWeek: zProjectWeeklyStatusTimeSummary.optional(),
+  goals: z.array(zProjectWeeklyStatusGoal).optional(),
   hiddenByEntityCount: z.number().int().nonnegative(),
   // Vy's 3 to 5 plain sentences: empty unless `ai` is 'used'.
   sentences: z.array(z.string().max(400)).max(5),

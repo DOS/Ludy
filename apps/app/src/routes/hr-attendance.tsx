@@ -29,6 +29,7 @@ import { formatMinutesLabel, formatVietnamTime } from '../components/hr-attendan
 import { HrAttendanceImportPanel } from '../components/hr-attendance-import-panel.tsx';
 import { HrGeofencePanel } from '../components/hr-geofence-panel.tsx';
 import { HrApprovalHubPanel } from '../components/hr-approval-hub-panel.tsx';
+import { HrChatSettingsPanel } from '../components/hr-chat-settings-panel.tsx';
 import { HrLeaveCarryoverPanel } from '../components/hr-leave-carryover-panel.tsx';
 import { HrShiftsPanel } from '../components/hr-shifts-panel.tsx';
 import {
@@ -679,12 +680,14 @@ export function HrAttendancePage() {
           id="hr-attendance-tabpanel-approvals"
           role="tabpanel"
           aria-labelledby="hr-attendance-tab-approvals"
+          className="space-y-6"
         >
           <HrApprovalHubPanel
             legalEntityId={activeEntityId}
             canManage={true}
             onChanged={refreshAttendance}
           />
+          <HrChatSettingsPanel canManage={true} />
         </div>
       ) : activeTab === 'shifts' ? (
         <div

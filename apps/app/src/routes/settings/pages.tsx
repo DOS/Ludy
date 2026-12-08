@@ -37,6 +37,7 @@ import { MembersCard } from './members-card.tsx';
 import { NotificationPreferences } from './notifications-card.tsx';
 import { Offboarding } from './offboarding.tsx';
 import { SETTINGS_CARD } from './tabs.ts';
+import { TaxLookupSwitchCard } from './tax-lookup-switch-card.tsx';
 
 // The eight tabs of Settings (ST-1, #3589; #3592; merged from eleven in lean nav F9, #4799), one screen each. A tab lists its cards in one column and stays under 1200 px at 1440 wide, which decides what sits together. The cards owned by another
 // app (the booking and quote cards of Engage, the minutes templates of the meetings) have tabs of their own or sit under "Ứng dụng" until a later issue moves them into their own app's settings.
@@ -78,13 +79,15 @@ export function SettingsOrgPage() {
             </dl>
             {org.role === 'owner' && org.inboundAddress && <RotateInboundAddress />}
           </Card>
+          {/* The tax code lookup of the whole org (contacts, import, the tax code below), off until an owner or admin turns it on (#7280). */}
+          <TaxLookupSwitchCard key={`tax-lookup-switch:${org.slug}`} canManage={canManage} />
           {/* What the tax office knows of the org: its tax code, VAT filing period and tax calendar, one value then "Sửa" each (ST-6). */}
           {modules.includes('finance') && (
           <Anchor id={SETTINGS_CARD.taxProfile}>
             <Card className="block p-4">
               <p className="text-sm font-medium text-muted-foreground">{t('taxProfile')}</p>
               <dl className="mt-3 space-y-3 text-sm">
-                <TaxCodeField key={`tax-code:${org.slug}:${org.taxCode ?? ''}`} taxCode={org.taxCode ?? null} canManage={canManage} />
+                <TaxCodeField key={`tax-code:${org.slug}:${org.taxCode ?? ''}`} taxCode={org.taxCode ?? null} canManage={canManage} name={org.name} address={org.address ?? null} />
                 <VatFilingPeriodField key={`vat-filing-period:${org.slug}:${org.vatFilingPeriod ?? ''}`} period={org.vatFilingPeriod ?? null} canManage={canManage} />
                 <TaxCalendarField key={`tax-calendar:${org.slug}`} canManage={canManage} />
               </dl>

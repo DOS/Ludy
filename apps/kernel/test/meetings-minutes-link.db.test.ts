@@ -161,14 +161,44 @@ suite('the minutes link for people outside the org (#4822)', () => {
     expect(await refuses(ask('other', 'meetings.minutes_link.list', { meetingId: id }))).toBe('MEETING_NOT_FOUND');
   });
 
+  it('leaves out a published action item whose title holds a phone number, an email or a link, says how many as a count, and still shows a clean item (#7589)', async () => {
+    await setSwitch(true);
+    const id = await published('Họp có thông tin liên hệ');
+    // Flagged the way the app flags a title (contact_in_title); a draft one and a clean one beside them.
+    for (const title of ['Gọi anh Nam 0912345678', 'Gửi báo giá cho nam@example.com', 'Xem https://example.com/bao-gia-rieng']) {
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.action_item (org_id, meeting_id, title, who_drafted, when_drafted, stage, transcript_seconds, flags) VALUES ($1, $2, $3, 'Lan', 'thứ sáu', 'published', 20, '["contact_in_title"]'::jsonb)`,
+        [orgId, id, title],
+      );
+    }
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, meeting_id, title, who_drafted, when_drafted, stage, transcript_seconds, flags) VALUES ($1, $2, 'Gọi 0987654321 (nháp)', 'Lan', 'thứ sáu', 'draft', 20, '["contact_in_title"]'::jsonb)`,
+      [orgId, id],
+    );
+    const link = await makeLink(id);
+    const page = await view(link.token);
+    expect(page?.actionItems).toEqual([{ text: 'Gửi báo giá', due: 'thứ sáu' }]);
+    // A count of the published items left out (a draft one is not counted), never their words.
+    expect(page?.leftOut).toBe(3);
+    const text = JSON.stringify(page);
+    for (const secret of ['0912345678', 'nam@example.com', 'example.com', '0987654321', 'Gọi anh Nam']) expect(text, secret).not.toContain(secret);
+
+    // A meeting with no such item says nothing was left out.
+    const plain = await published('Họp không có liên hệ');
+    expect((await view((await makeLink(plain)).token))?.leftOut).toBe(0);
+  });
+
   it('answers the published summary, decisions and action items, counts the open, and never a draft or the transcript', async () => {
     await setSwitch(true);
     const id = await published('Họp với Công ty A');
     const link = await makeLink(id);
     const page = await view(link.token);
     expect(page).toMatchObject({ title: 'Họp với Công ty A', summary: 'Tóm tắt đã xuất bản', decisions: ['Chốt giá', 'Gửi hợp đồng'], orgName: 'Công ty Chia Sẻ' });
-    expect(page?.actionItems).toEqual([{ text: 'Gửi báo giá', owner: 'Lan', due: 'thứ sáu' }]);
+    // An item is its text and its due day: the owner's name ('Lan', who_drafted of the published item) does not reach a person outside the org (#7415).
+    expect(page?.actionItems).toEqual([{ text: 'Gửi báo giá', due: 'thứ sáu' }]);
     const text = JSON.stringify(page);
+    expect(text).not.toContain('Lan');
+    expect(text).not.toContain('owner');
     expect(text).not.toContain('BÍ MẬT');
     await view(link.token);
     const row = await sqlAdmin<{ views: number; first_viewed_at: Date | null }>('SELECT views, first_viewed_at FROM ludy_meetings.minutes_link WHERE org_id = $1 AND id = $2', [orgId, link.linkId]);

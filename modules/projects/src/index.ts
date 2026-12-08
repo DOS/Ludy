@@ -61,6 +61,7 @@ import {
 } from './automations.ts';
 export type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource };
 import {
+  projectGoalAiCheckinSource,
   projectGoalCommands,
   projectGoalCreate,
   projectGoalDelete,
@@ -71,6 +72,7 @@ import {
   projectGoalUpdate,
   projectsSettingsGet,
   projectsSettingsGoalsToggle,
+  type ProjectGoalAiCheckinSource,
 } from './goals.ts';
 import {
   projectMilestoneCommands,
@@ -262,6 +264,7 @@ import {
   projectCustomFieldCreate,
   projectCustomFieldList,
   projectCustomFieldQueries,
+  projectCustomFieldReorder,
   projectCustomFieldUpdate,
   projectTaskSetCustomField,
 } from './custom-fields.ts';
@@ -456,6 +459,7 @@ export {
   projectCustomFieldArchive,
   projectCustomFieldCreate,
   projectCustomFieldList,
+  projectCustomFieldReorder,
   projectCustomFieldUpdate,
   projectTaskSetCustomField,
   projectSavedViewDelete,
@@ -468,6 +472,7 @@ export {
   projectMilestoneDelete,
   projectMilestoneList,
   projectMilestoneUpdate,
+  projectGoalAiCheckinSource,
   projectGoalCreate,
   projectGoalDelete,
   projectGoalLink,
@@ -476,6 +481,7 @@ export {
   projectGoalUpdate,
   projectsSettingsGet,
   projectsSettingsGoalsToggle,
+  type ProjectGoalAiCheckinSource,
   projectIssueTemplateCreate,
   projectIssueTemplateDelete,
   projectIssueTemplateList,

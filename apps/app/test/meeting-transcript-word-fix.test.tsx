@@ -23,11 +23,11 @@ const isDisabled = (tag: string): boolean => /\sdisabled(?:[=\s>])/.test(tag);
 // The opening tag of the button that holds this text.
 const buttonWith = (html: string, text: string): string => (html.match(/<button[^>]*>(?:(?!<\/button>)[\s\S])*<\/button>/g) ?? []).find((b) => b.includes(text))?.match(/^<button[^>]*>/)?.[0] ?? '';
 
-function offer(props: { matches: Array<{ segmentId: string; occurrences: number }>; unticked?: string[]; capped?: boolean; busy?: boolean; error?: string | null }, locale: 'en' | 'vi' = 'en') {
+function offer(props: { matches: Array<{ segmentId: string; occurrences: number }>; unticked?: string[]; capped?: boolean; busy?: boolean; error?: string | null; segments?: readonly TranscriptSegment[] }, locale: 'en' | 'vi' = 'en') {
   setActiveLocale(locale);
   return renderToStaticMarkup(
     <I18nProvider>
-      <WordFixList from="Crôp" to="Crove" segments={SEGMENTS} matches={props.matches} capped={props.capped ?? false} unticked={new Set(props.unticked ?? [])} busy={props.busy ?? false} error={props.error ?? null} onToggle={NOOP} onApply={NOOP} onSkip={NOOP} />
+      <WordFixList from="Crôp" to="Crove" segments={props.segments ?? SEGMENTS} matches={props.matches} capped={props.capped ?? false} unticked={new Set(props.unticked ?? [])} busy={props.busy ?? false} error={props.error ?? null} onToggle={NOOP} onApply={NOOP} onSkip={NOOP} />
     </I18nProvider>,
   );
 }
@@ -49,6 +49,23 @@ describe('WordFixList', () => {
     expect(isDisabled(buttonWith(html, 'Fix 2 chosen lines'))).toBe(false);
     expect(html).toContain('Not now');
     expect(html).toContain('Nothing changes until you press the button.');
+  });
+
+  it('names each line box by its time and its own text, so two lines that start in the same second differ for a screen reader (#7570)', () => {
+    const same = [segment('t1', 5, 'Crôp ở dòng đầu'), segment('t2', 5, 'Crôp ở dòng hai')];
+    const html = offer({ matches: [{ segmentId: 't1', occurrences: 1 }, { segmentId: 't2', occurrences: 1 }], segments: same });
+    expect(html).not.toContain('aria-label=');
+    const labelled = [...html.matchAll(/role="checkbox"[^>]*?aria-labelledby="([^"]+)"|aria-labelledby="([^"]+)"[^>]*?role="checkbox"/g)].map((m) => (m[1] ?? m[2]) as string);
+    expect(labelled).toHaveLength(2);
+    expect(new Set(labelled).size).toBe(2);
+    // Every id a box points at is on a span of the page, and the pair reads the time and then the text of its own line.
+    const escaped = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const textOf = (id: string): string => (html.match(new RegExp(`id="${escaped(id)}"[^>]*>([^<]*)<`)) ?? [])[1] ?? '';
+    const read = labelled.map((ids) => ids.split(' ').map(textOf).join(' | '));
+    expect(read[0]).toContain('Line at 0:05');
+    expect(read[0]).toContain('Crôp ở dòng đầu');
+    expect(read[1]).toContain('Line at 0:05');
+    expect(read[1]).toContain('Crôp ở dòng hai');
   });
 
   it('counts only the ticked lines, and one line in the singular', () => {
@@ -197,6 +214,14 @@ describe('WordFixVySection & WordFixGlossarySection (#6190 slice 2)', () => {
     );
     expect(transcribingEn).toContain('still being transcribed');
     expect(transcribingEn).not.toMatch(/[–—]/);
+
+    // A draft the run would refuse (#7567) offers no button and no estimate.
+    const tooLong = renderToStaticMarkup(
+      <I18nProvider>
+        <WordFixVySection status={{ meetingId: 'm1', available: false, reason: 'too_long', estimate: null }} busy={false} error={null} answer={null} hasVisibleSuggestions={false} onAsk={NOOP} onDismiss={NOOP} />
+      </I18nProvider>,
+    );
+    expect(tooLong).toBe('');
   });
 
   it('offers owner/admin glossary add button and confirmation in vi and en without dashes', () => {

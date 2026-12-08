@@ -1,5 +1,6 @@
 // In-app notifications of the kernel, finance, notes, projects and meetings (#671): the kinds the settings list, what an item opens, and how
 // a VAT period reads. Social's are apart (lib/social-notifications.ts, #637). No React imports, so it is unit tested.
+import { PROJECT_AUTOMATION_TRIGGER_EVENTS } from '@ludy/kernel-contract';
 import { z } from 'zod';
 import { FORMAT_LOCALE, type Locale } from '../i18n/locale.ts';
 import { steppedIndex } from './review.ts';
@@ -17,8 +18,8 @@ export const NOTIFICATION_KINDS = {
   notes: ['notes.todo_due'],
   // An ad account whose connection stopped, so its updates are paused until an owner or admin connects it again (#2219).
   ads: ['kernel.channel_expired'],
-  // A project weekly status mailed to members (#2609).
-  projects: ['projects.weekly_status'],
+  // A project weekly status mailed to members (#2609), and a member notice fired by a project automation rule (#7592).
+  projects: ['projects.weekly_status', 'projects.automation_alert'],
   // About 30 minutes before the next meeting of a series: how many of my items from the previous meeting are still open (#3542). It holds a count and the previous meeting, no title.
   // And the recorder's "minutes draft ready" notice (#3730): it holds no text of the draft, and the same switch turns off its email. And the opt-in "meetings today" notice (#3955): a count and a link, no title; the same switch turns off its email.
   meetings: ['meetings.series_open_items', 'meetings.summary_ready', 'meetings.morning', 'meetings.weekly', 'meetings.tracker_alert'],
@@ -105,6 +106,27 @@ export function emailDomainFailingReason(reason: string | undefined): EmailDomai
   return (EMAIL_DOMAIN_FAILING_REASONS as readonly string[]).includes(reason ?? '') ? (reason as EmailDomainFailingReason) : 'other';
 }
 
+// Closed trigger events carried by projects.automation_alert (#7592); any unknown/future trigger falls back to 'other'.
+export type ProjectAutomationAlertTriggerKey =
+  | 'task_created'
+  | 'task_status_changed'
+  | 'task_priority_changed'
+  | 'task_subtasks_all_done'
+  | 'github_pr_merged'
+  | 'triage_received'
+  | 'cycle_completed'
+  | 'task_overdue'
+  | 'meeting_minutes_published'
+  | 'meeting_action_item_overdue'
+  | 'goal_health_changed'
+  | 'cycle_started'
+  | 'milestone_completed';
+
+export function projectAutomationTriggerKey(triggerEvent: string | undefined): ProjectAutomationAlertTriggerKey | 'other' {
+  if (!triggerEvent || !(PROJECT_AUTOMATION_TRIGGER_EVENTS as readonly string[]).includes(triggerEvent)) return 'other';
+  return triggerEvent.replace(/\./g, '_') as ProjectAutomationAlertTriggerKey;
+}
+
 export type NotificationTarget =
   | { to: 'proposal'; id: string }
   | { to: 'inbox' }
@@ -137,6 +159,7 @@ export type NotificationTarget =
 // the reminded to-do is, or the task that came to me (else the task list).
 export function notificationTarget(item: {
   kind: string;
+  subjectType?: string | null | undefined;
   subjectId: string | null;
   detail: Record<string, string>;
   legalEntityId?: string | undefined;
@@ -183,6 +206,15 @@ export function notificationTarget(item: {
       return { to: 'myWork' };
     case 'projects.weekly_status':
       return item.subjectId ? { to: 'project', id: item.subjectId } : { to: 'projects' };
+    // A project automation notify_member alert (#7592) opens its task when fired on a task, else its project, else the projects list.
+    case 'projects.automation_alert': {
+      if (item.subjectType === 'kernel.task' && item.subjectId) return { to: 'task', id: item.subjectId };
+      if (item.subjectType === 'projects.project' && item.subjectId) return { to: 'project', id: item.subjectId };
+      const projectId = item.detail.projectId || null;
+      if (item.subjectId && projectId && item.subjectId !== projectId) return { to: 'task', id: item.subjectId };
+      if (projectId) return { to: 'project', id: projectId };
+      return item.subjectId ? { to: 'project', id: item.subjectId } : { to: 'projects' };
+    }
     // The previous meeting, where its items are listed (a person who read it can open it; the notice was only sent to one who can).
     case 'meetings.series_open_items':
     // The meeting whose draft is ready: the recorder's own, opened where the draft is reviewed.

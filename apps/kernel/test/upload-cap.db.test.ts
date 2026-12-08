@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The per-org daily upload cap on PostgreSQL 17 (#7253): kernel.file.upload.admit counts the bytes members upload over a
+// sliding 24 hours before a path writes a blob, reserves them under a per-org lock, refuses past the limit with
+// UPLOAD_LIMIT_REACHED and a Vietnamese message that says when uploads open again, and adds nothing for a file the org
+// already stores. Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, createPool, type Db } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { buildKernelCommands, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { Runtime, fileKey, sha256Hex } from '@ludy/kernel-runtime';
+import { TEST_MANIFESTS } from './manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+suite('the per-org upload cap on PostgreSQL (#7253)', () => {
+  const dbName = `ludy_test_upload_cap_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let pool: pg.Pool;
+  let db: Db;
+  let rt: Runtime;
+  const MB = 1024 * 1024;
+  // A cap of 10 MB, so the cases stay small.
+  const LIMIT = 10 * MB;
+  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+
+  async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
+    const client = new pg.Client({ connectionString: adminUrl });
+    await client.connect();
+    try {
+      return await fn(client);
+    } finally {
+      await client.end();
+    }
+  }
+
+  async function org(): Promise<{ orgId: string; owner: string }> {
+    const owner = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `owner-${randomUUID().slice(0, 8)}@upload.test`, name: null });
+    const { orgId } = await createOrg(rt, asUser(owner), `Org ${randomUUID().slice(0, 6)}`);
+    return { orgId, owner };
+  }
+
+  const admit = (o: { orgId: string; owner: string }, sizeBytes: number, sha256?: string) =>
+    rt.execute<{ counted: boolean }>('kernel.file.upload.admit', { sizeBytes, ...(sha256 === undefined ? {} : { sha256 }) }, { actor: asUser(o.owner), orgId: o.orgId });
+  const usedBytes = (orgId: string) =>
+    admin(async (c) => Number((await c.query<{ s: string }>("SELECT coalesce(sum(amount), 0)::text AS s FROM ludy_kernel.org_usage WHERE org_id = $1 AND metric = 'upload_bytes'", [orgId])).rows[0]?.s ?? '0'));
+  const usedAgo = (orgId: string, amount: number, hoursAgo: number) =>
+    admin((c) => c.query("INSERT INTO ludy_kernel.org_usage (org_id, metric, amount, created_at) VALUES ($1, 'upload_bytes', $2, now() - make_interval(secs => $3 * 3600))", [orgId, amount, hoursAgo]));
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+    const app = new URL(adminUrl);
+    app.username = 'ludy_app';
+    app.password = 'test-app-pw';
+    pool = createPool({ connectionString: app.toString(), max: 8 });
+    db = createDb(pool);
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: buildKernelCommands({ uploadBytesPerDay: String(LIMIT) }),
+      queries: kernelQueries({ inboundDomain: 'in.test' }),
+    });
+  });
+
+  afterAll(async () => {
+    await pool?.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('counts what it admits and refuses past the limit, in Vietnamese, with when uploads open again', async () => {
+    const o = await org();
+    expect(await admit(o, 6 * MB)).toEqual({ counted: true });
+    expect(await admit(o, 4 * MB)).toEqual({ counted: true });
+    expect(await usedBytes(o.orgId)).toBe(10 * MB);
+
+    const refusal = await admit(o, 1).catch((error: unknown) => error);
+    expect(refusal).toMatchObject({ code: 'UPLOAD_LIMIT_REACHED', status: 429, details: { rule: 'upload_bytes_per_day', limitMb: 10, usedMb: 10 } });
+    // It names the limit and says how long to wait; the window is 24 hours from the first use.
+    const message = (refusal as Error).message;
+    expect(message).toContain('10 MB trong 24 giờ');
+    expect(message).toMatch(/hãy thử lại sau \d+ giờ( \d+ phút)?/);
+    const wait = (refusal as { details: { retryAfterSeconds: number } }).details.retryAfterSeconds;
+    expect(wait).toBeGreaterThan(23 * 3600);
+    expect(wait).toBeLessThanOrEqual(24 * 3600);
+    // A refusal reserves nothing.
+    expect(await usedBytes(o.orgId)).toBe(10 * MB);
+  });
+
+  it('counts only the last 24 hours and says when enough of them has passed', async () => {
+    const o = await org();
+    await usedAgo(o.orgId, 100 * MB, 25);
+    await usedAgo(o.orgId, 6 * MB, 20);
+    await usedAgo(o.orgId, 4 * MB, 1);
+    // 10 MB used in the window: 5 MB does not fit until the 6 MB row leaves, in about 4 hours.
+    const refusal = await admit(o, 5 * MB).catch((error: unknown) => error);
+    expect(refusal).toMatchObject({ code: 'UPLOAD_LIMIT_REACHED', status: 429 });
+    const wait = (refusal as { details: { retryAfterSeconds: number } }).details.retryAfterSeconds;
+    expect(wait).toBeGreaterThan(4 * 3600 - 120);
+    expect(wait).toBeLessThan(4 * 3600 + 120);
+    // 4 MB fits once the 6 MB row has left; at 3 MB it fits now only if the window holds under 7 MB.
+    await expect(admit(o, 3 * MB)).rejects.toMatchObject({ code: 'UPLOAD_LIMIT_REACHED' });
+    await admin((c) => c.query("DELETE FROM ludy_kernel.org_usage WHERE org_id = $1 AND amount = $2", [o.orgId, 6 * MB]));
+    expect(await admit(o, 3 * MB)).toEqual({ counted: true });
+  });
+
+  it('refuses a file larger than the whole limit with no wait to offer', async () => {
+    const o = await org();
+    const refusal = await admit(o, 11 * MB).catch((error: unknown) => error);
+    expect(refusal).toMatchObject({ code: 'UPLOAD_LIMIT_REACHED', status: 429, details: { retryAfterSeconds: null } });
+    expect((refusal as Error).message).toContain('Tệp lớn hơn giới hạn');
+    expect(await usedBytes(o.orgId)).toBe(0);
+  });
+
+  it('adds nothing for a file the org already stores, and counts orgs apart', async () => {
+    const o = await org();
+    const other = await org();
+    const bytes = new TextEncoder().encode(`%PDF-1.4 ${randomUUID()}`);
+    const sha256 = sha256Hex(bytes);
+    await rt.execute(
+      'kernel.file.ingest',
+      { filename: 'a.pdf', contentType: 'application/pdf', sizeBytes: bytes.byteLength, sha256, storageKey: fileKey(o.orgId, sha256), generation: `content:${sha256}`, source: 'upload' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    // The org is at its limit, yet the same bytes again are admitted, and not counted.
+    await usedAgo(o.orgId, LIMIT, 1);
+    expect(await admit(o, 4 * MB, sha256)).toEqual({ counted: false });
+    expect(await usedBytes(o.orgId)).toBe(LIMIT);
+    await expect(admit(o, 4 * MB, sha256Hex(new TextEncoder().encode('other bytes')))).rejects.toMatchObject({ code: 'UPLOAD_LIMIT_REACHED' });
+    // The same hash in another org is that org's own file: it is counted there, and the first org's use does not touch it.
+    expect(await admit(other, 4 * MB, sha256)).toEqual({ counted: true });
+    expect(await usedBytes(other.orgId)).toBe(4 * MB);
+  });
+
+  it('cannot be passed by uploads that run at once: the bytes are reserved under a lock', async () => {
+    const o = await org();
+    // Six uploads of 4 MB race for a 10 MB cap: exactly two are admitted.
+    const results = await Promise.allSettled(Array.from({ length: 6 }, () => admit(o, 4 * MB)));
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(2);
+    expect(results.filter((r) => r.status === 'rejected' && (r.reason as { code?: string }).code === 'UPLOAD_LIMIT_REACHED')).toHaveLength(4);
+    expect(await usedBytes(o.orgId)).toBe(8 * MB);
+  });
+
+  it('is for members only: the system and a stranger are refused, and a bad size is refused as input', async () => {
+    const o = await org();
+    const stranger = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `x-${randomUUID().slice(0, 8)}@upload.test`, name: null });
+    await expect(rt.execute('kernel.file.upload.admit', { sizeBytes: 1 }, { actor: { type: 'system', component: 'test' }, orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
+    await expect(rt.execute('kernel.file.upload.admit', { sizeBytes: 1 }, { actor: asUser(stranger), orgId: o.orgId })).rejects.toMatchObject({ code: expect.any(String) });
+    await expect(admit(o, 0)).rejects.toMatchObject({ status: 422 });
+    await expect(admit(o, 1.5)).rejects.toMatchObject({ status: 422 });
+    expect(await usedBytes(o.orgId)).toBe(0);
+  });
+});

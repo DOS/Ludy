@@ -257,6 +257,31 @@ suite('a series of meetings (#3542)', () => {
     expect((await openItems('lan', current)).items.map((i) => i.title).sort()).toEqual(['Chưa ai nhận', 'Gọi lại khách']);
   });
 
+  it('lists an item whose task the caller cannot read with no status and marked hidden, never as open (#7448)', async () => {
+    const earlier = await meeting('rec', -300, ['lan', 'nam'], 'Giao ban có việc ẩn');
+    const current = await meeting('rec', -10, ['lan', 'nam'], 'Giao ban tiếp');
+    await setSeries('rec', current, earlier);
+    // A done task in a private project that neither the recorder nor the readers are part of: row security hides it from them.
+    const project = (await sqlAdmin<{ id: string }>(`INSERT INTO ludy_projects.project (org_id, name, visibility, owner_user_id, created_by) VALUES ($1, 'Dự án riêng của chuỗi', 'private', $2, $2) RETURNING id`, [orgId, users.owner])).rows[0]?.id;
+    const taskId = randomUUID();
+    await sqlAdmin(`INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status) VALUES ($1, $2, 'Việc ẩn đã xong', 'human', 'system', 'done')`, [orgId, taskId]);
+    await sqlAdmin(`INSERT INTO ludy_projects.project_task (org_id, project_id, task_id, added_by) VALUES ($1, $2, $3, $4)`, [orgId, project, taskId, users.owner]);
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds) VALUES ($1, $2, $3, 'Việc ẩn', 'Lan', $4, 'thứ sáu', 'published', 'accepted', $5, false, 10)`,
+      [orgId, randomUUID(), earlier, users.lan, taskId],
+    );
+    await item(earlier, 'Việc thường', { task: 'todo' });
+    for (const who of ['rec', 'lan']) {
+      const out = await openItems(who, current);
+      const hidden = out.items.find((i) => i.title === 'Việc ẩn');
+      expect(hidden, who).toMatchObject({ assigned: true, taskStatus: null, due: null, taskHidden: true });
+      expect(out.items.find((i) => i.title === 'Việc thường'), who).toMatchObject({ taskStatus: 'todo' });
+      expect(out.items.find((i) => i.title === 'Việc thường')?.taskHidden, who).toBeUndefined();
+      expect(out.items).toHaveLength(2);
+      expect(out.cut).toBeUndefined();
+    }
+  });
+
   it('shows a reader of the new meeting who did not read the old one nothing of it: no items and not even its title', async () => {
     const earlier = await meeting('rec', -300, ['lan'], 'Cuộc họp riêng tư tuần trước');
     const current = await meeting('rec', -10, ['lan', 'nam'], 'Giao ban tuần này');
@@ -305,9 +330,9 @@ suite('a series of meetings (#3542)', () => {
     await item(earlier, 'Việc không ghế', { task: 'todo' });
     const out = (await openItems('lan', current)).items;
     const by = (title: string) => out.find((i) => i.title === title);
-    expect(by('Việc đã giao lại')).toMatchObject({ whoUserId: users.nam, assigneeSeat: 'Ghế thử A' });
-    expect(by('Việc ghế trống')).toMatchObject({ whoUserId: users.lan, assigneeSeat: 'Ghế thử B' });
-    expect(by('Việc không ghế')).toMatchObject({ whoUserId: users.lan, assigneeSeat: null });
+    expect(by('Việc đã giao lại')).toMatchObject({ whoUserId: users.nam, assigneeSeat: 'Ghế thử A', whoMoved: true });
+    expect(by('Việc ghế trống')).toMatchObject({ whoUserId: users.lan, assigneeSeat: 'Ghế thử B', whoMoved: false });
+    expect(by('Việc không ghế')).toMatchObject({ whoUserId: users.lan, assigneeSeat: null, whoMoved: false });
   });
 
   it('does not list the items of a previous meeting whose text period has ended', async () => {
@@ -317,5 +342,52 @@ suite('a series of meetings (#3542)', () => {
     await item(earlier, 'Việc cũ', { task: 'todo' });
     await sqlAdmin('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE id = $1', [earlier]);
     expect(await openItems('lan', current)).toEqual({ meetingId: current, inSeries: true, previous: null, items: [] });
+  });
+
+  // #7447: a series id is the hash of the provider and the recurring event id, with no org in it, so one person who connects the same recurring event in two orgs gets the same series id in both. Only the
+  // org filters of the reads keep the orgs apart; this pins that the open items of one org never name a meeting, an item or a count of the other.
+  it('keeps two orgs apart when they hold the same series id: each sees only its own previous meeting and its own items', async () => {
+    const other = (await createOrg(runtime, asUser('owner'), 'Công ty Chuỗi khác')).orgId;
+    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [other, users.lan]);
+    const series = randomUUID();
+    // A meeting of the series in `org`, started `startMinutes` from now, read by Lan, with one published open item (accepted, so its task is open).
+    const inOrg = async (org: string, recorder: string, startMinutes: number, title: string, itemTitle: string | null): Promise<string> => {
+      const id = randomUUID();
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date, series_id)
+         VALUES ($1, $2, $6, 'vi', $4, $5, 3600, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365, $7)`,
+        [org, id, users[recorder], iso(startMinutes), iso(startMinutes + 60), title, series],
+      );
+      await sqlAdmin('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [org, randomUUID(), id, users.lan]);
+      if (itemTitle !== null) {
+        const taskId = randomUUID();
+        await sqlAdmin(`INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status) VALUES ($1, $2, $3, 'human', 'system', 'todo')`, [org, taskId, itemTitle]);
+        await sqlAdmin(
+          `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds)
+           VALUES ($1, $2, $3, $4, 'Lan', $5, 'thứ sáu', 'published', 'accepted', $6, false, 10)`,
+          [org, randomUUID(), id, itemTitle, users.lan, taskId],
+        );
+      }
+      return id;
+    };
+    const openIn = (org: string, meetingId: string) => runtime.query<SeriesOpenItems>('meetings.series.open_items', { meetingId }, { actor: asUser('lan'), orgId: org });
+    // Org A's previous meeting is LATER than org B's: a read that crossed orgs would pick it for B.
+    const aPrev = await inOrg(orgId, 'rec', -60, 'Họp bên A', 'Việc bên A');
+    const aNow = await inOrg(orgId, 'rec', -10, 'Họp bên A hiện tại', null);
+    const bPrev = await inOrg(other, 'owner', -300, 'Họp bên B', 'Việc bên B');
+    const bNow = await inOrg(other, 'owner', -10, 'Họp bên B hiện tại', null);
+    const a = await openIn(orgId, aNow);
+    const b = await openIn(other, bNow);
+    expect(a.previous?.meetingId).toBe(aPrev);
+    expect(a.items.map((i) => i.title)).toEqual(['Việc bên A']);
+    expect(JSON.stringify(a)).not.toMatch(/bên B/);
+    expect(b.previous?.meetingId).toBe(bPrev);
+    expect(b.items.map((i) => i.title)).toEqual(['Việc bên B']);
+    expect(JSON.stringify(b)).not.toMatch(/bên A/);
+    // An org whose own series has no earlier meeting gets nothing, though the other org holds one under the same id.
+    const lonely = await inOrg(orgId, 'rec', -5, 'Họp bên A sau này', null);
+    await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, aPrev]);
+    await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, aNow]);
+    expect(await openIn(orgId, lonely)).toEqual({ meetingId: lonely, inSeries: true, previous: null, items: [] });
   });
 });

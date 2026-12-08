@@ -612,6 +612,7 @@ test.describe('eSign Slice 7c E2E', () => {
     await expect(matchedRow).toBeVisible();
 
     // 4. Slice 7c-5 (quarterly AuditDossierDialog ZIP): verify quarter filtering, AI-off Vy notice, and bundle ZIP.
+    await page.getByTestId('sign-tools-menu-btn').click();
     await page.getByTestId('sign-open-audit-dossier-btn').click();
     const dossierDialog = page.getByTestId('sign-audit-dossier-dialog');
     await expect(dossierDialog).toBeVisible();

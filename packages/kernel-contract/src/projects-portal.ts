@@ -428,11 +428,16 @@ export const zProjectPortalUpdateSaveDraftInput = z.strictObject({
   title: zProjectPortalUpdateTitle,
   bodyMd: zProjectPortalUpdateBodyMd,
   aiAssisted: z.boolean().default(false),
+  // The meeting a new draft is made from (the meeting card sets it): the draft's text goes with that meeting while it is still a draft (#7196). Ignored when updateId is set; a draft made by hand has none.
+  sourceMeetingId: zId.optional(),
 });
 export type ProjectPortalUpdateSaveDraftInput = z.input<typeof zProjectPortalUpdateSaveDraftInput>;
 
 export const zProjectPortalUpdatePublishInput = z.strictObject({
   updateId: zId,
+  // The `updatedAt` of the draft as the person saw it when they chose to publish (#7195): a draft edited since is refused (PORTAL_UPDATE_STALE) so text nobody opened is never made public.
+  // The portal panel always sends it. It is optional only because the invariant suite (a protected path) still publishes with `{ updateId }`; making it required waits for a two-step change of that test.
+  expectedUpdatedAt: z.string().min(1).max(40).optional(),
 });
 export type ProjectPortalUpdatePublishInput = z.infer<typeof zProjectPortalUpdatePublishInput>;
 

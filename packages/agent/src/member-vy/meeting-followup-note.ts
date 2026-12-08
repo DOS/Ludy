@@ -10,9 +10,12 @@ import {
   hasPromptMarkupLeak,
   hasStealthControls,
   hasUngroundedMoneyOrScaleWords,
+  numberWordsIn,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
-import { figuresIn, hasBareLink, sameFigure } from './meeting-ask.ts';
+import { figuresIn, hasBareLink, quotedPhrases, sameFigure, squashSpaces, type Figure } from './meeting-ask.ts';
+import { followupNoteAddsName, followupNoteFlipsNegation } from './meeting-followup-note-checks.ts';
+import { claimsGrounded } from './meeting-grounding.ts';
 import { numbersIn } from './meeting-summary.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -342,12 +345,122 @@ export function assertGroundedPlainText(body: string, source: string): void {
   }
 }
 
+// What a note may say beyond the figures and dates that exist somewhere in the facts (#7188): a figure or a date of the note must come from the line of the facts it speaks about (an item), not from
+// two different items, and the owner of that line must not be swapped. The facts are the lines of the minutes: the summary's and the decisions' sentences, and each item (title, who, when).
+interface FactsLine {
+  days: Day[];
+  figures: Figure[];
+  // The line as written (squashed, for the phrases a note quotes) and the numbers it says in words (#7262).
+  text: string;
+  spoken: Set<string>;
+  // The words of the item's owner; null for a summary or decision line.
+  who: Set<string> | null;
+}
+const sentencesOfText = (text: string): string[] =>
+  text
+    .split(/(?<=[.!?。])\s+|\n+/u)
+    .map((part) => part.trim())
+    .filter((part) => part !== '');
+const CLAUSE_SPLIT = /(?<=[.!?。])\s+|\n+|;\s*|,\s+|\s(?:và|and)\s/giu;
+const wordsLower = (text: string): string[] => text.normalize('NFC').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => [...w].length >= 2);
+const sameDay = (claimed: Day, held: Day): boolean => held.m === claimed.m && held.d === claimed.d && (claimed.y === null || held.y === claimed.y);
+
+// How a person is addressed, not who they are ("Anh Nam", "Chị Lan", "Mr Smith"): the owner of an item is told apart by the given name, so "chị gửi báo giá" in a clause that carries Nam's figure does not read as
+// naming Lan, whose owner field says "Chị Lan" (#7248). An owner field of honorifics only has no words and says nothing, as for an empty one.
+const HONORIFICS = new Set(['anh', 'chị', 'em', 'ông', 'bà', 'cô', 'chú', 'bác', 'cậu', 'dì', 'thầy', 'bạn', 'mr', 'mrs', 'ms', 'miss', 'dr']);
+const ownerWords = (who: string): string[] => wordsLower(who).filter((word) => !HONORIFICS.has(word));
+
+function factsLines(facts: FollowupNoteFacts): FactsLine[] {
+  const line = (text: string, who: string | null): FactsLine => ({ days: daysIn(text), figures: figuresIn(withoutDays(text)), text: squashSpaces(text), spoken: new Set(numberWordsIn(text)), who: who === null ? null : new Set(ownerWords(who)) });
+  return [
+    ...sentencesOfText(facts.summary).map((t) => line(t, null)),
+    ...facts.decisions.flatMap(sentencesOfText).map((t) => line(t, null)),
+    ...facts.items.map((item) => line([item.title, item.who, item.when].join(' '), item.who)),
+  ];
+}
+
+/**
+ * Whether a clause of the note takes its figures and dates from two different action items, or from one item while naming the owner of another: "Lan gửi báo giá 15.000.000 đ trước 25/12" when the
+ * 15.000.000 is Nam's item and the 25/12 is Lan's. Every value exists in the facts, so the set check of assertGroundedPlainText passes it; the customer reads the wrong owner or the wrong deadline.
+ * A clause is read between commas, "và"/"and" and sentence ends; one that draws on no item (the summary and the decisions only) is left to the other checks, and so is a clause no line can hold
+ * together when it holds no figure or date of an item. A quotation or a number in words is tied to the item that holds it the same way (by sentence, no figure needed).
+ */
+export function noteMixesLines(facts: FollowupNoteFacts, body: string): boolean {
+  const lines = factsLines(facts);
+  const itemLines = lines.filter((l) => l.who !== null);
+  for (const raw of body.split(CLAUSE_SPLIT)) {
+    const clause = raw.trim();
+    if (clause === '') continue;
+    const days = daysIn(clause);
+    const figures = figuresIn(withoutDays(clause));
+    if (days.length + figures.length === 0) continue;
+    const touchesItem = itemLines.some((l) => days.some((d) => l.days.some((k) => sameDay(d, k))) || figures.some((f) => l.figures.some((k) => sameFigure(k, f))));
+    if (!touchesItem) continue;
+    const holders = lines.filter((l) => days.every((d) => l.days.some((k) => sameDay(d, k))) && figures.every((f) => l.figures.some((k) => sameFigure(k, f))));
+    if (holders.length === 0) return true;
+    // Held by a summary or decision line too: the item's owner is not in question.
+    if (holders.some((l) => l.who === null)) continue;
+    if (everyOwnerSwapped(holders, itemLines, new Set(wordsLower(clause)))) return true;
+  }
+  // A quotation or a number in words has no figure or date to tie it to an item, so it is tied by what it says (#7262): "Lan nói "giá rất tốt"" when the quote is in Nam's item reads as Lan's. Read by sentence,
+  // since a quotation may hold a comma.
+  for (const sentence of sentencesOfText(body)) {
+    const quotes = quotedPhrases(sentence).map(squashSpaces).filter((phrase) => phrase !== '');
+    const spoken = numberWordsIn(sentence);
+    if (quotes.length + spoken.length === 0) continue;
+    const holders = lines.filter((l) => quotes.every((phrase) => l.text.includes(phrase)) && spoken.every((word) => l.spoken.has(word)));
+    // Held by nothing (the set checks have it), or by a summary or decision line too: the item's owner is not in question.
+    if (holders.length === 0 || holders.some((l) => l.who === null)) continue;
+    if (everyOwnerSwapped(holders, itemLines, new Set(wordsLower(sentence)))) return true;
+  }
+  return false;
+}
+
+// Whether the words of a clause name the owner of another item and none of the owner of any line that holds what the clause says: the customer would read the claim under the wrong name.
+function everyOwnerSwapped(holders: readonly FactsLine[], itemLines: readonly FactsLine[], said: ReadonlySet<string>): boolean {
+  return holders.every((l) => {
+    const own = l.who as Set<string>;
+    if (own.size === 0 || [...own].some((w) => said.has(w))) return false;
+    return itemLines.some((other) => other !== l && [...(other.who as Set<string>)].some((w) => !own.has(w) && said.has(w)));
+  });
+}
+
+// "hôm nay" and "today" in a note are the day of the meeting, which the note is written after; they promise nothing, so they are not read as a day word the facts must hold.
+const MEETING_DAY_WORDS = /(?<![\p{L}\p{N}])(?:hôm nay|hom nay|today)(?![\p{L}\p{N}])/giu;
+
+// A note in English from facts whose item "when" is Vietnamese ("thứ sáu") says "Friday": the two are one day. Both texts are read with the English weekdays and the common relative days written the
+// Vietnamese way, so the day-word check compares days, not languages.
+const EN_DAY_WORDS: ReadonlyArray<readonly [string, string]> = [
+  ['monday', 'thứ hai'],
+  ['tuesday', 'thứ ba'],
+  ['wednesday', 'thứ tư'],
+  ['thursday', 'thứ năm'],
+  ['friday', 'thứ sáu'],
+  ['saturday', 'thứ bảy'],
+  ['sunday', 'chủ nhật'],
+  ['tomorrow', 'ngày mai'],
+  ['yesterday', 'hôm qua'],
+  ['next week', 'tuần sau'],
+  ['last week', 'tuần trước'],
+  ['this week', 'tuần này'],
+  ['next month', 'tháng sau'],
+  ['last month', 'tháng trước'],
+  ['this month', 'tháng này'],
+];
+const EN_DAY_WORDS_RE = EN_DAY_WORDS.map(([en, vi]) => [new RegExp(`(?<![\\p{L}\\p{N}])${en.replace(' ', '\\s+')}(?![\\p{L}\\p{N}])`, 'giu'), vi] as const);
+function unifyDayWords(text: string): string {
+  let out = text;
+  for (const [re, vi] of EN_DAY_WORDS_RE) out = out.replace(re, vi);
+  return out;
+}
+
 /**
  * Deterministic post-checks for a model-generated personal note.
  * Rejects unparsable/empty/overlong output, any link/email/phone/8+-digit contact detail,
- * any currency sign absent from source facts, and any figure or date not grounded in source facts.
+ * any currency sign absent from source facts, any figure or date not grounded in source facts, a capitalised name that neither the facts nor `names` (the organization's name) hold, and a negation
+ * of the facts turned around (#7187).
  */
-export function checkFollowupPersonalNote(raw: string, facts: FollowupNoteFacts): MeetingFollowupNoteAnswer {
+export function checkFollowupPersonalNote(raw: string, facts: FollowupNoteFacts, names: readonly string[] = []): MeetingFollowupNoteAnswer {
   const parsed = jsonObject(raw);
   if (typeof parsed.body !== 'string') throw new FollowupNoteError('FOLLOWUP_NOTE_UNPARSABLE');
   if (hasStealthControls(parsed.body) || hasPromptMarkupLeak(parsed.body)) {
@@ -358,7 +471,12 @@ export function checkFollowupPersonalNote(raw: string, facts: FollowupNoteFacts)
   if (body === '' || length < FOLLOWUP_NOTE_LIMITS.bodyMinChars) throw new FollowupNoteError('FOLLOWUP_NOTE_EMPTY');
   if (length > FOLLOWUP_NOTE_LIMITS.bodyMaxChars) throw new FollowupNoteError('FOLLOWUP_NOTE_REFUSED');
 
-  assertGroundedPlainText(body, sourceTextOf(facts));
+  const source = sourceTextOf(facts);
+  assertGroundedPlainText(body, source);
+  // One note goes to every recipient and the model is given none: a greeting that names someone, or a clause that says the opposite of the minutes, is refused (#7187).
+  if (followupNoteAddsName(source, body, names) || followupNoteFlipsNegation(source, body)) throw new FollowupNoteError('FOLLOWUP_NOTE_REFUSED');
+  // Beyond the set of figures and dates (#7188): each figure and date of a clause comes from one item with its owner, and a quotation, a number in words and a weekday or relative day are the facts' own.
+  if (noteMixesLines(facts, body) || !claimsGrounded(unifyDayWords(body.replace(MEETING_DAY_WORDS, ' ')), unifyDayWords(source))) throw new FollowupNoteError('FOLLOWUP_NOTE_REFUSED');
 
   const counts = countNoteParts(body);
   return { body, paragraphs: counts.paragraphs, bullets: counts.bullets, dropped: 0 };
@@ -372,7 +490,7 @@ function buildSystemInstruction(language: 'vi' | 'en', nonce: string): string {
   return [
     'You are the meeting recorder\'s personal assistant Vy. You write a warm, concise personal follow-up email note after a meeting, which the recorder will review and edit before sending.',
     `Write in ${LANGUAGE[language]}.`,
-    'Write like a real person sending a thoughtful note (not a dry minutes dump): start with a warm greeting and thank-you paragraph highlighting key takeaways, include concise "- " bullet points for agreed points, decisions, or next steps when present, and end with a brief warm closing inviting a reply.',
+    'Write like a real person sending a thoughtful note (not a dry minutes dump): start with a warm greeting that names nobody (one note goes to every recipient; name a person only when the facts name them) and a thank-you paragraph highlighting key takeaways, include concise "- " bullet points for agreed points, decisions, or next steps when present, and end with a brief warm closing inviting a reply.',
     'Write plain text only: no markdown headings (#), no bold/italic markers (** or *), no HTML, no emoji spam, and no signature block with contact info.',
     'STRICT GROUNDING RULES: Only state facts, names, numbers, amounts, and dates explicitly present in the provided summary, decisions, and action items. Copy every figure, amount, and date in its exact form without inventing, rounding, summing, or estimating. Do not use numbered lists (1., 2.) unless those numbers are in the facts; use "- " for bullets.',
     'NEVER write any URL, website domain, email address, phone number, or 8+-digit number. NEVER write the organization name if it contains numbers or links.',
@@ -427,6 +545,6 @@ export async function draftFollowupPersonalNote(input: MeetingFollowupNoteInput,
     },
     ports,
   );
-  const answer = checkFollowupPersonalNote(revealPrivateText(out.text), input.facts);
+  const answer = checkFollowupPersonalNote(revealPrivateText(out.text), input.facts, [input.orgName]);
   return { answer, usage: out.usage };
 }

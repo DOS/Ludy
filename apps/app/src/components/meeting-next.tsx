@@ -26,6 +26,11 @@ function toMinute(value: string): number | null {
   return Math.min(minute, 24 * 60 - NEXT_MEETING_STEP);
 }
 
+// The agenda as text for an invite the recorder sends themselves: the block's title, the day and time, and the still-open items. Copied, never stored or sent by Ludy.
+export function nextMeetingAgendaText(input: { title: string; dayText: string; minute: number; agendaTitle: string; agenda: readonly string[] }): string {
+  return [input.title, `${input.dayText} ${toTime(input.minute)}`, '', ...(input.agenda.length > 0 ? [input.agendaTitle, ...input.agenda.map((a) => `- ${a}`)] : [])].join('\n');
+}
+
 export function MeetingNextMeeting({ meetingId }: { meetingId: string }) {
   const status = useQuery({ ...orpc.meetings.next.status.queryOptions({ input: { meetingId } }), ...FRESH });
   if (!status.data || status.data.candidates.length === 0) return null;
@@ -61,12 +66,11 @@ function NextMeetingCard({ meetingId, status, refresh }: { meetingId: string; st
     },
   });
 
-  // The agenda as text for an invite the recorder sends themselves: the block's title, the day and time, and the still-open items. Copied, never stored or sent by Ludy.
-  const agendaText = (): string =>
-    [status.title, `${dayText(day)} ${toTime(minute ?? 0)}`, '', ...(status.agenda.length > 0 ? [t('agendaTitle'), ...status.agenda.map((a) => `- ${a}`)] : [])].join('\n');
   const copy = async () => {
+    // A time that is not valid has no text to copy (the button is off then): never a made-up midnight.
+    if (minute === null) return;
     try {
-      await navigator.clipboard.writeText(agendaText());
+      await navigator.clipboard.writeText(nextMeetingAgendaText({ title: status.title, dayText: dayText(day), minute, agendaTitle: t('agendaTitle'), agenda: status.agenda }));
       setCopied('ok');
     } catch {
       setCopied('failed');
@@ -175,7 +179,7 @@ function NextMeetingCard({ meetingId, status, refresh }: { meetingId: string; st
         <Button size="sm" className="max-md:min-h-11" loading={add.isPending} disabled={blocked} aria-describedby={blocked ? ids.why : undefined} onClick={() => add.mutate()} data-testid="next-add">
           {t('add')}
         </Button>
-        <Button size="sm" variant="outline" className="max-md:min-h-11" onClick={() => void copy()} data-testid="next-copy">
+        <Button size="sm" variant="outline" className="max-md:min-h-11" disabled={blocked} aria-describedby={blocked ? ids.why : undefined} onClick={() => void copy()} data-testid="next-copy">
           {t('copy')}
         </Button>
       </div>

@@ -123,6 +123,23 @@ describe('labelsInUse', () => {
   });
 });
 
+describe('checkLabelSuggestions: a name the title and the labels do not hold (#7386)', () => {
+  const SOURCES = ['Báo giá cho Hoa Sen', 'Khách Hoa Sen', 'Họp tuần'];
+
+  it('drops a capitalised suggestion with a word the title and the labels do not hold, and keeps the ones they do', () => {
+    const answer = { labels: ['Khách Nguyễn Văn Nam', 'Khách Hoa Sen', 'Họp Tuần', 'Dự án Website', 'Hợp đồng'] };
+    const out = checkLabelSuggestions(json(answer), [], RULES, SOURCES);
+    expect(out.labels).toEqual(['Khách Hoa Sen', 'Họp Tuần', 'Hợp đồng']);
+    expect(out.dropped).toBe(2);
+    // The word of a source in another case is the same word, and a title that holds it lets it pass.
+    expect(checkLabelSuggestions(json({ labels: ['Dự án Website'] }), [], RULES, [...SOURCES, 'Làm website mới']).labels).toEqual(['Dự án Website']);
+  });
+
+  it('judges only a suggestion given sources: with none, a capitalised phrase is kept as it was', () => {
+    expect(checkLabelSuggestions(json({ labels: ['Khách Nguyễn Văn Nam'] }), [], RULES).labels).toEqual(['Khách Nguyễn Văn Nam']);
+  });
+});
+
 describe('suggestMeetingLabels', () => {
   it('asks once under its own meter key with the title and the labels as JSON between random tags, and returns plain labels', async () => {
     const fake = fakeModel(json({ labels: ['Khách Hoa Sen', 'Họp tuần'] }));
@@ -140,6 +157,12 @@ describe('suggestMeetingLabels', () => {
     expect(out.usage).toEqual({ inputTokens: 80, outputTokens: 20 });
     const en = await suggestMeetingLabels({ title: 'Pricing', language: 'en', existing: [], readable: [], rules: RULES }, bindPorts(A, fakeModel(json({ labels: ['Pricing'] })).ports));
     expect(en.answer.labels).toEqual(['Pricing']);
+  });
+
+  it('drops a suggested label that names a person the title and the labels do not, and keeps the faithful one beside it (#7386)', async () => {
+    const fake = fakeModel(json({ labels: ['Khách Nguyễn Văn Nam', 'Khách Hoa Sen'] }));
+    const out = await suggestMeetingLabels({ title: 'Báo giá cho Hoa Sen', language: 'vi', existing: [], readable: ['Khách Hoa Sen'], rules: RULES }, bindPorts(A, fake.ports));
+    expect(out.answer).toEqual({ labels: ['Khách Hoa Sen'], dropped: 1 });
   });
 
   it('refuses a meeting that has no room, before any call', async () => {

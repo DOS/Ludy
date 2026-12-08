@@ -11,17 +11,18 @@ import {
   hasObfuscatedContactOrLink,
   hasPromptMarkupLeak,
   hasStealthControls,
-  hasUngroundedMoneyOrScaleWords,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText, type PrivateText } from '../private-text.ts';
 import { glossaryData, glossaryTerms, spellGlossary, termsInSource, writesTerm } from './glossary.ts';
-import { KNOWN_WORDS, addsName, midSentenceCapitals, norm, trimEdges, wordsOf } from './added-names.ts';
-import { datesOrWeekdaysDiffer } from './meeting-translation-dates.ts';
+import { KNOWN_WORDS, addsName, midSentenceCapitals, norm, trimEdges, wordsOf } from '../added-names.ts';
+import { datesOrWeekdaysDiffer } from '../meeting-translation-dates.ts';
 import { numbersIn } from './meeting-summary.ts';
 import { ECHO_OUTPUT_TOKENS, echoLengths, echoMatches } from './meeting-translation-echo.ts';
 import { refuseMoved } from './meeting-translation-order.ts';
 import { amountsDisagree } from './translation-amounts.ts';
-import { negationFlipped } from './translation-negation.ts';
+import { decimalMoved } from './translation-decimals.ts';
+import { moneyWordsUngrounded } from './translation-scale-words.ts';
+import { negationFlipped } from '../translation-negation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 
@@ -67,7 +68,7 @@ export interface MeetingTranslationInput {
 // What code found about a segment. A refusal keeps no text of the model (the original shows, with a fixed word); a warning keeps the text with a mark.
 export const TRANSLATION_STATES = ['ok', 'warn', 'refused'] as const;
 export type TranslationState = (typeof TRANSLATION_STATES)[number];
-export const TRANSLATION_CODES = ['MISSING', 'EMPTY', 'TOO_LONG', 'UNCHANGED', 'INVENTED_NUMBER', 'CONTACT_ADDED', 'NUMBER_DROPPED', 'NAME_ADDED', 'NEGATION_CHANGED'] as const;
+export const TRANSLATION_CODES = ['MISSING', 'EMPTY', 'TOO_LONG', 'UNCHANGED', 'INVENTED_NUMBER', 'CONTACT_ADDED', 'NUMBER_DROPPED', 'NAME_ADDED', 'NEGATION_CHANGED', 'DATE_CHANGED'] as const;
 export type TranslationCode = (typeof TRANSLATION_CODES)[number];
 export interface TranslatedSegment {
   key: string;
@@ -266,7 +267,7 @@ const carriesExactTerm = (text: string, term: string): boolean =>
 
 /**
  * What code says about one translated segment against its original. Refused (the original shows, the model's text is dropped): nothing came back, an empty text, one over its
- * length, the original unchanged, a digit run the original does not hold, a link, address or phone number the original does not hold, a negation the translation dropped or added. Warned (the text shows with a mark): a digit
+ * length, the original unchanged, a digit run the original does not hold, a decimal figure whose point moved, a link, address or phone number the original does not hold, a negation the translation dropped or added. Warned (the text shows with a mark): a digit
  * run of the original is gone, or a capitalised word in the middle of a sentence that neither the original nor the fixed list holds.
  */
 export function checkSegment(source: TranslationSegmentInput, answered: string | null, to?: TranslationTarget, glossary: readonly string[] = []): TranslatedSegment {
@@ -288,16 +289,19 @@ export function checkSegment(source: TranslationSegmentInput, answered: string |
   if (translated.some((token) => !held(token, original))) return refuse('INVENTED_NUMBER');
   // The digits may match while the sum does not ("2 triệu" as "2 billion", "1,5 tỷ" as "15 billion", dong as dollars): the amounts are read as values and compared (#7153).
   if (amountsDisagree(source.text, text)) return refuse('INVENTED_NUMBER');
+  // The decimal point of a short figure dropped or moved ("2,5 phần trăm" as "25 percent"): the digits match and the value is ten times off (#7176).
+  if (decimalMoved(source.text, text)) return refuse('INVENTED_NUMBER');
   const known = contactsIn(source.text);
   for (const contact of contactsIn(text)) if (!known.has(contact)) return refuse('CONTACT_ADDED');
   if (hasObfuscatedContactOrLink(text, [source.text])) return refuse('CONTACT_ADDED');
   if (hasAutonomousActionDirective(text)) return refuse('CONTACT_ADDED');
-  if (!hasUngroundedMoneyOrScaleWords(source.text) && hasUngroundedMoneyOrScaleWords(text)) return refuse('INVENTED_NUMBER');
+  // A written money or scale phrase the source does not ground, in either language ("percent" grounds "phần trăm", #7206).
+  if (moneyWordsUngrounded(source.text, text)) return refuse('INVENTED_NUMBER');
   // A negation dropped or added ("chưa đồng ý" as "agreed"): a heuristic for vi and en, which says nothing when it cannot tell. A Chinese, Japanese or Korean target is not read.
   if (!cjk && negationFlipped(source.text, text)) return refuse('NEGATION_CHANGED');
   const codes: TranslationCode[] = [];
   if (original.some((token) => !held(token, translated, true))) codes.push('NUMBER_DROPPED');
-  if (!codes.includes('NUMBER_DROPPED') && datesOrWeekdaysDiffer(source.text, text)) codes.push('NUMBER_DROPPED'); // a date read in another order or another weekday (#7157): the same mark
+  if (!codes.includes('NUMBER_DROPPED') && datesOrWeekdaysDiffer(source.text, text)) codes.push('DATE_CHANGED'); // a date read in another order or another weekday (#7157): its own mark (#7167); NUMBER_DROPPED stays what rows stored before it say
   if (!cjk) {
     // Read as prose with the marks folded and the fixed list gated by the source (#7156): a sentence that opens with a given name, a place or day word the source never spoke of, and a name the model
     // spelled with other tone marks than the source all show the mark; a capitalised first word that is only a word does not.

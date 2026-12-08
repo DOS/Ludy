@@ -296,6 +296,7 @@ export const zFollowupWordingAsk = zMeetingRef.extend({
   versionLanguage: zMeetingLanguage.optional(),
   hint: z.string().trim().max(FOLLOWUP_HINT_MAX).optional(),
 });
+export type FollowupWordingAsk = z.infer<typeof zFollowupWordingAsk>;
 export const zFollowupWording = z.strictObject({
   ai: z.enum(FOLLOWUP_AI_STATES),
   words: z.strictObject({ lead: z.string(), closing: z.string() }).nullable(),
@@ -374,7 +375,13 @@ export const zFollowupSent = z.strictObject({
 });
 export type FollowupSent = z.infer<typeof zFollowupSent>;
 
-// The merge data of one queued mail (mail_message.payload), validated at the send and again by the worker's template:
+// The action items a mail carried, as they stood when it went out (#7191): the item and a fingerprint of its words. A customer's reply is judged only against an item whose words still are
+// what the mail said (an edit after the send changes the fingerprint), so an old OK is never read as an OK to the new text. Optional so a mail queued before this field keeps validating.
+export const FOLLOWUP_STAMP_MAX = 50;
+const zFollowupStamp = z.array(z.strictObject({ id: zId, fp: z.string().regex(/^[0-9a-f]{32}$/) })).max(FOLLOWUP_STAMP_MAX);
+export type FollowupStamp = z.infer<typeof zFollowupStamp>;
+
+// The merge data of one queued mail (mail_message.payload), validated strictly at the send and read again by the worker's template (tolerantly, see zFollowupMailRead below):
 // keeps structured payloads 100% backward-compatible for any already-queued mail rows, and supports personal_note payloads.
 const zFollowupStructuredMail = z.strictObject({
   style: z.literal('structured').optional(),
@@ -385,6 +392,7 @@ const zFollowupStructuredMail = z.strictObject({
   lead: z.string().max(FOLLOWUP_LEAD_MAX),
   closing: z.string().max(FOLLOWUP_CLOSING_MAX),
   facts: zFollowupFacts,
+  stamp: zFollowupStamp.optional(),
 });
 const zFollowupPersonalNoteMail = z.strictObject({
   style: z.literal('personal_note'),
@@ -392,9 +400,17 @@ const zFollowupPersonalNoteMail = z.strictObject({
   org: z.string().max(200),
   batch: zId,
   body: z.string().min(1).max(FOLLOWUP_NOTE_MAX),
+  stamp: zFollowupStamp.optional(),
 });
 export const zFollowupMail = z.union([zFollowupStructuredMail, zFollowupPersonalNoteMail]);
 export type FollowupMail = z.infer<typeof zFollowupMail>;
+// The same merge data as the WORKER reads it (#7251): a key it does not know is dropped, not refused, while every key it knows is still required and typed as above. The writers keep the strict schema (a send
+// refuses unknown fields, so nothing unchecked is ever stored); a rolling deploy can have a worker still on the old contract meet a payload the new kernel wrote with a new optional key, and a strict read would
+// fail that mail for good (TEMPLATE_DATA is final). Built from the strict schemas' own shapes, so the two cannot drift: a payload missing a key, with a wrong type, or too long still fails, and an unknown key is never rendered.
+export const zFollowupMailRead = z.union([
+  z.object({ ...zFollowupStructuredMail.shape, facts: z.object({ ...zFollowupFacts.shape, items: z.array(z.object(zFollowupItem.shape)) }) }),
+  z.object(zFollowupPersonalNoteMail.shape),
+]);
 export type FollowupStructuredMail = z.infer<typeof zFollowupStructuredMail>;
 export type FollowupPersonalNoteMail = z.infer<typeof zFollowupPersonalNoteMail>;
 

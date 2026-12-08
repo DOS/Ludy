@@ -2,14 +2,19 @@
 // The recorder's Vy listing what one meeting left open (#4768, ADR-0049 stage A): the questions that were asked and not answered, and the topics where a decision was raised and not taken, each with the second of
 // the transcript line it rests on. The model is asked once, through the member-Vy ports, and what it answers is only a proposal: the checks below are code, not the model, and they decide what survives. What code
 // can check is the citation and the text: a point is dropped, never repaired or moved, when its kind is not a question or a decision, its second is not the whole start second of a real transcript line, its text is empty
-// after cleaning, longer than 200 characters, carries a link, an email address, a phone number, a run of 8 or more digits or a figure the cited line does not say, or repeats an earlier point of its kind. Whether a question
+// after cleaning, longer than 200 characters, carries a link, an email address, a phone number, a run of 8 or more digits or a figure the cited line does not say, names a person the cited line does not name,
+// says a number in words or a weekday or relative date the cited line does not say (#7377, #7378), or repeats an earlier point of its kind. Whether a question
 // really went unanswered is the model's reading and is not something code can prove: the recorder reads the cited line, and the wording of the list says "chưa thấy trả lời" (not heard answered), never that nobody answered.
 // The answer has no field for a person, tone or judgment. Nothing here reads a database, names a table or command, or persists anything (the boundary test pins that); the lines go back to the recorder's browser as plain
 // text and are not stored.
 import { hasAutonomousActionDirective, hasObfuscatedContactOrLink, hasPromptMarkupLeak, hasUngroundedMoneyOrScaleWords } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { foldTitleText } from './meeting-chapters.ts';
+import { nameGuard } from '../added-names.ts';
+import { swappedDateGuard } from '../meeting-translation-dates.ts';
+import { swappedAmountGuard } from './translation-amounts.ts';
 import type { BoundPorts } from './ports.ts';
+import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
 
@@ -61,6 +66,9 @@ export interface MeetingOpenPointsResult {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const wholeSecond = (seconds: number): number => Math.max(0, Math.floor(seconds));
+// Whether a point names a person, says a number in words or says a weekday or relative date that the line it cites does not say (#7377, #7378). The names are read as the other Vy cards read them (nameGuard with the
+// marks folded, as meeting-ask does), against the cited line only: the prompt asks for no speaker, so nobody is named unless that line names them.
+const addsUnsaid = (cited: string, text: string): boolean => nameGuard([cited], { prose: true, foldMarks: true })(text) || !numberWordsGrounded(text, cited) || !dayWordsGrounded(text, cited);
 
 function jsonObject(raw: string): unknown {
   const first = raw.indexOf('{');
@@ -89,6 +97,11 @@ export function checkOpenPoints(raw: string, segments: readonly SummarySegment[]
     figuresAt.set(second, figures);
   }
   const transcriptHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n'));
+  // A date with day and month swapped, or a weekday nobody said (#7180): the figures are a set per line, so "5/3" passes when the line says "3/5".
+  const swappedDate = swappedDateGuard(segments.map((s) => s.text).join('\n'));
+  // An amount that keeps the digits of one said at the cited second but changes its scale or currency (#7178): judged against the lines that start at that second.
+  const textAt = new Map<number, string>();
+  for (const s of segments) textAt.set(wholeSecond(s.startSeconds), `${textAt.get(wholeSecond(s.startSeconds)) ?? ''}\n${s.text}`);
   const kept: Record<OpenPointKind, { lines: OpenPointLine[]; seen: Set<string> }> = { question: { lines: [], seen: new Set() }, decision: { lines: [], seen: new Set() } };
   let dropped = 0;
   for (const point of root.points as unknown[]) {
@@ -116,6 +129,9 @@ export function checkOpenPoints(raw: string, segments: readonly SummarySegment[]
       text.includes('@') ||
       /\p{Nd}{8}/u.test(text.normalize('NFKC')) ||
       numbersIn(text).some((n) => !figures.has(n)) ||
+      swappedDate(text) ||
+      swappedAmountGuard(textAt.get(point.second) ?? '')(text) ||
+      addsUnsaid(textAt.get(point.second) ?? '', text) ||
       into.seen.has(key) ||
       into.lines.length >= OPEN_POINT_LIMITS.perKind
     ) {
@@ -141,6 +157,9 @@ const INSTRUCTION = (language: 'vi' | 'en'): string =>
     '"second" is the whole second of the transcript line the point rests on, as a number (for [1:05] it is 65): for a question the line that asks it, for a decision the line that raises it. Write at most 5 questions and at most 5 decisions. If everything was answered and decided, answer {"points":[]}.',
     'Never write who asked, who should answer, how anyone spoke, a tone, a mood or an opinion of a person. Use only numbers, names and dates that appear in the cited line. Never write a link, an email address or a phone number. Add nothing the transcript does not say.',
   ].join('\n');
+
+/** Whether the transcript fits what the model is sent, by the measure the run itself refuses by: the runner asks before it starts a run, so a transcript too long to send leaves no run row and no audio lock (#7382). */
+export const openPointsTranscriptFits = (segments: readonly SummarySegment[]): boolean => new TextEncoder().encode(transcriptLines(segments)).length <= OPEN_POINT_LIMITS.transcriptBytes;
 
 /** One run of the recorder's Vy over a transcript: the model is asked once, the checks above decide what is kept. */
 export async function listOpenPoints(input: MeetingOpenPointsInput, ports: BoundPorts): Promise<MeetingOpenPointsResult> {

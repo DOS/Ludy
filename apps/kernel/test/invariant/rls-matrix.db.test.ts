@@ -57,7 +57,7 @@ const MACHINERY = new Set([
   'ludy_email.opt_in_token',
   // #543 (Email E6): hashed unsubscribe token revocation markers (token_sha256 only): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
   'ludy_email.unsubscribe_revocation',
-  // #7123 / #7126 (Stage 15 HR, Step 0): sealed Telegram/Slack webhook target envelope for HR chat notifications: reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
+  // #7123 / #7126 (Stage 15 HR): sealed Telegram/Slack webhook target envelope for HR chat notifications: reached only by definers, RLS enabled, no login role grant. Its table landed in Stage 15, which removed it from PENDING_TABLES.
   'ludy_hr.chat_channel_target',
   // #5425 (Stage 8D): per-survey HMAC participation marks, anonymous pulse eNPS responses, and per-survey HMAC secrets:
   // reached only by definers with RLS enabled and zero login role grants. Their tables landed in #5425, which removed them from PENDING_TABLES.
@@ -155,20 +155,22 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // #7360 (Marketplace stock write-back, Build 14e-1; Refs #2525): marketplace_stock_listing, marketplace_stock_push_batch, and marketplace_stock_push_item graduated to active RLS checks in Step 1.
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
+  // #7042 (Optional lot and expiry tracking, Build 14d; Refs #2525): ludy_finance.stock_lot graduated to active RLS checks in Step 1.
   'ludy_finance.stock_period_layer',
-  // #7041 (Inter-warehouse transfers, Build 14c, step 0; Refs #2525): transfer header and append-only transfer lines. Lands before their tables.
-  'ludy_finance.stock_transfer',
-  'ludy_finance.stock_transfer_line',
+  // #7041 (Inter-warehouse transfers, Build 14c; Refs #2525): ludy_finance.stock_transfer and ludy_finance.stock_transfer_line graduated to active RLS checks in Step 1.
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
-  // Stage 15 HR (#7123, #7126, Step 0): chat notification channel config, sealed target envelope, delivery log, and member opt-in / PDPL consent link.
-  'ludy_hr.chat_channel',
-  'ludy_hr.chat_channel_target',
-  'ludy_hr.chat_delivery',
-  'ludy_hr.member_chat_link',
+  // Stage 16 HR (#7405, #7406, Step 0): CTV/freelancer contractor directory, 08/CK-TNCN commitments, and payouts.
+  'ludy_hr.contractor',
+  'ludy_hr.contractor_commitment',
+  'ludy_hr.contractor_payout',
+  // Stage 15 HR (#7123, #7126): chat_channel, chat_channel_target, chat_delivery, and member_chat_link are graduated to active RLS checks.
   // Stage 13 HR (#6740, #6741, #6742): all three Stage 13 features (BHXH C12 reconcile #6741, PIT finalization #6742, and 3-step SME performance appraisal #6740) are graduated to active RLS checks.
   // Stage 12 HR (#6670, #6671, #6672, #6673 promoted): #6671 (approval_delegation) landed in 20270504110000 alongside 12A/12C/12D and is covered by active RLS checks.
+  // #7279 (per-call AI ledger, step 0): append-only ai_step rows (ids, counts, cost and fixed codes). Lands before its table.
+  'ludy_kernel.ai_step',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
@@ -180,6 +182,7 @@ const PENDING_TABLES = new Set<string>([
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
+  // #7358 Step 0 -> #7353 (eSign Slice 15a; Refs #3318): ludy_sign.envelope_folder, ludy_sign.envelope_star, and ludy_sign.folder graduated to active RLS checks.
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -243,6 +246,9 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.chat_delivery', () => 'false'], // HR Stage 15 (#7123, #7126): closed to agent and sealed contexts (closed by member_vy_sealed_closed); owner/admin delivery log reads run only in a user context.
   ['ludy_hr.comp_off_entry', () => 'false'], // HR, as above.
   ['ludy_hr.contract_addendum', () => 'false'], // HR, as above.
+  ['ludy_hr.contractor', () => 'false'], // HR Stage 16 (#7405, #7406): closed to agent and sealed contexts (mcp_sealed_closed); owner/admin contractor management runs only in a user context.
+  ['ludy_hr.contractor_commitment', () => 'false'], // HR Stage 16 (#7405, #7406): closed to agent and sealed contexts (mcp_sealed_closed); owner/admin 08/CK-TNCN tracking runs only in a user context.
+  ['ludy_hr.contractor_payout', () => 'false'], // HR Stage 16 (#7405, #7407): closed to agent and sealed contexts (mcp_sealed_closed); owner/admin contractor payouts run only in a user context.
   ['ludy_hr.department', () => 'false'], // HR, as above.
   ['ludy_hr.dependent_request', () => 'false'], // HR, as above.
   ['ludy_hr.employee_asset_handover', () => 'false'], // HR, as above.
@@ -389,7 +395,10 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_sign.envelope_approval_step', () => 'false'], // Pre-send internal approval step on a draft envelope (#6346 Slice 9a); user or system context only, agent reads none.
   ['ludy_sign.envelope_comment', () => 'false'], // Signer-side clause Q&A thread comments (#6022 Slice 7c-2); user or system context only, agent reads none.
   ['ludy_sign.envelope_deposit', () => 'false'], // Envelope deposit bank snapshot (#4723); user or system context only, agent reads none.
+  ['ludy_sign.envelope_folder', () => 'false'], // Envelope-to-folder assignment (#7358 / #7353 Slice 15a); user or system context only, agent reads none.
   ['ludy_sign.envelope_page_text', () => 'false'], // Per-page extracted PDF/DOCX text for Contract Vault FTS (#6023 Slice 7c-4); user or system context only, agent reads none.
+  ['ludy_sign.envelope_star', () => 'false'], // Per-member starred envelope state (#7358 / #7353 Slice 15a); read in a user context only, agent reads none.
+  ['ludy_sign.folder', () => 'false'], // Per-org eSign folder (#7358 / #7353 Slice 15a); user or system context only, agent reads none.
   ['ludy_sign.member_signature', () => 'false'], // A member's own saved signature and initials (#3817); read in a user context only.
   ['ludy_sign.org_stamp', () => 'false'], // Org stamps require a user context of an org member (#3817); an agent context reads none.
   ['ludy_sign.reminder_settings', () => 'false'], // Per-org eSign auto-reminder cadence settings (#6519 Slice 11a); user or system context only, agent reads none.
@@ -423,6 +432,9 @@ const MEMBER_VY_UNREACHED = new Map<string, ReadonlyArray<'update' | 'delete'>>(
   ['ludy_finance.einvoice_series', ['update', 'delete']],
   ['ludy_finance.marketplace_column_check', ['update', 'delete']],
   ['ludy_finance.marketplace_connection', ['update', 'delete']],
+  ['ludy_finance.marketplace_stock_listing', ['update']],
+  ['ludy_finance.marketplace_stock_push_batch', ['update']],
+  ['ludy_finance.marketplace_stock_push_item', ['update']],
   ['ludy_finance.misa_amis_connection', ['update', 'delete']],
   ['ludy_finance.misa_amis_match', ['delete']],
   ['ludy_finance.misa_amis_match_check', ['update']],
@@ -432,6 +444,7 @@ const MEMBER_VY_UNREACHED = new Map<string, ReadonlyArray<'update' | 'delete'>>(
   ['ludy_finance.stock_costing_policy', ['update']],
   ['ludy_finance.stock_count', ['update']],
   ['ludy_finance.stock_item', ['update']],
+  ['ludy_finance.stock_lot', ['update']],
   ['ludy_finance.stock_transfer', ['update']],
   ['ludy_finance.stock_warehouse', ['update']],
   ['ludy_finance.supplier_bank_account', ['update']],
@@ -465,6 +478,9 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.chat_delivery', 'false'],
   ['ludy_hr.comp_off_entry', 'false'],
   ['ludy_hr.contract_addendum', 'false'],
+  ['ludy_hr.contractor', 'false'],
+  ['ludy_hr.contractor_commitment', 'false'],
+  ['ludy_hr.contractor_payout', 'false'],
   ['ludy_hr.department', 'false'],
   ['ludy_hr.dependent_request', 'false'],
   ['ludy_hr.employee_asset_handover', 'false'],
@@ -608,6 +624,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_notes.todo_feed', 'false'],
   // A personal to-do list is its owner's alone, the system context's included (ADR-0037).
   ['ludy_notes.todo_list', 'false'],
+  // Per-member starred envelope state (#7358 / #7353 Slice 15a): read and written by that member alone in a user context; the system context sees and changes none of it.
+  ['ludy_sign.envelope_star', 'false'],
   // A member's saved signature and initials (#3817): read and written by that member alone in a user context; the system context sees and changes none of it.
   ['ludy_sign.member_signature', 'false'],
 ]);
@@ -678,6 +696,8 @@ const APPEND_ONLY = new Set<string>([
   'ludy_finance.supplier_bank_account_change',
   // #4487 (Stage 5D): append-only candidate stage-entry history for funnel BI (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
   'ludy_hr.candidate_stage_transition',
+  // #7279 (per-call AI ledger, step 0): one row per metered model call; a tenant context reads and inserts, never edits or deletes (the retention prune and the org purge are definers).
+  'ludy_kernel.ai_step',
   // #6178 (meetings sample on first use): per-member write-once dismissal marker (SELECT and INSERT only; UPDATE and DELETE revoked from ludy_tenant).
   'ludy_meetings.sample_dismissal',
   // #3330 / #3323 (eSign): hash-chained signing ledger per envelope (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
@@ -813,6 +833,9 @@ const stockWarehouseCode = () => `WH-${++stockWarehouseSeq}`;
 // A stock transfer (#7041, Refs #2525) has a unique transfer_no per legal entity.
 let stockTransferSeq = 0;
 const stockTransferNo = () => `CK-2026-${String(++stockTransferSeq).padStart(4, '0')}`;
+// A stock lot (#7042, Refs #2525) has a unique case-insensitive lot_code per item.
+let stockLotSeq = 0;
+const stockLotCode = () => `LOT-RLS-${++stockLotSeq}`;
 // A bank template (#2532) is unique per entity and name: each seeded one takes the next number.
 let bankTemplateSeq = 0;
 // A department (#3403) is unique per entity and name: each seeded one takes the next number.
@@ -899,6 +922,21 @@ const hrChatChannelRow = (o: { id: string; owner: string }) => ({
   kind: 'telegram',
   label: `RLS matrix HR chat ${tag()}`,
   saved_by: o.owner,
+});
+const hrContractorEntityRow = (o: { id: string; owner: string }, entityId: string) => ({
+  org_id: o.id,
+  id: entityId,
+  name: `RLS matrix contractor entity ${tag()}`,
+  kind: 'branch',
+  created_by: o.owner,
+});
+const hrContractorRow = (o: { id: string }, entityId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  legal_entity_id: entityId,
+  display_name: 'RLS matrix contractor',
+  residency_status: 'resident',
+  status: 'active',
 });
 const chatAlertRow = (o: { id: string; owner: string }) => ({
   org_id: o.id,
@@ -1259,6 +1297,12 @@ const signEnvelopeRow = (o: { id: string; owner: string; file: string }) => {
     created_by: o.owner,
   };
 };
+const signFolderRow = (o: { id: string; owner: string }) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  name: `RLS matrix folder ${tag()}`,
+  created_by: o.owner,
+});
 const signSignerRow = (org: string, envelopeId: string) => ({
   org_id: org,
   id: randomUUID(),
@@ -3033,6 +3077,108 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #7360 (Marketplace stock write-back, Build 14e-1, step 0; Refs #2525): per-connection SKU listing mapping linking a Ludy stock_item
+  // (and optional warehouse) to a platform item/SKU pair with a non-negative safety buffer. Takes the org's default legal entity via trigger;
+  // owners, admins and members insert and update (column grant, no delete), viewers read only. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.marketplace_stock_listing': {
+    update: { set: 'safety_buffer = safety_buffer' },
+    make: (o) => {
+      const provider = `marketplace_s${marketplaceSeq++}`;
+      const channel = { ...channelConnectionRow(o), provider };
+      const connection = { org_id: o.id, id: randomUUID(), channel_connection_id: channel.id, provider, platform: 'shopee' };
+      const item = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: channel },
+          { table: 'ludy_finance.marketplace_connection', values: connection },
+          { table: 'ludy_finance.stock_item', values: { org_id: o.id, id: item, code: stockCode(), name: 'RLS matrix', unit: 'cái', stock_account: '156' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          connection_id: connection.id,
+          item_id: item,
+          platform_item_id: `ITEM-${tag()}`,
+          platform_sku_id: `SKU-${tag()}`,
+        },
+      };
+    },
+  },
+  // #7360 (Marketplace stock write-back, Build 14e-1, step 0; Refs #2525): digest-bound stock write-back batch queued for a marketplace connection.
+  // Takes the org's default legal entity via trigger; owners/admins and worker system context insert and update status/counters (column grant, no delete),
+  // viewers read only. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.marketplace_stock_push_batch': {
+    update: { set: 'status = status' },
+    make: (o) => {
+      const provider = `marketplace_s${marketplaceSeq++}`;
+      const channel = { ...channelConnectionRow(o), provider };
+      const connection = { org_id: o.id, id: randomUUID(), channel_connection_id: channel.id, provider, platform: 'shopee' };
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: channel },
+          { table: 'ludy_finance.marketplace_connection', values: connection },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          connection_id: connection.id,
+          batch_digest: hex64(),
+          status: 'queued',
+          total_items: 1,
+          requested_by: o.owner,
+        },
+      };
+    },
+  },
+  // #7360 (Marketplace stock write-back, Build 14e-1, step 0; Refs #2525): per-listing item row inside a marketplace stock push batch.
+  // Takes the org's default legal entity via trigger; owners/admins and worker system context insert and update delivery state (column grant, no delete),
+  // viewers read only. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.marketplace_stock_push_item': {
+    update: { set: 'status = status' },
+    make: (o) => {
+      const provider = `marketplace_s${marketplaceSeq++}`;
+      const channel = { ...channelConnectionRow(o), provider };
+      const connection = { org_id: o.id, id: randomUUID(), channel_connection_id: channel.id, provider, platform: 'shopee' };
+      const item = randomUUID();
+      const listing = {
+        org_id: o.id,
+        id: randomUUID(),
+        connection_id: connection.id,
+        item_id: item,
+        platform_item_id: `ITEM-${tag()}`,
+        platform_sku_id: `SKU-${tag()}`,
+      };
+      const batch = {
+        org_id: o.id,
+        id: randomUUID(),
+        connection_id: connection.id,
+        batch_digest: hex64(),
+        status: 'queued',
+        total_items: 1,
+        requested_by: o.owner,
+      };
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: channel },
+          { table: 'ludy_finance.marketplace_connection', values: connection },
+          { table: 'ludy_finance.stock_item', values: { org_id: o.id, id: item, code: stockCode(), name: 'RLS matrix', unit: 'cái', stock_account: '156' } },
+          { table: 'ludy_finance.marketplace_stock_listing', values: listing },
+          { table: 'ludy_finance.marketplace_stock_push_batch', values: batch },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          batch_id: batch.id,
+          listing_id: listing.id,
+          item_id: item,
+          expected_on_hand: '10',
+          safety_buffer: 2,
+          pushed_quantity: 8,
+          status: 'queued',
+        },
+      };
+    },
+  },
   // #4303 S3a: the VAT method and rate of an entity's marketplace sales (parent #2520), one row per (org, entity, effective_from): `deduction` with a rate in percent (the output VAT on 33311 of the sales posting), or `none` with
   // no rate (a household on the percentage method, a direct-method company). A change is a new dated row. Tenant roles read and insert; nothing updates or deletes it. Its factory lands before the table (step 1 of 2),
   // its migration (step 2) removed it from PENDING_TABLES. Each seeded row names an entity of its own.
@@ -3307,6 +3453,20 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   'ludy_finance.stock_item': {
     update: { set: 'name = name' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), code: stockCode(), name: 'RLS matrix', unit: 'cái', stock_account: '156' } }),
+  },
+  // #7042 (Optional lot and expiry tracking, Build 14d, step 0; Refs #2525): per-entity stock lot and expiry metadata.
+  // Takes the org's default legal entity via b_legal_entity and SQL default (active = true); owners, admins and members insert and update (column grant, no delete), viewers read only. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.stock_lot': {
+    update: { set: 'note = note' },
+    make: (o) => {
+      const item = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_finance.stock_item', values: { org_id: o.id, id: item, code: stockCode(), name: 'RLS matrix', unit: 'cái', stock_account: '156' } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), item_id: item, lot_code: stockLotCode() },
+      };
+    },
   },
   // #2512: a move of stock, append-only (signed quantity, date, its source): tenant roles read and insert, and nothing updates or deletes a move. It takes its item's
   // entity, and the item is seeded with it.
@@ -3802,6 +3962,69 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           previous_pay_rate: '10000000',
           new_pay_rate: '12000000',
           status: 'draft',
+        },
+      };
+    },
+  },
+  // #7405 / #7406 (Stage 16, Step 0): isolated CTV/freelancer/seasonal contractor directory (owners and admins in a user context; closed to system, mcp_*, member_vy, and agent contexts). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.contractor': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const entity = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.legal_entity', values: hrContractorEntityRow(o, entity) }],
+        row: hrContractorRow(o, entity),
+      };
+    },
+  },
+  // #7405 / #7406 (Stage 16, Step 0): contractor 08/CK-TNCN tax commitment by tax year (owners and admins in a user context; closed to system, mcp_*, member_vy, and agent contexts). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.contractor_commitment': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const entity = randomUUID();
+      const contractor = hrContractorRow(o, entity);
+      return {
+        setup: [
+          { table: 'ludy_kernel.legal_entity', values: hrContractorEntityRow(o, entity) },
+          { table: 'ludy_hr.contractor', values: contractor },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          contractor_id: contractor.id,
+          tax_year: 2026,
+          signed_on: '2026-11-01',
+          status: 'active',
+        },
+      };
+    },
+  },
+  // #7405 / #7407 (Stage 16, Step 0): contractor payout and 10%/20% PIT withholding record (owners and admins in a user context; closed to system, mcp_*, member_vy, and agent contexts). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.contractor_payout': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const entity = randomUUID();
+      const contractor = hrContractorRow(o, entity);
+      return {
+        setup: [
+          { table: 'ludy_kernel.legal_entity', values: hrContractorEntityRow(o, entity) },
+          { table: 'ludy_hr.contractor', values: contractor },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          legal_entity_id: entity,
+          contractor_id: contractor.id,
+          payout_month: '2026-11',
+          payout_date: '2026-11-15',
+          description: 'RLS matrix contractor payout',
+          cost_function: 'admin',
+          gross_amount: '1000000',
+          pit_rate: '0',
+          pit_amount: '0',
+          net_amount: '1000000',
+          status: 'draft',
+          payment_method: 'bank',
         },
       };
     },
@@ -4778,6 +5001,13 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // #7279 (per-call AI ledger, step 0): one row per metered model call (ids, token counts, cost and fixed codes only), append-only (SELECT and INSERT only).
+  // Lands in PENDING_TABLES and APPEND_ONLY before its migration.
+  'ludy_kernel.ai_step': {
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), feature: 'social.draft', module: 'social', outcome: 'succeeded', input_tokens: 1, output_tokens: 1, cost: '0.000000' },
+    }),
   },
   'ludy_kernel.audit_event': {
     make: (o) => ({
@@ -7030,6 +7260,26 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // eSign Slice 15a (#7358 / #7353, step 0): envelope-to-folder assignment (at most one folder per envelope); user or system context only, agent reads none.
+  'ludy_sign.envelope_folder': {
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      const folder = signFolderRow(o);
+      return {
+        setup: [
+          { table: 'ludy_sign.envelope', values: envelope },
+          { table: 'ludy_sign.folder', values: folder },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          envelope_id: envelope.id,
+          folder_id: folder.id,
+          assigned_by: o.owner,
+        },
+      };
+    },
+  },
   // eSign Slice 4e (#3821): post-signature agreement terms, renewal notice windows, and milestone obligations bound to an envelope.
   'ludy_sign.envelope_obligation': {
     make: (o) => {
@@ -7071,6 +7321,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // eSign Slice 15a (#7358 / #7353, step 0): per-member starred envelope state (AUTHOR_ONLY); read and written by that member alone in a user context.
+  'ludy_sign.envelope_star': {
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      return {
+        setup: [{ table: 'ludy_sign.envelope', values: envelope }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          user_id: o.owner,
+          envelope_id: envelope.id,
+        },
+      };
+    },
+  },
   // eSign Slice 1 (#3330 / #3323): placed signature/input field on a PDF page assigned to one signer.
   'ludy_sign.field': {
     make: (o) => {
@@ -7098,6 +7363,8 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // eSign Slice 15a (#7358 / #7353, step 0): per-org custom eSign folder; user or system context only, agent reads none.
+  'ludy_sign.folder': { make: (o) => ({ row: signFolderRow(o) }) },
   // eSign Slice 5e (#4443, step 0 via #4438): sender-side KYC attachment verification check bound to an envelope, an attachment field, and a file.
   'ludy_sign.kyc_check': {
     make: (o) => {

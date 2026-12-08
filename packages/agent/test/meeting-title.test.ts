@@ -46,8 +46,8 @@ const codeOf = (fn: () => unknown) => {
 
 describe('checkTitles', () => {
   it('keeps the candidates in the model\'s order, at most three, and counts the rest as dropped', () => {
-    const out = checkTitles(json({ titles: ['Báo giá cho khách A', 'Chốt giữ giá cũ', 'Lịch họp tuần sau', 'Thêm một tên nữa', 'Và một tên nữa'] }), SEGMENTS);
-    expect(out.titles).toEqual(['Báo giá cho khách A', 'Chốt giữ giá cũ', 'Lịch họp tuần sau']);
+    const out = checkTitles(json({ titles: ['Báo giá cho khách A', 'Chốt giữ giá cũ', 'Lịch họp thứ hai', 'Báo giá bản cuối', 'Thống nhất giá bán'] }), SEGMENTS);
+    expect(out.titles).toEqual(['Báo giá cho khách A', 'Chốt giữ giá cũ', 'Lịch họp thứ hai']);
     expect(out.dropped).toBe(2);
   });
 
@@ -79,6 +79,13 @@ describe('checkTitles', () => {
     // Seven digits are allowed when each figure is said; eight or more are not, however written.
     const said = [seg(0, 5, 'A', 'Mã 1234567 và 12345678')];
     expect(checkTitles(json({ titles: ['Mã 1234567', 'Mã 12345678'] }), said)).toEqual({ titles: ['Mã 1234567'], dropped: 1 });
+    // The same in other scripts (#7399): full-width and Arabic-Indic digits are counted as the digits they are, eight or more are refused and six are kept.
+    // The transcript says the same figures in the same script, so only the digit-run rule can drop them.
+    const saidWide = [seg(0, 5, 'A', 'Mã １２３４５６７８ và ١٢٣٤٥٦٧٨ và ٠٩١٢٣٤٥٦٧')];
+    expect(codeOf(() => checkTitles(json({ titles: ['Mã １２３４５６７８', 'Mã ١٢٣٤٥٦٧٨', 'Mã ٠٩١٢٣٤٥٦٧'] }), saidWide))).toBe('TITLE_EMPTY');
+    const six = [seg(0, 5, 'A', 'Mã 123456')];
+    expect(checkTitles(json({ titles: ['Mã １２３４５６'] }), six).titles).toHaveLength(1);
+    expect(checkTitles(json({ titles: ['Mã 123456'] }), six).titles).toEqual(['Mã 123456']);
   });
 
   it('drops a repeat of an earlier candidate, without case and after NFKC, and anything that is not a string', () => {
@@ -96,6 +103,62 @@ describe('checkTitles', () => {
     expect(codeOf(() => checkTitles(json({ titles: ['', ' ', 'ab'] }), SEGMENTS))).toBe('TITLE_EMPTY');
     // JSON inside other text is found.
     expect(checkTitles(`Đây là các tên:\n${json({ titles: ['Báo giá khách A'] })}\nHết.`, SEGMENTS).titles).toEqual(['Báo giá khách A']);
+  });
+
+  it('grounds money phrases, day words and number words against the transcript (#7381)', () => {
+    const hundredM = [seg(0, 10, 'Lan', 'Họp về báo giá một trăm triệu đồng cho khách.')];
+    expect(checkTitles(json({ titles: ['Báo giá năm trăm triệu đồng', 'Báo giá một trăm triệu đồng'] }), hundredM)).toEqual({
+      titles: ['Báo giá một trăm triệu đồng'],
+      dropped: 1,
+    });
+
+    const twoM = [seg(0, 10, 'Lan', 'Họp về báo giá hai triệu đồng cho khách.')];
+    expect(checkTitles(json({ titles: ['Báo giá năm triệu đồng', 'Báo giá hai triệu đồng'] }), twoM)).toEqual({
+      titles: ['Báo giá hai triệu đồng'],
+      dropped: 1,
+    });
+
+    const twentyM = [seg(0, 10, 'Lan', 'Họp về báo giá hai mươi triệu đồng cho khách.')];
+    expect(checkTitles(json({ titles: ['Báo giá năm mươi triệu đồng', 'Báo giá hai mươi triệu đồng'] }), twentyM)).toEqual({
+      titles: ['Báo giá hai mươi triệu đồng'],
+      dropped: 1,
+    });
+
+    const tenPct = [seg(0, 10, 'Lan', 'Khách đề xuất giảm 10 phần trăm đơn này.')];
+    expect(checkTitles(json({ titles: ['Báo giá năm trăm triệu đồng', 'Giảm 10 phần trăm'] }), tenPct)).toEqual({
+      titles: ['Giảm 10 phần trăm'],
+      dropped: 1,
+    });
+
+    const noDay = [seg(0, 10, 'Lan', 'Chốt giá cho khách hàng mới.')];
+    expect(checkTitles(json({ titles: ['Chốt giá thứ Sáu', 'Họp ngày mai', 'Chốt giá khách mới'] }), noDay)).toEqual({
+      titles: ['Chốt giá khách mới'],
+      dropped: 2,
+    });
+
+    const withDay = [seg(0, 10, 'Lan', 'Chốt giá cho khách trước thứ sáu.')];
+    expect(checkTitles(json({ titles: ['Chốt giá thứ Sáu'] }), withDay)).toEqual({
+      titles: ['Chốt giá thứ Sáu'],
+      dropped: 0,
+    });
+
+    const noNumWord = [seg(0, 10, 'Lan', 'Gia hạn hợp đồng cho khách.')];
+    expect(checkTitles(json({ titles: ['Gia hạn ba mươi ngày', 'Gia hạn hợp đồng'] }), noNumWord)).toEqual({
+      titles: ['Gia hạn hợp đồng'],
+      dropped: 1,
+    });
+
+    const withNumWord = [seg(0, 10, 'Lan', 'Gia hạn hợp đồng thêm ba mươi ngày.')];
+    expect(checkTitles(json({ titles: ['Gia hạn ba mươi ngày'] }), withNumWord)).toEqual({
+      titles: ['Gia hạn ba mươi ngày'],
+      dropped: 0,
+    });
+
+    const enMoney = [seg(0, 10, 'Lan', 'We reviewed the budget of two hundred million dollars.')];
+    expect(checkTitles(json({ titles: ['Budget of five hundred million dollars', 'Budget of two hundred million dollars'] }), enMoney)).toEqual({
+      titles: ['Budget of two hundred million dollars'],
+      dropped: 1,
+    });
   });
 });
 

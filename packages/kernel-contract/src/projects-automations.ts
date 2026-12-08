@@ -27,6 +27,21 @@ export const PROJECT_AUTOMATION_PORTAL_REPLY_MAX = 2000;
 export const PROJECT_AUTOMATION_RELEASE_NOTES_MAX = 4000;
 export const PROJECT_AUTOMATION_THREAD_SUMMARY_MAX = 1500;
 export const PROJECT_AUTOMATION_WEBHOOK_URL_MAX = 500;
+export const PROJECT_AUTOMATION_RUN_RETRY_MAX = 3;
+export const PROJECT_AUTOMATION_RECOMMENDATIONS_MAX = 3;
+export const PROJECT_AUTOMATION_GOAL_FANOUT_MAX = 50;
+
+export const PROJECT_AUTOMATION_RECOMMENDATION_TEMPLATE_KEYS = [
+  'overdue_escalate',
+  'subtasks_done_complete',
+  'urgent_bug_alert',
+  'triage_vy_suggest',
+  'pr_merged_done',
+  'cycle_release_notes',
+] as const;
+export type ProjectAutomationRecommendationTemplateKey =
+  (typeof PROJECT_AUTOMATION_RECOMMENDATION_TEMPLATE_KEYS)[number];
+export const zProjectAutomationRecommendationTemplateKey = z.enum(PROJECT_AUTOMATION_RECOMMENDATION_TEMPLATE_KEYS);
 
 export const PROJECT_AUTOMATION_WAKE_EVENT = 'projects.automation.wake_requested';
 export const PROJECTS_AUTOMATION_WAKE_TYPE = 'projects.automation_wake';
@@ -46,9 +61,43 @@ export const PROJECT_AUTOMATION_TRIGGER_EVENTS = [
   'task.overdue',
   'meeting.minutes_published',
   'meeting.action_item_overdue',
+  'goal.health_changed',
+  'cycle.started',
+  'milestone.completed',
 ] as const;
 export type ProjectAutomationTriggerEvent = (typeof PROJECT_AUTOMATION_TRIGGER_EVENTS)[number];
 export const zProjectAutomationTriggerEvent = z.enum(PROJECT_AUTOMATION_TRIGGER_EVENTS);
+
+export const PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_EVENTS = [
+  'goal.health_changed',
+  'cycle.started',
+  'milestone.completed',
+] as const;
+export type ProjectAutomationProjectLevelTriggerEvent = (typeof PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_EVENTS)[number];
+export const isProjectAutomationProjectLevelTrigger = (
+  event: string,
+): event is ProjectAutomationProjectLevelTriggerEvent =>
+  (PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_EVENTS as readonly string[]).includes(event);
+export const PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_ACTION_TYPES = [
+  'create_task',
+  'notify_member',
+  'emit_webhook',
+  'wake_mcp_agent',
+] as const;
+
+export const PROJECT_AUTOMATION_GOAL_HEALTH_VALUES = ['on_track', 'at_risk', 'off_track'] as const;
+export type ProjectAutomationGoalHealthValue = (typeof PROJECT_AUTOMATION_GOAL_HEALTH_VALUES)[number];
+export const zProjectAutomationGoalHealthValue = z.enum(PROJECT_AUTOMATION_GOAL_HEALTH_VALUES);
+
+// The two meeting events (#7090): they start from a meeting, not from a task, so a rule that holds one has no condition (a condition reads a task) and may only run the actions below, which need no task and
+// carry no meeting text: the task a rule creates, a notice, an outbound webhook. A wake of an MCP agent is allowed in the rule but is not sent for these events yet.
+export const PROJECT_AUTOMATION_MEETING_TRIGGER_EVENTS = ['meeting.minutes_published', 'meeting.action_item_overdue'] as const;
+export type ProjectAutomationMeetingTriggerEvent = (typeof PROJECT_AUTOMATION_MEETING_TRIGGER_EVENTS)[number];
+export const isProjectAutomationMeetingTrigger = (event: string): event is ProjectAutomationMeetingTriggerEvent =>
+  (PROJECT_AUTOMATION_MEETING_TRIGGER_EVENTS as readonly string[]).includes(event);
+export const PROJECT_AUTOMATION_MEETING_TRIGGER_ACTION_TYPES = ['create_task', 'notify_member', 'emit_webhook', 'wake_mcp_agent'] as const;
+export const PROJECT_AUTOMATION_RULE_TASK_TITLE_MAX = 200;
+export const PROJECT_AUTOMATION_MEETING_RULES_MAX = 200;
 
 export const PROJECT_AUTOMATION_RUN_STATUSES = ['applied', 'deferred_locked', 'skipped', 'failed'] as const;
 export type ProjectAutomationRunStatus = (typeof PROJECT_AUTOMATION_RUN_STATUSES)[number];
@@ -91,6 +140,7 @@ export const PROJECT_AUTOMATION_CONDITION_FIELDS = [
   'milestone_id',
   'issue_type',
   'overdue_days',
+  'goal_health',
   'custom_field',
 ] as const;
 export type ProjectAutomationConditionField = (typeof PROJECT_AUTOMATION_CONDITION_FIELDS)[number];
@@ -172,6 +222,32 @@ export const zProjectAutomationCondition = z
     if ((cond.op === 'in' || cond.op === 'not_in') && !Array.isArray(cond.value)) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'array value required for in/not_in operator' });
     }
+    if (cond.field === 'goal_health') {
+      if (cond.op === 'gte' || cond.op === 'lte') {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'goal_health condition does not support gte/lte' });
+      } else if (cond.op === 'eq' || cond.op === 'neq') {
+        if (
+          typeof cond.value !== 'string' ||
+          !(PROJECT_AUTOMATION_GOAL_HEALTH_VALUES as readonly string[]).includes(cond.value)
+        ) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'goal_health condition requires on_track, at_risk, or off_track',
+          });
+        }
+      } else if (cond.op === 'in' || cond.op === 'not_in') {
+        if (
+          !Array.isArray(cond.value) ||
+          cond.value.length === 0 ||
+          cond.value.some((v) => !(PROJECT_AUTOMATION_GOAL_HEALTH_VALUES as readonly string[]).includes(v))
+        ) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'goal_health array condition requires on_track, at_risk, or off_track values',
+          });
+        }
+      }
+    }
   });
 export type ProjectAutomationCondition = z.infer<typeof zProjectAutomationCondition>;
 
@@ -198,6 +274,14 @@ export const zProjectAutomationAction = z.discriminatedUnion('type', [
     titles: z.array(z.string().trim().min(1).max(200)).max(PROJECT_AUTOMATION_SUBTASKS_MAX).optional(),
   }),
   z.strictObject({ type: z.literal('move_to_next_cycle') }),
+  // A new task in the rule's project (#7090). Every field is fixed by the rule: the title, the priority, the board column and the assignee are what a member typed in the builder, never text taken from an event.
+  z.strictObject({
+    type: z.literal('create_task'),
+    title: z.string().trim().min(1).max(PROJECT_AUTOMATION_RULE_TASK_TITLE_MAX),
+    priority: zProjectTaskPriority.optional(),
+    columnId: zId.nullable().optional(),
+    assignUserId: zId.nullable().optional(),
+  }),
   z.strictObject({
     type: z.literal('notify_member'),
     target: zProjectAutomationNotifyTarget,
@@ -236,6 +320,48 @@ export const zProjectAutomationActionsList = z
     message: 'Actions JSON exceeds byte limit',
   });
 
+/**
+ * Why a rule with a meeting trigger may not be saved, or null (#7090). A meeting event has no task, so the rule has no condition and runs only the actions that need none. A rule with another trigger is not restricted here.
+ */
+export function projectAutomationMeetingRuleProblem(
+  triggerEvent: string,
+  conditions: readonly unknown[],
+  actions: ReadonlyArray<{ type: string }>,
+): string | null {
+  if (!isProjectAutomationMeetingTrigger(triggerEvent)) return null;
+  if (conditions.length > 0) return 'A rule that starts from a meeting has no condition';
+  const allowed: readonly string[] = PROJECT_AUTOMATION_MEETING_TRIGGER_ACTION_TYPES;
+  const bad = actions.find((a) => !allowed.includes(a.type));
+  return bad ? `A rule that starts from a meeting cannot run ${bad.type}` : null;
+}
+
+/**
+ * Why a rule with a project-level trigger (goal.health_changed, cycle.started, milestone.completed)
+ * may not be saved, or null (Wave 15E Slice 3, #7479). These events have no source task, so only
+ * project-level actions are permitted; goal.health_changed allows only goal_health conditions, while
+ * cycle.started and milestone.completed accept no task conditions.
+ */
+export function projectAutomationProjectLevelRuleProblem(
+  triggerEvent: string,
+  conditions: ReadonlyArray<{ field: string }>,
+  actions: ReadonlyArray<{ type: string }>,
+): string | null {
+  if (!isProjectAutomationProjectLevelTrigger(triggerEvent)) {
+    const goalCond = conditions.find((c) => c.field === 'goal_health');
+    if (goalCond) return 'goal_health condition is only supported on goal.health_changed rules';
+    return null;
+  }
+  if (triggerEvent === 'goal.health_changed') {
+    const badCond = conditions.find((c) => c.field !== 'goal_health');
+    if (badCond) return `A goal.health_changed rule only supports goal_health conditions (not ${badCond.field})`;
+  } else if (conditions.length > 0) {
+    return `A ${triggerEvent} rule does not support task conditions`;
+  }
+  const allowed: readonly string[] = PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_ACTION_TYPES;
+  const badAction = actions.find((a) => !allowed.includes(a.type));
+  return badAction ? `A ${triggerEvent} rule cannot run task-only action ${badAction.type}` : null;
+}
+
 export const zProjectAutomationRule = z.object({
   id: zId,
   projectId: zId,
@@ -250,6 +376,9 @@ export const zProjectAutomationRule = z.object({
   createdBy: zId.nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  lastRunAt: z.string().nullable().optional(),
+  lastRunStatus: zProjectAutomationRunStatus.nullable().optional(),
+  recentFailedCount: z.number().int().nonnegative().optional(),
 });
 export type ProjectAutomationRuleView = z.infer<typeof zProjectAutomationRule>;
 
@@ -312,12 +441,16 @@ export const zProjectAutomationRun = z.object({
   errorCode: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  ruleName: z.string().nullable().optional(),
+  taskKey: z.string().nullable().optional(),
+  taskTitle: z.string().nullable().optional(),
 });
 export type ProjectAutomationRunView = z.infer<typeof zProjectAutomationRun>;
 
 export const zProjectAutomationRunsListInput = z.strictObject({
   projectId: zId,
   ruleId: zId.optional(),
+  status: zProjectAutomationRunStatus.optional(),
   limit: z.number().int().min(1).max(PROJECT_AUTOMATION_RUNS_LIST_MAX).default(PROJECT_AUTOMATION_RUNS_LIST_DEFAULT),
 });
 export const zProjectAutomationRunsListResult = z.object({
@@ -325,6 +458,32 @@ export const zProjectAutomationRunsListResult = z.object({
   runs: z.array(zProjectAutomationRun),
 });
 export type ProjectAutomationRunsListResult = z.infer<typeof zProjectAutomationRunsListResult>;
+
+export const zProjectAutomationRecommendation = z.strictObject({
+  templateKey: zProjectAutomationRecommendationTemplateKey,
+  triggerEvent: zProjectAutomationTriggerEvent,
+  tier: z.union([z.literal(1), z.literal(2)]),
+  signalCount: z.number().int().positive(),
+});
+export type ProjectAutomationRecommendation = z.infer<typeof zProjectAutomationRecommendation>;
+
+export const zProjectAutomationRecommendationsInput = z.strictObject({
+  projectId: zId,
+});
+export type ProjectAutomationRecommendationsInput = z.input<typeof zProjectAutomationRecommendationsInput>;
+
+export const zProjectAutomationRecommendationsResult = z.object({
+  projectId: zId,
+  recommendations: z.array(zProjectAutomationRecommendation).max(PROJECT_AUTOMATION_RECOMMENDATIONS_MAX),
+});
+export type ProjectAutomationRecommendationsResult = z.infer<typeof zProjectAutomationRecommendationsResult>;
+
+export const zProjectAutomationRunRetryFields = z.strictObject({
+  projectId: zId,
+  runId: zId,
+});
+export const zProjectAutomationRunRetryInput = zProjectAutomationRunRetryFields.extend({ idempotencyKey: zId });
+export type ProjectAutomationRunRetryInput = z.input<typeof zProjectAutomationRunRetryFields>;
 
 export const zProjectAutomationProposal = z.object({
   id: zId,
@@ -345,11 +504,15 @@ export const zProjectAutomationProposal = z.object({
   createdBy: zId.nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  ruleName: z.string().nullable().optional(),
+  taskKey: z.string().nullable().optional(),
+  taskTitle: z.string().nullable().optional(),
 });
 export type ProjectAutomationProposalView = z.infer<typeof zProjectAutomationProposal>;
 
 export const zProjectAutomationProposalsListInput = z.strictObject({
   projectId: zId,
+  proposalId: zId.optional(),
   status: zProjectAutomationProposalStatus.optional(),
   taskId: zId.optional(),
   limit: z
@@ -394,6 +557,33 @@ export const zProjectAutomationProposalApproveResult = z.object({
   appliedCount: z.number().int(),
 });
 export type ProjectAutomationProposalApproveResult = z.infer<typeof zProjectAutomationProposalApproveResult>;
+
+export const zProjectAutomationProposalUpdateDraftFields = z.strictObject({
+  projectId: zId,
+  proposalId: zId,
+  title: z.string().trim().max(PROJECT_AUTOMATION_PROPOSAL_TITLE_MAX).nullable().optional(),
+  reason: z.string().trim().max(PROJECT_AUTOMATION_REASON_MAX).nullable().optional(),
+  payload: z
+    .record(z.string(), z.unknown())
+    .refine((p) => automationUtf8Bytes(JSON.stringify(p)) <= 16384, { message: 'Proposal payload exceeds byte limit' }),
+});
+export const zProjectAutomationProposalUpdateDraftInput = zProjectAutomationProposalUpdateDraftFields.extend({
+  idempotencyKey: zId,
+});
+export type ProjectAutomationProposalUpdateDraftInput = z.input<typeof zProjectAutomationProposalUpdateDraftFields>;
+
+export const zProjectAutomationProposalHydrateVyInput = z.strictObject({
+  projectId: zId,
+  proposalId: zId,
+  locale: z.enum(['vi', 'en']).optional(),
+});
+export type ProjectAutomationProposalHydrateVyInput = z.input<typeof zProjectAutomationProposalHydrateVyInput>;
+
+export const zProjectAutomationProposalHydrateVyOutput = z.strictObject({
+  proposal: zProjectAutomationProposal,
+  usedAi: z.boolean(),
+});
+export type ProjectAutomationProposalHydrateVyOutput = z.infer<typeof zProjectAutomationProposalHydrateVyOutput>;
 
 export const zProjectAutomationRuleDraft = z.strictObject({
   name: z.string().trim().min(1).max(PROJECT_AUTOMATION_RULE_NAME_MAX),
@@ -458,19 +648,46 @@ export const zProjectAutomationVySuggestResult = z.object({
 });
 export type ProjectAutomationVySuggestResult = z.infer<typeof zProjectAutomationVySuggestResult>;
 
-export const zProjectAutomationDispatchInput = z.strictObject({
-  projectId: zId.optional(),
-  taskId: zId.optional(),
-  cycleId: zId.optional(),
-  triageItemId: zId.optional(),
-  triggerEventId: zId,
-  triggerEvent: zProjectAutomationTriggerEvent,
-  depth: z.number().int().min(0).max(PROJECT_AUTOMATION_RECURSION_DEPTH_MAX).default(0),
-  triggeredAt: z.string().datetime().optional(),
-  overdueDays: z.number().int().min(0).max(3650).optional(),
-  changedFields: z.array(z.string().max(64)).max(32).optional(),
-  prMergedTitle: z.string().max(300).optional(),
-});
+export const zProjectAutomationDispatchInput = z
+  .strictObject({
+    projectId: zId.optional(),
+    taskId: zId.optional(),
+    cycleId: zId.optional(),
+    milestoneId: zId.optional(),
+    goalId: zId.optional(),
+    goalHealth: zProjectAutomationGoalHealthValue.optional(),
+    triageItemId: zId.optional(),
+    // A meeting event (#7090): the meeting by id and the rules the worker found whose owner may read it (it asks the database, as the owner, before it dispatches). Both only for a meeting trigger.
+    meetingId: zId.optional(),
+    ruleIds: z.array(zId).min(1).max(PROJECT_AUTOMATION_MEETING_RULES_MAX).optional(),
+    // The action item an overdue meeting event is about (#7090): its id only. Required for meeting.action_item_overdue and refused for every other trigger.
+    actionItemId: zId.optional(),
+    triggerEventId: zId,
+    triggerEvent: zProjectAutomationTriggerEvent,
+    depth: z.number().int().min(0).max(PROJECT_AUTOMATION_RECURSION_DEPTH_MAX).default(0),
+    triggeredAt: z.string().datetime().optional(),
+    overdueDays: z.number().int().min(0).max(3650).optional(),
+    changedFields: z.array(z.string().max(64)).max(32).optional(),
+    prMergedTitle: z.string().max(300).optional(),
+  })
+  .superRefine((input, ctx) => {
+    const meeting = isProjectAutomationMeetingTrigger(input.triggerEvent);
+    if (meeting) {
+      if (!input.projectId || !input.meetingId || !input.ruleIds) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'A meeting trigger needs projectId, meetingId and ruleIds' });
+      }
+      if (input.taskId || input.cycleId || input.triageItemId) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'A meeting trigger has no task, cycle or triage item' });
+      }
+    } else if (input.meetingId || input.ruleIds) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'meetingId and ruleIds are only for a meeting trigger' });
+    }
+    if (input.triggerEvent === 'meeting.action_item_overdue') {
+      if (!input.actionItemId) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'The overdue meeting trigger needs actionItemId' });
+    } else if (input.actionItemId) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'actionItemId is only for the overdue meeting trigger' });
+    }
+  });
 export type ProjectAutomationDispatchInput = z.input<typeof zProjectAutomationDispatchInput>;
 
 export const zProjectAutomationPendingWebhook = z.strictObject({
@@ -516,6 +733,15 @@ export const zProjectAutomationDispatchResult = z.object({
   ),
 });
 export type ProjectAutomationDispatchResult = z.infer<typeof zProjectAutomationDispatchResult>;
+
+export const zProjectAutomationRunRetryResult = z.object({
+  retriedFromRunId: zId,
+  attempt: z.number().int().min(1).max(PROJECT_AUTOMATION_RUN_RETRY_MAX),
+  triggerEventId: zId,
+  run: zProjectAutomationRun.nullable(),
+  dispatch: zProjectAutomationDispatchResult,
+});
+export type ProjectAutomationRunRetryResult = z.infer<typeof zProjectAutomationRunRetryResult>;
 
 export const zProjectsAutomationWakeData = z.strictObject({
   project_id: zId,

@@ -67,18 +67,32 @@ const baseVyFacts: ProjectAutomationVySuggestFacts = {
 
 function emptyRuleAction(
   overrides: Partial<{
-    type: ProjectAutomationRuleDraftFacts extends never ? never : 'set_priority' | 'add_label' | 'assign_member' | 'emit_webhook' | 'wake_mcp_agent' | 'set_column';
+    type: ProjectAutomationRuleDraftFacts extends never
+      ? never
+      :
+          | 'set_priority'
+          | 'set_status'
+          | 'add_label'
+          | 'assign_member'
+          | 'emit_webhook'
+          | 'wake_mcp_agent'
+          | 'set_column'
+          | 'create_task'
+          | 'notify_member';
+    status: 'todo' | 'in_progress' | 'waiting' | 'in_review' | 'done' | 'cancelled' | null;
     columnId: string | null;
     priority: 'urgent' | 'high' | 'medium' | 'low' | 'none' | null;
     userId: string | null;
     labelId: string | null;
+    taskTitle: string | null;
+    notifyTarget: 'assignee' | 'creator' | 'project_owner' | 'specific_member' | null;
     webhookUrl: string | null;
     grantId: string | null;
   }> = {},
 ) {
   return {
     type: overrides.type ?? 'set_priority',
-    status: null,
+    status: overrides.status ?? null,
     columnId: overrides.columnId ?? null,
     priority: overrides.priority ?? null,
     userId: overrides.userId ?? null,
@@ -92,7 +106,8 @@ function emptyRuleAction(
     optionKeys: null,
     templateId: null,
     subtaskTitles: null,
-    notifyTarget: null,
+    taskTitle: overrides.taskTitle ?? null,
+    notifyTarget: overrides.notifyTarget ?? null,
     webhookUrl: overrides.webhookUrl ?? null,
     grantId: overrides.grantId ?? null,
   };
@@ -238,5 +253,157 @@ describe('Projects 2-Tier Automation Vy helpers (#6621)', () => {
         'Thêm kiểm thử phản hồi',
       ]);
     }
+  });
+
+  it('supports create_task action in NL rule drafts for non-meeting triggers and rejects foreign refs', () => {
+    const okRes = checkProjectAutomationRuleDraft(
+      {
+        ...baseRuleFacts,
+        promptText: 'Khi có việc quá hạn thì tạo việc theo dõi xử lý quá hạn giao cho Nguyễn Văn An ở cột Xong',
+      },
+      {
+        name: 'Tạo việc theo dõi khi quá hạn',
+        description: 'Tự tạo công việc xử lý khi có việc quá hạn',
+        triggerEvent: 'task.overdue',
+        conditions: [],
+        actions: [
+          emptyRuleAction({
+            type: 'create_task',
+            taskTitle: 'Theo dõi xử lý quá hạn',
+            priority: 'high',
+            columnId: COL_DONE_ID,
+            userId: MEMBER_AN_ID,
+          }),
+        ],
+        reason: 'Giúp theo dõi các việc quá hạn nhanh hơn',
+      },
+    );
+    expect(okRes.kind).toBe('draft');
+    if (okRes.kind === 'draft') {
+      expect(okRes.draft.actions).toEqual([
+        {
+          type: 'create_task',
+          title: 'Theo dõi xử lý quá hạn',
+          priority: 'high',
+          columnId: COL_DONE_ID,
+          assignUserId: MEMBER_AN_ID,
+        },
+      ]);
+    }
+
+    const badAssignee = checkProjectAutomationRuleDraft(baseRuleFacts, {
+      name: 'Tạo việc theo dõi',
+      description: null,
+      triggerEvent: 'task.created',
+      conditions: [],
+      actions: [
+        emptyRuleAction({
+          type: 'create_task',
+          taskTitle: 'Kiểm tra gấp',
+          userId: FOREIGN_ID,
+        }),
+      ],
+      reason: null,
+    });
+    expect(badAssignee).toEqual({ kind: 'none', code: 'UNKNOWN_ID' });
+
+    const emptyTitle = checkProjectAutomationRuleDraft(baseRuleFacts, {
+      name: 'Tạo việc trống',
+      description: null,
+      triggerEvent: 'task.created',
+      conditions: [],
+      actions: [
+        emptyRuleAction({
+          type: 'create_task',
+          taskTitle: null,
+        }),
+      ],
+      reason: null,
+    });
+    expect(emptyTitle).toEqual({ kind: 'none', code: 'EMPTY' });
+  });
+
+  it('supports goal.health_changed (with goal_health condition), cycle.started, and milestone.completed drafts', () => {
+    const instr = projectAutomationRuleDraftInstructions('vi');
+    expect(instr).toContain('goal.health_changed');
+    expect(instr).toContain('cycle.started');
+    expect(instr).toContain('milestone.completed');
+    expect(instr).toContain('goal_health');
+
+    const goalDraft = checkProjectAutomationRuleDraft(
+      {
+        ...baseRuleFacts,
+        promptText: 'Khi mục tiêu có nguy cơ hoặc chậm tiến độ thì báo ngay cho chủ dự án',
+      },
+      {
+        name: 'Cảnh báo mục tiêu rủi ro',
+        description: 'Thông báo chủ dự án khi mục tiêu chuyển sang có nguy cơ hoặc chậm tiến độ',
+        triggerEvent: 'goal.health_changed',
+        conditions: [
+          {
+            field: 'goal_health',
+            op: 'in',
+            customFieldId: null,
+            stringValue: null,
+            numberValue: null,
+            boolValue: null,
+            stringArrayValue: ['at_risk', 'off_track'],
+          },
+        ],
+        actions: [emptyRuleAction({ type: 'notify_member', notifyTarget: 'project_owner' })],
+        reason: 'Giúp chủ dự án xử lý sớm mục tiêu có nguy cơ',
+      },
+    );
+    expect(goalDraft.kind).toBe('draft');
+    if (goalDraft.kind === 'draft') {
+      expect(goalDraft.draft.triggerEvent).toBe('goal.health_changed');
+      expect(goalDraft.draft.conditions).toEqual([{ field: 'goal_health', op: 'in', value: ['at_risk', 'off_track'] }]);
+    }
+
+    const cycleDraft = checkProjectAutomationRuleDraft(
+      {
+        ...baseRuleFacts,
+        promptText: 'Khi bắt đầu chu kỳ mới thì tạo việc họp kickoff đầu chu kỳ',
+      },
+      {
+        name: 'Tạo việc kickoff chu kỳ mới',
+        description: null,
+        triggerEvent: 'cycle.started',
+        conditions: [],
+        actions: [emptyRuleAction({ type: 'create_task', taskTitle: 'Họp kickoff đầu chu kỳ', priority: 'medium' })],
+        reason: null,
+      },
+    );
+    expect(cycleDraft.kind).toBe('draft');
+
+    const badTaskAction = checkProjectAutomationRuleDraft(baseRuleFacts, {
+      name: 'Sai hành động cấp việc',
+      description: null,
+      triggerEvent: 'milestone.completed',
+      conditions: [],
+      actions: [emptyRuleAction({ type: 'set_status', status: 'done' })],
+      reason: null,
+    });
+    expect(badTaskAction).toEqual({ kind: 'none', code: 'FORMAT' });
+
+    const badGoalHealthValue = checkProjectAutomationRuleDraft(baseRuleFacts, {
+      name: 'Sai giá trị mục tiêu',
+      description: null,
+      triggerEvent: 'goal.health_changed',
+      conditions: [
+        {
+          field: 'goal_health',
+          op: 'eq',
+          customFieldId: null,
+          stringValue: 'unknown_state',
+          numberValue: null,
+          boolValue: null,
+          stringArrayValue: null,
+        },
+      ],
+      actions: [emptyRuleAction({ type: 'notify_member', notifyTarget: 'project_owner' })],
+      reason: null,
+    });
+    expect(badGoalHealthValue).toEqual({ kind: 'none', code: 'FORMAT' });
   });
 });

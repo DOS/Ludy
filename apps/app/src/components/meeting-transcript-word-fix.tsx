@@ -2,7 +2,7 @@
 // "Sửa ở mọi dòng" (#6190, slices 1 and 2): after the recorder fixes one word on a draft line, Slice 1 offers the other draft lines holding that exact word (ticked by default),
 // and Slice 2 offers one metered click for the recorder's own Vy to suggest up to 5 look-alike mishearing tokens (listed unticked, applying with the recorder's own `to`) plus adding `to` to the org glossary for owners/admins.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   GLOSSARY_TERMS_MAX,
@@ -19,6 +19,7 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { driftedSegmentIds, tickedAtSameVersion } from '../lib/word-fix.ts';
 
 function clock(seconds: number): string {
   const whole = Math.max(0, Math.floor(seconds));
@@ -29,7 +30,8 @@ function clock(seconds: number): string {
 }
 
 function invalidateAfterWordFix(): void {
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.key() });
+  // Narrow to transcript.get: redactCandidates is a sensitive audit-logged scan and refetches when the redaction dialog opens (#7525).
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key() });
 }
@@ -101,7 +103,7 @@ export function WordFixOffer({
       seenVersions.current = new Map(matches.map((m) => [m.segmentId, m.version]));
       return;
     }
-    const changed = matches.filter((m) => seenVersions.current.get(m.segmentId) !== m.version).map((m) => m.segmentId);
+    const changed = driftedSegmentIds(seenVersions.current, matches);
     seenVersions.current = new Map(matches.map((m) => [m.segmentId, m.version]));
     if (changed.length > 0) {
       setUnticked((prev) => {
@@ -129,7 +131,7 @@ export function WordFixOffer({
     },
     onError: () => {
       key.current = crypto.randomUUID();
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
       void offer.refetch();
     },
   });
@@ -364,14 +366,7 @@ function WordLookalikeCard({
       .then((res) => {
         if (cancelled) return;
         setMatchesData({ matches: res.matches, capped: res.capped });
-        setTicked((prev) => {
-          const byId = new Map(res.matches.map((m) => [m.segmentId, m.version]));
-          const next = new Map<string, string>();
-          for (const [id, ver] of prev) {
-            if (byId.get(id) === ver) next.set(id, ver);
-          }
-          return next;
-        });
+        setTicked((prev) => tickedAtSameVersion(prev, res.matches));
       })
       .catch(() => undefined);
     return () => {
@@ -402,7 +397,7 @@ function WordLookalikeCard({
     onError: () => {
       key.current = crypto.randomUUID();
       setTicked(new Map());
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
       void orpc.meetings.transcript.wordMatches
         .call({ meetingId, from: suggestion.token })
         .then((res) => setMatchesData({ matches: res.matches, capped: res.capped }))
@@ -528,6 +523,8 @@ export function WordFixList({
   onSkip: () => void;
 }) {
   const t = useTranslations('meetings.transcript.wordFix');
+  // The line's checkbox is named by its time and its text (not the time alone: two lines can start in the same second, and a screen reader must tell them apart).
+  const rowId = useId();
   const byId = new Map(segments.map((s) => [s.id, s]));
   const chosen = matches.filter((m) => !unticked.has(m.segmentId)).length;
   const heading = titleText ?? (matches.length === 1 ? t('titleOne', { from, to }) : t('title', { from, to, count: String(matches.length) }));
@@ -544,12 +541,12 @@ export function WordFixList({
           return (
             <li key={m.segmentId} data-testid={lineTestId}>
               <label className="flex min-h-11 cursor-pointer items-start gap-3 rounded-md border border-border p-2">
-                <Checkbox checked={!unticked.has(m.segmentId)} disabled={busy} onCheckedChange={(next) => onToggle(m.segmentId, next === true)} aria-label={t('line', { time })} className="mt-1 max-md:size-5" />
+                <Checkbox checked={!unticked.has(m.segmentId)} disabled={busy} onCheckedChange={(next) => onToggle(m.segmentId, next === true)} aria-labelledby={`${rowId}-${m.segmentId}-time ${rowId}-${m.segmentId}-text`} className="mt-1 max-md:size-5" />
                 <span className="min-w-0 flex-1 space-y-0.5">
-                  <span className="block text-xs text-muted-foreground">
+                  <span id={`${rowId}-${m.segmentId}-time`} className="block text-xs text-muted-foreground">
                     {t('line', { time })} · {m.occurrences === 1 ? t('occurrencesOne') : t('occurrences', { count: String(m.occurrences) })}
                   </span>
-                  <span className="block whitespace-pre-wrap break-words">{line?.text ?? ''}</span>
+                  <span id={`${rowId}-${m.segmentId}-text`} className="block whitespace-pre-wrap break-words">{line?.text ?? ''}</span>
                 </span>
               </label>
             </li>

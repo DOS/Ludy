@@ -255,12 +255,12 @@ suite('meetings glossary integration and definer gate (#4043, step 3b)', () => {
 
     // 3. Title for recorder
     prompts = [];
-    const titleModel = fixedModel(JSON.stringify({ titles: ['Đồng bộ misa amis và crove', 'Kế hoạch crove tuần này'] }));
+    const titleModel = fixedModel(JSON.stringify({ titles: ['Đồng bộ misa amis và crove', 'Kế hoạch crove mới'] }));
     const titleRes = await runMeetingTitle(summaryDeps(titleModel), orgId, asUser('recorder'), meetingId);
     expect(titleRes).toEqual({
       state: 'suggested',
       errorCode: null,
-      titles: ['Đồng bộ MISA AMIS và Crove', 'Kế hoạch Crove tuần này'],
+      titles: ['Đồng bộ MISA AMIS và Crove', 'Kế hoạch Crove mới'],
       dropped: 0,
     });
     expect(prompts[0]?.system).toContain(GLOSSARY_LINE);

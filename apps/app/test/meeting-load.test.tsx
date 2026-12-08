@@ -155,6 +155,11 @@ describe('the recurring meetings that may be worth trimming', () => {
     expect(show({ ...WEEK, series: [] })).toContain(en.meetings.load.trim.none);
     client.current.clear();
     expect(show({ ...WEEK, seriesCut: true })).toContain(en.meetings.load.trim.cut);
+    // A read that hit its cap says the figures may be short, and says nothing otherwise (#7420).
+    client.current.clear();
+    expect(show({ ...WEEK, readCut: true })).toContain(en.meetings.load.trim.readCut);
+    client.current.clear();
+    expect(show(WEEK)).not.toContain(en.meetings.load.trim.readCut);
   });
 
   it('writes a title as plain text, never as markup', () => {

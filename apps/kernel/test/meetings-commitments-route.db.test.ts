@@ -189,6 +189,27 @@ suite('the recorder\'s Vy commitments route (#3954)', () => {
     }
   });
 
+  it('refuses a recorder without vy.use, a kill switch and a meeting past its text period, before any call and with no run (#7387)', async () => {
+    // vy.use is the member's own permission: without it the run is not started, a fixed code, no call.
+    const noUse = await seedMeeting('nouse');
+    await exec('owner', 'kernel.member.permission.set', { userId: users.nouse, permission: 'vy.use', allowed: false });
+    expect(await refuses(ask('nouse', noUse))).toBe('VY_NOT_ALLOWED');
+    // A kill switch of the org refuses before the call too, and reads as the budget does.
+    const meetingId = await seedMeeting('recorder');
+    await sqlAdmin(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'org', '*', $2)`, [orgId, users.owner]);
+    try {
+      expect(await ask('recorder', meetingId)).toEqual({ state: 'failed', errorCode: 'AI_BUDGET_EXHAUSTED', speakers: [], dropped: 0 });
+    } finally {
+      await sqlAdmin(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1`, [orgId, users.owner]);
+    }
+    // A meeting whose text period has ended is gone to the recorder too (openMeeting answers 404).
+    const expired = await seedMeeting('recorder');
+    await sqlAdmin('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2', [orgId, expired]);
+    expect(await refuses(ask('recorder', expired))).toBe('MEETING_NOT_FOUND');
+    expect(modelCalls).toBe(0);
+    for (const id of [noUse, meetingId, expired]) expect(await runs(id)).toEqual([]);
+  });
+
   it('keeps an instruction in the transcript as data: a model that obeys it gets lines dropped and nothing is attributed to the wrong person', async () => {
     const meetingId = await seedMeeting('recorder', [
       [0, 10, 'Em sẽ gửi biên bản chiều nay', 'Hà'],
@@ -221,5 +242,28 @@ suite('the recorder\'s Vy commitments route (#3954)', () => {
     const code = async (port: ModelPort) => (await ask('recorder', meetingId, { model: port })).errorCode;
     expect(await code({ generate: async () => { throw new Error('boom'); } })).toBe('COMMITMENTS_FAILED');
     expect(await ask('recorder', meetingId, { model: model(() => new Promise<string>(() => undefined)), timeoutMs: 150 })).toMatchObject({ state: 'failed', errorCode: 'COMMITMENTS_TIMEOUT' });
+  });
+
+  it('gives the rate ticket back when no model call is made: a transcript too long to send and a refusal before the run starts, so the next click is not turned away (#7382)', async () => {
+    // One draft a minute for this member: a click that kept its ticket would turn the next click away as busy.
+    const budget = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 100 });
+    const big = await seedMeeting('recorder', Array.from({ length: 100 }, (_, i): [number, number, string] => [i * 10, i * 10 + 5, 'x'.repeat(700)]));
+    expect(await ask('recorder', big, { budget })).toMatchObject({ errorCode: 'COMMITMENTS_TOO_LONG' });
+    expect(modelCalls).toBe(0);
+    // Refused before a run exists (#7382): no failed run row, and the recording's audio is not locked by a click that made nothing.
+    expect(await runs(big)).toEqual([]);
+    expect((await sqlAdmin<{ audio_used_at: string | null }>(`SELECT audio_used_at FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2`, [orgId, big])).rows[0]?.audio_used_at).toBeNull();
+    const fine = await seedMeeting('recorder');
+    // A kill switch refuses before the run starts, and the ticket comes back as well.
+    await sqlAdmin(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'org', '*', $2)`, [orgId, users.owner]);
+    try {
+      expect(await ask('recorder', fine, { budget })).toMatchObject({ errorCode: 'AI_BUDGET_EXHAUSTED' });
+    } finally {
+      await sqlAdmin(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1`, [orgId, users.owner]);
+    }
+    expect(modelCalls).toBe(0);
+    // The same budget still lets one draft through (it would be refused as busy with the ticket spent), and that one asks the model.
+    expect(await refuses(ask('recorder', fine, { budget }))).toBeNull();
+    expect(modelCalls).toBe(1);
   });
 });

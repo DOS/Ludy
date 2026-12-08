@@ -51,10 +51,17 @@ import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { isValidScheduleRange } from './domain/timeline.ts';
 import { projectsManifest } from './manifest.ts';
 import { loadColumnsForProjects, loadProjectColumns, placeProjectTaskBetween, resolveTaskColumnId, type ProjectOrderRow } from './columns.ts';
-import { buildCustomFieldBoardPredicates, loadProjectCustomFields, loadTaskCustomFieldValuesMap } from './custom-fields.ts';
+import {
+  applyBulkCustomFieldUpdates,
+  buildCustomFieldBoardPredicates,
+  buildCustomFieldOrderByExpr,
+  computeCustomFieldRollups,
+  loadProjectCustomFields,
+  loadTaskCustomFieldValuesMap,
+} from './custom-fields.ts';
 import { loadActiveCycleView, loadCycle } from './cycles.ts';
 import { allocateProjectTaskNumber } from './github.ts';
-import { loadProjectAlignedGoalsSummary, readProjectsGoalsEnabled } from './goals.ts';
+import { loadProjectAlignedGoalsSummary, loadProjectsAlignedGoalsMap, readProjectsGoalsEnabled } from './goals.ts';
 import { loadIssueTemplateForTaskCreate, loadProjectIssueTemplates } from './issue-templates.ts';
 import { loadProjectLabels, loadTaskLabelsMap, syncTaskLabels, validateProjectLabelIds } from './labels.ts';
 import { loadProjectMilestones, validateProjectMilestone } from './milestones.ts';
@@ -805,6 +812,10 @@ export const projectTaskCreate = defineCommand({
       await syncTaskLabels(ctx.trx, ctx.orgId, row.id, insertedPt.id, ctx.now, validLabelIds);
     }
 
+    if (input.customFields !== undefined && input.customFields.length > 0) {
+      await applyBulkCustomFieldUpdates(ctx, row.id, [taskId], input.customFields);
+    }
+
     ctx.audit({
       projectId: row.id,
       taskId,
@@ -818,6 +829,9 @@ export const projectTaskCreate = defineCommand({
       ...(milestoneId !== null ? { milestoneId } : {}),
       ...(validLabelIds.length > 0 ? { labelIds: validLabelIds } : {}),
       ...(input.storyPoints !== undefined ? { storyPoints: input.storyPoints } : {}),
+      ...(input.customFields !== undefined && input.customFields.length > 0
+        ? { customFieldCount: input.customFields.length }
+        : {}),
     });
     await ctx.emit('projects.task.created', { projectId: row.id, taskId });
     await ctx.activity('projects.project', row.id, 'projects.task.created', 'Tạo việc mới trong dự án');
@@ -839,6 +853,9 @@ export const projectList = defineQuery({
     const goalsEnabled = await readProjectsGoalsEnabled(ctx.trx, ctx.orgId);
     if (input.status !== undefined && input.status.length === 0) {
       return { projects: [], canWrite, goalsEnabled, truncated: false, nextCursor: null };
+    }
+    if (input.goalId !== undefined && !goalsEnabled) {
+      return { projects: [], canWrite, goalsEnabled: false, truncated: false, nextCursor: null };
     }
 
     const limit = input.limit ?? PROJECT_LIST_LIMIT;
@@ -868,6 +885,20 @@ export const projectList = defineQuery({
       const pattern = `%${escapeLikePattern(input.search)}%`;
       q = q.where(sql<boolean>`p.name ILIKE ${pattern} ESCAPE '\\'`);
     }
+    if (input.goalId !== undefined) {
+      q = q.where(
+        sql<boolean>`EXISTS (
+          SELECT 1
+            FROM ludy_projects.project_goal_link gl
+            JOIN ludy_projects.project_goal g
+              ON g.org_id = gl.org_id
+             AND g.id = gl.goal_id
+           WHERE gl.org_id = p.org_id
+             AND gl.project_id = p.id
+             AND gl.goal_id = ${input.goalId}::uuid
+        )`,
+      );
+    }
     if (input.cursor !== undefined) {
       q = q.where(
         sql<boolean>`EXISTS (
@@ -895,27 +926,30 @@ export const projectList = defineQuery({
 
     const projectIds = page.map((r) => r.id);
     const ownerIds = page.map((r) => r.owner_user_id).filter((id): id is string => id !== null);
-    const profiles = await memberProfilesMap(ctx.trx, ownerIds);
-
-    const { rows: memberCounts } = await sql<{ project_id: string; n: string }>`
-      SELECT project_id, pg_catalog.count(*)::text AS n
-        FROM ludy_projects.project_member
-       WHERE org_id = ${ctx.orgId}::uuid
-         AND project_id = ANY(${projectIds}::uuid[])
-       GROUP BY project_id`.execute(ctx.trx);
-    const membersByProject = new Map(memberCounts.map((r) => [r.project_id, Number(r.n)]));
-
-    // Join ludy_kernel.task so open/done counts automatically follow le_scope RLS.
-    const { rows: taskCounts } = await sql<{ project_id: string; open_n: string; done_n: string }>`
-      SELECT pt.project_id,
-             pg_catalog.count(*) FILTER (WHERE t.status IN ('todo', 'in_progress', 'waiting', 'in_review'))::text AS open_n,
-             pg_catalog.count(*) FILTER (WHERE t.status = 'done')::text AS done_n
-        FROM ludy_projects.project_task pt
-        JOIN ludy_kernel.task t ON t.org_id = pt.org_id AND t.id = pt.task_id
-       WHERE pt.org_id = ${ctx.orgId}::uuid
-         AND pt.project_id = ANY(${projectIds}::uuid[])
-       GROUP BY pt.project_id`.execute(ctx.trx);
-    const tasksByProject = new Map(taskCounts.map((r) => [r.project_id, { open: Number(r.open_n), done: Number(r.done_n) }]));
+    const [profiles, memberCountsRes, taskCountsRes, goalsByProject] = await Promise.all([
+      memberProfilesMap(ctx.trx, ownerIds),
+      sql<{ project_id: string; n: string }>`
+        SELECT project_id, pg_catalog.count(*)::text AS n
+          FROM ludy_projects.project_member
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND project_id = ANY(${projectIds}::uuid[])
+         GROUP BY project_id`.execute(ctx.trx),
+      // Join ludy_kernel.task so open/done counts automatically follow le_scope RLS.
+      sql<{ project_id: string; open_n: string; done_n: string }>`
+        SELECT pt.project_id,
+               pg_catalog.count(*) FILTER (WHERE t.status IN ('todo', 'in_progress', 'waiting', 'in_review'))::text AS open_n,
+               pg_catalog.count(*) FILTER (WHERE t.status = 'done')::text AS done_n
+          FROM ludy_projects.project_task pt
+          JOIN ludy_kernel.task t ON t.org_id = pt.org_id AND t.id = pt.task_id
+         WHERE pt.org_id = ${ctx.orgId}::uuid
+           AND pt.project_id = ANY(${projectIds}::uuid[])
+         GROUP BY pt.project_id`.execute(ctx.trx),
+      goalsEnabled ? loadProjectsAlignedGoalsMap(ctx, projectIds) : Promise.resolve(new Map()),
+    ]);
+    const membersByProject = new Map(memberCountsRes.rows.map((r) => [r.project_id, Number(r.n)]));
+    const tasksByProject = new Map(
+      taskCountsRes.rows.map((r) => [r.project_id, { open: Number(r.open_n), done: Number(r.done_n) }]),
+    );
 
     const projects: ProjectSummary[] = page.map((r) => {
       const counts = tasksByProject.get(r.id);
@@ -934,6 +968,7 @@ export const projectList = defineQuery({
         openTaskCount: counts?.open ?? 0,
         doneTaskCount: counts?.done ?? 0,
         canManage: canManageProject(ctx.role, userId, r.owner_user_id),
+        ...(goalsEnabled ? { goals: goalsByProject.get(r.id) ?? [] } : {}),
         createdAt: new Date(r.created_at).toISOString(),
         updatedAt: new Date(r.updated_at).toISOString(),
       };
@@ -1098,7 +1133,40 @@ export const projectBoard = defineQuery({
       ? { ...project, goals: goalSummary.projectGoals }
       : project;
 
+    let goalFilterMode: 'none' | 'empty' | 'all' | 'subset' = 'none';
+    let goalMilestoneIds: string[] = [];
+    let goalTaskIds: string[] = [];
+    if (input.goalId !== undefined) {
+      if (!goalSummary.goalsEnabled) {
+        goalFilterMode = 'empty';
+      } else {
+        const { rows: goalLinkRows } = await sql<{ milestone_id: string | null; task_id: string | null }>`
+          SELECT l.milestone_id, l.task_id
+            FROM ludy_projects.project_goal_link l
+            JOIN ludy_projects.project_goal g
+              ON g.org_id = l.org_id
+             AND g.id = l.goal_id
+           WHERE l.org_id = ${ctx.orgId}::uuid
+             AND l.project_id = ${row.id}::uuid
+             AND l.goal_id = ${input.goalId}::uuid`.execute(ctx.trx);
+        if (goalLinkRows.length === 0) {
+          goalFilterMode = 'empty';
+        } else if (goalLinkRows.some((gl) => gl.milestone_id === null && gl.task_id === null)) {
+          goalFilterMode = 'all';
+        } else {
+          goalFilterMode = 'subset';
+          goalMilestoneIds = Array.from(
+            new Set(goalLinkRows.map((gl) => gl.milestone_id).filter((id): id is string => id !== null)),
+          );
+          goalTaskIds = Array.from(
+            new Set(goalLinkRows.map((gl) => gl.task_id).filter((id): id is string => id !== null)),
+          );
+        }
+      }
+    }
+
     const emptyFilter =
+      goalFilterMode === 'empty' ||
       (input.status !== undefined && input.status.length === 0) ||
       (input.priority !== undefined && input.priority.length === 0) ||
       (input.issueType !== undefined && input.issueType.length === 0);
@@ -1115,6 +1183,7 @@ export const projectBoard = defineQuery({
         milestones,
         issueTemplates,
         customFields,
+        customFieldRollups: [],
         tasks: [],
         activeCycle,
         totalVisible: 0,
@@ -1230,6 +1299,16 @@ export const projectBoard = defineQuery({
       taskQuery = taskQuery.where('pt.milestone_id', '=', input.milestoneId);
       countQuery = countQuery.where('pt.milestone_id', '=', input.milestoneId);
     }
+    if (goalFilterMode === 'subset') {
+      const goalClause =
+        goalMilestoneIds.length > 0 && goalTaskIds.length > 0
+          ? sql<boolean>`(pt.milestone_id = ANY(${goalMilestoneIds}::uuid[]) OR pt.task_id = ANY(${goalTaskIds}::uuid[]))`
+          : goalMilestoneIds.length > 0
+            ? sql<boolean>`pt.milestone_id = ANY(${goalMilestoneIds}::uuid[])`
+            : sql<boolean>`pt.task_id = ANY(${goalTaskIds}::uuid[])`;
+      taskQuery = taskQuery.where(goalClause);
+      countQuery = countQuery.where(goalClause);
+    }
     const filterLabelIds = [
       ...new Set([
         ...(input.labelId !== undefined ? [input.labelId] : []),
@@ -1261,33 +1340,55 @@ export const projectBoard = defineQuery({
       countQuery = countQuery.where(filterExpr);
     }
 
-    if (input.sort?.field === 'priority') {
-      const priorityDir = input.sort.dir === 'desc' ? 'DESC' : 'ASC';
-      taskQuery = taskQuery
-        .orderBy(
-          sql`CASE pt.priority WHEN 'urgent' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END ${sql.raw(priorityDir)}`,
-        )
-        .orderBy(sql`pt.sort_key ASC NULLS LAST`)
-        .orderBy('t.created_at', 'asc')
-        .orderBy('t.id', 'asc');
-    } else if (input.sort?.field === 'story_points') {
-      const pointsDir = input.sort.dir === 'desc' ? 'DESC' : 'ASC';
-      taskQuery = taskQuery
-        .orderBy(sql`pt.story_points ${sql.raw(pointsDir)} NULLS LAST`)
-        .orderBy(sql`pt.sort_key ASC NULLS LAST`)
-        .orderBy('t.created_at', 'asc')
-        .orderBy('t.id', 'asc');
-    } else if (orderTerms) {
-      for (const term of orderTerms) taskQuery = taskQuery.orderBy(term);
-    } else {
-      taskQuery = taskQuery
-        .orderBy(sql`pt.sort_key ASC NULLS LAST`)
-        .orderBy(sql`t.due ASC NULLS LAST`)
-        .orderBy('t.created_at', 'asc')
-        .orderBy('t.id', 'asc');
+    const sortCustomField =
+      input.sortByCustomFieldId !== undefined
+        ? customFields.find((f) => f.id === input.sortByCustomFieldId && f.archivedAt === null)
+        : undefined;
+
+    if (!sortCustomField) {
+      if (input.sort?.field === 'priority') {
+        const priorityDir = input.sort.dir === 'desc' ? 'DESC' : 'ASC';
+        taskQuery = taskQuery
+          .orderBy(
+            sql`CASE pt.priority WHEN 'urgent' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END ${sql.raw(priorityDir)}`,
+          )
+          .orderBy(sql`pt.sort_key ASC NULLS LAST`)
+          .orderBy('t.created_at', 'asc')
+          .orderBy('t.id', 'asc');
+      } else if (input.sort?.field === 'story_points') {
+        const pointsDir = input.sort.dir === 'desc' ? 'DESC' : 'ASC';
+        taskQuery = taskQuery
+          .orderBy(sql`pt.story_points ${sql.raw(pointsDir)} NULLS LAST`)
+          .orderBy(sql`pt.sort_key ASC NULLS LAST`)
+          .orderBy('t.created_at', 'asc')
+          .orderBy('t.id', 'asc');
+      } else if (orderTerms) {
+        for (const term of orderTerms) taskQuery = taskQuery.orderBy(term);
+      } else {
+        taskQuery = taskQuery
+          .orderBy(sql`pt.sort_key ASC NULLS LAST`)
+          .orderBy(sql`t.due ASC NULLS LAST`)
+          .orderBy('t.created_at', 'asc')
+          .orderBy('t.id', 'asc');
+      }
     }
 
-    const rawTasks = await taskQuery.limit(PROJECT_BOARD_LIMIT + 1).execute();
+    const rawTasks = sortCustomField
+      ? await taskQuery
+          .leftJoin('ludy_projects.project_task_field_value as sort_cfv', (join) =>
+            join
+              .onRef('sort_cfv.org_id', '=', 'pt.org_id')
+              .onRef('sort_cfv.project_id', '=', 'pt.project_id')
+              .onRef('sort_cfv.task_id', '=', 'pt.task_id')
+              .on('sort_cfv.field_id', '=', sortCustomField.id),
+          )
+          .orderBy(buildCustomFieldOrderByExpr(sortCustomField, input.sortDirection ?? 'asc'))
+          .orderBy(sql`pt.sort_key ASC NULLS LAST`)
+          .orderBy('t.created_at', 'asc')
+          .orderBy('t.id', 'asc')
+          .limit(PROJECT_BOARD_LIMIT + 1)
+          .execute()
+      : await taskQuery.limit(PROJECT_BOARD_LIMIT + 1).execute();
 
     const truncated = rawTasks.length > PROJECT_BOARD_LIMIT;
     const page = truncated ? rawTasks.slice(0, PROJECT_BOARD_LIMIT) : rawTasks;
@@ -1463,6 +1564,8 @@ export const projectBoard = defineQuery({
       };
     });
 
+    const customFieldRollups = computeCustomFieldRollups(customFields, customFieldsByTaskId);
+
     return {
       project: projectWithGoals,
       members,
@@ -1475,6 +1578,7 @@ export const projectBoard = defineQuery({
       milestones,
       issueTemplates,
       customFields,
+      customFieldRollups,
       tasks,
       activeCycle,
       totalVisible,

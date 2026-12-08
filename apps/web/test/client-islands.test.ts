@@ -13,6 +13,7 @@ const ISLANDS: Record<string, string> = {
   'components/landing/hero-title.tsx': 'cycles the hero headline suffix with a typing cursor when motion is allowed',
   'components/landing/mobile-menu.tsx': "the phone header's disclosure menu",
   'components/landing/org-chart.tsx': 'picking a position in the org chart shows its panel',
+  'components/landing/product-video.tsx': 'lazy-mounted 22s product motion loop, pause/play control, and on-demand 56s tour switcher',
   'components/landing/theme-toggle.tsx': 'switches between the light and dark theme and remembers the choice',
 };
 

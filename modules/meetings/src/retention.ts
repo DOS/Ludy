@@ -217,9 +217,11 @@ export const meetingRetentionShred = defineCommand({
         SELECT ludy_meetings.meeting_text_purge(${ctx.orgId}::uuid, ${input.meetingId}::uuid) AS done`.execute(ctx.trx);
       applied = rows[0]?.done === true;
       // The follow-up mails hold a copy of the text the purge just deleted: it goes with it (#3016). Only when the purge ran (a meeting not yet due keeps its text).
-      if (applied) mailPayloads = await dropFollowupPayloads(ctx, input.meetingId);
-      // The quote and the text copied into roadmap signals, triage items (#6037), and unedited deal-update task descriptions (#6245) go in the same statement: the purge deleted the meeting row, and the delete trigger clears them. The audit row holds no count of
-      // them (the draft shred, which keeps the meeting, calls the definer itself and records its count).
+      if (applied) {
+        mailPayloads = await dropFollowupPayloads(ctx, input.meetingId);
+        // In an offboarding (or closed) org, the meeting delete trigger skips meeting_copies_clear so org_purge does not run it per meeting, which also skipped text retention shreds; calling clearCopies directly here clears all copied surfaces in offboarding orgs too while remaining idempotent (0 when the trigger already cleared them in an active org, and never reached by org_purge, #7591). The audit row keeps no clearedCopies count (the draft shred, which keeps the meeting, records its own count).
+        await clearCopies(ctx, input.meetingId);
+      }
     } else {
       const { rows } = await sql<{ n: number }>`
         SELECT ludy_meetings.meeting_shred(${ctx.orgId}::uuid, ${input.meetingId}::uuid, ${input.kind}::text) AS n`.execute(ctx.trx);
@@ -248,6 +250,8 @@ export const meetingShredReplay = defineCommand({
     const deleted = rows[0]?.done === true;
     // The same for the follow-up mails' copy of the text (#3016).
     const mailPayloads = await dropFollowupPayloads(ctx, input.meetingId);
+    // Clear copied surfaces directly as well: idempotent in system context, and clears copies in an offboarding org (where the delete trigger skips meeting_copies_clear) or if a restore left copies of an already-deleted meeting (#7591).
+    await clearCopies(ctx, input.meetingId);
     ctx.audit({ meetingId: input.meetingId, replayed: true, deleted, mailPayloads });
     return { deleted };
   },

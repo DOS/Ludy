@@ -70,7 +70,10 @@ export const zMinutesPage = z.strictObject({
   publishedAt: z.string(),
   summary: z.string().max(8000),
   decisions: z.array(z.string().max(1000)).max(50),
-  actionItems: z.array(z.strictObject({ text: z.string().max(300), owner: z.string().max(200), due: z.string().nullable() })).max(100),
+  // An item is its text and its due day only: no owner or other attendee's name (#7415).
+  actionItems: z.array(z.strictObject({ text: z.string().max(300), due: z.string().nullable() })).max(100),
+  // How many published items were left out because their title holds a phone number, an email or a link: a count, never their text (#7589).
+  leftOut: z.number().int().min(0).max(100),
   // The name of the org that shared it, so the reader knows who from.
   orgName: z.string().max(200),
 });

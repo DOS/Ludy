@@ -583,7 +583,8 @@ function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; segments:
         return next;
       });
       setStatusText(t('speakers.renamed', { count: String(res.lines), from: res.label, to: res.name }));
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.key() });
+      // Narrow to transcript.get: redactCandidates is a sensitive audit-logged scan and refetches when the redaction dialog opens (#7525).
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key() });
     },
@@ -764,8 +765,14 @@ function VyTranscribe({ meetingId, hasDraft }: { meetingId: string; hasDraft: bo
     ...orpc.meetings.transcript.status.queryOptions({ input: { meetingId } }),
     refetchInterval: (q) => (q.state.data?.state === 'running' ? 5000 : false),
   });
-  const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.key() });
+  const refreshStatus = () => {
+    // Only status changes on start/cancel; do not trigger the sensitive redactCandidates scan (#7525).
+    void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.status.key() });
+  };
+  const refreshAfterCopy = () => {
+    void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
+    void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.status.key() });
+    void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key() });
     void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
   };
   // Transcribing a meeting again after a finished run names itself (#6032): the recorder confirms on the screen, and only then is `confirmRedo` sent.
@@ -774,14 +781,14 @@ function VyTranscribe({ meetingId, hasDraft }: { meetingId: string; hasDraft: bo
     mutationFn: (confirmRedo: boolean) => orpc.meetings.transcript.start.call({ meetingId, ...(confirmRedo ? { confirmRedo: true as const } : {}) }),
     onSuccess: () => {
       setAskRedo(false);
-      refresh();
+      refreshStatus();
     },
   });
   // Stops the recorder's own run (#3033), so a lost job does not hold their slot until it expires.
-  const stop = useMutation({ mutationFn: () => orpc.meetings.transcript.cancel.call({ meetingId }), onSuccess: refresh });
+  const stop = useMutation({ mutationFn: () => orpc.meetings.transcript.cancel.call({ meetingId }), onSuccess: refreshStatus });
   const copy = useMutation({
     mutationFn: (runId: string) => orpc.meetings.transcript.copyResult.call({ meetingId, runId }),
-    onSuccess: refresh,
+    onSuccess: refreshAfterCopy,
   });
   const data = status.data;
   if (!data || !data.enabled) return null;
@@ -910,7 +917,8 @@ export function MeetingTranscript({
   const saveLineMutation = useMutation({
     mutationFn: (input: { segmentId: string; text?: string; speakerLabel?: string }) => orpc.meetings.transcript.correct.call(input),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.key() });
+      // Narrow to transcript.get: redactCandidates is a sensitive audit-logged scan and refetches when the redaction dialog opens (#7525).
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
       // The tracked words are counted from the lines (#4818).
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key() });
@@ -959,7 +967,8 @@ export function MeetingTranscript({
       }),
     onSuccess: () => {
       setMergeStatus(t('mergedUp'));
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.key() });
+      // Narrow to transcript.get: redactCandidates is a sensitive audit-logged scan and refetches when the redaction dialog opens (#7525).
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key() });
     },

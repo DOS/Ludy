@@ -17,7 +17,8 @@ export const FOLLOWUP_REPLY_QUOTE_CHARS_MAX = 240;
 
 const FOLLOWUP_REPLY_STATUSES = ['confirmed', 'disputed', 'no_word'] as const;
 const FOLLOWUP_REPLY_CHECK_STATES = ['checked', 'none', 'failed'] as const;
-const FOLLOWUP_REPLY_STATUS_REASONS = ['off', 'not_recorder', 'auto_draft_off', 'no_inbox_access'] as const;
+// `forbidden` (no right to work with Vy), `paused` (a kill switch) and `budget` (spent) are the reasons note_status gives too (#7197): the button is not shown just to fail at the click.
+const FOLLOWUP_REPLY_STATUS_REASONS = ['off', 'not_recorder', 'auto_draft_off', 'no_inbox_access', 'forbidden', 'paused', 'budget'] as const;
 
 export const zFollowupReplyRecipient = z.strictObject({
   address: z.string().min(3).max(320),
@@ -60,6 +61,8 @@ const zFollowupReplyFactsMessage = z.strictObject({
   address: z.string().min(3).max(320),
   receivedAt: z.string().min(1),
   text: z.string().min(1).max(FOLLOWUP_REPLY_MESSAGE_CHARS_MAX),
+  // The published action item ids carried as they currently stand by the specific sent mail this reply answered (#7508).
+  itemIds: z.array(zId).max(FOLLOWUP_REPLY_ITEMS_MAX).optional(),
 });
 
 export const zFollowupReplyFacts = z.strictObject({
@@ -68,6 +71,10 @@ export const zFollowupReplyFacts = z.strictObject({
   inboxAccess: z.boolean(),
   items: z.array(zFollowupReplyFactsItem).max(FOLLOWUP_REPLY_ITEMS_MAX),
   replies: z.array(zFollowupReplyFactsMessage).max(FOLLOWUP_REPLY_MESSAGES_MAX),
+  // What the caps left out (#7509), present only when more than 0: published items past the first FOLLOWUP_REPLY_ITEMS_MAX, and replies that answered a mail of this meeting past the
+  // FOLLOWUP_REPLY_MESSAGES_MAX read (the newest reply of each address is read first). The panel says so, so "No word yet" is not read as covering what was not read.
+  itemsCut: z.number().int().min(1).optional(),
+  repliesCut: z.number().int().min(1).optional(),
 });
 export type FollowupReplyFacts = z.infer<typeof zFollowupReplyFacts>;
 
@@ -86,5 +93,8 @@ export const zFollowupReplyCheckAnswer = z.strictObject({
   errorCode: z.string().nullable(),
   items: z.array(zFollowupReplyItemResult).max(FOLLOWUP_REPLY_ITEMS_MAX),
   dropped: z.number().int().min(0),
+  // The same counts as the facts the check read (#7509), present only when more than 0.
+  itemsCut: z.number().int().min(1).optional(),
+  repliesCut: z.number().int().min(1).optional(),
 });
 export type FollowupReplyCheckAnswer = z.infer<typeof zFollowupReplyCheckAnswer>;

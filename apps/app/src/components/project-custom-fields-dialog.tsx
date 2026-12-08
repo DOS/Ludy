@@ -17,6 +17,7 @@ import {
   isRealCustomFieldCalendarDate,
   isValidSafeHttpUrl,
   normalizeSafeHttpUrl,
+  type ProjectBulkCustomFieldUpdateItem,
   type ProjectCustomField,
   type ProjectCustomFieldFilter,
   type ProjectCustomFieldFilterOp,
@@ -49,6 +50,12 @@ import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { PROJECT_LABEL_SWATCH, PROJECT_LABEL_TONE } from '../lib/projects.ts';
+import {
+  VN_SME_FIELD_PACKS,
+  planFieldPackInstall,
+  reorderCustomFieldIds,
+  type ProjectCustomFieldPack,
+} from '../lib/project-custom-field-presets.ts';
 import { toast } from '../lib/toast.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
@@ -127,6 +134,35 @@ export function validateCustomFieldDraft(
     if (trimmed && !PROJECT_CUSTOM_FIELD_DECIMAL_PATTERN.test(trimmed)) return 'money';
   }
   return null;
+}
+
+export function collectCreateCustomFieldsPayload(
+  fields: readonly ProjectCustomField[],
+  drafts: Readonly<Record<string, CustomFieldInputDraft>>,
+): {
+  items: ProjectBulkCustomFieldUpdateItem[];
+  errors: Record<string, 'url' | 'money' | null>;
+  hasError: boolean;
+} {
+  const items: ProjectBulkCustomFieldUpdateItem[] = [];
+  const errors: Record<string, 'url' | 'money' | null> = {};
+  let hasError = false;
+
+  for (const field of fields) {
+    const draft = drafts[field.id] ?? emptyCustomFieldInputDraft();
+    const errKind = validateCustomFieldDraft(field.fieldType, draft);
+    if (errKind !== null) {
+      errors[field.id] = errKind;
+      hasError = true;
+      continue;
+    }
+    const writeValue = draftToCustomFieldWriteValue(field.fieldType, draft);
+    if (writeValue !== null) {
+      items.push({ fieldId: field.id, value: writeValue });
+    }
+  }
+
+  return { items, errors, hasError };
 }
 
 export function draftToCustomFieldWriteValue(
@@ -421,6 +457,7 @@ export function ProjectCustomFieldsDialog({
   const [editShowOnCard, setEditShowOnCard] = useState(false);
   const [editShowInPortal, setEditShowInPortal] = useState(false);
   const [archiveTarget, setArchiveTarget] = useState<ProjectCustomField | null>(null);
+  const [installingPackId, setInstallingPackId] = useState<string | null>(null);
 
   const isChoice = fieldType === 'select' || fieldType === 'multi_select';
 
@@ -454,6 +491,62 @@ export function ProjectCustomFieldsDialog({
       },
     }),
   );
+
+  const reorderFields = useMutation(
+    orpc.projects.customFields.reorder.mutationOptions({
+      onSuccess: () => {
+        void invalidateCustomFieldQueries();
+      },
+    }),
+  );
+
+  const handleInstallPack = async (pack: ProjectCustomFieldPack) => {
+    if (!canManage || installingPackId !== null || createField.isPending) return;
+    const plan = planFieldPackInstall(pack, activeFields);
+    if (plan.toCreate.length === 0) return;
+    setFormError(null);
+    setInstallingPackId(pack.id);
+    let createdCount = 0;
+    try {
+      for (const item of plan.toCreate) {
+        const isItemChoice = item.fieldType === 'select' || item.fieldType === 'multi_select';
+        await createField.mutateAsync({
+          projectId,
+          key: item.key,
+          name: item.name,
+          fieldType: item.fieldType,
+          ...(isItemChoice && item.options ? { options: [...item.options] } : {}),
+          showOnCard: item.showOnCard,
+          showInPortal: item.showInPortal,
+          idempotencyKey: crypto.randomUUID(),
+        });
+        createdCount += 1;
+      }
+      if (createdCount > 0) {
+        toast(t('customFields.packs.appliedToast', { count: String(createdCount) }));
+      }
+    } catch {
+      // Mutation error is surfaced via createField.error.
+    } finally {
+      setInstallingPackId(null);
+      await invalidateCustomFieldQueries();
+    }
+  };
+
+  const handleReorder = (index: number, direction: 'up' | 'down') => {
+    if (!canManage || reorderFields.isPending) return;
+    const nextIds = reorderCustomFieldIds(
+      activeFields.map((f) => f.id),
+      index,
+      direction,
+    );
+    if (!nextIds) return;
+    reorderFields.mutate({
+      projectId,
+      fieldIds: nextIds,
+      idempotencyKey: crypto.randomUUID(),
+    });
+  };
 
   const startEdit = (field: ProjectCustomField) => {
     setEditingId(field.id);
@@ -524,10 +617,66 @@ export function ProjectCustomFieldsDialog({
 
           <div className="space-y-4">
             {formError && <ErrorText>{formError}</ErrorText>}
-            {(createField.error ?? updateField.error ?? archiveField.error ?? listQuery.error) && (
+            {(createField.error ?? updateField.error ?? archiveField.error ?? reorderFields.error ?? listQuery.error) && (
               <ErrorText>
-                {errorMessage(createField.error ?? updateField.error ?? archiveField.error ?? listQuery.error)}
+                {errorMessage(
+                  createField.error ?? updateField.error ?? archiveField.error ?? reorderFields.error ?? listQuery.error,
+                )}
               </ErrorText>
+            )}
+
+            {canManage && (
+              <section
+                className="space-y-2 rounded-lg border border-border bg-muted/15 p-3"
+                data-testid="custom-field-packs-picker"
+              >
+                <div className="space-y-0.5">
+                  <p className="text-xs font-semibold text-foreground">{t('customFields.packs.heading')}</p>
+                  <p className="text-[11px] text-muted-foreground">{t('customFields.packs.hint')}</p>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {VN_SME_FIELD_PACKS.map((pack) => {
+                    const plan = planFieldPackInstall(pack, activeFields);
+                    const isInstalling = installingPackId === pack.id;
+                    const disabled =
+                      installingPackId !== null || createField.isPending || plan.toCreate.length === 0;
+                    const buttonLabel =
+                      plan.missingCount === 0
+                        ? t('customFields.packs.alreadyInstalled')
+                        : plan.toCreate.length === 0
+                          ? t('customFields.packs.capReachedBtn')
+                          : t('customFields.packs.addCountBtn', { count: String(plan.toCreate.length) });
+                    return (
+                      <div
+                        key={pack.id}
+                        className="flex flex-col justify-between gap-2 rounded-md border border-border bg-card p-2.5"
+                        data-testid={`custom-field-pack-${pack.id}`}
+                      >
+                        <div className="space-y-0.5">
+                          <p className="text-xs font-medium text-foreground">
+                            {t(`customFields.packs.${pack.id}.name`)}
+                          </p>
+                          <p className="text-[11px] leading-snug text-muted-foreground">
+                            {t(`customFields.packs.${pack.id}.desc`)}
+                          </p>
+                        </div>
+                        <Button
+                          type="button"
+                          variant={plan.toCreate.length > 0 ? 'outline' : 'ghost'}
+                          size="sm"
+                          disabled={disabled}
+                          loading={isInstalling}
+                          onClick={() => void handleInstallPack(pack)}
+                          data-testid={`custom-field-pack-apply-${pack.id}`}
+                          className="min-h-11 w-full justify-center text-xs md:min-h-8"
+                        >
+                          {buttonLabel}
+                        </Button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
             )}
 
             {canManage && (
@@ -617,7 +766,7 @@ export function ProjectCustomFieldsDialog({
               <p className="text-xs text-muted-foreground">{t('customFields.empty')}</p>
             ) : (
               <ul className="divide-y divide-border rounded-lg border border-border bg-card">
-                {activeFields.map((field) => {
+                {activeFields.map((field, idx) => {
                   const editing = editingId === field.id;
                   const choiceField = field.fieldType === 'select' || field.fieldType === 'multi_select';
                   return (
@@ -739,7 +888,35 @@ export function ProjectCustomFieldsDialog({
                             )}
                           </div>
                           {canManage && (
-                            <div className="flex items-center gap-1">
+                            <div className="flex flex-wrap items-center gap-1">
+                              {activeFields.length > 1 && (
+                                <>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    disabled={idx === 0 || reorderFields.isPending}
+                                    aria-label={t('customFields.moveUpAria', { name: field.name })}
+                                    onClick={() => handleReorder(idx, 'up')}
+                                    data-testid={`custom-field-move-up-${field.id}`}
+                                    className="min-h-11 min-w-11 md:min-h-8 md:min-w-8"
+                                  >
+                                    <ProjectIcon name="arrowUp" className="size-3.5" />
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    disabled={idx === activeFields.length - 1 || reorderFields.isPending}
+                                    aria-label={t('customFields.moveDownAria', { name: field.name })}
+                                    onClick={() => handleReorder(idx, 'down')}
+                                    data-testid={`custom-field-move-down-${field.id}`}
+                                    className="min-h-11 min-w-11 md:min-h-8 md:min-w-8"
+                                  >
+                                    <ProjectIcon name="arrowDown" className="size-3.5" />
+                                  </Button>
+                                </>
+                              )}
                               <Button
                                 type="button"
                                 variant="ghost"
@@ -1497,5 +1674,222 @@ export function ProjectTaskCustomFieldsSection({
         })}
       </div>
     </section>
+  );
+}
+
+/** Inline editable custom field cell for List view rows (#7604). */
+export function ProjectListInlineCustomFieldCell({
+  slug,
+  projectId,
+  taskId,
+  taskTitle,
+  field,
+  value,
+  canEdit,
+  checkedOut = false,
+  formatDate,
+}: {
+  slug: string;
+  projectId?: string | undefined;
+  taskId: string;
+  taskTitle: string;
+  field: ProjectCustomField;
+  value?: ProjectTaskCustomFieldValue | undefined;
+  canEdit: boolean;
+  checkedOut?: boolean | undefined;
+  formatDate?: ((iso: string) => string) | undefined;
+}) {
+  const t = useTranslations('projects');
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState<CustomFieldInputDraft>(() => draftFromTaskCustomFieldValue(value));
+  const [errorKind, setErrorKind] = useState<'url' | 'money' | null>(null);
+  const [optimisticBool, setOptimisticBool] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    setOptimisticBool(null);
+  }, [value?.boolValue]);
+
+  const setCustomField = useMutation({
+    mutationFn: (nextValue: ProjectCustomFieldWriteValue | null) =>
+      clientForOrg(slug).projects.task.setCustomField({
+        projectId: projectId ?? '',
+        taskId,
+        fieldId: field.id,
+        value: nextValue,
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    onSuccess: () => {
+      setOpen(false);
+      setErrorKind(null);
+      void invalidateCustomFieldQueries();
+    },
+    onError: (err) => {
+      setOptimisticBool(null);
+      if (field.fieldType === 'checkbox') {
+        toast(errorMessage(err));
+      }
+    },
+  });
+
+  const formatted = value
+    ? formatCustomFieldValueText(
+        value,
+        field,
+        {
+          boolTrue: t('customFields.boolTrue'),
+          boolFalse: t('customFields.boolFalse'),
+        },
+        formatDate,
+      )
+    : null;
+
+  const interactive = canEdit && Boolean(projectId) && !checkedOut;
+
+  if (!interactive) {
+    if (!formatted) return null;
+    return (
+      <span
+        className="inline-flex max-w-full items-center gap-1 text-muted-foreground"
+        data-testid={`list-custom-field-val-${taskId}-${field.id}`}
+      >
+        <span className="font-medium text-foreground">{field.name}:</span>
+        {formatted.url ? (
+          <a
+            href={formatted.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex min-h-11 items-center truncate rounded text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
+          >
+            {formatted.text}
+          </a>
+        ) : (
+          <span className="truncate tabular-nums">{formatted.text}</span>
+        )}
+      </span>
+    );
+  }
+
+  if (field.fieldType === 'checkbox') {
+    const checked = optimisticBool !== null ? optimisticBool : value?.boolValue === true;
+    const boolLabel = checked ? t('customFields.boolTrue') : t('customFields.boolFalse');
+    return (
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={checked}
+        aria-label={`${field.name}: ${boolLabel} (${taskTitle})`}
+        disabled={setCustomField.isPending}
+        onClick={() => {
+          const next = !checked;
+          setOptimisticBool(next);
+          setCustomField.mutate({ boolValue: next });
+        }}
+        data-testid={`list-custom-field-val-${taskId}-${field.id}`}
+        className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-border/70 bg-muted/20 px-2 text-xs text-foreground transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7"
+      >
+        <span
+          aria-hidden="true"
+          className={`grid size-3.5 shrink-0 place-items-center rounded border text-[10px] ${
+            checked ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-card text-transparent'
+          }`}
+        >
+          ✓
+        </span>
+        <span className="font-medium">{field.name}:</span>
+        <span className="text-muted-foreground">{boolLabel}</span>
+      </button>
+    );
+  }
+
+  const displayText = formatted ? formatted.text : t('customFields.emptyValue');
+
+  const handleSave = () => {
+    const kindErr = validateCustomFieldDraft(field.fieldType, draft);
+    if (kindErr !== null) {
+      setErrorKind(kindErr);
+      return;
+    }
+    setErrorKind(null);
+    setCustomField.mutate(draftToCustomFieldWriteValue(field.fieldType, draft));
+  };
+
+  return (
+    <span className="inline-flex max-w-full items-center gap-1" data-testid={`list-custom-field-val-${taskId}-${field.id}`}>
+      <Popover
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next);
+          if (next) {
+            setDraft(draftFromTaskCustomFieldValue(value));
+            setErrorKind(null);
+            setCustomField.reset();
+          }
+        }}
+      >
+        <PopoverTrigger
+          render={
+            <button
+              type="button"
+              aria-label={`${field.name}: ${displayText} (${taskTitle})`}
+              data-testid={`list-custom-field-edit-${taskId}-${field.id}`}
+              className="inline-flex min-h-11 max-w-full items-center gap-1 rounded-md border border-transparent px-1.5 text-left text-xs text-muted-foreground transition-colors hover:border-border hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7"
+            />
+          }
+        >
+          <span className="font-medium text-foreground">{field.name}:</span>
+          <span className="truncate tabular-nums text-muted-foreground">{displayText}</span>
+        </PopoverTrigger>
+        <PopoverContent
+          className="w-72 space-y-2.5"
+          data-testid={`list-custom-field-popover-${taskId}-${field.id}`}
+        >
+          <ProjectCustomFieldTypedControl
+            idPrefix={`list-inline-${taskId}`}
+            field={field}
+            draft={draft}
+            disabled={setCustomField.isPending}
+            errorKind={errorKind}
+            onChange={(nextDraft) => {
+              setDraft(nextDraft);
+              setErrorKind(null);
+            }}
+          />
+          {setCustomField.error && <ErrorText>{errorMessage(setCustomField.error)}</ErrorText>}
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={setCustomField.isPending}
+              onClick={() => setOpen(false)}
+              className="min-h-11 md:min-h-8"
+            >
+              {t('customFields.cancelBtn')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              loading={setCustomField.isPending}
+              onClick={handleSave}
+              data-testid={`list-custom-field-save-${taskId}-${field.id}`}
+              className="min-h-11 md:min-h-8"
+            >
+              {t('customFields.saveBtn')}
+            </Button>
+          </div>
+        </PopoverContent>
+      </Popover>
+      {formatted?.url && (
+        <a
+          href={formatted.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={t('customFields.inlineOpenLinkAria', { field: field.name })}
+          className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded text-link hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7 md:min-w-7"
+        >
+          <ProjectIcon name="link" className="size-3.5" />
+        </a>
+      )}
+    </span>
   );
 }
