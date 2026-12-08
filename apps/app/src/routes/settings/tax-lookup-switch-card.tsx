@@ -17,7 +17,9 @@ export function TaxLookupSwitchCard({ canManage }: { canManage: boolean }) {
   const current = useQuery({ ...orpc.parties.taxLookupSwitch.get.queryOptions({ input: {} }), enabled: deployed });
   const set = useMutation(
     orpc.parties.taxLookupSwitch.set.mutationOptions({
-      onSuccess: async () => {
+      onSuccess: async (saved) => {
+        // The saved value is the answer; the read after it only confirms, so a failed refetch cannot bring back the old one.
+        queryClient.setQueryData(orpc.parties.taxLookupSwitch.get.key({ input: {} }), saved);
         await queryClient.invalidateQueries({ queryKey: orpc.parties.taxLookupSwitch.get.key() });
       },
     }),
@@ -41,19 +43,20 @@ export function TaxLookupSwitchCard({ canManage }: { canManage: boolean }) {
         <Switch
           id={id}
           checked={checked}
-          disabled={current.data === undefined || set.isPending}
+          // Not disabled while saving, so keyboard focus stays on it; a second change waits for the first.
+          disabled={current.data === undefined}
           aria-label={t('label')}
           aria-describedby={`${id}-disclosure`}
           aria-busy={set.isPending || undefined}
-          onCheckedChange={(next) => set.mutate({ enabled: next })}
+          onCheckedChange={(next) => {
+            if (!set.isPending) set.mutate({ enabled: next });
+          }}
           data-testid="tax-lookup-switch"
         />
       </div>
-      {set.isSuccess && !set.isPending && (
-        <p className="mt-2 text-xs text-muted-foreground" role="status">
-          {t('saved')}
-        </p>
-      )}
+      <p className="mt-2 text-xs text-muted-foreground" role="status">
+        {set.isSuccess && !set.isPending ? t('saved') : ''}
+      </p>
       {current.error && current.data === undefined && <LoadError error={current.error} refetch={() => void current.refetch()} isFetching={current.isFetching} />}
       {set.error && <ErrorText>{errorMessage(set.error)}</ErrorText>}
     </Card>

@@ -18402,7 +18402,7 @@ export const vi = {
     taxLookupSwitch: {
       title: 'Tra cứu mã số thuế',
       label: 'Bật tra cứu mã số thuế',
-      hint: 'Điền tên và địa chỉ của một công ty từ mã số thuế của nó, trên phiếu liên hệ, khi nhập danh bạ và ở mã số thuế của công ty bạn. Bạn luôn xem kết quả và chọn điền hay không.',
+      hint: 'Điền tên và địa chỉ của một công ty từ mã số thuế của nó, trên phiếu liên hệ, khi nhập danh bạ và ở mã số thuế của công ty bạn. Kết quả chỉ là gợi ý để bạn chấp nhận.',
       disclosure: 'Khi bật, mã số thuế bạn tra cứu được gửi tới một dịch vụ tra cứu bên ngoài. Không có dữ liệu nào khác được gửi. Mặc định tắt và bạn tắt lại được bất cứ lúc nào.',
       saved: 'Đã lưu',
     },

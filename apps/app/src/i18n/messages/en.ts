@@ -18402,7 +18402,7 @@ export const en = {
     taxLookupSwitch: {
       title: 'Tax code lookup',
       label: 'Turn on the tax code lookup',
-      hint: 'Fills in the name and address of a company from its tax code, on a contact, when importing contacts and on your own company tax code. You always see the result and choose whether to fill it in.',
+      hint: 'Fills in the name and address of a company from its tax code, on a contact, when importing contacts and on your own company tax code. The result is only a suggestion for you to accept.',
       disclosure: 'When on, the tax codes you look up are sent to an outside lookup service. No other data is sent. It is off by default and you can turn it off at any time.',
       saved: 'Saved',
     },
