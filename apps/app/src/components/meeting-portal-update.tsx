@@ -264,9 +264,9 @@ function PortalUpdateCard({
       >
         {t('warning')}
       </div>
-      {(defaultDraft.leftOut?.summary || (defaultDraft.leftOut?.lines ?? 0) > 0) && (
+      {(defaultDraft.leftOut?.summary || defaultDraft.leftOut?.title || (defaultDraft.leftOut?.lines ?? 0) > 0) && (
         <p className="text-xs text-muted-foreground" data-testid="portal-update-left-out">
-          {[defaultDraft.leftOut?.summary ? t('leftOutSummary') : null, (defaultDraft.leftOut?.lines ?? 0) > 0 ? t('leftOutLines', { count: String(defaultDraft.leftOut?.lines ?? 0) }) : null]
+          {[defaultDraft.leftOut?.summary ? t('leftOutSummary') : null, defaultDraft.leftOut?.title ? t('leftOutTitle') : null, (defaultDraft.leftOut?.lines ?? 0) > 0 ? t('leftOutLines', { count: String(defaultDraft.leftOut?.lines ?? 0) }) : null]
             .filter((part) => part !== null)
             .join(' ')}
         </p>
