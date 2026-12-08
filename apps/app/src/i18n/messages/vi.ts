@@ -10425,7 +10425,7 @@ export const vi = {
         none: 'Chưa có đủ việc đã công bố hoặc thư trả lời đã xác minh để đối chiếu.',
         failed: 'Vy chưa đối chiếu được thư trả lời:',
         dropped: '{count, plural, other {Đã bỏ qua # trích dẫn không khớp nguyên văn thư đã xác minh.}}',
-        cutItems: '{count, plural, other {Còn # việc sau 20 việc đầu chưa được đối chiếu.}}',
+        cutItems: '{count, plural, other {Còn # việc sau {max} việc đầu chưa được đối chiếu.}}',
         cutReplies: '{count, plural, other {Còn # thư cũ hơn chưa được đọc, nên mục "Chưa nhắc tới" có thể đã có câu trả lời ở đó.}}',
         status: {
           confirmed: 'Khách xác nhận',
