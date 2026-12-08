@@ -261,6 +261,38 @@ suite('the series nudge (#3542)', () => {
     expect(await notices('lan')).toHaveLength(1);
   });
 
+  it('keys a nudge by the same Vietnam day in the command and in the definer, on both sides of Vietnam midnight (17:00 UTC) and of a month and a year (#7450)', async () => {
+    // The definer leaves out a nudge already told by rebuilding the notice's key in SQL, and the command writes that key in code: if the two named a different day around midnight, a nudge would be told twice or never.
+    // The definer cannot be asked at a chosen hour (it reads the database clock), so the two spellings of the day are held side by side at the instants that matter.
+    const instants: Array<[string, string]> = [
+      ['2026-12-08T16:59:59.999Z', '2026-12-08'],
+      ['2026-12-08T17:00:00.000Z', '2026-12-09'],
+      ['2026-12-08T17:00:00.001Z', '2026-12-09'],
+      ['2026-12-31T16:59:59.999Z', '2026-12-31'],
+      ['2026-12-31T17:00:00.000Z', '2027-01-01'],
+      ['2027-02-28T17:00:00.000Z', '2027-03-01'],
+      ['2028-02-28T17:00:00.000Z', '2028-02-29'],
+    ];
+    for (const [at, day] of instants) {
+      const { rows } = await sqlAdmin<{ day: string }>(`SELECT pg_catalog.to_char($1::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS day`, [at]);
+      expect(rows[0]?.day, `SQL day of ${at}`).toBe(day);
+      expect(vnDay(new Date(at)), `code day of ${at}`).toBe(day);
+    }
+    // And on real data, at whatever hour this runs: the key the command wrote is the one the definer rebuilds from the event's start.
+    const series = randomUUID();
+    const earlier = await meeting(-300, ['lan'], series);
+    await item(earlier, 'Việc mở', { task: 'todo' });
+    await calendarEvent('lan', 15, series, { startsAt: sameVnDayStartsAt() });
+    expect(await sweep()).toMatchObject({ found: 1, sent: 1 });
+    const { rows: told } = await sqlAdmin<{ n: string }>(
+      `SELECT count(*)::text AS n FROM ludy_kernel.notification n
+         JOIN ludy_meetings.calendar_agenda a ON a.org_id = n.org_id AND a.user_id = n.user_id
+        WHERE n.org_id = $1 AND n.dedupe_key = 'series:' || a.series_id::text || ':' || pg_catalog.to_char(a.starts_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')`,
+      [orgId],
+    );
+    expect(told[0]?.n).toBe('1');
+  });
+
   it('does not nudge from a calendar that is no longer connected or for an org that turned Meetings off', async () => {
     const series = randomUUID();
     const earlier = await meeting(-300, ['lan', 'nam'], series);
