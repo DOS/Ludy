@@ -2089,7 +2089,14 @@ export async function runMeetingFollowupReply(
       console.error('[meetings-followup-reply] run failed: AI_STOPPED');
       return failed('AI_STOPPED');
     }
-    return { state: 'checked', errorCode: null, items: mapped, dropped: answer.dropped };
+    return {
+      state: 'checked',
+      errorCode: null,
+      items: mapped,
+      dropped: answer.dropped,
+      ...(facts.itemsCut !== undefined ? { itemsCut: facts.itemsCut } : {}),
+      ...(facts.repliesCut !== undefined ? { repliesCut: facts.repliesCut } : {}),
+    };
   } finally {
     ticket.release();
   }

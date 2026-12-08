@@ -8,7 +8,7 @@
 //   - the quote leaves out a negation of its sentence ("Không đồng ý với thứ Sáu" cited as "đồng ý với thứ Sáu"), or starts right after a negation word;
 //   - the quote is a bare thanks ("Cảm ơn anh"), which answers no item;
 //   - the quote is only our own item words (#7534): every word of it, a thanks and a form of address aside, is a word of the item's title, owner or due day, so it can be our own mail quoted back and not
-//     the customer's word ("Gửi hợp đồng bản cuối (Lan, thứ Sáu)" under an item of that very line). A quote with a word of its own ("OK", "ý", "được", a closing "nhé" or "ạ") is not refused.
+//     the customer's word ("Gửi hợp đồng bản cuối (Lan, thứ Sáu)" under an item of that very line). The mail's own "Người phụ trách:" / "Hạn:" / "Owner:" / "Due:" labels and a full-width spelling do not free it. A quote with a word of its own ("OK", "ý", "được", a closing "nhé" or "ạ") is not refused.
 // "disputed" is never refused here: a quote that contradicts the item is what a dispute is. Pure and deterministic, no model, no clock; a text the checks cannot read is not refused.
 import { datesOrWeekdaysDiffer } from '../meeting-translation-dates.ts';
 import { negationFlipped } from '../translation-negation.ts';
@@ -65,12 +65,20 @@ function isBareThanks(quote: string, title: string): boolean {
 // never holds one, so it is the customer's word and frees the quote.
 const ADDRESS = new Set(['anh', 'chị', 'em', 'bạn', 'ông', 'bà', 'cô', 'chú', 'you']);
 
-// A quote made only of the item's own words (#7534): what is left after a thanks and the forms of address are removed is a non-empty run of words that all appear in the item's title, owner or due day. It
-// may be our own follow-up mail quoted back (an attribution in another locale, a client that quotes with `|`), so it grounds no "confirmed". A word the item does not hold ("ok", "được", "nhé") frees it.
+// The labels our follow-up mail writes before an item's owner and due day ("Gửi hợp đồng, Người phụ trách: Lan, Hạn: thứ Sáu", `LABELS` in apps/kernel/src/followup-mail.ts, vi and en): the mail's own words
+// and not the item's, so they are set aside like a form of address and the real line of the mail is still our own words (#7534).
+const MAIL_LABEL_WORDS = new Set(['người', 'phụ', 'trách', 'hạn', 'owner', 'due']);
+
+// Words compared in their compatibility form (NFKC), so a full-width letter or a ligature cannot make our own word look like another one.
+const ownWordsOf = (text: string): string[] => wordsOf(text.normalize('NFKC'));
+
+// A quote made only of the item's own words (#7534): what is left after a thanks, the forms of address and the mail's owner and due labels are removed is a non-empty run of words that all appear in the item's
+// title, owner or due day. It may be our own follow-up mail quoted back (an attribution in another locale, a client that quotes with `|`), so it grounds no "confirmed". A word the item does not hold ("ok",
+// "được", "nhé") frees it.
 function isOwnItemWords(item: ReplyItemText, quote: string): boolean {
-  const rest = wordsOf(quote.normalize('NFC').replace(THANKS, ' ')).filter((word) => !ADDRESS.has(word));
+  const rest = ownWordsOf(quote.normalize('NFKC').replace(THANKS, ' ')).filter((word) => !ADDRESS.has(word) && !MAIL_LABEL_WORDS.has(word));
   if (rest.length === 0) return false;
-  const own = new Set(wordsOf(`${item.title} ${item.who ?? ''} ${item.when}`));
+  const own = new Set(ownWordsOf(`${item.title} ${item.who ?? ''} ${item.when}`));
   return rest.every((word) => own.has(word));
 }
 

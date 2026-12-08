@@ -89,6 +89,25 @@ describe('a confirmed badge never quotes our own item words (#7534)', () => {
     expect(confirm(contract, 'Cảm ơn anh. Gửi hợp đồng bản cuối.', 'Cảm ơn anh. Gửi hợp đồng bản cuối').items[0]).toEqual(noWord);
   });
 
+  it('refuses the line of our own mail as it is written, with its owner and due labels (vi and en)', () => {
+    // The shape of itemLine in apps/kernel/src/followup-mail.ts: "<title>, <owner label>: <who>, <due label>: <when>" (a kernel test renders the real mail and runs the same check).
+    const vi = 'Gửi hợp đồng bản cuối, Người phụ trách: Lan, Hạn: thứ Sáu';
+    expect(confirm(contract, `${vi}\nKhông được.`, vi).items[0]).toEqual(noWord);
+    const en = { title: 'Send the final contract', who: 'Lan', when: 'Friday' };
+    const enLine = 'Send the final contract, Owner: Lan, Due: Friday';
+    expect(confirm(en, `${enLine}\nNot possible.`, enLine).items[0]).toEqual(noWord);
+    // Only the labels and the item's own words: refused by this check alone (no figure, no negation, no thanks in it).
+    expect(confirmationOffItem(contract, 'Hạn: thứ Sáu', 'Hạn: thứ Sáu')).toBe(true);
+    // A word of the customer's own beside the labels frees it.
+    expect(confirm(contract, `${vi} OK`, `${vi} OK`).items[0]).toMatchObject({ status: 'confirmed' });
+  });
+
+  it('reads the words in their compatibility form: a full-width spelling is still our word', () => {
+    const wide = 'Ｇửi hợp đồng bản cuối';
+    expect(confirm(contract, `${wide}.`, wide).items[0]).toEqual(noWord);
+    expect(confirmationOffItem({ title: 'Ｌan gửi', who: '', when: '' }, 'Lan gửi', 'Lan gửi')).toBe(true);
+  });
+
   it('keeps a quote with a word of the customer\'s own, even when it echoes the item', () => {
     expect(confirm(contract, 'OK, gửi hợp đồng bản cuối.', 'OK, gửi hợp đồng bản cuối').items[0]).toMatchObject({ status: 'confirmed' });
     expect(confirm(contract, 'Đồng ý với thứ Sáu nhé.', 'Đồng ý với thứ Sáu').items[0]).toMatchObject({ status: 'confirmed' });

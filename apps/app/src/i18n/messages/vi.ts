@@ -10374,9 +10374,9 @@ export const vi = {
       notYet: 'Chưa thấy trả lời',
       open: 'Mở thư trả lời trong Hộp thư',
       unverified: '{count} thư trả lời chưa xác minh được người gửi nên không được tính.',
-      noAccess: 'Bạn chưa được đọc thư của khách trong Hộp thư nên Ludy không thể hiện ai đã trả lời. Hãy nhờ chủ sở hữu hoặc quản trị viên cấp quyền.',
+      noAccess: 'Bạn chưa được đọc thư email trong Hộp thư (vai trò hoặc quyền theo kênh của bạn không gồm kênh email) nên Ludy không thể hiện ai đã trả lời. Hãy nhờ chủ sở hữu hoặc quản trị viên cấp quyền.',
       why: 'Ludy chỉ thấy thư trả lời gửi về địa chỉ nhận thư của công ty trong Hộp thư. Thư khách trả lời thẳng cho bạn thì Ludy không thấy.',
-      note: 'Chỉ đếm thư từ đúng địa chỉ đã nhận thư theo dõi. Ludy không đọc nội dung thư trả lời ở đây.',
+      note: 'Chỉ đếm thư từ đúng địa chỉ đã nhận thư theo dõi. Danh sách này được lập mà không đọc nội dung thư trả lời; chỉ nút bên dưới, khi bạn bấm, mới gửi nội dung các thư đã xác minh cho Vy.',
       vy: {
         ask: 'Nhờ Vy đối chiếu từng việc với thư trả lời',
         retry: 'Nhờ Vy đối chiếu lại',
@@ -10392,6 +10392,8 @@ export const vi = {
         none: 'Chưa có đủ việc đã công bố hoặc thư trả lời đã xác minh để đối chiếu.',
         failed: 'Vy chưa đối chiếu được thư trả lời:',
         dropped: '{count, plural, other {Đã bỏ qua # trích dẫn không khớp nguyên văn thư đã xác minh.}}',
+        cutItems: '{count, plural, other {Còn # việc sau 20 việc đầu chưa được đối chiếu.}}',
+        cutReplies: '{count, plural, other {Còn # thư cũ hơn chưa được đọc, nên mục "Chưa nhắc tới" có thể đã có câu trả lời ở đó.}}',
         status: {
           confirmed: 'Khách xác nhận',
           disputed: 'Cần xem lại',

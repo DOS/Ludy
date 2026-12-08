@@ -10373,9 +10373,9 @@ export const en = {
       notYet: 'No reply seen yet',
       open: 'Open the reply in the Inbox',
       unverified: '{count} replies could not be matched to a verified sender, so they are not counted.',
-      noAccess: 'You cannot read customer email in the Inbox, so Ludy cannot show who answered. Ask an owner or admin for access.',
+      noAccess: 'You cannot read email threads in the Inbox (your role or your channel access does not include the email channel), so Ludy cannot show who answered. Ask an owner or admin for access.',
       why: 'Ludy only sees replies sent to the company\'s receiving address in the Inbox. A reply a customer sends straight to you is not seen.',
-      note: 'Only mail from the exact address that got the follow-up is counted. Ludy does not read the text of the replies here.',
+      note: 'Only mail from the exact address that got the follow-up is counted. This list is built without reading the text of the replies; only the button below, when you press it, sends the text of verified replies to Vy.',
       vy: {
         ask: 'Ask Vy to check replies per action item',
         retry: 'Ask Vy to check again',
@@ -10391,6 +10391,8 @@ export const en = {
         none: 'No published action items or verified customer reply text to check.',
         failed: 'Vy could not check the replies:',
         dropped: '{count, plural, one {Dropped # quote that did not match the verified reply verbatim.} other {Dropped # quotes that did not match a verified reply verbatim.}}',
+        cutItems: '{count, plural, one {# more action item beyond the first 20 was not checked.} other {# more action items beyond the first 20 were not checked.}}',
+        cutReplies: '{count, plural, one {# older reply was not read, so a "No word yet" may already have an answer there.} other {# older replies were not read, so a "No word yet" may already have an answer there.}}',
         status: {
           confirmed: 'Confirmed',
           disputed: 'Needs review',
