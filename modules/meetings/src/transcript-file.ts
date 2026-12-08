@@ -9,12 +9,13 @@
 // - A person runs it: an agent or an MCP grant acting for one is refused, as the platform import is, because the importer confirms what everyone was told.
 // - The audit row holds ids, the format, counts and the consent choice; never a line, a label or a title.
 import { CONSENT_NOTICE_VERSION } from './manifest.ts';
-import { TranscriptFileError, parseTranscriptFile, zMeetingTranscriptFileImport, type MeetingLanguage, type ParsedTranscriptFile, type TranscriptFileErrorCode } from '@ludy/kernel-contract';
+import { TranscriptFileError, parseTranscriptFile, zMeetingTranscriptAttach, zMeetingTranscriptFileImport, type MeetingLanguage, type ParsedTranscriptFile, type TranscriptFileErrorCode } from '@ludy/kernel-contract';
 import { DomainError, defineCommand } from '@ludy/kernel-runtime';
 import { sql } from 'kysely';
 import { lockMeetingMedia } from './media-record.ts';
 import { createMeetingRow } from './meeting-core.ts';
-import { ROLES, replaceDraft } from './transcript.ts';
+import { TRANSCRIBE_FEATURE } from './transcribe-run.ts';
+import { ROLES, openMeeting, replaceDraft } from './transcript.ts';
 
 const UNTITLED: Record<MeetingLanguage, string> = { vi: 'Cuộc họp từ tệp chép lời', en: 'Meeting from a transcript file' };
 const DEFAULT_SPEAKER: Record<MeetingLanguage, string> = { vi: 'Người nói', en: 'Speaker' };
@@ -35,6 +36,16 @@ const REFUSAL: Record<TranscriptFileErrorCode, string> = {
   NO_CUES: 'Không tìm thấy dòng chép lời nào trong tệp',
 };
 
+// The parser's refusals, worded for the person: the code is TRANSCRIPT_FILE_INVALID for all of them, the reason and the file's line (never its text) in the details.
+function parseOrRefuse(format: Parameters<typeof parseTranscriptFile>[0], text: string, language: MeetingLanguage): ParsedTranscriptFile {
+  try {
+    return parseTranscriptFile(format, text, { defaultSpeaker: DEFAULT_SPEAKER[language] });
+  } catch (error) {
+    if (error instanceof TranscriptFileError) throw new DomainError('TRANSCRIPT_FILE_INVALID', 422, REFUSAL[error.reason], error.line === null ? { reason: error.reason } : { reason: error.reason, line: error.line });
+    throw error;
+  }
+}
+
 const TEN_YEARS_MS = 10 * 366 * 24 * 3600 * 1000;
 
 export const meetingImportTranscriptFile = defineCommand({
@@ -47,13 +58,7 @@ export const meetingImportTranscriptFile = defineCommand({
   handler: async (ctx, input) => {
     if (ctx.actor.type !== 'user' || ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới nhập được tệp chép lời');
     const userId = ctx.actor.userId;
-    let parsed: ParsedTranscriptFile;
-    try {
-      parsed = parseTranscriptFile(input.format, input.text, { defaultSpeaker: DEFAULT_SPEAKER[input.language] });
-    } catch (error) {
-      if (error instanceof TranscriptFileError) throw new DomainError('TRANSCRIPT_FILE_INVALID', 422, REFUSAL[error.reason], error.line === null ? { reason: error.reason } : { reason: error.reason, line: error.line });
-      throw error;
-    }
+    const parsed = parseOrRefuse(input.format, input.text, input.language);
     // When the caller gives no start time (such as the new-meeting form), the call just finished now and began `seconds` ago so its length is kept without ending in the future.
     const seconds = Math.ceil(Math.max(...parsed.segments.map((s) => s.endSeconds)));
     const startedAt = input.startedAt === undefined ? new Date(ctx.now.getTime() - seconds * 1000) : new Date(input.startedAt);
@@ -98,5 +103,55 @@ export const meetingImportTranscriptFile = defineCommand({
       summaryTemplate: input.summaryTemplate,
     });
     return { meetingId, stored: parsed.segments.length, labelled: parsed.labelled, estimatedTimes: parsed.estimatedTimes };
+  },
+});
+
+// A transcript file attached to a meeting that already exists (Meetings #7678, the remainder of #6177 "a transcript for a meeting that already exists"): a recording made in the app or with the extension has no
+// text until transcription is switched on, and its recorder may have the host's .vtt, .srt or .txt. The same parser and limits as the import; the lines are the same rows through the same replacement (the recorder's draft,
+// tainted, `source` `file`), so the retention of the text, the personal-data erasure, the redaction and the meeting's delete reach them as they reach every line. The meeting keeps its own consent record, language,
+// visibility and retention dates (the import counts the text from now because it makes a new meeting; here the text expires with the meeting's own text period, and a meeting whose text period ended is not found).
+// It never replaces text: a meeting that already has a line (draft or published) refuses, so a redo is a decision of its own. No AI call is made and no budget is used.
+export const meetingTranscriptAttachFile = defineCommand({
+  name: 'meetings.transcript.attach_file',
+  input: zMeetingTranscriptAttach,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ROLES,
+  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
+  handler: async (ctx, input) => {
+    // A person, as the import is: an agent or an MCP grant acting for one is refused.
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thêm được tệp chép lời');
+    const userId = ctx.actor.userId;
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Chỉ người ghi cuộc họp mới thêm được tệp chép lời cho nó');
+    const row = await ctx.trx.selectFrom('ludy_meetings.meeting').select('language').where('org_id', '=', ctx.orgId).where('id', '=', input.meetingId).executeTakeFirst();
+    if (!row) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+    const parsed = parseOrRefuse(input.format, input.text, row.language as MeetingLanguage);
+    // The same lock as every writer of a meeting's media, taken before the checks below: a transcription start or a late upload that races with this either commits first and is seen here, or waits for it.
+    await lockMeetingMedia(ctx, input.meetingId);
+    // The meeting row next (the order of a publish, a chapters save and the personal-data erasure); `replaceDraft` takes it again, which is the same lock.
+    await ctx.trx.selectFrom('ludy_meetings.meeting').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.meetingId).forNoKeyUpdate().executeTakeFirstOrThrow();
+    const lines = await ctx.trx.selectFrom('ludy_meetings.transcript_segment').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).limit(1).executeTakeFirst();
+    if (lines) throw new DomainError('TRANSCRIPT_EXISTS', 409, 'Cuộc họp này đã có bản chép lời; tệp không thay thế nó');
+    const live = await ctx.query<{ live: boolean }>('kernel.member_vy.run.live', { feature: TRANSCRIBE_FEATURE, subjectId: input.meetingId });
+    if (live.status !== 'ok' || live.value.live) throw new DomainError('TRANSCRIBE_RUNNING', 409, 'This meeting is already being transcribed');
+    const claimed = await ctx.trx
+      .selectFrom('ludy_kernel.meeting_platform_recording')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', input.meetingId)
+      .where('status', '=', 'claimed')
+      .limit(1)
+      .executeTakeFirst();
+    if (claimed) throw new DomainError('IMPORT_PENDING', 409, 'Cuộc họp này đang chờ nhập bản chép lời từ nền tảng');
+    // A capture still being heard from (the heartbeat is every 30 seconds, and the capture is over after 90 without one) is a recording in progress: its own text is not replaced by a file.
+    const capturing = await sql<{ one: number }>`
+      SELECT 1 AS one FROM ludy_meetings.capture_session
+       WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid AND ended_at IS NULL AND last_seen_at >= pg_catalog.now() - interval '90 seconds'
+       LIMIT 1`.execute(ctx.trx);
+    if (capturing.rows.length > 0) throw new DomainError('MEETING_IN_PROGRESS', 409, 'Cuộc họp này đang được ghi; hãy thêm tệp sau khi ghi xong');
+    await replaceDraft(ctx, input.meetingId, parsed.segments, { tainted: true, source: 'file' });
+    ctx.audit({ meetingId: input.meetingId, format: parsed.format, stored: parsed.segments.length, labelled: parsed.labelled, estimatedTimes: parsed.estimatedTimes });
+    return { meetingId: input.meetingId, stored: parsed.segments.length, labelled: parsed.labelled, estimatedTimes: parsed.estimatedTimes };
   },
 });

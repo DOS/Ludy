@@ -91,7 +91,7 @@ Worker Meetings 3 đề xuất khi rà soát ngày 2026-12-03, PO dòng Meetings
 - **Đánh dấu không tin cậy.** Các dòng sinh ra đã bị đánh dấu không tin cậy, `source` là `file` (migration `20270419050000` thêm giá trị vào ràng buộc CHECK, kiểm lại ở tệp kế tiếp; trigger đánh dấu không cần đổi). Người ghi đọc lại trước khi công bố, và trang bản chép lời nói bằng lời rằng đây không phải bản chép của Ludy (không có ghi chú "bị cắt": tệp quá giới hạn bị từ chối). Lần chạy tóm tắt đọc chúng qua cùng khối dữ liệu có mã ngẫu nhiên như mọi bản chép lời; một câu ra lệnh nằm trong dòng chỉ là chữ của dòng đó.
 - **Phần AI: không có khi nhập, có chủ ý.** Không tính phí ở bước này; tắt AI thì bản chép lời vẫn dùng được, và bản tóm tắt của Vy trên đó là lần chạy thông thường trong ngân sách của Cuộc họp.
 - **Dữ liệu và đồng thuận.** Luật bảo vệ dữ liệu cá nhân giống như tải tệp âm thanh: bắt buộc có hồ sơ đồng thuận, thời hạn giữ chữ tính từ hôm nay. Dòng ghi vết chỉ có mã định danh, định dạng, số lượng và lựa chọn đồng thuận, không có dòng chữ, tên người nói hay tên cuộc họp. Không mở qua MCP.
-- **Chưa làm ở bước này.** Kiểu tệp có tên và giờ nằm trên đầu đoạn chữ, tệp `.docx` hay `.pdf`, thêm chữ vào cuộc họp đã có, và tệp `.vtt` của chính nền tảng qua C1.
+- **Chưa làm ở bước này.** Kiểu tệp có tên và giờ nằm trên đầu đoạn chữ, tệp `.docx` hay `.pdf`, thay thế hay thêm tiếp vào các dòng đã có của cuộc họp bằng tệp (nhập tệp vào cuộc họp chưa có chữ đã làm ở #7678: `meetings.transcript.attach_file`, chỉ người ghi, các dòng là bản nháp có đánh dấu `file`, không đụng tới dòng đã có), và tệp `.vtt` của chính nền tảng qua C1.
 
 ## Nhóm H: cuộc họp tiếp theo từ biên bản đã chia sẻ (#6186, ưu tiên P2)
 

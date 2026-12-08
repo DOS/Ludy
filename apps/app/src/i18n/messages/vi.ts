@@ -9898,6 +9898,20 @@ export const vi = {
       platformCutKnown: 'Bản chép lời của {platform} dài hơn mức Ludy nhập được, nên ở đây chỉ có phần đầu.',
       platformCut: 'Bản chép lời của {platform} có đúng {max, number} dòng, mức nhiều nhất Ludy nhập được. Nếu cuộc họp dài hơn, phần sau không có ở đây.',
       emptyRecorder: 'Chưa có bản ghi lời. Ghi âm và nghe lại vẫn dùng được khi không có.',
+      attach: {
+        title: 'Thêm tệp chép lời',
+        label: 'Chọn tệp chép lời (.vtt, .srt, .txt)',
+        hint: 'Dùng khi bạn đã có bản chép lời từ Zoom, Google Meet, Teams hoặc một ứng dụng ghi âm. Ludy chỉ đọc chữ trong tệp và không giữ tệp. Các dòng là bản nháp, chỉ mình bạn đọc được cho đến khi bạn công bố. Không dùng AI và không gửi gì đi đâu.',
+        submit: 'Thêm vào cuộc họp này',
+        done: 'Đã thêm các dòng. Hãy đọc lại trước khi công bố.',
+        codes: {
+          TRANSCRIPT_EXISTS: 'Cuộc họp này đã có bản chép lời, và tệp không thay thế nó.',
+          TRANSCRIBE_RUNNING: 'Vy đang chép lời cuộc họp này. Hãy chờ xong hoặc dừng lại trước.',
+          IMPORT_PENDING: 'Một bản chép lời từ nền tảng họp đang chờ được nhập cho cuộc họp này.',
+          MEETING_IN_PROGRESS: 'Cuộc họp này vẫn đang được ghi. Hãy thêm tệp sau khi ghi xong.',
+          MEETING_NOT_FOUND: 'Không tìm thấy cuộc họp.',
+        },
+      },
       vy: {
         title: 'Nhờ Vy ghi lời cuộc họp này',
         desc: 'Vy nghe bản ghi âm rồi chép thành chữ, chỉ mình bạn thấy. Việc này dùng ngân sách AI của bạn, mất vài phút, và chưa chia sẻ gì cho ai khi bạn chưa quyết định.',

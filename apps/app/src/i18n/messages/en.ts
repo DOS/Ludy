@@ -9897,6 +9897,20 @@ export const en = {
       platformCutKnown: 'The {platform} transcript was longer than Ludy can import, so only the first part is here.',
       platformCut: 'The {platform} transcript has exactly {max, number} lines, the most Ludy imports. If the meeting ran longer, the rest is not here.',
       emptyRecorder: 'No transcript yet. The recording and its playback work without one.',
+      attach: {
+        title: 'Add a transcript file',
+        label: 'Choose a transcript file (.vtt, .srt, .txt)',
+        hint: 'Use it when you already have the transcript from Zoom, Google Meet, Teams or a recording app. Ludy reads only the text of the file and does not keep the file. The lines are a draft that only you read until you publish. No AI is used and nothing is sent anywhere.',
+        submit: 'Add to this meeting',
+        done: 'The lines were added. Read them before you publish.',
+        codes: {
+          TRANSCRIPT_EXISTS: 'This meeting already has a transcript, and a file does not replace it.',
+          TRANSCRIBE_RUNNING: 'Vy is transcribing this meeting. Wait for it to finish or stop it first.',
+          IMPORT_PENDING: 'A transcript from the meeting platform is waiting to be imported for this meeting.',
+          MEETING_IN_PROGRESS: 'This meeting is still being recorded. Add the file after the recording ends.',
+          MEETING_NOT_FOUND: 'The meeting was not found.',
+        },
+      },
       vy: {
         title: 'Vy transcribes this meeting',
         desc: 'Vy listens to the recording and writes it down for you only. It uses your AI budget, takes a few minutes, and nothing is shared until you decide.',
