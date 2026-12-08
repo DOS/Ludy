@@ -29,6 +29,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { sql } from 'kysely';
+import { vyReason } from './ask.ts';
 import { isSummaryEnabled } from './summary-run.ts';
 import { openMeeting, userOf } from './transcript.ts';
 
@@ -239,6 +240,9 @@ export const followupReplyStatus = defineQuery({
     if (!(await isConversationAutoDraftEnabled(ctx))) {
       return zFollowupReplyStatus.parse({ meetingId: input.meetingId, enabled: false, reason: 'auto_draft_off' });
     }
+    // The member's right to work with Vy, the kill switches and the budget, as the other Vy boxes of Meetings say them (#7197): the click would be refused by reply_start, so the button is not offered.
+    const blocked = await vyReason(ctx);
+    if (blocked !== null) return zFollowupReplyStatus.parse({ meetingId: input.meetingId, enabled: false, reason: blocked });
     return zFollowupReplyStatus.parse({ meetingId: input.meetingId, enabled: true, reason: null });
   },
 });

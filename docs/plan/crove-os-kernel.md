@@ -976,6 +976,7 @@ wake: LISTEN crove_outbox (per-statement NOTIFY) + poll every 500 ms
 - **Per-org abuse limits**, from v0:
   - inbound emails per day;
   - attachment MB;
+  - upload MB, the bytes members upload themselves (owner decision 2026-12-08, M3, #7253). #675 counts email attachments only; a member's upload is bounded per file but not per org, so one session could fill a one-host disk or a metered bucket. The same sliding 24 hours in `crove_kernel.org_usage`, set by `ORG_LIMIT_UPLOAD_MB_PER_DAY`, checked on every upload path (`POST /api/files`, the staged-upload claim, the meeting media stream, the sign docx upload) before the blob is written. It fails closed: a count that cannot be read refuses the upload. The refusal says, in Vietnamese and English, which limit it is and when uploads open again;
   - extraction pages;
   - LLM cost per day (Crove-side pre-flight and hard cap; Cloud adds the DOS.AI wallet hard cap).
   - On `main` since #675: `crove_kernel.org_usage` counts each use over a sliding 24 hours, and the worker checks the limits (`ORG_LIMIT_*`, with AI cost priced by `AI_PRICE_*_PER_MTOK`) before it files a message or reads a document.

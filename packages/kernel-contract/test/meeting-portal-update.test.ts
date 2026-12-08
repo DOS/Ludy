@@ -61,4 +61,29 @@ describe('buildDeterministicPortalUpdateDraft (#7194)', () => {
     expect(draft.leftOut).toEqual({ summary: false, lines: 0 });
     for (const line of ok) expect(draft.bodyMd).toContain(line);
   });
+
+  it('does not put a meeting title that holds an amount or a contact in the heading, and says so (#7249)', () => {
+    const vi = buildDeterministicPortalUpdateDraft({ ...base, meetingTitle: 'Báo giá 50 triệu cho khách A', decisions: ['Chốt bố cục trang chủ'] });
+    expect(vi.title).toBe('Cập nhật tiến độ cuộc họp (15/10/2026)');
+    expect(vi.title).not.toContain('50');
+    expect(vi.leftOut).toEqual({ summary: false, title: true, lines: 0 });
+    const en = buildDeterministicPortalUpdateDraft({ ...base, language: 'en', meetingTitle: 'Call ceo@acme.example about the quote' });
+    expect(en.title).toBe('Project meeting update (2026-10-15)');
+    expect(en.leftOut).toEqual({ summary: false, title: true, lines: 0 });
+    // A plain title is kept and not reported.
+    const plain = buildDeterministicPortalUpdateDraft({ ...base, meetingTitle: 'Nghiệm thu tuần 1' });
+    expect(plain.title).toBe('Cập nhật sau cuộc họp: Nghiệm thu tuần 1 (15/10/2026)');
+    expect(plain.leftOut).toEqual({ summary: false, lines: 0 });
+  });
+
+  it('reads the whole meeting title, so an amount cut by the heading length is still caught, and keeps a title with a dash date (#7249)', () => {
+    const long = `${'Họp '.repeat(34)}5 triệu`;
+    const cut = buildDeterministicPortalUpdateDraft({ ...base, meetingTitle: long });
+    expect(cut.title).toBe('Cập nhật tiến độ cuộc họp (15/10/2026)');
+    expect(cut.leftOut).toEqual({ summary: false, title: true, lines: 0 });
+    const dated = buildDeterministicPortalUpdateDraft({ ...base, meetingTitle: 'Họp 15-10-2026 với khách A', decisions: ['Chốt 2026-10-15 là ngày giao'] });
+    expect(dated.title).toBe('Cập nhật sau cuộc họp: Họp 15-10-2026 với khách A (15/10/2026)');
+    expect(dated.bodyMd).toContain('Chốt 2026-10-15 là ngày giao');
+    expect(dated.leftOut).toEqual({ summary: false, lines: 0 });
+  });
 });

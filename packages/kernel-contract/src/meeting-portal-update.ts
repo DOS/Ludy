@@ -54,6 +54,8 @@ export const zMeetingPortalUpdateDraftContent = z.strictObject({
   leftOut: z
     .strictObject({
       summary: z.boolean(),
+      // Present (true) only when the meeting title held an amount or a way to reach someone and the heading says no title (#7249).
+      title: z.literal(true).optional(),
       lines: z.number().int().min(0).max(MEETING_PORTAL_UPDATE_DECISIONS_MAX + MEETING_PORTAL_UPDATE_ITEMS_MAX),
     })
     .optional(),
@@ -146,8 +148,8 @@ const CONTACT_OR_AMOUNT = new RegExp(
   ].join('|'),
   'iu',
 );
-// A dotted date such as 20.10.2026 is a date, not a phone number.
-const DOTTED_DATE = /(?<![\p{N}])\d{1,2}\.\d{1,2}\.\d{2,4}(?![\p{N}])/gu;
+// A date such as 20.10.2026, 15-10-2026 or 2026-10-15 is a date, not a phone number.
+const DOTTED_DATE = /(?<![\p{N}])(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4})(?![\p{N}])/gu;
 
 function holdsContactOrAmount(text: string): boolean {
   return CONTACT_OR_AMOUNT.test(text.normalize('NFC').replace(DOTTED_DATE, ' '));
@@ -169,16 +171,22 @@ export function buildDeterministicPortalUpdateDraft(
   input: DeterministicPortalUpdateDraftInput,
 ): MeetingPortalUpdateDraftContent {
   const lang = input.language;
-  const cleanTitle = plainLine(input.meetingTitle, 140);
+  // The filter reads the whole title: a cut at 140 characters could land inside an amount or a contact and hide it from the filter (#7249).
+  const fullTitle = plainLine(input.meetingTitle, 300);
+  const cleanTitle = [...fullTitle].slice(0, 140).join('').trim();
   const dateDisplay = formatDayDisplay(input.meetingDate, lang);
+
+  // The meeting title is text a customer reads in the heading, so it passes the same filter as the lines (#7249): one that holds a contact or an amount gives the neutral heading and is reported.
+  const titleLeftOut = fullTitle !== '' && holdsContactOrAmount(fullTitle);
+  const headingTitle = titleLeftOut ? '' : cleanTitle;
 
   const rawHeading =
     lang === 'vi'
-      ? cleanTitle
-        ? `Cập nhật sau cuộc họp: ${cleanTitle} (${dateDisplay})`
+      ? headingTitle
+        ? `Cập nhật sau cuộc họp: ${headingTitle} (${dateDisplay})`
         : `Cập nhật tiến độ cuộc họp (${dateDisplay})`
-      : cleanTitle
-        ? `Meeting status update: ${cleanTitle} (${dateDisplay})`
+      : headingTitle
+        ? `Meeting status update: ${headingTitle} (${dateDisplay})`
         : `Project meeting update (${dateDisplay})`;
   const title = plainLine(rawHeading, MEETING_PORTAL_UPDATE_TITLE_MAX);
 
@@ -226,5 +234,5 @@ export function buildDeterministicPortalUpdateDraft(
       ? rawBody
       : bodyPoints.slice(0, MEETING_PORTAL_UPDATE_BODY_MAX).join('').trim();
 
-  return { title, bodyMd, leftOut: { summary: summaryLeftOut, lines: linesLeftOut } };
+  return { title, bodyMd, leftOut: { summary: summaryLeftOut, ...(titleLeftOut ? { title: true as const } : {}), lines: linesLeftOut } };
 }
