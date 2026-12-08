@@ -541,7 +541,8 @@ export function SpeakerSuggestions({ meetingId, runId }: { meetingId: string; ru
     mutationFn: (s: { label: string; name: string }) => orpc.meetings.results.nameSpeaker.call({ meetingId, label: s.label, name: s.name }),
     onSuccess: () => {
       void list.refetch();
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.key() });
+      // Narrow to transcript.get: redactCandidates is a sensitive audit-logged scan and refetches when the redaction dialog opens (#7525).
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
     },
   });
@@ -935,8 +936,8 @@ export function MeetingResults({
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: orpc.meetings.results.key() });
       await queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key() });
-      // The transcript lines are shared with the summary (#4899): the transcript card and the lists that read them read again.
-      await queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.key() });
+      // The transcript lines are shared with the summary (#4899): invalidate transcript.get only so redactCandidates is not invalidated twice (#7525).
+      await queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
       if (notesOn) {
         await queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
       }
