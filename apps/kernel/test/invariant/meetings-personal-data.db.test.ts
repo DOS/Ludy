@@ -255,7 +255,7 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
     const audit = JSON.stringify(
       await admin(async (c) => (await c.query(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.erase'`, [orgId])).rows),
     );
-    for (const secret of [EMAIL, TITLE, LINE, SUMMARY]) expect(audit, secret).not.toContain(secret);
+    for (const secret of [EMAIL, TITLE, LINE, SUMMARY, 'Chương về', 'Nghe nói qua', 'Ghi chú riêng']) expect(audit, secret).not.toContain(secret);
   });
 
   it('replaces a value only as a whole number or address: amounts, dates and longer numbers are left alone', async () => {
@@ -300,6 +300,10 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
       'ludy_meetings.minutes_version.body',
       'ludy_meetings.hook_delivery.body',
       'ludy_meetings.chat_post_body.body',
+      // The private briefing and agenda texts (#7480): each free text the registry marks erase.
+      'ludy_meetings.morning_brief_lines.lines',
+      'ludy_meetings.meeting_brief_draft.body',
+      'ludy_meetings.calendar_agenda.title',
     ];
     for (const key of columns) {
       const entry =
@@ -309,6 +313,10 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
       expect(entry?.handling, key).toBe('erase');
       expect(['other', 'free_text'], key).toContain(entry?.kind);
     }
+    // The invitee hashes of a synced calendar event are not text: they stay a hashed `other` column, so a change of its kind or handling is seen here (#7480).
+    const hashes = PERSONAL_DATA_COLUMNS['ludy_meetings.calendar_agenda.attendee_email_hashes'];
+    expect(hashes.kind).toBe('other');
+    expect(hashes.handling).toBe('hashed');
   });
 
   it('pins every personal-data definer of ludy_meetings that exists: search_path, no PUBLIC or worker grant, an owner\'s user context only, no text', async () => {

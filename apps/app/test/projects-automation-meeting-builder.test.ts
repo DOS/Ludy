@@ -88,13 +88,13 @@ describe('rows when the trigger changes', () => {
     expect(next[0]?.type).toBe('create_task');
   });
 
-  it('a task trigger drops create_task and keeps the others', () => {
+  it('a non-meeting trigger keeps create_task alongside other actions', () => {
     const rows = [row('1', { type: 'create_task', taskTitle: 'x' }), row('2', { type: 'notify_member' })];
-    expect(actionRowsForTrigger('task.created', rows, () => createDefaultActionDraftRow('new')).map((r) => r.id)).toEqual(['2']);
+    expect(actionRowsForTrigger('task.created', rows, () => createDefaultActionDraftRow('new')).map((r) => r.id)).toEqual(['1', '2']);
   });
 
-  it('a task trigger left with only create_task gets the usual default row', () => {
-    const next = actionRowsForTrigger('task.created', [row('1', { type: 'create_task', taskTitle: 'x' })], () => createDefaultActionDraftRow('new'));
+  it('a non-meeting trigger with an empty row list gets the usual default row', () => {
+    const next = actionRowsForTrigger('task.created', [], () => createDefaultActionDraftRow('new'));
     expect(next.map((r) => r.id)).toEqual(['new']);
     expect(next[0]?.type).toBe('set_priority');
   });

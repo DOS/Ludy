@@ -17,6 +17,7 @@ const PROJECT_AUTOMATION_REASON_MAX = 1000;
 const PROJECT_AUTOMATION_RELEASE_NOTES_MAX = 4000;
 const PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX = 500;
 const PROJECT_AUTOMATION_RULE_NAME_MAX = 120;
+const PROJECT_AUTOMATION_RULE_TASK_TITLE_MAX = 200;
 const PROJECT_AUTOMATION_SUBTASKS_MAX = 10;
 const PROJECT_AUTOMATION_THREAD_SUMMARY_MAX = 1500;
 const PROJECT_AUTOMATION_WEBHOOK_URL_MAX = 500;
@@ -97,6 +98,13 @@ type ProjectAutomationAction =
     }
   | { type: 'create_subtasks_from_template'; templateId?: string | null; titles?: string[] }
   | { type: 'move_to_next_cycle' }
+  | {
+      type: 'create_task';
+      title: string;
+      priority?: (typeof PROJECT_TASK_PRIORITIES)[number];
+      columnId?: string | null;
+      assignUserId?: string | null;
+    }
   | { type: 'notify_member'; target: (typeof PROJECT_AUTOMATION_NOTIFY_TARGETS)[number]; userId?: string | null }
   | { type: 'emit_webhook'; url: string }
   | { type: 'wake_mcp_agent'; grantId?: string | null }
@@ -196,6 +204,7 @@ const RULE_DRAFT_ACTION_TYPES = [
   'set_custom_field',
   'create_subtasks_from_template',
   'move_to_next_cycle',
+  'create_task',
   'notify_member',
   'emit_webhook',
   'wake_mcp_agent',
@@ -245,6 +254,7 @@ export const zProjectAutomationRuleDraftOut = z.object({
         optionKeys: z.array(z.string()).nullable(),
         templateId: z.string().nullable(),
         subtaskTitles: z.array(z.string()).nullable(),
+        taskTitle: z.string().nullable(),
         notifyTarget: z.enum(PROJECT_AUTOMATION_NOTIFY_TARGETS).nullable(),
         webhookUrl: z.string().nullable(),
         grantId: z.string().nullable(),
@@ -351,7 +361,7 @@ export function projectAutomationRuleDraftInstructions(language: 'vi' | 'en'): s
     'Compile the user rule description strictly into ONE deterministic rule JSON using ONLY the allowlisted project IDs:',
     `- triggerEvent: one of ${PROJECT_AUTOMATION_TRIGGER_EVENTS.join(', ')}.`,
     `- conditions: at most ${PROJECT_AUTOMATION_CONDITIONS_MAX} predicates using allowlisted IDs (column_id, label_id, assignee_user_id, cycle_id, milestone_id, customFieldId).`,
-    `- actions: 1 to ${PROJECT_AUTOMATION_ACTIONS_MAX} actions using allowlisted columnId, labelId, userId, fieldId, templateId, grantId. Never invent any webhook URL unless the exact https:// URL appeared in promptText.`,
+    `- actions: 1 to ${PROJECT_AUTOMATION_ACTIONS_MAX} actions (including create_task with taskTitle, optional priority, columnId, userId) using allowlisted columnId, labelId, userId, fieldId, templateId, grantId. Never invent any webhook URL unless the exact https:// URL appeared in promptText.`,
     `- name <= ${PROJECT_AUTOMATION_RULE_NAME_MAX} chars plain text; description <= ${PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX} chars; reason <= ${PROJECT_AUTOMATION_REASON_MAX} chars.`,
     'You have zero tools and cannot save or run rules yourself. Output JSON only.',
   ].join('\n');
@@ -553,6 +563,21 @@ export function checkProjectAutomationRuleDraft(
       case 'move_to_next_cycle':
         actions.push({ type: 'move_to_next_cycle' });
         break;
+      case 'create_task': {
+        if (!raw.taskTitle) return { kind: 'none', code: 'EMPTY' };
+        const titleCheck = checkPlainUntrustedText(raw.taskTitle, PROJECT_AUTOMATION_RULE_TASK_TITLE_MAX, trustedTexts);
+        if (!titleCheck.ok) return { kind: 'none', code: titleCheck.code };
+        if (raw.columnId !== null && !columnIds.has(raw.columnId)) return { kind: 'none', code: 'UNKNOWN_ID' };
+        if (raw.userId !== null && !memberIds.has(raw.userId)) return { kind: 'none', code: 'UNKNOWN_ID' };
+        actions.push({
+          type: 'create_task',
+          title: titleCheck.text,
+          ...(raw.priority !== null ? { priority: raw.priority } : {}),
+          ...(raw.columnId !== null ? { columnId: raw.columnId } : {}),
+          ...(raw.userId !== null ? { assignUserId: raw.userId } : {}),
+        });
+        break;
+      }
       case 'notify_member': {
         const target = raw.notifyTarget ?? 'project_owner';
         if (target === 'specific_member') {

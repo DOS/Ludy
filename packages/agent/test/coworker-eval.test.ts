@@ -506,6 +506,7 @@ function createStubRuntime() {
             optionKeys: null,
             templateId: null,
             subtaskTitles: null,
+            taskTitle: null,
             notifyTarget: null,
             webhookUrl: null,
             grantId: null,
