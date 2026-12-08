@@ -13,9 +13,12 @@ import {
   hasAddress,
   hasAutonomousActionDirective,
   hasInvisibleFormat,
+  hasNegativeNumberSign,
   hasObfuscatedContactOrLink,
   hasPromptMarkupLeak,
   hasPromptTagOrFenceLeak,
+  hasUngroundedMoneyOrIdToken,
+  hasUngroundedMoneyOrScaleWords,
   plainLine,
 } from './injection-guards.ts';
 import { AiBudgetExhaustedError, AiMeterMissingError, metered } from './meter.ts';
@@ -137,6 +140,7 @@ const MAX_DECIMAL_ABS = new Decimal('100000000000000');
 const MAX_SCHEMA_SUGGESTIONS = 5;
 const LANGUAGE = { vi: 'Vietnamese', en: 'English' } as const;
 const MARKDOWN_OR_URL_RE = /(?:^#{1,6}\s|```|https?:\/\/|www\.)/iu;
+const NON_ASCII_DIGIT_RE = /(?![0-9])\p{Nd}/u;
 
 export interface ProjectCustomFieldSchemaSuggestInput {
   locale: 'vi' | 'en';
@@ -265,6 +269,10 @@ function isSafeAdvisoryText(raw: string): boolean {
   if (hasPromptTagOrFenceLeak(raw) || hasPromptMarkupLeak(raw)) return false;
   if (MARKDOWN_OR_URL_RE.test(raw) || raw.includes('](')) return false;
   if (hasAutonomousActionDirective(raw)) return false;
+  if (hasNegativeNumberSign(raw)) return false;
+  if (NON_ASCII_DIGIT_RE.test(raw)) return false;
+  if (hasUngroundedMoneyOrScaleWords(raw)) return false;
+  if (hasUngroundedMoneyOrIdToken(raw, [])) return false;
   if (hasObfuscatedContactOrLink(raw) || hasAddress(raw)) return false;
   return true;
 }
@@ -854,10 +862,21 @@ export async function suggestProjectCustomFieldSchema(
 // Smart Empty-Field Auto-Fill (projects.custom_fields_fill_suggest)
 // ---------------------------------------------------------------------------
 
+const LEADING_URL_PUNCT = new Set(['(', '[', '{', '"', "'", '<']);
+const TRAILING_URL_PUNCT = new Set([')', ']', '}', '"', "'", '>', ',', '.', ';', ':', '!', '?']);
+
+function trimUrlEdgePunctuation(raw: string): string {
+  let start = 0;
+  let end = raw.length;
+  while (start < end && LEADING_URL_PUNCT.has(raw[start]!)) start += 1;
+  while (end > start && TRAILING_URL_PUNCT.has(raw[end - 1]!)) end -= 1;
+  return raw.slice(start, end);
+}
+
 function extractFirstSafeHttpUrl(text: string): string | null {
   const tokens = text.split(/\s+/);
   for (const raw of tokens) {
-    const cleaned = raw.replace(/^[([{"'<]+|[)\]}"'>,.;:!?]+$/g, '');
+    const cleaned = trimUrlEdgePunctuation(raw);
     if (!cleaned.toLowerCase().startsWith('http://') && !cleaned.toLowerCase().startsWith('https://')) {
       continue;
     }

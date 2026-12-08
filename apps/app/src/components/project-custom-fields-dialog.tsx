@@ -1861,8 +1861,8 @@ export function ProjectTaskVyFillSuggestionsBar({
               {visibleSuggestions.map((item) => {
                 const field = fieldById.get(item.fieldId);
                 const preview = formatCustomFieldFillSuggestionPreview(item, field, {
-                  boolTrue: t('customFields.boolYes'),
-                  boolFalse: t('customFields.boolNo'),
+                  boolTrue: t('customFields.boolTrue'),
+                  boolFalse: t('customFields.boolFalse'),
                 });
                 const isApplying = applyingFieldId === item.fieldId;
                 return (
