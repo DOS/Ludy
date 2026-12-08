@@ -21,7 +21,8 @@ import { Runtime } from '@ludy/kernel-runtime';
 import { addDays, financeCommands, financeQueries } from '@ludy/mod-finance';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
-import { runMeetingPayPromise } from '../src/member-vy-ports.ts';
+import { meetingVyStatusOf, runMeetingPayPromise, type MeetingSummaryDeps } from '../src/member-vy-ports.ts';
+import { expectVyStatusReasons } from './meetings-vy-status-matrix.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -633,4 +634,44 @@ suite('promise-to-pay pause proposal (#6098 step 1)', () => {
       setSummaryEnabled(false);
     }
   });
+
+  it('the status of the box reflects the model, the meter, the switch, vy.use, the kill switch and the budget, and the click agrees (#7669)', async () => {
+    setSummaryEnabled(true);
+    const meetingId = await seedMeeting('rec', ['reader']);
+    let calls = 0;
+    const meter: AiMeter = { admit: async () => undefined, record: async () => undefined };
+    const model: ModelPort = {
+      generate: async () => {
+        calls += 1;
+        return { text: '{}', usage: { inputTokens: 1, outputTokens: 1 } };
+      },
+    };
+    const deps = (over: Partial<MeetingSummaryDeps> = {}): MeetingSummaryDeps => ({ runtime, model, meter: () => meter, budget: new DraftBudget({ perUserPerMinute: 30, perOrgPerMinute: 60 }), ...over });
+    const setUse = (allowed: boolean | null) => runtime.execute('kernel.member.permission.set', { userId: users.rec, permission: 'vy.use', allowed }, { actor: asUser('owner'), orgId });
+    await expectVyStatusReasons({
+      status: (over) => meetingVyStatusOf(deps(over), 'meetings.pay_promise.status', orgId, asUser('rec'), meetingId),
+      meetingId,
+      orgId,
+      ownerId: users.owner as string,
+      setVyUse: setUse,
+      sql: (text, params) => sqlAdmin(text, params),
+      setSummaryEnabled,
+      modelCalls: () => calls,
+    });
+    // The click agrees with the box: a withdrawn vy.use is refused with the fixed code, and a paused AI is the calm failed answer, before any call.
+    await setUse(false);
+    try {
+      expect(await runMeetingPayPromise(deps(), orgId, asUser('rec'), meetingId).then(() => null, (error: unknown) => (error as { code?: string }).code ?? 'ERR')).toBe('VY_NOT_ALLOWED');
+    } finally {
+      await setUse(null);
+    }
+    await sqlAdmin(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'module', 'meetings', $2)`, [orgId, users.owner]);
+    try {
+      expect(await runMeetingPayPromise(deps(), orgId, asUser('rec'), meetingId)).toMatchObject({ state: 'failed', errorCode: 'AI_BUDGET_EXHAUSTED', proposal: null, parties: [] });
+    } finally {
+      await sqlAdmin(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND released_at IS NULL`, [orgId, users.owner]);
+    }
+    expect(calls).toBe(0);
+  });
+
 });
