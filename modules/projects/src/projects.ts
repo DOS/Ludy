@@ -51,7 +51,12 @@ import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { isValidScheduleRange } from './domain/timeline.ts';
 import { projectsManifest } from './manifest.ts';
 import { loadColumnsForProjects, loadProjectColumns, placeProjectTaskBetween, resolveTaskColumnId, type ProjectOrderRow } from './columns.ts';
-import { buildCustomFieldBoardPredicates, loadProjectCustomFields, loadTaskCustomFieldValuesMap } from './custom-fields.ts';
+import {
+  applyBulkCustomFieldUpdates,
+  buildCustomFieldBoardPredicates,
+  loadProjectCustomFields,
+  loadTaskCustomFieldValuesMap,
+} from './custom-fields.ts';
 import { loadActiveCycleView, loadCycle } from './cycles.ts';
 import { allocateProjectTaskNumber } from './github.ts';
 import { loadProjectAlignedGoalsSummary, loadProjectsAlignedGoalsMap, readProjectsGoalsEnabled } from './goals.ts';
@@ -805,6 +810,10 @@ export const projectTaskCreate = defineCommand({
       await syncTaskLabels(ctx.trx, ctx.orgId, row.id, insertedPt.id, ctx.now, validLabelIds);
     }
 
+    if (input.customFields !== undefined && input.customFields.length > 0) {
+      await applyBulkCustomFieldUpdates(ctx, row.id, [taskId], input.customFields);
+    }
+
     ctx.audit({
       projectId: row.id,
       taskId,
@@ -818,6 +827,9 @@ export const projectTaskCreate = defineCommand({
       ...(milestoneId !== null ? { milestoneId } : {}),
       ...(validLabelIds.length > 0 ? { labelIds: validLabelIds } : {}),
       ...(input.storyPoints !== undefined ? { storyPoints: input.storyPoints } : {}),
+      ...(input.customFields !== undefined && input.customFields.length > 0
+        ? { customFieldCount: input.customFields.length }
+        : {}),
     });
     await ctx.emit('projects.task.created', { projectId: row.id, taskId });
     await ctx.activity('projects.project', row.id, 'projects.task.created', 'Tạo việc mới trong dự án');
