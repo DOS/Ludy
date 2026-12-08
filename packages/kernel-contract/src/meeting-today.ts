@@ -17,6 +17,10 @@ export const zMeetingsTodayFacts = z.strictObject({
   enabled: z.boolean(),
   totalMinutes: z.number().int().min(0),
   items: z.array(zMeetingsTodayItem).max(AGENDA_LIST_MAX),
+  // Present only when the day is cut (#7309): `moreEvents` (true) when it has more events than are listed, so the count and the minutes are of the listed ones; `briefsFor` when the briefs were read for the
+  // first events only (the later ones show no facts, which is not the same as having none).
+  moreEvents: z.boolean().optional(),
+  briefsFor: z.number().int().min(1).optional(),
 });
 export type MeetingsTodayFacts = z.infer<typeof zMeetingsTodayFacts>;
 

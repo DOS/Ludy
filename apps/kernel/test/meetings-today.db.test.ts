@@ -163,6 +163,47 @@ suite('the Today view of the meetings page (#3955)', () => {
     expect(await refuses(runtime.query('meetings.brief.facts', { meetingId: null, agendaId: ids.e1 }, { actor: asUser('rec'), orgId }))).toBe('AGENDA_NOT_FOUND');
   });
 
+  it('says what the caps cut: the briefs after the 20th event, the events after the 50th, and the decisions and open items past the brief caps (#7309)', async () => {
+    const many = (count: number) =>
+      sqlAdmin(
+        `INSERT INTO ludy_meetings.calendar_agenda (org_id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, invitee_count)
+         SELECT $1, $2, $3, gen_random_uuid(), 'Họp thêm ' || g, ${VN_NINE} + (g || ' minutes')::interval, ${VN_NINE} + (g || ' minutes')::interval + interval '10 minutes', 'Asia/Ho_Chi_Minh', 2
+           FROM generate_series(1, $4::int) g`,
+        [orgId, connection, users.lan, count],
+      );
+    // A day that is not cut says nothing about a cut.
+    const plain = await today('lan');
+    expect(plain.moreEvents).toBeUndefined();
+    expect(plain.briefsFor).toBeUndefined();
+    expect(plain.items[0]?.brief.omitted).toBeUndefined();
+    // 25 events: all listed, the facts read for the first 20 only.
+    await many(22);
+    const twentyFive = await today('lan');
+    expect(twentyFive.items).toHaveLength(25);
+    expect(twentyFive.briefsFor).toBe(20);
+    expect(twentyFive.moreEvents).toBeUndefined();
+    // 55 events: the first 50 are listed and the day says it has more.
+    await many(30);
+    const cut = await today('lan');
+    expect(cut.items).toHaveLength(50);
+    expect(cut.moreEvents).toBe(true);
+    expect(cut.briefsFor).toBe(20);
+    // More decisions and open items than a brief lists: it lists 8 and 10 and says how many it left out.
+    await sqlAdmin('UPDATE ludy_meetings.meeting_result SET decisions = $3::jsonb WHERE org_id = $1 AND meeting_id = $2', [orgId, ids.earlier, JSON.stringify(Array.from({ length: 11 }, (_, i) => `Quyết định ${i + 1}`))]);
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, tainted, transcript_seconds)
+       SELECT $1, gen_random_uuid(), $2, 'Việc thêm ' || g, 'Lan', $3, 'thứ sáu', 'published', 'suggested', false, 10 + g FROM generate_series(1, 12) g`,
+      [orgId, ids.earlier, users.lan],
+    );
+    const first = (await today('lan')).items[0];
+    expect(first?.brief.decisions).toHaveLength(8);
+    expect(first?.brief.items).toHaveLength(10);
+    expect(first?.brief.omitted).toEqual({ decisions: 3, items: 3, moreDeals: false });
+    await sqlAdmin('UPDATE ludy_meetings.meeting_result SET decisions = $3::jsonb WHERE org_id = $1 AND meeting_id = $2', [orgId, ids.earlier, JSON.stringify(['Chốt giá gói kế toán 15.000.000 đồng'])]);
+    await sqlAdmin(`DELETE FROM ludy_meetings.action_item WHERE org_id = $1 AND meeting_id = $2 AND title LIKE 'Việc thêm %'`, [orgId, ids.earlier]);
+    await sqlAdmin(`DELETE FROM ludy_meetings.calendar_agenda WHERE org_id = $1 AND title LIKE 'Họp thêm %'`, [orgId]);
+  });
+
   it('counts the same invite on two connections once, leaves out a multi-day block and a solo block, and counts only the part of an event inside the Vietnam day (#7310)', async () => {
     const second = randomUUID();
     await sqlAdmin(`INSERT INTO ludy_kernel.calendar_connection (org_id, id, user_id, provider, external_account, display_name, scopes, read_events) VALUES ($1, $2, $3, 'google', 'lan2@calendar.test', 'lan 2', '{}', true)`, [orgId, second, users.lan]);
@@ -182,6 +223,33 @@ suite('the Today view of the meetings page (#3955)', () => {
     // The day before: 60 + 90 + 60, the shared hour touching the first event (10:00 to 11:00 after 09:00 to 10:00) and the hour of the late event inside the day.
     expect(out.totalMinutes).toBe(60 + 90 + 60 + 60 + 60);
     await sqlAdmin('DELETE FROM ludy_meetings.calendar_agenda WHERE org_id = $1 AND id = ANY($2::uuid[])', [orgId, [first, copy, trip, focus, late]]);
+    await sqlAdmin('DELETE FROM ludy_kernel.calendar_connection WHERE org_id = $1 AND id = $2', [orgId, second]);
+  });
+
+  it('merges a copy of an event before it counts the cap: a copy of the 50th event is no 51st, and a real 51st is said (#7309)', async () => {
+    const second = randomUUID();
+    await sqlAdmin(`INSERT INTO ludy_kernel.calendar_connection (org_id, id, user_id, provider, external_account, display_name, scopes, read_events) VALUES ($1, $2, $3, 'google', 'lan3@calendar.test', 'lan 3', '{}', true)`, [orgId, second, users.lan]);
+    const put = (connectionId: string, from: number, to: number) =>
+      sqlAdmin(
+        `INSERT INTO ludy_meetings.calendar_agenda (org_id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, invitee_count)
+         SELECT $1, $2, $3, 'edge-' || g, 'Họp biên ' || g, ${VN_NINE} + (g || ' minutes')::interval, ${VN_NINE} + (g || ' minutes')::interval + interval '10 minutes', 'Asia/Ho_Chi_Minh', 2
+           FROM generate_series($4::int, $5::int) g`,
+        [orgId, connectionId, users.lan, from, to],
+      );
+    // The day holds the 3 seeded events, so 47 more make exactly 50 distinct ones; the 47th is also cached on the second connection.
+    await put(connection, 1, 47);
+    await put(second, 47, 47);
+    const exact = await today('lan');
+    expect(exact.items).toHaveLength(50);
+    expect(exact.moreEvents).toBeUndefined();
+    expect(exact.items.filter((i) => i.event.title === 'Họp biên 47')).toHaveLength(1);
+    // A real 51st event is said, and the copy does not take its place in the list.
+    await put(connection, 48, 48);
+    const cut = await today('lan');
+    expect(cut.items).toHaveLength(50);
+    expect(cut.moreEvents).toBe(true);
+    expect(cut.items.filter((i) => i.event.title === 'Họp biên 47')).toHaveLength(1);
+    await sqlAdmin(`DELETE FROM ludy_meetings.calendar_agenda WHERE org_id = $1 AND title LIKE 'Họp biên %'`, [orgId]);
     await sqlAdmin('DELETE FROM ludy_kernel.calendar_connection WHERE org_id = $1 AND id = $2', [orgId, second]);
   });
 

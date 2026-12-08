@@ -90,7 +90,8 @@ export type AgendaEvent = z.infer<typeof zAgendaEvent>;
 export const zAgendaListInput = z.strictObject({
   range: z.enum(['today', 'upcoming']).optional(),
 });
-export const zAgendaList = z.strictObject({ enabled: z.boolean(), events: z.array(zAgendaEvent).max(AGENDA_LIST_MAX) });
+// `more` is present (true) only when the day has more events than AGENDA_LIST_MAX and the list is the first of them (#7309): a count read from the list is then a count of those.
+export const zAgendaList = z.strictObject({ enabled: z.boolean(), events: z.array(zAgendaEvent).max(AGENDA_LIST_MAX), more: z.boolean().optional() });
 export type AgendaList = z.infer<typeof zAgendaList>;
 
 // The member's next meetings for the extension (the `agenda` token scope): the title, the start and end, and the host of the join address (never the address, an id or the invitees). `enabled` says whether

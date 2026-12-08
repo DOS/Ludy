@@ -187,8 +187,14 @@ export async function todaysAgenda(trx: Trx, orgId: string, userId: string, opts
   if (opts.meetingsOnly) {
     query = query.where(MEETING_LIKE).where(sql<boolean>`a.ends_at - a.starts_at <= ${`${HOME_EVENT_MAX_HOURS} hours`}::interval`);
   }
-  const rows = await query.orderBy('a.starts_at').orderBy('a.id').limit(AGENDA_LIST_MAX).execute();
-  return zAgendaList.parse({ enabled: true, events: dedupeCachedEvents(rows).map(toEvent) });
+  // The copies of an event are merged after the read, so the read holds room for every event twice (an invite on two connections) and one more: AGENDA_LIST_MAX * 2 + 1 rows at most, one read, no
+  // read per event (#7309). "More" is said only when more than AGENDA_LIST_MAX distinct events remain after the merge, so a duplicate at the edge neither hides an event nor makes a day look cut. A third copy of
+  // many events, or a day with over AGENDA_LIST_MAX duplicated events, can still use up the room: the list is then cut at what the read held, and says "more" whenever the room itself ran out.
+  const room = AGENDA_LIST_MAX * 2 + 1;
+  const rows = await query.orderBy('a.starts_at').orderBy('a.id').limit(room).execute();
+  const events = dedupeCachedEvents(rows);
+  const more = events.length > AGENDA_LIST_MAX || rows.length >= room;
+  return zAgendaList.parse({ enabled: true, events: events.slice(0, AGENDA_LIST_MAX).map(toEvent), ...(more ? { more: true } : {}) });
 }
 
 // In-progress and upcoming meetings over the next AGENDA_UPCOMING_DAYS rolling 24h window (#4477).
