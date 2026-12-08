@@ -10105,6 +10105,13 @@ export const en = {
       },
       factsTitle: 'From the meeting',
       factsNote: 'This part is taken again from the source when you send. To change it, edit it in the meeting results section.',
+      factsCompare: 'Shown only so you can check your note against it; this part is not added to the mail.',
+      footerTitle: 'Footer added when sent',
+      footerMail: {
+        vi: 'Thư này được gửi qua {brand} bởi người tổ chức cuộc họp. Bạn có thể trả lời thư này.',
+        en: 'This message was sent through {brand} by the person who recorded the meeting. You can reply to it.',
+      },
+      footerNote: 'The system adds this line at the end of the mail, in the language of the mail; you do not write it and cannot edit it.',
       decisions: 'Decisions',
       items: 'Action items',
       owner: 'Owner',

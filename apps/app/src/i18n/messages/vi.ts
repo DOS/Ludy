@@ -10106,6 +10106,13 @@ export const vi = {
       },
       factsTitle: 'Nội dung từ cuộc họp',
       factsNote: 'Phần này lấy lại từ bản nguồn khi gửi. Muốn đổi, hãy sửa ở màn hình kết quả cuộc họp.',
+      factsCompare: 'Chỉ để bạn đối chiếu với ghi chú của mình; phần này không được thêm vào thư.',
+      footerTitle: 'Chân thư gắn khi gửi',
+      footerMail: {
+        vi: 'Thư này được gửi qua {brand} bởi người tổ chức cuộc họp. Bạn có thể trả lời thư này.',
+        en: 'This message was sent through {brand} by the person who recorded the meeting. You can reply to it.',
+      },
+      footerNote: 'Hệ thống tự thêm dòng này vào cuối thư, theo ngôn ngữ của thư; bạn không phải viết và không sửa được.',
       decisions: 'Các quyết định',
       items: 'Việc cần làm',
       owner: 'Người phụ trách',
