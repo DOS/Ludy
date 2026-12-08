@@ -9087,6 +9087,7 @@ export const vi = {
         none: 'Chưa có cuộc họp lặp lại nào đáng xem lại.',
         count: '{count, number} cuộc họp, trung bình {average}',
         cut: 'Chỉ hiện các nhóm đáng xem nhất.',
+        readCut: 'Có nhiều cuộc họp hơn mức đọc được một lần, nên số liệu có thể còn thiếu.',
       },
       signals: {
         few_people: '{solo, number} trong {meetings, number} cuộc họp riêng chỉ có người ghi, chưa thêm ai.',

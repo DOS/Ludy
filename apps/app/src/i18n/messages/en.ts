@@ -9087,6 +9087,7 @@ export const en = {
         none: 'No recurring meeting is worth a second look.',
         count: '{count, number} meetings, {average} on average',
         cut: 'Only the series most worth a look are shown.',
+        readCut: 'There are more meetings than one read covers, so the figures may be short.',
       },
       signals: {
         few_people: '{solo, number} of {meetings, number} private meetings had only the recorder in them, nobody added.',
