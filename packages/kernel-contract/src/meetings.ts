@@ -612,11 +612,14 @@ export const zTranscriptWordReplaced = z.strictObject({ meetingId: zId, segments
 
 // "Sửa ở mọi dòng" (#6190, slice 2): on a click, the recorder's own Vy suggests up to TRANSCRIPT_LOOKALIKES_MAX other tokens from the same draft transcript that look like the same mishearing.
 export const TRANSCRIPT_LOOKALIKES_MAX = 5;
+// The most bytes of draft transcript one look-alike run reads (the agent's `WORD_LOOKALIKES_LIMITS.transcriptBytes`, which this package cannot import; a test keeps the two equal): a longer draft is refused after the click, so the
+// status says `too_long` before it.
+export const WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX = 60_000;
 export const zTranscriptWordLookalikesStatusInput = z.strictObject({ meetingId: zId });
 export const zTranscriptWordLookalikesStatus = z.strictObject({
   meetingId: zId,
   available: z.boolean(),
-  reason: z.enum(['off', 'not_recorder', 'not_draft', 'transcribing', 'forbidden', 'paused', 'budget']).nullable(),
+  reason: z.enum(['off', 'not_recorder', 'not_draft', 'transcribing', 'forbidden', 'paused', 'budget', 'too_long']).nullable(),
   estimate: z
     .strictObject({
       inputTokens: z.number().int().min(0),
