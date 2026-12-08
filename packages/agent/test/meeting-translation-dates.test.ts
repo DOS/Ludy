@@ -106,13 +106,17 @@ describe('a faithful translation is not marked for an ordinal, a month-first dat
     expect(datesOrWeekdaysDiffer('The meeting is on Monday, the third time', 'Họp vào thứ ba, lần thứ ba')).toBe(true);
   });
 
-  it('reads a date whose second number is past 12 month first, and refuses a pair no calendar holds', () => {
-    expect(datesIn('on 11/25')).toEqual([{ day: 25, month: 11 }]);
-    expect(datesIn('on 11/25/2026')).toEqual([{ day: 25, month: 11, year: 2026 }]);
-    expect(datesIn('on 25/11')).toEqual([{ day: 25, month: 11 }]);
-    expect(datesIn('score 25/25')).toEqual([]);
+  it('reads a source whose second number is past 12 month first, and refuses a pair no calendar holds', () => {
+    expect(datesIn('on 11/25', true)).toEqual([{ day: 25, month: 11 }]);
+    expect(datesIn('on 11/25/2026', true)).toEqual([{ day: 25, month: 11, year: 2026 }]);
+    expect(datesIn('on 25/11', true)).toEqual([{ day: 25, month: 11 }]);
+    expect(datesIn('score 25/25', true)).toEqual([]);
     expect(datesIn('rating 0/5')).toEqual([]);
+    expect(datesIn('rating 0/5', true)).toEqual([]);
+    // A translation is still read day first, so one that writes a date month first is another date (the point of #7157).
+    expect(datesIn('on 11/25')).toEqual([{ day: 11, month: 25 }]);
     expect(datesOrWeekdaysDiffer('Meeting on 11/25/2026', 'Họp ngày 25 tháng 11 năm 2026')).toBe(false);
+    expect(datesOrWeekdaysDiffer('Họp ngày 25/11/2026', 'Meeting on 11/25/2026')).toBe(true);
     // An ambiguous date is still read day first, so a swap of it is still found.
     expect(datesOrWeekdaysDiffer('giao ngày 5/11', 'deliver on 11/5')).toBe(true);
     expect(datesOrWeekdaysDiffer('Meeting on 11/25/2026', 'Họp ngày 26 tháng 11 năm 2026')).toBe(true);

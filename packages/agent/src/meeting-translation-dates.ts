@@ -3,8 +3,9 @@
 // that file read the groups of a figure, so "5/11" and "11/5" (or "14.11.2026" and "11.14.2026") hold the same groups and pass; a weekday is not a figure at all, so "thứ hai" written as "Tuesday" passes.
 // Here a date is read as (day, month, year) from the numeric forms (dd/mm/yyyy, dd.mm.yyyy, dd-mm, yyyy-mm-dd), from Vietnamese "ngày 5 tháng 11 năm 2026" and from English month names ("November 5,
 // 2026", "5th of November", "Nov 5"), and a weekday as an index (Monday is 1) from Vietnamese ("thứ hai", "thứ 2", "chủ nhật") and English. A numeric date is always read day first, on both sides: a
-// translation that writes it month first reads as another date, which is the point (an ambiguous date in a meeting summary is a wrong one for half its readers). Only a date whose own numbers say the order
-// is read the other way: "11/25" can only be month first, so it is 25 November (#7173); a pair no calendar holds ("25/25", "0/5") is no date, and nor is a dash pair with no year ("5-10 người").
+// translation that writes it month first reads as another date, which is the point (an ambiguous date in a meeting summary is a wrong one for half its readers). A translation that writes it month first is
+// still marked, even when its numbers say so ("11.14.2026"). A SOURCE whose own numbers say the order is read that way when asked (`readOrder`, used for the source of a translation only): "11/25" can only be
+// month first, so it is 25 November (#7173). A day or month of zero, a day past 31 and a dash pair with no year ("5-10 người") are no date.
 // The check only says what it can see: a translation date that no source date holds, or a weekday the source does not hold, when each text has one. A date or weekday the translation leaves out is the
 // digit rule's to find, and a form this file cannot read is silent. Linear scans and bounded patterns only: the text is a model's, and no pattern runs more than linearly on it.
 
@@ -63,7 +64,7 @@ const mention = (day: string, month: number, year: string | undefined): DateMent
 };
 
 /** The dates a text writes, in the order of the forms (numeric, Vietnamese, English), as (day, month, year). NFKC, so full-width digits read as digits. */
-export function datesIn(rawText: string): DateMention[] {
+export function datesIn(rawText: string, readOrder = false): DateMention[] {
   const text = rawText.normalize('NFKC');
   const found: DateMention[] = [];
   for (const m of text.matchAll(NUMERIC)) {
@@ -78,9 +79,10 @@ export function datesIn(rawText: string): DateMention[] {
     if (separator === '-' && year === undefined) continue;
     let day = Number(m[5]);
     let month = Number(m[7]);
-    // The numbers can say the order: a second number past 12 is a day ("11/25"), so the first is the month; two numbers past 12, a zero or a day past 31 are no date.
-    if (month > 12 && day <= 12) [day, month] = [month, day];
-    if (day < 1 || day > 31 || month < 1 || month > 12) continue;
+    // A source's numbers can say the order: a second number past 12 is a day ("11/25"), so the first is the month, and two numbers past 12 are no date. A translation is read day first as before, so one that
+    // writes a date month first is still another date. A zero or a day past 31 is no date on either side.
+    if (readOrder && month > 12 && day <= 12) [day, month] = [month, day];
+    if (day < 1 || day > 31 || month < 1 || (readOrder && month > 12)) continue;
     found.push(mention(String(day), month, year));
   }
   for (const m of text.matchAll(VIETNAMESE)) found.push(mention(m[1] as string, Number(m[2]), m[3]));
@@ -116,7 +118,7 @@ export function weekdaysIn(rawText: string): Set<number> {
  * when both texts write at least one; or a weekday of the translation that the original does not write, when both write at least one. Silent when either text writes none of the kind.
  */
 export function datesOrWeekdaysDiffer(source: string, translation: string): boolean {
-  const written = datesIn(source);
+  const written = datesIn(source, true);
   const claimed = datesIn(translation);
   if (written.length > 0 && claimed.some((date) => !written.some((w) => sameDate(w, date)))) return true;
   const sourceDays = weekdaysIn(source);
