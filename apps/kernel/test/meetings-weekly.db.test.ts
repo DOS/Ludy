@@ -616,7 +616,7 @@ suite("the opt-in weekly notice of the week's meetings (#4967)", () => {
     await sqlAdmin(`INSERT INTO ludy_meetings.weekly_notice (org_id, user_id, send_minute, time_zone, language) VALUES ($1, $2, 480, $3, 'vi')`, [orgId, users.capped, ZONE]);
     await sqlAdmin('INSERT INTO ludy_meetings.tracker_term (org_id, term, created_by) VALUES ($1, $2, $3)', [orgId, TERM, users.owner]);
     try {
-      await line(m, Array.from({ length: 998 }, () => TERM).join(' '));
+      await line(m, Array(998).fill(TERM).join(' '));
       expect(await trackedOf('capped')).toBe(998);
       // Two more hits make a thousand: the number stops at 999 (the notice writes it "999+").
       await line(m, `${TERM} ${TERM}`);

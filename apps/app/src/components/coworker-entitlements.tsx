@@ -12,7 +12,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
-import { ErrorText } from './ui.tsx';
+import { ErrorText, LoadError } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { CHAT_COWORKER_KEYS, isValidExternalId, listCoworkers, maskGrantId, setCoworkerEntitlement } from '../lib/coworker-chat.ts';
 import type { ChatCoworkerKey, CoworkerEntitlementView, CoworkerListResponse } from '../lib/coworker-chat.ts';
@@ -47,7 +47,7 @@ export function CoworkerEntitlements() {
       <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
       <p className="mt-1 mb-3 text-xs text-muted-foreground">{t('hint')}</p>
       {data?.enabled === false && <p className="mb-3 text-xs text-muted-foreground">{t('gatewayOff')}</p>}
-      {list.error && <ErrorText>{errorMessage(list.error)}</ErrorText>}
+      {list.error && !data && <LoadError error={list.error} refetch={list.refetch} isFetching={list.isFetching} />}
       {data && (
         <ul className="grid gap-3 md:grid-cols-2">
           {CHAT_COWORKER_KEYS.map((key) => {

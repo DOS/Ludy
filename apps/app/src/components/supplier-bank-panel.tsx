@@ -9,11 +9,11 @@ import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { StepUpPrompt } from './two-factor.tsx';
-import { ErrorText } from './ui.tsx';
+import { ErrorText, LoadError } from './ui.tsx';
+import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 
 const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.supplierBank.key() });
-const day = (value: string): string => value.slice(0, 10);
 
 type Form = { bankName: string; accountHolder: string; accountNumber: string };
 const EMPTY: Form = { bankName: '', accountHolder: '', accountNumber: '' };
@@ -44,6 +44,7 @@ const complete = (form: Form): boolean => form.bankName.trim() !== '' && form.ac
 // One account: its bank, "••••" and the last four digits, the day it was added (and retired), with "Đổi" and "Ngừng dùng" while it is active.
 function AccountRow({ account }: { account: SupplierBankAccount }) {
   const t = useTranslations('vendors.bank');
+  const f = useFormat();
   const id = useId();
   const [changing, setChanging] = useState(false);
   const [form, setForm] = useState<Form>(EMPTY);
@@ -75,7 +76,7 @@ function AccountRow({ account }: { account: SupplierBankAccount }) {
         </span>
         <span className="sr-only">{erased ? t('accountErased') : t('accountEnding', { last4: account.last4 })}</span>
       </p>
-      <p className="text-xs text-subtle-foreground">{account.status === 'active' ? t('activeSince', { date: day(account.createdAt) }) : t('retiredOn', { date: day(account.retiredAt ?? account.createdAt) })}</p>
+      <p className="text-xs text-subtle-foreground">{account.status === 'active' ? t('activeSince', { date: f.date(account.createdAt) }) : t('retiredOn', { date: f.date(account.retiredAt ?? account.createdAt) })}</p>
       {account.status === 'active' && !changing && !retiring && (
         <div className="mt-2 flex flex-wrap gap-2">
           <Button size="sm" variant="outline" onClick={() => setChanging(true)} data-testid="supplier-bank-change">
@@ -121,6 +122,7 @@ function AccountRow({ account }: { account: SupplierBankAccount }) {
 
 export function SupplierBankPanel({ partyId, canErase }: { partyId: string; canErase: boolean }) {
   const t = useTranslations('vendors.bank');
+  const f = useFormat();
   const id = useId();
   const list = useQuery(orpc.supplierBank.list.queryOptions({ input: { partyId } }));
   const [form, setForm] = useState<Form>(EMPTY);
@@ -144,7 +146,7 @@ export function SupplierBankPanel({ partyId, canErase }: { partyId: string; canE
   return (
     <div className="space-y-3" data-testid="supplier-bank-panel">
       <p className="text-xs text-subtle-foreground">{t('intro')}</p>
-      {list.error && <ErrorText>{errorMessage(list.error)}</ErrorText>}
+      {list.error && !list.data && <LoadError error={list.error} refetch={() => list.refetch()} isFetching={list.isFetching} />}
       {list.data &&
         (list.data.accounts.length === 0 ? (
           <p className="text-sm text-subtle-foreground">{t('none')}</p>
@@ -169,7 +171,7 @@ export function SupplierBankPanel({ partyId, canErase }: { partyId: string; canE
           <ul className="mt-1 space-y-0.5 text-xs text-subtle-foreground" data-testid="supplier-bank-history">
             {list.data.changes.map((c) => (
               <li key={c.id}>
-                {day(c.changedAt)}: {c.kind === 'added' ? t('kindAdded') : c.kind === 'replaced' ? t('kindReplaced') : t('kindRetired')}
+                {f.date(c.changedAt)}: {c.kind === 'added' ? t('kindAdded') : c.kind === 'replaced' ? t('kindReplaced') : t('kindRetired')}
               </li>
             ))}
           </ul>
