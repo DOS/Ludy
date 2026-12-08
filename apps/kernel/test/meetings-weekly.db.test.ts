@@ -548,7 +548,7 @@ suite("the opt-in weekly notice of the week's meetings (#4967)", () => {
       await sqlAdmin(`INSERT INTO ludy_meetings.morning_notice (org_id, user_id, send_minute, time_zone, language) VALUES ($1, $2, 420, $3, 'vi')`, [orgId, users[who], zone]);
     }
     // The backfill is the tail of the migration: run again, as a migration is applied once.
-    const file = readFileSync(`${MIGRATIONS}/20270511070000_ludy_meetings_weekly_notice_vn_days.sql`, 'utf8');
+    const file = readFileSync(`${MIGRATIONS}/20270511080000_ludy_meetings_weekly_notice_vn_days.sql`, 'utf8');
     await sqlAdmin(file.slice(file.indexOf('-- Backfill the zone')));
     for (const table of ['weekly_notice', 'morning_notice']) {
       const zones = (await sqlAdmin<{ user_id: string; time_zone: string }>(`SELECT user_id, time_zone FROM ludy_meetings.${table} WHERE org_id = $1 AND user_id = ANY($2::uuid[])`, [orgId, [users.zonal, users.zonal2, users.zonal3]])).rows;
