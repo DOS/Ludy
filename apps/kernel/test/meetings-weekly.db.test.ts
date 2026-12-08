@@ -153,11 +153,11 @@ suite("the opt-in weekly notice of the week's meetings (#4967)", () => {
     const registry = { commands: [...kernelCommands, ...meetingsCommands, trackedProbe], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] };
     runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(registry);
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registry);
-    for (const key of ['owner', 'rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3', 'zoneset', 'tracksets', 'capped', 'opencut']) {
+    for (const key of ['owner', 'rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3', 'zoneset', 'tracksets', 'capped', 'opencut', 'overcut', 'overlast']) {
       users[key] = await upsertIdentity(createDb(appPool), { issuer: 'weekly', subject: key, email: `${key}@weekly.test`, name: key });
     }
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Tổng Kết Tuần')).orgId;
-    const members = ['rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3', 'zoneset', 'tracksets', 'capped', 'opencut'];
+    const members = ['rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3', 'zoneset', 'tracksets', 'capped', 'opencut', 'overcut', 'overlast'];
     await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) SELECT $1, u, 'member' FROM unnest($2::uuid[]) u`, [orgId, members.map((m) => users[m])]);
     // ltd reads one legal entity only (the scope enter_context seals for a member whose only assignments name an entity), so an org-visible meeting is not theirs.
     const branch = (await sqlAdmin<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [orgId, users.owner])).rows[0]?.id;
@@ -634,6 +634,31 @@ suite("the opt-in weekly notice of the week's meetings (#4967)", () => {
     const row = await due('opencut');
     expect(row && numbersOf(row)).toEqual({ meetings: 1, decisions: 1, open: 30, overdue: 0, cut: true });
     expect(row && numbersOf(row)).toEqual(await cardNumbers('opencut'));
+  });
+
+  // #7665: the overdue count reads the items the notice shows (the first 30, newest meeting first and in the card's order within a meeting), not every open item of every meeting.
+  it('counts overdue only among the open items it shows: a newest meeting with 30 open items none overdue hides an older one with 10 overdue (#7665)', async () => {
+    const newest = await meeting('Họp mới nhiều việc', 1, 'overcut', []);
+    const older = await meeting('Họp cũ trễ hạn', 2, 'overcut', []);
+    for (let i = 1; i <= 30; i += 1) await item(newest, `Việc còn hạn số ${i}`);
+    const late = new Date(Date.parse(AT) - 2 * 86_400_000).toISOString();
+    for (let i = 1; i <= 10; i += 1) await item(older, `Việc trễ hạn số ${i}`, { task: 'todo', due: late });
+    await sqlAdmin(`INSERT INTO ludy_meetings.weekly_notice (org_id, user_id, send_minute, time_zone, language) VALUES ($1, $2, 480, $3, 'vi')`, [orgId, users.overcut, ZONE]);
+    const row = await due('overcut');
+    // 30 open items are shown (all of the newest meeting's), none overdue; the 10 overdue ones of the older meeting are left out and the notice says it is a cut.
+    expect(row && numbersOf(row)).toEqual({ meetings: 1, decisions: 0, open: 30, overdue: 0, cut: true });
+    expect(row && numbersOf(row)).toEqual(await cardNumbers('overcut'));
+  });
+
+  it('counts overdue only among the items shown inside one meeting too: of 31 open items the cut leaves out the 31st, so its being overdue is not counted (#7665)', async () => {
+    const m = await meeting('Họp 31 việc', 1, 'overlast', []);
+    const late = new Date(Date.parse(AT) - 2 * 86_400_000).toISOString();
+    // Items 1 to 3 are overdue and shown, 4 to 30 are not overdue, the 31st (the one the cut leaves out) is overdue.
+    for (let i = 1; i <= 31; i += 1) await item(m, `Việc số ${i}`, i <= 3 || i === 31 ? { task: 'todo', due: late } : {});
+    await sqlAdmin(`INSERT INTO ludy_meetings.weekly_notice (org_id, user_id, send_minute, time_zone, language) VALUES ($1, $2, 480, $3, 'vi')`, [orgId, users.overlast, ZONE]);
+    const row = await due('overlast');
+    expect(row && numbersOf(row)).toEqual({ meetings: 1, decisions: 0, open: 30, overdue: 3, cut: true });
+    expect(row && numbersOf(row)).toEqual(await cardNumbers('overlast'));
   });
 
   it('sends nothing for an org that is closing', async () => {
