@@ -117,9 +117,9 @@ suite("This week's decisions and open items (#3949)", () => {
     const db = createDb(appPool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] });
     setSummaryEnabled(true);
-    for (const key of ['owner', 'rec', 'lan', 'other', 'solo1', 'solo2', 'solo3', 'solo4']) users[key] = await upsertIdentity(db, { issuer: 'digest', subject: key, email: `${key}@digest.test`, name: key });
+    for (const key of ['owner', 'rec', 'lan', 'other', 'solo1', 'solo2', 'solo3', 'solo4', 'solo5']) users[key] = await upsertIdentity(db, { issuer: 'digest', subject: key, email: `${key}@digest.test`, name: key });
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Tổng Kết')).orgId;
-    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member'), ($1, $6, 'member'), ($1, $7, 'member'), ($1, $8, 'member')`, [orgId, users.rec, users.lan, users.other, users.solo1, users.solo2, users.solo3, users.solo4]);
+    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member'), ($1, $6, 'member'), ($1, $7, 'member'), ($1, $8, 'member'), ($1, $9, 'member')`, [orgId, users.rec, users.lan, users.other, users.solo1, users.solo2, users.solo3, users.solo4, users.solo5]);
   }, 300_000);
 
   afterAll(async () => {
@@ -297,7 +297,7 @@ suite("This week's decisions and open items (#3949)", () => {
   });
 
   it('gives no place to a meeting whose published result holds no decision, so minutes-only meetings do not push out one that decided something (#7313)', async () => {
-    // 51 newer meetings with a published result and no decision (a summary only, an empty list, a blank and a non-text entry), and an older one with a decision.
+    // 51 newer meetings with a published result and no decision (a summary only, an empty list, a blank one and one of white space only), and an older one with a decision.
     await admin(async (c) => {
       for (let i = 0; i < 51; i += 1) {
         const id = randomUUID();
@@ -306,7 +306,7 @@ suite("This week's decisions and open items (#3949)", () => {
            VALUES ($1, $2, $4, 'vi', now() - interval '1 day', now() - interval '1 day' + interval '30 minutes', 1800, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date - 1, current_date + 365)`,
           [orgId, id, users.solo3, `Họp chỉ có biên bản ${i}`],
         );
-        const decisions = [[], ['   '], [7, null], []][i % 4];
+        const decisions = [[], ['   '], ['\n\t'], []][i % 4];
         await c.query(`INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage) VALUES ($1, $2, 'Chỉ có tóm tắt', $3::jsonb, 'manual', 'published')`, [orgId, id, JSON.stringify(decisions)]);
       }
     });
@@ -327,7 +327,7 @@ suite("This week's decisions and open items (#3949)", () => {
       await sqlAdmin(
         `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
          VALUES ($1, $2, $4, 'vi', ${startSql}, ${startSql} + interval '30 minutes', 1800, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date - 1, current_date + 365)`,
-        [orgId, id, users.solo4, title],
+        [orgId, id, users.solo5, title],
       );
       await result(id, [`Quyết định của ${title}`], 'published');
     };
@@ -336,10 +336,10 @@ suite("This week's decisions and open items (#3949)", () => {
     // 7 days is today and the 6 days before it: the first minute of the first day is in however late it is now; the last minute of the day before is out (a rolling 7 x 24 hours would keep it).
     await at('Phút đầu của ngày đầu', `${today} - interval '6 days' + interval '1 minute'`);
     await at('Phút cuối của ngày liền trước', `${today} - interval '6 days' - interval '1 minute'`);
-    expect((await facts('solo4', 7)).meetings.map((m) => m.title)).toEqual(['Phút đầu của ngày đầu']);
+    expect((await facts('solo5', 7)).meetings.map((m) => m.title)).toEqual(['Phút đầu của ngày đầu']);
     // 14 days takes both, and 30 as well.
-    expect((await facts('solo4', 14)).meetings.map((m) => m.title).sort()).toEqual(['Phút cuối của ngày liền trước', 'Phút đầu của ngày đầu']);
-    expect((await facts('solo4', 30)).meetings).toHaveLength(2);
+    expect((await facts('solo5', 14)).meetings.map((m) => m.title).sort()).toEqual(['Phút cuối của ngày liền trước', 'Phút đầu của ngày đầu']);
+    expect((await facts('solo5', 30)).meetings).toHaveLength(2);
   });
 
   it('works with AI off: the facts are read and the recap is refused before any run or call', async () => {

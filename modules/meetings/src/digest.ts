@@ -14,6 +14,7 @@ import {
   DIGEST_DECISIONS_MAX,
   DIGEST_ITEMS_MAX,
   DIGEST_MEETINGS_MAX,
+  SERIES_TASK_STATUSES,
   zAskStarted,
   zBriefEmpty,
   zDigestAsk,
@@ -21,7 +22,6 @@ import {
   zDigestStatus,
   type DigestFacts,
   type DigestMeeting,
-  SERIES_TASK_STATUSES,
   type DigestStatus,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
@@ -61,8 +61,8 @@ export const digestFacts = defineQuery({
               .whereRef('r.org_id', '=', 'm.org_id')
               .whereRef('r.meeting_id', '=', 'm.id')
               .where('r.stage', '=', 'published')
-              // At least one decision that is text with something in it (the facts drop a blank or a non-text entry).
-              .where(sql<boolean>`EXISTS (SELECT 1 FROM pg_catalog.jsonb_array_elements(r.decisions) AS d(v) WHERE pg_catalog.jsonb_typeof(d.v) = 'string' AND pg_catalog.btrim(d.v #>> '{}') <> '')`),
+              // At least one decision that is text with something in it (the facts drop a blank one: any white space only, as the weekly notice's count reads it).
+              .where(sql<boolean>`EXISTS (SELECT 1 FROM pg_catalog.jsonb_array_elements(r.decisions) AS d(v) WHERE pg_catalog.jsonb_typeof(d.v) = 'string' AND (d.v #>> '{}') ~ '[^[:space:]]')`),
           ),
           eb.exists(
             eb
