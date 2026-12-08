@@ -352,8 +352,8 @@ suite('the series nudge (#3542)', () => {
     const failing = new Proxy(worker, {
       get(target, prop) {
         if (prop === 'execute') {
-          return (name: string, input: { userId?: string }, options: unknown) =>
-            name === 'meetings.series.nudge' && input.userId === users.lan ? Promise.reject(new Error('boom')) : (target.execute.bind(target) as unknown as (...args: unknown[]) => Promise<unknown>)(name, input, options);
+          return (name: string, input?: { userId?: string }, options?: unknown) =>
+            name === 'meetings.series.nudge' && input?.userId === users.lan ? Promise.reject(new Error('boom')) : (target.execute.bind(target) as unknown as (...args: unknown[]) => Promise<unknown>)(name, input, options);
         }
         const value = Reflect.get(target, prop, target) as unknown;
         return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
