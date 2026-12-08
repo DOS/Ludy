@@ -34,7 +34,7 @@ export function HrChatSettingsPanel({
   canManage?: boolean;
 }) {
   const t = useTranslations('hrAttendance.chatNotifications');
-  const { formatDateTime } = useFormat();
+  const { dateTime } = useFormat();
 
   const [kind, setKind] = useState<HrChatChannelKind>('telegram');
   const [label, setLabel] = useState('');
@@ -126,11 +126,7 @@ export function HrChatSettingsPanel({
         <p className="text-xs text-muted-foreground">{t('privacyNotice')}</p>
       </div>
 
-      {feedback && (
-        <Notice tone="info" onDismiss={() => setFeedback(null)}>
-          {feedback}
-        </Notice>
-      )}
+      {feedback && <Notice>{feedback}</Notice>}
       {activeError && <ErrorText>{errorMessage(activeError)}</ErrorText>}
 
       {channelsQ.isLoading ? (
@@ -159,7 +155,7 @@ export function HrChatSettingsPanel({
                       </Badge>
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      {t('updatedAtLabel', { time: formatDateTime(ch.updatedAt) })}
+                      {t('updatedAtLabel', { time: dateTime(ch.updatedAt) })}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -296,7 +292,7 @@ export function HrChatSettingsPanel({
 
       {deliveries.length > 0 && (
         <div className="space-y-2 border-t border-border/60 pt-4">
-          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+          <p className="text-xs font-medium text-muted-foreground">
             {t('recentDeliveriesHeading')}
           </p>
           <ul className="space-y-1.5 text-xs">
@@ -307,7 +303,7 @@ export function HrChatSettingsPanel({
                   <span>{d.kind}</span>
                   {d.lastErrorCode && <span className="text-destructive">({d.lastErrorCode})</span>}
                 </div>
-                <span>{formatDateTime(d.sentAt ?? d.createdAt)}</span>
+                <span>{dateTime(d.sentAt ?? d.createdAt)}</span>
               </li>
             ))}
           </ul>

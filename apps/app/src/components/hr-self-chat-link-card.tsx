@@ -19,7 +19,7 @@ const PHONE_SELECT_TARGET = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
 
 export function HrSelfChatLinkCard() {
   const t = useTranslations('hrMy.chatLink');
-  const { formatDateTime } = useFormat();
+  const { dateTime } = useFormat();
 
   const [channelId, setChannelId] = useState('');
   const [externalChatId, setExternalChatId] = useState('');
@@ -102,11 +102,7 @@ export function HrSelfChatLinkCard() {
         <p className="text-xs text-muted-foreground">{t('privacyNotice')}</p>
       </div>
 
-      {feedback && (
-        <Notice tone="info" onDismiss={() => setFeedback(null)}>
-          {feedback}
-        </Notice>
-      )}
+      {feedback && <Notice>{feedback}</Notice>}
       {activeError && <ErrorText>{errorMessage(activeError)}</ErrorText>}
 
       {activeLink ? (
@@ -116,7 +112,7 @@ export function HrSelfChatLinkCard() {
               {t('linkedSummary', { chatId: activeLink.externalChatId })}
             </p>
             <p className="text-xs text-muted-foreground">
-              {t('consentedAt', { time: formatDateTime(activeLink.consentGivenAt) })}
+              {t('consentedAt', { time: dateTime(activeLink.consentGivenAt) })}
             </p>
           </div>
           <Button

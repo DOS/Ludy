@@ -181,8 +181,8 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
 
     await sqlAdmin(
       `INSERT INTO ludy_hr.payroll_employee
-         (org_id, legal_entity_id, user_id, employee_code, display_name, status)
-       VALUES ($1, $2, $3, 'EMP001', 'Nguyen Nhan Vien', 'active')`,
+         (org_id, legal_entity_id, user_id, display_name, status)
+       VALUES ($1, $2, $3, 'Nguyen Nhan Vien', 'active')`,
       [orgId, legalEntityId, users.member],
     );
   }, 300_000);
@@ -603,15 +603,16 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
     expect(await runHrChatJob(jobDeps(), { orgId, id: d3.deliveryId })).toBe('skipped');
 
     // Real hr.payroll.employee.erase revokes member_chat_link cleanly
+    const targetEmployeeId = (
+      await sqlAdmin<{ id: string }>(
+        `SELECT id FROM ludy_hr.payroll_employee WHERE org_id = $1 AND user_id = $2`,
+        [orgId, users.member],
+      )
+    ).rows[0]!.id;
     await runtime.execute(
       'hr.payroll.employee.erase',
       {
-        employeeId: (
-          await sqlAdmin<{ id: string }>(
-            `SELECT id FROM ludy_hr.payroll_employee WHERE org_id = $1 AND user_id = $2`,
-            [orgId, users.member],
-          )
-        ).rows[0]!.id,
+        employeeId: targetEmployeeId,
       },
       {
         actor: {
@@ -632,8 +633,8 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
 
     // Restore employee link row for any subsequent test isolation
     await sqlAdmin(
-      `UPDATE ludy_hr.payroll_employee SET status = 'active', ended_on = NULL, erased_at = NULL, user_id = $2 WHERE org_id = $1 AND employee_code = 'EMP001'`,
-      [orgId, users.member],
+      `UPDATE ludy_hr.payroll_employee SET status = 'active', ended_on = NULL, erased_at = NULL, display_name = 'Nguyen Nhan Vien', user_id = $2 WHERE org_id = $1 AND id = $3`,
+      [orgId, users.member, targetEmployeeId],
     );
   });
 
