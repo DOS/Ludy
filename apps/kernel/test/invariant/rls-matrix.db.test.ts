@@ -157,14 +157,15 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.topic',
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
-  // #7042 (Optional lot and expiry tracking, Build 14d, step 0; Refs #2525): per-entity stock lot and expiry metadata. Lands before its table.
-  'ludy_finance.stock_lot',
+  // #7042 (Optional lot and expiry tracking, Build 14d; Refs #2525): ludy_finance.stock_lot graduated to active RLS checks in Step 1.
   'ludy_finance.stock_period_layer',
   // #7041 (Inter-warehouse transfers, Build 14c; Refs #2525): ludy_finance.stock_transfer and ludy_finance.stock_transfer_line graduated to active RLS checks in Step 1.
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
   // Stage 15 HR (#7123, #7126): chat_channel, chat_channel_target, chat_delivery, and member_chat_link are graduated to active RLS checks.
   // Stage 13 HR (#6740, #6741, #6742): all three Stage 13 features (BHXH C12 reconcile #6741, PIT finalization #6742, and 3-step SME performance appraisal #6740) are graduated to active RLS checks.
   // Stage 12 HR (#6670, #6671, #6672, #6673 promoted): #6671 (approval_delegation) landed in 20270504110000 alongside 12A/12C/12D and is covered by active RLS checks.
+  // #7279 (per-call AI ledger, step 0): append-only ai_step rows (ids, counts, cost and fixed codes). Lands before its table.
+  'ludy_kernel.ai_step',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
@@ -176,6 +177,10 @@ const PENDING_TABLES = new Set<string>([
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
+  // #7358 (eSign Slice 15a, step 0 of 2; Refs #7353, #3318): per-org custom folders, envelope-folder mapping, and per-user starred envelopes. Land before their tables.
+  'ludy_sign.envelope_folder',
+  'ludy_sign.envelope_star',
+  'ludy_sign.folder',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -385,7 +390,10 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_sign.envelope_approval_step', () => 'false'], // Pre-send internal approval step on a draft envelope (#6346 Slice 9a); user or system context only, agent reads none.
   ['ludy_sign.envelope_comment', () => 'false'], // Signer-side clause Q&A thread comments (#6022 Slice 7c-2); user or system context only, agent reads none.
   ['ludy_sign.envelope_deposit', () => 'false'], // Envelope deposit bank snapshot (#4723); user or system context only, agent reads none.
+  ['ludy_sign.envelope_folder', () => 'false'], // Envelope-to-folder assignment (#7358 / #7353 Slice 15a); user or system context only, agent reads none.
   ['ludy_sign.envelope_page_text', () => 'false'], // Per-page extracted PDF/DOCX text for Contract Vault FTS (#6023 Slice 7c-4); user or system context only, agent reads none.
+  ['ludy_sign.envelope_star', () => 'false'], // Per-member starred envelope state (#7358 / #7353 Slice 15a); read in a user context only, agent reads none.
+  ['ludy_sign.folder', () => 'false'], // Per-org eSign folder (#7358 / #7353 Slice 15a); user or system context only, agent reads none.
   ['ludy_sign.member_signature', () => 'false'], // A member's own saved signature and initials (#3817); read in a user context only.
   ['ludy_sign.org_stamp', () => 'false'], // Org stamps require a user context of an org member (#3817); an agent context reads none.
   ['ludy_sign.reminder_settings', () => 'false'], // Per-org eSign auto-reminder cadence settings (#6519 Slice 11a); user or system context only, agent reads none.
@@ -605,6 +613,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_notes.todo_feed', 'false'],
   // A personal to-do list is its owner's alone, the system context's included (ADR-0037).
   ['ludy_notes.todo_list', 'false'],
+  // Per-member starred envelope state (#7358 / #7353 Slice 15a): read and written by that member alone in a user context; the system context sees and changes none of it.
+  ['ludy_sign.envelope_star', 'false'],
   // A member's saved signature and initials (#3817): read and written by that member alone in a user context; the system context sees and changes none of it.
   ['ludy_sign.member_signature', 'false'],
 ]);
@@ -675,6 +685,8 @@ const APPEND_ONLY = new Set<string>([
   'ludy_finance.supplier_bank_account_change',
   // #4487 (Stage 5D): append-only candidate stage-entry history for funnel BI (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
   'ludy_hr.candidate_stage_transition',
+  // #7279 (per-call AI ledger, step 0): one row per metered model call; a tenant context reads and inserts, never edits or deletes (the retention prune and the org purge are definers).
+  'ludy_kernel.ai_step',
   // #6178 (meetings sample on first use): per-member write-once dismissal marker (SELECT and INSERT only; UPDATE and DELETE revoked from ludy_tenant).
   'ludy_meetings.sample_dismissal',
   // #3330 / #3323 (eSign): hash-chained signing ledger per envelope (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
@@ -1259,6 +1271,12 @@ const signEnvelopeRow = (o: { id: string; owner: string; file: string }) => {
     created_by: o.owner,
   };
 };
+const signFolderRow = (o: { id: string; owner: string }) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  name: `RLS matrix folder ${tag()}`,
+  created_by: o.owner,
+});
 const signSignerRow = (org: string, envelopeId: string) => ({
   org_id: org,
   id: randomUUID(),
@@ -4793,6 +4811,13 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #7279 (per-call AI ledger, step 0): one row per metered model call (ids, token counts, cost and fixed codes only), append-only (SELECT and INSERT only).
+  // Lands in PENDING_TABLES and APPEND_ONLY before its migration.
+  'ludy_kernel.ai_step': {
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), feature: 'social.draft', module: 'social', outcome: 'succeeded', input_tokens: 1, output_tokens: 1, cost: '0.000000' },
+    }),
+  },
   'ludy_kernel.audit_event': {
     make: (o) => ({
       row: { org_id: o.id, actor_type: 'system', command: 'rls.matrix', command_id: randomUUID(), outcome: 'ok', input_sha256: hex64() },
@@ -7044,6 +7069,26 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // eSign Slice 15a (#7358 / #7353, step 0): envelope-to-folder assignment (at most one folder per envelope); user or system context only, agent reads none.
+  'ludy_sign.envelope_folder': {
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      const folder = signFolderRow(o);
+      return {
+        setup: [
+          { table: 'ludy_sign.envelope', values: envelope },
+          { table: 'ludy_sign.folder', values: folder },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          envelope_id: envelope.id,
+          folder_id: folder.id,
+          assigned_by: o.owner,
+        },
+      };
+    },
+  },
   // eSign Slice 4e (#3821): post-signature agreement terms, renewal notice windows, and milestone obligations bound to an envelope.
   'ludy_sign.envelope_obligation': {
     make: (o) => {
@@ -7085,6 +7130,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // eSign Slice 15a (#7358 / #7353, step 0): per-member starred envelope state (AUTHOR_ONLY); read and written by that member alone in a user context.
+  'ludy_sign.envelope_star': {
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      return {
+        setup: [{ table: 'ludy_sign.envelope', values: envelope }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          user_id: o.owner,
+          envelope_id: envelope.id,
+        },
+      };
+    },
+  },
   // eSign Slice 1 (#3330 / #3323): placed signature/input field on a PDF page assigned to one signer.
   'ludy_sign.field': {
     make: (o) => {
@@ -7112,6 +7172,8 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // eSign Slice 15a (#7358 / #7353, step 0): per-org custom eSign folder; user or system context only, agent reads none.
+  'ludy_sign.folder': { make: (o) => ({ row: signFolderRow(o) }) },
   // eSign Slice 5e (#4443, step 0 via #4438): sender-side KYC attachment verification check bound to an envelope, an attachment field, and a file.
   'ludy_sign.kyc_check': {
     make: (o) => {

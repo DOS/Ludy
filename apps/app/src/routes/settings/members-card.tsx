@@ -16,7 +16,7 @@ import { MemberPrivateNotes, usePrivateNotes } from '../../components/notes-pane
 import { MemberSessions } from '../../components/sessions.tsx';
 import { FormDialog, useLive } from '../../components/form-dialog.tsx';
 import { DuplicateHint } from '../../components/form-panel.tsx';
-import { ErrorText, Field, focusFirstInvalid, isEmailAddress, RowsSkeleton, useFieldErrors } from '../../components/ui.tsx';
+import { ErrorText, Field, focusFirstInvalid, isEmailAddress, LoadError, RowsSkeleton, useFieldErrors } from '../../components/ui.tsx';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../../lib/api.ts';
 import { getConfig } from '../../lib/auth.ts';
 import { useFormat } from '../../i18n/provider.tsx';
@@ -86,7 +86,7 @@ export function MemberControls({ member, self }: { member: MemberRow; self: bool
         {/* How many private notes they leave behind (#1671, ADR-0037 §4), so the owner can ask them to share first. */}
         {pending.kind === 'remove' && <MemberPrivateNotes notes={privateNotes} />}
         <div className="flex gap-2">
-          <Button variant="destructive" disabled={busy || (pending.kind === 'remove' && !privateNotes.ready)} onClick={confirm}>
+          <Button variant="destructive" loading={busy} disabled={pending.kind === 'remove' && !privateNotes.ready} onClick={confirm}>
             {text.action}
           </Button>
           <Button
@@ -347,14 +347,18 @@ export function InviteMember({
           {catalog.length > 0 &&
             (isOwner ? (
               <div className="space-y-1">
-                <NativeSelect value={department?.key ?? ''} onChange={(e) => setDepartmentKey(e.target.value)} disabled={scoped} aria-label={t('inviteDepartment')}>
-                  <NativeSelectOption value="">{t('inviteDepartmentNone')}</NativeSelectOption>
-                  {choices.map((r) => (
-                    <NativeSelectOption key={r.key} value={r.key}>
-                      {root(`memberRoles.roles.${r.key}`)}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
+                <Field label={t('inviteDepartment')}>
+                  {(control) => (
+                    <NativeSelect {...control} value={department?.key ?? ''} onChange={(e) => setDepartmentKey(e.target.value)} disabled={scoped}>
+                      <NativeSelectOption value="">{t('inviteDepartmentNone')}</NativeSelectOption>
+                      {choices.map((r) => (
+                        <NativeSelectOption key={r.key} value={r.key}>
+                          {root(`memberRoles.roles.${r.key}`)}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  )}
+                </Field>
                 {department && <p className="text-xs text-subtle-foreground">{root(`memberRoles.hints.${roleHintKey(department.key, installedModules())}`)}</p>}
                 {scoped && <p className="text-xs text-subtle-foreground">{t('inviteDepartmentScoped')}</p>}
               </div>
@@ -423,7 +427,7 @@ export function PendingInvites({ entities, entitiesLoading }: { entities: LegalE
     }),
   );
   if (invites.isLoading) return <RowsSkeleton rows={1} />;
-  if (invites.error) return <ErrorText>{errorMessage(invites.error)}</ErrorText>;
+  if (invites.error) return <LoadError error={invites.error} refetch={() => invites.refetch()} isFetching={invites.isFetching} />;
   if (!invites.data?.length) return null;
   return (
     <div className="mt-4">
@@ -449,7 +453,7 @@ export function PendingInvites({ entities, entitiesLoading }: { entities: LegalE
             </div>
             <div className="flex shrink-0 items-center gap-2">
               <Badge variant={i.status === 'expired' ? 'warning' : 'secondary'}>{root(`roles.${i.role}`)}</Badge>
-              <Button variant="ghost" disabled={revoke.isPending} onClick={() => revoke.mutate({ inviteId: i.id })}>
+              <Button variant="ghost" loading={revoke.isPending && revoke.variables?.inviteId === i.id} disabled={revoke.isPending} onClick={() => revoke.mutate({ inviteId: i.id })}>
                 {t('revoke')}
               </Button>
             </div>

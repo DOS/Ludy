@@ -102,6 +102,7 @@ export function waitOutVietnamMidnight(windowSeconds = 60): void {
  * An event on the user's agenda today, `hoursAfterNine` hours after 09:00 Vietnam time, of the given series (so it is briefed from the earlier meeting of that series). The first call connects the user's
  * calendar for reading events; no calendar adapter is configured in the e2e stack, so nothing syncs over these rows. Returns the event's id.
  */
+// An event with two invitees: the Today view leaves out a solo block (no join address and no invitee, #7310).
 export function seedTodayEvent(slug: string, email: string, title: string, seriesId: string, hoursAfterNine = 0): string {
   const id = randomUUID();
   waitOutVietnamMidnight();
@@ -114,8 +115,8 @@ export function seedTodayEvent(slug: string, email: string, title: string, serie
     { slug, email },
   );
   exec(
-    `INSERT INTO ludy_meetings.calendar_agenda (org_id, id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, series_id)
-     SELECT c.org_id, :'id'::uuid, c.id, c.user_id, gen_random_uuid()::text, :'title', ${VN_NINE} + (:'hours' || ' hours')::interval, ${VN_NINE} + (:'hours' || ' hours')::interval + interval '60 minutes', 'Asia/Ho_Chi_Minh', :'series'::uuid
+    `INSERT INTO ludy_meetings.calendar_agenda (org_id, id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, series_id, invitee_count)
+     SELECT c.org_id, :'id'::uuid, c.id, c.user_id, gen_random_uuid()::text, :'title', ${VN_NINE} + (:'hours' || ' hours')::interval, ${VN_NINE} + (:'hours' || ' hours')::interval + interval '60 minutes', 'Asia/Ho_Chi_Minh', :'series'::uuid, 2
        FROM ludy_kernel.calendar_connection c JOIN ludy_kernel.tenant t ON t.org_id = c.org_id JOIN ludy_kernel.user_account u ON u.id = c.user_id
       WHERE t.slug = :'slug' AND lower(u.email) = lower(:'email')`,
     { id, slug, email, title, series: seriesId, hours: String(hoursAfterNine) },

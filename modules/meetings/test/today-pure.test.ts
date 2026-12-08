@@ -2,6 +2,7 @@
 // The pure parts of the Today view (#3955, review follow-ups of #3968): the time the day's events occupy, and the CRM stage names being read once for the whole day.
 import { describe, expect, it, vi } from 'vitest';
 import { capDeals, stageNamesOnce } from '../src/brief.ts';
+import { dedupeCachedEvents } from '../src/agenda.ts';
 import { occupiedMinutes } from '../src/today.ts';
 
 const at = (hhmm: string) => `2026-11-19T${hhmm}:00+07:00`;
@@ -40,6 +41,52 @@ describe('capDeals (#7309)', () => {
     expect(capDeals(deals(5), null)).toEqual({ kept: deals(5), more: false });
     expect(capDeals(deals(2), undefined)).toEqual({ kept: deals(2), more: false });
     expect(capDeals([], null)).toEqual({ kept: [], more: false });
+  });
+});
+
+// The Vietnam day of 2026-11-19 and the one after it, as ms.
+const DAY = { from: Date.parse('2026-11-19T00:00:00+07:00'), to: Date.parse('2026-11-20T00:00:00+07:00') };
+const NEXT_DAY = { from: DAY.to, to: DAY.to + 86_400_000 };
+
+describe('occupiedMinutes inside a Vietnam day (#7310)', () => {
+  it('counts only the part of an event that crosses midnight that is inside the day, on both days', () => {
+    const late = [{ startsAt: '2026-11-19T23:00:00+07:00', endsAt: '2026-11-20T01:00:00+07:00' }];
+    expect(occupiedMinutes(late)).toBe(120);
+    expect(occupiedMinutes(late, DAY)).toBe(60);
+    expect(occupiedMinutes(late, NEXT_DAY)).toBe(60);
+  });
+
+  it('counts a block of several days as the day, not as its whole length, and an event of another day as nothing', () => {
+    const trip = [{ startsAt: '2026-11-18T09:00:00+07:00', endsAt: '2026-11-21T09:00:00+07:00' }];
+    expect(occupiedMinutes(trip)).toBe(72 * 60);
+    expect(occupiedMinutes(trip, DAY)).toBe(24 * 60);
+    expect(occupiedMinutes([ev('09:00', '10:00')], NEXT_DAY)).toBe(0);
+  });
+
+  it('merges what overlaps after the clamp, and leaves an event wholly inside the day as it was', () => {
+    expect(occupiedMinutes([ev('09:00', '10:00'), ev('09:30', '11:00')], DAY)).toBe(120);
+    expect(occupiedMinutes([{ startsAt: '2026-11-18T22:00:00+07:00', endsAt: '2026-11-19T01:00:00+07:00' }, ev('00:30', '02:00')], DAY)).toBe(120);
+  });
+});
+
+describe('dedupeCachedEvents (#7310)', () => {
+  const row = (over: Partial<{ external_id: string; starts_at: Date; meeting_id: string | null; id: string }>) => ({
+    id: 'r',
+    external_id: 'x',
+    starts_at: new Date('2026-11-19T09:00:00+07:00'),
+    meeting_id: null as string | null,
+    ...over,
+  });
+
+  it('keeps the same invite cached on two connections once, and two events that only share a start', () => {
+    const rows = [row({ id: 'a' }), row({ id: 'b' }), row({ id: 'c', external_id: 'y' }), row({ id: 'd', starts_at: new Date('2026-11-19T10:00:00+07:00') })];
+    expect(dedupeCachedEvents(rows).map((r) => r.id)).toEqual(['a', 'c', 'd']);
+  });
+
+  it('keeps the recorded copy when only one of the two is recorded, in the place of the first', () => {
+    const rows = [row({ id: 'a' }), row({ id: 'z', external_id: 'y' }), row({ id: 'b', meeting_id: 'm1' })];
+    expect(dedupeCachedEvents(rows).map((r) => r.id)).toEqual(['b', 'z']);
+    expect(dedupeCachedEvents([row({ id: 'a', meeting_id: 'm1' }), row({ id: 'b' })]).map((r) => r.id)).toEqual(['a']);
   });
 });
 

@@ -4,8 +4,8 @@ import { useLocation } from '@tanstack/react-router';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
-import { ErrorText, PageHeader, PageSkeleton } from '../../components/ui.tsx';
-import { errorMessage, orpc } from '../../lib/api.ts';
+import { LoadError, PageHeader, PageSkeleton } from '../../components/ui.tsx';
+import { orpc } from '../../lib/api.ts';
 import { installedModules, useModulesVersion } from '../../lib/org-modules.ts';
 
 const useOrg = () => useQuery(orpc.org.get.queryOptions());
@@ -54,7 +54,7 @@ export function SettingsFrame({ children }: { children: (context: SettingsContex
   }, [ready, hash]);
 
   if (org.isLoading) return <PageSkeleton body="cards" />;
-  if (org.error) return <ErrorText>{errorMessage(org.error)}</ErrorText>;
+  if (org.error) return <LoadError error={org.error} refetch={() => org.refetch()} isFetching={org.isFetching} />;
   if (!org.data) return null;
   const canManage = org.data.role === 'owner' || org.data.role === 'admin';
   return (

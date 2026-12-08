@@ -428,7 +428,13 @@ export const USAGE_DEFERRAL_METRICS = [...USAGE_METRICS, 'ai_budget'] as const;
 export type UsageDeferralMetric = (typeof USAGE_DEFERRAL_METRICS)[number];
 export const USAGE_DEFERRAL_SUBJECTS = ['inbound_email', 'file'] as const;
 export type UsageDeferralSubject = (typeof USAGE_DEFERRAL_SUBJECTS)[number];
-export type OrgUsageTable = Refine<G.KernelOrgUsageTable, { metric: UsageMetric }>;
+// The bytes members upload themselves (#7253): counted in the same table and window, checked by kernel.file.upload.admit before
+// the blob is written. Apart from USAGE_METRICS: the worker's deferral and mail machinery never sees it.
+export const UPLOAD_USAGE_METRIC = 'upload_bytes' as const;
+// The metrics the table's CHECK allows: the ones the worker defers and mails on, and the upload bytes, which only refuse (#7253).
+export const ORG_USAGE_METRICS = [...USAGE_METRICS, UPLOAD_USAGE_METRIC] as const;
+export type OrgUsageMetric = (typeof ORG_USAGE_METRICS)[number];
+export type OrgUsageTable = Refine<G.KernelOrgUsageTable, { metric: OrgUsageMetric }>;
 export type UsageDeferralTable = Refine<G.KernelUsageDeferralTable, { metric: UsageDeferralMetric; subject_type: UsageDeferralSubject }>;
 
 export const AGENT_WAKEUP_STATUSES = ['pending', 'claimed', 'done'] as const;
@@ -2571,8 +2577,14 @@ export type ProjectLabelColorToken = (typeof PROJECT_LABEL_COLOR_TOKENS)[number]
 export const PROJECT_GOAL_STATUSES = ['draft', 'active', 'at_risk', 'achieved', 'archived'] as const;
 export type ProjectGoalStatus = (typeof PROJECT_GOAL_STATUSES)[number];
 
-export const PROJECT_GOAL_PROGRESS_MODES = ['auto_tasks', 'auto_milestones', 'manual'] as const;
+export const PROJECT_GOAL_PROGRESS_MODES = ['auto_tasks', 'auto_milestones', 'auto_children', 'metric', 'manual'] as const;
 export type ProjectGoalProgressMode = (typeof PROJECT_GOAL_PROGRESS_MODES)[number];
+
+export const PROJECT_GOAL_HEALTHS = ['on_track', 'at_risk', 'off_track'] as const;
+export type ProjectGoalHealth = (typeof PROJECT_GOAL_HEALTHS)[number];
+
+export const PROJECT_GOAL_METRIC_TYPES = ['percent', 'number', 'currency'] as const;
+export type ProjectGoalMetricType = (typeof PROJECT_GOAL_METRIC_TYPES)[number];
 
 export const PROJECT_MILESTONE_STATUSES = ['open', 'completed', 'archived'] as const;
 export type ProjectMilestoneStatus = (typeof PROJECT_MILESTONE_STATUSES)[number];
@@ -2604,6 +2616,8 @@ export type ProjectsProjectGoalTable = Refine<
   {
     status: Generated<ProjectGoalStatus>;
     progress_mode: Generated<ProjectGoalProgressMode>;
+    health: Generated<ProjectGoalHealth>;
+    metric_type: Generated<ProjectGoalMetricType>;
   }
 >;
 

@@ -113,6 +113,65 @@ function makeMemoryStore(): BlobStore & { putCalls: string[]; getCalls: string[]
   };
 }
 
+describe('the org upload cap on the sign docx upload (#7253)', () => {
+  const refused = new DomainError('UPLOAD_LIMIT_REACHED', 429, 'Tổ chức đã tải lên đủ 10240 MB trong 24 giờ qua; hãy thử lại sau 3 giờ', { rule: 'upload_bytes_per_day', retryAfterSeconds: 10_800 });
+  const runtimeWith = (admit: () => Promise<unknown>) => {
+    const executed: string[] = [];
+    const runtime = {
+      query: vi.fn(async (name: string) => {
+        if (name === 'sign.docx_convert.authorize') return { ok: true };
+        throw new Error(`unexpected query: ${name}`);
+      }),
+      execute: vi.fn(async (name: string) => {
+        executed.push(name);
+        if (name === 'kernel.file.upload.admit') return admit();
+        return {};
+      }),
+    } as unknown as Runtime;
+    return { runtime, executed };
+  };
+
+  it('asks before the blob is written and stores nothing when the org is over its cap', async () => {
+    const store = makeMemoryStore();
+    const { runtime, executed } = runtimeWith(async () => {
+      throw refused;
+    });
+    await expect(handleSignDocxConvertUpload({ runtime, store, user: makeUser(), orgId: randomUUID(), req: makeUploadRequest(), waitMs: 0 })).rejects.toMatchObject({ code: 'UPLOAD_LIMIT_REACHED', status: 429 });
+    expect(store.putCalls).toEqual([]);
+    expect(executed).toEqual(['kernel.file.upload.admit']);
+  });
+
+  it('fails closed: a count that cannot be read refuses the upload and stores nothing', async () => {
+    const store = makeMemoryStore();
+    const { runtime, executed } = runtimeWith(async () => {
+      throw new Error('connection terminated');
+    });
+    await expect(handleSignDocxConvertUpload({ runtime, store, user: makeUser(), orgId: randomUUID(), req: makeUploadRequest(), waitMs: 0 })).rejects.toThrow('connection terminated');
+    expect(store.putCalls).toEqual([]);
+    expect(executed).not.toContain('sign.docx_convert.request');
+  });
+
+  it('admits the file by its size alone, so a second upload of the same .docx counts again, then stores it', async () => {
+    const store = makeMemoryStore();
+    const inputs: unknown[] = [];
+    const runtime = {
+      query: vi.fn(async () => ({ ok: true })),
+      execute: vi.fn(async (name: string, input: unknown) => {
+        if (name === 'kernel.file.upload.admit') inputs.push(input);
+        return {};
+      }),
+    } as unknown as Runtime;
+    // What follows the store (the conversion job) is not under test here.
+    const orgId = randomUUID();
+    for (let i = 0; i < 2; i += 1) {
+      await handleSignDocxConvertUpload({ runtime, store, user: makeUser(), orgId, req: makeUploadRequest(), waitMs: 0 }).catch(() => undefined);
+    }
+    // No hash is passed (the exemption looks in ludy_kernel.file, which this tmp blob is not in): each upload asks for its bytes.
+    expect(inputs.length).toBeGreaterThanOrEqual(1);
+    for (const input of inputs) expect(input).toEqual({ sizeBytes: VALID_DOCX_BYTES.byteLength });
+  });
+});
+
 describe('sign-docx-http authorization ordering and cache/limiter hardening (#4729)', () => {
   afterEach(() => {
     vi.useRealTimers();

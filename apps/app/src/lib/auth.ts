@@ -162,6 +162,14 @@ subscribeToCeremonyIsolation(() => {
   }
 });
 
+const THIRD_PARTY_OAUTH_CALLBACK_RE = /^\/(?:channels|calendar|meetings|marketplace)\/oauth\/[^/]+\/callback\/?$/;
+
+// Third-party integration OAuth callbacks (channels, calendar, meetings, marketplace) carry their own query params
+// (`code`, `error`, `state`) for the callback route to read and scrub; auth-js and settleCallback must not consume them.
+export function isThirdPartyOAuthCallbackPathname(pathname: string): boolean {
+  return THIRD_PARTY_OAUTH_CALLBACK_RE.test(pathname);
+}
+
 export function auth(): Client {
   const isolated = isCeremonyIsolated();
   if (client && clientIsolated === isolated) return client;
@@ -185,7 +193,7 @@ export function auth(): Client {
     flowType: 'pkce',
     autoRefreshToken: !isolated,
     persistSession: !isolated,
-    detectSessionInUrl: !isolated,
+    detectSessionInUrl: !isolated && !(typeof window !== 'undefined' && isThirdPartyOAuthCallbackPathname(window.location.pathname)),
   });
   return client;
 }
@@ -429,6 +437,7 @@ export async function settleCallback(): Promise<void> {
   const oauth = capturedOauth;
   capturedHosted = null;
   capturedOauth = null;
+  const thirdPartyOAuth = isThirdPartyOAuthCallbackPathname(window.location.pathname);
   let recovery = false;
   const { data: listener } = auth().onAuthStateChange((event: string) => {
     if (event === 'PASSWORD_RECOVERY') recovery = true;
@@ -443,6 +452,7 @@ export async function settleCallback(): Promise<void> {
   } finally {
     listener.subscription.unsubscribe();
   }
+  if (thirdPartyOAuth) return;
   const url = new URL(window.location.href);
   const hadCode = url.searchParams.has('code');
   const strippedTarget = stripAuthCallbackParamsFromUrl(url);
