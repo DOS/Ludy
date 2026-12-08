@@ -206,3 +206,48 @@ describe('checkOpenPoints: an amount that keeps the digits of one said but chang
     expect(out.dropped).toBe(2);
   });
 });
+
+// What a figure comparison misses, judged against the very line a point cites (#7377, #7378): a person the line does not name, a number in words, and a weekday or relative date.
+describe('checkOpenPoints: a name, a number in words and a day word the cited line does not hold (#7377, #7378)', () => {
+  const SAID: SummarySegment[] = [
+    seg(0, 10, 'Lan', 'Ai gửi hợp đồng cho anh Hùng trong ba ngày?'),
+    seg(40, 50, 'Nam', 'Có chốt giá trước thứ Hai không?'),
+    seg(60, 70, 'Lan', 'Họp lại thứ Sáu nhé?'),
+    seg(80, 90, 'Nam', 'Hôm nay ai gửi?'),
+  ];
+  const only = (text: string, second: number, kind = 'question') => json({ points: [{ kind, text, second }] });
+  const texts = (raw: string) => checkOpenPoints(raw, SAID).questions.map((p) => p.text);
+
+  it('drops a person the cited line does not name, and keeps the name the line holds and the line without one', () => {
+    expect(codeOf(() => checkOpenPoints(only('Ai nhờ anh Hải gửi hợp đồng?', 0), SAID))).toBe('OPEN_POINTS_EMPTY');
+    expect(texts(only('Ai gửi hợp đồng cho anh Hùng?', 0))).toEqual(['Ai gửi hợp đồng cho anh Hùng?']);
+    expect(texts(only('Ai gửi hợp đồng?', 0))).toEqual(['Ai gửi hợp đồng?']);
+    // A name another line holds is not the cited line's.
+    expect(codeOf(() => checkOpenPoints(only('Ai gửi cho anh Hùng?', 80), SAID))).toBe('OPEN_POINTS_EMPTY');
+  });
+
+  it('drops a number in words the cited line writes another way, and keeps the one it writes', () => {
+    expect(codeOf(() => checkOpenPoints(only('Ai gửi hợp đồng trong năm ngày?', 0), SAID))).toBe('OPEN_POINTS_EMPTY');
+    expect(texts(only('Ai gửi hợp đồng trong ba ngày?', 0))).toEqual(['Ai gửi hợp đồng trong ba ngày?']);
+  });
+
+  it('drops a relative day or a weekday another line says, and keeps the one the cited line says', () => {
+    // "thứ Sáu" is said at 1:00 and "hôm nay" at 1:20; the lines at 0:40 and 1:20 say neither.
+    expect(codeOf(() => checkOpenPoints(only('Có chốt giá trước thứ Sáu không?', 40), SAID))).toBe('OPEN_POINTS_EMPTY');
+    expect(codeOf(() => checkOpenPoints(only('Ai gửi ngày mai?', 80), SAID))).toBe('OPEN_POINTS_EMPTY');
+    expect(texts(only('Có chốt giá trước thứ Hai không?', 40))).toEqual(['Có chốt giá trước thứ Hai không?']);
+    expect(texts(only('Ai gửi hôm nay?', 80))).toEqual(['Ai gửi hôm nay?']);
+  });
+
+  it('counts a dropped point and keeps its faithful twin in the same answer, for a decision as for a question', () => {
+    const both = json({
+      points: [
+        { kind: 'decision', text: 'Chốt giá trước thứ Sáu.', second: 40 },
+        { kind: 'decision', text: 'Chốt giá trước thứ Hai.', second: 40 },
+      ],
+    });
+    const out = checkOpenPoints(both, SAID);
+    expect(out.decisions.map((p) => p.text)).toEqual(['Chốt giá trước thứ Hai.']);
+    expect(out.dropped).toBe(1);
+  });
+});
