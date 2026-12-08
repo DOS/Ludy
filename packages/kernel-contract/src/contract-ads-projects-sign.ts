@@ -258,12 +258,16 @@ import {
   zProjectAutomationProposalsListInput,
   zProjectAutomationProposalsListResult,
   zProjectAutomationProposalUpdateDraftInput,
+  zProjectAutomationRecommendationsInput,
+  zProjectAutomationRecommendationsResult,
   zProjectAutomationRule,
   zProjectAutomationRuleCreateInput,
   zProjectAutomationRuleDeleteInput,
   zProjectAutomationRulesListInput,
   zProjectAutomationRulesListResult,
   zProjectAutomationRuleUpdateInput,
+  zProjectAutomationRunRetryInput,
+  zProjectAutomationRunRetryResult,
   zProjectAutomationRunsListInput,
   zProjectAutomationRunsListResult,
   zProjectAutomationSimulateInput,
@@ -1327,7 +1331,11 @@ export const projectsContract = {
     ruleCreate: oc.input(zProjectAutomationRuleCreateInput).output(z.strictObject({ rule: zProjectAutomationRule })),
     ruleUpdate: oc.input(zProjectAutomationRuleUpdateInput).output(z.strictObject({ rule: zProjectAutomationRule })),
     ruleDelete: oc.input(zProjectAutomationRuleDeleteInput).output(z.strictObject({ deleted: z.boolean() })),
+    recommendations: oc
+      .input(zProjectAutomationRecommendationsInput)
+      .output(zProjectAutomationRecommendationsResult),
     runsList: oc.input(zProjectAutomationRunsListInput).output(zProjectAutomationRunsListResult),
+    runRetry: oc.input(zProjectAutomationRunRetryInput).output(zProjectAutomationRunRetryResult),
     proposalsList: oc.input(zProjectAutomationProposalsListInput).output(zProjectAutomationProposalsListResult),
     proposalCreate: oc
       .input(zProjectAutomationProposalCreateInput)

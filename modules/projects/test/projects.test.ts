@@ -153,7 +153,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 133 commands and 71 queries with consistent module prefix', () => {
+  it('exports all 134 commands and 72 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.automation.dispatch',
       'projects.automation.proposal.approve',
@@ -165,6 +165,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.automation.rule.create',
       'projects.automation.rule.delete',
       'projects.automation.rule.update',
+      'projects.automation.run.retry',
       'projects.capacity.upsert',
       'projects.column.create',
       'projects.column.delete',
@@ -293,6 +294,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsQueries.map((q) => q.name).sort()).toEqual([
       'projects.automation.draft_source',
       'projects.automation.proposal.list',
+      'projects.automation.recommendations',
       'projects.automation.rule.list',
       'projects.automation.runs.list',
       'projects.automation.simulate',
@@ -391,6 +393,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       if (
         command.name === 'projects.automation.dispatch' ||
         command.name === 'projects.automation.proposal.approve' ||
+        command.name === 'projects.automation.run.retry' ||
         command.name === 'projects.task.create' ||
         command.name === 'projects.task.create_sub_issue' ||
         command.name === 'projects.task.move_column' ||

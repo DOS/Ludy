@@ -26,6 +26,7 @@ import {
   type ProjectAutomationProposalView,
   type ProjectAutomationRuleDraft,
   type ProjectAutomationRuleView,
+  type ProjectAutomationRunStatus,
   type ProjectAutomationRunView,
   type ProjectAutomationSimulateInput,
   type ProjectAutomationSimulateResult,
@@ -254,6 +255,7 @@ const ACTION_TYPE_OPTIONS: readonly BuilderActionType[] = [
   'remove_label',
   'set_custom_field',
   'move_to_next_cycle',
+  'create_task',
   'create_subtasks_from_template',
   'notify_member',
   'emit_webhook',
@@ -421,8 +423,19 @@ export function ProjectAutomationStudio({
   const [dryRunLabel, setDryRunLabel] = useState<string | null>(initialDryRunLabel);
   const [dryRunFromMeeting, setDryRunFromMeeting] = useState(false);
 
+  // Wave 15E Slice 2: rule search + run inspector filters & expandable detail state
+  const [ruleSearch, setRuleSearch] = useState('');
+  const [runRuleFilter, setRunRuleFilter] = useState<string>('all');
+  const [runStatusFilter, setRunStatusFilter] = useState<'all' | ProjectAutomationRunStatus>('all');
+  const [expandedRunIds, setExpandedRunIds] = useState<Record<string, boolean>>({});
+  const [retryingRunId, setRetryingRunId] = useState<string | null>(null);
+
   const rulesQuery = useQuery({
     ...orpc.projects.automations.rulesList.queryOptions({ input: { projectId } }),
+    enabled,
+  });
+  const recommendationsQuery = useQuery({
+    ...orpc.projects.automations.recommendations.queryOptions({ input: { projectId } }),
     enabled,
   });
   const proposalsListInput =
@@ -433,18 +446,38 @@ export function ProjectAutomationStudio({
     ...orpc.projects.automations.proposalsList.queryOptions({ input: proposalsListInput }),
     enabled,
   });
+  const runsListInput = {
+    projectId,
+    ...(runRuleFilter !== 'all' ? { ruleId: runRuleFilter } : {}),
+    ...(runStatusFilter !== 'all' ? { status: runStatusFilter } : {}),
+    limit: 100,
+  };
   const runsQuery = useQuery({
-    ...orpc.projects.automations.runsList.queryOptions({ input: { projectId, limit: 100 } }),
+    ...orpc.projects.automations.runsList.queryOptions({ input: runsListInput }),
     enabled,
   });
 
   const rules = rulesQuery.data?.rules ?? [];
+  const recommendations = recommendationsQuery.data?.recommendations ?? [];
   const proposals = proposalsQuery.data?.proposals ?? [];
   const runs = runsQuery.data?.runs ?? [];
   const enabledCount = rulesQuery.data?.enabledCount ?? rules.filter((r) => r.enabled).length;
   const maxRules = rulesQuery.data?.maxRules ?? PROJECT_AUTOMATION_RULES_ENABLED_MAX;
   const pendingCount = proposals.filter((p) => p.status === 'pending').length;
   const atLimit = ruleEnabledLimitReached(rules);
+
+  const normalizedRuleSearch = ruleSearch.trim().toLowerCase();
+  const filteredRules = normalizedRuleSearch
+    ? rules.filter((rule) => {
+        const triggerText = triggerTranslation(t, rule.triggerEvent).toLowerCase();
+        return (
+          rule.name.toLowerCase().includes(normalizedRuleSearch) ||
+          (rule.description?.toLowerCase().includes(normalizedRuleSearch) ?? false) ||
+          triggerText.includes(normalizedRuleSearch)
+        );
+      })
+    : rules;
+  const ruleNameLookup = new Map(rules.map((r) => [r.id, r.name]));
 
   const isMeetingRule = isProjectAutomationMeetingTrigger(triggerEvent);
   const actionTypeOptions = isMeetingRule ? MEETING_ACTION_TYPE_OPTIONS : ACTION_TYPE_OPTIONS;
@@ -497,6 +530,17 @@ export function ProjectAutomationStudio({
           resetBuilder();
         }
         void invalidateAutomationQueries();
+      },
+    }),
+  );
+
+  const retryRun = useMutation(
+    orpc.projects.automations.runRetry.mutationOptions({
+      onSuccess: () => {
+        void invalidateAutomationQueries();
+      },
+      onSettled: () => {
+        setRetryingRunId(null);
       },
     }),
   );
@@ -731,6 +775,22 @@ export function ProjectAutomationStudio({
     });
   };
 
+  const handleCloneRule = (rule: ProjectAutomationRuleView) => {
+    const suffix = t('automations.ruleList.cloneSuffix');
+    const clonedName = `${rule.name} ${suffix}`.slice(0, PROJECT_AUTOMATION_RULE_NAME_MAX);
+    createRule.mutate({
+      projectId,
+      name: clonedName,
+      description: rule.description,
+      triggerEvent: rule.triggerEvent,
+      conditions: rule.conditions,
+      actions: rule.actions,
+      enabled: atLimit ? false : rule.enabled,
+      aiDrafted: rule.aiDrafted,
+      idempotencyKey: crypto.randomUUID(),
+    });
+  };
+
   const updateConditionRow = (id: string, patch: Partial<ConditionDraftRow>) => {
     setConditionRows((prev) => prev.map((row) => (row.id === id ? { ...row, ...patch } : row)));
   };
@@ -869,11 +929,18 @@ export function ProjectAutomationStudio({
 
   const busyError =
     formError ||
-    ((createRule.error ?? updateRule.error ?? deleteRule.error ?? approveProposal.error ?? rejectProposal.error ?? rulesQuery.error)
+    ((createRule.error ??
+      updateRule.error ??
+      deleteRule.error ??
+      retryRun.error ??
+      approveProposal.error ??
+      rejectProposal.error ??
+      rulesQuery.error)
       ? errorMessage(
           createRule.error ??
             updateRule.error ??
             deleteRule.error ??
+            retryRun.error ??
             approveProposal.error ??
             rejectProposal.error ??
             rulesQuery.error,
@@ -932,6 +999,63 @@ export function ProjectAutomationStudio({
 
       {tab === 'rules' && (
         <div className="space-y-4">
+          {canManage && recommendations.length > 0 && (
+            <section
+              className="space-y-2.5 rounded-lg border border-primary/30 bg-primary/5 p-3"
+              data-testid="automation-recommendations-banner"
+            >
+              <div className="flex items-center gap-1.5">
+                <ProjectIcon name="sparkles" className="size-4 text-primary" />
+                <h3 className="text-sm font-semibold text-foreground">{t('automations.recommendations.heading')}</h3>
+              </div>
+              <p className="text-xs text-muted-foreground">{t('automations.recommendations.hint')}</p>
+              <div className="grid gap-2 sm:grid-cols-3">
+                {recommendations.map((rec) => {
+                  const tpl = PROJECT_AUTOMATION_STARTER_TEMPLATES.find((item) => item.id === rec.templateKey);
+                  if (!tpl) return null;
+                  return (
+                    <div
+                      key={rec.templateKey}
+                      className="flex min-w-0 flex-col justify-between gap-2 rounded-md border border-border bg-card p-2.5"
+                      data-testid={`automation-recommendation-card-${rec.templateKey}`}
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-semibold text-foreground">{tpl.name[locale]}</span>
+                          <Badge variant={rec.tier === 2 ? 'proposal' : 'outline'}>
+                            {rec.tier === 2 ? t('automations.tiers.tier2') : t('automations.tiers.tier1')}
+                          </Badge>
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {t(`automations.recommendations.reason.${rec.templateKey}`, {
+                            count: String(rec.signalCount),
+                          })}
+                        </p>
+                      </div>
+                      <div className="pt-1">
+                        <Button
+                          type="button"
+                          size="sm"
+                          className="min-h-11 sm:min-h-8"
+                          disabled={createRule.isPending || atLimit}
+                          onClick={() => handleInstallTemplate(rec.templateKey)}
+                          data-testid={`automation-recommendation-enable-${rec.templateKey}`}
+                        >
+                          <ProjectIcon name="play" className="size-3.5" />
+                          <span>
+                            {createRule.isPending
+                              ? t('automations.recommendations.enablingBtn')
+                              : t('automations.recommendations.enableBtn')}
+                          </span>
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
           {canManage && (
             <section
               className="space-y-2.5 rounded-lg border border-border bg-muted/20 p-3"
@@ -1920,104 +2044,185 @@ export function ProjectAutomationStudio({
           ) : rules.length === 0 ? (
             <Empty title={t('automations.form.empty')} compact />
           ) : (
-            <ul className="space-y-2" data-testid="automations-rules-list">
-              {rules.map((rule) => (
-                <li
-                  key={rule.id}
-                  className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-border bg-card p-3"
-                  data-testid={`automation-rule-item-${rule.id}`}
-                >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-sm font-medium text-foreground">{rule.name}</span>
-                      <Badge variant={rule.enabled ? 'success' : 'secondary'}>
-                        {rule.enabled ? t('automations.form.enabledBadge') : t('automations.form.disabledBadge')}
-                      </Badge>
-                      {rule.aiDrafted && <Badge variant="proposal">{t('automations.form.aiDraftedBadge')}</Badge>}
-                    </div>
-                    {rule.description && <p className="text-xs text-muted-foreground">{rule.description}</p>}
-                    <div className="flex flex-wrap gap-1.5 text-xs">
-                      <Badge variant="outline">{triggerTranslation(t, rule.triggerEvent)}</Badge>
-                      {rule.conditions.length > 0 && (
-                        <Badge variant="outline">
-                          {t('automations.form.conditionsBadge', { count: String(rule.conditions.length) })}
-                        </Badge>
-                      )}
-                      {rule.actions.map((act, idx) => (
-                        <Badge key={idx} variant={actionTier(act.type) === 2 ? 'proposal' : 'secondary'}>
-                          {t(`automations.actions.${act.type}`)}
-                        </Badge>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="min-h-11 sm:min-h-9"
-                      disabled={simulateRule.isPending}
-                      onClick={() => handleDryRunExistingRule(rule)}
-                      data-testid={`automation-rule-dry-run-${rule.id}`}
-                    >
-                      <ProjectIcon name="play" className="size-3.5" />
-                      <span>{t('automations.dryRun.ruleBtn')}</span>
-                    </Button>
-                    {canManage && (
-                      <>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="min-h-11 sm:min-h-9"
-                          onClick={() => handleEditRule(rule)}
-                          data-testid={`automation-rule-edit-${rule.id}`}
-                        >
-                          <ProjectIcon name="edit" className="size-3.5" />
-                          <span>{t('automations.form.editBtn')}</span>
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="min-h-11 sm:min-h-9"
-                          disabled={updateRule.isPending}
-                          onClick={() =>
-                            updateRule.mutate({
-                              projectId,
-                              ruleId: rule.id,
-                              enabled: !rule.enabled,
-                              idempotencyKey: crypto.randomUUID(),
-                            })
-                          }
-                          data-testid={`automation-rule-toggle-${rule.id}`}
-                        >
-                          {rule.enabled ? t('automations.form.toggleOff') : t('automations.form.toggleOn')}
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="min-h-11 sm:min-h-9"
-                          disabled={deleteRule.isPending}
-                          onClick={() =>
-                            deleteRule.mutate({
-                              projectId,
-                              ruleId: rule.id,
-                              idempotencyKey: crypto.randomUUID(),
-                            })
-                          }
-                          data-testid={`automation-rule-delete-${rule.id}`}
-                        >
-                          <ProjectIcon name="trash" className="size-3.5" />
-                          <span>{t('automations.form.deleteBtn')}</span>
-                        </Button>
-                      </>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
+            <div className="space-y-2.5">
+              <div className="space-y-1">
+                <Label htmlFor={`${formId}-rule-search`} className="sr-only">
+                  {t('automations.ruleList.searchLabel')}
+                </Label>
+                <Input
+                  id={`${formId}-rule-search`}
+                  type="search"
+                  value={ruleSearch}
+                  onChange={(e) => setRuleSearch(e.target.value)}
+                  placeholder={t('automations.ruleList.searchPlaceholder')}
+                  className="min-h-11 sm:min-h-9"
+                  data-testid="automations-rule-search-input"
+                />
+              </div>
+
+              {filteredRules.length === 0 ? (
+                <Empty title={t('automations.ruleList.searchEmpty')} compact />
+              ) : (
+                <ul className="space-y-2" data-testid="automations-rules-list">
+                  {filteredRules.map((rule) => {
+                    const actionLabels = rule.actions.map((act) => t(`automations.actions.${act.type}`)).join(', ');
+                    const summaryText =
+                      rule.conditions.length > 0
+                        ? t('automations.ruleList.summaryWithConditions', {
+                            trigger: triggerTranslation(t, rule.triggerEvent),
+                            count: String(rule.conditions.length),
+                            actions: actionLabels,
+                          })
+                        : t('automations.ruleList.summary', {
+                            trigger: triggerTranslation(t, rule.triggerEvent),
+                            actions: actionLabels,
+                          });
+                    const recentFailedCount = rule.recentFailedCount ?? 0;
+
+                    return (
+                      <li
+                        key={rule.id}
+                        className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-border bg-card p-3"
+                        data-testid={`automation-rule-item-${rule.id}`}
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-sm font-medium text-foreground">{rule.name}</span>
+                            <Badge variant={rule.enabled ? 'success' : 'secondary'}>
+                              {rule.enabled ? t('automations.form.enabledBadge') : t('automations.form.disabledBadge')}
+                            </Badge>
+                            {rule.aiDrafted && <Badge variant="proposal">{t('automations.form.aiDraftedBadge')}</Badge>}
+                            {rule.lastRunStatus ? (
+                              <Badge
+                                variant={badgeVariantForRunStatus(rule.lastRunStatus)}
+                                data-testid={`automation-rule-health-${rule.id}`}
+                              >
+                                {rule.lastRunAt
+                                  ? t('automations.ruleList.healthLastRun', {
+                                      status: t(`automations.runs.status.${rule.lastRunStatus}`),
+                                      time: f.dateTime(rule.lastRunAt),
+                                    })
+                                  : t(`automations.runs.status.${rule.lastRunStatus}`)}
+                              </Badge>
+                            ) : (
+                              <Badge variant="outline" data-testid={`automation-rule-health-${rule.id}`}>
+                                {t('automations.ruleList.healthNever')}
+                              </Badge>
+                            )}
+                            {recentFailedCount > 0 && (
+                              <Badge
+                                variant="destructive"
+                                className="tabular-nums"
+                                data-testid={`automation-rule-failed-count-${rule.id}`}
+                              >
+                                {t('automations.ruleList.healthRecentFailed', { count: String(recentFailedCount) })}
+                              </Badge>
+                            )}
+                          </div>
+                          <p
+                            className="text-xs font-medium text-foreground/80"
+                            data-testid={`automation-rule-summary-${rule.id}`}
+                          >
+                            {summaryText}
+                          </p>
+                          {rule.description && <p className="text-xs text-muted-foreground">{rule.description}</p>}
+                          <div className="flex flex-wrap gap-1.5 text-xs">
+                            <Badge variant="outline">{triggerTranslation(t, rule.triggerEvent)}</Badge>
+                            {rule.conditions.length > 0 && (
+                              <Badge variant="outline">
+                                {t('automations.form.conditionsBadge', { count: String(rule.conditions.length) })}
+                              </Badge>
+                            )}
+                            {rule.actions.map((act, idx) => (
+                              <Badge key={idx} variant={actionTier(act.type) === 2 ? 'proposal' : 'secondary'}>
+                                {t(`automations.actions.${act.type}`)}
+                              </Badge>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="min-h-11 sm:min-h-9"
+                            disabled={simulateRule.isPending}
+                            onClick={() => handleDryRunExistingRule(rule)}
+                            data-testid={`automation-rule-dry-run-${rule.id}`}
+                          >
+                            <ProjectIcon name="play" className="size-3.5" />
+                            <span>{t('automations.dryRun.ruleBtn')}</span>
+                          </Button>
+                          {canManage && (
+                            <>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="min-h-11 sm:min-h-9"
+                                disabled={createRule.isPending}
+                                onClick={() => handleCloneRule(rule)}
+                                data-testid={`automation-rule-clone-${rule.id}`}
+                              >
+                                <ProjectIcon name="template" className="size-3.5" />
+                                <span>{t('automations.ruleList.cloneBtn')}</span>
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="min-h-11 sm:min-h-9"
+                                onClick={() => handleEditRule(rule)}
+                                data-testid={`automation-rule-edit-${rule.id}`}
+                              >
+                                <ProjectIcon name="edit" className="size-3.5" />
+                                <span>{t('automations.form.editBtn')}</span>
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="min-h-11 sm:min-h-9"
+                                disabled={updateRule.isPending}
+                                onClick={() =>
+                                  updateRule.mutate({
+                                    projectId,
+                                    ruleId: rule.id,
+                                    enabled: !rule.enabled,
+                                    idempotencyKey: crypto.randomUUID(),
+                                  })
+                                }
+                                data-testid={`automation-rule-toggle-${rule.id}`}
+                              >
+                                {rule.enabled ? t('automations.form.toggleOff') : t('automations.form.toggleOn')}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="min-h-11 sm:min-h-9"
+                                disabled={deleteRule.isPending}
+                                onClick={() =>
+                                  deleteRule.mutate({
+                                    projectId,
+                                    ruleId: rule.id,
+                                    idempotencyKey: crypto.randomUUID(),
+                                  })
+                                }
+                                data-testid={`automation-rule-delete-${rule.id}`}
+                              >
+                                <ProjectIcon name="trash" className="size-3.5" />
+                                <span>{t('automations.form.deleteBtn')}</span>
+                              </Button>
+                            </>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -2422,32 +2627,209 @@ export function ProjectAutomationStudio({
       )}
 
       {tab === 'runs' && (
-        <div className="space-y-2">
+        <div className="space-y-3">
+          <div className="grid gap-2 sm:grid-cols-2" data-testid="automations-runs-filters">
+            <div className="space-y-1">
+              <Label htmlFor={`${formId}-runs-rule-filter`} className="text-xs">
+                {t('automations.runs.filterRuleLabel')}
+              </Label>
+              <NativeSelect
+                id={`${formId}-runs-rule-filter`}
+                value={runRuleFilter}
+                onChange={(e) => setRunRuleFilter(e.target.value)}
+                className="min-h-11 sm:min-h-9"
+                data-testid="automations-runs-rule-filter"
+              >
+                <NativeSelectOption value="all">{t('automations.runs.filterRuleAll')}</NativeSelectOption>
+                {rules.map((r) => (
+                  <NativeSelectOption key={r.id} value={r.id}>
+                    {r.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor={`${formId}-runs-status-filter`} className="text-xs">
+                {t('automations.runs.filterStatusLabel')}
+              </Label>
+              <NativeSelect
+                id={`${formId}-runs-status-filter`}
+                value={runStatusFilter}
+                onChange={(e) => setRunStatusFilter(e.target.value as 'all' | ProjectAutomationRunStatus)}
+                className="min-h-11 sm:min-h-9"
+                data-testid="automations-runs-status-filter"
+              >
+                <NativeSelectOption value="all">{t('automations.runs.filterStatusAll')}</NativeSelectOption>
+                {(['applied', 'deferred_locked', 'failed', 'skipped'] as const).map((st) => (
+                  <NativeSelectOption key={st} value={st}>
+                    {t(`automations.runs.status.${st}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          </div>
+
           {runsQuery.isLoading ? (
             <ListSkeleton rows={3} />
           ) : runs.length === 0 ? (
             <Empty title={t('automations.runs.empty')} compact />
           ) : (
             <ul className="space-y-2" data-testid="automations-runs-list">
-              {runs.map((run) => (
-                <li
-                  key={run.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card p-2.5 text-xs"
-                  data-testid={`automation-run-item-${run.id}`}
-                >
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant={badgeVariantForRunStatus(run.status)}>
-                      {t(`automations.runs.status.${run.status}`)}
-                    </Badge>
-                    <Badge variant="outline">{triggerTranslation(t, run.triggerEvent)}</Badge>
-                    <Badge variant="secondary" className="tabular-nums">
-                      {t('automations.runs.depthBadge', { depth: String(run.depth) })}
-                    </Badge>
-                    {run.errorCode && <span className="font-mono text-muted-foreground">{run.errorCode}</span>}
-                  </div>
-                  <span className="text-muted-foreground">{f.dateTime(run.createdAt)}</span>
-                </li>
-              ))}
+              {runs.map((run) => {
+                const resolvedRuleName = run.ruleName ?? ruleNameLookup.get(run.ruleId) ?? null;
+                const taskLabel =
+                  run.taskKey && run.taskTitle
+                    ? `[${run.taskKey}] ${run.taskTitle}`
+                    : (run.taskTitle ?? run.taskKey ?? null);
+                const canRetry =
+                  canWrite &&
+                  (run.status === 'failed' || run.status === 'deferred_locked') &&
+                  !isProjectAutomationMeetingTrigger(run.triggerEvent);
+                const isRetrying = retryingRunId === run.id && retryRun.isPending;
+                const isExpanded = Boolean(expandedRunIds[run.id]);
+                const detailActions = Array.isArray(run.detail.actions)
+                  ? run.detail.actions.filter((a): a is string => typeof a === 'string')
+                  : [];
+                const detailReason = typeof run.detail.reason === 'string' ? run.detail.reason : null;
+                const detailRetryAttempt =
+                  typeof run.detail.retryAttempt === 'number' ? run.detail.retryAttempt : null;
+                const hasDetail = detailActions.length > 0 || detailReason !== null || Object.keys(run.detail).length > 0;
+
+                return (
+                  <li
+                    key={run.id}
+                    className="space-y-2 rounded-lg border border-border bg-card p-2.5 text-xs"
+                    data-testid={`automation-run-item-${run.id}`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant={badgeVariantForRunStatus(run.status)}>
+                          {t(`automations.runs.status.${run.status}`)}
+                        </Badge>
+                        {resolvedRuleName && (
+                          <span
+                            className="font-semibold text-foreground"
+                            data-testid={`automation-run-rule-${run.id}`}
+                          >
+                            {resolvedRuleName}
+                          </span>
+                        )}
+                        <Badge variant="outline">{triggerTranslation(t, run.triggerEvent)}</Badge>
+                        <Badge variant="secondary" className="tabular-nums">
+                          {t('automations.runs.depthBadge', { depth: String(run.depth) })}
+                        </Badge>
+                        {detailRetryAttempt !== null && (
+                          <Badge variant="outline" className="tabular-nums">
+                            {t('automations.runs.retryAttemptBadge', { attempt: String(detailRetryAttempt) })}
+                          </Badge>
+                        )}
+                        {run.errorCode && <span className="font-mono text-muted-foreground">{run.errorCode}</span>}
+                      </div>
+                      <span className="text-muted-foreground">{f.dateTime(run.createdAt)}</span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        {run.taskId && taskLabel && (
+                          orgSlug ? (
+                            <a
+                              href={`/o/${encodeURIComponent(orgSlug)}/projects/${encodeURIComponent(projectId)}?task=${encodeURIComponent(run.taskId)}`}
+                              className="inline-flex min-h-11 items-center font-medium text-primary underline-offset-2 hover:underline sm:min-h-0"
+                              data-testid={`automation-run-task-link-${run.id}`}
+                            >
+                              {taskLabel}
+                            </a>
+                          ) : (
+                            <Badge variant="secondary" data-testid={`automation-run-task-link-${run.id}`}>
+                              {taskLabel}
+                            </Badge>
+                          )
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="min-h-11 sm:min-h-8"
+                          aria-expanded={isExpanded}
+                          onClick={() =>
+                            setExpandedRunIds((prev) => ({
+                              ...prev,
+                              [run.id]: !prev[run.id],
+                            }))
+                          }
+                          data-testid={`automation-run-detail-toggle-${run.id}`}
+                        >
+                          {isExpanded ? t('automations.runs.detailHideBtn') : t('automations.runs.detailShowBtn')}
+                        </Button>
+                        {canRetry && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="min-h-11 sm:min-h-8"
+                            disabled={retryRun.isPending}
+                            onClick={() => {
+                              setRetryingRunId(run.id);
+                              retryRun.mutate({
+                                projectId,
+                                runId: run.id,
+                                idempotencyKey: crypto.randomUUID(),
+                              });
+                            }}
+                            data-testid={`automation-run-retry-${run.id}`}
+                          >
+                            <ProjectIcon name="repeat" className="size-3.5" />
+                            <span>
+                              {isRetrying ? t('automations.runs.retryingBtn') : t('automations.runs.retryBtn')}
+                            </span>
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
+                    {isExpanded && (
+                      <div
+                        className="space-y-1.5 rounded-md border border-border bg-muted/30 p-2 text-xs"
+                        data-testid={`automation-run-detail-panel-${run.id}`}
+                      >
+                        {!hasDetail ? (
+                          <p className="text-muted-foreground">{t('automations.runs.detailEmpty')}</p>
+                        ) : (
+                          <>
+                            {detailActions.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-medium text-foreground">
+                                  {t('automations.runs.detailActionsLabel')}:
+                                </span>
+                                {detailActions.map((act, idx) => (
+                                  <Badge key={idx} variant="secondary">
+                                    {isKnownActionType(act) ? t(`automations.actions.${act}`) : act}
+                                  </Badge>
+                                ))}
+                              </div>
+                            )}
+                            {detailReason && (
+                              <p className="text-muted-foreground">
+                                <span className="font-medium text-foreground">
+                                  {t('automations.runs.detailReasonLabel')}:{' '}
+                                </span>
+                                {detailReason}
+                              </p>
+                            )}
+                            {detailActions.length === 0 && detailReason === null && (
+                              <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-[11px] text-muted-foreground">
+                                {JSON.stringify(run.detail, null, 2)}
+                              </pre>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>
