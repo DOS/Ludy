@@ -64,6 +64,11 @@ export function MinutesSheet({ model, company, title, place, template }: { model
                 <li key={`${i}-${name}`}>{i === 0 ? `${name} (${t('minutes.recorder')})` : name}</li>
               ))}
             </ul>
+            {m.otherAttendees && (
+              <p data-testid="minutes-other-attendees">
+                {t('minutes.otherAttendees')}: {DOTS}
+              </p>
+            )}
           </dd>
         </div>
       </dl>

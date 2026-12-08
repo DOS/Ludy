@@ -57,8 +57,8 @@ const VI_ASKING = [
 const VI_LAST_WORD = ['không', 'chưa', 'nhỉ', 'hả', 'hử'];
 // "bao nhiêu cũng được", "ở đâu cũng", "ai cũng biết": the same words said as "any", not as a question.
 const ANY_AFTER = ['cũng', 'nấy', 'đó', 'đấy', 'mà'];
-// "không ai", "bất cứ ai", "dù thế nào": said as "nobody", "anyone", "however".
-const NOT_ASKING_BEFORE = ['không', 'bất cứ', 'bất kỳ', 'bất kể', 'mọi', 'dù', 'cho dù', 'bất luận', 'dẫu'];
+// "không ai", "chẳng ai", "chưa ai", "không có ai", "đâu phải ai", "bất cứ ai", "dù thế nào": said as "nobody", "not yet anyone", "anyone", "however". ("có ai ở đó" alone still asks.)
+const NOT_ASKING_BEFORE = ['không', 'không có', 'không phải', 'chẳng', 'chẳng có', 'chẳng phải', 'chả', 'chả có', 'chả phải', 'chưa', 'chưa có', 'chưa phải', 'đâu có', 'đâu phải', 'bất cứ', 'bất kỳ', 'bất kể', 'mọi', 'dù', 'cho dù', 'bất luận', 'dẫu'];
 
 // English: a question word that opens a sentence, or an auxiliary and its subject.
 const EN_OPENING = ['what', 'when', 'where', 'why', 'how', 'who', 'whom', 'whose', 'which'];

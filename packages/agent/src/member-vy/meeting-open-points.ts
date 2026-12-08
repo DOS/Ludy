@@ -158,6 +158,9 @@ const INSTRUCTION = (language: 'vi' | 'en'): string =>
     'Never write who asked, who should answer, how anyone spoke, a tone, a mood or an opinion of a person. Use only numbers, names and dates that appear in the cited line. Never write a link, an email address or a phone number. Add nothing the transcript does not say.',
   ].join('\n');
 
+/** Whether the transcript fits what the model is sent, by the measure the run itself refuses by: the runner asks before it starts a run, so a transcript too long to send leaves no run row and no audio lock (#7382). */
+export const openPointsTranscriptFits = (segments: readonly SummarySegment[]): boolean => new TextEncoder().encode(transcriptLines(segments)).length <= OPEN_POINT_LIMITS.transcriptBytes;
+
 /** One run of the recorder's Vy over a transcript: the model is asked once, the checks above decide what is kept. */
 export async function listOpenPoints(input: MeetingOpenPointsInput, ports: BoundPorts): Promise<MeetingOpenPointsResult> {
   const text = transcriptLines(input.segments);

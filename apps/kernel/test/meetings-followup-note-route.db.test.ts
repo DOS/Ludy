@@ -16,6 +16,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import { Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
+import { followupWordingOf, type FollowupAi } from '../src/followup-ai.ts';
 import { followupNoteStatusOf, runMeetingFollowupNote, type MeetingSummaryDeps } from '../src/member-vy-ports.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
@@ -307,5 +308,58 @@ suite('the recorder\'s Vy personal-note follow-up route (#4292)', () => {
     expect(lastPrompt?.system).toContain('Write in English.');
     expect(lastPrompt?.user).toContain('Language: English');
     expect(lastPrompt?.user).toContain('Binh Minh workshop');
+  });
+  // The wording route (#7444): the same gate as the note path, before the draft is read and before a rate ticket is taken.
+  it('answers the follow-up wording to the recorder only, and not to a member without vy.use, with Vy off, or under a kill switch', async () => {
+    let wordsAsked = 0;
+    const words = { lead: 'Cảm ơn mọi người đã dành thời gian cho cuộc họp.', closing: 'Nếu có gì chưa đúng, mọi người báo lại giúp.' };
+    // One draft a minute per member: a click that took a ticket for a refused ask would turn the next one away as busy.
+    const ai: FollowupAi = {
+      reader: { followupWords: async () => { wordsAsked += 1; return { kind: 'words', words }; } },
+      budget: new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 100 }),
+    };
+    const word = (who: string, meetingId: string) => followupWordingOf({ runtime, ai }, orgId, asUser(who), { meetingId });
+
+    // Earlier cases of this suite may have taken vy.use from this member: start from a known state.
+    await exec('owner', 'kernel.member.permission.set', { userId: users.nouse, permission: 'vy.use', allowed: true });
+
+    // The recorder gets the words.
+    const meetingId = await seedMeeting();
+    expect(await word('recorder', meetingId)).toEqual({ ai: 'used', words });
+    expect(wordsAsked).toBe(1);
+
+    // A reader of the meeting who is not the recorder, and a member who cannot read it, are turned away before any call.
+    await sqlAdmin('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [orgId, randomUUID(), meetingId, users.attendee]);
+    expect(await refuses(word('attendee', meetingId))).toBe('FORBIDDEN');
+    expect(await refuses(word('nouse', meetingId))).toBe('MEETING_NOT_FOUND');
+    expect(wordsAsked).toBe(1);
+
+    // A recorder whose vy.use was taken away is refused, and the refused ask took no ticket (the same budget answers once they have it back).
+    const nouseMeeting = await seedMeeting({ recorder: 'nouse' });
+    await exec('owner', 'kernel.member.permission.set', { userId: users.nouse, permission: 'vy.use', allowed: false });
+    try {
+      expect(await refuses(word('nouse', nouseMeeting))).toBe('VY_NOT_ALLOWED');
+      expect(wordsAsked).toBe(1);
+    } finally {
+      await exec('owner', 'kernel.member.permission.set', { userId: users.nouse, permission: 'vy.use', allowed: true });
+    }
+    expect(await word('nouse', nouseMeeting)).toEqual({ ai: 'used', words });
+    expect(wordsAsked).toBe(2);
+
+    // The deployment switch off: no words and no call, whoever asks.
+    const other = await seedMeeting();
+    setSummaryEnabled(false);
+    expect(await word('recorder', other)).toEqual({ ai: 'off', words: null });
+    setSummaryEnabled(true);
+    expect(wordsAsked).toBe(2);
+
+    // A kill switch of the org: the answer names the budget state and the model is not asked.
+    await sqlAdmin(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'org', '*', $2)`, [orgId, users.owner]);
+    try {
+      expect(await word('recorder', other)).toEqual({ ai: 'budget', words: null });
+    } finally {
+      await sqlAdmin(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1`, [orgId, users.owner]);
+    }
+    expect(wordsAsked).toBe(2);
   });
 });
