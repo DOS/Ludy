@@ -133,6 +133,15 @@ describe('the member-bound grant checks name the rule a broken server breaks', (
     });
   }
 
+  it('makes its own owner, org and second factor, even when an owner\'s token is given: that token is never the one that switches an org', async () => {
+    const server = await fake();
+    // FAKE_OWNER_TOKEN has no second factor, so inviting with it would be refused: the member checks pass only with the throwaway owner they make themselves.
+    const results = await runConformance({ url: server.url, signUp: true, token: FAKE_OWNER_TOKEN });
+    expect(failed(results)).toEqual([]);
+    expect(statusOf(results, 'member.consent')).toBe('pass');
+    expect(statusOf(results, 'member.switch-off-ends')).toBe('pass');
+  });
+
   it('needs the metadata checks, so --only member. alone is skipped with that reason', async () => {
     const server = await fake();
     const alone = await runConformance({ url: server.url, signUp: true, only: 'member.' });

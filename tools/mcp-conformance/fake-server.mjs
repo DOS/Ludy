@@ -10,6 +10,7 @@
 // 'switch-off-keeps-working', 'refusal-names-reason'. Accounts, the org and the invite are made with --sign-up as on a throwaway Ludy.
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { createServer } from 'node:http';
+import { totpCode } from './totp.mjs';
 
 export const FAKE_OWNER_TOKEN = 'fake-owner-token';
 export const FAKE_ORG_ID = '00000000-0000-4000-8000-0000000000f0';
@@ -28,8 +29,10 @@ export async function startFakeServer(options = {}) {
   const pairingCodes = new Set();
   const pairingTokens = new Set();
   const usedPairingCodes = new Set();
-  /** @type {Map<string, { id: string, email: string, role: 'owner' | 'member' | null }>} accounts made by /auth/v1/signup, by their token */
+  /** @type {Map<string, { id: string, email: string, role: 'owner' | 'member' | null, aal2?: boolean }>} accounts made by /auth/v1/signup, by their token; aal2 once a TOTP factor was verified (inviting a member is R3, as on Ludy) */
   const accounts = new Map();
+  /** @type {Map<string, { secret: string, token: string }>} factors enrolled by /auth/v1/factors, by id */
+  const factors = new Map();
   const owner0 = { id: 'owner-0', email: 'owner@example.com', role: /** @type {'owner'} */ ('owner') };
   /** @type {Map<string, string>} invite token -> email */
   const invites = new Map();
@@ -201,8 +204,29 @@ export async function startFakeServer(options = {}) {
         who.role = 'owner';
         return json(res, 200, { json: { orgId: FAKE_ORG_ID, slug: 'fake-org', name: 'Fake', role: 'owner' } });
       }
+      if (path === '/auth/v1/factors' && req.method === 'POST') {
+        if (!accountOf(bearer)) return json(res, 401, { error: 'unauthorized' });
+        const secret = Array.from({ length: 32 }, () => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[Math.floor(Math.random() * 32)]).join('');
+        const id = randomUUID();
+        factors.set(id, { secret, token: bearer ?? '' });
+        return json(res, 200, { id, type: 'totp', totp: { secret } });
+      }
+      const factorRoute = /^\/auth\/v1\/factors\/([^/]+)\/(challenge|verify)$/.exec(path);
+      if (factorRoute && req.method === 'POST') {
+        const factor = factors.get(factorRoute[1] ?? '');
+        if (!factor || factor.token !== bearer) return json(res, 404, { error: 'not_found' });
+        if (factorRoute[2] === 'challenge') return json(res, 200, { id: randomUUID() });
+        const now = Date.now();
+        const sent = String(JSON.parse(body || '{}').code ?? '');
+        if (![now - 30_000, now, now + 30_000].some((at) => totpCode(factor.secret, at) === sent)) return json(res, 422, { error: 'invalid_code' });
+        const account = accounts.get(bearer ?? '');
+        if (!account) return json(res, 401, { error: 'unauthorized' });
+        account.aal2 = true;
+        return json(res, 200, { access_token: bearer });
+      }
       if (path === '/api/rpc/org/invite' && req.method === 'POST') {
         if (accountOf(bearer)?.role !== 'owner') return json(res, 403, { error: 'forbidden' });
+        if (!accountOf(bearer)?.aal2) return json(res, 403, { error: 'STEP_UP_REQUIRED' });
         const email = String(JSON.parse(body || '{}').json?.email ?? '');
         const token = randomUUID();
         invites.set(token, email);

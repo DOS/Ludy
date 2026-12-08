@@ -20,6 +20,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { CookieJar, pkce, readJwt, request, verifyEs256 } from './http.mjs';
 import { sampleOf } from './sample-args.mjs';
 import { VECTORS, createReceiver, sendSamples, verifyWake, signWake } from './wake.mjs';
+import { totpCode } from './totp.mjs';
 
 const PROTOCOL_VERSION = '2025-11-25';
 const REDIRECT_URI = 'http://127.0.0.1:8976/callback';
@@ -518,7 +519,6 @@ export async function runConformance(options) {
     return `${source} gave an lpt_ token (${READ_SCOPE}, ${doc.result.tools.length} tools); a used, a malformed and an unknown code were each the same 400; the token is refused on /api. The grant is named "${label}" in Settings: disconnect it`;
   });
 
-
   // --- the member-bound grant (V11, #7641) ---------------------------------------------------------------------------------------------------
   // A member connects their own AI app. Everything here is made on a throwaway instance (--sign-up): a second account is invited as a member of the
   // first one's org, and the org's switch for member grants is turned on and off. Never on an instance with real data.
@@ -526,29 +526,52 @@ export async function runConformance(options) {
   const rpcCall = (path, token, slug, json) =>
     request(`${base}/api/rpc/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, ...(slug ? { 'x-ludy-org': slug } : {}) }, body: JSON.stringify({ json }) });
 
-  /** @type {Promise<{ ownerToken: string, memberToken: string, slug: string }> | null} */
+  /** @type {Promise<{ ownerToken: string, memberToken: string, slug: string, orgId: string }> | null} */
   let memberSetup = null;
   const memberContext = () => (memberSetup ??= makeMemberContext());
   async function makeMemberContext() {
-    if (!options.signUp) throw skip('the member checks make a second account, invite it and turn the org\'s switch for member grants on and off, so they run on a throwaway instance only: pass --sign-up');
-    const ownerToken = await consentToken();
-    const slug = state.orgSlug;
-    if (!ownerToken || !slug || !state.orgId) throw skip('the member checks need the throwaway org the sign-up made');
+    if (!options.signUp) throw skip('the member checks make their own accounts and org, invite a second account and turn the org\'s switch for member grants on and off, so they run on a throwaway instance only: pass --sign-up');
+    // Their own throwaway owner and org, never the account of MCP_CONFORMANCE_TOKEN: nothing of a real org is switched.
+    const owner = await signUpAccount();
+    const made = await rpcCall('org/create', owner.access_token, null, { name: 'MCP conformance members', idempotencyKey: randomUUID() });
+    const org = /** @type {any} */ (made.json)?.json;
+    if (made.status >= 300 || typeof org?.slug !== 'string' || typeof org?.orgId !== 'string') throw fail(`--sign-up: creating the org for the member checks answered ${made.status} ${made.text.slice(0, 160)}`);
     const member = await signUpAccount();
-    const invited = await rpcCall('org/invite', ownerToken, slug, { email: member.email, role: 'member' });
+    let ownerToken = owner.access_token;
+    let invited = await rpcCall('org/invite', ownerToken, org.slug, { email: member.email, role: 'member' });
+    if (invited.status === 403) {
+      // Inviting is R3 (a second factor within 5 minutes): enrol a TOTP factor on the throwaway owner, as the Security tab does, and ask again.
+      ownerToken = await secondFactor(ownerToken);
+      invited = await rpcCall('org/invite', ownerToken, org.slug, { email: member.email, role: 'member' });
+    }
     const inviteToken = String(/** @type {any} */ (invited.json)?.json?.acceptPath ?? '').split('#')[1];
     if (invited.status !== 200 || !inviteToken) throw fail(`inviting the second throwaway account answered ${invited.status} ${invited.text.slice(0, 160)}`);
     const accepted = await rpcCall('invites/accept', member.access_token, null, { token: inviteToken });
     if (accepted.status !== 200) throw fail(`the second throwaway account could not accept its invite (${accepted.status} ${accepted.text.slice(0, 160)})`);
-    return { ownerToken, memberToken: member.access_token, slug };
+    return { ownerToken, memberToken: member.access_token, slug: org.slug, orgId: org.orgId };
+  }
+
+  /** A TOTP factor enrolled and verified on a throwaway account (Supabase Auth's /factors routes): the account's new, aal2 access token. @param {string} token */
+  async function secondFactor(token) {
+    const auth = { 'content-type': 'application/json', authorization: `Bearer ${token}` };
+    const enrolled = await request(`${base}/auth/v1/factors`, { method: 'POST', headers: auth, body: JSON.stringify({ factor_type: 'totp', friendly_name: 'conformance', issuer: 'Ludy conformance' }) });
+    const factor = /** @type {any} */ (enrolled.json);
+    if (enrolled.status >= 300 || typeof factor?.id !== 'string' || typeof factor?.totp?.secret !== 'string') throw fail(`enrolling a second factor on the throwaway owner answered ${enrolled.status} ${enrolled.text.slice(0, 120)}: inviting a member is R3 and needs one (or run the instance with AUTH_STEP_UP=off)`);
+    const challenge = await request(`${base}/auth/v1/factors/${factor.id}/challenge`, { method: 'POST', headers: auth, body: '{}' });
+    const challengeId = /** @type {any} */ (challenge.json)?.id;
+    if (challenge.status >= 300 || typeof challengeId !== 'string') throw fail(`the second-factor challenge answered ${challenge.status} ${challenge.text.slice(0, 120)}`);
+    const verified = await request(`${base}/auth/v1/factors/${factor.id}/verify`, { method: 'POST', headers: auth, body: JSON.stringify({ challenge_id: challengeId, code: totpCode(factor.totp.secret) }) });
+    const session = /** @type {any} */ (verified.json);
+    if (verified.status >= 300 || typeof session?.access_token !== 'string') throw fail(`verifying the second factor answered ${verified.status} ${verified.text.slice(0, 120)}`);
+    return session.access_token;
   }
 
   /**
    * One OAuth connection of an account to the throwaway org, for the given kind of grant. Resolves the access token, or what refused it.
-   * @param {string} token @param {'company' | 'member'} kind @param {string[]} [writes]
+   * @param {string} token @param {string} orgId @param {'company' | 'member'} kind @param {string[]} [writes]
    * @returns {Promise<{ ok: true, offered: boolean, accessToken: string } | { ok: false, offered: boolean, status: number, text: string }>}
    */
-  async function connect(token, kind, writes = []) {
+  async function connect(token, orgId, kind, writes = []) {
     const clientId = await registerClient();
     const { verifier, challenge } = pkce();
     const stateValue = randomUUID();
@@ -560,12 +583,12 @@ export async function runConformance(options) {
     const details = await request(`${base}/oauth/interaction/${uid}/details`, { headers: bearer, jar });
     const detailsDoc = /** @type {any} */ (details.json);
     if (details.status !== 200 || !Array.isArray(detailsDoc?.orgs)) throw fail(`the consent page details answered ${details.status} ${details.text.slice(0, 160)}`);
-    const offered = detailsDoc.orgs.some((/** @type {any} */ o) => o.orgId === state.orgId);
+    const offered = detailsDoc.orgs.some((/** @type {any} */ o) => o.orgId === orgId);
     const consented = await request(`${base}/oauth/interaction/${uid}/consent`, {
       method: 'POST',
       headers: { ...bearer, 'content-type': 'application/json' },
       jar,
-      body: JSON.stringify({ decision: 'approve', orgId: state.orgId, kind, writes }),
+      body: JSON.stringify({ decision: 'approve', orgId, kind, writes }),
     });
     const doc = /** @type {any} */ (consented.json);
     if (consented.status !== 200 || typeof doc?.redirectTo !== 'string') return { ok: false, offered, status: consented.status, text: consented.text.slice(0, 160) };
@@ -614,7 +637,7 @@ export async function runConformance(options) {
 
   await check('member.switch-off-refuses', ['metadata.authorization-server'], async () => {
     const ctx = await memberContext();
-    const got = await connect(ctx.memberToken, 'member');
+    const got = await connect(ctx.memberToken, ctx.orgId, 'member');
     if (got.ok) throw fail('a member (not an owner or admin) was given a member-bound grant while the org\'s switch for member grants was off (its default)');
     if (got.offered) throw fail('the consent page offered the org to a member while the org\'s switch for member grants was off');
     if (got.status !== 403) throw fail(`a member's consent for themself answered ${got.status} while the switch was off, it must be 403`);
@@ -625,7 +648,7 @@ export async function runConformance(options) {
     const ctx = await memberContext();
     const on = await rpcCall('mcp/memberGrants/set', ctx.ownerToken, ctx.slug, { enabled: true });
     if (on.status !== 200) throw fail(`the owner could not turn on member grants (${on.status} ${on.text.slice(0, 120)})`);
-    const got = await connect(ctx.memberToken, 'member');
+    const got = await connect(ctx.memberToken, ctx.orgId, 'member');
     if (!got.ok) throw fail(`a member's consent for themself answered ${got.status} ${got.text} although the org turned member grants on`);
     const tools = await toolsOf(got.accessToken);
     state.memberToken = got.accessToken;
@@ -646,7 +669,7 @@ export async function runConformance(options) {
   await check('member.write-refused', ['member.consent'], async () => {
     const ctx = await memberContext();
     if (!scopesOf().includes(WRITE_SCOPE)) throw skip(`the instance offers no write scope (${WRITE_SCOPE}), so there is nothing to refuse`);
-    const got = await connect(ctx.memberToken, 'member', [WRITE_SCOPE]);
+    const got = await connect(ctx.memberToken, ctx.orgId, 'member', [WRITE_SCOPE]);
     if (got.ok) throw fail('a member-bound grant was given a write scope: a write scope belongs to a company grant only');
     if (got.status < 400 || got.status >= 500) throw fail(`a member's consent with a write scope answered ${got.status}, it must be a 4xx refusal`);
     return `a member's consent with ${WRITE_SCOPE} is refused (${got.status})`;
@@ -678,13 +701,13 @@ export async function runConformance(options) {
 
   await check('member.switch-off-ends', ['member.revoke-ends'], async () => {
     const ctx = await memberContext();
-    const got = await connect(ctx.memberToken, 'member');
+    const got = await connect(ctx.memberToken, ctx.orgId, 'member');
     if (!got.ok) throw fail(`a second member connection answered ${got.status} ${got.text} while the switch is on`);
     await toolsOf(got.accessToken);
     const off = await rpcCall('mcp/memberGrants/set', ctx.ownerToken, ctx.slug, { enabled: false });
     if (off.status !== 200) throw fail(`the owner could not turn member grants off (${off.status} ${off.text.slice(0, 120)})`);
     assertGenericRefusal('the token of a member grant after the org turned the switch off', await mcpAs(got.accessToken, 'tools/list'));
-    const again = await connect(ctx.memberToken, 'member');
+    const again = await connect(ctx.memberToken, ctx.orgId, 'member');
     if (again.ok) throw fail('a member could connect again after the org turned member grants off');
     return 'the very next call after the owner turned the switch off is refused 401 with a generic body, and the member cannot connect again';
   });
