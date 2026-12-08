@@ -294,6 +294,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_order_shipment.sql',
       // #7126 (HR Stage 15 unified chat notifications): org_purge restates the full table list adding ludy_hr.chat_channel, ludy_hr.chat_channel_target, ludy_hr.chat_delivery, and ludy_hr.member_chat_link.
       'ludy_kernel_org_purge_hr_stage15.sql',
+      // #7279 (the per-call AI ledger): org_purge restates the full table list with ludy_kernel.ai_step added.
+      'ludy_kernel_ai_step.sql',
     ]);
   });
 });
