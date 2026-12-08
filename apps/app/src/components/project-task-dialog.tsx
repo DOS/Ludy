@@ -984,11 +984,9 @@ export function EditProjectTaskPanel({
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {inheritedGoals.map((goal) => (
-              <Link
+              <a
                 key={goal.id}
-                to="/o/$slug/projects"
-                params={{ slug }}
-                search={{ tab: 'goals' }}
+                href={`/o/${encodeURIComponent(slug)}/projects?tab=goals`}
                 className="inline-flex max-md:min-h-11 items-center rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                 data-testid={`task-dialog-goal-badge-${goal.id}`}
               >
@@ -1000,7 +998,7 @@ export function EditProjectTaskPanel({
                   <span className="max-w-44 truncate">{goal.title}</span>
                   <span className="tabular-nums text-muted-foreground">{goal.computedProgressPct}%</span>
                 </Badge>
-              </Link>
+              </a>
             ))}
           </div>
         </div>
