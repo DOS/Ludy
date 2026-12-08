@@ -434,6 +434,23 @@ suite('Vy checking a draft quote against published meeting minutes (#6337)', () 
     expect(modelCalls).toBe(0);
   });
 
+  it('counts the decisions and the action items the per-meeting caps leave out, and says nothing when nothing is cut (#7623)', async () => {
+    const { deal, quote } = await seedDealAndQuote('Khách Nhiều Mục');
+    const factsOf = () => runtime.query<QuoteCheckFacts>('meetings.quote_check.facts', { quoteId: quote.id }, { actor: asUser('seller'), orgId });
+    // Under the caps: nothing is cut, and the field is absent.
+    await seedMeeting({ dealId: deal.id, decisions: ['Chốt giảm giá 10%.'], items: [{ title: 'Giao trong 7 ngày' }], startedAt: '2026-11-20T03:00:00Z' });
+    const under = await factsOf();
+    expect(under.cut).toBeUndefined();
+    // Over the caps: 32 decisions (cap 30) and 31 action items (cap 30) of the newest meeting, so 3 are not read.
+    const decisions = Array.from({ length: 32 }, (_, i) => `Quyết định số ${i + 1} về giá.`);
+    const items = Array.from({ length: 31 }, (_, i) => ({ title: `Việc số ${i + 1}` }));
+    await seedMeeting({ dealId: deal.id, decisions, items, startedAt: '2026-11-21T03:00:00Z' });
+    const over = await factsOf();
+    expect(over.meetings[0]?.decisions).toHaveLength(30);
+    expect(over.meetings[0]?.items).toHaveLength(30);
+    expect(over.cut).toBe(3);
+  });
+
   it('caps at newest 3 readable meetings, excludes contact_in_title & canaries, verifies output, and stores counts only', async () => {
     const { deal, quote } = await seedDealAndQuote('Khách Hợp Lệ');
     // Seed 4 org-visible meetings + 1 draft + 1 attendees-only + 1 expired retention

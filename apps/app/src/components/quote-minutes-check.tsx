@@ -158,6 +158,9 @@ export function QuoteMinutesCheckResult({
         {answer.dropped > 0 && (
           <p className="text-xs text-muted-foreground">{t('dropped', { count: f.number(answer.dropped) })}</p>
         )}
+        {answer.cut !== undefined && (
+          <p className="text-xs text-muted-foreground" data-testid="quote-minutes-check-cut">{t('cut', { count: answer.cut })}</p>
+        )}
       </div>
     );
   }
@@ -172,6 +175,9 @@ export function QuoteMinutesCheckResult({
       </ul>
       {answer.dropped > 0 && (
         <p className="text-xs text-muted-foreground">{t('dropped', { count: f.number(answer.dropped) })}</p>
+      )}
+      {answer.cut !== undefined && (
+        <p className="text-xs text-muted-foreground" data-testid="quote-minutes-check-cut">{t('cut', { count: answer.cut })}</p>
       )}
     </div>
   );

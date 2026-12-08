@@ -12576,6 +12576,7 @@ export const en = {
       found: 'Found {count} discrepancies to review:',
       none: 'No discrepancy found between this draft and {count} published meetings.',
       dropped: 'Hid {count} ungrounded entries without exact backing.',
+      cut: '{count, plural, one {# decision or action item of these meetings was} other {# decisions or action items of these meetings were}} not read (the check reads at most 30 of each per meeting), so this result does not cover {count, plural, one {it} other {them}}.',
       citedDecision: 'Decision #{index} ({date})',
       citedItem: 'Action item ({date})',
       openMeeting: 'Open meeting',

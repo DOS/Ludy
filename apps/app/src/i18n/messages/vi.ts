@@ -12577,6 +12577,7 @@ export const vi = {
       found: 'Tìm thấy {count} điểm cần xem lại:',
       none: 'Chưa thấy điểm nào lệch giữa bản nháp này và {count} biên bản đã công bố.',
       dropped: 'Đã ẩn {count} mục chưa đủ căn cứ trích dẫn.',
+      cut: 'Có {count} quyết định hoặc việc cần làm của các cuộc họp này chưa được đọc (mỗi cuộc họp chỉ đọc tối đa 30 mục mỗi loại), nên kết quả này không bao gồm chúng.',
       citedDecision: 'Quyết định #{index} ({date})',
       citedItem: 'Việc cần làm ({date})',
       openMeeting: 'Mở cuộc họp',
