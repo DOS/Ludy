@@ -387,7 +387,7 @@ export interface AiMeter {
   step?(call: AiCall, step: AiStep): Promise<void>;
 }
 
-// How a metered call ended: succeeded; unusable (paid, the answer was not usable); cut_off (an abort or a deadline settled it); failed (released, counted nothing); refused (the budget refused it).
+// How a metered call ended: succeeded; unusable (paid, the answer was not usable); cut_off (an abort or a deadline ended it, settled at the usage the budget counted, zero when it counted nothing); failed (released, counted nothing, and not a cut-off of a sent request); refused (the budget refused it).
 export type AiStepOutcome = 'succeeded' | 'unusable' | 'cut_off' | 'failed' | 'refused';
 
 export interface AiStep {
@@ -589,7 +589,9 @@ export async function metered<R extends { usage: { inputTokens: number | undefin
       // Named when its request went out with nothing to settle at (a call on its own rule that passed no usage), and when a call on its own rule that passes neither is cut off, since it never says it was sent.
       if (isCutOff(error) && (requestSent || (!cutOff && !expected && OWN_RULE.has(feature)))) console.warn(`[ai-meter] a ${feature} call was cut off with no cutOff or expected usage: its reservation was released to zero`);
       await release();
-      await noteStep('failed', { inputTokens: 0, outputTokens: 0 });
+      // A cut-off whose request went out is a cut_off step at zero (the provider may have billed it: the ledger never invents usage, the outcome says so); anything else that
+      // ended the call is failed. The usage is what the budget settled the call at, never more.
+      await noteStep(isCutOff(error) && requestSent ? 'cut_off' : 'failed', { inputTokens: 0, outputTokens: 0 });
     }
     throw error;
   }

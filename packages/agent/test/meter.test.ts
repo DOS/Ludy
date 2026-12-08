@@ -399,6 +399,18 @@ describe('metered steps (#7279)', () => {
     expect(unusable.steps).toEqual([{ outcome: 'unusable', usage: { inputTokens: 9, outputTokens: 3 }, modelId: 'crove-reason', requestId: 'r1' }]);
   });
 
+  it('records a cut_off step at zero for a sent request cut off with nothing to settle at (a feature on its own rule that passes no usage), and a failed one for a request that never went out', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const cut = stepper();
+    const abortError = Object.assign(new Error('aborted'), { name: 'AbortError' });
+    await expect(withAiScope({ orgId: 'org-1', meter: cut.meter }, () => metered('kernel.coworker_chat', async (sent: () => void) => { sent(); throw abortError; }))).rejects.toBe(abortError);
+    expect(cut.steps).toEqual([{ outcome: 'cut_off', usage: zero, modelId: null, requestId: null }]);
+    const early = stepper();
+    await expect(withAiScope({ orgId: 'org-1', meter: early.meter }, () => metered('kernel.coworker_chat', async () => { throw abortError; }))).rejects.toBe(abortError);
+    expect(early.steps).toEqual([{ outcome: 'failed', usage: zero, modelId: null, requestId: null }]);
+    warn.mockRestore();
+  });
+
   it('does not fail the call when the step cannot be written', async () => {
     const meter: AiMeter = { admit: async () => {}, record: async () => {}, step: async () => { throw new Error('boom'); } };
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});

@@ -157,6 +157,33 @@ suite('per-call AI ledger (#7279)', () => {
     await expect(admin((c) => c.query(`INSERT INTO ludy_kernel.ai_step (org_id, feature, module, outcome, input_tokens, output_tokens, cost, model_id) VALUES ($1, 'social.draft', 'social', 'succeeded', 1, 1, 0, 'free text with spaces')`, [o.orgId]))).rejects.toMatchObject({ code: '23514' });
   });
 
+  it('lets a member write a step only for their own Vy run (the agent is the run\'s, read by the database), and refuses another member\'s run, an unknown run or a named agent', async () => {
+    const o = await org();
+    const [alice, bob, viewer] = await Promise.all(['alice', 'bob', 'viewer'].map((n) => upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `${n}-${randomUUID().slice(0, 8)}@step.test`, name: null })));
+    await admin((c) => c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'viewer')`, [o.orgId, alice, bob, viewer]));
+    const start = (who: string) => rt.execute<{ runId: string }>('kernel.member_vy.run.start', { feature: 'notes.todo_plan', subjectType: 'member', subjectId: randomUUID() }, { actor: asUser(who), orgId: o.orgId });
+    const aliceRun = (await start(alice)).runId;
+    const bobRun = (await start(bob)).runId;
+    const agentOf = async (runId: string) => (await admin((c) => c.query<{ agent_id: string }>('SELECT agent_id FROM ludy_kernel.ai_run WHERE org_id = $1 AND id = $2', [o.orgId, runId]))).rows[0]?.agent_id;
+    const aliceAgent = await agentOf(aliceRun);
+    const bobAgent = await agentOf(bobRun);
+    const record = (who: string, input: Record<string, unknown>) => rt.execute('kernel.ai.step.record_member', { ...validStep, ...input }, { actor: asUser(who), orgId: o.orgId });
+    // Their own run: written, and the agent is the run's whether the input left it out or named it.
+    await record(alice, { memberRunId: aliceRun });
+    await record(alice, { memberRunId: aliceRun, agentId: aliceAgent });
+    // Another member's run, with or without its agent, a viewer's call on it, a run that does not exist, an agent with no run: all refused.
+    await expect(record(alice, { memberRunId: bobRun })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(record(alice, { memberRunId: bobRun, agentId: bobAgent })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(record(viewer, { memberRunId: aliceRun })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(record(alice, { memberRunId: randomUUID() })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(record(alice, { memberRunId: aliceRun, agentId: bobAgent })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(record(alice, { agentId: bobAgent })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    // A member's call with no run and no agent (a viewer's included) is written as before.
+    await record(viewer, {});
+    const rows = await steps(o.orgId);
+    expect(rows.map((r) => [r.member_run_id, r.agent_id])).toEqual([[aliceRun, aliceAgent], [aliceRun, aliceAgent], [null, null]]);
+  });
+
   it('is a tenant table: row level security is on, a tenant can read and insert but never update or delete, and another org\'s steps are not visible', async () => {
     const rls = await admin((c) =>
       c.query<{ relrowsecurity: boolean }>(`SELECT relrowsecurity FROM pg_catalog.pg_class WHERE oid = 'ludy_kernel.ai_step'::regclass`),

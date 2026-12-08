@@ -508,13 +508,40 @@ const stepCommand = (name: string, access: readonly MemberRole[] | "system") =>
     sideEffect: "internal",
     access,
     handler: async (ctx, input) => {
+      // A member context never names an agent or a run of someone else (a viewer could otherwise write rows into another member's run): the run must be the caller's own Vy run and
+      // the agent is that run's, read here, never the input's; a member call that names no run names no agent either. The system context (the worker, a background run) is trusted.
+      let agentId = input.agentId;
+      if (access !== "system") {
+        if (ctx.actor.type !== "user") {
+          throw new DomainError("FORBIDDEN", 403, "Chỉ người dùng mới thực hiện được việc này");
+        }
+        if (input.memberRunId === null) {
+          if (input.agentId !== null) {
+            throw new DomainError("FORBIDDEN", 403, "Lượt gọi này không thuộc một lượt chạy của Vy", { rule: "ai_step_agent" });
+          }
+        } else {
+          const run = await ctx.trx
+            .selectFrom("ludy_kernel.ai_run as r")
+            .innerJoin("ludy_kernel.agent as a", (j) => j.onRef("a.org_id", "=", "r.org_id").onRef("a.id", "=", "r.agent_id"))
+            .select("r.agent_id")
+            .where("r.org_id", "=", ctx.orgId)
+            .where("r.id", "=", input.memberRunId)
+            .where("a.kind", "=", "member_vy")
+            .where("a.member_user_id", "=", ctx.actor.userId)
+            .executeTakeFirst();
+          if (!run || (input.agentId !== null && input.agentId !== run.agent_id)) {
+            throw new DomainError("FORBIDDEN", 403, "Lượt chạy này không phải của bạn", { rule: "ai_step_run" });
+          }
+          agentId = run.agent_id;
+        }
+      }
       await ctx.trx
         .insertInto("ludy_kernel.ai_step")
         .values({
           org_id: ctx.orgId,
           feature: input.feature,
           module: input.module,
-          agent_id: input.agentId,
+          agent_id: agentId,
           member_run_id: input.memberRunId,
           outcome: input.outcome,
           input_tokens: input.inputTokens,

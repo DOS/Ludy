@@ -192,6 +192,7 @@ export function memberVyRunMeter(params: {
         { actor: params.actor, orgId: params.orgId },
       );
     },
+    // The actor is the system's (its type says so): the system command is the right door, and the member-owned run is named by the call, which the member's own meters write through record_member.
     step: async (call: AiCall, step: AiStep): Promise<void> => {
       await params.runtime.execute('kernel.ai.step.record', stepInput(call, step, params.price, params.agentId), { actor: params.actor, orgId: params.orgId });
     },
