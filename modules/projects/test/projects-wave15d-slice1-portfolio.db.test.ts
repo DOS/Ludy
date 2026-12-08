@@ -122,15 +122,15 @@ suite('Projects Pro Wave 15D Slice 1: Goal Portfolio Visibility & Per-Link Break
     const org = await createOrg(rt, asUser(owner.userId), 'Portfolio Co');
     await inviteAndAccept(owner.userId, org.orgId, outsider.email, outsider.userId, 'member');
 
-    const projA = await exec<{ id: string }>(owner.userId, org.orgId, 'projects.project.create', {
+    const { projectId: projAId } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
       name: 'Alpha Launch',
       visibility: 'org',
     });
-    const projB = await exec<{ id: string }>(owner.userId, org.orgId, 'projects.project.create', {
+    const { projectId: projBId } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
       name: 'Beta Ops',
       visibility: 'org',
     });
-    const projPrivate = await exec<{ id: string }>(owner.userId, org.orgId, 'projects.project.create', {
+    const { projectId: projPrivateId } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
       name: 'Secret M&A',
       visibility: 'private',
     });
@@ -164,27 +164,27 @@ suite('Projects Pro Wave 15D Slice 1: Goal Portfolio Visibility & Per-Link Break
     });
 
     const msA = await exec<ProjectMilestoneMutateResult>(owner.userId, org.orgId, 'projects.milestone.create', {
-      projectId: projA.id,
+      projectId: projAId,
       name: 'Phase 1',
     });
 
     // Link goal1 to both projA (whole project) and msA (milestone of projA), plus projPrivate.
     await exec<ProjectGoalLinkResult>(owner.userId, org.orgId, 'projects.goal.link', {
       goalId: goal1.goalId,
-      projectId: projA.id,
+      projectId: projAId,
     });
     await exec<ProjectGoalLinkResult>(owner.userId, org.orgId, 'projects.goal.link', {
       goalId: goal1.goalId,
-      projectId: projA.id,
+      projectId: projAId,
       milestoneId: msA.milestone.id,
     });
     await exec<ProjectGoalLinkResult>(owner.userId, org.orgId, 'projects.goal.link', {
       goalId: goal1.goalId,
-      projectId: projPrivate.id,
+      projectId: projPrivateId,
     });
     await exec<ProjectGoalLinkResult>(owner.userId, org.orgId, 'projects.goal.link', {
       goalId: goalArchived.goalId,
-      projectId: projB.id,
+      projectId: projBId,
     });
     await exec<ProjectGoalMutateResult>(owner.userId, org.orgId, 'projects.goal.update', {
       goalId: goalArchived.goalId,
@@ -193,8 +193,8 @@ suite('Projects Pro Wave 15D Slice 1: Goal Portfolio Visibility & Per-Link Break
 
     const listOn = await query<ProjectListResult>(owner.userId, org.orgId, 'projects.project.list', {});
     expect(listOn.goalsEnabled).toBe(true);
-    const summaryA = listOn.projects.find((p) => p.id === projA.id);
-    const summaryB = listOn.projects.find((p) => p.id === projB.id);
+    const summaryA = listOn.projects.find((p) => p.id === projAId);
+    const summaryB = listOn.projects.find((p) => p.id === projBId);
     // Deduplicated to 1 badge for goal1 even though linked at both project & milestone level.
     expect(summaryA?.goals?.map((g) => g.id)).toEqual([goal1.goalId]);
     // Archived goal is excluded from active badge list.
@@ -204,13 +204,13 @@ suite('Projects Pro Wave 15D Slice 1: Goal Portfolio Visibility & Per-Link Break
     const ownerFiltered = await query<ProjectListResult>(owner.userId, org.orgId, 'projects.project.list', {
       goalId: goal1.goalId,
     });
-    expect(ownerFiltered.projects.map((p) => p.id).sort()).toEqual([projA.id, projPrivate.id].sort());
+    expect(ownerFiltered.projects.map((p) => p.id).sort()).toEqual([projAId, projPrivateId].sort());
 
     // Outsider member filtering by goal1 sees only projA (private project hidden by RLS).
     const outsiderFiltered = await query<ProjectListResult>(outsider.userId, org.orgId, 'projects.project.list', {
       goalId: goal1.goalId,
     });
-    expect(outsiderFiltered.projects.map((p) => p.id)).toEqual([projA.id]);
+    expect(outsiderFiltered.projects.map((p) => p.id)).toEqual([projAId]);
   });
 
   it('computes per-link doneCount, totalCount, overdueCount, and decimal progressPct for tasks and milestones', async () => {
@@ -218,21 +218,21 @@ suite('Projects Pro Wave 15D Slice 1: Goal Portfolio Visibility & Per-Link Break
     const org = await createOrg(rt, asUser(owner.userId), 'Breakdown Co');
     await exec<ProjectSettingsResult>(owner.userId, org.orgId, 'projects.settings.goals_toggle', { enabled: true });
 
-    const proj = await exec<{ id: string }>(owner.userId, org.orgId, 'projects.project.create', {
+    const { projectId: projId } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
       name: 'Delivery Project',
     });
     const ms1 = await exec<ProjectMilestoneMutateResult>(owner.userId, org.orgId, 'projects.milestone.create', {
-      projectId: proj.id,
+      projectId: projId,
       name: 'M1 Overdue',
       targetOn: '2020-01-15',
     });
     const ms2 = await exec<ProjectMilestoneMutateResult>(owner.userId, org.orgId, 'projects.milestone.create', {
-      projectId: proj.id,
+      projectId: projId,
       name: 'M2 Done',
       targetOn: '2020-01-10',
     });
     await exec<ProjectMilestoneMutateResult>(owner.userId, org.orgId, 'projects.milestone.update', {
-      projectId: proj.id,
+      projectId: projId,
       milestoneId: ms2.milestone.id,
       status: 'completed',
     });
@@ -242,32 +242,32 @@ suite('Projects Pro Wave 15D Slice 1: Goal Portfolio Visibility & Per-Link Break
 
     // 3 non-cancelled tasks in ms1: 1 done (past due -> NOT overdue), 1 todo past due (overdue), 1 todo future (not overdue)
     // plus 1 cancelled past-due task (ignored).
-    await exec<{ id: string }>(owner.userId, org.orgId, 'projects.task.create', {
-      projectId: proj.id,
+    await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
+      projectId: projId,
       title: 'T1 done',
       assigneePositionId: null,
       status: 'done',
       due: pastIso,
       milestoneId: ms1.milestone.id,
     });
-    await exec<{ id: string }>(owner.userId, org.orgId, 'projects.task.create', {
-      projectId: proj.id,
+    await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
+      projectId: projId,
       title: 'T2 overdue',
       assigneePositionId: null,
       status: 'todo',
       due: pastIso,
       milestoneId: ms1.milestone.id,
     });
-    await exec<{ id: string }>(owner.userId, org.orgId, 'projects.task.create', {
-      projectId: proj.id,
+    await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
+      projectId: projId,
       title: 'T3 future',
       assigneePositionId: null,
       status: 'in_progress',
       due: futureIso,
       milestoneId: ms1.milestone.id,
     });
-    const cancelled = await exec<{ id: string }>(owner.userId, org.orgId, 'projects.task.create', {
-      projectId: proj.id,
+    const cancelled = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
+      projectId: projId,
       title: 'T4 cancelled',
       assigneePositionId: null,
       status: 'todo',
@@ -275,7 +275,7 @@ suite('Projects Pro Wave 15D Slice 1: Goal Portfolio Visibility & Per-Link Break
       milestoneId: ms1.milestone.id,
     });
     await exec(owner.userId, org.orgId, 'kernel.task.set_status', {
-      taskId: cancelled.id,
+      id: cancelled.taskId,
       status: 'cancelled',
     });
 
@@ -286,7 +286,7 @@ suite('Projects Pro Wave 15D Slice 1: Goal Portfolio Visibility & Per-Link Break
     });
     await exec<ProjectGoalLinkResult>(owner.userId, org.orgId, 'projects.goal.link', {
       goalId: taskGoal.goalId,
-      projectId: proj.id,
+      projectId: projId,
       milestoneId: ms1.milestone.id,
     });
 
@@ -297,7 +297,7 @@ suite('Projects Pro Wave 15D Slice 1: Goal Portfolio Visibility & Per-Link Break
     });
     await exec<ProjectGoalLinkResult>(owner.userId, org.orgId, 'projects.goal.link', {
       goalId: msGoal.goalId,
-      projectId: proj.id,
+      projectId: projId,
     });
 
     const list = await query<ProjectGoalListResult>(owner.userId, org.orgId, 'projects.goal.list', {});
@@ -324,35 +324,35 @@ suite('Projects Pro Wave 15D Slice 1: Goal Portfolio Visibility & Per-Link Break
     const owner = await newPerson('owner-board');
     const org = await createOrg(rt, asUser(owner.userId), 'Board Goal Co');
 
-    const proj = await exec<{ id: string }>(owner.userId, org.orgId, 'projects.project.create', {
+    const { projectId: projId } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
       name: 'Core Platform',
     });
     const ms = await exec<ProjectMilestoneMutateResult>(owner.userId, org.orgId, 'projects.milestone.create', {
-      projectId: proj.id,
+      projectId: projId,
       name: 'Release 1.0',
     });
 
-    const tInMs = await exec<{ id: string }>(owner.userId, org.orgId, 'projects.task.create', {
-      projectId: proj.id,
+    const { taskId: tInMsId } = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
+      projectId: projId,
       title: 'Milestone Task',
       assigneePositionId: null,
       milestoneId: ms.milestone.id,
     });
-    const tOutsideMs = await exec<{ id: string }>(owner.userId, org.orgId, 'projects.task.create', {
-      projectId: proj.id,
+    const { taskId: tOutsideMsId } = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
+      projectId: projId,
       title: 'General Project Task',
       assigneePositionId: null,
     });
 
     // Weekly status when Goals is OFF omits goals.
     const weeklyOff = await query<ProjectWeeklyStatusSource>(owner.userId, org.orgId, 'projects.weekly_status_source', {
-      projectId: proj.id,
+      projectId: projId,
     });
     expect(weeklyOff.goals).toBeUndefined();
 
     // Board goalId filter when Goals is OFF returns 0 tasks cleanly.
     const boardOff = await query<ProjectBoard>(owner.userId, org.orgId, 'projects.board', {
-      projectId: proj.id,
+      projectId: projId,
       goalId: randomUUID(),
     });
     expect(boardOff.tasks).toEqual([]);
@@ -376,28 +376,28 @@ suite('Projects Pro Wave 15D Slice 1: Goal Portfolio Visibility & Per-Link Break
 
     await exec<ProjectGoalLinkResult>(owner.userId, org.orgId, 'projects.goal.link', {
       goalId: msGoal.goalId,
-      projectId: proj.id,
+      projectId: projId,
       milestoneId: ms.milestone.id,
     });
     await exec<ProjectGoalLinkResult>(owner.userId, org.orgId, 'projects.goal.link', {
       goalId: projGoal.goalId,
-      projectId: proj.id,
+      projectId: projId,
     });
 
     const boardMsFiltered = await query<ProjectBoard>(owner.userId, org.orgId, 'projects.board', {
-      projectId: proj.id,
+      projectId: projId,
       goalId: msGoal.goalId,
     });
-    expect(boardMsFiltered.tasks.map((t) => t.id)).toEqual([tInMs.id]);
+    expect(boardMsFiltered.tasks.map((t) => t.id)).toEqual([tInMsId]);
 
     const boardProjFiltered = await query<ProjectBoard>(owner.userId, org.orgId, 'projects.board', {
-      projectId: proj.id,
+      projectId: projId,
       goalId: projGoal.goalId,
     });
-    expect(boardProjFiltered.tasks.map((t) => t.id).sort()).toEqual([tInMs.id, tOutsideMs.id].sort());
+    expect(boardProjFiltered.tasks.map((t) => t.id).sort()).toEqual([tInMsId, tOutsideMsId].sort());
 
     const boardUnlinked = await query<ProjectBoard>(owner.userId, org.orgId, 'projects.board', {
-      projectId: proj.id,
+      projectId: projId,
       goalId: unlinkedGoal.goalId,
     });
     expect(boardUnlinked.tasks).toEqual([]);
@@ -405,7 +405,7 @@ suite('Projects Pro Wave 15D Slice 1: Goal Portfolio Visibility & Per-Link Break
 
     // Weekly status includes both aligned goals (project-level and milestone-level), deduplicated.
     const weeklyOn = await query<ProjectWeeklyStatusSource>(owner.userId, org.orgId, 'projects.weekly_status_source', {
-      projectId: proj.id,
+      projectId: projId,
     });
     expect(weeklyOn.goals).toBeDefined();
     expect(weeklyOn.goals?.map((g) => g.title).sort()).toEqual(['Platform Stability', 'Ship Release 1.0']);
