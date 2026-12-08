@@ -201,7 +201,7 @@ suite('Keyword trackers (#4818)', () => {
     const id = await meeting('Họp hết hạn chữ');
     await say(id, 10, 'Giá đã quá hạn lưu', 'published');
     expect((await hits('lan', id)).hits.map((h) => [h.term, h.count])).toEqual([['giá', 1]]);
-    await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = (timezone('Asia/Ho_Chi_Minh', now()))::date WHERE org_id = $1 AND id = $2`, [orgId, id]);
+    await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = (timezone('Asia/Ho_Chi_Minh', now() - interval '1 day'))::date WHERE org_id = $1 AND id = $2`, [orgId, id]);
     for (const who of ['lan', 'rec']) await expect(hits(who, id), who).rejects.toMatchObject({ code: 'MEETING_NOT_FOUND' });
   });
 
@@ -216,7 +216,7 @@ suite('Keyword trackers (#4818)', () => {
     await say(gone, 10, 'Giá giá giá hết hạn', 'published');
     const before = await week('lan');
     expect(before.terms.map((t) => [t.term, t.count])).toEqual([['giá', 4]]);
-    await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = (timezone('Asia/Ho_Chi_Minh', now()))::date WHERE org_id = $1 AND id = $2`, [orgId, gone]);
+    await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = (timezone('Asia/Ho_Chi_Minh', now() - interval '1 day'))::date WHERE org_id = $1 AND id = $2`, [orgId, gone]);
     const after = await week('lan');
     expect(after).toMatchObject({ meetings: 1 });
     expect(after.terms.map((t) => [t.term, t.count, t.meetings.map((m) => [m.title, m.count])])).toEqual([['giá', 1, [['Họp còn hạn', 1]]]]);

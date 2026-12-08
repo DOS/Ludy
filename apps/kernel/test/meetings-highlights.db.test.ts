@@ -175,7 +175,7 @@ suite('Highlights (#4819)', () => {
     const own = await mark('rec', id, 10);
     const lans = await mark('lan', id, 20);
     expect((await list('nam', id)).highlights).toHaveLength(2);
-    await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = (timezone('Asia/Ho_Chi_Minh', now()))::date WHERE org_id = $1 AND id = $2`, [orgId, id]);
+    await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = (timezone('Asia/Ho_Chi_Minh', now() - interval '1 day'))::date WHERE org_id = $1 AND id = $2`, [orgId, id]);
     for (const who of ['rec', 'lan', 'nam']) {
       await expect(list(who, id), `list ${who}`).rejects.toMatchObject({ code: 'MEETING_NOT_FOUND' });
       await expect(mark(who, id, 30), `add ${who}`).rejects.toMatchObject({ code: 'MEETING_NOT_FOUND' });
