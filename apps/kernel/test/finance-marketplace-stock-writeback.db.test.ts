@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { CredentialVault, DomainError, MemoryStore, parseVaultKey, Runtime } from '@ludy/kernel-runtime';
+import { CredentialVault, DomainError, parseVaultKey, Runtime, type BlobStore } from '@ludy/kernel-runtime';
 import {
   financeCommands,
   financeQueries,
@@ -163,8 +163,13 @@ suite('marketplace stock write-back core (#7360)', () => {
     workerConnUrl.username = 'ludy_worker';
     workerConnUrl.password = pw;
     workerPool = createPool({ connectionString: workerConnUrl.toString(), max: 2 });
+    const noopStore: BlobStore = {
+      put: async () => '',
+      get: async () => new Uint8Array(),
+      delete: async () => {},
+    };
     workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, ...financeCommands, orgPurgeCommand({ store: new MemoryStore() })],
+      commands: [...kernelCommands, ...financeCommands, orgPurgeCommand({ store: noopStore })],
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
     broker = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
