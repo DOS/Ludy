@@ -4,11 +4,12 @@
 // than 80 characters, carries a link, an email address, a phone number, a run of 8 or more digits or a figure the transcript does not hold, or repeats another. The characters are cleaned first, with the class the
 // chapters' titles and the minutes templates' titles use (controls, bidi, zero-width and separators). Nothing here reads a database, names a table or command, or persists anything (the boundary test pins that):
 // the candidates go back to the recorder's browser as plain text and are not stored; the recorder's own click on one runs the rename command.
-import { hasAutonomousActionDirective, hasPromptMarkupLeak, hasUngroundedMoneyOrScaleWords } from '../injection-guards.ts';
+import { hasAutonomousActionDirective, hasPromptMarkupLeak, stripStealthControls, ungroundedMoneyOrScaleMatches } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { headingAddsName, nameGuard } from '../added-names.ts';
 import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glossary.ts';
 import { foldTitleText } from './meeting-chapters.ts';
+import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
@@ -50,6 +51,28 @@ export interface MeetingTitleResult {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
+const NUM_LEAD_WORD =
+  'không|một|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|mốt|trăm|nghìn|ngàn|triệu|tỷ|khong|mot|bon|tu|nam|lam|sau|bay|tam|chin|muoi|tram|nghin|ngan|trieu|ty|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion';
+const LEADING_NUM_WORDS_RE = new RegExp(`(?:^|[^\\p{L}\\p{N}])((?:(?:${NUM_LEAD_WORD})\\s+){1,4})$`, 'iu');
+
+function moneyScalePhrasesIn(text: string): string[] {
+  const raw = ungroundedMoneyOrScaleMatches(text);
+  if (raw.length === 0) return [];
+  const normalized = stripStealthControls(text).normalize('NFC').toLowerCase();
+  const out: string[] = [];
+  for (const phrase of new Set(raw)) {
+    const clean = phrase.replace(/\s+/gu, ' ');
+    let found = false;
+    for (let at = normalized.indexOf(phrase); at >= 0; at = normalized.indexOf(phrase, at + 1)) {
+      found = true;
+      const lead = LEADING_NUM_WORDS_RE.exec(normalized.slice(0, at))?.[1];
+      out.push(lead ? `${lead.trim().replace(/\s+/gu, ' ')} ${clean}` : clean);
+    }
+    if (!found) out.push(clean);
+  }
+  return out;
+}
+
 function jsonObject(raw: string): unknown {
   const first = raw.indexOf('{');
   const last = raw.lastIndexOf('}');
@@ -72,7 +95,7 @@ export function checkTitles(raw: string, segments: readonly SummarySegment[], gl
   // The figures the meeting says (the speakers' words, not the clock of the lines).
   const transcriptText = segments.map((s) => s.text).join('\n');
   const known = new Set(numbersIn(transcriptText));
-  const transcriptHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(transcriptText);
+  const knownMoneyPhrases = new Set(moneyScalePhrasesIn(transcriptText));
   // A name nobody said (#7144): the transcript, the speaker labels and the glossary are what a title may name; a title in Title Case is not read (its capitals are style).
   const addsName = nameGuard([transcriptText, ...segments.map((s) => s.speakerLabel), ...glossary], { prose: true, foldMarks: true, headingSeparators: true });
   const seen = new Set<string>();
@@ -94,7 +117,9 @@ export function checkTitles(raw: string, segments: readonly SummarySegment[], gl
       hasPromptMarkupLeak(entry) ||
       hasPromptMarkupLeak(title) ||
       hasAutonomousActionDirective(title) ||
-      (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(title)) ||
+      moneyScalePhrasesIn(title).some((phrase) => !knownMoneyPhrases.has(phrase)) ||
+      !dayWordsGrounded(title, transcriptText) ||
+      !numberWordsGrounded(title, transcriptText) ||
       title.includes('@') ||
       digits >= 8 ||
       numbersIn(title).some((n) => !known.has(n)) ||
