@@ -31859,6 +31859,7 @@ export const vi = {
       offlineNote: 'Đối chiếu bằng certificate.json hoạt động hoàn toàn ngoại tuyến.',
       reset: 'Kiểm tra tệp khác',
       invalidCertJson: 'Tệp certificate.json không hợp lệ hoặc bị hỏng.',
+      invalidPdfFile: 'Vui lòng chọn tệp PDF hợp lệ (.pdf).',
       hashFailed: 'Không đọc được tệp này để kiểm tra. Hãy chọn lại tệp.',
       checkFailed: 'Chưa đối chiếu được với chứng thư. Hãy kiểm tra mã chứng thư rồi thử lại.',
     },

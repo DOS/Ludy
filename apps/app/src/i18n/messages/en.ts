@@ -31855,6 +31855,7 @@ export const en = {
       offlineNote: 'Checking with certificate.json works 100% offline.',
       reset: 'Check another file',
       invalidCertJson: 'The selected certificate.json file is invalid or unreadable.',
+      invalidPdfFile: 'Please choose a valid PDF file (.pdf).',
       hashFailed: 'Could not read this file to check it. Choose the file again.',
       checkFailed: 'Could not check against the certificate. Check the certificate code and try again.',
     },

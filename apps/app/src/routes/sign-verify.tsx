@@ -83,6 +83,7 @@ export function SignVerifyPage() {
   const [fileName, setFileName] = useState<string | null>(null);
   const [computedSha256, setComputedSha256] = useState<string | null>(null);
   const [computing, setComputing] = useState(false);
+  const [fileError, setFileError] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [certificateCode, setCertificateCode] = useState('');
   const [checking, setChecking] = useState(false);
@@ -92,6 +93,7 @@ export function SignVerifyPage() {
 
   const processPdfFile = async (file: File | null | undefined) => {
     const gen = ++pickGenerationRef.current;
+    setFileError(null);
     setError(null);
     setVerdict(null);
     setComputedSha256(null);
@@ -99,6 +101,14 @@ export function SignVerifyPage() {
     if (!file) {
       setFileName(null);
       setComputing(false);
+      return;
+    }
+    const isPdf = file.type === 'application/pdf' || (!file.type && file.name.toLowerCase().endsWith('.pdf'));
+    if (!isPdf) {
+      setFileName(null);
+      setComputedSha256(null);
+      setComputing(false);
+      setFileError(t('invalidPdfFile'));
       return;
     }
     setFileName(file.name);
@@ -109,7 +119,9 @@ export function SignVerifyPage() {
       setComputedSha256(digest);
     } catch (err) {
       if (pickGenerationRef.current !== gen) return;
-      setError(publicErrorMessage(err, t('hashFailed')));
+      setFileName(null);
+      setComputedSha256(null);
+      setFileError(publicErrorMessage(err, t('hashFailed')));
     } finally {
       if (pickGenerationRef.current === gen) {
         setComputing(false);
@@ -118,7 +130,9 @@ export function SignVerifyPage() {
   };
 
   const handlePdfPick = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    await processPdfFile(event.target.files?.[0]);
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    await processPdfFile(file);
   };
 
   const handleDropZoneDragOver = (event: React.DragEvent<HTMLLabelElement>) => {
@@ -297,15 +311,17 @@ export function SignVerifyPage() {
                   </svg>
                 )}
               </span>
-              <div className="space-y-0.5">
-                <p className="text-sm font-medium text-foreground">
+              <span className="block space-y-0.5">
+                <span className="block text-sm font-medium text-foreground">
                   {fileName ? fileName : t('pickFile')}
-                </p>
-                <p className="text-xs text-muted-foreground">
+                </span>
+                <span className="block text-xs text-muted-foreground">
                   {computing ? t('computing') : fileName ? t('changeFile') : t('dropHint')}
-                </p>
-              </div>
+                </span>
+              </span>
             </label>
+
+            {fileError ? <ErrorText>{fileError}</ErrorText> : null}
 
             {computedSha256 ? (
               <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3" data-testid="verify-computed-sha256">

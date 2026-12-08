@@ -2512,6 +2512,7 @@ export function SignTemplatesPage() {
                 <button
                   key={item.id}
                   type="button"
+                  aria-current={isSelected ? 'true' : undefined}
                   onClick={() => {
                     pendingCreatedIdRef.current = null;
                     setSelectedId(item.id);
