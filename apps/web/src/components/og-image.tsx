@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ImageResponse } from 'next/og';
@@ -23,28 +24,399 @@ export interface OgContent {
   name?: string;
   title: string;
   tagline: string;
+  lang?: 'vi' | 'en';
+  badge?: string;
 }
 
-// The social preview of one page: the name, the headline and a line under it, in the site's dark palette. Colors are
-// literal here because the image is drawn outside the page's CSS.
-export async function renderOgImage({ name = 'Ludy', title, tagline }: OgContent): Promise<ImageResponse> {
-  const text = [...new Set(`${name} ludy.vn ${title} ${tagline}`)].join('');
+const COPY = {
+  vi: {
+    defaultBadge: 'Hệ điều hành doanh nghiệp · AI-first',
+    ossPill: 'Mã nguồn mở AGPL-3.0',
+    workspaceName: 'Gạo Sạch Mekong',
+    aiLive: 'AI: Đang bật',
+    vyRole: 'Trợ lý & Tổng quản AI',
+    coworkers: [
+      { code: 'Ly', color: '#5D2BFF', role: 'Tài chính & Nhân sự' },
+      { code: 'Dy', color: '#0E9B6E', role: 'Engage · CSKH & Bán hàng' },
+      { code: 'Uy', color: '#5D2BFF', role: 'Engage · MXH & Ads' },
+    ],
+    trustBar: '5 quy tắc cố định · Duyệt 2 lớp (2FA)',
+  },
+  en: {
+    defaultBadge: 'AI-first Business OS',
+    ossPill: 'Open-source AGPL-3.0',
+    workspaceName: 'Mekong Fresh Co.',
+    aiLive: 'AI: Active',
+    vyRole: 'AI Assistant & General Manager',
+    coworkers: [
+      { code: 'Ly', color: '#5D2BFF', role: 'Finance & HR' },
+      { code: 'Dy', color: '#0E9B6E', role: 'Engage · Care & Sales' },
+      { code: 'Uy', color: '#5D2BFF', role: 'Engage · Social & Ads' },
+    ],
+    trustBar: '5 rule checks · 2FA human approval',
+  },
+} as const;
+
+// The social preview of one page: luminous studio-white card with brand header, adaptive headline,
+// trust pills, and a localized AI coworker workspace preview. Colors are literal because Satori
+// renders outside the page's CSS.
+export async function renderOgImage({
+  name = 'Ludy',
+  title,
+  tagline,
+  lang = 'vi',
+  badge,
+}: OgContent): Promise<ImageResponse> {
+  const c = COPY[lang];
+  const badgeText = badge ?? c.defaultBadge;
+  const headlineSize = title.length <= 36 ? 50 : title.length <= 58 ? 42 : 36;
+
+  // Collect every literal string rendered in the card so Google Fonts subsets every Vietnamese
+  // diacritic and punctuation mark needed by Satori.
+  const allStrings = [
+    name,
+    badgeText,
+    title,
+    tagline,
+    'Ludy Cloud',
+    c.ossPill,
+    'ludy.vn',
+    c.workspaceName,
+    c.aiLive,
+    'Vy',
+    c.vyRole,
+    ...c.coworkers.flatMap((cw) => [cw.code, cw.role]),
+    c.trustBar,
+  ];
+  const text = [...new Set(allStrings.join(' '))].join('');
   const [regular, semibold] = await Promise.all([font(400, text), font(600, text)]);
-  // The dark mark, not favicon.svg: this image has a dark ground, and Satori ignores the color-scheme query inside that file.
-  const mark = await readFile(join(process.cwd(), 'public', 'brand', 'ludy-mark-dark.svg'), 'utf8');
+
+  // Light-mode brand mark for the luminous studio-white canvas.
+  const mark = await readFile(join(process.cwd(), 'public', 'brand', 'ludy-mark.svg'), 'utf8');
+
   return new ImageResponse(
     (
-      <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', padding: 72, background: '#141418', color: '#f6f6f8', fontFamily: 'Be Vietnam Pro' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 18 }}>
-          <img src={`data:image/svg+xml;base64,${Buffer.from(mark).toString('base64')}`} width={56} height={56} alt="" />
-          <span style={{ fontSize: 40, fontWeight: 600 }}>{name}</span>
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          display: 'flex',
+          flexDirection: 'row',
+          justifyContent: 'space-between',
+          alignItems: 'stretch',
+          padding: 52,
+          backgroundColor: '#FAFAFC',
+          backgroundImage:
+            'radial-gradient(circle at 92% 8%, rgba(93, 43, 255, 0.14) 0%, rgba(93, 43, 255, 0) 52%), radial-gradient(circle at 8% 94%, rgba(14, 155, 110, 0.11) 0%, rgba(14, 155, 110, 0) 48%)',
+          border: '1px solid #E4E4F0',
+          color: '#121218',
+          fontFamily: 'Be Vietnam Pro',
+        }}
+      >
+        {/* Left column: brand bar, adaptive headline + subtitle, bottom pills + domain */}
+        <div
+          style={{
+            width: 600,
+            display: 'flex',
+            flexDirection: 'column',
+            justifyContent: 'space-between',
+          }}
+        >
+          {/* Top brand row */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+            <img
+              src={`data:image/svg+xml;base64,${Buffer.from(mark).toString('base64')}`}
+              width={44}
+              height={44}
+              alt=""
+            />
+            <span
+              style={{
+                fontSize: 26,
+                fontWeight: 600,
+                color: '#121218',
+                letterSpacing: '-0.015em',
+              }}
+            >
+              {name}
+            </span>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                padding: '6px 12px',
+                borderRadius: 999,
+                backgroundColor: '#EFEAFF',
+                border: '1px solid #DDD2FF',
+                color: '#4B20D9',
+                fontSize: 13,
+                fontWeight: 600,
+              }}
+            >
+              {badgeText}
+            </div>
+          </div>
+
+          {/* Middle headline + tagline */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+            <div
+              style={{
+                display: 'flex',
+                fontSize: headlineSize,
+                fontWeight: 600,
+                lineHeight: 1.15,
+                letterSpacing: '-0.025em',
+                color: '#121218',
+              }}
+            >
+              {title}
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                fontSize: 20,
+                fontWeight: 400,
+                lineHeight: 1.45,
+                color: '#525266',
+                maxWidth: 580,
+              }}
+            >
+              {tagline}
+            </div>
+          </div>
+
+          {/* Bottom pills + domain */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  padding: '8px 14px',
+                  borderRadius: 999,
+                  backgroundColor: '#EFEAFF',
+                  color: '#4B20D9',
+                  fontSize: 14,
+                  fontWeight: 600,
+                }}
+              >
+                Ludy Cloud
+              </div>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  padding: '8px 14px',
+                  borderRadius: 999,
+                  backgroundColor: '#E6F7F1',
+                  color: '#0B7A56',
+                  fontSize: 14,
+                  fontWeight: 600,
+                }}
+              >
+                {c.ossPill}
+              </div>
+            </div>
+            <span
+              style={{
+                fontSize: 22,
+                fontWeight: 600,
+                color: '#5D2BFF',
+                letterSpacing: '-0.015em',
+              }}
+            >
+              ludy.vn
+            </span>
+          </div>
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <span style={{ fontSize: 76, fontWeight: 600, letterSpacing: '-0.02em', lineHeight: 1.1, maxWidth: 980 }}>{title}</span>
-        </div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 26, color: '#a9a9b6' }}>
-          <span style={{ maxWidth: 820 }}>{tagline}</span>
-          <span style={{ color: '#b9a6ff' }}>ludy.vn</span>
+
+        {/* Right column: floating studio product preview card */}
+        <div
+          style={{
+            width: 456,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <div
+            style={{
+              width: '100%',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 14,
+              backgroundColor: '#FFFFFF',
+              border: '1px solid #E4E4F0',
+              borderRadius: 22,
+              boxShadow: '0 24px 64px rgba(18, 18, 24, 0.08)',
+              padding: 22,
+            }}
+          >
+            {/* Card header */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                paddingBottom: 12,
+                borderBottom: '1px solid #EFEFF6',
+              }}
+            >
+              <span
+                style={{
+                  fontSize: 18,
+                  fontWeight: 600,
+                  color: '#121218',
+                  letterSpacing: '-0.01em',
+                }}
+              >
+                {c.workspaceName}
+              </span>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 7,
+                  padding: '5px 11px',
+                  borderRadius: 999,
+                  backgroundColor: '#ECFDF5',
+                  border: '1px solid #A7F3D0',
+                  color: '#0B7A56',
+                  fontSize: 13,
+                  fontWeight: 600,
+                }}
+              >
+                <div
+                  style={{
+                    width: 8,
+                    height: 8,
+                    borderRadius: 999,
+                    backgroundColor: '#0E9B6E',
+                    display: 'flex',
+                  }}
+                />
+                <span>{c.aiLive}</span>
+              </div>
+            </div>
+
+            {/* Center Vy tile */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 14,
+                padding: '14px 16px',
+                borderRadius: 14,
+                backgroundColor: '#F5F2FF',
+                border: '1px solid #D8CCFF',
+              }}
+            >
+              <div
+                style={{
+                  width: 44,
+                  height: 44,
+                  borderRadius: 12,
+                  backgroundColor: '#5D2BFF',
+                  color: '#FFFFFF',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: 18,
+                  fontWeight: 600,
+                }}
+              >
+                Vy
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <span
+                  style={{
+                    fontSize: 18,
+                    fontWeight: 600,
+                    color: '#121218',
+                  }}
+                >
+                  Vy
+                </span>
+                <span
+                  style={{
+                    fontSize: 14,
+                    fontWeight: 400,
+                    color: '#4B20D9',
+                  }}
+                >
+                  {c.vyRole}
+                </span>
+              </div>
+            </div>
+
+            {/* 3 compact coworker rows */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {c.coworkers.map((cw) => (
+                <div
+                  key={cw.code}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 12,
+                    padding: '10px 14px',
+                    borderRadius: 12,
+                    backgroundColor: '#FAFAFD',
+                    border: '1px solid #ECECF4',
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 34,
+                      height: 34,
+                      borderRadius: 10,
+                      backgroundColor: cw.color,
+                      color: '#FFFFFF',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontSize: 14,
+                      fontWeight: 600,
+                    }}
+                  >
+                    {cw.code}
+                  </div>
+                  <span
+                    style={{
+                      fontSize: 15,
+                      fontWeight: 600,
+                      color: '#252534',
+                    }}
+                  >
+                    {cw.role}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            {/* Bottom trust bar */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: '11px 14px',
+                borderRadius: 12,
+                backgroundColor: '#ECFDF5',
+                border: '1px solid #A7F3D0',
+                color: '#0B7A56',
+                fontSize: 13,
+                fontWeight: 600,
+              }}
+            >
+              {c.trustBar}
+            </div>
+          </div>
         </div>
       </div>
     ),
