@@ -162,13 +162,13 @@ describe('member-vy-ports glossary wiring (#4043, step 3b)', () => {
     const title = makeHarness({
       isRecorder: true,
       terms,
-      answer: JSON.stringify({ titles: ['Họp misa amis và crove', 'Kế hoạch crove tuần tới'] }),
+      answer: JSON.stringify({ titles: ['Họp misa amis và crove', 'Kế hoạch crove mới'] }),
     });
     const titleRes = await runMeetingTitle(title.deps, ORG_ID, RECORDER, MEETING_ID);
     expect(titleRes).toEqual({
       state: 'suggested',
       errorCode: null,
-      titles: ['Họp MISA AMIS và Crove', 'Kế hoạch Crove tuần tới'],
+      titles: ['Họp MISA AMIS và Crove', 'Kế hoạch Crove mới'],
       dropped: 0,
     });
     expect(title.queries.map((q) => q.name)).toContain('meetings.glossary.for_meeting');

@@ -4,7 +4,14 @@ import { Outlet, useLocation, useNavigate, useParams, useRouter, useRouterState 
 import { useTranslations } from 'use-intl';
 import { COWORKER_ROSTER } from '@ludy/kernel-contract';
 import { cn } from '@ludy/ui/lib/utils';
-import { NavDrawer, ShellNav, type SidebarMyWorkData, type SidebarNotesData, type SidebarProjectItem } from '../components/app-nav.tsx';
+import {
+  NavDrawer,
+  ShellNav,
+  type SidebarEngageData,
+  type SidebarMyWorkData,
+  type SidebarNotesData,
+  type SidebarProjectItem,
+} from '../components/app-nav.tsx';
 import { GlobalTopBar } from '../components/global-top-bar.tsx';
 import { PhoneHeader } from '../components/phone-header.tsx';
 import { CommandPalette, type PaletteEntry } from '../components/command-palette.tsx';
@@ -226,6 +233,22 @@ export function OrgLayout() {
           }
         : undefined,
     [notesOn, sidebarNotesQuery.data?.allCount, sidebarNotesQuery.data?.notebooks],
+  );
+  const sidebarEngageQuery = useQuery({
+    ...orpc.conversations.counts.queryOptions({ input: {} }),
+    enabled: socialOn && Boolean(org) && screenApp === 'engage',
+    staleTime: 30_000,
+    refetchInterval: pollEvery(live, 30_000, SAFETY_POLL_MS),
+  });
+  const sidebarEngage: SidebarEngageData | undefined = useMemo(
+    () =>
+      socialOn
+        ? {
+            newCount: sidebarEngageQuery.data?.new,
+            pendingCount: sidebarEngageQuery.data?.pending,
+          }
+        : undefined,
+    [socialOn, sidebarEngageQuery.data?.new, sidebarEngageQuery.data?.pending],
   );
   const fullBleed = isFullBleedWorkspacePath(pathname);
   const canQuickCapture = notesOn && me.isSuccess && Boolean(org) && roleHere !== 'viewer';
@@ -562,6 +585,7 @@ export function OrgLayout() {
       sidebarProjects={projectsOn ? sidebarProjects : undefined}
       sidebarMyWork={sidebarMyWork}
       sidebarNotes={sidebarNotes}
+      sidebarEngage={sidebarEngage}
       notesEnabled={notesOn}
       orgs={me.data?.orgs ?? []}
       email={me.data?.email}

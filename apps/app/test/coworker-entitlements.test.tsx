@@ -22,7 +22,7 @@ vi.mock('../src/lib/api.ts', async () => {
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
-        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')), retryOnMount: false });
         if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve({}) });
         if (prop === 'key') return () => path;
         return node([...path, prop]);
@@ -53,6 +53,24 @@ function render(coworkers: CoworkerEntitlementView[], opts: { enabled?: boolean;
 
 describe('turning a coworker on from the AI team screen (#7319)', () => {
   beforeEach(() => state.qc.clear());
+
+  it('says the list could not be read, with a retry, and offers no turn-on while it is unread', () => {
+    // The list query is the component's own (not the mocked orpc one), so an errored query would be read again on mount: this client does not.
+    state.qc.setDefaultOptions({ queries: { retryOnMount: false } });
+    state.qc.setQueryData(['me', 'get'], { orgs: [{ orgId: ORG, slug: 'demo', name: 'Demo', role: 'owner' }] });
+    state.qc.getQueryCache().build(state.qc, { queryKey: ['coworker-chat', 'coworkers', ORG] }).setState({ status: 'error', error: new Error('Không tải được'), fetchStatus: 'idle', data: undefined });
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={state.qc}>
+        <IntlProvider locale="vi" messages={catalog('vi')}>
+          <CoworkerEntitlements />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(html).toContain('data-testid="load-error"');
+    expect(html).toContain('data-testid="load-error-retry"');
+    expect(html).not.toContain('data-testid="coworker-entitlement-row"');
+    state.qc.setDefaultOptions({});
+  });
 
   it('shows one row per chat coworker (Vy, Ly, Dy, Uy, not Hy) with both fields, in both languages', () => {
     for (const locale of ['vi', 'en'] as const) {

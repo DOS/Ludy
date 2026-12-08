@@ -67,7 +67,7 @@ export interface MeetingTranslationInput {
 // What code found about a segment. A refusal keeps no text of the model (the original shows, with a fixed word); a warning keeps the text with a mark.
 export const TRANSLATION_STATES = ['ok', 'warn', 'refused'] as const;
 export type TranslationState = (typeof TRANSLATION_STATES)[number];
-export const TRANSLATION_CODES = ['MISSING', 'EMPTY', 'TOO_LONG', 'UNCHANGED', 'INVENTED_NUMBER', 'CONTACT_ADDED', 'NUMBER_DROPPED', 'NAME_ADDED', 'NEGATION_CHANGED'] as const;
+export const TRANSLATION_CODES = ['MISSING', 'EMPTY', 'TOO_LONG', 'UNCHANGED', 'INVENTED_NUMBER', 'CONTACT_ADDED', 'NUMBER_DROPPED', 'NAME_ADDED', 'NEGATION_CHANGED', 'DATE_CHANGED'] as const;
 export type TranslationCode = (typeof TRANSLATION_CODES)[number];
 export interface TranslatedSegment {
   key: string;
@@ -300,7 +300,7 @@ export function checkSegment(source: TranslationSegmentInput, answered: string |
   if (!cjk && negationFlipped(source.text, text)) return refuse('NEGATION_CHANGED');
   const codes: TranslationCode[] = [];
   if (original.some((token) => !held(token, translated, true))) codes.push('NUMBER_DROPPED');
-  if (!codes.includes('NUMBER_DROPPED') && datesOrWeekdaysDiffer(source.text, text)) codes.push('NUMBER_DROPPED'); // a date read in another order or another weekday (#7157): the same mark
+  if (!codes.includes('NUMBER_DROPPED') && datesOrWeekdaysDiffer(source.text, text)) codes.push('DATE_CHANGED'); // a date read in another order or another weekday (#7157): its own mark (#7167); NUMBER_DROPPED stays what rows stored before it say
   if (!cjk) {
     // Read as prose with the marks folded and the fixed list gated by the source (#7156): a sentence that opens with a given name, a place or day word the source never spoke of, and a name the model
     // spelled with other tone marks than the source all show the mark; a capitalised first word that is only a word does not.
