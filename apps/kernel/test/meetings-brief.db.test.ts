@@ -290,12 +290,13 @@ suite("Vy's brief before a meeting (#3543)", () => {
   ): Promise<string> {
     const entry = randomUUID();
     const voucher = randomUUID();
-    if (opts.fx) {
+    const fx = opts.fx;
+    if (fx) {
       await unguarded((c) =>
         c.query(
           `INSERT INTO ludy_finance.cash_voucher (org_id, id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, fx_settlements)
            VALUES ($1, $2, 'bank_debit', 1 + (SELECT count(*) FROM ludy_finance.cash_voucher WHERE org_id = $1), $3::date, '1121', $4, 'Tra tien nha cung cap bang ngoai te', $5::numeric, $6::jsonb)`,
-          [orgId, voucher, entryDate, partyId, amount, JSON.stringify([{ documentId: opts.fx.documentId, currency: 'USD', foreignAmount: opts.fx.foreignAmount, bookRate: '25000', settlementRate: '25000', bookVnd: amount, paidVnd: amount, fxDiffAccount: '515', fxDiffVnd: '0' }])],
+          [orgId, voucher, entryDate, partyId, amount, JSON.stringify([{ documentId: fx.documentId, currency: 'USD', foreignAmount: fx.foreignAmount, bookRate: '25000', settlementRate: '25000', bookVnd: amount, paidVnd: amount, fxDiffAccount: '515', fxDiffVnd: '0' }])],
         ),
       );
     }
@@ -305,7 +306,7 @@ suite("Vy's brief before a meeting (#3543)", () => {
         await c.query(
           `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
            VALUES ($1, $2, $3::date, 'Tra tien nha cung cap', $4, $5, $6)`,
-          [orgId, entry, entryDate, opts.fx ? 'finance.cash_voucher' : 'finance.journal_voucher', opts.fx ? voucher : randomUUID(), entityId],
+          [orgId, entry, entryDate, fx ? 'finance.cash_voucher' : 'finance.journal_voucher', fx ? voucher : randomUUID(), entityId],
         );
         await c.query(
           `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
