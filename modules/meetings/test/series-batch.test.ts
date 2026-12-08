@@ -144,9 +144,9 @@ describe('openItemsOfBatch (#6546)', () => {
     ]);
   });
 
-  // #7448: an accepted item whose task the caller cannot read (row security hides it: a private project they are not part of) has no status, and its task may be done, so it is not an open item. The readers
-  // that count, remind or feed a model leave it out; only the series card shows it, without a status and marked hidden.
-  it('leaves out an item whose task the caller cannot read, except for the series card, which marks it hidden with no status', async () => {
+  // #7448: an accepted item whose task the caller cannot read (row security hides it: a private project they are not part of) has no status. Every reader keeps listing it, as the digest and the weekly notice
+  // count it as open on purpose; only the series card asks for it to be marked hidden, with no status.
+  it('keeps listing an item whose task the caller cannot read, and marks it hidden only for the series card', async () => {
     const m = '00000000-0000-4000-8000-000000000004';
     const rows = [
       row(m, 'visible', { status: 'accepted', task_id: 't1', task_status: 'todo' }),
@@ -154,7 +154,7 @@ describe('openItemsOfBatch (#6546)', () => {
       row(m, 'suggested'),
     ];
     const open = (await openItemsOfBatch(makeFakeTrx(rows).trx, 'org-1', [m])).get(m) ?? [];
-    expect(open.map((i) => i.id)).toEqual(['visible', 'suggested']);
+    expect(open.map((i) => i.id)).toEqual(['visible', 'hidden', 'suggested']);
     expect(open.some((i) => 'taskHidden' in i)).toBe(false);
     const card = await seriesCardItemsOf(makeFakeTrx(rows).trx, 'org-1', m);
     expect(card.cut).toBe(false);

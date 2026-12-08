@@ -3,7 +3,7 @@
 // calendar cache, copied onto the meeting when the recorder links the two, see agenda.ts) or when the recorder says one follows the other (meetings.series.set). No guess from titles.
 //
 // meetings.series.open_items   what the caller may read of the PREVIOUS meeting of the series that is still open: its published items, the accepted ones with the live status of their
-//                              task (a done or cancelled task is not shown; one the caller cannot read has no status to show, so it is listed without one, marked `taskHidden`, and not counted as open anywhere, #7448),
+//                              task (a done or cancelled task is not shown; one the caller cannot read has no status to show, so the card lists it without one, marked `taskHidden`, #7448),
 //                              the ones nobody accepted as "chưa giao". The list stops at SERIES_ITEMS_MAX and `cut` says so. Nothing here is stored: it is a read. Row security shows the previous meeting
 //                              only to a caller who reads it, so a reader of the new meeting who did not read the old one gets nothing of it, not even its title.
 // meetings.series.set          the recorder's own click: this meeting follows an earlier one they also recorded, or (null) leaves its series.
@@ -44,9 +44,9 @@ interface OpenItemsRead {
 }
 
 // Published open items across a batch of meetings in one SQL round-trip, keyed by meeting id with identical ordering and per-meeting cap. An accepted item whose task the caller cannot read (row security hides
-// it, as for a private project they are not part of) has no status to show: its task may be done, so it is NOT an open item, and these readers leave it out (#7448). Only the series card asks for it with
-// `includeHidden`, to show it without a status and say so.
-async function readOpenItems(trx: Trx, orgId: string, meetingIds: readonly string[], includeHidden: boolean): Promise<OpenItemsRead> {
+// it, as for a private project they are not part of) has no status to show, and its task may be done. Every reader keeps listing it, as before (the digest and the weekly notice count it as open on purpose, and
+// a test pins that they agree); only the series card asks for it to be MARKED (`markHidden`), so it shows no status and says why instead of looking like an open task (#7448).
+async function readOpenItems(trx: Trx, orgId: string, meetingIds: readonly string[], markHidden: boolean): Promise<OpenItemsRead> {
   const uniqueIds = [...new Set(meetingIds)];
   const out = new Map<string, SeriesOpenItem[]>();
   const cut = new Set<string>();
@@ -81,9 +81,8 @@ async function readOpenItems(trx: Trx, orgId: string, meetingIds: readonly strin
     .execute();
   for (const r of rows) {
     if (!(r.task_status === null || r.task_status === undefined || (SERIES_TASK_STATUSES as readonly string[]).includes(r.task_status))) continue;
-    // A task the item points at and the caller cannot read: its status is unknown, and it must not be told as open.
+    // A task the item points at and the caller cannot read: its status is unknown.
     const hidden = r.task_id !== null && (r.task_status === null || r.task_status === undefined);
-    if (hidden && !includeHidden) continue;
     const list = out.get(r.meeting_id) ?? [];
     if (list.length >= SERIES_ITEMS_MAX) {
       cut.add(r.meeting_id);
@@ -103,7 +102,7 @@ async function readOpenItems(trx: Trx, orgId: string, meetingIds: readonly strin
       assigned: r.status === 'accepted',
       taskStatus: (r.task_status ?? null) as SeriesOpenItem['taskStatus'],
       due: r.task_due ? new Date(r.task_due).toISOString() : null,
-      ...(hidden ? { taskHidden: true } : {}),
+      ...(markHidden && hidden ? { taskHidden: true } : {}),
     });
     out.set(r.meeting_id, list);
   }
@@ -114,12 +113,12 @@ export async function openItemsOfBatch(trx: Trx, orgId: string, meetingIds: read
   return (await readOpenItems(trx, orgId, meetingIds, false)).items;
 }
 
-// A meeting's published items that are still open, with the live task of an accepted one read in the caller's own context. A task the caller may not read leaves the item out: it is not known to be open.
+// A meeting's published items that are still open, with the live task of an accepted one read in the caller's own context (a task the caller may not read has no visible status and stays listed).
 export async function openItemsOf(trx: Trx, orgId: string, meetingId: string): Promise<SeriesOpenItem[]> {
   return (await openItemsOfBatch(trx, orgId, [meetingId])).get(meetingId) ?? [];
 }
 
-// What the series card shows of a meeting: its open items, and the ones whose task the caller cannot read too (flagged `taskHidden`, no status), and whether the list was cut at SERIES_ITEMS_MAX.
+// What the series card shows of a meeting: its open items, the ones whose task the caller cannot read flagged `taskHidden` (no status, a muted line), and whether the list was cut at SERIES_ITEMS_MAX.
 export async function seriesCardItemsOf(trx: Trx, orgId: string, meetingId: string): Promise<{ items: SeriesOpenItem[]; cut: boolean }> {
   const read = await readOpenItems(trx, orgId, [meetingId], true);
   return { items: read.items.get(meetingId) ?? [], cut: read.cut.has(meetingId) };
