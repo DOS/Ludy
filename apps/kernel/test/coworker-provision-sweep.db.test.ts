@@ -152,6 +152,7 @@ suite('org provisioning sweep (#7278)', () => {
     failFor = {};
     await sqlAdmin(`DELETE FROM ludy_kernel.org_coworker_entitlement WHERE org_id = ANY($1::uuid[])`, [orgs]);
     await sqlAdmin(`DELETE FROM ludy_kernel.coworker_agent_end`);
+    await sqlAdmin(`DELETE FROM ludy_kernel.coworker_provision_retry`);
     // Only these orgs are young and active in a given test: the other orgs are put out of the window.
     for (const org of orgs) await age(org, 30);
     await sqlAdmin(`UPDATE ludy_kernel.tenant SET status = 'active' WHERE org_id = ANY($1::uuid[])`, [orgs]);
@@ -266,36 +267,77 @@ suite('org provisioning sweep (#7278)', () => {
     expect(calls.provision).toEqual(sorted);
   });
 
-  it('backs off a failing org (5 then 10 minutes) and the whole sweep after a gateway-wide answer', async () => {
+  const retry = async (org: string) =>
+    (await sqlAdmin<{ failures: number; later: boolean }>(`SELECT failures, next_attempt_at > now() AS later FROM ludy_kernel.coworker_provision_retry WHERE org_id = $1`, [org])).rows[0];
+  const retryDue = (org: string) => sqlAdmin(`UPDATE ludy_kernel.coworker_provision_retry SET next_attempt_at = now() - interval '1 minute' WHERE org_id = $1`, [org]);
+
+  it('keeps the wait of a failing org in the database (5 then 10 minutes), across a worker restart, and clears it on a success (#7659)', async () => {
+    const [a] = orgs as [string];
+    await age(a, 0);
+    failFor[a] = new ExternalAgentHttpError(400, 'bad request', { errorCode: 'invalid_request' });
+    expect(await pass()).toMatchObject({ failed: 1, stopped: false });
+    expect(calls.provision).toEqual([a]);
+    expect(await retry(a)).toEqual({ failures: 1, later: true });
+    // A fresh worker (a restart: no memory of the failure) still waits: the org is not listed.
+    expect(await sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port, backoff: createCoworkerProvisionBackoff() })).toMatchObject({ failed: 0 });
+    expect(calls.provision).toEqual([a]);
+    await retryDue(a);
+    expect(await pass()).toMatchObject({ failed: 1 });
+    expect(calls.provision).toEqual([a, a]);
+    expect(await retry(a)).toEqual({ failures: 2, later: true });
+    const minutes = Number((await sqlAdmin<{ m: string }>(`SELECT extract(epoch FROM next_attempt_at - now()) / 60 AS m FROM ludy_kernel.coworker_provision_retry WHERE org_id = $1`, [a])).rows[0]?.m);
+    expect(Math.round(minutes)).toBe(10);
+    failFor = {};
+    await retryDue(a);
+    expect(await pass()).toMatchObject({ provisioned: 1, failed: 0 });
+    expect(await retry(a)).toBeUndefined();
+  });
+
+  it('does not blame an org for a gateway-wide answer: the whole sweep waits, the org moves back in line without a counted failure, and a clean pass forgets the wait', async () => {
     const [a] = orgs as [string];
     await age(a, 0);
     const backoff = createCoworkerProvisionBackoff();
     let clock = 1_000_000;
     const run = () => sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port, backoff, now: () => clock });
-    failFor[a] = new ExternalAgentHttpError(400, 'bad request', { errorCode: 'invalid_request' });
-    expect(await run()).toMatchObject({ failed: 1, stopped: false });
-    expect(calls.provision).toEqual([a]);
-    clock += 4 * 60_000;
-    expect(await run()).toMatchObject({ failed: 0 });
-    expect(calls.provision).toEqual([a]);
-    clock += 2 * 60_000;
-    expect(await run()).toMatchObject({ failed: 1 });
-    expect(calls.provision).toEqual([a, a]);
-    expect(backoff.orgs.get(a)?.failures).toBe(2);
-    clock += 9 * 60_000;
-    expect(await run()).toMatchObject({ failed: 0 });
-    expect(calls.provision).toHaveLength(2);
-    // The gateway answers 503: the sweep waits 5 minutes, then asks again and, on a clean pass, forgets the wait.
-    clock += 2 * 60_000;
     failFor[a] = new ExternalAgentHttpError(503, 'unavailable', { errorCode: 'unavailable' });
     expect(await run()).toMatchObject({ failed: 1, stopped: true });
+    expect(await retry(a)).toEqual({ failures: 0, later: true });
     expect(await run()).toMatchObject({ waiting: true, failed: 0 });
-    expect(calls.provision).toHaveLength(3);
+    expect(calls.provision).toEqual([a]);
     clock += 5 * 60_000 + 1;
     failFor = {};
+    await retryDue(a);
     expect(await run()).toMatchObject({ provisioned: 1, stopped: false });
     expect(backoff.gateway).toEqual({ failures: 0, retryAt: 0 });
-    expect(backoff.orgs.has(a)).toBe(false);
+    expect(await retry(a)).toBeUndefined();
+  });
+
+  it('never lets a stuck org starve a ready one: the due list leaves the waiting org out, so a short list still reaches the ready org', async () => {
+    const [a, b] = [...orgs].sort() as [string, string, string, string];
+    await age(a, 0);
+    await age(b, 0);
+    await sql`SELECT ludy_kernel.coworker_provision_retry_fail(${a}::uuid, true)`.execute(workerDb);
+    const { rows } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_kernel.coworker_provision_due(7, 1)`.execute(workerDb);
+    expect(rows.map((r) => r.org_id)).toEqual([b]);
+  });
+
+  it('logs a live org that keeps failing as stuck once, after the sixth failed try, with no agent id', async () => {
+    const [a] = orgs as [string];
+    await age(a, 0);
+    failFor[a] = new ExternalAgentHttpError(400, 'bad request', { errorCode: 'invalid_request' });
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => void lines.push(args.map(String).join(' '));
+    try {
+      for (let i = 0; i < COWORKER_AGENT_END_STUCK_AFTER + 2; i += 1) {
+        await pass();
+        await retryDue(a);
+      }
+    } finally {
+      console.error = original;
+    }
+    expect(lines.filter((l) => l.includes('STUCK provision'))).toHaveLength(1);
+    expect((await retry(a))?.failures).toBe(COWORKER_AGENT_END_STUCK_AFTER + 2);
   });
 
   it('refuses the definer to the app login and the record command to a person', async () => {
@@ -305,6 +347,8 @@ suite('org provisioning sweep (#7278)', () => {
     await expect(sql`SELECT ludy_kernel.coworker_agent_end_clear(${a}::uuid, ${randomUUID()}::uuid)`.execute(appDb)).rejects.toThrow();
     await expect(sql`SELECT ludy_kernel.coworker_agent_end_fail(${a}::uuid, ${randomUUID()}::uuid)`.execute(appDb)).rejects.toThrow();
     await expect(sql`SELECT ludy_kernel.coworker_agent_end_defer(${a}::uuid, ${randomUUID()}::uuid)`.execute(appDb)).rejects.toThrow();
+    await expect(sql`SELECT ludy_kernel.coworker_provision_retry_fail(${a}::uuid, true)`.execute(appDb)).rejects.toThrow();
+    await expect(sql`SELECT ludy_kernel.coworker_provision_retry_clear(${a}::uuid)`.execute(appDb)).rejects.toThrow();
     await expect(
       appRuntime.execute('kernel.coworker.provision.record', { outcome: 'provisioned', externalAgentId: 'x' }, { actor: { type: 'user', userId: ownerOf[a] as string, aal: 'aal1' }, orgId: a }),
     ).rejects.toThrow();
