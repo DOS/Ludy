@@ -19,7 +19,7 @@ import { AiMeter } from '../components/ai-meter.tsx';
 import { CoworkerEntitlements } from '../components/coworker-entitlements.tsx';
 import { FormDialog, useLive } from '../components/form-dialog.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
-import { DataTable, Empty, ErrorText, Field, focusFirstInvalid, ListSkeleton, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, Field, focusFirstInvalid, ListSkeleton, LoadError, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import {
   EVERY_ENTITY,
@@ -32,7 +32,7 @@ import {
   defaultScope,
   deriveRoleKey,
   holderCandidates,
-  isBudgetAmount,
+  parseBudgetAmount,
   isEveryEntity,
   resolvePositionTitle,
   resolveTemplateTitle,
@@ -46,6 +46,7 @@ import {
 } from '../lib/agents.ts';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
+import { tidyMoneyInput } from '../lib/money-input.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 
 type Chart = Awaited<ReturnType<typeof orpc.chart.get.call>>;
@@ -717,7 +718,7 @@ export function AgentRow({ agent, templateTitle, perms }: { agent: Agent; templa
       </TableCell>
       <TableCell>
         {editable && !confirmRetire && (
-          <Button size="sm" disabled={!changed || !capValid || update.isPending || locked} onClick={() => (retiring ? setConfirmRetire(true) : send())}>
+          <Button size="sm" loading={update.isPending} disabled={!changed || !capValid || locked} onClick={() => (retiring ? setConfirmRetire(true) : send())}>
             {t('save')}
           </Button>
         )}
@@ -770,7 +771,7 @@ function Templates({ perms, entities, entitiesReady }: { perms: AgentPermissions
       {templates.isPending ? (
         <ListSkeleton rows={2} />
       ) : templates.error ? (
-        <ErrorText>{errorMessage(templates.error)}</ErrorText>
+        <LoadError error={templates.error} refetch={templates.refetch} isFetching={templates.isFetching} />
       ) : templates.data.length === 0 ? (
         <Empty title={t('noTemplates')} />
       ) : (
@@ -865,7 +866,7 @@ export function BudgetDialog({ agents, onClose }: { agents: Agent[]; onClose: ()
   const done = { onSuccess: onClose };
   const targets: Array<{ value: string; label: string }> =
     scope === 'org' ? [{ value: '*', label: t('scope.org') }] : scope === 'module' ? modules.map((m) => ({ value: m, label: moduleName(m) })) : agents.map((a) => ({ value: a.id, label: a.displayName }));
-  const amountOk = isBudgetAmount(limit);
+  const amountOk = parseBudgetAmount(limit) !== null;
   const warn = Number(warnPercent);
   const warnOk = Number.isInteger(warn) && warn >= 1 && warn <= 100;
   // Each error sits under its field, checked on leaving it and on submit (DESIGN.md §4.2, #2004); the server checks again.
@@ -894,7 +895,7 @@ export function BudgetDialog({ agents, onClose }: { agents: Agent[]; onClose: ()
           focusFirstInvalid(event.currentTarget);
           return;
         }
-        set.mutate({ scope, target: chosenTarget, monthlyLimit: limit.trim(), warnPercent: warn, hardStop, idempotencyKey: crypto.randomUUID() }, done);
+        set.mutate({ scope, target: chosenTarget, monthlyLimit: parseBudgetAmount(limit) ?? limit.trim(), warnPercent: warn, hardStop, idempotencyKey: crypto.randomUUID() }, done);
       }}
       outside={locked ? <Refusal error={set.error} variables={set.variables} retry={(v) => live.current && set.mutate(v, done)} reset={() => set.reset()} action={t('stepUpBudget')} className="text-xs text-destructive" /> : null}
     >
@@ -911,7 +912,11 @@ export function BudgetDialog({ agents, onClose }: { agents: Agent[]; onClose: ()
               setLimit(e.target.value);
               fields.edit('limit');
             }}
-            onBlur={(e) => fields.blur('limit', e.target.value)}
+            onBlur={(e) => {
+              // Written the Vietnamese way when it is an amount, as typed when it is not.
+              setLimit(tidyMoneyInput(e.target.value));
+              fields.blur('limit', e.target.value);
+            }}
           />
         )}
       </Field>
@@ -999,7 +1004,7 @@ export function AiUse({ agents }: { agents: Agent[] }) {
       {report.isPending ? (
         <TableSkeleton columns={4} rows={3} />
       ) : report.error ? (
-        <ErrorText>{errorMessage(report.error)}</ErrorText>
+        <LoadError error={report.error} refetch={report.refetch} isFetching={report.isFetching} />
       ) : (
         <>
           {!report.data.aiOn ? (
@@ -1062,7 +1067,7 @@ export function Budgets({ agents, perms }: { agents: Agent[]; perms: AgentPermis
       {budgets.isPending ? (
         <TableSkeleton columns={4} rows={3} />
       ) : budgets.error ? (
-        <ErrorText>{errorMessage(budgets.error)}</ErrorText>
+        <LoadError error={budgets.error} refetch={budgets.refetch} isFetching={budgets.isFetching} />
       ) : budgets.data.length === 0 ? (
         <Empty title={t('noBudgets')} />
       ) : (
@@ -1223,7 +1228,7 @@ export function AgentsPage() {
       {chart.isPending ? (
         <ListSkeleton />
       ) : chart.error ? (
-        <ErrorText>{errorMessage(chart.error)}</ErrorText>
+        <LoadError error={chart.error} refetch={chart.refetch} isFetching={chart.isFetching} />
       ) : (
         <>
           <KillSwitches switches={chart.data.killSwitches} agents={chart.data.agents} perms={perms} />

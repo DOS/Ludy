@@ -3,6 +3,7 @@
 import { z } from 'zod';
 import { COWORKER_BY_MODULE, COWORKER_ROSTER, todoDueInstant, type CoworkerKey } from '@ludy/kernel-contract';
 import type { Role } from './members.ts';
+import { parseMoneyInput } from './money-input.ts';
 import { readSearch, type Defined } from './search.ts';
 
 export interface ChartNode<P> {
@@ -107,6 +108,13 @@ export function agentPermissions(role: Role | null | undefined): AgentPermission
 // A non-negative amount with up to 6 decimals, the budget limit the server accepts.
 export function isBudgetAmount(value: string): boolean {
   return /^\d{1,12}(\.\d{1,6})?$/.test(value.trim());
+}
+
+// The budget limit as a person types it (DESIGN.md 4.2): the forms of a money amount ("5000000", "5.000.000", "5,000,000", "20,5") through parseMoneyInput, else a plain decimal with up to six
+// decimals as before. The canonical decimal string the server takes, or null when it is not an amount; never a JS number.
+export function parseBudgetAmount(value: string): string | null {
+  const canonical = parseMoneyInput(value) ?? value.trim();
+  return isBudgetAmount(canonical) ? canonical : null;
 }
 
 // Amounts in millionths, exactly (never a JS number for money).
