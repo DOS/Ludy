@@ -1119,14 +1119,15 @@ export const projectBoard = defineQuery({
       ? { ...project, goals: goalSummary.projectGoals }
       : project;
 
-    let goalFilterMode: 'none' | 'empty' | 'all' | 'milestones' = 'none';
+    let goalFilterMode: 'none' | 'empty' | 'all' | 'subset' = 'none';
     let goalMilestoneIds: string[] = [];
+    let goalTaskIds: string[] = [];
     if (input.goalId !== undefined) {
       if (!goalSummary.goalsEnabled) {
         goalFilterMode = 'empty';
       } else {
-        const { rows: goalLinkRows } = await sql<{ milestone_id: string | null }>`
-          SELECT l.milestone_id
+        const { rows: goalLinkRows } = await sql<{ milestone_id: string | null; task_id: string | null }>`
+          SELECT l.milestone_id, l.task_id
             FROM ludy_projects.project_goal_link l
             JOIN ludy_projects.project_goal g
               ON g.org_id = l.org_id
@@ -1136,12 +1137,15 @@ export const projectBoard = defineQuery({
              AND l.goal_id = ${input.goalId}::uuid`.execute(ctx.trx);
         if (goalLinkRows.length === 0) {
           goalFilterMode = 'empty';
-        } else if (goalLinkRows.some((gl) => gl.milestone_id === null)) {
+        } else if (goalLinkRows.some((gl) => gl.milestone_id === null && gl.task_id === null)) {
           goalFilterMode = 'all';
         } else {
-          goalFilterMode = 'milestones';
+          goalFilterMode = 'subset';
           goalMilestoneIds = Array.from(
             new Set(goalLinkRows.map((gl) => gl.milestone_id).filter((id): id is string => id !== null)),
+          );
+          goalTaskIds = Array.from(
+            new Set(goalLinkRows.map((gl) => gl.task_id).filter((id): id is string => id !== null)),
           );
         }
       }
@@ -1280,10 +1284,15 @@ export const projectBoard = defineQuery({
       taskQuery = taskQuery.where('pt.milestone_id', '=', input.milestoneId);
       countQuery = countQuery.where('pt.milestone_id', '=', input.milestoneId);
     }
-    if (goalFilterMode === 'milestones') {
-      const goalMsClause = sql<boolean>`pt.milestone_id = ANY(${goalMilestoneIds}::uuid[])`;
-      taskQuery = taskQuery.where(goalMsClause);
-      countQuery = countQuery.where(goalMsClause);
+    if (goalFilterMode === 'subset') {
+      const goalClause =
+        goalMilestoneIds.length > 0 && goalTaskIds.length > 0
+          ? sql<boolean>`(pt.milestone_id = ANY(${goalMilestoneIds}::uuid[]) OR pt.task_id = ANY(${goalTaskIds}::uuid[]))`
+          : goalMilestoneIds.length > 0
+            ? sql<boolean>`pt.milestone_id = ANY(${goalMilestoneIds}::uuid[])`
+            : sql<boolean>`pt.task_id = ANY(${goalTaskIds}::uuid[])`;
+      taskQuery = taskQuery.where(goalClause);
+      countQuery = countQuery.where(goalClause);
     }
     const filterLabelIds = [
       ...new Set([

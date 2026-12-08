@@ -34,6 +34,21 @@ describe('checkDigest', () => {
     expect(out.dropped).toBe(5);
   });
 
+  // #7307: the card's own period ("tuần này") is the page's word; every other number in words and day word needs a cited fact.
+  it('drops a number in words or a day word no cited fact says, and keeps the period the card itself names', () => {
+    const out = checkDigest(
+      answer([
+        { text: 'Báo giá cần gửi trong hai tuần tới.', cites: [2] },
+        { text: 'Báo giá phải gửi ngày mai.', cites: [2] },
+        { text: 'Hẹn khách ký hợp đồng vào thứ sáu.', cites: [3] },
+        { text: 'Tuần này đã chốt giá gói kế toán 15.000.000 đồng.', cites: [1] },
+      ]),
+      facts,
+    );
+    expect(out.sentences.map((s) => s.text)).toEqual(['Hẹn khách ký hợp đồng vào thứ sáu.', 'Tuần này đã chốt giá gói kế toán 15.000.000 đồng.']);
+    expect(out.dropped).toBe(2);
+  });
+
   it('keeps at most three sentences and counts the rest as dropped', () => {
     const many = [1, 2, 3, 1, 2].map((n, i) => ({ text: `Câu số ${['một', 'hai', 'ba', 'bốn', 'năm'][i]} nói về điều đã nêu.`, cites: [n] }));
     const out = checkDigest(answer(many), facts);
@@ -44,6 +59,28 @@ describe('checkDigest', () => {
   it('refuses an answer that is not the expected object, and says nothing of an empty one', () => {
     for (const raw of ['not json', '{"other": []}', '[]', '']) expect(() => checkDigest(raw, facts), raw).toThrow(DigestError);
     expect(checkDigest(answer([]), facts)).toEqual({ sentences: [], dropped: 0 });
+  });
+
+  it('drops swapped package amounts across two cited decisions and keeps the matching pair (#7308)', () => {
+    const decisionFacts = [
+      { text: 'Chốt giá gói kế toán 15.000.000 đồng' },
+      { text: 'Chốt giá gói nhân sự 40.000.000 đồng' },
+    ];
+    expect(
+      checkDigest(
+        answer([{ text: 'Tuần này đã chốt giá gói kế toán 40.000.000 đồng.', cites: [1, 2] }]),
+        decisionFacts,
+      ),
+    ).toEqual({ sentences: [], dropped: 1 });
+    expect(
+      checkDigest(
+        answer([{ text: 'Tuần này đã chốt giá gói kế toán 15.000.000 đồng.', cites: [1, 2] }]),
+        decisionFacts,
+      ),
+    ).toEqual({
+      sentences: [{ text: 'Tuần này đã chốt giá gói kế toán 15.000.000 đồng.', cites: [1, 2] }],
+      dropped: 0,
+    });
   });
 });
 

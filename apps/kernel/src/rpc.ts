@@ -40,7 +40,7 @@ import {
   type GithubLinkPrepareResult,
   type GithubTaskLinkView,
 } from '@ludy/kernel-contract';
-import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
@@ -257,6 +257,7 @@ import { einvoiceRateAi, explainCorrectionRate } from './einvoice-rate-ai.ts';
 import { explainSurplus, stockSurplusAi } from './stock-surplus-ai.ts';
 import { explainStockCosting, stockCostingAi } from './stock-costing-ai.ts';
 import { stockTransferAi, suggestStockTransferWithLy } from './stock-transfer-ai.ts';
+import { stockExpiryAi, summarizeStockExpiryWithLy } from './stock-expiry-ai.ts';
 import { einvoiceReasonAi, suggestCorrectionReason } from './einvoice-reason-ai.ts';
 import { crmFollowupAi, draftCrmFollowup } from './crm-followup-ai.ts';
 import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
@@ -281,6 +282,7 @@ import {
   compareSignPdfVersions,
   draftSignCommentReply,
   draftEnvelopePostSealSummary,
+  checkSignIntake,
   draftSignInviteMessage,
   evaluateEnvelopePlaybook,
   generateSignApprovalBrief,
@@ -296,7 +298,7 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
@@ -1158,6 +1160,10 @@ export function createRpcHandler(
   );
   const stockTransferCoworker = stockTransferAi(
     conversationReader?.stockTransferSuggest ? { stockTransferSuggest: conversationReader.stockTransferSuggest.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
+  const stockExpiryCoworker = stockExpiryAi(
+    conversationReader?.stockExpiryAlert ? { stockExpiryAlert: conversationReader.stockExpiryAlert.bind(conversationReader) } : null,
     suggestionBudget(),
   );
 
@@ -2786,6 +2792,8 @@ export function createRpcHandler(
               ),
             ),
           ),
+          chatStatus: os.hr.payroll.payslips.chatStatus.handler(hrQuery('hr.payslip.chat_status')),
+          chatNotify: os.hr.payroll.payslips.chatNotify.handler(hrCommand('hr.payslip.chat_notify')),
         },
       },
       policies: {
@@ -3546,7 +3554,9 @@ export function createRpcHandler(
       // The recorder's Vy suggesting a title from the transcript (#3947): `status` feeds the button, `suggest` runs the recorder's own Vy once and returns up to three checked candidates to the browser; nothing
       // is stored. The pick is `rename`. See member-vy-ports.ts.
       title: {
-        status: os.meetings.title.status.handler(meetingsQuery('meetings.title.status')),
+        status: os.meetings.title.status.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => titleStatusOf({ runtime, model: summaryModel, meter: aiMeter ?? (() => null) }, orgId, actor, input.meetingId)),
+        ),
         suggest: os.meetings.title.suggest.handler(({ context, input }) =>
           inMeetings(context, (orgId, actor) => runMeetingTitle({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
         ),
@@ -3615,7 +3625,9 @@ export function createRpcHandler(
       // "Viết thành quy trình" (#5888): `status` feeds the button, `propose` runs the recorder's own Vy once, stores the checked proposal in the run's private result and returns it, with the run's id, to the browser.
       // `save` is the recorder's second click and takes the run only: the stored proposal is read, refused if the transcript changed since, and one private note linked to the meeting is written. See member-vy-ports.ts.
       procedure: {
-        status: os.meetings.procedure.status.handler(meetingsQuery('meetings.procedure.status')),
+        status: os.meetings.procedure.status.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => procedureStatusOf({ runtime, model: summaryModel, meter: aiMeter ?? (() => null) }, orgId, actor, input.meetingId)),
+        ),
         propose: os.meetings.procedure.propose.handler(({ context, input }) =>
           inMeetings(context, (orgId, actor) => runMeetingProcedure({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
         ),
@@ -3694,7 +3706,9 @@ export function createRpcHandler(
         remove: os.meetings.label.remove.handler(meetingsCommand('meetings.label.remove')),
         // The recorder's Vy suggesting up to three labels (#5010): `suggestStatus` feeds the button, `suggest` runs the recorder's own Vy once over the title and the labels the recorder already reads and returns the checked
         // suggestions to the browser; nothing is stored. The pick is `add`. See member-vy-ports.ts.
-        suggestStatus: os.meetings.label.suggestStatus.handler(meetingsQuery('meetings.label.suggest_status')),
+        suggestStatus: os.meetings.label.suggestStatus.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => labelSuggestStatusOf({ runtime, model: summaryModel, meter: aiMeter ?? (() => null) }, orgId, actor, input.meetingId)),
+        ),
         suggest: os.meetings.label.suggest.handler(({ context, input }) =>
           inMeetings(context, (orgId, actor) => runMeetingLabelSuggest({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
         ),
@@ -6665,6 +6679,12 @@ export function createRpcHandler(
       },
       moves: {
         list: os.stock.moves.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock_move.list', input, { actor, orgId }))),
+        record: os.stock.moves.record.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => {
+            const { idempotencyKey, ...rest } = input;
+            return runtime.execute('finance.stock_move.record', rest, { actor, orgId, idempotencyKey });
+          }),
+        ),
         reverse: os.stock.moves.reverse.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_move.reverse', input, { actor, orgId }))),
         return: os.stock.moves.return.handler(({ context, input }) =>
           inFinance(context, (orgId, actor) => {
@@ -6729,6 +6749,26 @@ export function createRpcHandler(
           inFinance(context, async (orgId, actor) => {
             const source = await runtime.query<StockTransferSuggestSource>('finance.stock_transfer.suggest_source', input ?? {}, { actor, orgId });
             return suggestStockTransferWithLy(stockTransferCoworker, orgId, actor.userId, source, input?.lang ?? 'vi');
+          }),
+        ),
+      },
+      lots: {
+        list: os.stock.lots.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock_lot.list', input ?? {}, { actor, orgId }))),
+        save: os.stock.lots.save.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_lot.save', input, { actor, orgId }))),
+        fefoPlan: os.stock.lots.fefoPlan.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock_lot.fefo_plan', input, { actor, orgId }))),
+        expiring: os.stock.lots.expiring.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock_lot.expiring', input ?? {}, { actor, orgId }))),
+        expiryAlert: os.stock.lots.expiryAlert.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            const source = await runtime.query<StockLotExpiringResult>(
+              'finance.stock_lot.expiring',
+              {
+                ...(input?.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+                ...(input?.warehouseId ? { warehouseId: input.warehouseId } : {}),
+                ...(input?.warnDays ? { warnDays: input.warnDays } : {}),
+              },
+              { actor, orgId },
+            );
+            return summarizeStockExpiryWithLy(stockExpiryCoworker, orgId, actor.userId, source, input?.lang ?? 'vi');
           }),
         ),
       },
@@ -7989,6 +8029,8 @@ export function createRpcHandler(
         delete: os.projects.goal.delete.handler(projectsCommand('projects.goal.delete')),
         link: os.projects.goal.link.handler(projectsCommand('projects.goal.link')),
         unlink: os.projects.goal.unlink.handler(projectsCommand('projects.goal.unlink')),
+        checkin: os.projects.goal.checkin.handler(projectsCommand('projects.goal.checkin')),
+        checkins: os.projects.goal.checkins.handler(projectsQuery('projects.goal.checkins')),
       },
       milestones: {
         list: os.projects.milestones.list.handler(projectsQuery('projects.milestone.list')),
@@ -9270,6 +9312,19 @@ export function createRpcHandler(
         draft_invite: os.sign.ai.draft_invite.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             draftSignInviteMessage({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
+        intake_check: os.sign.ai.intake_check.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            checkSignIntake({
               ai: signCoworker,
               runtime,
               orgId,

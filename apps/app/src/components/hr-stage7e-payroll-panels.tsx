@@ -4,6 +4,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type {
+  HrPayslipChatNotifyResult,
   HrPayslipPublishResult,
   HrPayslipReceiptStatus,
   HrPayslipReceiptView,
@@ -18,12 +19,13 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
-import { DataTable, Empty, ErrorText, TableSkeleton } from './ui.tsx';
+import { DataTable, Empty, ErrorText, Notice, TableSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
+const PUBLISHED_PAY_RUN_STATUSES = new Set(['approved', 'paid', 'closed']);
 
 function receiptBadgeVariant(status: HrPayslipReceiptStatus): 'default' | 'secondary' | 'outline' | 'destructive' | 'warning' {
   if (status === 'confirmed') return 'default';
@@ -36,11 +38,21 @@ function policyBadgeVariant(status: HrPolicyAckStatus): 'default' | 'secondary' 
   return status === 'acknowledged' ? 'default' : 'secondary';
 }
 
-export function HrPayslipPublishPanel({ runId }: { runId: string }) {
+export function HrPayslipPublishPanel({
+  runId,
+  runStatus = 'approved',
+  canManage = true,
+}: {
+  runId: string;
+  runStatus?: string;
+  canManage?: boolean;
+}) {
   const t = useTranslations('hrPayroll');
   const f = useFormat();
   const [resolutionNotes, setResolutionNotes] = useState<Record<string, string>>({});
   const [lastPublish, setLastPublish] = useState<HrPayslipPublishResult | null>(null);
+  const [lastChatNotify, setLastChatNotify] = useState<HrPayslipChatNotifyResult | null>(null);
+  const canNotifyChat = PUBLISHED_PAY_RUN_STATUSES.has(runStatus);
 
   const receiptsQ = useQuery({
     ...orpc.hr.payroll.payslips.receipts.queryOptions({ input: { runId } }),
@@ -48,10 +60,25 @@ export function HrPayslipPublishPanel({ runId }: { runId: string }) {
     gcTime: 0,
   });
 
+  const chatStatusQ = useQuery({
+    ...orpc.hr.payroll.payslips.chatStatus.queryOptions({ input: { runId } }),
+    ...ONCE,
+    gcTime: 0,
+    enabled: canManage,
+  });
+
   const publishMut = useMutation({
     mutationFn: () => client.hr.payroll.payslips.publish({ runId }),
     onSuccess: async (res) => {
       setLastPublish(res);
+      await queryClient.invalidateQueries({ queryKey: orpc.hr.payroll.payslips.key() });
+    },
+  });
+
+  const chatNotifyMut = useMutation({
+    mutationFn: () => client.hr.payroll.payslips.chatNotify({ runId }),
+    onSuccess: async (res) => {
+      setLastChatNotify(res);
       await queryClient.invalidateQueries({ queryKey: orpc.hr.payroll.payslips.key() });
     },
   });
@@ -74,18 +101,52 @@ export function HrPayslipPublishPanel({ runId }: { runId: string }) {
           <h3 className="text-base font-medium text-foreground">{t('stage7e.publishTitle')}</h3>
           <p className="mt-1 text-xs text-subtle-foreground">{t('stage7e.publishHint')}</p>
         </div>
-        <Button
-          type="button"
-          className={PHONE_TARGET}
-          loading={publishMut.isPending}
-          onClick={() => publishMut.mutate()}
-          data-testid="hr-payslips-publish-btn"
-        >
-          {t('stage7e.publishBtn')}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            className={PHONE_TARGET}
+            loading={publishMut.isPending}
+            onClick={() => publishMut.mutate()}
+            data-testid="hr-payslips-publish-btn"
+          >
+            {t('stage7e.publishBtn')}
+          </Button>
+          {canManage && (
+            <Button
+              type="button"
+              variant="outline"
+              className={PHONE_TARGET}
+              loading={chatNotifyMut.isPending}
+              disabled={!canNotifyChat || chatNotifyMut.isPending}
+              onClick={() => chatNotifyMut.mutate()}
+              data-testid="hr-payslips-chat-notify-btn"
+            >
+              {t('stage7e.chatNotifyBtn')}
+            </Button>
+          )}
+        </div>
       </div>
 
+      {canManage && (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="hr-payslips-chat-notify-meta">
+          <Badge variant="outline" data-testid="hr-payslips-chat-pdpl-badge">
+            {t('stage7e.chatNotifyPdplBadge')}
+          </Badge>
+          {chatStatusQ.data && (
+            <Badge variant="secondary" data-testid="hr-payslips-chat-ready-badge">
+              {t('stage7e.chatNotifyReadyBadge', {
+                optedIn: String(chatStatusQ.data.optedInCount),
+                eligible: String(chatStatusQ.data.eligibleEmployeesCount),
+                notified: String(chatStatusQ.data.notifiedCount),
+              })}
+            </Badge>
+          )}
+          <span>{t('stage7e.chatNotifyPdplNote')}</span>
+        </div>
+      )}
+
       {publishMut.error && <ErrorText>{errorMessage(publishMut.error)}</ErrorText>}
+      {chatNotifyMut.error && <ErrorText>{errorMessage(chatNotifyMut.error)}</ErrorText>}
       {resolveMut.error && <ErrorText>{errorMessage(resolveMut.error)}</ErrorText>}
       {lastPublish && (
         <p className="text-xs text-foreground" data-testid="hr-payslips-publish-summary">
@@ -94,6 +155,19 @@ export function HrPayslipPublishPanel({ runId }: { runId: string }) {
             existing: String(lastPublish.alreadyPublishedCount),
           })}
         </p>
+      )}
+      {lastChatNotify && (
+        <div data-testid="hr-payslips-chat-notify-result">
+          <Notice>
+            {lastChatNotify.enabledTelegramChannelsCount === 0
+              ? t('stage7e.chatNotifyNoChannel')
+              : t('stage7e.chatNotifyDone', {
+                  queued: String(lastChatNotify.queuedCount),
+                  deduped: String(lastChatNotify.deduplicatedCount),
+                  skipped: String(lastChatNotify.skippedNoOptInCount),
+                })}
+          </Notice>
+        </div>
       )}
 
       {receiptsQ.isPending ? (

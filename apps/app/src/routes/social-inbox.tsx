@@ -6,12 +6,13 @@ import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useRef, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { AutoDraftControl, SavedRepliesPanel, useAutoDraftState, useSavedRepliesState } from '../components/conversation-drafts.tsx';
 import { EmailAddressCard } from '../components/conversation-email-address.tsx';
 import { useMe } from '../components/conversation-inbox.tsx';
 import { AvailabilityControl, InboxScreen } from '../components/conversation-inbox-screen.tsx';
-import { PageHeader } from '../components/ui.tsx';
+import { ScreenTitle } from '../components/ui.tsx';
 import { getConfig } from '../lib/auth.ts';
 import { parseConversationInboxSearch, type InboxSearch } from '../lib/conversation-inbox.ts';
 import { withSearch } from '../lib/search.ts';
@@ -35,30 +36,33 @@ export function SocialInboxPage() {
   };
   return (
     // On a phone the open conversation takes the whole screen: the heading and the status line give way to it (the screen marks `data-reading`).
-    <div className="max-xl:[&:has([data-reading=true])_[data-inbox-intro]]:hidden">
-      <div data-inbox-intro>
-        <PageHeader
-          title={t('pageTitle')}
-          subtitle={t('pageSubtitle')}
-          actions={
-            <div className="flex flex-wrap items-center gap-2">
-              <AvailabilityControl paused={settingsOpen} />
-              <Button
-                ref={settingsTriggerRef}
-                type="button"
-                variant="outline"
-                aria-haspopup="dialog"
-                aria-expanded={settingsOpen}
-                onClick={() => setSettingsOpen(true)}
-                className="max-md:min-h-11 pointer-coarse:min-h-11"
-                data-testid="inbox-settings-trigger"
-              >
-                {t('settingsTrigger')}
-              </Button>
-            </div>
-          }
-        />
-      </div>
+    <div className="flex flex-col xl:h-[max(34rem,calc(100dvh-3.5rem))] max-xl:[&:has([data-reading=true])_[data-inbox-intro]]:hidden">
+      <ScreenTitle name={t('pageTitle')} />
+      <header
+        data-inbox-intro
+        className="flex min-h-13 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-background px-4 py-2"
+      >
+        <div className="flex min-w-0 items-center gap-2.5">
+          <h1 className="truncate text-base font-semibold tracking-tight text-foreground">{t('pageTitle')}</h1>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <AvailabilityControl paused={settingsOpen} />
+          <Button
+            ref={settingsTriggerRef}
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-haspopup="dialog"
+            aria-expanded={settingsOpen}
+            onClick={() => setSettingsOpen(true)}
+            className="max-md:min-h-11 pointer-coarse:min-h-11"
+            data-testid="inbox-settings-trigger"
+          >
+            <NavIcon name="settings" className="mr-1.5 size-3.5" />
+            {t('settingsTrigger')}
+          </Button>
+        </div>
+      </header>
       <InboxScreen
         search={search}
         covered={settingsOpen}

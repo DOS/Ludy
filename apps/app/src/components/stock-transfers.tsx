@@ -96,7 +96,15 @@ function TransferSlipPanel({ transfer, onClose }: { transfer: StockTransfer; onC
             <TableRow key={line.id}>
               <TableCell className={NUM}>{line.lineNo}</TableCell>
               <TableCell>{line.code}</TableCell>
-              <TableCell>{line.name}</TableCell>
+              <TableCell>
+                {line.name}
+                {line.lotCode && (
+                  <span className="ml-2 font-mono text-xs text-subtle-foreground">
+                    [{line.lotCode}
+                    {line.expiryDate ? ` / ${f.date(line.expiryDate)}` : ''}]
+                  </span>
+                )}
+              </TableCell>
               <TableCell>{line.unit}</TableCell>
               <TableCell className={NUM}>{line.quantity}</TableCell>
             </TableRow>
@@ -135,6 +143,7 @@ function TransferSlipPanel({ transfer, onClose }: { transfer: StockTransfer; onC
 interface DraftLineRow {
   key: string;
   itemId: string;
+  lotId: string;
   quantity: string;
 }
 
@@ -154,6 +163,7 @@ export function StockTransfersSection({
   canReverse: boolean;
 }) {
   const t = useTranslations('stock.transfers');
+  const tl = useTranslations('stock.lots');
   const locale = useLocale();
   const f = useFormat();
 
@@ -185,8 +195,34 @@ export function StockTransfersSection({
   const [toWarehouseId, setToWarehouseId] = useState(() => persistedWarehouses[1]?.id ?? '');
   const [note, setNote] = useState('');
   const [lines, setLines] = useState<DraftLineRow[]>(() => [
-    { key: 'line-1', itemId: activeItems[0]?.id ?? '', quantity: '' },
+    { key: 'line-1', itemId: activeItems[0]?.id ?? '', lotId: '', quantity: '' },
   ]);
+
+  const hasTrackedItems = activeItems.some((i) => i.trackLots);
+  const effectiveFromForLots = fromWarehouseId || persistedWarehouses[0]?.id || '';
+  const sourceLots = useQuery({
+    ...orpc.stock.lots.list.queryOptions({
+      input: {
+        ...(legalEntityId ? { legalEntityId } : {}),
+        ...(effectiveFromForLots ? { warehouseId: effectiveFromForLots } : {}),
+        onlyPositive: true,
+      },
+    }),
+    enabled: enabled && creating && hasTrackedItems,
+  });
+
+  const fefoLinePick = useMutation({
+    mutationFn: (v: { key: string; itemId: string; quantity: string; warehouseId: string }) =>
+      client.stock.lots
+        .fefoPlan({ itemId: v.itemId, quantity: v.quantity, warehouseId: v.warehouseId })
+        .then((plan) => ({ key: v.key, plan })),
+    onSuccess: ({ key, plan }) => {
+      const first = plan.allocations[0];
+      if (first) {
+        setLines((prev) => prev.map((r) => (r.key === key ? { ...r, lotId: first.lotId } : r)));
+      }
+    },
+  });
 
   const [printing, setPrinting] = useState<StockTransfer | null>(null);
   const [reversingId, setReversingId] = useState<string | null>(null);
@@ -200,13 +236,13 @@ export function StockTransfersSection({
       fromWarehouseId: string;
       toWarehouseId: string;
       note?: string;
-      lines: Array<{ itemId: string; quantity: string }>;
+      lines: Array<{ itemId: string; quantity: string; lotId?: string | null }>;
     }) => client.stock.transfers.create(payload),
     onSuccess: async () => {
       setCreating(false);
       setTransferNo('');
       setNote('');
-      setLines([{ key: `line-${Date.now()}`, itemId: activeItems[0]?.id ?? '', quantity: '' }]);
+      setLines([{ key: `line-${Date.now()}`, itemId: activeItems[0]?.id ?? '', lotId: '', quantity: '' }]);
       await refreshStock();
     },
   });
@@ -238,7 +274,7 @@ export function StockTransfersSection({
     setTransferDate(vietnamToday());
     setTransferNo('');
     setNote('');
-    setLines([{ key: `line-${Date.now()}`, itemId: activeItems[0]?.id ?? '', quantity: '' }]);
+    setLines([{ key: `line-${Date.now()}`, itemId: activeItems[0]?.id ?? '', lotId: '', quantity: '' }]);
     setCreating(true);
   };
 
@@ -255,7 +291,7 @@ export function StockTransfersSection({
   const effectiveFrom = fromWarehouseId || persistedWarehouses[0]?.id || '';
   const effectiveTo = toWarehouseId || persistedWarehouses[1]?.id || '';
   const validLines = lines.filter((l) => l.itemId !== '' && isPositiveQty(l.quantity));
-  const distinctItems = new Set(validLines.map((l) => l.itemId));
+  const distinctItems = new Set(validLines.map((l) => `${l.itemId}:${l.lotId}`));
   const formReady =
     effectiveFrom !== '' &&
     effectiveTo !== '' &&
@@ -409,54 +445,101 @@ export function StockTransfersSection({
           </div>
 
           <div className="mt-4 space-y-2">
-            {lines.map((line, index) => (
-              <div key={line.key} className="grid items-end gap-2 sm:grid-cols-[1fr_10rem_auto]">
-                <div className="space-y-1">
-                  <Label htmlFor={`stock-transfer-item-${index}`}>{t('item')}</Label>
-                  <NativeSelect
-                    id={`stock-transfer-item-${index}`}
-                    className="min-h-11"
-                    value={line.itemId}
-                    onChange={(e) =>
-                      setLines((prev) => prev.map((r) => (r.key === line.key ? { ...r, itemId: e.target.value } : r)))
-                    }
-                  >
-                    {activeItems.map((item) => (
-                      <NativeSelectOption key={item.id} value={item.id}>
-                        {item.code} - {item.name} ({item.unit})
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
+            {lines.map((line, index) => {
+              const selectedItem = activeItems.find((i) => i.id === line.itemId);
+              const isTracked = selectedItem?.trackLots === true;
+              const itemLots = isTracked ? (sourceLots.data ?? []).filter((l) => l.itemId === line.itemId) : [];
+              return (
+                <div key={line.key} className="space-y-2 rounded-md border border-border/60 p-2">
+                  <div className="grid items-end gap-2 sm:grid-cols-[1fr_10rem_auto]">
+                    <div className="space-y-1">
+                      <Label htmlFor={`stock-transfer-item-${index}`}>{t('item')}</Label>
+                      <NativeSelect
+                        id={`stock-transfer-item-${index}`}
+                        className="min-h-11"
+                        value={line.itemId}
+                        onChange={(e) =>
+                          setLines((prev) => prev.map((r) => (r.key === line.key ? { ...r, itemId: e.target.value, lotId: '' } : r)))
+                        }
+                      >
+                        {activeItems.map((item) => (
+                          <NativeSelectOption key={item.id} value={item.id}>
+                            {item.code} - {item.name} ({item.unit})
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor={`stock-transfer-qty-${index}`}>{t('quantity')}</Label>
+                      <Input
+                        id={`stock-transfer-qty-${index}`}
+                        className="min-h-11"
+                        inputMode="decimal"
+                        value={line.quantity}
+                        onChange={(e) =>
+                          setLines((prev) => prev.map((r) => (r.key === line.key ? { ...r, quantity: e.target.value } : r)))
+                        }
+                      />
+                    </div>
+                    <Button
+                      className="min-h-11"
+                      variant="ghost"
+                      size="sm"
+                      disabled={lines.length <= 1}
+                      onClick={() => setLines((prev) => prev.filter((r) => r.key !== line.key))}
+                    >
+                      {t('removeLine')}
+                    </Button>
+                  </div>
+                  {isTracked && (
+                    <div className="flex flex-wrap items-end gap-2">
+                      <div className="min-w-[14rem] flex-1 space-y-1">
+                        <Label htmlFor={`stock-transfer-lot-${index}`}>{tl('lotSelect')}</Label>
+                        <NativeSelect
+                          id={`stock-transfer-lot-${index}`}
+                          className="min-h-11"
+                          value={line.lotId}
+                          onChange={(e) =>
+                            setLines((prev) => prev.map((r) => (r.key === line.key ? { ...r, lotId: e.target.value } : r)))
+                          }
+                        >
+                          <NativeSelectOption value="">{tl('lotSelectPlaceholder')}</NativeSelectOption>
+                          {itemLots.map((lot) => (
+                            <NativeSelectOption key={lot.id} value={lot.id}>
+                              {lot.lotCode} ({lot.onHand} {lot.unit}
+                              {lot.expiryDate ? `, ${f.date(lot.expiryDate)}` : ''})
+                            </NativeSelectOption>
+                          ))}
+                        </NativeSelect>
+                      </div>
+                      <Button
+                        className="min-h-11"
+                        variant="outline"
+                        size="sm"
+                        loading={fefoLinePick.isPending}
+                        disabled={!isPositiveQty(line.quantity) || !effectiveFrom}
+                        onClick={() =>
+                          fefoLinePick.mutate({
+                            key: line.key,
+                            itemId: line.itemId,
+                            quantity: line.quantity.trim(),
+                            warehouseId: effectiveFrom,
+                          })
+                        }
+                      >
+                        {tl('fefoButton')}
+                      </Button>
+                    </div>
+                  )}
                 </div>
-                <div className="space-y-1">
-                  <Label htmlFor={`stock-transfer-qty-${index}`}>{t('quantity')}</Label>
-                  <Input
-                    id={`stock-transfer-qty-${index}`}
-                    className="min-h-11"
-                    inputMode="decimal"
-                    value={line.quantity}
-                    onChange={(e) =>
-                      setLines((prev) => prev.map((r) => (r.key === line.key ? { ...r, quantity: e.target.value } : r)))
-                    }
-                  />
-                </div>
-                <Button
-                  className="min-h-11"
-                  variant="ghost"
-                  size="sm"
-                  disabled={lines.length <= 1}
-                  onClick={() => setLines((prev) => prev.filter((r) => r.key !== line.key))}
-                >
-                  {t('removeLine')}
-                </Button>
-              </div>
-            ))}
+              );
+            })}
             <Button
               className="min-h-11"
               variant="ghost"
               size="sm"
               onClick={() =>
-                setLines((prev) => [...prev, { key: `line-${Date.now()}-${prev.length}`, itemId: activeItems[0]?.id ?? '', quantity: '' }])
+                setLines((prev) => [...prev, { key: `line-${Date.now()}-${prev.length}`, itemId: activeItems[0]?.id ?? '', lotId: '', quantity: '' }])
               }
             >
               {t('addLine')}
@@ -484,7 +567,11 @@ export function StockTransfersSection({
                   fromWarehouseId: effectiveFrom,
                   toWarehouseId: effectiveTo,
                   ...(note.trim() ? { note: note.trim() } : {}),
-                  lines: validLines.map((l) => ({ itemId: l.itemId, quantity: l.quantity.trim() })),
+                  lines: validLines.map((l) => ({
+                    itemId: l.itemId,
+                    quantity: l.quantity.trim(),
+                    ...(l.lotId ? { lotId: l.lotId } : {}),
+                  })),
                 });
               }}
               data-testid="stock-transfer-save"

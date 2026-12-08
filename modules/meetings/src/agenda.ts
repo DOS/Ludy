@@ -45,6 +45,7 @@ const DAY_MS = 86_400_000;
 
 interface AgendaRow {
   id: string;
+  external_id: string;
   title: string;
   starts_at: Date;
   ends_at: Date;
@@ -70,7 +71,7 @@ function agendaOf(trx: Trx, orgId: string, userId: string) {
   return trx
     .selectFrom('ludy_meetings.calendar_agenda as a')
     .innerJoin('ludy_kernel.calendar_connection as c', (join) => join.onRef('c.org_id', '=', 'a.org_id').onRef('c.id', '=', 'a.connection_id'))
-    .select(['a.id', 'a.title', 'a.starts_at', 'a.ends_at', 'a.time_zone', 'a.join_url', 'a.invitee_count', 'a.meeting_id', 'a.series_id'])
+    .select(['a.id', 'a.external_id', 'a.title', 'a.starts_at', 'a.ends_at', 'a.time_zone', 'a.join_url', 'a.invitee_count', 'a.meeting_id', 'a.series_id'])
     .where('a.org_id', '=', orgId)
     .where('a.user_id', '=', userId)
     .where('c.status', '=', 'active')
@@ -150,18 +151,50 @@ export const agendaList = defineQuery({
       : todaysAgenda(ctx.trx, ctx.orgId, userOf(ctx.actor)),
 });
 
-// The body of `meetings.agenda.list`, for the Today view (#3955) to read the same events under the same rules: an empty, disabled answer when no calendar of the member reads events.
-export async function todaysAgenda(trx: Trx, orgId: string, userId: string): Promise<AgendaList> {
+/**
+ * The same event cached on two connections of the member (an invite both calendars hold) is one event: rows with the same external id and start are kept once, the one already recorded when only one of the two is
+ * (#7310; the daily brief and the morning count read it the same way). Order is kept.
+ */
+export function dedupeCachedEvents<T extends { external_id: string; starts_at: Date; meeting_id: string | null }>(rows: readonly T[]): T[] {
+  const at = new Map<string, number>();
+  const out: T[] = [];
+  for (const row of rows) {
+    const key = `${row.external_id}\0${row.starts_at.getTime()}`;
+    const seen = at.get(key);
+    if (seen === undefined) {
+      at.set(key, out.length);
+      out.push(row);
+      continue;
+    }
+    const kept = out[seen];
+    if (kept !== undefined && kept.meeting_id === null && row.meeting_id !== null) out[seen] = row;
+  }
+  return out;
+}
+
+/**
+ * The body of `meetings.agenda.list`, for the Today view (#3955) to read the same events under the same rules: an empty, disabled answer when no calendar of the member reads events. The events are those that
+ * overlap the Vietnam day (one that began yesterday and is still running is there; #7310), each once. `meetingsOnly` (the Today view) also leaves out what Home leaves out: a solo block (no join address and
+ * no invitee) and an event longer than HOME_EVENT_MAX_HOURS (a trip or a conference is a block of the day, not a meeting).
+ */
+export async function todaysAgenda(trx: Trx, orgId: string, userId: string, opts: { meetingsOnly?: boolean; now?: Date } = {}): Promise<AgendaList> {
   if (!(await hasReadableCalendar(trx, orgId, userId))) return zAgendaList.parse({ enabled: false, events: [] });
-  const start = new Date(vnDayStart(vnDay(new Date())));
-  const rows = await agendaOf(trx, orgId, userId)
-    .where('a.starts_at', '>=', start)
-    .where('a.starts_at', '<', new Date(start.getTime() + DAY_MS))
-    .orderBy('a.starts_at')
-    .orderBy('a.id')
-    .limit(AGENDA_LIST_MAX)
-    .execute();
-  return zAgendaList.parse({ enabled: true, events: rows.map(toEvent) });
+  const start = new Date(vnDayStart(vnDay(opts.now ?? new Date())));
+  const end = new Date(start.getTime() + DAY_MS);
+  let query = agendaOf(trx, orgId, userId)
+    .where('a.starts_at', '<', end)
+    .where((eb) => eb.or([eb('a.starts_at', '>=', start), eb('a.ends_at', '>', start)]));
+  if (opts.meetingsOnly) {
+    query = query.where(MEETING_LIKE).where(sql<boolean>`a.ends_at - a.starts_at <= ${`${HOME_EVENT_MAX_HOURS} hours`}::interval`);
+  }
+  // The copies of an event are merged after the read, so the read holds room for every event twice (an invite on two connections) and one more: AGENDA_LIST_MAX * 2 + 1 rows at most, one read, no
+  // read per event (#7309). "More" is said only when more than AGENDA_LIST_MAX distinct events remain after the merge, so a duplicate at the edge neither hides an event nor makes a day look cut. A third copy of
+  // many events, or a day with over AGENDA_LIST_MAX duplicated events, can still use up the room: the list is then cut at what the read held, and says "more" whenever the room itself ran out.
+  const room = AGENDA_LIST_MAX * 2 + 1;
+  const rows = await query.orderBy('a.starts_at').orderBy('a.id').limit(room).execute();
+  const events = dedupeCachedEvents(rows);
+  const more = events.length > AGENDA_LIST_MAX || rows.length >= room;
+  return zAgendaList.parse({ enabled: true, events: events.slice(0, AGENDA_LIST_MAX).map(toEvent), ...(more ? { more: true } : {}) });
 }
 
 // In-progress and upcoming meetings over the next AGENDA_UPCOMING_DAYS rolling 24h window (#4477).

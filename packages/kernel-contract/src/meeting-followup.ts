@@ -380,7 +380,7 @@ export const FOLLOWUP_STAMP_MAX = 50;
 const zFollowupStamp = z.array(z.strictObject({ id: zId, fp: z.string().regex(/^[0-9a-f]{32}$/) })).max(FOLLOWUP_STAMP_MAX);
 export type FollowupStamp = z.infer<typeof zFollowupStamp>;
 
-// The merge data of one queued mail (mail_message.payload), validated at the send and again by the worker's template:
+// The merge data of one queued mail (mail_message.payload), validated strictly at the send and read again by the worker's template (tolerantly, see zFollowupMailRead below):
 // keeps structured payloads 100% backward-compatible for any already-queued mail rows, and supports personal_note payloads.
 const zFollowupStructuredMail = z.strictObject({
   style: z.literal('structured').optional(),
@@ -403,6 +403,13 @@ const zFollowupPersonalNoteMail = z.strictObject({
 });
 export const zFollowupMail = z.union([zFollowupStructuredMail, zFollowupPersonalNoteMail]);
 export type FollowupMail = z.infer<typeof zFollowupMail>;
+// The same merge data as the WORKER reads it (#7251): a key it does not know is dropped, not refused, while every key it knows is still required and typed as above. The writers keep the strict schema (a send
+// refuses unknown fields, so nothing unchecked is ever stored); a rolling deploy can have a worker still on the old contract meet a payload the new kernel wrote with a new optional key, and a strict read would
+// fail that mail for good (TEMPLATE_DATA is final). Built from the strict schemas' own shapes, so the two cannot drift: a payload missing a key, with a wrong type, or too long still fails, and an unknown key is never rendered.
+export const zFollowupMailRead = z.union([
+  z.object({ ...zFollowupStructuredMail.shape, facts: z.object({ ...zFollowupFacts.shape, items: z.array(z.object(zFollowupItem.shape)) }) }),
+  z.object(zFollowupPersonalNoteMail.shape),
+]);
 export type FollowupStructuredMail = z.infer<typeof zFollowupStructuredMail>;
 export type FollowupPersonalNoteMail = z.infer<typeof zFollowupPersonalNoteMail>;
 

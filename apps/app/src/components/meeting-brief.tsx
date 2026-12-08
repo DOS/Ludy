@@ -7,7 +7,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { briefLines, vnDateOf, type BriefAnswer, type BriefFacts, type BriefLine, type BriefTarget } from '@ludy/kernel-contract';
+import { briefLines, factsKeyOf, vnDateOf, type BriefAnswer, type BriefFacts, type BriefLine, type BriefTarget } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -117,6 +117,11 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
               </li>
             ))}
           </ol>
+          {facts.omitted && facts.omitted.decisions > 0 && (
+            <p className="text-xs text-muted-foreground" data-testid="brief-more-decisions">
+              {t('moreDecisions', { count: String(facts.omitted.decisions) })}
+            </p>
+          )}
         </section>
       )}
       {items.length > 0 && (
@@ -128,6 +133,11 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
               return item ? <OpenItemLine key={line.n} n={line.n} item={item} testId="brief-fact" /> : null;
             })}
           </ol>
+          {facts.omitted && facts.omitted.items > 0 && (
+            <p className="text-xs text-muted-foreground" data-testid="brief-more-items">
+              {t('moreItems', { count: String(facts.omitted.items) })}
+            </p>
+          )}
         </section>
       )}
       {deals.length > 0 && (
@@ -150,6 +160,11 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
               );
             })}
           </ol>
+          {facts.omitted?.moreDeals === true && (
+            <p className="text-xs text-muted-foreground" data-testid="brief-more-deals">
+              {t('moreDeals')}
+            </p>
+          )}
         </section>
       )}
       {hasSupplier && facts.supplier && (
@@ -398,14 +413,14 @@ function VyWords({ input, lines }: { input: BriefTarget; lines: BriefLine[] }) {
       <div aria-live="polite" className="space-y-2">
         {write.isPending && <p className="text-xs">{t('running')}</p>}
         {write.error && <ErrorText>{errorMessage(write.error)}</ErrorText>}
-        {write.data && <BriefResult answer={write.data} />}
+        {write.data && <BriefResult answer={write.data} pageKey={factsKeyOf(lines.map((l) => l.text))} />}
       </div>
     </div>
   );
 }
 
 // The answer from the server's answer alone: the sentences with the numbers of the facts they rest on, or "nothing to add", or the fixed words of a failure.
-export function BriefResult({ answer }: { answer: BriefAnswer }) {
+export function BriefResult({ answer, pageKey }: { answer: BriefAnswer; pageKey?: string }) {
   const t = useTranslations('meetings.brief');
   if (answer.state === 'written') {
     return (
@@ -420,6 +435,11 @@ export function BriefResult({ answer }: { answer: BriefAnswer }) {
           ))}
         </ol>
         {answer.dropped > 0 && <p className="text-xs text-muted-foreground">{t('dropped', { count: String(answer.dropped) })}</p>}
+        {pageKey !== undefined && answer.factsKey !== undefined && answer.factsKey !== pageKey && (
+          <p className="text-xs text-destructive" role="status" data-testid="brief-stale">
+            {t('stale')}
+          </p>
+        )}
         <p className="text-xs text-muted-foreground">{t('private')}</p>
       </div>
     );

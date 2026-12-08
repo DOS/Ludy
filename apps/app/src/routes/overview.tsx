@@ -29,6 +29,7 @@ import { HomeVyBar } from '../components/home-vy-bar.tsx';
 import { MoneyTiles } from '../components/money-tiles.tsx';
 import { OrgNotesPanel } from '../components/notes-panel.tsx';
 import { SalesNumberGaps } from '../components/sales-number-gaps.tsx';
+import { HomeStockExpiryCard } from '../components/stock-lots.tsx';
 import { SinceYesterday, useSinceYesterday } from '../components/since-yesterday.tsx';
 import { TodayList } from '../components/today-list.tsx';
 import { weeklyTiles } from '../components/today-weekly.tsx';
@@ -745,6 +746,9 @@ export function OverviewPage() {
           onCancel={closeCustomize}
         />
       )}
+
+      {/* Concise lot expiry warning strip on Home when expired or expiring-soon lots exist (#7042; hidden when 0). */}
+      <HomeStockExpiryCard slug={slug} legalEntityId={entity.legalEntityId} enabled={financeOn && entity.ready} />
 
       {/* Row 3: Role x Enabled-App modular summary blocks in persisted order (#4928). */}
       {awaitingServerLayout ? (

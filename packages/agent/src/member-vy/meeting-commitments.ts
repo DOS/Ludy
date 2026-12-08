@@ -4,7 +4,8 @@
 // what survives. A speaker is whoever the transcript says (the label or attendee name already on its lines), matched exactly and written back as the transcript spells it: the model never names a person.
 // A line is dropped, never repaired or moved to someone else, when its speaker is not one of the transcript's, its second is not the whole start second of a real line spoken by that same speaker, its
 // kind is not a commitment or a decision, or its text is empty after cleaning, longer than 200 characters, carries a link, an email address, a phone number, a run of 8 or more digits or a figure the
-// cited transcript line does not say, or repeats an earlier line of that speaker. The answer has no field for talk time, tone or any judgment of a person. Nothing here reads a database, names a table or command,
+// cited transcript line does not say, names a person the cited line and the speaker's own label do not hold, says a number in words or a weekday or relative date that cited line does not say (#7377, #7378), a commitment that the cited line reads as a refusal, a question, a condition or another speaker's task (#7384),
+// or repeats an earlier line of that speaker. The answer has no field for talk time, tone or any judgment of a person. Nothing here reads a database, names a table or command,
 // or persists anything (the boundary test pins that); the lines go back to the recorder's browser as plain text and are not stored.
 import {
   hasAutonomousActionDirective,
@@ -14,10 +15,13 @@ import {
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { foldTitleText } from './meeting-chapters.ts';
+import { nameGuard } from '../added-names.ts';
 import { swappedDateGuard } from '../meeting-translation-dates.ts';
 import { swappedAmountGuard } from './translation-amounts.ts';
 import { negationFlippedAgainst } from '../translation-negation.ts';
+import { commitmentNotTheirs } from './commitment-ownership.ts';
 import type { BoundPorts } from './ports.ts';
+import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
 
@@ -76,6 +80,10 @@ export interface MeetingCommitmentsResult {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const wholeSecond = (seconds: number): number => Math.max(0, Math.floor(seconds));
+// Whether a line of text names a person, says a number in words or says a weekday or relative date that the line it cites (the speaker's own words at that second) does not say. A name is read with the checks
+// of the other Vy cards (nameGuard with the marks folded, as meeting-ask does), against that line and the speaker's own label; the number words and day words are the shared ones of meeting-grounding.
+const addsUnsaid = (cited: string, label: string, text: string): boolean =>
+  nameGuard([cited, label], { prose: true, foldMarks: true })(text) || !numberWordsGrounded(text, cited) || !dayWordsGrounded(text, cited);
 // A label as the transcript text writes it (transcriptLines folds spaces and keeps 80 characters): the form a speaker is matched in.
 const labelOf = (value: string): string => value.replace(/\s+/g, ' ').trim().slice(0, 80);
 
@@ -160,8 +168,13 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
         swappedAmountGuard(textAt.get(line.second as number) ?? '')(text) ||
         // A decision that turns around the line it rests on (#7179: "chưa chốt" written as "đã chốt"); a commitment is what someone will do and may rightly come from a negated clause, so it is not asked.
         (kind === 'decision' && negationFlippedAgainst(wordsOf.get(label)?.get(line.second as number) ?? '', text)) ||
+        // A commitment the cited speaker did not make (#7384): a refusal, a question, a condition, or another speaker's task. Dropped only when every unit of the line that says it reads that way, so "chưa gửi, mai gửi" keeps.
+        (kind === 'commitment' && commitmentNotTheirs(wordsOf.get(label)?.get(line.second as number) ?? '', text, label, [...secondsOf.keys()].filter((other) => other !== label))) ||
         /\p{Nd}{8}/u.test(text.normalize('NFKC')) ||
         numbersIn(text).some((n) => !bySecond.get(line.second as number)?.has(n)) ||
+        // What a figure comparison misses, against the very line the reader opens (#7377, #7378): a person the line does not name ("Lan nhờ anh Hùng gửi" under a line that names no Hùng), a number in words
+        // ("ba ngày" kept as "năm ngày") and a weekday or relative date ("thứ Hai" said by another speaker, "hôm nay" kept as "ngày mai"). The speaker's own label may be written, since the card is under it.
+        addsUnsaid(wordsOf.get(label)?.get(line.second as number) ?? '', label, text) ||
         into.seen.has(key) ||
         into.lines.length >= COMMITMENT_LIMITS.linesPerSpeaker
       ) {

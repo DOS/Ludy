@@ -1601,7 +1601,7 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
       {s.run.status === 'approved' && <Settlement runId={runId} />}
       {s.run.status === 'approved' && <BankFile runId={runId} month={s.run.month} legalEntityId={s.run.legalEntityId} />}
       {s.run.status === 'approved' && <HrPayrollVietQrPanel runId={runId} month={s.run.month} />}
-      {!draft && <HrPayslipPublishPanel runId={runId} />}
+      {!draft && <HrPayslipPublishPanel runId={runId} runStatus={s.run.status} canManage={true} />}
       {!draft && <HrPayslipEmailPanel runId={runId} />}
       {s.rules.length > 0 && (
         <details className="mt-6 text-xs text-muted-foreground">
