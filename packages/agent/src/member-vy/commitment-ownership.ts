@@ -103,7 +103,13 @@ export function commitmentNotTheirs(cited: string, text: string, own: string, ot
   const mine = new Set(namesOf(own).map((name) => name.toLowerCase()));
   const theirs = others.flatMap(namesOf).filter((name) => !mine.has(name.toLowerCase()));
   if (theirs.length === 0) return false;
+  // A short one-word name ("An", "Nam") must be written with a capital: "an toàn" and "Việt Nam" are not a speaker.
   const startsWithOther = (sentence: string): boolean =>
-    theirs.some((name) => new RegExp(`^\\s*(?:(?:anh|chị|bạn|ông|bà|cô|chú|bác|mr|ms|mrs)\\.?\\s+)?${escapeRe(name)}${AFTER}(?!\\s*(?:,|ơi))`, 'iu').test(sentence));
+    theirs.some((name) => {
+      const found = new RegExp(`^\\s*(?:(?:anh|chị|bạn|ông|bà|cô|chú|bác|mr|ms|mrs)\\.?\\s+)?(${escapeRe(name)})${AFTER}(?!\\s*(?:,|ơi))`, 'iu').exec(sentence);
+      if (found === null) return false;
+      const shortWord = !name.includes(' ') && name.length <= 5;
+      return !shortWord || /^\p{Lu}/u.test(found[1] ?? '');
+    });
   return sentences.every((sentence) => startsWithOther(sentence) && !FIRST_PERSON.test(normalize(sentence)));
 }
