@@ -165,6 +165,10 @@ const PENDING_TABLES = new Set<string>([
   'ludy_finance.stock_period_layer',
   // #7041 (Inter-warehouse transfers, Build 14c; Refs #2525): ludy_finance.stock_transfer and ludy_finance.stock_transfer_line graduated to active RLS checks in Step 1.
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
+  // Stage 16 HR (#7405, #7406, Step 0): CTV/freelancer contractor directory, 08/CK-TNCN commitments, and payouts.
+  'ludy_hr.contractor',
+  'ludy_hr.contractor_commitment',
+  'ludy_hr.contractor_payout',
   // Stage 15 HR (#7123, #7126): chat_channel, chat_channel_target, chat_delivery, and member_chat_link are graduated to active RLS checks.
   // Stage 13 HR (#6740, #6741, #6742): all three Stage 13 features (BHXH C12 reconcile #6741, PIT finalization #6742, and 3-step SME performance appraisal #6740) are graduated to active RLS checks.
   // Stage 12 HR (#6670, #6671, #6672, #6673 promoted): #6671 (approval_delegation) landed in 20270504110000 alongside 12A/12C/12D and is covered by active RLS checks.
@@ -180,10 +184,7 @@ const PENDING_TABLES = new Set<string>([
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
-  // #7358 (eSign Slice 15a, step 0 of 2; Refs #7353, #3318): per-org custom folders, envelope-folder mapping, and per-user starred envelopes. Land before their tables.
-  'ludy_sign.envelope_folder',
-  'ludy_sign.envelope_star',
-  'ludy_sign.folder',
+  // #7358 Step 0 -> #7353 (eSign Slice 15a; Refs #3318): ludy_sign.envelope_folder, ludy_sign.envelope_star, and ludy_sign.folder graduated to active RLS checks.
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -247,6 +248,9 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.chat_delivery', () => 'false'], // HR Stage 15 (#7123, #7126): closed to agent and sealed contexts (closed by member_vy_sealed_closed); owner/admin delivery log reads run only in a user context.
   ['ludy_hr.comp_off_entry', () => 'false'], // HR, as above.
   ['ludy_hr.contract_addendum', () => 'false'], // HR, as above.
+  ['ludy_hr.contractor', () => 'false'], // HR Stage 16 (#7405, #7406): closed to agent and sealed contexts (mcp_sealed_closed); owner/admin contractor management runs only in a user context.
+  ['ludy_hr.contractor_commitment', () => 'false'], // HR Stage 16 (#7405, #7406): closed to agent and sealed contexts (mcp_sealed_closed); owner/admin 08/CK-TNCN tracking runs only in a user context.
+  ['ludy_hr.contractor_payout', () => 'false'], // HR Stage 16 (#7405, #7407): closed to agent and sealed contexts (mcp_sealed_closed); owner/admin contractor payouts run only in a user context.
   ['ludy_hr.department', () => 'false'], // HR, as above.
   ['ludy_hr.dependent_request', () => 'false'], // HR, as above.
   ['ludy_hr.employee_asset_handover', () => 'false'], // HR, as above.
@@ -476,6 +480,9 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.chat_delivery', 'false'],
   ['ludy_hr.comp_off_entry', 'false'],
   ['ludy_hr.contract_addendum', 'false'],
+  ['ludy_hr.contractor', 'false'],
+  ['ludy_hr.contractor_commitment', 'false'],
+  ['ludy_hr.contractor_payout', 'false'],
   ['ludy_hr.department', 'false'],
   ['ludy_hr.dependent_request', 'false'],
   ['ludy_hr.employee_asset_handover', 'false'],
@@ -917,6 +924,21 @@ const hrChatChannelRow = (o: { id: string; owner: string }) => ({
   kind: 'telegram',
   label: `RLS matrix HR chat ${tag()}`,
   saved_by: o.owner,
+});
+const hrContractorEntityRow = (o: { id: string; owner: string }, entityId: string) => ({
+  org_id: o.id,
+  id: entityId,
+  name: `RLS matrix contractor entity ${tag()}`,
+  kind: 'branch',
+  created_by: o.owner,
+});
+const hrContractorRow = (o: { id: string }, entityId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  legal_entity_id: entityId,
+  display_name: 'RLS matrix contractor',
+  residency_status: 'resident',
+  status: 'active',
 });
 const chatAlertRow = (o: { id: string; owner: string }) => ({
   org_id: o.id,
@@ -3942,6 +3964,69 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           previous_pay_rate: '10000000',
           new_pay_rate: '12000000',
           status: 'draft',
+        },
+      };
+    },
+  },
+  // #7405 / #7406 (Stage 16, Step 0): isolated CTV/freelancer/seasonal contractor directory (owners and admins in a user context; closed to system, mcp_*, member_vy, and agent contexts). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.contractor': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const entity = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.legal_entity', values: hrContractorEntityRow(o, entity) }],
+        row: hrContractorRow(o, entity),
+      };
+    },
+  },
+  // #7405 / #7406 (Stage 16, Step 0): contractor 08/CK-TNCN tax commitment by tax year (owners and admins in a user context; closed to system, mcp_*, member_vy, and agent contexts). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.contractor_commitment': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const entity = randomUUID();
+      const contractor = hrContractorRow(o, entity);
+      return {
+        setup: [
+          { table: 'ludy_kernel.legal_entity', values: hrContractorEntityRow(o, entity) },
+          { table: 'ludy_hr.contractor', values: contractor },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          contractor_id: contractor.id,
+          tax_year: 2026,
+          signed_on: '2026-11-01',
+          status: 'active',
+        },
+      };
+    },
+  },
+  // #7405 / #7407 (Stage 16, Step 0): contractor payout and 10%/20% PIT withholding record (owners and admins in a user context; closed to system, mcp_*, member_vy, and agent contexts). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.contractor_payout': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const entity = randomUUID();
+      const contractor = hrContractorRow(o, entity);
+      return {
+        setup: [
+          { table: 'ludy_kernel.legal_entity', values: hrContractorEntityRow(o, entity) },
+          { table: 'ludy_hr.contractor', values: contractor },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          legal_entity_id: entity,
+          contractor_id: contractor.id,
+          payout_month: '2026-11',
+          payout_date: '2026-11-15',
+          description: 'RLS matrix contractor payout',
+          cost_function: 'admin',
+          gross_amount: '1000000',
+          pit_rate: '0',
+          pit_amount: '0',
+          net_amount: '1000000',
+          status: 'draft',
+          payment_method: 'bank',
         },
       };
     },

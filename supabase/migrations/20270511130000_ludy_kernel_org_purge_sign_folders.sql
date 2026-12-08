@@ -1,73 +1,9 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Ludy kernel: the per-call AI ledger (issue #7279, plan docs/plan/crove-os-kernel.md section 8 "ai_run and ai_step"). Idempotent; applied files stay untouched.
---
--- ludy_kernel.ai_step          one row per metered model call: feature, module, agent, member-Vy run, outcome, token counts, cost, the model name and the provider's
---                              request id. Ids, counts, money and fixed codes only: no prompt, answer, name, email or free text (the column privacy check is on the issue).
---                              Written only through kernel.ai.step.record (Runtime.execute); never edited.
--- ludy_kernel.ai_step_prune    deletes rows older than p_keep_days (the worker passes 180), at most p_batch per call; worker-only, no tenant context.
--- ludy_kernel.org_purge        restated verbatim from 20270511050000_ludy_finance_stock_lot.sql with ludy_kernel.ai_step added to v_kernel_first.
+-- eSign Slice 15a (#7353, Refs #3318):
+-- Restate ludy_kernel.org_purge verbatim from 20270511050000_ludy_finance_stock_lot.sql
+-- adding ludy_sign.envelope_star, ludy_sign.envelope_folder, and ludy_sign.folder
+-- inside v_kernel_first ahead of ludy_sign.envelope.
 SET LOCAL lock_timeout = '2s';
-
-CREATE TABLE IF NOT EXISTS ludy_kernel.ai_step (
-  org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
-  id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
-  feature text NOT NULL CHECK (feature ~ '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$' AND pg_catalog.length(feature) <= 60),
-  module text NOT NULL CHECK (module ~ '^[a-z][a-z0-9_]*$' AND pg_catalog.length(module) <= 40),
-  agent_id uuid,
-  member_run_id uuid,
-  outcome text NOT NULL CHECK (outcome IN ('succeeded', 'unusable', 'cut_off', 'failed', 'refused')),
-  input_tokens integer NOT NULL CHECK (input_tokens >= 0),
-  output_tokens integer NOT NULL CHECK (output_tokens >= 0),
-  audio_seconds numeric(12, 3) CHECK (audio_seconds IS NULL OR (audio_seconds >= 0 AND audio_seconds < 'Infinity'::numeric AND audio_seconds <> 'NaN'::numeric)),
-  cost numeric(18, 6) NOT NULL CHECK (cost >= 0 AND cost < 'Infinity'::numeric AND cost <> 'NaN'::numeric),
-  model_id text CHECK (model_id IS NULL OR model_id ~ '^[A-Za-z0-9._:/-]{1,80}$'),
-  gateway_request_id text CHECK (gateway_request_id IS NULL OR gateway_request_id ~ '^[A-Za-z0-9._:/-]{1,128}$'),
-  created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
-  PRIMARY KEY (org_id, id)
-);
-
--- Serves the retention prune, which reads the oldest rows of every org. No per-org index yet: nothing reads the ledger by org until a reader exists (add it with that reader).
-CREATE INDEX IF NOT EXISTS ai_step_created_idx ON ludy_kernel.ai_step (created_at);
-
--- Append only: a tenant context can read and insert, never edit or delete a step (the retention prune and the org purge are definer functions).
-SELECT ludy_kernel.apply_tenant_rls('ludy_kernel.ai_step', true);
-REVOKE UPDATE ON ludy_kernel.ai_step FROM ludy_tenant;
-
--- Deletes steps older than p_keep_days, at most p_batch rows per call, and returns how many it deleted. Maintenance across orgs with no tenant context:
--- only the worker login role may execute it, and a keep period under 30 days is refused so a bad argument cannot wipe the ledger.
-CREATE OR REPLACE FUNCTION ludy_kernel.ai_step_prune(p_keep_days integer, p_batch integer)
-RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-DECLARE
-  v_deleted integer;
-BEGIN
-  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') OR ludy_kernel.ctx_actor_type() IS NOT NULL THEN
-    RAISE EXCEPTION 'AI_STEP_PRUNE_WORKER_ONLY' USING ERRCODE = '42501';
-  END IF;
-  IF p_keep_days IS NULL OR p_keep_days NOT BETWEEN 30 AND 3650 OR p_batch IS NULL OR p_batch NOT BETWEEN 1 AND 100000 THEN
-    RAISE EXCEPTION 'AI_STEP_PRUNE_INVALID' USING ERRCODE = '22023';
-  END IF;
-  DELETE FROM ludy_kernel.ai_step t
-  WHERE t.ctid = ANY (ARRAY(
-    SELECT o.ctid FROM ludy_kernel.ai_step o
-    WHERE o.created_at < pg_catalog.now() - pg_catalog.make_interval(days => p_keep_days)
-    LIMIT p_batch));
-  GET DIAGNOSTICS v_deleted = ROW_COUNT;
-  RETURN v_deleted;
-END $$;
-
-REVOKE ALL ON FUNCTION ludy_kernel.ai_step_prune(integer, integer) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
-DO $$
-DECLARE
-  v_role name;
-BEGIN
-  FOR v_role IN
-    SELECT rolname FROM pg_catalog.pg_roles
-    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
-  LOOP
-    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.ai_step_prune(integer, integer) FROM %I', v_role);
-  END LOOP;
-END $$;
-GRANT EXECUTE ON FUNCTION ludy_kernel.ai_step_prune(integer, integer) TO ludy_worker;
 
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
@@ -113,7 +49,7 @@ DECLARE
     'ludy_sign.ca_signing_request', 'ludy_sign.ca_connection',
     'ludy_sign.bulk_send_recipient', 'ludy_sign.bulk_send',
     'ludy_sign.template_direct_link', 'ludy_sign.template_field', 'ludy_sign.template_role', 'ludy_sign.template_document', 'ludy_sign.template_approver', 'ludy_sign.template',
-    'ludy_sign.envelope_approval_step', 'ludy_sign.envelope_comment', 'ludy_sign.signing_otp', 'ludy_sign.signing_token', 'ludy_sign.ai_analysis', 'ludy_sign.field', 'ludy_sign.signer', 'ludy_sign.envelope_page_text', 'ludy_sign.envelope_document', 'ludy_sign.envelope_deposit', 'ludy_sign.deposit_profile', 'ludy_sign.envelope',
+    'ludy_sign.envelope_approval_step', 'ludy_sign.envelope_comment', 'ludy_sign.signing_otp', 'ludy_sign.signing_token', 'ludy_sign.ai_analysis', 'ludy_sign.field', 'ludy_sign.signer', 'ludy_sign.envelope_page_text', 'ludy_sign.envelope_document', 'ludy_sign.envelope_deposit', 'ludy_sign.deposit_profile', 'ludy_sign.envelope_star', 'ludy_sign.envelope_folder', 'ludy_sign.folder', 'ludy_sign.envelope',
     'ludy_kernel.member_vy_memory', 'ludy_kernel.member_vy_result',
     'ludy_hr.record_minutes', 'ludy_hr.interview_booking_link', 'ludy_hr.interview_scorecard', 'ludy_hr.job_offer', 'ludy_hr.candidate', 'ludy_hr.job_opening',
     'ludy_hr.payroll_bank_template', 'ludy_hr.dependent_request', 'ludy_hr.payroll_dependent', 'ludy_hr.attendance_log', 'ludy_hr.attendance_qr_config', 'ludy_hr.workplace_geofence', 'ludy_hr.overtime_request', 'ludy_hr.probation_review', 'ludy_hr.leave_request', 'ludy_hr.payroll_leave_entry', 'ludy_hr.offboarding_task', 'ludy_hr.employee_asset_handover', 'ludy_hr.onboarding_submission', 'ludy_hr.one_on_one_note', 'ludy_hr.okr_key_result', 'ludy_hr.okr_objective', 'ludy_hr.shift_swap_request', 'ludy_hr.shift_assignment', 'ludy_hr.shift_template', 'ludy_hr.pulse_participation', 'ludy_hr.pulse_response', 'ludy_hr.pulse_survey_secret', 'ludy_hr.pulse_survey', 'ludy_hr.chat_delivery', 'ludy_hr.member_chat_link', 'ludy_hr.chat_channel_target', 'ludy_hr.chat_channel', 'ludy_hr.payroll_employee', 'ludy_hr.department',
@@ -133,7 +69,7 @@ DECLARE
     'ludy_kernel.idempotency_key', 'ludy_kernel.extension_token', 'ludy_kernel.extension_auth_code', 'ludy_kernel.agent_wake_delivery', 'ludy_kernel.agent_wake_signal_seen', 'ludy_kernel.agent_grant_wake', 'ludy_kernel.agent_grant', 'ludy_kernel.oauth_state', 'ludy_kernel.outbox_pending', 'ludy_kernel.outbox_held',
     'ludy_kernel.proposal_policy', 'ludy_kernel.refusal_tally', 'ludy_kernel.tax_lookup_cache', 'ludy_kernel.tax_obligation_done',
     'ludy_kernel.usage_deferral', 'ludy_kernel.file_upload', 'ludy_kernel.record_le',
-    'ludy_kernel.ai_step', 'ludy_kernel.ai_budget_reservation', 'ludy_kernel.budget_policy', 'ludy_kernel.kill_switch', 'ludy_kernel.credential', 'ludy_kernel.subject_key', 'ludy_kernel.calendar_credential',
+    'ludy_kernel.ai_budget_reservation', 'ludy_kernel.budget_policy', 'ludy_kernel.kill_switch', 'ludy_kernel.credential', 'ludy_kernel.subject_key', 'ludy_kernel.calendar_credential',
     'ludy_finance.vendor_account_rule', 'ludy_finance.categorization_rule', 'ludy_finance.stock_alias', 'ludy_finance.marketplace_column_profile', 'ludy_finance.marketplace_party', 'ludy_finance.einvoice_connection', 'ludy_finance.marketplace_hook_notice', 'ludy_finance.marketplace_hook', 'ludy_finance.marketplace_connection_file', 'ludy_finance.marketplace_vat_rate', 'ludy_finance.marketplace_connection', 'ludy_finance.marketplace_column_check', 'ludy_finance.misa_amis_match', 'ludy_finance.misa_amis_match_check', 'ludy_finance.misa_amis_push', 'ludy_finance.misa_amis_connection', 'ludy_finance.einvoice_series', 'ludy_finance.bank_account_rule', 'ludy_finance.bank_party_rule', 'ludy_finance.customer_collection', 'ludy_finance.cash_forecast_item', 'ludy_finance.cit_year_input', 'ludy_finance.household_qtt_expense_override', 'ludy_finance.collection_setting', 'ludy_finance.bank_account_number', 'ludy_finance.bank_feed_webhook_notice', 'ludy_finance.bank_feed_hook', 'ludy_finance.bank_feed_account', 'ludy_finance.bank_feed_listed_account', 'ludy_crm.party_attention_seen', 'ludy_crm.booking_feed', 'ludy_crm.booking_zns_send', 'ludy_crm.booking_zns_config', 'ludy_crm.booking', 'ludy_kernel.availability_rule',
     'ludy_kernel.calendar_event_link', 'ludy_kernel.calendar_event', 'ludy_kernel.calendar_connection', 'ludy_kernel.meeting_platform_recording', 'ludy_kernel.meeting_platform_credential', 'ludy_kernel.meeting_platform_connection', 'ludy_crm.sales_order_shipment', 'ludy_crm.shipping_carrier_config', 'ludy_crm.sales_order_delivery', 'ludy_crm.sales_order_line', 'ludy_crm.sales_order', 'ludy_crm.quote_link', 'ludy_crm.quote_line', 'ludy_crm.quote', 'ludy_crm.quote_setting', 'ludy_crm.deal_next_step', 'ludy_crm.deal_setting', 'ludy_crm.deal', 'ludy_crm.pipeline_stage', 'ludy_crm.import_row', 'ludy_crm.import_batch', 'ludy_crm.event_type'];
   v_social text[] := ARRAY[

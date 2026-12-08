@@ -219,6 +219,21 @@ suite('The published minutes as a Word file (#4774)', () => {
     }
   });
 
+  it('prints a line for the other attendees of an org-wide meeting that has no reader rows, and none when the readers are listed (#7421)', async () => {
+    const orgWide = await meeting({ title: 'Họp cả tổ chức', visibility: 'org' });
+    await result(orgWide, 'published', 'Nội dung', []);
+    const wide = wordText(await download('rec', orgWide));
+    expect(wide).toContain(`• ${NAMES.rec} (Người ghi biên bản)`);
+    expect(wide).toContain('Thành phần khác: ');
+    // Readers listed: the list is the people, with no line to fill in. An attendees-only meeting with only the recorder is just the recorder.
+    const listed = await meeting({ title: 'Họp có người đọc', visibility: 'org', readers: ['lan'] });
+    await result(listed, 'published', 'Nội dung', []);
+    expect(wordText(await download('rec', listed)).join('|')).not.toContain('Thành phần khác');
+    const alone = await meeting({ title: 'Họp riêng', visibility: 'attendees' });
+    await result(alone, 'published', 'Nội dung', []);
+    expect(wordText(await download('rec', alone)).join('|')).not.toContain('Thành phần khác');
+  });
+
   it('writes a dotted line for a place nobody typed, a member with no display name as "Thành viên", and an email address nowhere', async () => {
     const id = await meeting({ title: 'Họp không địa điểm', readers: ['lan'] });
     await result(id, 'published', 'Nội dung', []);

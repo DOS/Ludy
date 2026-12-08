@@ -2885,6 +2885,16 @@ export type SignEnvelopeTable = Refine<
   }
 >;
 
+export const SIGN_FOLDER_COLORS = ['slate', 'violet', 'blue', 'emerald', 'amber', 'rose'] as const;
+export type SignFolderColor = (typeof SIGN_FOLDER_COLORS)[number];
+
+export type SignFolderTable = Refine<
+  G.SignFolderTable,
+  {
+    color: SignFolderColor | null;
+  }
+>;
+
 export type SignEnvelopeApprovalStepTable = Refine<
   G.SignEnvelopeApprovalStepTable,
   {
@@ -3177,9 +3187,12 @@ type Refined = Tables<{
   'ludy_sign.envelope_comment': SignEnvelopeCommentTable;
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
   'ludy_sign.envelope_document': SignEnvelopeDocumentTable;
+  'ludy_sign.envelope_folder': G.SignEnvelopeFolderTable;
   'ludy_sign.envelope_obligation': SignEnvelopeObligationTable;
   'ludy_sign.envelope_page_text': SignEnvelopePageTextTable;
+  'ludy_sign.envelope_star': G.SignEnvelopeStarTable;
   'ludy_sign.field': SignFieldTable;
+  'ludy_sign.folder': SignFolderTable;
   'ludy_sign.kyc_check': SignKycCheckTable;
   'ludy_sign.member_signature': SignMemberSignatureTable;
   'ludy_sign.org_stamp': SignOrgStampTable;
