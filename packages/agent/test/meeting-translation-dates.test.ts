@@ -79,10 +79,10 @@ describe('a date or weekday the translation changes', () => {
 });
 
 describe('checkSegment marks a date or weekday the translation changes', () => {
-  it('warns, keeping the text with the existing figures mark, for each of the three scenarios', () => {
-    expect(checkSegment(seg('Họp ngày 5/11 với khách'), 'Meeting on 11/5 with the customer')).toMatchObject({ state: 'warn', codes: ['NUMBER_DROPPED'] });
-    expect(checkSegment(seg('Họp ngày 14.11.2026 với khách'), 'Meeting on 11.14.2026 with the customer')).toMatchObject({ state: 'warn', codes: ['NUMBER_DROPPED'] });
-    expect(checkSegment(seg('Họp với khách vào thứ hai'), 'Meet the customer on Tuesday')).toMatchObject({ state: 'warn', codes: ['NUMBER_DROPPED'] });
+  it('warns, keeping the text with the date mark (#7167), for each of the three scenarios', () => {
+    expect(checkSegment(seg('Họp ngày 5/11 với khách'), 'Meeting on 11/5 with the customer')).toMatchObject({ state: 'warn', codes: ['DATE_CHANGED'] });
+    expect(checkSegment(seg('Họp ngày 14.11.2026 với khách'), 'Meeting on 11.14.2026 with the customer')).toMatchObject({ state: 'warn', codes: ['DATE_CHANGED'] });
+    expect(checkSegment(seg('Họp với khách vào thứ hai'), 'Meet the customer on Tuesday')).toMatchObject({ state: 'warn', codes: ['DATE_CHANGED'] });
   });
 
   it('keeps one mark when a figure is also dropped, and leaves a faithful date and weekday as they were', () => {
