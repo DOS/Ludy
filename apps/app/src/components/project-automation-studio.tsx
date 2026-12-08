@@ -8,6 +8,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import {
   PROJECT_AUTOMATION_ACTIONS_MAX,
   PROJECT_AUTOMATION_CONDITIONS_MAX,
+  PROJECT_AUTOMATION_GOAL_HEALTH_VALUES,
   PROJECT_AUTOMATION_RULES_ENABLED_MAX,
   PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX,
   PROJECT_AUTOMATION_RULE_NAME_MAX,
@@ -18,6 +19,7 @@ import {
   PROJECT_TASK_ISSUE_TYPES,
   PROJECT_TASK_PRIORITIES,
   isProjectAutomationMeetingTrigger,
+  isProjectAutomationProjectLevelTrigger,
   type ProjectAutomationAction,
   type ProjectAutomationCondition,
   type ProjectAutomationConditionField,
@@ -49,6 +51,7 @@ import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
   MEETING_ACTION_TYPE_OPTIONS,
   PROJECT_AUTOMATION_STARTER_TEMPLATES,
+  PROJECT_LEVEL_ACTION_TYPE_OPTIONS,
   actionRowPatchForType,
   actionRowsForTrigger,
   actionTier,
@@ -353,6 +356,12 @@ function triggerTranslation(
       return t('automations.triggers.meeting_minutes_published');
     case 'meeting.action_item_overdue':
       return t('automations.triggers.meeting_action_item_overdue');
+    case 'goal.health_changed':
+      return t('automations.triggers.goal_health_changed');
+    case 'cycle.started':
+      return t('automations.triggers.cycle_started');
+    case 'milestone.completed':
+      return t('automations.triggers.milestone_completed');
   }
 }
 
@@ -480,17 +489,43 @@ export function ProjectAutomationStudio({
   const ruleNameLookup = new Map(rules.map((r) => [r.id, r.name]));
 
   const isMeetingRule = isProjectAutomationMeetingTrigger(triggerEvent);
-  const actionTypeOptions = isMeetingRule ? MEETING_ACTION_TYPE_OPTIONS : ACTION_TYPE_OPTIONS;
+  const isProjectLevelRule = isProjectAutomationProjectLevelTrigger(triggerEvent);
+  const isGoalHealthRule = triggerEvent === 'goal.health_changed';
+  const hasNoConditions = isMeetingRule || (isProjectLevelRule && !isGoalHealthRule);
+  const conditionFieldOptions: readonly ProjectAutomationConditionField[] = isGoalHealthRule
+    ? ['goal_health']
+    : CONDITION_FIELD_OPTIONS;
+  const actionTypeOptions = isMeetingRule
+    ? MEETING_ACTION_TYPE_OPTIONS
+    : isProjectLevelRule
+      ? PROJECT_LEVEL_ACTION_TYPE_OPTIONS
+      : ACTION_TYPE_OPTIONS;
 
-  // Switching between a meeting event and any other drops what the new event cannot hold: conditions for a meeting rule, actions it does not run.
+  // Switching trigger categories drops what the new event cannot hold: conditions for meeting/cycle/milestone rules, task-only conditions on goal rules, and unsupported actions.
   const handleTriggerChange = (next: ProjectAutomationTriggerEvent) => {
     setTriggerEvent(next);
     const toMeeting = isProjectAutomationMeetingTrigger(next);
-    if (toMeeting === isMeetingRule) return;
-    setConditionRows(toMeeting ? [] : [createEmptyConditionDraftRow(nextRowId('cond'), customFields[0]?.id ?? '')]);
-    setActionRows((prev) =>
-      actionRowsForTrigger(next, prev, () => createDefaultActionDraftRowFor(next, nextRowId('act'), actionDefaults)),
-    );
+    const toProjectLevel = isProjectAutomationProjectLevelTrigger(next);
+    const toGoalHealth = next === 'goal.health_changed';
+    if (toMeeting) {
+      setConditionRows([]);
+    } else if (toProjectLevel && !toGoalHealth) {
+      setConditionRows([]);
+    } else if (toGoalHealth) {
+      setConditionRows((prev) => {
+        const kept = prev.filter((row) => row.field === 'goal_health');
+        return kept.length > 0
+          ? kept
+          : [{ id: nextRowId('cond'), field: 'goal_health', op: 'eq', value: 'at_risk', customFieldId: '' }];
+      });
+    } else if (isMeetingRule || isProjectLevelRule) {
+      setConditionRows([createEmptyConditionDraftRow(nextRowId('cond'), customFields[0]?.id ?? '')]);
+    }
+    if (toMeeting !== isMeetingRule || toProjectLevel !== isProjectLevelRule) {
+      setActionRows((prev) =>
+        actionRowsForTrigger(next, prev, () => createDefaultActionDraftRowFor(next, nextRowId('act'), actionDefaults)),
+      );
+    }
   };
 
   const resetBuilder = () => {
@@ -834,7 +869,7 @@ export function ProjectAutomationStudio({
     }
 
     const conditions: ProjectAutomationCondition[] = [];
-    for (const row of isMeetingRule ? [] : conditionRows.slice(0, PROJECT_AUTOMATION_CONDITIONS_MAX)) {
+    for (const row of hasNoConditions ? [] : conditionRows.slice(0, PROJECT_AUTOMATION_CONDITIONS_MAX)) {
       const built = draftRowToCondition(row);
       if (built) {
         conditions.push(built);
@@ -1290,6 +1325,13 @@ export function ProjectAutomationStudio({
                 >
                   {t('automations.form.meetingNoConditions')}
                 </p>
+              ) : hasNoConditions ? (
+                <p
+                  className="rounded-md border border-border bg-muted/15 p-2.5 text-xs text-muted-foreground"
+                  data-testid="automation-project-level-no-conditions"
+                >
+                  {t('automations.form.projectLevelNoConditions')}
+                </p>
               ) : (
                 <div className="space-y-2 rounded-md border border-border bg-muted/15 p-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1341,16 +1383,23 @@ export function ProjectAutomationStudio({
                                 const nextOp =
                                   nextField === 'overdue_days' && (row.op === 'in' || row.op === 'not_in')
                                     ? 'gte'
-                                    : row.op;
+                                    : nextField === 'goal_health' && (row.op === 'gte' || row.op === 'lte')
+                                      ? 'eq'
+                                      : row.op;
                                 updateConditionRow(row.id, {
                                   field: nextField,
                                   op: nextOp,
-                                  value: '',
+                                  value:
+                                    nextField === 'goal_health'
+                                      ? nextOp === 'in' || nextOp === 'not_in'
+                                        ? 'at_risk, off_track'
+                                        : 'at_risk'
+                                      : '',
                                 });
                               }}
                             >
                               <NativeSelectOption value="">{t('automations.form.conditionNone')}</NativeSelectOption>
-                              {CONDITION_FIELD_OPTIONS.map((cfKey) => (
+                              {conditionFieldOptions.map((cfKey) => (
                                 <NativeSelectOption key={cfKey} value={cfKey}>
                                   {t(`automations.conditionFields.${cfKey}`)}
                                 </NativeSelectOption>
@@ -1502,6 +1551,19 @@ export function ProjectAutomationStudio({
                                     {milestones.map((m) => (
                                       <NativeSelectOption key={m.id} value={m.id}>
                                         {m.name}
+                                      </NativeSelectOption>
+                                    ))}
+                                  </NativeSelect>
+                                ) : !needsNoValue && !isListOp && row.field === 'goal_health' ? (
+                                  <NativeSelect
+                                    id={`${formId}-cond-val-${idx}`}
+                                    value={row.value}
+                                    onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
+                                  >
+                                    <NativeSelectOption value="">...</NativeSelectOption>
+                                    {PROJECT_AUTOMATION_GOAL_HEALTH_VALUES.map((gh) => (
+                                      <NativeSelectOption key={gh} value={gh}>
+                                        {t(`automations.goalHealth.${gh}`)}
                                       </NativeSelectOption>
                                     ))}
                                   </NativeSelect>
