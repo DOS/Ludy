@@ -5,6 +5,7 @@
 import { sql } from 'kysely';
 import { kernelManifest } from '@ludy/kernel';
 import {
+  PROJECT_AUTOMATION_GOAL_FANOUT_MAX,
   PROJECT_GOAL_CHECKINS_LIMIT,
   PROJECT_GOAL_HEALTHS,
   PROJECT_GOAL_MAX_ACTIVE_CHILDREN,
@@ -164,6 +165,32 @@ function normalizeOptionalTrimmedText(value: string | null | undefined): string 
 
 function isProjectGoalHealth(value: unknown): value is ProjectGoalHealth {
   return typeof value === 'string' && (PROJECT_GOAL_HEALTHS as readonly string[]).includes(value);
+}
+
+async function emitGoalHealthChanged(
+  ctx: { trx: Trx; orgId: string; emit: (type: string, payload: Record<string, unknown>) => Promise<unknown> },
+  goalId: string,
+  previousHealth: ProjectGoalHealth,
+  nextHealth: ProjectGoalHealth,
+): Promise<void> {
+  if (previousHealth === nextHealth) return;
+  const linkRows = await ctx.trx
+    .selectFrom('ludy_projects.project_goal_link')
+    .select('project_id')
+    .distinct()
+    .where('org_id', '=', ctx.orgId)
+    .where('goal_id', '=', goalId)
+    .orderBy('project_id', 'asc')
+    .limit(PROJECT_AUTOMATION_GOAL_FANOUT_MAX)
+    .execute();
+  const projectIds = linkRows.map((row) => row.project_id);
+  if (projectIds.length === 0) return;
+  await ctx.emit('projects.goal.health_changed', {
+    goalId,
+    projectIds,
+    previousHealth,
+    health: nextHealth,
+  });
 }
 
 function canEditGoalRow(ctx: QueryContext, row: Pick<GoalRow, 'owner_user_id' | 'created_by'>, userId: string): boolean {
@@ -1310,6 +1337,10 @@ export const projectGoalUpdate = defineCommand({
       hrOkrKeyResultId: nextHrKeyResultId,
     });
 
+    if (input.health !== undefined && input.health !== existing.health) {
+      await emitGoalHealthChanged(ctx, existing.id, existing.health, input.health);
+    }
+
     const goal = await loadSingleGoalView(ctx, existing.id);
     return { goalId: existing.id, goal };
   },
@@ -1623,6 +1654,10 @@ export const projectGoalCheckin = defineCommand({
       currentValue: goal.currentValue,
       hasNote: notePresent,
     });
+
+    if (input.health !== existing.health) {
+      await emitGoalHealthChanged(ctx, existing.id, existing.health, input.health);
+    }
 
     return { goalId: existing.id, goal };
   },

@@ -8,6 +8,7 @@
 //   speaker, and a file that still holds a tag after that is refused. The text is decoded of the five HTML entities a cue uses only after that check, so a tag written as an entity is refused too.
 // - Characters nobody sees but a reader or a model can act on (INVISIBLE_PATTERN) are removed from every line and label, the text is put in NFC, and whitespace is collapsed to one space.
 // - Every number is read with a regular expression that bounds its digits, so a huge timestamp is refused (TOO_LONG) and never becomes NaN, Infinity or a negative.
+// - A speaker-and-time header layout (a line of only a name and a time, the words below it, #7554) is read only when the whole file shows it, and its name passes the same checks as a "Name:" label.
 // - The lines are DATA. The command that stores them marks them tainted (source `file`), and the summary run reads them through the same nonce-wrapped block as any transcript.
 import { z } from 'zod';
 import { INVISIBLE_PATTERN } from './invisible-chars.ts';
@@ -84,6 +85,9 @@ const MARKUP_LEFT_RE = /<[A-Za-z!/?]/;
 // A line of a .txt: an optional time stamp in brackets, parentheses or bare, then the rest.
 const TXT_TIME_RE = /^[[(]?((?:\d{1,3}:)?\d{1,2}:\d{2}(?:[.,]\d{1,3})?)[\])]?(?:[ \t]+[-\u2013\u2014])?[ \t]+(\S.*)$/;
 const LABEL_RE = /^([^:\s][^:]{0,60}?):\s+(\S[\s\S]*)$/;
+// A header line of the speaker-and-time layout (#7554): a name, then a time alone ("Lan Nguyễn  00:01:02", "Lan (00:01:02)", "Lan [1:02:03]", "Lan - 00:01:02"). The name has no colon, so the time is the last
+// thing on the line; both parts are bounded.
+const HEADER_RE = /^([^\s:][^:]{0,60}?)[ \t]+(?:[-\u2013\u2014][ \t]+)?[[(]?((?:\d{1,3}:)?\d{1,2}:\d{2}(?:[.,]\d{1,3})?)[\])]?$/;
 
 function seconds(value: string): number | null {
   const m = TIME_RE.exec(value);
@@ -165,15 +169,20 @@ interface Draft {
   line: number;
 }
 
+// Whether a cleaned label can be a person's name: short, not an address, no sentence in it.
+function nameOk(label: string): boolean {
+  if (label === '' || label.length > LABEL_CHARS_MAX || label.split(' ').length > LABEL_WORDS_MAX) return false;
+  if (/\/\/|www\./i.test(label)) return false;
+  // A name may carry an abbreviation with a dot ("TS. Nguyễn Văn A", "Ms. Lan"), a sentence may not: after the short capitalised abbreviations go, no sentence mark is left.
+  return !/[.!?;]/.test(label.replace(/(?<![\p{L}\p{N}])\p{Lu}\p{L}{0,3}\./gu, ''));
+}
+
 function labelParts(text: string): { label: string; text: string } | null {
   const m = LABEL_RE.exec(text);
   if (m === null) return null;
   const label = clean(m[1] as string);
   const rest = clean(m[2] as string);
-  if (label === '' || rest === '' || label.length > LABEL_CHARS_MAX || label.split(' ').length > LABEL_WORDS_MAX) return null;
-  if (/\/\/|www\./i.test(label)) return null;
-  // A name may carry an abbreviation with a dot ("TS. Nguyễn Văn A", "Ms. Lan"), a sentence may not: after the short capitalised abbreviations go, no sentence mark is left.
-  if (/[.!?;]/.test(label.replace(/(?<![\p{L}\p{N}])\p{Lu}\p{L}{0,3}\./gu, ''))) return null;
+  if (rest === '' || !nameOk(label)) return null;
   return { label, text: rest };
 }
 
@@ -257,6 +266,50 @@ function estimate(text: string): number {
   return Math.max(1, Math.ceil(text.split(' ').length / WORDS_PER_SECOND));
 }
 
+// The speaker-and-time header layout (#7554): a line of only a name and a time starts a turn, and the lines below it up to the next header are what was said. It is read as this layout only when the whole file
+// shows it, so a sentence that happens to end in a time ("Họp lúc 10:30") never becomes a header: the first line is a header, there are at least two headers, each has words below it, the times never go back
+// and a name comes twice. Anything else answers null and the file is read line by line as before. The name is a certain label (the file said it), the times are the file's own.
+function headerDrafts(lines: string[]): Draft[] | null {
+  const heads: Array<{ line: number; label: string; start: number; body: Array<{ text: string; line: number }> }> = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const raw = (lines[i] as string).replace(SEPARATOR_RE, ' ').trim();
+    if (raw === '') continue;
+    const m = HEADER_RE.exec(raw);
+    const label = m === null ? '' : clean((m[1] as string).replace(/\s*[-\u2013\u2014]$/, ''));
+    const at = m === null ? null : seconds(m[2] as string);
+    // A time over a day is refused below, once the file is known to be this layout (a sentence that ends in one is not a header).
+    if (m !== null && at !== null && nameOk(label)) {
+      heads.push({ line: i + 1, label, start: at, body: [] });
+    } else {
+      const last = heads[heads.length - 1];
+      if (last === undefined) return null;
+      last.body.push({ text: raw, line: i + 1 });
+    }
+  }
+  if (heads.length < 2 || heads.some((h) => h.body.length === 0)) return null;
+  const names = new Map<string, number>();
+  for (let i = 0; i < heads.length; i += 1) {
+    const h = heads[i] as { label: string; start: number };
+    if (i > 0 && h.start < (heads[i - 1] as { start: number }).start) return null;
+    names.set(h.label, (names.get(h.label) ?? 0) + 1);
+  }
+  if (![...names.values()].some((n) => n >= 2)) return null;
+  const drafts: Draft[] = [];
+  for (const h of heads) {
+    // The name is the file's text like any other: a tag in it, or one that an entity decodes to, is refused as in a "Name:" label and a voice tag.
+    const label = clean(decodeEntities(h.label));
+    if (MARKUP_LEFT_RE.test(h.label) || MARKUP_LEFT_RE.test(label)) throw new TranscriptFileError('MARKUP', h.line);
+    const cleaned = clean(h.body.map((b) => b.text).join(' '));
+    if (MARKUP_LEFT_RE.test(cleaned)) throw new TranscriptFileError('MARKUP', (h.body.find((b) => MARKUP_LEFT_RE.test(clean(b.text))) ?? { line: h.line + 1 }).line);
+    const text = clean(decodeEntities(cleaned));
+    if (MARKUP_LEFT_RE.test(text)) throw new TranscriptFileError('MARKUP', (h.body.find((b) => MARKUP_LEFT_RE.test(clean(decodeEntities(clean(b.text))))) ?? { line: h.line + 1 }).line);
+    if (text === '') continue;
+    if (h.start > SECONDS_MAX) throw new TranscriptFileError('TOO_LONG', h.line);
+    drafts.push({ start: h.start, end: null, text, label, certain: true, line: h.line });
+  }
+  return drafts;
+}
+
 // Plain text: one line is one turn, an optional time stamp first ("[00:01:02] ", "00:01:02 - ") and an optional "Name:" after it. A line with no time stamp starts where the line before ends, by an estimate from its length.
 function txtDrafts(lines: string[]): { drafts: Draft[]; estimated: boolean } {
   const drafts: Draft[] = [];
@@ -296,9 +349,14 @@ export function parseTranscriptFile(format: TranscriptFileFormat, raw: string, o
   let drafts: Draft[];
   let estimatedTimes = false;
   if (format === 'txt') {
-    const t = txtDrafts(lines);
-    drafts = t.drafts;
-    estimatedTimes = t.estimated;
+    const headed = headerDrafts(lines);
+    if (headed !== null) {
+      drafts = headed;
+    } else {
+      const t = txtDrafts(lines);
+      drafts = t.drafts;
+      estimatedTimes = t.estimated;
+    }
   } else {
     drafts = cueDrafts(lines, format === 'vtt');
   }
