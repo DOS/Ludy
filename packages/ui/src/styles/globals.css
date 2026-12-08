@@ -8,6 +8,7 @@
 @import 'tailwindcss';
 @import 'tw-animate-css';
 @import './shadcn.css';
+@import './platform-brands.css';
 @import '../fonts/fonts.css';
 
 /* Class names used by the components in this package. The app's own sources are found by Tailwind from the app root. */
@@ -140,33 +141,6 @@
   --label-blue: oklch(0.52 0.15 255);
   --label-purple: oklch(0.5 0.18 300);
   --label-pink: oklch(0.55 0.18 350);
-  /* Social and ad platform brand tokens (no CSS color words in names). */
-  --platform-glyph: oklch(1 0 0);
-  --platform-surface: oklch(1 0 0);
-  --platform-facebook: oklch(0.56 0.22 258);
-  --platform-zalo: oklch(0.54 0.22 256);
-  --platform-instagram-a: oklch(0.83 0.17 85);
-  --platform-instagram-b: oklch(0.59 0.24 12);
-  --platform-instagram-c: oklch(0.49 0.24 300);
-  --platform-threads: oklch(0.16 0.006 285);
-  --platform-telegram: oklch(0.66 0.15 232);
-  --platform-whatsapp: oklch(0.68 0.19 148);
-  --platform-linkedin: oklch(0.49 0.15 247);
-  --platform-youtube: oklch(0.56 0.23 27);
-  --platform-tiktok: oklch(0.16 0.006 285);
-  --platform-tiktok-a: oklch(0.82 0.14 195);
-  --platform-tiktok-b: oklch(0.61 0.24 12);
-  --platform-x: oklch(0.16 0.006 285);
-  --platform-google-a: oklch(0.6 0.19 258);
-  --platform-google-b: oklch(0.59 0.21 27);
-  --platform-google-c: oklch(0.8 0.17 86);
-  --platform-google-d: oklch(0.63 0.17 148);
-  --platform-pinterest: oklch(0.51 0.21 25);
-  --platform-bluesky: oklch(0.62 0.2 250);
-  --platform-mastodon: oklch(0.53 0.23 275);
-  --platform-wordpress: oklch(0.5 0.1 232);
-  --platform-discord: oklch(0.56 0.21 272);
-  --platform-meta: oklch(0.54 0.22 258);
 }
 
 .dark {
@@ -224,32 +198,6 @@
   --label-blue: oklch(0.76 0.12 255);
   --label-purple: oklch(0.76 0.13 300);
   --label-pink: oklch(0.78 0.13 350);
-  --platform-glyph: oklch(0.99 0 0);
-  --platform-surface: oklch(0.25 0.012 285);
-  --platform-facebook: oklch(0.63 0.19 258);
-  --platform-zalo: oklch(0.62 0.19 256);
-  --platform-instagram-a: oklch(0.84 0.16 85);
-  --platform-instagram-b: oklch(0.64 0.22 12);
-  --platform-instagram-c: oklch(0.58 0.21 300);
-  --platform-threads: oklch(0.96 0.005 285);
-  --platform-telegram: oklch(0.7 0.14 232);
-  --platform-whatsapp: oklch(0.71 0.17 148);
-  --platform-linkedin: oklch(0.58 0.15 247);
-  --platform-youtube: oklch(0.62 0.22 27);
-  --platform-tiktok: oklch(0.96 0.005 285);
-  --platform-tiktok-a: oklch(0.84 0.14 195);
-  --platform-tiktok-b: oklch(0.66 0.23 12);
-  --platform-x: oklch(0.96 0.005 285);
-  --platform-google-a: oklch(0.68 0.17 258);
-  --platform-google-b: oklch(0.66 0.19 27);
-  --platform-google-c: oklch(0.84 0.16 86);
-  --platform-google-d: oklch(0.7 0.16 148);
-  --platform-pinterest: oklch(0.58 0.2 25);
-  --platform-bluesky: oklch(0.68 0.18 250);
-  --platform-mastodon: oklch(0.62 0.2 275);
-  --platform-wordpress: oklch(0.6 0.1 232);
-  --platform-discord: oklch(0.63 0.19 272);
-  --platform-meta: oklch(0.64 0.19 258);
 }
 
 @layer base {

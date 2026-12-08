@@ -3,8 +3,7 @@
 // offset, and the settings of the whole line sit in one group that is folded on a phone and open on a wide screen.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { AdPlatformBadge } from '../src/components/ads-connect-dialog.tsx';
-import { PlatformBadge } from '../src/components/social-connect-dialog.tsx';
+import { PlatformBrandIcon } from '../src/components/platform-brand-icon.tsx';
 import { GeneralSettings } from '../src/components/social-general-settings.tsx';
 import { needsFocusedStep, orderVietnamFirst } from '../src/lib/social-connect.ts';
 import { I18nProvider } from '../src/i18n/provider.tsx';
@@ -133,13 +132,13 @@ describe('platform brand SVG badges', () => {
 
   it('renders official SVG brand icons instead of 2-letter text monograms for all social platforms', () => {
     for (const [provider, oldMonogram] of socialProviders) {
-      const html = renderToStaticMarkup(<PlatformBadge provider={provider} />);
+      const html = renderToStaticMarkup(<PlatformBrandIcon provider={provider} />);
       expect(html, provider).toContain('<svg');
       expect(html, provider).toContain('aria-hidden="true"');
       expect(html, provider).toContain('size-10');
       expect(html, provider).not.toContain(`>${oldMonogram}<`);
     }
-    expect(renderToStaticMarkup(<PlatformBadge provider="facebook_page" size="sm" />)).toContain('size-8');
+    expect(renderToStaticMarkup(<PlatformBrandIcon provider="facebook_page" size="sm" />)).toContain('size-8');
   });
 
   it('renders official SVG brand icons for ad platforms and uses unique gradient IDs for Instagram', () => {
@@ -148,15 +147,15 @@ describe('platform brand SVG badges', () => {
       ['google', 'G'],
       ['sandbox', '★'],
     ] as const) {
-      const html = renderToStaticMarkup(<AdPlatformBadge platform={platform} />);
+      const html = renderToStaticMarkup(<PlatformBrandIcon provider={platform} />);
       expect(html, platform).toContain('<svg');
       expect(html, platform).toContain('aria-hidden="true"');
       expect(html, platform).not.toContain(`>${oldMonogram}<`);
     }
     const twoInstagrams = renderToStaticMarkup(
       <>
-        <PlatformBadge provider="instagram" />
-        <PlatformBadge provider="instagram" />
+        <PlatformBrandIcon provider="instagram" />
+        <PlatformBrandIcon provider="instagram" />
       </>,
     );
     const ids = [...twoInstagrams.matchAll(/<linearGradient id="([^"]+)"/g)].map((m) => m[1]);
@@ -165,7 +164,7 @@ describe('platform brand SVG badges', () => {
   });
 
   it('falls back gracefully for an unknown provider', () => {
-    const html = renderToStaticMarkup(<PlatformBadge provider="custom_channel" size="sm" />);
+    const html = renderToStaticMarkup(<PlatformBrandIcon provider="custom_channel" size="sm" />);
     expect(html).toContain('aria-hidden="true"');
     expect(html).toContain('size-8');
     expect(html).toContain('>CU<');
