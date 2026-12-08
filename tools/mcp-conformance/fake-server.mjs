@@ -8,7 +8,7 @@
 // for the pairing code (#7640): 'pairing-reusable', 'pairing-tells-apart', 'pairing-token-on-api', 'pairing-write-scope', 'pairing-no-token'.
 // and for the member-bound grant (#7641): 'member-offered-when-off', 'member-write-allowed', 'member-gets-writes', 'grant-list-sees-all', 'revoke-keeps-working',
 // 'switch-off-keeps-working', 'refusal-names-reason'. Accounts, the org and the invite are made with --sign-up as on a throwaway Ludy.
-import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomInt, randomUUID, sign } from 'node:crypto';
 import { createServer } from 'node:http';
 import { totpCode } from './totp.mjs';
 
@@ -171,7 +171,7 @@ export async function startFakeServer(options = {}) {
         if (accountOf(bearer)?.role !== 'owner') return json(res, 401, { error: 'unauthorized' });
         if (req.headers['x-ludy-org'] !== 'fake-org') return json(res, 400, { error: 'org_required' });
         const symbols = 'ABCDEFGHJKMNPQRSTVWXYZ23456789';
-        const group = () => Array.from({ length: 4 }, () => symbols[Math.floor(Math.random() * symbols.length)]).join('');
+        const group = () => Array.from({ length: 4 }, () => symbols[randomInt(symbols.length)]).join('');
         const code = `${group()}-${group()}-${group()}`;
         pairingCodes.add(code);
         return json(res, 200, { json: { code, expiresAt: new Date(Date.now() + 600_000).toISOString() } });
@@ -208,7 +208,7 @@ export async function startFakeServer(options = {}) {
       }
       if (path === '/auth/v1/factors' && req.method === 'POST') {
         if (!accountOf(bearer)) return json(res, 401, { error: 'unauthorized' });
-        const secret = Array.from({ length: 32 }, () => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[Math.floor(Math.random() * 32)]).join('');
+        const secret = Array.from({ length: 32 }, () => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[randomInt(32)]).join('');
         const id = randomUUID();
         factors.set(id, { secret, token: bearer ?? '' });
         return json(res, 200, { id, type: 'totp', totp: { secret } });
