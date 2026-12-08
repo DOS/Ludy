@@ -54,6 +54,8 @@ export const zMeetingPortalUpdateDraftContent = z.strictObject({
   leftOut: z
     .strictObject({
       summary: z.boolean(),
+      // Present (true) only when the meeting title held an amount or a way to reach someone and the heading says no title (#7249).
+      title: z.literal(true).optional(),
       lines: z.number().int().min(0).max(MEETING_PORTAL_UPDATE_DECISIONS_MAX + MEETING_PORTAL_UPDATE_ITEMS_MAX),
     })
     .optional(),
@@ -172,13 +174,17 @@ export function buildDeterministicPortalUpdateDraft(
   const cleanTitle = plainLine(input.meetingTitle, 140);
   const dateDisplay = formatDayDisplay(input.meetingDate, lang);
 
+  // The meeting title is text a customer reads in the heading, so it passes the same filter as the lines (#7249): one that holds a contact or an amount gives the neutral heading and is reported.
+  const titleLeftOut = cleanTitle !== '' && holdsContactOrAmount(cleanTitle);
+  const headingTitle = titleLeftOut ? '' : cleanTitle;
+
   const rawHeading =
     lang === 'vi'
-      ? cleanTitle
-        ? `Cập nhật sau cuộc họp: ${cleanTitle} (${dateDisplay})`
+      ? headingTitle
+        ? `Cập nhật sau cuộc họp: ${headingTitle} (${dateDisplay})`
         : `Cập nhật tiến độ cuộc họp (${dateDisplay})`
-      : cleanTitle
-        ? `Meeting status update: ${cleanTitle} (${dateDisplay})`
+      : headingTitle
+        ? `Meeting status update: ${headingTitle} (${dateDisplay})`
         : `Project meeting update (${dateDisplay})`;
   const title = plainLine(rawHeading, MEETING_PORTAL_UPDATE_TITLE_MAX);
 
@@ -226,5 +232,5 @@ export function buildDeterministicPortalUpdateDraft(
       ? rawBody
       : bodyPoints.slice(0, MEETING_PORTAL_UPDATE_BODY_MAX).join('').trim();
 
-  return { title, bodyMd, leftOut: { summary: summaryLeftOut, lines: linesLeftOut } };
+  return { title, bodyMd, leftOut: { summary: summaryLeftOut, ...(titleLeftOut ? { title: true as const } : {}), lines: linesLeftOut } };
 }

@@ -122,6 +122,8 @@ describe('MeetingPortalUpdate', () => {
     expect(left).toContain(en.meetings.portalUpdate.leftOutSummary);
     expect(left).toContain('2 decision or item line(s)');
     client.current.clear();
+    expect(renderPanel({ ...SOURCE, defaultDraft: { ...SOURCE.defaultDraft!, leftOut: { summary: false, title: true, lines: 0 } } }, 'en')).toContain(en.meetings.portalUpdate.leftOutTitle);
+    client.current.clear();
     expect(renderPanel({ ...SOURCE, defaultDraft: { ...SOURCE.defaultDraft!, leftOut: { summary: false, lines: 0 } } }, 'en')).not.toContain('portal-update-left-out');
     expect(renderPanel(SOURCE, 'en')).not.toContain('portal-update-left-out');
   });
