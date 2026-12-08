@@ -10973,6 +10973,7 @@ export const vi = {
       timeStart: 'Từ {from}, ngày {day} tháng {month} năm {year}',
       place: 'Địa điểm',
       attendees: 'Thành phần tham dự',
+      otherAttendees: 'Thành phần khác',
       recorder: 'Người ghi biên bản',
       content: 'I. NỘI DUNG CUỘC HỌP',
       conclusions: 'II. KẾT LUẬN',

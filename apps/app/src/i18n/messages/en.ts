@@ -10972,6 +10972,7 @@ export const en = {
       timeStart: 'From {from}, {day}/{month}/{year}',
       place: 'Place',
       attendees: 'Attendees',
+      otherAttendees: 'Other attendees',
       recorder: 'Minute taker',
       content: 'I. CONTENT OF THE MEETING',
       conclusions: 'II. CONCLUSIONS',
