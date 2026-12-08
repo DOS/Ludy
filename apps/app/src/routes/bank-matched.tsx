@@ -17,7 +17,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useMatchText } from '../components/bank-match-text.ts';
 import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
-import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 
@@ -133,7 +133,7 @@ export function BankMatchedPage() {
       {matched.isLoading ? (
         <TableSkeleton columns={7} />
       ) : matched.error ? (
-        <ErrorText>{errorMessage(matched.error)}</ErrorText>
+        <LoadError error={matched.error} refetch={matched.refetch} isFetching={matched.isFetching} />
       ) : items.length === 0 ? (
         <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (

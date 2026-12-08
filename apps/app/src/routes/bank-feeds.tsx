@@ -14,7 +14,8 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { ErrorText, FieldError, fieldControl, focusFirstInvalid, RowsSkeleton, useFieldErrors } from '../components/ui.tsx';
+import { DateInput } from '../components/date-input.tsx';
+import { ErrorText, FieldError, fieldControl, focusFirstInvalid, LoadError, RowsSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { serverOrigin } from '../lib/api-base.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -392,7 +393,7 @@ function AccountRow({
             <Label htmlFor={feedFromId} className="text-xs font-normal text-muted-foreground">
               {t('feedFromLabel')}
             </Label>
-            <Input id={feedFromId} type="date" min={feedFromMin(connection.provider, mapped)} className="min-h-11 w-auto" aria-describedby={`${feedFromId}-hint`} value={feedFrom} disabled={!active || mapped?.feedFromEarliest === null} onChange={(e) => setFeedFrom(e.target.value)} />
+            <DateInput id={feedFromId} min={feedFromMin(connection.provider, mapped)} className="w-44" inputClassName="min-h-11" aria-describedby={`${feedFromId}-hint`} value={feedFrom} disabled={!active || mapped?.feedFromEarliest === null} onChange={setFeedFrom} />
           </div>
           <p id={`${feedFromId}-hint`} className="text-xs text-subtle-foreground">
             {t('feedFromHint')}
@@ -539,7 +540,7 @@ function HookBlock({ connection, mapped }: { connection: Connection; mapped: rea
       <p className="text-xs font-medium text-muted-foreground">{t('title')}</p>
       <p className="text-xs text-subtle-foreground">{t('intro', { provider })}</p>
       {connection.provider === 'bank_sepay' && <p className="text-xs text-subtle-foreground">{t('sepayKey')}</p>}
-      {status.error && <ErrorText>{errorMessage(status.error)}</ErrorText>}
+      {status.error && !status.data && <LoadError error={status.error} refetch={status.refetch} isFetching={status.isFetching} />}
       {hook && (
         <ul className="space-y-1 text-xs text-muted-foreground">
           {hook.exists ? (
@@ -738,7 +739,7 @@ function ConnectionItem({
         </p>
       )}
       {hasFeedHook(connection.provider) && connection.status === 'active' && <HookBlock connection={connection} mapped={mapped} />}
-      {listed.error && <ErrorText>{errorMessage(listed.error)}</ErrorText>}
+      {listed.error && !listed.data && <LoadError error={listed.error} refetch={listed.refetch} isFetching={listed.isFetching} />}
       {listed.isLoading ? (
         <RowsSkeleton />
       ) : visibleRows.length === 0 ? (
@@ -810,13 +811,15 @@ export function BankFeedsCard({ role, offers = { sandbox: true, tingee: false } 
     return accounts.error ? (
       <Card className="block p-4" role="region" aria-label={t('title')}>
         <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
-        <ErrorText>{errorMessage(accounts.error)}</ErrorText>
+        <LoadError error={accounts.error} refetch={accounts.refetch} isFetching={accounts.isFetching} />
       </Card>
     ) : null;
   }
   // The rows start their forms from the chart and the entities, so wait for both.
   const loading = connections.isLoading || accounts.isLoading || chart.isLoading || entities.isLoading;
   const failure = connections.error ?? accounts.error ?? chart.error ?? entities.error;
+  // Read again only what failed, so the retry does not refetch what is already shown.
+  const refetchAll = () => Promise.all([connections, accounts, chart, entities].filter((q) => q.error).map((q) => q.refetch()));
   return (
     <Card className="block p-4" role="region" aria-label={t('title')}>
       <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
@@ -824,7 +827,7 @@ export function BankFeedsCard({ role, offers = { sandbox: true, tingee: false } 
       {loading ? (
         <RowsSkeleton />
       ) : failure ? (
-        <ErrorText>{errorMessage(failure)}</ErrorText>
+        <LoadError error={failure} refetch={refetchAll} isFetching={connections.isFetching || accounts.isFetching || chart.isFetching || entities.isFetching} />
       ) : (
         <>
           {(connections.data ?? []).length === 0 ? (
