@@ -222,13 +222,13 @@ describe('the send and mail shapes', () => {
     const batch = '00000000-0000-4000-8000-000000000001';
     const structured = { lang: 'vi', org: 'o', batch, greeting: 'g', lead: 'l', closing: 'c', facts: { summary: '', decisions: [], items: [{ title: 't', who: '', when: '' }] } };
     // The writer's schema refuses an unknown key; the worker's schema drops it, at the top, in the facts and in an item.
-    const newer = { ...structured, stamp: [], facts: { ...structured.facts, tag: 1, items: [{ title: 't', who: '', when: '', fp: 'x' }] } };
+    const newer = { ...structured, later: [], facts: { ...structured.facts, tag: 1, items: [{ title: 't', who: '', when: '', fp: 'x' }] } };
     expect(zFollowupMail.safeParse(newer).success).toBe(false);
     const read = zFollowupMailRead.safeParse(newer);
     expect(read.success).toBe(true);
     expect(read.success && JSON.stringify(read.data)).toBe(JSON.stringify(structured));
     const note = { style: 'personal_note', lang: 'vi', org: 'o', batch, body: 'Cảm ơn bạn.' };
-    expect(zFollowupMailRead.safeParse({ ...note, stamp: [] }).success).toBe(true);
+    expect(zFollowupMailRead.safeParse({ ...note, later: [] }).success).toBe(true);
     // Every key it knows is still required and typed.
     expect(zFollowupMailRead.safeParse({ ...note, body: '' }).success).toBe(false);
     expect(zFollowupMailRead.safeParse({ ...structured, greeting: 5 }).success).toBe(false);
