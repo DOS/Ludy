@@ -38,26 +38,29 @@ describe('checkBrief', () => {
         { text: 'Báo giá cần gửi trước thứ sáu.', cites: [2] },
         { text: 'Báo giá phải gửi ngày mai.', cites: [2] },
         { text: 'The quote is due next week.', cites: [2] },
+        { text: 'Gói trị giá hai mươi triệu.', cites: [1] },
       ]),
       facts,
     );
-    expect(out).toEqual({ sentences: [], dropped: 5 });
+    expect(out).toEqual({ sentences: [], dropped: 6 });
   });
 
   it('keeps the same words when a cited fact says them', () => {
     const own = [
       { text: 'Open item: Gửi báo giá trong hai tuần (owner: Lan; status: in progress)' },
       { text: 'Decision of the last meeting: họp lại vào thứ sáu tuần sau' },
+      { text: 'Decision of the last meeting: khách đề nghị gói hai mươi triệu' },
     ];
     const out = checkBrief(
       answer([
         { text: 'Cần gửi báo giá trong hai tuần.', cites: [1] },
         { text: 'Sẽ họp lại vào thứ sáu tuần sau.', cites: [2] },
+        { text: 'Gói trị giá hai mươi triệu.', cites: [3] },
       ]),
       own,
     );
     expect(out.dropped).toBe(0);
-    expect(out.sentences.map((s) => s.text)).toEqual(['Cần gửi báo giá trong hai tuần.', 'Sẽ họp lại vào thứ sáu tuần sau.']);
+    expect(out.sentences.map((s) => s.text)).toEqual(['Cần gửi báo giá trong hai tuần.', 'Sẽ họp lại vào thứ sáu tuần sau.', 'Gói trị giá hai mươi triệu.']);
   });
 
   it('judges the words against the cited facts only, not the other facts of the brief', () => {

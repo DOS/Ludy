@@ -53,6 +53,7 @@ const INSTRUCTION = [
   '"meeting" and "date" only say which meeting a fact comes from: use them to name the meeting, never take a number, an amount or a date from them. A number, an amount or a date may come only from the "text" of a fact you cite.',
   `Write two or three short sentences in Vietnamese: what was decided, and what is still open and needs follow-up. Every sentence must be supported by one or more of the facts and name them in "cites" (their n values). Say only what a cited fact says. At most ${BRIEF_LIMITS.sentences} sentences.`,
   'Write a number, an amount or a date only if it is written in a fact you cite, in the same form (do not spell it out, do not turn "1.500.000" into "1,5 triệu", do not turn a date into another form). If you quote a phrase, copy it exactly from a cited fact and put it between double quotes.',
+  'Write a weekday or relative date ("thứ sáu", "ngày mai", "tuần sau") or a number in words ("hai tuần", "hai mươi triệu") only if a fact you cite writes it; code drops a sentence that says one the cited facts do not.',
   'Never write a link, an email address or a phone number, never invent a name, never promise anything on the business\'s behalf, never give advice the facts do not hold, and do not repeat a sentence. If the facts say nothing worth a sentence, answer {"sentences":[]}.',
   'Answer with one JSON object and nothing else: {"sentences":[{"text":"...","cites":[1,2]}]}.',
 ].join('\n');
