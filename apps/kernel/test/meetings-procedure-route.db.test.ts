@@ -187,6 +187,8 @@ suite('the recorder\'s Vy procedure route and save (#5888)', () => {
     const meetingId = await seedMeeting('recorder');
     setSummaryEnabled(false);
     expect(await refuses(ask('recorder', meetingId))).toBe('SUMMARY_OFF');
+    // The status the card asks first says the same, so no button is shown with the switch off (#7387): `meetings.procedure.status` itself, not only the run.
+    expect(await runtime.query('meetings.procedure.status', { meetingId }, { actor: asUser('recorder'), orgId })).toMatchObject({ meetingId, enabled: false, reason: 'off' });
     setSummaryEnabled(true);
     expect(await refuses(ask('recorder', meetingId, { model: null }))).toBe('SUMMARY_OFF');
     expect(modelCalls).toBe(0);
