@@ -103,8 +103,9 @@ interface PartChecks {
 }
 // "thứ Sáu", "chủ nhật", "Monday": a weekday is held by its number (the minutes may write "thứ 6"), which swappedDateGuard reads; the other day words ("ngày mai", "tuần sau") are held by their letters.
 const WEEKDAY_WORD = /^(?:thu |chu nhat$|monday$|tuesday$|wednesday$|thursday$|friday$|saturday$|sunday$)/u;
-// A scale or currency word right after a number ("50 triệu", "50 USD") is the amount check's to read (50tr and 50 triệu are one sum), not a number said in words.
-const WRITTEN_AMOUNT = /\d+(?:[.,]\d+)*\s?(?:triệu|trieu|tỷ|tỉ|ty|nghìn|nghin|ngàn|ngan|trăm|tram|trillion|billion|million|thousand|hundred|đồng|dong|vnđ|vnd|usd|eur|dollars?|euros?)(?![\p{L}])/giu;
+// A scale or currency word right after a number ("50 triệu", "50 USD") is the amount check's to read (50tr and 50 triệu are one sum), not a number said in words: the words translation-amounts.ts reads, and a match starts only
+// at the start of a number (the lookbehinds), so a long run of digits is scanned once, not from every digit.
+const WRITTEN_AMOUNT = /(?<!\d)(?<!\d[.,])\d+(?:[.,]\d+)*\s?(?:triệu|trieu|tỷ|tỉ|nghìn|nghin|ngàn|trăm|trillion|billion|million|thousand|hundred|đồng|dong|vnđ|vnd|usd|eur|dollars?|euros?)(?![\p{L}])/giu;
 const spokenNumbersIn = (text: string): string[] => numberWordsIn(text.replace(WRITTEN_AMOUNT, ' '));
 function partChecksOf(source: string): PartChecks {
   // gatedKnown: a fixed-list word such as "Lan" (a country as well) is not a name the minutes hold unless they speak of a place; the model's example name must not pass for one.
