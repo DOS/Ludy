@@ -5,7 +5,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { vnDateOf, type SeriesOpenItem } from '@ludy/kernel-contract';
+import { SERIES_ITEMS_MAX, vnDateOf, type SeriesOpenItem } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -45,6 +45,11 @@ export function MeetingSeries({ meetingId, isRecorder, startedAt }: { meetingId:
                 ))}
               </ul>
             )}
+            {data.cut === true && (
+              <p className="mt-2 text-xs text-muted-foreground" data-testid="series-cut">
+                {t('cut', { count: String(SERIES_ITEMS_MAX) })}
+              </p>
+            )}
           </CardContent>
         </Card>
       )}
@@ -80,7 +85,13 @@ function OpenItem({ item, meetingId, isRecorder, who }: { item: SeriesOpenItem; 
     <li className="flex flex-wrap items-center gap-2 text-sm" data-testid="series-item" data-assigned={item.assigned}>
       <span id={`series-item-${item.id}`} className="font-medium">{item.title}</span>
       {who !== '' && <span className="text-muted-foreground">{who}</span>}
-      {item.assigned ? item.taskStatus && <Badge variant="outline">{t(`status.${item.taskStatus}`)}</Badge> : <Badge variant="secondary">{t('unassigned')}</Badge>}
+      {item.taskHidden === true ? (
+        <span className="text-xs text-muted-foreground" data-testid="series-task-hidden">{t('taskHidden')}</span>
+      ) : item.assigned ? (
+        item.taskStatus && <Badge variant="outline">{t(`status.${item.taskStatus}`)}</Badge>
+      ) : (
+        <Badge variant="secondary">{t('unassigned')}</Badge>
+      )}
       {item.due && <span className="text-xs text-muted-foreground">{t('due', { date: vnDateOf(item.due) })}</span>}
       {/* The button is replaced by its result, so the result is a live region that was already there (the button's name gets the item's title as its description). */}
       {isRecorder && (

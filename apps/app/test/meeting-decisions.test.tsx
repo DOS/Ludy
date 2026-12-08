@@ -237,6 +237,41 @@ describe('MeetingDecisions DOM behavior (#6257)', () => {
     return container;
   }
 
+  // #7571, #7574: a card of a series past the filter list is still named, a ninth typed word is said to be ignored, and the register says when the pages stop short.
+  it('names a card whose series is not in the filter list, says a ninth word is ignored, and says when the pages stop short', async () => {
+    const OLD_SERIES = '00000000-0000-4000-8000-0000000000b9';
+    state.listHandler = async () => ({
+      ...SAMPLE_REGISTER,
+      rows: [{ ...SAMPLE_REGISTER.rows[0]!, seriesId: OLD_SERIES }],
+      series: [],
+      rowSeries: [{ seriesId: OLD_SERIES, title: 'Chuỗi cũ hơn ba mươi chuỗi', meetings: 1 }],
+      capped: true,
+    });
+    const container = await mountDecisions('vi');
+    await waitUntil(() => container.querySelector('[data-testid="decision-card"]') !== null, 'card');
+    expect(container.querySelector('[data-testid="decision-card"]')?.textContent).toContain('Chuỗi cũ hơn ba mươi chuỗi');
+    expect(container.querySelector('[data-testid="decisions-capped"]')?.textContent).toBe(viMessages.meetings.decisions.capped);
+    // Eight different words: no hint; a ninth: the hint.
+    const input = container.querySelector('#decisions-q');
+    expect(container.querySelector('[data-testid="decisions-words-max"]')).toBeNull();
+    await act(async () => {
+      if (input) typeTextarea(input, 'a b c d e f g h');
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="decisions-words-max"]')).toBeNull();
+    await act(async () => {
+      if (input) typeTextarea(input, 'a b c d e f g h i');
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="decisions-words-max"]')?.textContent).toBe(viMessages.meetings.decisions.search.wordsMax.replace('{count}', '8'));
+    // The same word twice is one word.
+    await act(async () => {
+      if (input) typeTextarea(input, 'a a a a a a a a a b');
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="decisions-words-max"]')).toBeNull();
+  });
+
   it('renders decisions and full-width filter NativeSelects in vi and en', async () => {
     for (const [locale, expectedTitle, expectedSubmit] of [
       ['vi', viMessages.meetings.decisions.title, viMessages.meetings.decisions.search.submit],
@@ -471,6 +506,88 @@ describe('MeetingDecisions DOM behavior (#6257)', () => {
       await flushAsync();
     });
     expect(container.querySelector('[data-testid="decision-ask-answer"]')).toBeNull();
+  });
+});
+
+describe('the answer follows the scope filters, and a long series title wraps (#7572, #7573)', () => {
+  const domHarness = createScopedDomHarness();
+  const LONG_TITLE = 'Giao ban định kỳ hằng tuần của cả khối kinh doanh và chăm sóc khách hàng khu vực phía Nam';
+
+  beforeEach(() => {
+    state.queryClient.clear();
+    state.listCalls = [];
+    state.listHandler = async () => ({ ...SAMPLE_REGISTER, series: [{ seriesId: SERIES_ID, title: LONG_TITLE, meetings: 2 }] });
+    state.askStatus = ON_STATUS;
+    state.aiMeter = OK_METER;
+    state.askCalls = [];
+    state.askHandler = async () => ({ state: 'answered', errorCode: null, sentences: [{ text: 'Chốt chiết khấu 5% cho hợp đồng năm.', sources: [0] }], sources: [SAMPLE_REGISTER.rows[0]!], hits: [], dropped: 0 });
+    state.toasts = [];
+  });
+
+  afterEach(async () => {
+    setActiveLocale('vi');
+    await domHarness.teardownScopedDom();
+  });
+
+  async function mount(): Promise<FakeDomNode> {
+    const body = domHarness.installScopedDom();
+    setActiveLocale('vi');
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.queryClient}>
+          <I18nProvider>
+            <MeetingDecisions slug="acme" />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+      await flushAsync();
+    });
+    return container;
+  }
+
+  it('drops the answer when a scope filter changes, and keeps it while the filters stay the same', async () => {
+    const container = await mount();
+    await waitUntil(() => container.querySelector('#decisions-series') !== null && container.querySelector('[data-testid="meeting-decisions-ask"]') !== null, 'filters and ask box');
+    const seriesSelect = container.querySelector('#decisions-series');
+    await act(async () => {
+      if (seriesSelect) setSelectValue(seriesSelect, SERIES_ID);
+      await flushAsync();
+    });
+    const textarea = container.querySelector('#decision-ask-input');
+    const askForm = container.querySelector('[data-testid="meeting-decisions-ask"]')?.querySelector('form') ?? null;
+    await act(async () => {
+      if (textarea) typeTextarea(textarea, 'Chiết khấu hợp đồng năm bao nhiêu?');
+    });
+    await act(async () => {
+      if (askForm) submitForm(askForm);
+      await flushAsync();
+    });
+    await waitUntil(() => container.querySelector('[data-testid="decision-ask-answer"]') !== null, 'answer under the series');
+    expect(state.askCalls).toEqual([{ question: 'Chiết khấu hợp đồng năm bao nhiêu?', seriesId: SERIES_ID }]);
+    // A re-render with the same filters keeps the answer.
+    await act(async () => {
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="decision-ask-answer"]')).not.toBeNull();
+    // Another series (here: none) is another register: the answer about the first one is gone.
+    await act(async () => {
+      if (seriesSelect) setSelectValue(seriesSelect, '');
+      await flushAsync();
+    });
+    await waitUntil(() => container.querySelector('[data-testid="decision-ask-answer"]') === null, 'answer cleared after the filter changed');
+  });
+
+  it('draws the series badge so it can wrap inside the card instead of widening it', async () => {
+    const container = await mount();
+    await waitUntil(() => container.querySelector('[data-testid="decision-series-badge"]') !== null, 'series badge');
+    const badge = container.querySelector('[data-testid="decision-series-badge"]');
+    expect(badge?.textContent).toContain(LONG_TITLE);
+    for (const cls of ['max-w-full', 'whitespace-normal', 'break-words', 'h-auto']) expect(badge?.className, cls).toContain(cls);
+    expect(badge?.className).not.toContain('whitespace-nowrap');
   });
 });
 

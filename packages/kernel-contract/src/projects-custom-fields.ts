@@ -294,6 +294,32 @@ export const zProjectCustomFieldArchiveResult = z.strictObject({
 });
 export type ProjectCustomFieldArchiveResult = z.infer<typeof zProjectCustomFieldArchiveResult>;
 
+export const PROJECT_CUSTOM_FIELD_REORDER_DUPLICATE_ISSUE = {
+  message: 'Field IDs must be unique',
+  path: ['fieldIds'],
+};
+
+export function uniqueCustomFieldReorderIds(v: { fieldIds: readonly string[] }): boolean {
+  return new Set(v.fieldIds).size === v.fieldIds.length;
+}
+
+export const zProjectCustomFieldReorderFields = z.strictObject({
+  projectId: zId,
+  fieldIds: z.array(zId).min(1).max(PROJECT_CUSTOM_FIELDS_MAX),
+});
+
+export const zProjectCustomFieldReorderInput = zProjectCustomFieldReorderFields.refine(
+  uniqueCustomFieldReorderIds,
+  PROJECT_CUSTOM_FIELD_REORDER_DUPLICATE_ISSUE,
+);
+export type ProjectCustomFieldReorderInput = z.infer<typeof zProjectCustomFieldReorderInput>;
+
+export const zProjectCustomFieldReorderResult = z.strictObject({
+  projectId: zId,
+  fields: z.array(zProjectCustomField),
+});
+export type ProjectCustomFieldReorderResult = z.infer<typeof zProjectCustomFieldReorderResult>;
+
 export const zProjectTaskSetCustomFieldInput = z.strictObject({
   projectId: zId,
   taskId: zId,
@@ -345,3 +371,18 @@ export const zProjectPortalPublicCustomField = z.strictObject({
   selectedOptions: z.array(zProjectCustomFieldOption).max(PROJECT_CUSTOM_FIELD_OPTIONS_MAX).nullable(),
 });
 export type ProjectPortalPublicCustomField = z.infer<typeof zProjectPortalPublicCustomField>;
+
+export const PROJECT_CUSTOM_FIELD_SORT_DIRECTIONS = ['asc', 'desc'] as const;
+export type ProjectCustomFieldSortDirection = (typeof PROJECT_CUSTOM_FIELD_SORT_DIRECTIONS)[number];
+export const zProjectCustomFieldSortDirection = z.enum(PROJECT_CUSTOM_FIELD_SORT_DIRECTIONS);
+
+export const zProjectCustomFieldRollup = z.strictObject({
+  fieldId: zId,
+  fieldName: z.string(),
+  fieldType: z.enum(['money', 'number']),
+  currencyCode: z.string().nullable(),
+  count: z.number().int().nonnegative(),
+  sum: z.string(),
+  avg: z.string(),
+});
+export type ProjectCustomFieldRollup = z.infer<typeof zProjectCustomFieldRollup>;

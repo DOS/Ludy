@@ -264,6 +264,7 @@ import {
   projectCustomFieldCreate,
   projectCustomFieldList,
   projectCustomFieldQueries,
+  projectCustomFieldReorder,
   projectCustomFieldUpdate,
   projectTaskSetCustomField,
 } from './custom-fields.ts';
@@ -458,6 +459,7 @@ export {
   projectCustomFieldArchive,
   projectCustomFieldCreate,
   projectCustomFieldList,
+  projectCustomFieldReorder,
   projectCustomFieldUpdate,
   projectTaskSetCustomField,
   projectSavedViewDelete,

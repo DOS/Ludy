@@ -5,7 +5,7 @@
 // and shows plain-text sentences with `/o/$slug/meetings/$id` citation chips (44px touch targets on mobile) plus `none`/`failed` plain decision hits fallback.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { ASK_QUESTION_MAX, ASK_QUESTION_MIN, type DecisionAskAnswer, type DecisionRegisterRow } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -110,6 +110,21 @@ export function MeetingDecisionsAsk({ slug, filters }: { slug: string; filters: 
     mutationFn: (question: string): Promise<DecisionAskAnswer> =>
       orpc.meetings.decisions.ask.call({ question, ...decisionScope(filters) }),
   });
+
+  // The answer is about the scope it was asked under (#7572): when a scope filter changes, it goes, with the question it answered, so it never stands beside another register.
+  // The question goes while rendering, so no frame shows the old answer beside the new filters; the mutation is reset right after the render commits.
+  const scopeKey = JSON.stringify(decisionScope(filters));
+  const [prevScopeKey, setPrevScopeKey] = useState(scopeKey);
+  if (scopeKey !== prevScopeKey) {
+    setPrevScopeKey(scopeKey);
+    setAsked(null);
+  }
+  const lastResetScope = useRef(scopeKey);
+  useEffect(() => {
+    if (lastResetScope.current === scopeKey) return;
+    lastResetScope.current = scopeKey;
+    ask.reset();
+  }, [scopeKey, ask]);
 
   const blocked = askBlocked(status.data, ai.status);
   if (!status.data || blocked === 'off' || blocked === 'noModel') return null;

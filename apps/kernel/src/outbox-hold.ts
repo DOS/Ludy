@@ -66,6 +66,8 @@ const HOLDING_PREFIXES: Readonly<Record<string, string>> = {
   'projects.task.': 'projects',
   'projects.triage.': 'projects',
   'projects.cycle.': 'projects',
+  'projects.milestone.': 'projects',
+  'projects.goal.': 'projects',
   // Signer KYC attachment PDF inspection (#4443), docx variable merge rendering (#5436), vault page text indexing (#6023), and bulk-send fan-out (#6296).
   'sign.bulk.': 'sign',
   'sign.approval.': 'sign',

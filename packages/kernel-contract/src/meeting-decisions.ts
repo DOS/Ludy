@@ -20,6 +20,8 @@ export const DECISIONS_OFFSET_MAX = 1000;
 export const DECISIONS_SERIES_MAX = 30;
 // How many linked deals and projects are offered as filters (the newest meetings' first).
 export const DECISIONS_LINKS_MAX = 10;
+// The words of a typed search that are used (a ninth is ignored: the screen says so).
+export const DECISIONS_WORDS_MAX = 8;
 export const DECISION_TEXT_MAX = 500;
 
 const DAY_RE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/u;
@@ -109,6 +111,10 @@ export const zDecisionRegister = z.strictObject({
   // Resolved display options for the linked deals and projects the caller can read (empty when the module is off or none are accessible).
   dealOptions: z.array(zDecisionRegisterOption).max(DECISIONS_LINKS_MAX).default([]),
   projectOptions: z.array(zDecisionRegisterOption).max(DECISIONS_LINKS_MAX).default([]),
+  // The series of the rows of this page that the list above (the newest DECISIONS_SERIES_MAX) does not hold, named the same way, present only when there are some: a card always shows its series (#7571).
+  rowSeries: z.array(zDecisionRegisterSeries).max(DECISIONS_PAGE_MAX).optional(),
+  // Present (true) only when more decisions match than the pages reach (the offset cap): the screen says to narrow the filters (#7574).
+  capped: z.literal(true).optional(),
 });
 export type DecisionRegister = z.infer<typeof zDecisionRegister>;
 

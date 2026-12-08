@@ -649,4 +649,48 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     await admin((c) => c.query(backfill));
     expect((await taskRow(liveTask))?.description).toContain(CANARY);
   });
+
+  it('text retention shred and archive replay still clear meeting copies when the org is offboarding (#7591)', async () => {
+    const early = await seedMeeting();
+    const due = await seedMeeting();
+    const replayed = await seedMeeting();
+    const earlyCopies = await seedCopies(early);
+    const dueCopies = await seedCopies(due);
+    const replayedCopies = await seedCopies(replayed);
+    const earlyTask = await seedDealUpdateTask(early);
+    const dueTask = await seedDealUpdateTask(due);
+    const replayedTask = await seedDealUpdateTask(replayed);
+    await sqlAdmin('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2', [orgId, due]);
+
+    const setTenantStatus = async (status: 'offboarding' | 'active'): Promise<void> => {
+      await admin(async (c) => {
+        await c.query('BEGIN');
+        await c.query('SET LOCAL session_replication_role = replica');
+        await c.query('UPDATE ludy_kernel.tenant SET status = $2 WHERE org_id = $1::uuid', [orgId, status]);
+        await c.query('COMMIT');
+      });
+    };
+
+    await setTenantStatus('offboarding');
+    try {
+      expect(await worker.execute('meetings.retention.shred', { meetingId: early, kind: 'text' }, { actor: SYSTEM, orgId })).toMatchObject({ applied: false });
+      await expectCopiesKept(earlyCopies);
+      expect((await taskRow(earlyTask))?.description).toContain(CANARY);
+
+      expect(await worker.execute('meetings.retention.shred', { meetingId: due, kind: 'text' }, { actor: SYSTEM, orgId })).toMatchObject({ applied: true });
+      await expectCopiesGone(dueCopies);
+      expect((await taskRow(dueTask))?.description).toBeNull();
+      expect((await audit('meetings.retention.shred', due))[0]?.detail).toMatchObject({ applied: true });
+      expect((await audit('meetings.retention.shred', due))[0]?.detail).not.toHaveProperty('clearedCopies');
+      await expectCopiesKept(earlyCopies);
+      expect((await taskRow(earlyTask))?.description).toContain(CANARY);
+
+      expect(await worker.execute('meetings.shred.replay', { meetingId: replayed }, { actor: SYSTEM, orgId })).toMatchObject({ deleted: true });
+      await expectCopiesGone(replayedCopies);
+      expect((await taskRow(replayedTask))?.description).toBeNull();
+    } finally {
+      await setTenantStatus('active');
+    }
+    await noCanaryInAudit();
+  });
 });

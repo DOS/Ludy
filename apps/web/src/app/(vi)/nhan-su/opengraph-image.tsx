@@ -8,5 +8,5 @@ export const size = OG_SIZE;
 export const contentType = 'image/png';
 
 export default function Image() {
-  return renderOgImage({ name: hrmVi.appName, title: hrmVi.ogTitle, tagline: vi.footer.tagline });
+  return renderOgImage({ name: hrmVi.appName, title: hrmVi.ogTitle, tagline: vi.footer.tagline, lang: 'vi' });
 }
