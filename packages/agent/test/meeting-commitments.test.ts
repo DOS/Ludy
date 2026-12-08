@@ -258,4 +258,11 @@ describe('checkCommitments: a negation dropped or added (#7179)', () => {
     expect(out.speakers[0]?.lines.map((l) => l.text)).toEqual(['Hợp đồng chưa chốt.']);
     expect(out.dropped).toBe(1);
   });
+
+  it('keeps a commitment that comes from a negated clause: it says what someone will do', () => {
+    const said = [seg(0, 5, 'Nam', 'Báo giá em chưa gửi cho khách A, mai em gửi.')];
+    const out = checkCommitments(json({ speakers: [{ label: 'Nam', lines: [{ kind: 'commitment', text: 'Gửi báo giá cho khách A.', second: 0 }] }] }), said);
+    expect(out.speakers[0]?.lines.map((l) => l.text)).toEqual(['Gửi báo giá cho khách A.']);
+    expect(out.dropped).toBe(0);
+  });
 });

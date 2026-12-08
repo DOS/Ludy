@@ -153,8 +153,8 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
         (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text)) ||
         text.includes('@') ||
         swappedDate(text) ||
-        // A negation dropped or added against the line the commitment rests on (#7179): "chưa chốt" written as "đã chốt".
-        negationFlippedAgainst(wordsOf.get(label)?.get(line.second as number) ?? '', text) ||
+        // A decision that turns around the line it rests on (#7179: "chưa chốt" written as "đã chốt"); a commitment is what someone will do and may rightly come from a negated clause, so it is not asked.
+        (kind === 'decision' && negationFlippedAgainst(wordsOf.get(label)?.get(line.second as number) ?? '', text)) ||
         /\p{Nd}{8}/u.test(text.normalize('NFKC')) ||
         numbersIn(text).some((n) => !bySecond.get(line.second as number)?.has(n)) ||
         into.seen.has(key) ||

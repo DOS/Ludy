@@ -151,14 +151,27 @@ export function negationFlipped(source: string, translation: string): boolean {
   return false;
 }
 
-// The words of a text that say what it is about: letters and digits, at least two characters, without the negation words themselves.
+// The words of a text that say what it is about: letters and digits, at least two characters, without the negation words themselves and without the small words that every sentence has.
 const NEGATION_WORDS = new Set(['không', 'chưa', 'chẳng', 'đừng', 'chớ', 'not', 'no', 'never', 'cannot', 'without', 'none', 'nothing', 'nobody']);
-const contentWords = (text: string): Set<string> => new Set((normalize(text).match(/[\p{L}\p{N}]{2,}/gu) ?? []).filter((word) => !NEGATION_WORDS.has(word)));
+const VI_SMALL = ['và', 'với', 'của', 'cho', 'thì', 'là', 'về', 'các', 'những', 'một', 'mà', 'nhưng', 'này', 'đó', 'ấy', 'khi', 'nên', 'cũng', 'đã', 'sẽ', 'đang', 'rồi', 'bên', 'em', 'anh', 'chị', 'mình', 'tôi', 'ta'];
+const EN_SMALL = ['the', 'an', 'of', 'to', 'for', 'with', 'and', 'in', 'on', 'at', 'is', 'are', 'was', 'were', 'be', 'been', 'it', 'we', 'they', 'you', 'this', 'that', 'by', 'as', 'from', 'but', 'have', 'has', 'had'];
+const SMALL_WORDS = new Set([...VI_SMALL, ...EN_SMALL]);
+const contentWords = (text: string): Set<string> => new Set((normalize(text).match(/[\p{L}\p{N}]{2,}/gu) ?? []).filter((word) => !NEGATION_WORDS.has(word) && !SMALL_WORDS.has(word)));
+// A clause ends at a sentence mark (the mark stays: a "?" tells a question tag), a comma, a line break, or where a conjunction or "without" opens another clause ("... cho khách mà không cần hợp đồng").
 const clausesOf = (text: string): string[] =>
   text
-    .split(/[.!?。;:\n]+|,(?=\s)/u)
+    .split(/(?<=[.!?。;:])\s+|\n+|,(?=\s)|\s+(?:mà|nhưng|but|while)\s+|\s+(?=without\b)/iu)
     .map((part) => part.trim())
     .filter((part) => part !== '');
+// A clause the line may be compared with: not a run-on (a long unpunctuated stretch of speech cannot be aligned with one line), and the line must be mostly made of its words.
+const MAX_CLAUSE_WORDS = 25;
+const MIN_SHARE = 0.6;
+const matches = (said: ReadonlySet<string>, words: ReadonlySet<string>, need: number): boolean => {
+  if (words.size > MAX_CLAUSE_WORDS) return false;
+  let shared = 0;
+  for (const word of words) if (said.has(word)) shared += 1;
+  return shared >= need && shared / said.size >= MIN_SHARE;
+};
 
 /**
  * Whether a line that rests on ONE cited text (a typed note line, a published decision or item: #7181) turns the negation of what it says around. The cited text holds several clauses, and a
@@ -169,9 +182,11 @@ export function negationFlippedAgainst(cited: string, line: string): boolean {
   const sources = clausesOf(cited).map((clause) => ({ clause, words: contentWords(clause) }));
   for (const part of clausesOf(line)) {
     const said = contentWords(part);
+    if (said.size < 2) continue;
     let best: string | null = null;
     let bestShared = 0;
     for (const source of sources) {
+      if (source.words.size > MAX_CLAUSE_WORDS) continue;
       let shared = 0;
       for (const word of source.words) if (said.has(word)) shared += 1;
       if (shared > bestShared) {
@@ -179,7 +194,7 @@ export function negationFlippedAgainst(cited: string, line: string): boolean {
         bestShared = shared;
       }
     }
-    if (best !== null && bestShared >= 2 && pairFlipped(best, part)) return true;
+    if (best !== null && bestShared >= 2 && bestShared / said.size >= MIN_SHARE && pairFlipped(best, part)) return true;
   }
   return false;
 }
@@ -196,11 +211,7 @@ export function negationGuard(source: string): (line: string) => boolean {
       const said = contentWords(part);
       const need = Math.min(3, said.size);
       if (need < 2) continue;
-      const matching = clauses.filter((c) => {
-        let shared = 0;
-        for (const word of c.words) if (said.has(word)) shared += 1;
-        return shared >= need;
-      });
+      const matching = clauses.filter((c) => matches(said, c.words, need));
       if (matching.length > 0 && matching.every((c) => pairFlipped(c.clause, part))) return true;
     }
     return false;

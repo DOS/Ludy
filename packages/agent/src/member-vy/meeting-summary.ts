@@ -282,10 +282,9 @@ export function checkSummary(
   // A date with day and month swapped, or a weekday the transcript never says (#7180): the figures above are a set, so "5/3" passes when the transcript says "3/5". An item's "when" that fails it is blanked,
   // so no machine date (and no "clean" item) is made from it; a line that fails it is removed like one with a foreign figure.
   const swappedDate = swappedDateGuard(transcriptText);
-  // A negation dropped or added (#7179: "chưa chốt" written as "đã chốt"). A line that rests on a transcript second (an item) is compared with the clause of that very line; a line that rests on none (a
-  // sentence, a decision) is refused only when no clause of the transcript supports its polarity. Heuristic for vi and en: silent when it cannot tell.
+  // A negation dropped or added (#7179: "chưa chốt" written as "đã chốt"). A sentence or a decision, which states what was said or decided, is refused only when no clause of the transcript supports its polarity.
+  // An action item is not asked: its title says what to do, and a task rightly comes from a negated clause ("chưa gửi báo giá" gives "Gửi báo giá"). Heuristic for vi and en: silent when it cannot tell.
   const flipsAnywhere = negationGuard(transcriptText);
-  const textAt = (second: number): string => segments.filter((s) => second >= Math.floor(s.startSeconds) && second <= Math.ceil(s.endSeconds)).map((s) => s.text).join(' ');
   // A name nobody said (#7138): a capitalised word in the middle of a line that the transcript, a speaker label, the attendees or the glossary does not hold (the same marks-folded spelling counts).
   // The line is removed like one with a foreign figure; the summary has no per-line mark to show instead.
   const nameSources = [transcriptText, ...segments.map((s) => s.speakerLabel), ...attendees, ...glossary];
@@ -379,14 +378,10 @@ export function checkSummary(
         /(?<![\p{L}\p{N}_.%+-])[\p{L}\p{N}_%+-]+(?:\.[\p{L}\p{N}_%+-]+)*@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+(?![\p{L}\p{N}-])/giu,
         ' ',
       );
-      const claimedSecond = entry.seconds;
-      const citedSecond =
-        typeof claimedSecond === 'number' && Number.isInteger(claimedSecond) && segments.some((s) => claimedSecond >= Math.floor(s.startSeconds) && claimedSecond <= Math.ceil(s.endSeconds)) ? claimedSecond : null;
       if (
         title === '' ||
         foreign(title) ||
         swappedDate(title) ||
-        (citedSecond !== null ? negationFlippedAgainst(textAt(citedSecond), title) : flipsAnywhere(title)) ||
         addsName(title) ||
         hasStealthControls(entry.title) ||
         hasPromptMarkupLeak(entry.title) ||

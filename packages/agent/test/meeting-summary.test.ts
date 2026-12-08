@@ -817,15 +817,17 @@ describe('a negation dropped or added (#7179)', () => {
     expect(run({ decisions: ['Khách hẹn gặp vào tuần sau'] }).dropped).toBe(0);
   });
 
-  it('compares an item title with the clause of the transcript line it cites, not with the filler of that line', () => {
-    const out = run({
-      items: [
-        { title: 'Không gửi báo giá cho khách A trước thứ sáu', who: 'Nam', when: '', seconds: 25 },
-        { title: 'Gửi báo giá cho khách A trước thứ sáu', who: 'Nam', when: '', seconds: 25 },
-      ],
-    });
-    expect(out.items.map((i) => i.title)).toEqual(['Gửi báo giá cho khách A trước thứ sáu']);
-    expect(out.dropped).toBe(1);
+  it('keeps an action item that comes from a negated clause: a task rightly says what is not done yet', () => {
+    const owed = [seg(0, 20, 'Nam', 'Báo giá em chưa gửi cho khách A, mai em gửi.')];
+    const out = run({ items: [{ title: 'Gửi báo giá cho khách A', who: 'Nam', when: '', seconds: 5 }] }, owed);
+    expect(out.items.map((i) => i.title)).toEqual(['Gửi báo giá cho khách A']);
+    expect(out.dropped).toBe(0);
+  });
+
+  it('does not refuse a sentence on a topic only because one clause of the transcript on it is negated, nor one that keeps a part of a clause', () => {
+    const topic = [seg(0, 20, 'Lan', 'Hợp đồng với khách A thì chưa ký. Em gửi báo giá cho khách mà không cần hợp đồng.')];
+    expect(run({ summary: 'Cuộc họp bàn về hợp đồng với khách A.' }, topic).summary).toBe('Cuộc họp bàn về hợp đồng với khách A.');
+    expect(run({ decisions: ['Gửi báo giá cho khách'] }, topic).decisions).toEqual(['Gửi báo giá cho khách']);
   });
 
   it('holds the lines Vy adds to the recorder\'s notes to the transcript line they cite', () => {
