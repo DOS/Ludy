@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { COWORKER_KEYS, columns, plainLine, tableWrite, zId, type CoworkerKey } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { COWORKER_PROVISION_STUCK, notifyMembers, ownersAndAdmins } from './notifications.ts';
 
 const COWORKER_TABLES = {
   ludy_kernel: {
@@ -301,7 +302,7 @@ export const coworkerEntitlementSet = defineCommand({
 
 // What the worker's provisioning sweep records after the agent gateway answered (#7278, #5673), in the org's system context: no person runs it, and it never overrides a person's decision.
 //  - 'provisioned': the org's `gm` row is created active with the agent id, or, when it is active or disabled and holds none yet, gets it (a disabled row stays disabled, so the next pass ends that agent; a row that holds an id is left as it is);
-//  - 'removed': the agent of a row that is still disabled and still holds that same agent id is gone, so its ids are cleared (a row an owner has enabled again or given another id is left as it is).
+//  - 'removed': the agent of a row that holds that same agent id is gone, so its ids are cleared when the row is still disabled or its org is offboarding (a row of a live org that an owner has enabled again or given another id is left as it is, and a cleared row keeps its status).
 // The grant id the chat relay needs is not part of the gateway's answer: it stays as it is until an admin sets it with kernel.coworker.entitlement.set.
 export const coworkerProvisionRecord = defineCommand({
   name: 'kernel.coworker.provision.record',
@@ -354,12 +355,54 @@ export const coworkerProvisionRecord = defineCommand({
       .set({ external_agent_id: null, external_grant_id: null, updated_at: sql<Date>`pg_catalog.now()` })
       .where('org_id', '=', ctx.orgId)
       .where('coworker_key', '=', 'gm')
-      .where('status', '=', 'disabled')
       .where('external_agent_id', '=', input.externalAgentId ?? '')
+      // A disabled row, or any row of an org that is offboarding (it is leaving, so its agent is ended whatever the row says; the row's status is not touched).
+      .where((eb) =>
+        eb.or([
+          eb('status', '=', 'disabled'),
+          eb.exists(eb.selectFrom('ludy_kernel.tenant as t').select('t.org_id').whereRef('t.org_id', '=', 'ludy_kernel.org_coworker_entitlement.org_id').where('t.status', '=', 'offboarding')),
+        ]),
+      )
       .returning('id')
       .executeTakeFirst();
     ctx.audit({ coworker_key: 'gm', outcome: input.outcome, recorded: cleared !== undefined });
     return { recorded: cleared !== undefined };
+  },
+});
+
+// What the worker's provisioning sweep tells the org's owners and admins about a coworker that keeps failing (#7660), in the org's system context:
+//  - 'stuck': the sweep failed this many tries for the org (the same threshold as its STUCK log line): one notice, kernel.coworker_provision_stuck, naming only what failed ('provision' or 'remove');
+//    the key is per action, so a repeat call while the notice exists adds nothing;
+//  - 'recovered': the sweep succeeded for an org that had failed before, so its notice goes.
+// The input names no gateway text and no agent id, and the notice is not one a member can turn off.
+export const coworkerProvisionNotify = defineCommand({
+  name: 'kernel.coworker.provision.notify',
+  input: z
+    .strictObject({
+      state: z.enum(['stuck', 'recovered']),
+      action: z.enum(['provision', 'remove']).optional(),
+    })
+    .superRefine((val, issueCtx) => {
+      if (val.state === 'stuck' && val.action === undefined) issueCtx.addIssue({ code: 'custom', path: ['action'], message: 'action is required' });
+    }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<{ told: number; cleared: number }> => {
+    if (input.state === 'stuck' && input.action !== undefined) {
+      const told = await notifyMembers(ctx, {
+        kind: COWORKER_PROVISION_STUCK,
+        users: await ownersAndAdmins(ctx),
+        key: `coworker_provision_stuck:${input.action}`,
+        required: true,
+        detail: { action: input.action },
+      });
+      ctx.audit({ state: input.state, action: input.action, told });
+      return { told, cleared: 0 };
+    }
+    const cleared = await sql`DELETE FROM ludy_kernel.notification WHERE org_id = ${ctx.orgId} AND kind = ${COWORKER_PROVISION_STUCK}`.execute(ctx.trx);
+    ctx.audit({ state: input.state, cleared: Number(cleared.numAffectedRows ?? 0) });
+    return { told: 0, cleared: Number(cleared.numAffectedRows ?? 0) };
   },
 });
 
@@ -659,6 +702,7 @@ export const coworkerChatPreflight = defineQuery({
 export const coworkerChatCommands = [
   coworkerEntitlementSet,
   coworkerProvisionRecord,
+  coworkerProvisionNotify,
   coworkerThreadCreate,
   coworkerThreadUpdate,
   coworkerThreadArchive,

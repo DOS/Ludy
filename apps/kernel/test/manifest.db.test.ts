@@ -42,6 +42,10 @@ const CONTROL_PLANE: ModuleManifest = {
       // Durable first-seen time of WhatsApp webhook events (#5085): only a SHA-256 key and a timestamp, no id, number or words.
       conversation_inbound_first_seen: columns(['key', 'first_seen_at']),
       conversation_inbound_pending: columns(['seq', 'provider', 'bucket_key', 'received_at', 'claimed_until', 'attempts'], { body: 'pii' }),
+      // The worker's hand-off queue of gateway agent ids still to be ended after an org purge (#7291): an opaque id and retry state, no personal data.
+      coworker_agent_end: columns(['org_id', 'id', 'external_agent_id', 'queued_at', 'next_attempt_at', 'failures']),
+      // The org provisioning sweep's retry state (#7659): a try count and the next try time per org, no personal data.
+      coworker_provision_retry: columns(['org_id', 'id', 'failures', 'next_attempt_at', 'updated_at']),
       // The Ludy extension's one-time codes and tokens (#2582): only SHA-256 hashes of secrets, a PKCE challenge, scopes and a device label.
       extension_auth_code: columns(['org_id', 'id', 'user_id', 'code_challenge_method', 'scopes', 'device_name', 'extension_id', 'created_at', 'expires_at', 'consumed_at', 'failed_attempts'], { code_hash: 'sensitive', code_challenge: 'sensitive' }),
       extension_token: columns(['org_id', 'id', 'user_id', 'device_name', 'scopes', 'created_at', 'expires_at', 'revoked_at', 'last_used_at', 'created_by', 'client'], { token_hash: 'sensitive' }),

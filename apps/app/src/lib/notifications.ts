@@ -43,6 +43,8 @@ export const kindKey = (kind: KnownNotificationKind) => kind.replace('.', '_') a
 export const REQUIRED_NOTIFICATION_KINDS = [
   'kernel.personal_data_notice',
   'kernel.mcp_engage_reads',
+  // The org's default Vy could not be made at, or ended by, the AI gateway after several tries (#7660): told to the owners and admins, once, never muted; it goes when the sweep succeeds.
+  'kernel.coworker_provision_stuck',
   'kernel.telegram_chat_displaced',
   'email.guard_paused',
   'email.domain_failing',
@@ -233,6 +235,9 @@ export function notificationTarget(item: {
     // The AI budget's notice (#2382) opens the page with this month's use and the budgets, where an owner raises one.
     case 'kernel.ai_budget':
       return { to: 'agents' };
+    // A stuck Vy (#7660) opens the same page, where the org's coworkers and their state are.
+    case 'kernel.coworker_provision_stuck':
+      return { to: 'agents' };
     // Another org enabled the same Telegram bot, so receiving messages turned off here (#3150 item 2).
     case 'kernel.telegram_chat_displaced':
       return { to: 'channels' };
@@ -327,7 +332,7 @@ export function parseNotificationsSearch(search: Record<string, unknown>): Notif
 const FINANCE_KERNEL_KINDS = new Set(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.original_flagged']);
 const TEAMWORK_KERNEL_KINDS = new Set(['kernel.task_assigned', 'kernel.task_rerouted']);
 const ENGAGE_KERNEL_KINDS = new Set(['kernel.conversation_new', 'kernel.channel_expired', 'kernel.telegram_chat_displaced', 'email.guard_paused', 'email.domain_failing']);
-const AI_KERNEL_KINDS = new Set(['kernel.ai_budget', 'kernel.mcp_engage_reads']);
+const AI_KERNEL_KINDS = new Set(['kernel.ai_budget', 'kernel.mcp_engage_reads', 'kernel.coworker_provision_stuck']);
 
 /** Map a notification kind to its primary Ludy App (or 'kernel' for org-wide core notices). */
 export function notificationApp(kind: string): NotificationAppFilter {

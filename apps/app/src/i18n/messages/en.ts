@@ -1798,6 +1798,7 @@ export const en = {
         kernel_channel_expired: 'Ad connection expired',
         kernel_telegram_chat_displaced: 'Telegram bot moved to another organization',
         kernel_mcp_engage_reads: 'AI app read access',
+        kernel_coworker_provision_stuck: 'Vy could not be set up or ended',
         email_guard_paused: 'Marketing sending paused',
         email_domain_failing: 'Sender domain is failing',
         kernel_personal_data_notice: 'Personal data erasure notice',
@@ -2051,6 +2052,8 @@ export const en = {
       ai_budget_stop: "This month's AI budget is used up. Work that needs the AI waits; raise the budget or wait for next month. The books keep working as usual.",
       channel_expired: 'An ad account was paused because its connection expired or was refused. Connect it again to read on, with no day lost.',
       telegram_chat_displaced: 'A Telegram bot was switched on for customer messages in another organization, so receiving messages was turned off here. Open Channels to turn it back on if intended.',
+      coworker_provision_stuck_provision: "Ludy tried several times to make this organization's Vy at the AI gateway and could not. Chat with Vy may be unavailable for now. Ludy keeps trying on its own; the books keep working. If this stays, check the AI gateway connection or contact support.",
+      coworker_provision_stuck_remove: "Ludy tried several times to end this organization's Vy at the AI gateway and could not, so it may still be billed there. Ludy keeps trying on its own. If this stays, check the AI gateway connection or contact support.",
       mcp_engage_reads: 'AI apps you connected earlier hold "Read only", and that now also reads the Engage Inbox (comments, private messages and email from customers), deals and quotes, bookings, Social post results and ads. Open AI connections to see each app and disconnect it if you do not want this. Ludy changes nothing about your connection on its own.',
       mcp_engage_reads_member: 'AI apps you connected for yourself earlier hold "Read only", and that now also reads what you can read in the Engage Inbox (private messages and email only when you may read them), and the whole organization\'s deals and quotes. Open AI connections to see it and disconnect it if you do not want this. Ludy changes nothing about your connection on its own.',
       mcp_engage_reads_both: 'AI apps you connected earlier hold "Read only", and that now also reads the Engage Inbox (comments, private messages and email; for your own connection only what you may read), deals and quotes. A company connection also reads bookings, Social post results and ads. Open AI connections to see each app and disconnect it if you do not want this. Ludy changes nothing about your connection on its own.',
@@ -30092,6 +30095,7 @@ export const en = {
         },
         provision: {
           record: "Record that the gateway created or removed an organization's Gm agent (provisioning sweep)",
+          notify: "Tell an organization's owners and admins that its Gm agent keeps failing to be made or ended, and take the notice back once it works (provisioning sweep)",
         },
         thread: {
           archive: 'Archive an AI coworker conversation thread',
