@@ -4,12 +4,12 @@ import { useId, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
-import { PROFILE_OBLIGATIONS, type TaxProfile } from '@ludy/kernel-contract';
+import { normalizeTaxCode, PROFILE_OBLIGATIONS, type TaxProfile } from '@ludy/kernel-contract';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TaxCodeFieldRow, TaxLookupButton, TaxLookupCard, usePartyTaxLookup } from '../../components/tax-lookup-card.tsx';
 import { StepUpPrompt } from '../../components/two-factor.tsx';
-import { ErrorText, Spinner } from '../../components/ui.tsx';
+import { ErrorText, FieldError, fieldControl, LoadError, Spinner, useFieldErrors } from '../../components/ui.tsx';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../../lib/api.ts';
 
 // Owner only. One idempotency key per confirmation, so a retried request never rotates twice. R3 (#113): without a
@@ -60,7 +60,7 @@ export function RotateInboundAddress() {
       <p className="text-muted-foreground">{t('rotateBody')}</p>
       <p className="text-subtle-foreground">{t('rotateMfa')}</p>
       <div className="flex gap-2">
-        <Button variant="destructive" disabled={rotate.isPending} onClick={rotateNow}>
+        <Button variant="destructive" loading={rotate.isPending} onClick={rotateNow}>
           {t('rotateConfirm')}
         </Button>
         <Button
@@ -94,6 +94,9 @@ export function TaxCodeField({ taxCode, canManage, name, address }: { taxCode: s
   const tc = useTranslations('common');
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(taxCode ?? '');
+  const inputId = useId();
+  // Checked here on leaving the field and on submit, the error under it (DESIGN.md 4.2); the server checks again.
+  const fields = useFieldErrors<'taxCode'>(() => (!value.trim() || normalizeTaxCode(value) ? null : t('taxCodeInvalid')));
   // Only owners and admins look up: the lookup is there to fill what they may edit.
   const lookup = usePartyTaxLookup(editing ? value : (taxCode ?? ''), canManage);
   const fillAddress = useMutation(
@@ -115,6 +118,10 @@ export function TaxCodeField({ taxCode, canManage, name, address }: { taxCode: s
   );
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    if (!fields.check('taxCode')) {
+      document.getElementById(inputId)?.focus();
+      return;
+    }
     save.mutate({ taxCode: value.trim() ? value.trim() : null });
   };
   return (
@@ -124,9 +131,24 @@ export function TaxCodeField({ taxCode, canManage, name, address }: { taxCode: s
         <form onSubmit={submit} aria-label={t('taxCode')} className="mt-1 flex flex-wrap items-center gap-2">
           <TaxCodeFieldRow lookup={lookup}>
             {(inputClassName) => (
-              <Input value={value} onChange={(e) => setValue(e.target.value)} maxLength={20} placeholder="0101234567" aria-label={t('taxCode')} className={inputClassName ?? 'w-48 font-mono'} />
+              <Input
+                {...fieldControl(inputId, { error: Boolean(fields.of('taxCode')) })}
+                value={value}
+                onChange={(e) => {
+                  setValue(e.target.value);
+                  fields.edit('taxCode');
+                }}
+                onBlur={(e) => fields.blur('taxCode', e.target.value)}
+                maxLength={20}
+                placeholder="0101234567"
+                aria-label={t('taxCode')}
+                className={inputClassName ?? 'w-48 font-mono'}
+              />
             )}
           </TaxCodeFieldRow>
+          <FieldError id={inputId} className="w-full">
+            {fields.of('taxCode')}
+          </FieldError>
           <Button loading={save.isPending} type="submit" size="sm">
             {t('taxCodeSave')}
           </Button>
@@ -134,6 +156,7 @@ export function TaxCodeField({ taxCode, canManage, name, address }: { taxCode: s
             onClick={() => {
               setEditing(false);
               setValue(taxCode ?? '');
+              fields.reset();
               save.reset();
             }}
           >
@@ -269,6 +292,17 @@ export function TaxCalendarField({ canManage }: { canManage: boolean }) {
       </div>
     );
   }
+  // A failed read is not an empty calendar: nothing is shown as stored and nothing can be edited from empty defaults, which a save would write over the real one.
+  if (profile.error && !profile.data) {
+    return (
+      <div>
+        <dt className="text-subtle-foreground">{t('taxCalendar')}</dt>
+        <dd className="mt-1">
+          <LoadError error={profile.error} refetch={() => profile.refetch()} isFetching={profile.isFetching} />
+        </dd>
+      </div>
+    );
+  }
   const stored: TaxProfile = profile.data
     ? { obligations: profile.data.obligations, pitFilingPeriod: profile.data.pitFilingPeriod, fiscalYearEndMonth: profile.data.fiscalYearEndMonth }
     : { obligations: [], pitFilingPeriod: null, fiscalYearEndMonth: 12 };
@@ -362,7 +396,6 @@ export function TaxCalendarField({ canManage }: { canManage: boolean }) {
         </dd>
       )}
       <dd className="mt-1 text-xs text-subtle-foreground">{t('taxCalendarHint')}</dd>
-      {profile.error && <ErrorText>{errorMessage(profile.error)}</ErrorText>}
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
     </div>
   );
@@ -469,7 +502,7 @@ export function ProposalRemindersField({ canManage }: { canManage: boolean }) {
           {t('expiryTurnedOff')}
         </dd>
       )}
-      {policy.error && <ErrorText>{errorMessage(policy.error)}</ErrorText>}
+      {policy.error && <LoadError error={policy.error} refetch={() => policy.refetch()} isFetching={policy.isFetching} />}
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
     </div>
   );
