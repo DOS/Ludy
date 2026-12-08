@@ -86,3 +86,36 @@ export function portalDraftClaimsUngrounded(source: PortalDraftSource, title: st
   const held = new Set(numberWordsIn(cited));
   return numberWordsIn(draft).some((word) => !held.has(word));
 }
+
+// The count of decisions or of action items the draft may state, only as a count (#7193). The digit allow-list of meeting-portal-update.ts admits a number equal to the decision count, the item count,
+// a date part or a digit of a label wherever it stands, so "gia hạn thêm 3 ngày" passed when the item count was 3. A digit that is allowed only because it is a count must stand next to the noun of
+// what it counts (3 quyết định, 3 agreed decisions, 3 hạng mục, 3 việc cần làm, 3 action items), at most one word away and not before a unit of time. Anything else with that digit is another claim.
+// The text after the digit is cut to 60 characters, and the pattern holds at most one free word: no backtracking on the model's text.
+const NOT_A_UNIT = '(?!(?:ngày|tuần|tháng|quý|năm|giờ|phút|days?|weeks?|months?|years?|hours?|minutes?)(?![\\p{L}]))';
+const COUNT_NOUNS = {
+  decisions: new RegExp(`^\\s+${NOT_A_UNIT}(?:\\p{L}+\\s+)?(?:quyết\\s+định|quyet\\s+dinh|decisions?)(?![\\p{L}])`, 'iu'),
+  items: new RegExp(
+    `^\\s+${NOT_A_UNIT}(?:\\p{L}+\\s+)?(?:hạng\\s+mục|hang\\s+muc|công\\s+việc|đầu\\s+việc|việc|nhiệm\\s+vụ|nhiem\\s+vu|hành\\s+động|action\\s+items?|items?|tasks?|follow-?ups?)(?![\\p{L}])`,
+    'iu',
+  ),
+};
+const NUMBER_TOKEN = /\p{Nd}+(?:[.,]\p{Nd}+)*/gu;
+
+/**
+ * Whether a digit of the draft that is allowed only as a count (`countOnly`: the numbers the allow-list admits only because they equal a count) stands somewhere other than next to the noun of that
+ * count. `counts` are the decision count and the action item count the allow-list was built from.
+ */
+export function portalDraftMisplacesCount(counts: { decisions: number; items: number }, countOnly: readonly string[], title: string, bodyMd: string): boolean {
+  if (countOnly.length === 0) return false;
+  const only = new Set(countOnly);
+  const draft = `${title}\n${bodyMd}`.normalize('NFKC');
+  for (const match of draft.matchAll(NUMBER_TOKEN)) {
+    if (!only.has(match[0])) continue;
+    const value = /^\d+$/.test(match[0]) ? Number(match[0]) : Number.NaN;
+    const start = (match.index ?? 0) + match[0].length;
+    const after = draft.slice(start, start + 60);
+    const fits = (value === counts.decisions && COUNT_NOUNS.decisions.test(after)) || (value === counts.items && COUNT_NOUNS.items.test(after));
+    if (!fits) return true;
+  }
+  return false;
+}

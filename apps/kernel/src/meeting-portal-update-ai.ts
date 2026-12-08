@@ -109,6 +109,9 @@ export async function draftMeetingPortalUpdateWithVy(
     return empty('empty');
   }
 
+  // The ticket is the per-user and per-org rate of drafts, not the spend: every call is metered by the AI meter and stopped by the budget whatever happens to the ticket. It is given back when the call
+  // fails, is refused by the checks or comes back empty, so a person who got no draft can ask again at once (the db test pins it, #6674). The one-in-flight rule and ai_budget_exhausted bound the spend of
+  // a loop of refused drafts; a rate that counted them would punish the person for what the model wrote (#7197, left on purpose).
   const ticket = ai.budget.take(orgId, userId);
   if (!ticket.allowed) return empty('busy');
 

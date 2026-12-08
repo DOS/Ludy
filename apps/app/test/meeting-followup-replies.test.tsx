@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FollowupReplies, FollowupReplyCheckAnswer, FollowupReplyStatus } from '@ludy/kernel-contract';
+import { en } from '../src/i18n/messages/en.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
@@ -175,9 +176,18 @@ describe('MeetingFollowupReplies', () => {
     expect(autoDraftOffHtml).toContain('followup-replies-vy-auto-draft-off');
     expect(autoDraftOffHtml).not.toContain('followup-replies-vy-button');
 
+    // The member's Vy right, a kill switch and a spent budget say why there is no button (#7197).
+    for (const reason of ['forbidden', 'paused', 'budget'] as const) {
+      const html = panel(ONE_REPLY, 'en', { replyStatus: { meetingId: MEETING, enabled: false, reason } });
+      expect(html).toContain('followup-replies-vy-unavailable');
+      expect(html).toContain(en.meetings.followupReplies.vy.unavailable[reason]);
+      expect(html).not.toContain('followup-replies-vy-button');
+    }
+
     const aiOffHtml = panel(ONE_REPLY, 'en', { replyStatus: { meetingId: MEETING, enabled: false, reason: 'off' } });
     expect(aiOffHtml).not.toContain('followup-replies-vy-button');
     expect(aiOffHtml).not.toContain('followup-replies-vy-auto-draft-off');
+    expect(aiOffHtml).not.toContain('followup-replies-vy-unavailable');
 
     const noRepliesHtml = panel(
       { meetingId: MEETING, recipients: [{ address: 'lan@example.test', repliedAt: null, conversationId: null }], unverified: 0, inboxAccess: true },
