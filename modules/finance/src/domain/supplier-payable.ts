@@ -47,7 +47,10 @@ export function allocateAskablePayables(candidates: readonly SupplierPayableCand
   reserved.sort(oldestFirst);
   for (const c of reserved) {
     if (left.lessThanOrEqualTo(0)) break;
-    const take = Decimal.min(money(c.total), left);
+    const fxSettled = c.fxSettledBookVnd ? money(c.fxSettledBookVnd) : money(0);
+    const remainingBook = Decimal.max(money(c.total).minus(fxSettled), 0);
+    if (remainingBook.lessThanOrEqualTo(0)) continue;
+    const take = Decimal.min(remainingBook, left);
     left = left.minus(take);
   }
 

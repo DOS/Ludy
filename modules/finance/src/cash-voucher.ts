@@ -455,7 +455,9 @@ export async function recordVoucherPayload(
   await checkVoucherAccounts(ctx, payload, { legalEntityId, date: payload.date });
   const party = partyId ? await findParty(ctx, partyId, true) : null;
   const partyGroupId = party ? (party.duplicate_of ?? party.id) : null;
-  if (fxDocIds.length > 0 && partyGroupId) {
+  const controlPrefix = isInflow(payload.type) ? '131' : '331';
+  const touchesPartyLedger = payload.lines.some((l) => l.account.startsWith(controlPrefix));
+  if ((fxDocIds.length > 0 || touchesPartyLedger) && partyGroupId) {
     await lockFxPartyBalance(ctx, legalEntityId, isInflow(payload.type) ? 'sale' : 'purchase', partyGroupId);
   }
   for (const docId of fxDocIds) await lockFxDocument(ctx, docId);

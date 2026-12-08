@@ -31,6 +31,7 @@ type Row = {
   currency: string;
   party_balance: string;
   is_reserved: boolean;
+  group_row_count: number;
   accounts: number;
   changed_on: string | null;
 };
@@ -205,6 +206,7 @@ export const supplierPaymentPayable = defineQuery({
       )
       SELECT b.id, b.legal_entity_id, b.party_id, b.kept_party_id, b.party_name, b.invoice_series, b.invoice_number, b.invoice_date,
              b.total::text AS total, b.currency, b.party_balance::text AS party_balance, b.is_reserved,
+             pg_catalog.count(*) OVER (PARTITION BY b.legal_entity_id, b.kept_party_id)::int AS group_row_count,
              (SELECT count(*)::int FROM ludy_finance.supplier_bank_account a WHERE a.org_id = ${ctx.orgId}::uuid AND a.party_id = b.party_id AND a.status = 'active') AS accounts,
              (SELECT to_char(max(ch.changed_at) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
                 FROM ludy_finance.supplier_bank_account_change ch
@@ -230,6 +232,8 @@ export const supplierPaymentPayable = defineQuery({
 
     const surviving: Row[] = [];
     for (const group of byGroup.values()) {
+      // If scan truncation cut off newer rows of this supplier group, skip it rather than allocating a partial set.
+      if (group.length < (group[0]?.group_row_count ?? 0)) continue;
       const balance = group[0]?.party_balance ?? '0';
       const askable = allocateAskablePayables(
         group.map((r) => toCandidate(r, fxSettled)),

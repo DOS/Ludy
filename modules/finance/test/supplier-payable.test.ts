@@ -108,6 +108,22 @@ describe('allocateAskablePayables (#7608)', () => {
     expect([...allocateAskablePayables([vndBill, fxBill], '1000000')]).toEqual(['doc-vnd']);
   });
 
+  it('does not double-subtract FX-settled book VND for a stale reserved bill with active FX settlement', () => {
+    // Stale pending proposal on a USD bill (book 5,000,000) that was later partially FX-settled (2,500,000).
+    // 331 balance = 3,500,000 (2,500,000 remaining on USD bill + 1,000,000 on unpaid VND bill).
+    // Reserved USD bill must only reserve its remainingBook (2,500,000), leaving 1,000,000 for the VND bill.
+    const staleReservedFx = bill({
+      id: 'doc-fx-reserved',
+      invoiceDate: '2026-10-15',
+      total: '5000000',
+      isReserved: true,
+      fxSettledBookVnd: '2500000',
+      hasActiveFxSettlement: true,
+    });
+    const vndBill = bill({ id: 'doc-vnd', invoiceDate: '2026-10-01', total: '1000000' });
+    expect([...allocateAskablePayables([vndBill, staleReservedFx], '3500000')]).toEqual(['doc-vnd']);
+  });
+
   it('hides all bills when there is an advance or overpayment (331 balance < 0)', () => {
     const doc = bill({ id: 'doc-1', total: '110' });
     expect([...allocateAskablePayables([doc], '-500')]).toEqual([]);
