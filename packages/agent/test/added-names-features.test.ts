@@ -160,16 +160,45 @@ describe('chapters', () => {
 describe('title candidates', () => {
   const segments: SummarySegment[] = [{ startSeconds: 0, endSeconds: 30, speakerLabel: 'Quân', text: 'Chào mọi người, chị Nguyễn Thị Hằng gửi báo giá hôm nay.' }];
 
-  it('keeps a candidate with a name of the transcript or a speaker, drops one with another, never reads a Title Case candidate', () => {
-    const out = checkTitles(JSON.stringify({ titles: ['Báo giá của chị Hằng', 'Báo giá do Quân gửi', 'Chốt giá với anh Hùng', 'Kế Hoạch Báo Giá Khách Hàng'] }), segments);
-    expect(out.titles).toEqual(['Báo giá của chị Hằng', 'Báo giá do Quân gửi', 'Kế Hoạch Báo Giá Khách Hàng']);
+  it('keeps a candidate with a name of the transcript or a speaker, drops one with another', () => {
+    const out = checkTitles(JSON.stringify({ titles: ['Báo giá của chị Hằng', 'Báo giá do Quân gửi', 'Chốt giá với anh Hùng'] }), segments);
+    expect(out.titles).toEqual(['Báo giá của chị Hằng', 'Báo giá do Quân gửi']);
     expect(out.dropped).toBe(1);
   });
 
-  it('a short heading with one name is read, a short Title Case one is not', () => {
-    const out = checkTitles(JSON.stringify({ titles: ['Họp với Hùng', 'Giá cho Hùng', 'Budget Review', 'Next Steps'] }), segments);
-    expect(out.titles).toEqual(['Budget Review', 'Next Steps']);
-    expect(out.dropped).toBe(2);
+  it('a short heading with one name is read, a short Title Case one is read word by word', () => {
+    const out = checkTitles(JSON.stringify({ titles: ['Họp với Hùng', 'Giá cho Hùng', 'Báo Giá Hôm Nay', 'Next Steps'] }), segments);
+    expect(out.titles).toEqual(['Báo Giá Hôm Nay']);
+    expect(out.dropped).toBe(3);
+  });
+
+  // #7385: the Title Case and ALL CAPS candidates were not read at all, so a name nobody said passed. Each drop has its faithful twin: the same shape with words the meeting holds.
+  it('drops a Title Case or ALL CAPS candidate with a capitalised word the meeting never held, keeps its faithful twin', () => {
+    const held: SummarySegment[] = [
+      { startSeconds: 0, endSeconds: 30, speakerLabel: 'Quân', text: 'Họp về báo giá cho khách Hoàng Long và công ty ABC, tổng kết quý này.' },
+      { startSeconds: 30, endSeconds: 60, speakerLabel: 'Hằng', text: 'Em gửi hợp đồng sau.' },
+    ];
+    const kept = (title: string, glossary: string[] = []): boolean => {
+      try {
+        return checkTitles(JSON.stringify({ titles: [title] }), held, glossary).titles.length === 1;
+      } catch {
+        return false;
+      }
+    };
+    // Title Case: the twin names only what was said; the drop adds "Phạm Tuấn".
+    expect(kept('Báo Giá Cho Khách Hoàng Long')).toBe(true);
+    expect(kept('Báo Giá Cho Khách Phạm Tuấn')).toBe(false);
+    // ALL CAPS: the twin is every word of the transcript, the drop adds "XYZ".
+    expect(kept('HỌP VỚI CÔNG TY ABC')).toBe(true);
+    expect(kept('HỌP VỚI CÔNG TY XYZ')).toBe(false);
+    // The first word counts too: a speaker's name is held, another is not.
+    expect(kept('Hằng Báo Giá Khách')).toBe(true);
+    expect(kept('Dũng Báo Giá Khách')).toBe(false);
+    // A glossary term may be named in capitals, and is dropped without it.
+    expect(kept('Báo Giá Zalo Ads', ['Zalo Ads'])).toBe(true);
+    expect(kept('Báo Giá Zalo Ads')).toBe(false);
+    // A word with a digit ("Q3") is no name here: the figure checks decide it, and "3" is not said.
+    expect(kept('Họp Báo Giá Q3')).toBe(false);
   });
 });
 

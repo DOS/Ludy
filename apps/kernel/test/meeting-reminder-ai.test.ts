@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AiBudgetExhaustedError, AiMeterMissingError, MEETING_REMINDER_CLOSING_MAX, MEETING_REMINDER_GREETING_MAX, type MeetingReminderWordsRequest, type MeetingReminderWordsResult } from '@ludy/agent';
 import { REMINDER_CLOSING_MAX, REMINDER_GREETING_MAX, zReminderWording } from '@ludy/kernel-contract';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
-import { wordMeetingReminder, type MeetingReminderAi } from '../src/meeting-reminder-ai.ts';
+import { meetingReminderWordsOf, wordMeetingReminder, type MeetingReminderAi } from '../src/meeting-reminder-ai.ts';
 
 const ORG = 'org-1';
 const USER = 'user-1';
@@ -96,5 +96,23 @@ describe('wordMeetingReminder', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const long = setup(async () => ({ kind: 'words', words: { greeting: 'x'.repeat(REMINDER_GREETING_MAX + 1), closing: 'ok' } }));
     expect(await wordMeetingReminder(long.ai, ORG, USER, ASK)).toEqual({ ai: 'failed', words: null });
+  });
+});
+
+// The route's status gate (#7502) with a stand-in for the query: each reason the access reports is answered before any ticket is taken and before the model is asked.
+describe('meetingReminderWordsOf', () => {
+  const actor = { type: 'user' as const, userId: USER, aal: 'aal1' as const };
+  const runtimeWith = (reason: 'off' | 'forbidden' | 'paused' | 'budget' | null) => ({ query: async () => ({ ok: true, reason }) }) as never;
+
+  it('answers each reason of the status before a ticket is taken or the model is asked', async () => {
+    const { ai, asked } = setup(async () => ({ kind: 'words', words: WORDS }), new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 100 }));
+    await expect(meetingReminderWordsOf({ runtime: runtimeWith('forbidden'), ai }, ORG, actor, ASK)).rejects.toMatchObject({ code: 'VY_NOT_ALLOWED' });
+    expect(await meetingReminderWordsOf({ runtime: runtimeWith('off'), ai }, ORG, actor, ASK)).toEqual({ ai: 'off', words: null });
+    expect(await meetingReminderWordsOf({ runtime: runtimeWith('paused'), ai }, ORG, actor, ASK)).toEqual({ ai: 'budget', words: null });
+    expect(await meetingReminderWordsOf({ runtime: runtimeWith('budget'), ai }, ORG, actor, ASK)).toEqual({ ai: 'budget', words: null });
+    expect(asked).toEqual([]);
+    // None of those took the member's one ticket a minute: the first served ask is not busy.
+    expect((await meetingReminderWordsOf({ runtime: runtimeWith(null), ai }, ORG, actor, ASK)).ai).toBe('used');
+    expect(asked).toHaveLength(1);
   });
 });
