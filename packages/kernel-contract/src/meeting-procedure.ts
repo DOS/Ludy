@@ -34,8 +34,16 @@ export const zProcedureStep = z.strictObject({
 });
 export type ProcedureStep = z.infer<typeof zProcedureStep>;
 
+// One unit for a title everywhere (#7512): characters as a person counts them (code points), the unit of the agent's check and of procedureProblem. A UTF-16 `.max()` counts an astral character twice, so the proposal
+// (which allowed twice the characters) and the stored result (which allowed the characters) disagreed; both now bound the UTF-16 length cheaply and the code points exactly.
+const titleChars = (text: string): number => Array.from(text).length;
+const zProcedureTitle = z
+  .string()
+  .max(PROCEDURE_TITLE_MAX * 2)
+  .refine((text) => titleChars(text) >= PROCEDURE_TITLE_MIN && titleChars(text) <= PROCEDURE_TITLE_MAX, { message: `A title is ${PROCEDURE_TITLE_MIN} to ${PROCEDURE_TITLE_MAX} characters` });
+
 export const zProcedureProposal = z.strictObject({
-  title: z.string().min(PROCEDURE_TITLE_MIN).max(PROCEDURE_TITLE_MAX * 2),
+  title: zProcedureTitle,
   steps: z.array(zProcedureStep).min(1).max(PROCEDURE_STEPS_MAX),
 });
 export type ProcedureProposal = z.infer<typeof zProcedureProposal>;
@@ -59,7 +67,7 @@ export type ProcedureAnswer = z.infer<typeof zProcedureAnswer>;
 // never text the browser sends, and refuses it when the lines now hash differently (a redaction, a re-transcription, a personal-data erase since).
 export const zProcedureResult = z.strictObject({
   v: z.literal(1),
-  title: z.string().min(PROCEDURE_TITLE_MIN).max(PROCEDURE_TITLE_MAX),
+  title: zProcedureTitle,
   steps: z.array(zProcedureStep).min(1).max(PROCEDURE_STEPS_MAX),
   dropped: z.number().int().min(0).max(1000),
   transcriptHash: z.string().regex(/^[0-9a-f]{32}$/),
