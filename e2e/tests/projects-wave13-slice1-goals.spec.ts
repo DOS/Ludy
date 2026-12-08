@@ -91,7 +91,8 @@ test('org toggle, standalone goals progress rollup, and project/milestone alignm
 
   await page.getByTestId('project-goal-create-open').click();
   await page.getByTestId('project-goal-title-input').fill('Enterprise Q2 Goal');
-  await page.getByTestId('project-goal-quarter-input').fill('2027-Q2');
+  await page.getByTestId('project-goal-quarter-year').selectOption('2027');
+  await page.getByTestId('project-goal-quarter-btn-Q2').click();
   await page.getByTestId('project-goal-progress-mode-select').selectOption('auto_tasks');
   await page.getByTestId('project-goal-submit').click();
   await expect(page.getByTestId('project-goal-dialog')).toBeHidden();

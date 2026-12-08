@@ -264,6 +264,13 @@ function PortalUpdateCard({
       >
         {t('warning')}
       </div>
+      {(defaultDraft.leftOut?.summary || (defaultDraft.leftOut?.lines ?? 0) > 0) && (
+        <p className="text-xs text-muted-foreground" data-testid="portal-update-left-out">
+          {[defaultDraft.leftOut?.summary ? t('leftOutSummary') : null, (defaultDraft.leftOut?.lines ?? 0) > 0 ? t('leftOutLines', { count: String(defaultDraft.leftOut?.lines ?? 0) }) : null]
+            .filter((part) => part !== null)
+            .join(' ')}
+        </p>
+      )}
 
       {showVyButton && (
         <div className="flex flex-wrap items-center gap-2">

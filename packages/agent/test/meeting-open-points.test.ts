@@ -196,3 +196,13 @@ describe('checkOpenPoints: a date with day and month swapped, or a weekday nobod
     expect(out.dropped).toBe(2);
   });
 });
+
+describe('checkOpenPoints: an amount that keeps the digits of one said but changes its scale or currency (#7178)', () => {
+  it('removes a point that swaps the scale or the currency of the amount said at its second, and keeps the faithful one', () => {
+    const said = [seg(0, 10, 'Lan', 'Gói của khách là 2 triệu đồng một tháng, đúng không?')];
+    const point = (text: string) => ({ kind: 'decision', text, second: 0 });
+    const out = checkOpenPoints(json({ points: [point('Chốt gói 2 tỷ một tháng'), point('Chốt gói 2 nghìn đồng một tháng'), point('Chốt gói 2 triệu đồng một tháng')] }), said);
+    expect(out.decisions.map((d) => d.text)).toEqual(['Chốt gói 2 triệu đồng một tháng']);
+    expect(out.dropped).toBe(2);
+  });
+});

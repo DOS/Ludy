@@ -241,7 +241,7 @@ export function checkMeetingPortalUpdateDraft(
     return { kind: 'none', code: 'AI_OUTPUT_UNSAFE' };
   }
 
-  // What a customer reads must keep what the minutes said (#7192): no name the minutes lack, no negation turned around, no date or weekday of another item, no quotation, number in words or day word the minutes do not hold.
+  // What a customer reads must keep what the minutes said (#7192): no name the minutes lack, no negation turned around, no date or weekday of another item, no number in words or day word the minutes do not hold.
   if (
     portalDraftAddsName(facts, title, bodyMd) ||
     portalDraftFlipsNegation(facts, `${title}\n${bodyMd}`) ||

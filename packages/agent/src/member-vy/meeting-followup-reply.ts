@@ -5,7 +5,8 @@
 //   - its item index names one of the given action items (no duplicates, no invented items);
 //   - its reply index names one of the verified replies (no invented replies);
 //   - a "confirmed" does not cite a reply when a newer reply from the same address exists (#7191): the newer one may retract it, and code cannot tell, so the item falls back to no_word and the recorder reads the thread;
-//   - its quote is a non-empty verbatim substring (modulo case, NFKC width, and collapsed spaces) of that single cited reply, bounded in length, free of stealth controls, markup leaks, directives, links, and ungrounded contacts.
+//   - its quote is a non-empty verbatim substring (modulo case, NFKC width, and collapsed spaces) of that single cited reply, bounded in length, free of stealth controls, markup leaks, directives, links, and ungrounded contacts;
+//   - a "confirmed" quote does not contradict the item's amount, date or weekday, keeps the negation of its sentence and is not a bare thanks (meeting-followup-reply-checks.ts, #7190).
 // Any entry that fails any check is dropped (counted in dropped) and that action item safely falls back to no_word with quote null.
 // Pure data and checks only: nothing here touches storage or network endpoints.
 import {
@@ -17,6 +18,7 @@ import {
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { hasBareLink, squashSpaces } from './meeting-ask.ts';
+import { confirmationOffItem } from './meeting-followup-reply-checks.ts';
 import { contactsIn } from './meeting-translation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -197,6 +199,11 @@ export function checkFollowupReply(
       dropped += 1;
       continue;
     }
+    // A badge the recorder acts on: a confirmation that contradicts its item or is no confirmation falls back to no_word like any other dropped entry (#7190).
+    if (status === 'confirmed' && confirmationOffItem(boundedItems[n - 1] as FollowupReplyItemInput, reply.text, quote)) {
+      dropped += 1;
+      continue;
+    }
     accepted.set(n, { n, status, r, quote });
   }
 
@@ -218,6 +225,7 @@ const INSTRUCTION = [
   'The replies are listed newest first, and a later reply can retract or change an earlier one: judge each item by the newest reply that speaks to it, and mark it "disputed" when the newest word takes an earlier OK back.',
   'For each action item n (1..items.length), classify whether the verified customer replies clearly confirm it ("confirmed"), dispute or request a change to it ("disputed"), or say nothing specific about it ("no_word").',
   'When status is "confirmed" or "disputed", set "r" to the 1-based index of the single supporting reply and "quote" to one short exact substring copied verbatim from replies[r-1].text (at most 240 characters, no paraphrasing). When status is "no_word", set "r": null and "quote": null.',
+  'Use "confirmed" only for a reply that agrees to that very item: never for a thanks alone, never when the reply gives another amount or date than the item, and never when the quote leaves out a "không" or "not" of its sentence.',
   'Answer with one JSON object and nothing else: {"items":[{"n":1,"status":"confirmed"|"disputed"|"no_word","r":number|null,"quote":string|null}]}.',
 ].join('\n');
 
