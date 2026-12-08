@@ -6,11 +6,16 @@
 // meetings.next.confirm   the recorder's click. Holds the meeting, re-reads the published items (an item redacted or unpublished since the card was shown no longer gives a day), allows only a day that is still
 //                         one of them, and runs the existing kernel.calendar.event.add for the recorder: one `manual` block on their own Ludy calendar. No attendee, no invite, no Google or Outlook write, no
 //                         message. A block of this meeting, for this member, with the same start and length that is already there is returned and nothing is added (a double click is one block).
+// When no item gave a day (#7679) the status offers up to three free days from the recorder's OWN calendar (their saved working hours and the busy time of a connected calendar that was read; nobody else's is read) as suggestions, and the confirm
+// accepts such a day only if it has a free slot of the chosen length and the chosen time is clear of the recorder's busy time. A recorder with no saved working hours, or with no active connected calendar that was read, gets none: the card stays as it was.
 // No model is used and no budget: it works with AI off. The agenda is shown and copied by the app, never stored here. The audit row holds ids, the day and the length; no title, no item text.
 import { sql } from 'kysely';
 import {
   NEXT_MEETING_AGENDA_MAX,
+  NEXT_MEETING_FREE_DAYS_AHEAD,
   NEXT_MEETING_TIME_ZONE,
+  nextMeetingFreeDays,
+  nextMeetingFreeRange,
   nextMeetingCandidates,
   nextMeetingDefaults,
   nextMeetingTitle,
@@ -19,9 +24,11 @@ import {
   zNextMeetingStatus,
   zNextMeetingStatusInput,
   zonedInstant,
+  type NextMeetingFreeDay,
   type NextMeetingItem,
   type NextMeetingStatus,
 } from '@ludy/kernel-contract';
+import { busyOf, workingHoursOf } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { vnDay, vnDayStart } from './retention.ts';
 import { openItemsOf } from './series.ts';
@@ -76,6 +83,32 @@ async function blocksOn(trx: Trx, orgId: string, meetingId: string, userId: stri
     .execute();
 }
 
+// The recorder's own free days for a meeting of `lengthMinutes` (never another member's calendar: `userId` is the caller). A day is called free only from real data (Meetings PO, #7683): the recorder saved
+// working hours AND has a connected calendar that is active and whose busy times were read (a sync finished). With the default hours, or no busy data, a "free" day would be a guess, so nothing is offered.
+async function freeDaysOf(trx: Trx, orgId: string, userId: string, now: Date, lengthMinutes: number, preferredStartMinute: number, max?: number): Promise<NextMeetingFreeDay[]> {
+  const reader = { trx, orgId };
+  const { hours, saved } = await workingHoursOf(reader, userId);
+  if (!saved) return [];
+  const connected = await trx
+    .selectFrom('ludy_kernel.calendar_connection')
+    .select('id')
+    .where('org_id', '=', orgId)
+    .where('user_id', '=', userId)
+    .where('status', '=', 'active')
+    .where('last_synced_at', 'is not', null)
+    .limit(1)
+    .executeTakeFirst();
+  if (!connected) return [];
+  const { from, to } = nextMeetingFreeRange(now.getTime());
+  const busy = await busyOf(reader, userId, new Date(from), new Date(to));
+  return nextMeetingFreeDays({ hours, busy, now: now.getTime(), lengthMinutes, preferredStartMinute }, max);
+}
+
+const isRealDay = (day: string): boolean => {
+  const at = Date.parse(`${day}T00:00:00Z`);
+  return Number.isFinite(at) && new Date(at).toISOString().slice(0, 10) === day;
+};
+
 export const nextMeetingStatus = defineQuery({
   name: 'meetings.next.status',
   input: zNextMeetingStatusInput,
@@ -89,16 +122,25 @@ export const nextMeetingStatus = defineQuery({
     const meeting = await meetingFacts(ctx.trx, ctx.orgId, input.meetingId);
     const title = nextMeetingTitle({ visibility: meeting.visibility, language: meeting.language, title: meeting.title });
     const defaults = nextMeetingDefaults(meeting.started_at === null ? null : new Date(meeting.started_at), meeting.length_seconds);
-    const empty = zNextMeetingStatus.parse({ meetingId: input.meetingId, candidates: [], ...defaults, title, agenda: [] });
+    const empty = zNextMeetingStatus.parse({ meetingId: input.meetingId, candidates: [], suggestions: [], ...defaults, title, agenda: [] });
     // Only the recorder is offered it (slice 1): a reader of the meeting reads the minutes but does not plan the recorder's calendar.
     if (open.recorder_user_id !== userId) return empty;
-    const candidates = nextMeetingCandidates(await publishedItemsOf(ctx.trx, ctx.orgId, input.meetingId), vnDay(new Date()));
-    if (candidates.length === 0) return empty;
+    const items = await publishedItemsOf(ctx.trx, ctx.orgId, input.meetingId);
+    const now = new Date();
+    const candidates = nextMeetingCandidates(items, vnDay(now));
     const withFlags = [];
     for (const c of candidates) withFlags.push({ ...c, added: (await blocksOn(ctx.trx, ctx.orgId, input.meetingId, userId, c.day)).length > 0 });
+    // No item gave a day: the recorder's own free days, offered only once the minutes are published (the confirm refuses a meeting with none).
+    const suggestions = [];
+    if (candidates.length === 0 && items.length > 0) {
+      for (const f of await freeDaysOf(ctx.trx, ctx.orgId, userId, now, defaults.lengthMinutes, defaults.startMinute)) {
+        suggestions.push({ ...f, added: (await blocksOn(ctx.trx, ctx.orgId, input.meetingId, userId, f.day)).length > 0 });
+      }
+    }
+    if (candidates.length === 0 && suggestions.length === 0) return empty;
     // The agenda: the published items still open, as the previous meeting of a series is read for the next one (a done or cancelled task is not listed).
     const agenda = (await openItemsOf(ctx.trx, ctx.orgId, input.meetingId)).slice(0, NEXT_MEETING_AGENDA_MAX).map((i) => i.title);
-    return zNextMeetingStatus.parse({ meetingId: input.meetingId, candidates: withFlags, ...defaults, title, agenda });
+    return zNextMeetingStatus.parse({ meetingId: input.meetingId, candidates: withFlags, suggestions, ...defaults, title, agenda });
   },
 });
 
@@ -118,8 +160,14 @@ export const nextMeetingConfirm = defineCommand({
     const items = await publishedItemsOf(ctx.trx, ctx.orgId, input.meetingId);
     if (items.length === 0) throw new DomainError('NEXT_MEETING_NO_MINUTES', 409, 'Chia sẻ biên bản của cuộc họp trước khi thêm cuộc họp tiếp theo vào lịch');
     // The day is one a published item of the meeting gives for a meeting, never one typed or made up: the minutes are the only source of a date.
+    // Only when no item gives one (the card then offered the recorder's own free days) may the day be one of those instead (#7679).
     const candidates = nextMeetingCandidates(items, vnDay(ctx.now));
-    if (!candidates.some((c) => c.day === input.day)) throw new DomainError('NEXT_MEETING_DATE_INVALID', 422, 'Ngày này không có trong biên bản của cuộc họp');
+    const fromMinutes = candidates.some((c) => c.day === input.day);
+    const today = vnDay(ctx.now);
+    const range = nextMeetingFreeRange(ctx.now.getTime());
+    if (!fromMinutes && (candidates.length > 0 || !isRealDay(input.day) || input.day <= today || input.day >= vnDay(new Date(range.to)))) {
+      throw new DomainError('NEXT_MEETING_DATE_INVALID', 422, 'Ngày này không có trong biên bản của cuộc họp');
+    }
     const meeting = await meetingFacts(ctx.trx, ctx.orgId, input.meetingId);
     const title = nextMeetingTitle({ visibility: meeting.visibility, language: meeting.language, title: meeting.title });
     const startsAt = new Date(zonedInstant(NEXT_MEETING_TIME_ZONE, input.day, input.startMinute));
@@ -128,8 +176,15 @@ export const nextMeetingConfirm = defineCommand({
     const existing = (await blocksOn(ctx.trx, ctx.orgId, input.meetingId, userId, input.day)).find(
       (b) => new Date(b.starts_at).getTime() === startsAt.getTime() && new Date(b.ends_at).getTime() === endsAt.getTime(),
     );
+    if (!existing && !fromMinutes) {
+      // A free day of the recorder's own calendar: it has a free slot of this length, and the time chosen is clear of their busy time (a repeat click finds its own block above and is not checked again).
+      const free = await freeDaysOf(ctx.trx, ctx.orgId, userId, ctx.now, input.lengthMinutes, input.startMinute, NEXT_MEETING_FREE_DAYS_AHEAD);
+      if (!free.some((f) => f.day === input.day)) throw new DomainError('NEXT_MEETING_DATE_INVALID', 422, 'Ngày này không còn trống trong lịch của bạn');
+      if ((await busyOf({ trx: ctx.trx, orgId: ctx.orgId }, userId, startsAt, endsAt)).length > 0) throw new DomainError('NEXT_MEETING_SLOT_BUSY', 409, 'Giờ này đã có việc trong lịch của bạn, hãy chọn giờ khác');
+    }
+    const source = fromMinutes ? {} : { daySource: 'calendar' };
     if (existing) {
-      ctx.audit({ meetingId: input.meetingId, day: input.day, lengthMinutes: input.lengthMinutes, eventId: existing.id, alreadyAdded: true });
+      ctx.audit({ meetingId: input.meetingId, day: input.day, lengthMinutes: input.lengthMinutes, eventId: existing.id, alreadyAdded: true, ...source });
       return zNextMeetingConfirmed.parse({ eventId: existing.id, day: input.day, startsAt: startsAt.toISOString(), endsAt: new Date(existing.ends_at).toISOString(), alreadyAdded: true });
     }
     const added = await ctx.run<{ id: string; startsAt: string; endsAt: string }>('kernel.calendar.event.add', {
@@ -144,7 +199,7 @@ export const nextMeetingConfirm = defineCommand({
       .insertInto('ludy_meetings.next_meeting_block')
       .values({ org_id: ctx.orgId, meeting_id: input.meetingId, calendar_event_id: added.id, user_id: userId, language })
       .execute();
-    ctx.audit({ meetingId: input.meetingId, day: input.day, lengthMinutes: input.lengthMinutes, eventId: added.id, alreadyAdded: false });
+    ctx.audit({ meetingId: input.meetingId, day: input.day, lengthMinutes: input.lengthMinutes, eventId: added.id, alreadyAdded: false, ...source });
     return zNextMeetingConfirmed.parse({ eventId: added.id, day: input.day, startsAt: added.startsAt, endsAt: added.endsAt, alreadyAdded: false });
   },
 });

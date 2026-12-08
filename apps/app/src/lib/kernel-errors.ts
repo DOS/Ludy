@@ -200,9 +200,10 @@ export const KERNEL_ERROR_CODES = [
   'DEAL_CLOSED',
   'DEAL_UPDATE_AUDIENCE_UNCONFIRMED',
   'DEAL_UPDATE_DATE_INVALID',
-  // The next meeting from the minutes (#6186): a day the minutes do not give, a time that has passed, minutes not published.
+  // The next meeting from the minutes (#6186): a day the minutes do not give, a time that has passed, minutes not published, a time busy on the recorder's own calendar (#7679).
   'NEXT_MEETING_DATE_INVALID',
   'NEXT_MEETING_PAST',
+  'NEXT_MEETING_SLOT_BUSY',
   'NEXT_MEETING_NO_MINUTES',
   'DEAL_UPDATE_EMPTY',
   'DEAL_UPDATE_TEXT_INVALID',
