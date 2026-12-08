@@ -106,8 +106,9 @@ export const stockOpeningRecord = defineCommand({
       .execute();
     const byId = new Map(items.map((item) => [item.id.toLowerCase(), item]));
 
-    const resolvedLots = new Map<string, string | null>();
-    for (const line of input.lines) {
+    const resolvedLots = new Map<number, string | null>();
+    for (let index = 0; index < input.lines.length; index += 1) {
+      const line = input.lines[index]!;
       const item = byId.get(line.itemId.toLowerCase());
       if (!item) {
         throw new DomainError('STOCK_ITEM_NOT_FOUND', 404, 'Không tìm thấy mặt hàng này');
@@ -118,7 +119,7 @@ export const stockOpeningRecord = defineCommand({
       if (!item.active) {
         throw new DomainError('STOCK_OPENING_ITEM_INACTIVE', 409, `Mặt hàng ${item.code} đã ngừng sử dụng`);
       }
-      resolvedLots.set(line.itemId.toLowerCase(), await validateLotForItem(ctx, item, line.lotId));
+      resolvedLots.set(index, await validateLotForItem(ctx, item, line.lotId));
     }
 
     // Refuse if any of the items already has prior stock moves in this effective warehouse.
@@ -143,14 +144,15 @@ export const stockOpeningRecord = defineCommand({
     // Compute values and validate every line produces a positive amount before writing.
     const prepared: Array<{ itemId: string; lotId: string | null; quantity: string; amount: string }> = [];
     let total = money(0);
-    for (const line of input.lines) {
+    for (let index = 0; index < input.lines.length; index += 1) {
+      const line = input.lines[index]!;
       const quantity = plainQuantity(line.quantity);
       const amount = openingLineValue(quantity, line.unitCost);
       if (!money(amount).greaterThan(0)) {
         throw new DomainError('STOCK_OPENING_VALUE_ZERO', 422, 'Giá trị tồn đầu kỳ của mỗi mặt hàng phải lớn hơn 0');
       }
       total = total.plus(money(amount));
-      prepared.push({ itemId: line.itemId, lotId: resolvedLots.get(line.itemId.toLowerCase()) ?? null, quantity, amount });
+      prepared.push({ itemId: line.itemId, lotId: resolvedLots.get(index) ?? null, quantity, amount });
     }
 
     try {

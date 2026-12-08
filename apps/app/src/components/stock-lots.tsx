@@ -219,10 +219,10 @@ export function StockLotsSection({
             {expiryAlert.data && (expiryAlert.data.expiredCount > 0 || expiryAlert.data.expiringCount > 0) && (
               <div className="mt-1 flex flex-wrap gap-2">
                 {expiryAlert.data.expiredCount > 0 && (
-                  <Badge variant="destructive">{t('expiredCountBadge', { count: expiryAlert.data.expiredCount })}</Badge>
+                  <Badge variant="destructive">{t('expiredCountBadge', { count: String(expiryAlert.data.expiredCount) })}</Badge>
                 )}
                 {expiryAlert.data.expiringCount > 0 && (
-                  <Badge variant="secondary">{t('expiringCountBadge', { count: expiryAlert.data.expiringCount })}</Badge>
+                  <Badge variant="secondary">{t('expiringCountBadge', { count: String(expiryAlert.data.expiringCount) })}</Badge>
                 )}
               </div>
             )}
@@ -269,7 +269,7 @@ export function StockLotsSection({
               )}
             </div>
             {expiryAlert.data.lots.length === 0 ? (
-              <p className="mt-3 text-sm text-subtle-foreground">{t('expiryEmpty', { days: expiryAlert.data.warnDays })}</p>
+              <p className="mt-3 text-sm text-subtle-foreground">{t('expiryEmpty', { days: String(expiryAlert.data.warnDays) })}</p>
             ) : (
               <div className="mt-3">
                 <DataTable head={[t('itemLabel'), t('lotCode'), t('expiryDate'), t('onHand'), t('status')]} numeric={[3]}>
@@ -285,9 +285,9 @@ export function StockLotsSection({
                       </TableCell>
                       <TableCell>
                         {row.status === 'expired' ? (
-                          <Badge variant="destructive">{t('daysOverdue', { days: Math.abs(row.daysLeft) })}</Badge>
+                          <Badge variant="destructive">{t('daysOverdue', { days: String(Math.abs(row.daysLeft)) })}</Badge>
                         ) : (
-                          <Badge variant="secondary">{t('daysLeft', { days: row.daysLeft })}</Badge>
+                          <Badge variant="secondary">{t('daysLeft', { days: String(row.daysLeft) })}</Badge>
                         )}
                       </TableCell>
                     </TableRow>
@@ -541,7 +541,7 @@ export function StockLotsSection({
                 <p className="mt-1 font-medium text-destructive">{t('fefoShortfall', { shortfall: fefoResult.shortfall })}</p>
               )}
               {fefoResult.expiredLots.length > 0 && (
-                <p className="mt-1 text-subtle-foreground">{t('fefoExpiredSkipped', { count: fefoResult.expiredLots.length })}</p>
+                <p className="mt-1 text-subtle-foreground">{t('fefoExpiredSkipped', { count: String(fefoResult.expiredLots.length) })}</p>
               )}
             </div>
           )}
@@ -579,10 +579,10 @@ export function HomeStockExpiryCard({
           <h2 className="text-sm font-semibold text-foreground">{t('homeTitle')}</h2>
           <div className="mt-1 flex flex-wrap gap-2">
             {expiring.data.expiredCount > 0 && (
-              <Badge variant="destructive">{t('expiredCountBadge', { count: expiring.data.expiredCount })}</Badge>
+              <Badge variant="destructive">{t('expiredCountBadge', { count: String(expiring.data.expiredCount) })}</Badge>
             )}
             {expiring.data.expiringCount > 0 && (
-              <Badge variant="secondary">{t('expiringCountBadge', { count: expiring.data.expiringCount })}</Badge>
+              <Badge variant="secondary">{t('expiringCountBadge', { count: String(expiring.data.expiringCount) })}</Badge>
             )}
           </div>
         </div>

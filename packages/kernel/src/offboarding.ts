@@ -166,6 +166,7 @@ export const EXPORT_TABLES = {
   'finance.marketplace_column_check': { from: 'ludy_finance.marketplace_column_check', omit: ['preview'] },
   'finance.marketplace_party': { from: 'ludy_finance.marketplace_party', omit: [] },
   'finance.stock_item': { from: 'ludy_finance.stock_item', omit: [] },
+  'finance.stock_lot': { from: 'ludy_finance.stock_lot', omit: [] },
   'finance.stock_alias': { from: 'ludy_finance.stock_alias', omit: [] },
   'finance.stock_move': { from: 'ludy_finance.stock_move', omit: [] },
   'finance.stock_costing_policy': { from: 'ludy_finance.stock_costing_policy', omit: [] },

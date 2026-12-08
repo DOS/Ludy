@@ -112,12 +112,12 @@ suite('stock lots, FEFO, and expiry warnings (#7042)', () => {
 
     await migrate({ adminUrl, dir: MIGRATIONS });
     const appPassword = `app_${randomUUID().replace(/-/g, '')}`;
-    await setRolePasswords(adminUrl, { app: appPassword });
+    await setRolePasswords(adminUrl, { ludy_app: appPassword, ludy_worker: appPassword });
 
     const appUrl = new URL(adminUrl);
     appUrl.username = 'ludy_app';
     appUrl.password = appPassword;
-    pool = createPool(appUrl.toString());
+    pool = createPool({ connectionString: appUrl.toString(), max: 4 });
     db = createDb(pool);
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...financeCommands],

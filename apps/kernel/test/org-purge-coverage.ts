@@ -57,6 +57,7 @@ export const KEPT: Readonly<Record<string, string>> = {
   'ludy_finance.stock_period': 'the months of the stock book that were closed, and the voucher that posted their cost: part of the books (#2513)',
   'ludy_finance.stock_period_item': 'what a closed month held of each item, the figures the cost of goods sold was posted from (#2513)',
   'ludy_finance.stock_period_layer': 'the remaining FIFO cost layers carried out of a closed stock month, append-only: part of the books (#7039)',
+  'ludy_finance.stock_lot': 'per-item stock lot and expiry metadata referenced by stock_move, stock_transfer_line, and stock_count_line: kept with the stock book (#7042)',
   'ludy_finance.stock_transfer': 'inter-warehouse stock transfer headers referenced by stock_move transfer lines: kept with the stock book (#7041)',
   'ludy_finance.stock_transfer_line': 'append-only inter-warehouse stock transfer lines referenced by stock_move: kept with the stock book (#7041)',
   'ludy_finance.stock_warehouse': 'the warehouses per legal entity referenced by stock_move and stock_count: kept with the stock book (#7040)',

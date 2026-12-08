@@ -73,11 +73,12 @@ export const stockLotList = defineQuery({
   input: zStockLotListInput,
   access: ALL,
   handler: async (ctx, input): Promise<StockLot[]> => {
-    const legalEntityId = input.legalEntityId ? await resolveLegalEntity(ctx, input.legalEntityId) : null;
+    let legalEntityId = input.legalEntityId ? await resolveLegalEntity(ctx, input.legalEntityId) : null;
     let wh: { id: string; isDefault: boolean } | null = null;
     if (input.warehouseId) {
-      const entityForWh = legalEntityId ?? (await resolveLegalEntity(ctx, undefined));
-      wh = await loadWarehouseForRead(ctx, input.warehouseId, entityForWh);
+      const loaded = await loadWarehouseForRead(ctx, input.warehouseId, legalEntityId ?? undefined);
+      wh = loaded;
+      legalEntityId = loaded.legalEntityId;
     }
 
     const { rows } = await sql<{
@@ -212,7 +213,6 @@ export const stockLotSave = defineCommand({
           created: true,
           active: input.active ?? true,
           hasExpiry: expiryDate !== null,
-          noteLength: note ? note.length : 0,
         });
         return { id: row.id };
       } catch (error) {
@@ -259,7 +259,6 @@ export const stockLotSave = defineCommand({
       created: false,
       active: nextActive,
       hasExpiry: expiryDate !== null,
-      noteLength: note ? note.length : 0,
     });
     return { id: existing.id };
   },
