@@ -361,8 +361,13 @@ const CLAUSE_SPLIT = /(?<=[.!?。])\s+|\n+|;\s*|,\s+|\s(?:và|and)\s/giu;
 const wordsLower = (text: string): string[] => text.normalize('NFC').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => [...w].length >= 2);
 const sameDay = (claimed: Day, held: Day): boolean => held.m === claimed.m && held.d === claimed.d && (claimed.y === null || held.y === claimed.y);
 
+// How a person is addressed, not who they are ("Anh Nam", "Chị Lan", "Mr Smith"): the owner of an item is told apart by the given name, so "chị gửi báo giá" in a clause that carries Nam's figure does not read as
+// naming Lan, whose owner field says "Chị Lan" (#7248). An owner field of honorifics only has no words and says nothing, as for an empty one.
+const HONORIFICS = new Set(['anh', 'chị', 'em', 'ông', 'bà', 'cô', 'chú', 'bác', 'cậu', 'dì', 'thầy', 'bạn', 'mr', 'mrs', 'ms', 'miss', 'dr']);
+const ownerWords = (who: string): string[] => wordsLower(who).filter((word) => !HONORIFICS.has(word));
+
 function factsLines(facts: FollowupNoteFacts): FactsLine[] {
-  const line = (text: string, who: string | null): FactsLine => ({ days: daysIn(text), figures: figuresIn(withoutDays(text)), who: who === null ? null : new Set(wordsLower(who)) });
+  const line = (text: string, who: string | null): FactsLine => ({ days: daysIn(text), figures: figuresIn(withoutDays(text)), who: who === null ? null : new Set(ownerWords(who)) });
   return [
     ...sentencesOfText(facts.summary).map((t) => line(t, null)),
     ...facts.decisions.flatMap(sentencesOfText).map((t) => line(t, null)),
