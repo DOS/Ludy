@@ -15,6 +15,32 @@ describe('the meeting page', () => {
     expect(new Set(keys).size).toBe(keys.length);
   });
 
+  // A redaction removes words from the transcript. A card that holds a model's answer in its own state (an AI card: label, title, template, commitments, ask, open points, procedure, sales insight) would go on
+  // showing text that was written from the words just removed (L15). The page bumps `redactedEpoch` after a redaction, and a key that ends in it remounts the card, which drops that state.
+  it('keys every card that holds a model answer by the redaction epoch, so a redaction clears it', () => {
+    const source = readFileSync(new URL('../src/routes/meeting-detail.tsx', import.meta.url), 'utf8');
+    const keyOf = (component: string): string | undefined => new RegExp(`<${component}\\b[^>]*?\\bkey=\\{((?:[^{}]|\\$\\{[^}]*\\})*)\\}`).exec(source)?.[1];
+    for (const component of ['MeetingLabelSuggest', 'MeetingTitleSuggest', 'MeetingTemplateSuggest', 'MeetingCommitments', 'MeetingAskThis', 'MeetingOpenPoints', 'MeetingProcedure', 'MeetingSalesInsight']) {
+      const key = keyOf(component);
+      expect(key, `${component} has a key`).toBeDefined();
+      expect(key, `${component} key ends in the redaction epoch`).toMatch(/\$\{redactedEpoch\}`$/);
+    }
+  });
+
+  it('hands the redaction epoch to the cards that read the meeting themselves (chapters, tracked words, the transcript)', () => {
+    const source = readFileSync(new URL('../src/routes/meeting-detail.tsx', import.meta.url), 'utf8');
+    expect(source).toMatch(/<MeetingChapters\b[^>]*\bredactedEpoch=\{redactedEpoch\}/);
+    expect(source).toMatch(/<MeetingTrackerHits\b[^>]*\bredactedEpoch=\{redactedEpoch\}/);
+    expect(source).toMatch(/<MeetingTranscript\b[\s\S]*?redaction=\{\{[\s\S]*?\bredactedEpoch,?[\s\S]*?\}\}/);
+  });
+
+  it('reads a card key out of the source and reads a missing epoch as a missing epoch', () => {
+    const keyOf = (src: string, component: string): string | undefined => new RegExp(`<${component}\\b[^>]*?\\bkey=\\{((?:[^{}]|\\$\\{[^}]*\\})*)\\}`).exec(src)?.[1];
+    expect(keyOf('<Card key={`card-${id}-${redactedEpoch}`} a={1} />', 'Card')).toMatch(/\$\{redactedEpoch\}`$/);
+    expect(keyOf('<Card key={`card-${id}`} a={1} />', 'Card')).not.toMatch(/\$\{redactedEpoch\}`$/);
+    expect(keyOf('<Other key={`card-${id}-${redactedEpoch}`} />', 'Card')).toBeUndefined();
+  });
+
   it('catches siblings keyed the same in different spellings', () => {
     expect(keyOfId('id')).toBe(keyOfId('`${id}`'));
     expect(keyOfId('id')).toBe(keyOfId('String(id)'));
