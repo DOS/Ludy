@@ -6,7 +6,8 @@
 //   translations, readers, consent records or anything else of the module;
 // - the legal-entity scope is kept: a company context that does not hold '*' (a context scoped to one entity) reads no org meeting, as a person limited to an entity reads none (the policy and
 //   `is_meeting_reader` ask for '*'); the read must not widen that;
-// - a member grant (kind `mcp_member`) reads no row of ludy_meetings at all (the hold of 2026-11-13 on member-private tools stays), and `mcp_member_table` names no table of it;
+// - a member grant (kind `mcp_member`) reads no row of a table of ludy_meetings that `mcp_member_table` does not list (none today: the catalog ships empty, and the private tools of #7647 add rows
+//   one by one), and of a listed table only rows its member reads as a person, never another member's;
 // - another org's rows are never read, whatever their visibility;
 // - the policies of ludy_meetings that name `mcp_company` are read policies (FOR SELECT) of the three tables above and no others; no write policy and no function of the schema names the kind
 //   (the kind is read inline in policies, and the one function that names it is the sealing core, pinned in mcp-company-context.db.test.ts); no policy or function of the schema names the member kind.
@@ -264,17 +265,26 @@ suite('what a company MCP grant reads of Meetings (#3731, invariants first)', ()
     // The same grantor with the whole-org scope is the case above: the scope is what differs.
   });
 
-  it('reads no row of the module in a member context, org-visible published meetings included, and names no table of it in the member catalog', async () => {
+  // The tables of this module the member catalog lists: none today. When the private tools of #7647 list one, the case below holds the line for it and for every other table (#7647 step 0).
+  const listed = async () =>
+    (await sqlAdmin<{ table_name: string }>(`SELECT table_name FROM ludy_kernel.mcp_member_table WHERE table_name LIKE 'ludy\\_meetings.%'`).catch(() => ({ rows: [] as Array<{ table_name: string }> }))).rows.map((r) =>
+      r.table_name.slice('ludy_meetings.'.length),
+    );
+
+  it('reads, in a member context, no row of a table of the module the member catalog does not list, and of a listed one only rows the same person reads, never a row of a meeting another member holds in private', async () => {
+    const open = await listed();
     for (const who of ['admin', 'recorder', 'attendee']) {
       const ctx = member(orgA, users[who] as string);
-      for (const t of tables) expect(await visible(ctx, t), `${who} ${t}`).toEqual([]);
+      for (const t of tables) {
+        const rows = await visible(ctx, t);
+        if (!open.includes(t)) {
+          expect(rows, `${who} ${t}`).toEqual([]);
+          continue;
+        }
+        const own = new Set(idsOf(await visible(person(orgA, users[who] as string), t)));
+        for (const row of rows) expect(own.has(row.id), `${who} ${t} ${row.id} is a row the person does not read`).toBe(true);
+      }
     }
-    const catalog = (await sqlAdmin<{ table_name: string }>(`SELECT table_name FROM ludy_kernel.mcp_member_table`).catch(() => ({ rows: [] as Array<{ table_name: string }> }))).rows;
-    expect(
-      catalog
-        .map((r) => r.table_name)
-        .filter((t) => t.startsWith('crove_meetings.') || t.startsWith('ludy_meetings.')),
-    ).toEqual([]);
   });
 
   it('reads no row of another org in a company context, whatever its visibility', async () => {
@@ -303,13 +313,27 @@ suite('what a company MCP grant reads of Meetings (#3731, invariants first)', ()
     // Each such policy keeps the module's own gates: the whole-org scope and (for results and items) a published row.
     for (const p of naming) expect(p.text, `${p.tablename}.${p.policyname}`).toMatch(/ctx_le_scope/);
     for (const p of policies.filter((x) => x.cmd !== 'SELECT')) expect(p.text, `${p.tablename}.${p.policyname}`).not.toMatch(/mcp_company|mcp_member|ctx_mcp_member_id/);
-    for (const p of policies) expect(p.text, `${p.tablename}.${p.policyname}`).not.toMatch(/mcp_member|ctx_mcp_member_id/);
+    // A policy that names the member kind or reads the sealed member is a read policy of a table the member catalog lists, and of no other.
+    const open = await listed();
+    for (const p of policies) {
+      if (!/mcp_member|ctx_mcp_member_id/.test(p.text)) continue;
+      expect(open, `${p.tablename}.${p.policyname} reads the sealed member and its table is not in the member catalog`).toContain(p.tablename);
+      expect(p.cmd, `${p.tablename}.${p.policyname}`).toBe('SELECT');
+    }
     const functions = (
       await sqlAdmin<{ n: string }>(
         `SELECT p.oid::regprocedure::text AS n FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace
          WHERE s.nspname = 'ludy_meetings' AND p.prokind IN ('f', 'p') AND pg_get_functiondef(p.oid) ~ '(mcp_company|mcp_member|ctx_mcp_member_id)' ORDER BY 1`,
       )
     ).rows;
-    expect(functions.map((f) => f.n)).toEqual([]);
+    // No function of the module names either kind, but a read helper for the member catalog's tables, named `is_mcp_member_*`, which is checked below to be stable with a pinned search path.
+    expect(functions.map((f) => f.n).filter((n) => !/^ludy_meetings\.is_mcp_member_[a-z_]+\(/.test(n))).toEqual([]);
+    for (const f of functions) {
+      const def = (await sqlAdmin<{ d: string; vol: string; ret: string; setof: boolean }>(`SELECT pg_get_functiondef(p.oid) AS d, p.provolatile AS vol, p.prorettype::regtype::text AS ret, p.proretset AS setof FROM pg_proc p WHERE p.oid = $1::regprocedure`, [f.n])).rows[0];
+      expect(def?.vol, `${f.n} is stable`).toBe('s');
+      expect(def?.ret, `${f.n} answers a boolean, never rows`).toBe('boolean');
+      expect(def?.setof, `${f.n} is not set returning`).toBe(false);
+      expect(def?.d, `${f.n} pins its search path`).toMatch(/SET search_path TO 'pg_catalog', 'pg_temp'|SET search_path TO pg_catalog, pg_temp/);
+    }
   });
 });
