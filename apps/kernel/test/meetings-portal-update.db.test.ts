@@ -203,7 +203,9 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
     ]);
     expect(source.defaultDraft).not.toBeNull();
     expect(source.defaultDraft?.title).toContain('Nghiệm thu giao diện tuần 1');
-    expect(source.defaultDraft?.bodyMd).toContain('Nhóm đã thống nhất giao diện trang chủ cho khách.');
+    // The free-text summary is internal talk and is not copied into the customer text; the person is told (#7194).
+    expect(source.defaultDraft?.bodyMd).not.toContain('Nhóm đã thống nhất giao diện trang chủ cho khách.');
+    expect(source.defaultDraft?.leftOut).toEqual({ summary: true, lines: 0 });
     expect(source.defaultDraft?.bodyMd).toContain('Chốt giao diện trang chủ');
     expect(source.defaultDraft?.bodyMd).toContain('Hoàn thiện màn hình thanh toán QR');
 

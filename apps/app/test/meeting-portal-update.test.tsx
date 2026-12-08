@@ -116,6 +116,16 @@ describe('MeetingPortalUpdate', () => {
     expect(renderPanel(SOURCE)).toBe('');
   });
 
+  it('tells the person what the default draft left out, and says nothing when it left out nothing (#7194)', () => {
+    const left = renderPanel({ ...SOURCE, defaultDraft: { ...SOURCE.defaultDraft!, leftOut: { summary: true, lines: 2 } } }, 'en');
+    expect(left).toContain('data-testid="portal-update-left-out"');
+    expect(left).toContain(en.meetings.portalUpdate.leftOutSummary);
+    expect(left).toContain('2 decision or item line(s)');
+    client.current.clear();
+    expect(renderPanel({ ...SOURCE, defaultDraft: { ...SOURCE.defaultDraft!, leftOut: { summary: false, lines: 0 } } }, 'en')).not.toContain('portal-update-left-out');
+    expect(renderPanel(SOURCE, 'en')).not.toContain('portal-update-left-out');
+  });
+
   it('renders prefilled deterministic draft, warning banner, project link, 44px targets, and Vy rewrite with formatted cost when AI is ready', () => {
     const html = renderPanel(SOURCE, 'vi', { aiOn: true, state: 'ok' });
     expect(html).toContain('data-testid="meeting-portal-update"');

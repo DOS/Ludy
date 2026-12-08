@@ -41,13 +41,13 @@
 | The numbers check for AI text | `packages/agent/src/summary.ts` (#1237), `overview.ts` (#2631) | | every capability |
 | The AI budget meter: every call through `metered('<feature>')` under `withAiScope`, a key in `AI_FEATURES`; budgets per org, module and agent; four kill switches | `packages/agent/src/meter.ts` (#2382), `crove_kernel.kill_switch` (#886) | | every capability |
 | Member mode, stage A: `kernel.member_vy.run.start`, `.result.store`, memory save, delete and list, meter doors, run cancellation; the `vy.use` permission | `packages/kernel/src/member-vy.ts` ([#2782](https://github.com/DOS/Ludy/issues/2782), [#2781](https://github.com/DOS/Ludy/issues/2781), #2755 closed) | member | C2, C3 |
-| Member mode, stage B: the background context, its write catalog, the member-mode actor in the RLS matrix | #2797 to #2816 merged; [#2756](https://github.com/DOS/Ludy/issues/2756) open | member | C3, C5 |
-| The clean-up that gates switching member mode on: audit allowlist, `member_vy_run_finish`, `MEMBER_VY_SINKS` and its ratchet ([#2945](https://github.com/DOS/Ludy/issues/2945), [#2941](https://github.com/DOS/Ludy/issues/2941)) | [#2822](https://github.com/DOS/Ludy/issues/2822), open | member | **the gate** |
+| Member mode, stage B: the background context, its write catalog, the member-mode actor in the RLS matrix | #2797 to #2816 merged; [#2756](https://github.com/DOS/Ludy/issues/2756) closed | member | C3, C5 |
+| The clean-up that gates switching member mode on: audit allowlist, `member_vy_run_finish`, `MEMBER_VY_SINKS` and its ratchet ([#2945](https://github.com/DOS/Ludy/issues/2945), [#2941](https://github.com/DOS/Ludy/issues/2941)) | [#2822](https://github.com/DOS/Ludy/issues/2822), closed | member | the gate, passed |
 | Provider ports: model, memory, knowledge, bound to one member; the built-in memory port; knowledge returns no passages (`noKnowledge`) | `packages/agent/src/member-vy/ports.ts`, `apps/kernel/src/member-vy-ports.ts` | member | C2 |
-| Member-mode features declared: `notes.summary`, `notes.todo_suggest` (not built, [#1677](https://github.com/DOS/Ludy/issues/1677)), `meetings.transcribe` (#2860, off by default), `meetings.summary` (#2894, #2899, #2901) | `packages/agent/src/member-vy/features.ts`, `modules/meetings/src/summary.ts` | member | C3 |
+| Member-mode features declared: `notes.summary`, `notes.todo_suggest` ([#1677](https://github.com/DOS/Ludy/issues/1677), closed; `todo-plan.ts`, `note-ai.ts`), `projects.tasks_from_note` ([#2598](https://github.com/DOS/Ludy/issues/2598), closed), `meetings.transcribe` (#2860, off by default), `meetings.summary` (#2894, #2899, #2901) | `packages/agent/src/member-vy/features.ts`, `modules/meetings/src/summary.ts` | member | C3 |
 | Tasks from other records: `kernel.task.create_from_todo`, `kernel.task.create_from_meeting` | `packages/kernel/src/agents.ts` | member's click | C3 |
 | Org-chart agents: positions, tasks with leases, delegation inside the subtree, escalation to the nearest human, agent proposals (#260); templates `finance.chief_accountant` (Ly), `crm.scheduler` (Dy), `social.content_manager` (Uy), all deterministic programs; "the general manager is not a template agent" | ADR-0029, `packages/kernel/src/agents.ts`, `coworkers.ts`; model runner [#259](https://github.com/DOS/Ludy/issues/259) and schedules [#261](https://github.com/DOS/Ludy/issues/261) open | company | C6 |
-| Projects (not built): Vy's late and stuck work ([#2596](https://github.com/DOS/Ludy/issues/2596)), weekly status ([#2597](https://github.com/DOS/Ludy/issues/2597)), tasks from a note ([#2598](https://github.com/DOS/Ludy/issues/2598)) | [projects.md](projects.md); the module is [#2591](https://github.com/DOS/Ludy/issues/2591) | | C3, C4, C5 |
+| Projects, all closed: Vy's late and stuck work on Home (`projects.today`, in `TODAY_READS`; [#2596](https://github.com/DOS/Ludy/issues/2596)), the weekly status of a project (`projects.weekly_status`; [#2597](https://github.com/DOS/Ludy/issues/2597)), tasks from a note (`projects.tasks_from_note`; [#2598](https://github.com/DOS/Ludy/issues/2598)) | [projects.md](projects.md), `modules/projects/src/today.ts`, `weekly-status.ts`; the module is [#2591](https://github.com/DOS/Ludy/issues/2591) | | C3, C4, C5 |
 
 Status on 2026-11-12, on `main` and on the pilot from `v0.3.1` (it ships off, `OAUTH_SERVER=off`):
 
@@ -68,7 +68,7 @@ Status on 2026-11-12, on `main` and on the pilot from `v0.3.1` (it ships off, `O
 
 Next: the first private tool (3d) only when the owner reopens it; the DOS side on [DOS/DOS.AI#7053](https://github.com/DOS/DOS.AI/issues/7053).
 
-What does not exist: any question-answering over the org's data, any retrieval index or embeddings, any cross-app rule that joins two apps' records, a general-manager position or template, and an inbound email module (finance's invoice mail route is the only inbound mail; [email.md](email.md) covers sending).
+What does not exist: any question-answering over the org's data, any retrieval index or embeddings, a general-manager position or template (the cross-app rules of C4 exist, see above), and an inbound email module (finance's invoice mail route is the only inbound mail; [email.md](email.md) covers sending).
 
 ## 4. The scope gate
 
@@ -162,7 +162,7 @@ Mode follows ADR-0049: **member's request** means the member's own request conte
 ### C3. A note, a meeting or a message turned into work, routed to the right app or coworker (partly exists)
 
 - **Problem.** "Anh gửi báo giá trước thứ Sáu" said in a meeting or written in a note becomes a task, a quote draft or a payment reminder in the app where it is done, without retyping.
-- **Exists.** Meetings action items to tasks (`kernel.task.create_from_meeting`, #2580 built behind the gate); notes to-do suggestions declared (`notes.todo_suggest`, #1677 open); projects tasks from a note (#2598 open).
+- **Exists.** Meetings action items to tasks (`kernel.task.create_from_meeting`, #2580 built behind the gate); notes to-do suggestions (`notes.todo_suggest`, #1677 closed); projects tasks from a note (`projects.tasks_from_note`, #2598 closed).
 - **New.** One Vy step across those sources: Vy reads one subject the member chose and returns suggestions, each tagged with its target: a task (for a person's seat or for a coworker's seat: Ly, Dy or Uy), or a draft in a line's app (a quote draft for Dy, a payment reminder for Ly). Code checks each suggestion (the seat exists and is active, the date parses, the party exists in the member's reach, no link or phone in a title).
 - **Mode.** Member mode (the subject may be private).
 - **Writes.** Suggestions in the member's own `member_vy_result` only. Accepting runs the target line's own command as the member, after the member sees the exact text, on `MEMBER_VY_SINKS` with `tainted` and a `source_ref` (decision 4). A task given to a coworker's seat then wakes that coworker in company mode, which works it and asks for anything risky through a proposal a person approves (ADR-0029 section 6). Never a `proposal` row from member mode (decision 2).
@@ -173,7 +173,7 @@ Mode follows ADR-0049: **member's request** means the member's own request conte
 ### C4. Cross-app alerts: late, stuck, money at risk (partly exists)
 
 - **Problem.** The owner learns of a problem from a customer. The cheapest valuable AI is the flag (study finding 8).
-- **Exists.** Each app's own flags on Home (`finance.today`, ads spend pace #2378), and projects' late and stuck tasks to come (#2596).
+- **Exists.** Each app's own flags on Home (`finance.today`, ads spend pace #2378), and projects' late and stuck tasks (`projects.today`, #2596 closed).
 - **New.** Rules that join two apps, deterministic, no model: a deal won with no sales invoice after 7 days; a customer with an overdue receivable who has an open quote or deal; a supplier whose bank account changed with a payment proposal waiting; a customer conversation unanswered past its reply window on an open deal. Each line exposes a small **signals read** per party (ids, dates, amounts; no text), and a kernel read composes them by the shared contact id, in the member's own context, so a rule fires only on records the member can open in both apps.
 - **Mode.** Member's request, no model. **Writes.** Nothing; an item links to where it is acted on.
 - **Budget.** None (no model). The wording is a message key, as `zTodayTitle` requires.
@@ -183,7 +183,7 @@ Mode follows ADR-0049: **member's request** means the member's own request conte
 ### C5. The weekly status (partly exists, for one project)
 
 - **Problem.** "Tuần này thế nào?" across money, customers and work, on Monday morning.
-- **Exists.** Per project, for the asker (#2597, not built); the Social period summary (#1237) and digest mail (#1104); the finance overview sentence (#2631).
+- **Exists.** Per project, for the asker (`projects.weekly_status`, #2597 closed); the Social period summary (#1237) and digest mail (#1104); the finance overview sentence (#2631).
 - **New.** A "Tuần này" card on Home: code computes the week's figures from the lines' reads in the member's context (cash in and out, new and overdue receivables, deals won, posts published, tasks done and late); Vy writes 3 to 5 sentences, numbers-checked; a template without AI.
 - **Mode.** Member's request, figures only. A team digest by mail in company mode is left out of v1: it would have to be composed per recipient, in that recipient's rights, which needs a background run with no single subject (section 7, point 3).
 - **Writes.** Nothing. **Budget.** New key `today.weekly`, `kernel` line.
