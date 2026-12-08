@@ -10003,6 +10003,7 @@ export const vi = {
       step: 'Bước tiếp theo',
       stepHint: 'Một việc ngắn gọn, ví dụ "Gửi báo giá".',
       due: 'Hạn {date}, đúng ngày cuộc họp ghi cho việc cần làm này.',
+      dueFrom: 'Hạn {date}, đúng ngày cuộc họp ghi cho việc cần làm "{item}".',
       note: 'Ghi chú cho cơ hội',
       noteHint: 'Hai hoặc ba câu về điều đã thống nhất. Ghi chú được lưu thành phần mô tả của việc, mọi người trong tổ chức đều đọc và sửa được.',
       needText: 'Hãy viết bước tiếp theo hoặc ghi chú để lưu.',

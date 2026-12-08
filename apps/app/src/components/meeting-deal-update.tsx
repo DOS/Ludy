@@ -40,6 +40,8 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
   const [step, setStep] = useState('');
   const [note, setNote] = useState('');
   const [dueOn, setDueOn] = useState<string | null>(null);
+  // The action item the day comes from: the card shows it beside the day, so the recorder sees which job the date belongs to (#7185).
+  const [dueItem, setDueItem] = useState<string | null>(null);
   // The minutes the text on screen answers: the card's own (as the status reads them now) until Vy proposes, then the proposal's.
   const [proposalKey, setProposalKey] = useState<string | null>(null);
   const minutesKey = proposalKey ?? (status.minutesKey as string);
@@ -63,6 +65,7 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
       if (answer.ai !== 'used' || answer.minutesKey === null) return;
       setStep(answer.nextStep?.text ?? '');
       setDueOn(answer.nextStep?.dueOn ?? null);
+      setDueItem(answer.nextStep?.dueItemTitle ?? null);
       setNote(answer.note ?? '');
       setProposalKey(answer.minutesKey);
       setFromVy(true);
@@ -92,6 +95,7 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
         setFromVy(false);
         setReviewed(false);
         setDueOn(null);
+        setDueItem(null);
         onStale();
       }
     },
@@ -100,6 +104,7 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
       setStep('');
       setNote('');
       setDueOn(null);
+      setDueItem(null);
       setFromVy(false);
       setReviewed(false);
       setAudienceOk(false);
@@ -148,10 +153,17 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
             setStep(e.target.value);
             // The day belongs to the action item Vy pointed at: a rewritten step no longer has it.
             setDueOn(null);
+            setDueItem(null);
             touch();
           }}
         />
-        {dueOn !== null && step.trim() !== '' && <p className="text-xs text-muted-foreground">{t('due', { date: new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(`${dueOn}T00:00:00Z`)) })}</p>}
+        {dueOn !== null && step.trim() !== '' && (
+          <p className="text-xs text-muted-foreground" data-testid="deal-update-due">
+            {dueItem === null
+              ? t('due', { date: new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(`${dueOn}T00:00:00Z`)) })
+              : t('dueFrom', { date: new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(`${dueOn}T00:00:00Z`)), item: dueItem })}
+          </p>
+        )}
       </div>
       <div className="space-y-1">
         <Label htmlFor={`deal-update-note-${meetingId}`}>{t('note')}</Label>
