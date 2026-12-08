@@ -12042,6 +12042,11 @@ export const vi = {
         connectGhn: 'Kết nối GHN',
         editConfig: 'Cài đặt GHN',
         saveConfig: 'Lưu cài đặt GHN',
+        // Tắt GHN (#7293): chỉ tắt kết nối, mã bí mật vẫn được niêm phong; chủ cửa hàng bật lại bằng "Cài đặt GHN".
+        disable: 'Tắt GHN',
+        disableConfirm: 'Tắt GHN cho cửa hàng? Các lô đã tạo vẫn giữ. Muốn dùng lại thì chủ cửa hàng bấm "Cài đặt GHN" rồi lưu.',
+        disableKeep: 'Giữ nguyên',
+        off: 'GHN đang tắt.',
         shopId: 'Mã Shop GHN (ShopId)',
         apiToken: 'API Token của shop GHN',
         codNote: 'Lưu ý: tính năng này chỉ tạo vận đơn GHN và lấy mã vận đơn; việc hạch toán thu hộ COD sẽ do Kế toán thực hiện riêng (#61).',
