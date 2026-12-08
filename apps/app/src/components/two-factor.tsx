@@ -2,8 +2,8 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { brandName } from '../i18n/brand.ts';
-import { auth, authErrorText, authFailure, oauthSignInConfig, redirectOauthMfa, type AuthFailure, verifySecondFactor } from '../lib/auth.ts';
-import { clearOauthMfaAttempt, hasRecentOauthMfaAttempt, markOauthMfaAttempt } from '../lib/oauth-login.ts';
+import { accessToken, auth, authErrorText, authFailure, oauthSignInConfig, redirectOauthMfa, type AuthFailure, verifySecondFactor } from '../lib/auth.ts';
+import { clearOauthMfaAttempt, hasRecentOauthMfaAttempt, markOauthMfaAttempt, markOauthStepUpAttempt, oauthStepUpOutcome } from '../lib/oauth-login.ts';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -41,24 +41,43 @@ export function useFactors() {
 // Redirect action shared by OAuth MFA challenge and step-up flows (#6650, #6874).
 // When `autoRedirect` is true (on /mfa), redirects immediately once and guards against an aal1 redirect loop via
 // tab-scoped sessionStorage; step-up dialogs leave `autoRedirect` false so the user explicitly initiates navigation.
+// With `stepUp` (the R3 step-up dialogs, #7255) the redirect records the session it leaves from, and when the provider has
+// since signed the person in again without a second factor in the token, the action says that re-verifying cannot help
+// (oauthStepUpOutcome) instead of offering the same round trip as if it could.
 function OauthMfaAction({
   label,
   retryLabel,
   provider,
   returnPath,
   autoRedirect = false,
+  stepUp = false,
 }: {
   label: string;
   retryLabel?: string;
   provider?: string;
   returnPath?: string;
   autoRedirect?: boolean;
+  stepUp?: boolean;
 }) {
   const t = useTranslations('twoFactor');
   const [loopBlocked, setLoopBlocked] = useState(() => autoRedirect && hasRecentOauthMfaAttempt());
   const [busy, setBusy] = useState(() => autoRedirect && !loopBlocked);
   const [failed, setFailed] = useState(false);
+  const [noSecondFactor, setNoSecondFactor] = useState(false);
   const startedRef = useRef(false);
+
+  useEffect(() => {
+    if (!stepUp) return;
+    let live = true;
+    void accessToken()
+      .then((token) => {
+        if (live) setNoSecondFactor(oauthStepUpOutcome(token) === 'noSecondFactor');
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [stepUp]);
 
   useEffect(() => {
     if (!autoRedirect || loopBlocked || startedRef.current) return;
@@ -90,6 +109,7 @@ function OauthMfaAction({
       markOauthMfaAttempt();
     }
     try {
+      if (stepUp) markOauthStepUpAttempt(await accessToken().catch(() => null));
       await redirectOauthMfa(returnPath);
     } catch {
       if (autoRedirect) clearOauthMfaAttempt();
@@ -109,9 +129,10 @@ function OauthMfaAction({
   return (
     <div className="space-y-3">
       {loopBlocked && <ErrorText>{t('oauthIncompleteLoop', { provider: provider ?? t('oauthProviderFallback') })}</ErrorText>}
+      {noSecondFactor && <ErrorText>{t('oauthStepUpNoSecondFactor', { provider: provider ?? t('oauthProviderFallback') })}</ErrorText>}
       {failed && <ErrorText>{t('oauthRedirectFailed')}</ErrorText>}
       <Button type="button" size="lg" className="min-h-11 w-full" disabled={busy} onClick={() => void start()}>
-        {busy ? t('checking') : loopBlocked ? (retryLabel ?? label) : label}
+        {busy ? t('checking') : loopBlocked || noSecondFactor ? (retryLabel ?? label) : label}
       </Button>
     </div>
   );
@@ -405,7 +426,7 @@ export function StepUpPrompt({
         <p className="text-sm font-medium text-foreground">{t('title')}</p>
         <p className="text-sm text-muted-foreground">{t('oauthIntro', { provider })}</p>
         {pending}
-        <OauthMfaAction label={t('oauthButton', { provider })} />
+        <OauthMfaAction label={t('oauthButton', { provider })} retryLabel={tTwoFactor('oauthRetryButton', { provider })} provider={provider} stepUp />
         {cancel}
       </Card>
     );
@@ -485,7 +506,7 @@ export function StepUpDialog({
         </DialogHeader>
         <p className="text-sm text-muted-foreground">{t('pending', { action })}</p>
         {oauth ? (
-          <OauthMfaAction label={t('oauthButton', { provider })} />
+          <OauthMfaAction label={t('oauthButton', { provider })} retryLabel={tTwoFactor('oauthRetryButton', { provider })} provider={provider} stepUp />
         ) : (
           <>
             {factors.isLoading && <CardSkeleton />}
