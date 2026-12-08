@@ -612,13 +612,14 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
     const scan = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId });
     const onText = scan.candidates.filter((c) => c.surface === 'transcript_segment.text');
     expect(onText.length).toBeGreaterThanOrEqual(1);
-    await exec('recorder', 'meetings.transcript.redact', {
+    const result = (await exec('recorder', 'meetings.transcript.redact', {
       meetingId,
       confirmed: true,
       items: onText.map((c) => ({ surface: c.surface, targetId: c.targetId, decisionIndex: null, kind: c.kind, startPos: c.startPos, version: c.version })),
-    });
-    // The note of this meeting is gone; the other meeting's note stays.
+    })) as { droppedNotes: number; clearedCopies: number };
+    // The note of this meeting is gone; the other meeting's note stays. The answer says how many notes went, so the screen can tell the recorder (#7693).
     expect(await left()).toEqual([noteIds[1]]);
+    expect(result).toMatchObject({ droppedNotes: 1, clearedCopies: 0 });
   });
 
   it('removes an org note saved from this meeting\'s summary, an attendee\'s included, when the recorder redacts it, and leaves the summary note of another meeting (#6036)', async () => {
@@ -644,12 +645,14 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
     const scan = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId });
     const onText = scan.candidates.filter((c) => c.surface === 'transcript_segment.text');
     expect(onText.length).toBeGreaterThanOrEqual(1);
-    await exec('recorder', 'meetings.transcript.redact', {
+    const result = (await exec('recorder', 'meetings.transcript.redact', {
       meetingId,
       confirmed: true,
       items: onText.map((c) => ({ surface: c.surface, targetId: c.targetId, decisionIndex: null, kind: c.kind, startPos: c.startPos, version: c.version })),
-    });
+    })) as { droppedNotes: number };
     expect(await left()).toEqual([noteIds[1]]);
+    // An attendee's note counts too: the answer does not say whose.
+    expect(result.droppedNotes).toBe(1);
   });
 
   it('refuses a redaction whose marks would push a field past its cap, whole, and cuts nothing', async () => {

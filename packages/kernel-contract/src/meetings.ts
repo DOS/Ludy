@@ -951,6 +951,10 @@ export const zTranscriptRedacted = z.strictObject({
   droppedTranslations: z.number().int().min(0),
   // The follow-up mails of the meeting not yet sent, whose text went with the redaction: they will not go out (#5945).
   droppedQueuedMails: z.number().int().min(0),
+  // The notes made from this meeting's text (a procedure Vy drafted from the transcript, an org note saved from the summary) that were deleted with the redaction, whoever wrote them (#6036, #7693): the screen says so.
+  droppedNotes: z.number().int().min(0),
+  // The copies of the meeting's text in other modules that were cleared (a roadmap signal's quote, a triage item's title and description, an unedited deal-update task description; `meeting_copies_clear`): a number only, never what they held (#7693).
+  clearedCopies: z.number().int().min(0),
   // Redacted action items that already have a task: the task was made from the title as it was and keeps it, whatever is redacted here (#6071). The screen says so.
   tasksKeepTitle: z.number().int().min(0),
   // Those tasks the recorder may open (their own row security decides, so a task of a private project or another legal entity they are not part of is not here), at most REDACTION_TASK_LINKS_MAX, for the screen to

@@ -123,11 +123,21 @@ describe('meetings redaction contracts and definitions (#4001 Slice 2)', () => {
         cancelledVyRuns: 0,
         droppedTranslations: 1,
         droppedQueuedMails: 0,
+        droppedNotes: 1,
+        clearedCopies: 2,
         tasksKeepTitle: 0,
         taskIds: [],
         tasksOpenable: 0,
       }).success,
     ).toBe(true);
+    // The two counts are part of the answer (#7693): one missing or negative is refused.
+    const full = { meetingId: UUID_A, redactedCount: 1, countsByKind: { email: 0, phone: 1, national_id: 0, tax_code: 0, bank_account: 0 }, droppedVyResults: 0, cancelledVyRuns: 0, droppedTranslations: 0, droppedQueuedMails: 0, droppedNotes: 0, clearedCopies: 0, tasksKeepTitle: 0, taskIds: [], tasksOpenable: 0 };
+    expect(zTranscriptRedacted.safeParse(full).success).toBe(true);
+    const { droppedNotes: _n, ...noNotes } = full;
+    const { clearedCopies: _c, ...noCopies } = full;
+    expect(zTranscriptRedacted.safeParse(noNotes).success).toBe(false);
+    expect(zTranscriptRedacted.safeParse(noCopies).success).toBe(false);
+    expect(zTranscriptRedacted.safeParse({ ...full, droppedNotes: -1 }).success).toBe(false);
   });
 
   it('registers redact_candidates, redact, and kernel.member_vy.subject_results.drop with strict user-only risk bounds', () => {

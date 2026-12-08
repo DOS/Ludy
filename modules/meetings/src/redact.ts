@@ -927,7 +927,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
     // A note made from this meeting's text goes with the redaction as the private Vy results do: a procedure Vy drafted from the transcript and the recorder saved (#5888), and an org note saved from the
     // summary by any reader (#6036, source_kind 'summary'). The notes and their versions are deleted by the recorder-only function (refused for anyone else), whatever their kind. The recorder may write
     // a procedure again from the redacted transcript, and a reader may save the summary again.
-    await sql`SELECT ludy_meetings.procedure_notes_erase(${input.meetingId}::uuid)`.execute(ctx.trx);
+    const droppedNotes = Number((await sql<{ n: number }>`SELECT ludy_meetings.procedure_notes_erase(${input.meetingId}::uuid) AS n`.execute(ctx.trx)).rows[0]?.n ?? 0);
 
     // The quote of a roadmap signal, the title and description of a triage item (#6037), and the unedited deal-update note kept as a task description (#6245) made from this meeting's text go with the redaction too: a value redacted here would stay in them. The recorder's
     // own definer clears them (the signal and the item stay, with their votes, statuses and counts; the task keeps its title and status) and says how many rows it changed, never what they held.
@@ -1143,6 +1143,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       cancelledVyRuns: droppedVy.cancelled,
       droppedTranslations,
       clearedLiveLines,
+      droppedNotes,
       clearedCopies,
       mailPayloads,
       droppedQueuedMails,
@@ -1165,6 +1166,8 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       cancelledVyRuns: droppedVy.cancelled,
       droppedTranslations,
       droppedQueuedMails,
+      droppedNotes,
+      clearedCopies,
       tasksKeepTitle,
       taskIds: visibleTaskIds.slice(0, REDACTION_TASK_LINKS_MAX),
       tasksOpenable: visibleTaskIds.length,
