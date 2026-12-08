@@ -10,6 +10,7 @@ import type { SupplierPayment } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
+import { PaymentConfirm } from './supplier-payment-confirm.tsx';
 import { StepUpPrompt } from './two-factor.tsx';
 import { ErrorText } from './ui.tsx';
 import { apiFetch, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
@@ -152,6 +153,7 @@ export function SupplierPaymentsPanel({ names }: { names: ReadonlyMap<string, st
                 setReexport(false);
               }}
             />
+            <PaymentConfirm payment={p} name={names.get(p.partyId) ?? p.partyId} />
           </li>
         ))}
       </ul>
