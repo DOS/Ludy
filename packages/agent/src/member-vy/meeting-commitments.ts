@@ -208,6 +208,9 @@ const INSTRUCTION = (language: 'vi' | 'en'): string =>
     'Write only commitments and decisions. Never write how long or how much anyone spoke, anyone\'s tone, mood or attitude, or an opinion of a person. Use only numbers, names and dates that appear in the transcript. Never write a link, an email address or a phone number. Add nothing the transcript does not say.',
   ].join('\n');
 
+/** Whether the transcript fits what the model is sent, by the measure the run itself refuses by: the runner asks before it starts a run, so a transcript too long to send leaves no run row and no audio lock (#7382). */
+export const commitmentsTranscriptFits = (segments: readonly SummarySegment[]): boolean => new TextEncoder().encode(transcriptLines(segments)).length <= COMMITMENT_LIMITS.transcriptBytes;
+
 /** One run of the recorder's Vy over a transcript: the model is asked once, the checks above decide what is kept. */
 export async function listCommitments(input: MeetingCommitmentsInput, ports: BoundPorts): Promise<MeetingCommitmentsResult> {
   const text = transcriptLines(input.segments);

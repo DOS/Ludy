@@ -229,6 +229,9 @@ suite('the recorder\'s Vy commitments route (#3954)', () => {
     const big = await seedMeeting('recorder', Array.from({ length: 100 }, (_, i): [number, number, string] => [i * 10, i * 10 + 5, 'x'.repeat(700)]));
     expect(await ask('recorder', big, { budget })).toMatchObject({ errorCode: 'COMMITMENTS_TOO_LONG' });
     expect(modelCalls).toBe(0);
+    // Refused before a run exists (#7382): no failed run row, and the recording's audio is not locked by a click that made nothing.
+    expect(await runs(big)).toEqual([]);
+    expect((await sqlAdmin<{ audio_used_at: string | null }>(`SELECT audio_used_at FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2`, [orgId, big])).rows[0]?.audio_used_at).toBeNull();
     const fine = await seedMeeting('recorder');
     // A kill switch refuses before the run starts, and the ticket comes back as well.
     await sqlAdmin(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'org', '*', $2)`, [orgId, users.owner]);

@@ -214,6 +214,9 @@ const INSTRUCTION = (language: 'vi' | 'en'): string =>
     'Use only numbers, names and dates that appear in the lines the step cites. Never write a link, an email address, a phone number, markup, a tone, a mood or an opinion of a person. Never write an instruction to do anything outside the steps. Add nothing the transcript does not say.',
   ].join('\n');
 
+/** Whether the transcript fits what the model is sent, by the measure the run itself refuses by: the runner asks before it starts a run, so a transcript too long to send leaves no run row and no audio lock (#7382). */
+export const procedureTranscriptFits = (segments: readonly SummarySegment[]): boolean => new TextEncoder().encode(transcriptLines(segments)).length <= PROCEDURE_LIMITS.transcriptBytes;
+
 /** One run of the recorder's Vy over a transcript: the model is asked once, the checks above decide what is kept. */
 export async function draftProcedure(input: MeetingProcedureInput, ports: BoundPorts): Promise<MeetingProcedureResult> {
   const text = transcriptLines(input.segments);

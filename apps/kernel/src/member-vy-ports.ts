@@ -53,6 +53,7 @@ import {
   CommitmentsError, listCommitments, FollowupNoteError, draftFollowupPersonalNote,
   FollowupReplyError, checkMeetingFollowupReplies, serializeFollowupReplySubject,
   OpenPointsError, ProcedureError, draftProcedure, type MeetingProcedureAnswer, listOpenPoints,
+  titleTranscriptFits, commitmentsTranscriptFits, openPointsTranscriptFits, procedureTranscriptFits,
   CatchUpError, writeCatchUp, NotesMinutesError, draftMinutesFromNotes,
   SalesInsightError, analyzeSalesInsight, computeCustomerTalkShare,
   TemplateSuggestError, suggestMeetingTemplate, QuoteCheckError, checkQuoteAgainstMinutes, serializeQuoteCheckSubject,
@@ -719,6 +720,14 @@ export async function runMeetingTitle(deps: MeetingSummaryDeps, orgId: string, a
   const ticket = deps.budget.take(orgId, actor.userId);
   if (!ticket.allowed) throw new DomainError('TITLE_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
   try {
+    // Too long to send is refused before a run exists, by the measure the agent refuses by, so the click leaves no failed run row and does not lock the audio (#7382); the ticket goes back, no call was made.
+    const early = await deps.runtime.query<Transcript>('meetings.transcript.get', { meetingId }, as);
+    const earlySegments = early.segments.map((s) => ({ startSeconds: s.startSeconds, endSeconds: s.endSeconds, speakerLabel: s.speakerLabel, text: s.text }));
+    if (!titleTranscriptFits(earlySegments)) {
+      ticket.refund?.();
+      console.error('[meetings-title] run not started: TITLE_TOO_LONG');
+      return failed('TITLE_TOO_LONG');
+    }
     // The checks come first: the switch, vy.use, the kill switches (the member's own Vy's included) and the budget. A refusal here has made no run and no call.
     let started: { meetingId: string; runId: string };
     try {
@@ -913,6 +922,14 @@ export async function runMeetingCommitments(deps: MeetingSummaryDeps, orgId: str
   const ticket = deps.budget.take(orgId, actor.userId);
   if (!ticket.allowed) throw new DomainError('COMMITMENTS_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
   try {
+    // Too long to send is refused before a run exists, by the measure the agent refuses by, so the click leaves no failed run row and does not lock the audio (#7382); the ticket goes back, no call was made.
+    const early = await deps.runtime.query<Transcript>('meetings.transcript.get', { meetingId }, as);
+    const earlySegments = early.segments.map((s) => ({ startSeconds: s.startSeconds, endSeconds: s.endSeconds, speakerLabel: s.speakerLabel, text: s.text }));
+    if (!commitmentsTranscriptFits(earlySegments)) {
+      ticket.refund?.();
+      console.error('[meetings-commitments] run not started: COMMITMENTS_TOO_LONG');
+      return failed('COMMITMENTS_TOO_LONG');
+    }
     // The checks come first: the switch, vy.use, the kill switches (the member's own Vy's included) and the budget. A refusal here has made no run and no call.
     let started: { meetingId: string; runId: string };
     try {
@@ -1250,6 +1267,14 @@ export async function runMeetingOpenPoints(deps: MeetingSummaryDeps, orgId: stri
   const ticket = deps.budget.take(orgId, actor.userId);
   if (!ticket.allowed) throw new DomainError('OPEN_POINTS_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
   try {
+    // Too long to send is refused before a run exists, by the measure the agent refuses by, so the click leaves no failed run row and does not lock the audio (#7382); the ticket goes back, no call was made.
+    const early = await deps.runtime.query<Transcript>('meetings.transcript.get', { meetingId }, as);
+    const earlySegments = early.segments.map((s) => ({ startSeconds: s.startSeconds, endSeconds: s.endSeconds, speakerLabel: s.speakerLabel, text: s.text }));
+    if (!openPointsTranscriptFits(earlySegments)) {
+      ticket.refund?.();
+      console.error('[meetings-open-points] run not started: OPEN_POINTS_TOO_LONG');
+      return failed('OPEN_POINTS_TOO_LONG');
+    }
     // The checks come first: the switch, vy.use, the kill switches (the member's own Vy's included) and the budget. A refusal here has made no run and no call.
     let started: { meetingId: string; runId: string };
     try {
@@ -1556,6 +1581,14 @@ export async function runMeetingProcedure(deps: MeetingSummaryDeps, orgId: strin
   const ticket = deps.budget.take(orgId, actor.userId);
   if (!ticket.allowed) throw new DomainError('PROCEDURE_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
   try {
+    // Too long to send is refused before a run exists, by the measure the agent refuses by, so the click leaves no failed run row and does not lock the audio (#7382); the ticket goes back, no call was made.
+    const early = await deps.runtime.query<ProcedureFacts>('meetings.procedure.facts', { meetingId }, as);
+    const earlySegments = early.lines.map((l) => ({ startSeconds: l.second, endSeconds: l.second, speakerLabel: l.speaker, text: l.text }));
+    if (!procedureTranscriptFits(earlySegments)) {
+      ticket.refund?.();
+      console.error('[meetings-procedure] run not started: PROCEDURE_TOO_LONG');
+      return failed('PROCEDURE_TOO_LONG');
+    }
     // The checks come first: the switch, vy.use, the kill switches (the member's own Vy's included) and the budget. A refusal here has made no run and no call.
     let started: { meetingId: string; runId: string };
     try {
