@@ -36,6 +36,7 @@ describe('vendored pg-boss schema (External-tenant gate T6)', () => {
             ? 'exclusive'
             : name === QUEUES.agentWake ||
                 name === QUEUES.adsSync ||
+                name === QUEUES.adsAutoboost ||
                 name === QUEUES.emailDomainCheck ||
                 name === QUEUES.mcpWake ||
                 name === QUEUES.meetingHook ||
@@ -52,6 +53,8 @@ describe('vendored pg-boss schema (External-tenant gate T6)', () => {
     expect(queueOptions(QUEUES.agentWake)).toBe('{"policy":"stately","deadLetter":"kernel-job.dlq"}');
     // One queued and one active sync per account (its singleton key), so a link, a refresh and the sweep never read one twice.
     expect(queueOptions(QUEUES.adsSync)).toBe('{"policy":"stately","deadLetter":"kernel-job.dlq"}');
+    // One queued and one active automatic Boost sweep per org (its singleton key), so overlapping sweeps coalesce (#6832).
+    expect(queueOptions(QUEUES.adsAutoboost)).toBe('{"policy":"stately","deadLetter":"kernel-job.dlq"}');
     expect(queueOptions(QUEUES.signPdfInspect)).toBe('{"policy":"exclusive","deadLetter":"kernel-job.dlq"}');
     expect(queueOptions(QUEUES.signPdfSeal)).toBe('{"policy":"exclusive","deadLetter":"kernel-job.dlq"}');
     expect(queueOptions(QUEUES.signCaReconcile)).toBe('{"policy":"exclusive","deadLetter":"kernel-job.dlq"}');

@@ -153,6 +153,68 @@ suite('the erasure of an AI coworker\'s proposals, and the taint keys of the org
     expect(liveRow.payload).toMatchObject({ messageId: liveMsgId });
   });
 
+  it('sweeps pending and decided crm.booking.create_approved proposals when their party is erased via personal_data.erase, clearing note and decision_note (#6604)', async () => {
+    const erasedEmail = `erase-booking-${randomUUID().slice(0, 8)}@example.test`;
+    const liveEmail = `live-booking-${randomUUID().slice(0, 8)}@example.test`;
+    const erasedPartyId = (
+      await h.q<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind, email) VALUES ($1, 'Nguyễn Văn Xóa', 'person', $2) RETURNING id", [h.orgId, erasedEmail])
+    ).rows[0]?.id as string;
+    const livePartyId = (
+      await h.q<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind, email) VALUES ($1, 'Trần Thị Còn', 'person', $2) RETURNING id", [h.orgId, liveEmail])
+    ).rows[0]?.id as string;
+    const eventTypeId = randomUUID();
+    const startsAt = new Date(Date.UTC(2026, 11, 20, 3, 0)).toISOString();
+    const { actor } = await h.grant([ENGAGE_SCOPE]);
+    const pendingProp = await h.propose(actor, 'crm.booking.create_approved', {
+      eventTypeId,
+      partyId: erasedPartyId,
+      startsAt,
+      note: 'Gọi số 0987654321 gặp anh Xóa ở 45 Hai Bà Trưng',
+    });
+    const rejectedProp = await h.propose(actor, 'crm.booking.create_approved', {
+      eventTypeId,
+      partyId: erasedPartyId,
+      startsAt,
+      note: 'Địa chỉ nhà 45 Hai Bà Trưng',
+    });
+    await h.reject(rejectedProp.proposalId);
+    await h.q("UPDATE ludy_kernel.proposal SET decision_note = 'không hẹn 45 Hai Bà Trưng' WHERE org_id = $1 AND id = $2", [h.orgId, rejectedProp.proposalId]);
+    const liveProp = await h.propose(actor, 'crm.booking.create_approved', {
+      eventTypeId,
+      partyId: livePartyId,
+      startsAt,
+      note: 'Ghi chú khách còn sống',
+    });
+
+    const before = (await audits()).length;
+    const erased = await h.runtime.execute<{ erased: { column: string; rows: number }[] }>(
+      'kernel.personal_data.erase',
+      { value: erasedEmail },
+      { actor: h.person(h.owner, true), orgId: h.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(erased.erased).toContainEqual({ column: 'ludy_kernel.proposal.payload', rows: 2 });
+
+    const newAudits = (await audits()).slice(before);
+    expect(newAudits.map((r) => r.target_id).sort()).toEqual([pendingProp.proposalId, rejectedProp.proposalId].sort());
+    expect(newAudits.find((r) => r.target_id === pendingProp.proposalId)?.detail).toEqual({ proposalId: pendingProp.proposalId, was: 'pending' });
+    expect(newAudits.find((r) => r.target_id === rejectedProp.proposalId)?.detail).toEqual({ proposalId: rejectedProp.proposalId, was: 'rejected' });
+    expect(JSON.stringify(newAudits)).not.toMatch(/0987654321|Hai Bà Trưng/);
+
+    const readProp = async (id: string) =>
+      (
+        await h.q<{ status: string; payload: unknown; decided_by: string | null; decision_note: string | null }>(
+          'SELECT status, payload, decided_by, decision_note FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2',
+          [h.orgId, id],
+        )
+      ).rows[0];
+    expect(await readProp(pendingProp.proposalId)).toEqual({ status: 'rejected', payload: { erased: true }, decided_by: null, decision_note: 'party erased' });
+    expect(await readProp(rejectedProp.proposalId)).toMatchObject({ status: 'rejected', payload: { erased: true }, decision_note: 'erased' });
+
+    const liveRow = await h.proposal(liveProp.proposalId);
+    expect(liveRow.status).toBe('pending');
+    expect(liveRow.payload).toMatchObject({ partyId: livePartyId, note: 'Ghi chú khách còn sống' });
+  });
+
   it('keeps the old id-taking function as a stub that refuses', async () => {
     await expect(app.execute('kernel.erase_gone_test.old', {}, { actor: h.person(h.owner), orgId: h.orgId })).rejects.toBeDefined();
   });

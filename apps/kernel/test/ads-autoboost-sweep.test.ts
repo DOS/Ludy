@@ -5,7 +5,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DomainError, type Runtime } from '@ludy/kernel-runtime';
 import type { AdsAutoboostDueRule, AdsAutoboostRun } from '@ludy/kernel-contract';
-import { AUTOBOOST_PER_RULE, runAdsAutoboostForOrg } from '../src/ads-autoboost.ts';
+import { ADS_AUTOBOOST_RETRY_LIMIT, AUTOBOOST_PER_RULE, enqueueAdsAutoboostOrgs, runAdsAutoboostForOrg } from '../src/ads-autoboost.ts';
+import { jobKey } from '../src/job-keys.ts';
+import { QUEUES } from '../src/jobs-schema.ts';
 
 const ORG = '11111111-1111-4111-8111-111111111111';
 const rule = (n: number, handled: string[] = []): AdsAutoboostDueRule => ({
@@ -142,5 +144,41 @@ describe('runAdsAutoboostForOrg (#6539)', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe('enqueueAdsAutoboostOrgs (#6832)', () => {
+  const ORG_A = '11111111-1111-4111-8111-111111111111';
+  const ORG_B = '22222222-2222-4222-8222-222222222222';
+
+  it('queues one job per unique org with a deterministic org-scoped singletonKey and retry policy', async () => {
+    const send = vi.fn(async (_name: string, data: { orgId: string }) => `job-${data.orgId}`);
+    const queued = await enqueueAdsAutoboostOrgs({ send }, [ORG_A, ORG_B, ORG_A]);
+    expect(queued).toBe(2);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenNthCalledWith(1, QUEUES.adsAutoboost, { orgId: ORG_A }, {
+      singletonKey: jobKey(ORG_A, QUEUES.adsAutoboost, 'sweep'),
+      retryLimit: ADS_AUTOBOOST_RETRY_LIMIT,
+      retryDelay: 30,
+      retryBackoff: true,
+    });
+    expect(send).toHaveBeenNthCalledWith(2, QUEUES.adsAutoboost, { orgId: ORG_B }, {
+      singletonKey: jobKey(ORG_B, QUEUES.adsAutoboost, 'sweep'),
+      retryLimit: ADS_AUTOBOOST_RETRY_LIMIT,
+      retryDelay: 30,
+      retryBackoff: true,
+    });
+  });
+
+  it('counts only newly accepted jobs when pg-boss coalesces an already-queued org', async () => {
+    const send = vi.fn(async (_name: string, data: { orgId: string }) => (data.orgId === ORG_A ? null : `job-${data.orgId}`));
+    expect(await enqueueAdsAutoboostOrgs({ send }, [ORG_A, ORG_B])).toBe(1);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('queues nothing when no org is eligible', async () => {
+    const send = vi.fn(async () => 'job-1');
+    expect(await enqueueAdsAutoboostOrgs({ send }, [])).toBe(0);
+    expect(send).not.toHaveBeenCalled();
   });
 });

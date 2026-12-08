@@ -4,8 +4,8 @@
 // and up to 3 most recent non-voided purchase bills under the caller's own RLS and whole-org legal-entity scope.
 // What is unpaid comes from the books, as the aging of payables and the cash forecast read it (#7558, #7559): the supplier's 331 balance (a party and the parties marked as its duplicates are one), after the 331 lines that name no
 // party are netted as they net them (a payment that names no supplier lowers the largest suppliers first, so a supplier's figure is the aging's own), is laid over its purchase invoices by the same rule (`allocatePayable`: the
-// balance covers the newest invoices, so the oldest are the ones taken as paid), whatever paid them: a payment through Ludy, a cash or bank voucher, a bank line matched by hand, or a foreign-currency settlement. The vendors page's
-// "Ask to pay" list reads the payment flags instead, a different question that this read does not touch. No bank account numbers, no model call, and no writes.
+// balance covers the newest invoices, so the oldest are the ones taken as paid), whatever paid them: a payment through Ludy, a cash or bank voucher, a bank line matched by hand, or a foreign-currency settlement.
+// Both the recent-bill list and the payable summary follow the same `asOf = today` posted-in-books boundary (zero-total bills need no journal entry) and use the tenant's book currency (`bookCurrency`). No bank account numbers, no model call, and no writes.
 import { sql } from 'kysely';
 import {
   BRIEF_BILLS_MAX,
@@ -35,6 +35,7 @@ interface RecentBillRow {
   invoice_date: string;
   currency: string;
   total: string;
+  foreign_total: string | null;
   zero: boolean;
 }
 
@@ -114,6 +115,20 @@ function openAmountOf(bill: OpenPayable, bookCode: string): { currency: string; 
   return { currency: bookCode, amount: money(bill.amountDue) };
 }
 
+// Display currency and amount of one recent purchase bill using the tenant's book currency (#7664):
+// a foreign-currency bill with a positive foreign total shows its foreign amount; all others show the book amount in `bookCode`.
+export function recentBillAmountOf(
+  row: Pick<RecentBillRow, 'currency' | 'total' | 'foreign_total'>,
+  bookCode: string,
+): { currency: string; total: string } {
+  const normalizedBook = bookCode.trim().toUpperCase();
+  const currency = row.currency.trim().toUpperCase();
+  if (currency !== normalizedBook && row.foreign_total !== null && money(row.foreign_total).greaterThan(0)) {
+    return { currency, total: canonical(money(row.foreign_total)) };
+  }
+  return { currency: normalizedBook, total: canonical(money(row.total)) };
+}
+
 export const supplierBriefSummaryQuery = defineQuery({
   name: 'finance.supplier.brief_summary',
   input: zBriefSupplierSummaryInput,
@@ -145,6 +160,7 @@ export const supplierBriefSummaryQuery = defineQuery({
          AND (x.id = ${keptId}::uuid OR x.duplicate_of = ${keptId}::uuid)`.execute(ctx.trx);
     const groupPartyIds = groupRows.map((r) => r.id);
 
+    const today = await databaseToday(ctx.trx);
     const partyGroup = sql<boolean>`d.party_id = ANY(${sql.val(groupPartyIds)}::uuid[])`;
     const notVoided = sql<boolean>`NOT EXISTS (
       SELECT 1
@@ -152,22 +168,35 @@ export const supplierBriefSummaryQuery = defineQuery({
        WHERE v.org_id = d.org_id
          AND v.document_id = d.id
     )`;
-    const effectiveCurrency = sql`CASE WHEN pg_catalog.upper(pg_catalog.btrim(d.currency)) <> 'VND' AND d.foreign_total IS NOT NULL AND d.foreign_total > 0 THEN pg_catalog.upper(pg_catalog.btrim(d.currency)) ELSE 'VND' END`;
-    const effectiveAmount = sql`CASE WHEN pg_catalog.upper(pg_catalog.btrim(d.currency)) <> 'VND' AND d.foreign_total IS NOT NULL AND d.foreign_total > 0 THEN d.foreign_total ELSE d.total END`;
+    const postedByToday = sql<boolean>`(
+      d.total = 0
+      OR EXISTS (
+        SELECT 1
+          FROM ludy_finance.journal_entry e
+         WHERE e.org_id = d.org_id
+           AND e.legal_entity_id = d.legal_entity_id
+           AND e.source_type = 'finance.purchase_document'
+           AND e.source_id = d.id
+           AND e.entry_date <= ${today}::date
+      )
+    )`;
 
     const { rows: recentRows } = await sql<RecentBillRow>`
       SELECT d.id::text AS id,
              coalesce(d.invoice_number, '') AS invoice_number,
              d.invoice_date::text AS invoice_date,
-             (${effectiveCurrency}) AS currency,
-             (${effectiveAmount})::text AS total,
+             d.currency,
+             d.total::text AS total,
+             d.foreign_total::text AS foreign_total,
              (d.total <= 0) AS zero
         FROM ludy_finance.purchase_document d
        WHERE d.org_id = ${ctx.orgId}::uuid
          AND d.direction = 'purchase'
          AND d.total >= 0
+         AND d.invoice_date <= ${today}::date
          AND ${partyGroup}
          AND ${notVoided}
+         AND ${postedByToday}
        ORDER BY d.invoice_date DESC, d.created_at DESC, d.id DESC
        LIMIT ${BRIEF_BILLS_MAX}`.execute(ctx.trx);
 
@@ -175,7 +204,6 @@ export const supplierBriefSummaryQuery = defineQuery({
       return zBriefSupplierSummaryOutput.parse({ supplier: null });
     }
 
-    const today = await databaseToday(ctx.trx);
     const bookCode = (await bookCurrency(ctx)).trim().toUpperCase();
     const { open, inBooks } = await openBillsOfSupplier(ctx, keptId, today, bookCode);
     const openIds = new Set(open.map((bill) => bill.id));
@@ -206,15 +234,18 @@ export const supplierBriefSummaryQuery = defineQuery({
         payableTotals: payableTotals.slice(0, BRIEF_PAYABLE_CURRENCIES_MAX).map(([currency, amount]) => ({ currency, amount: canonical(amount) })),
         omittedCurrencyCount,
         oldestPayableDate,
-        // A bill is paid when it is in the books and the allocation left nothing open on it, or when it asks for nothing; one the books do not hold yet (dated ahead, not posted) is not paid.
-        recentBills: recentRows.map((row) => ({
-          id: row.id,
-          number: row.invoice_number.slice(0, 100),
-          date: row.invoice_date,
-          total: canonical(money(row.total)),
-          currency: row.currency,
-          paid: row.zero === true || (inBooks.has(row.id) && !openIds.has(row.id)),
-        })),
+        // Every non-zero bill in recentRows is posted in the books as of `today`; it is paid when the allocation left nothing open on it, or when it asks for nothing.
+        recentBills: recentRows.map((row) => {
+          const shown = recentBillAmountOf(row, bookCode);
+          return {
+            id: row.id,
+            number: row.invoice_number.slice(0, 100),
+            date: row.invoice_date,
+            total: shown.total,
+            currency: shown.currency,
+            paid: row.zero === true || (inBooks.has(row.id) && !openIds.has(row.id)),
+          };
+        }),
       },
     });
   },

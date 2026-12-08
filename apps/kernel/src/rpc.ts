@@ -315,7 +315,7 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
@@ -3387,7 +3387,9 @@ export function createRpcHandler(
       },
       payPromise: {
         check: os.meetings.payPromise.check.handler(meetingsQuery('meetings.pay_promise.check')),
-        status: os.meetings.payPromise.status.handler(meetingsQuery('meetings.pay_promise.status')),
+        status: os.meetings.payPromise.status.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => meetingVyStatusOf({ runtime, model: summaryModel, meter: aiMeter ?? (() => null) }, 'meetings.pay_promise.status', orgId, actor, input.meetingId)),
+        ),
         vy: os.meetings.payPromise.vy.handler(({ context, input }) =>
           inMeetings(context, (orgId, actor) => runMeetingPayPromise({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
         ),
@@ -3519,7 +3521,9 @@ export function createRpcHandler(
         // The table of contents of a meeting (#3844).
         chaptersGet: os.meetings.results.chaptersGet.handler(meetingsQuery('meetings.chapters.get')),
         chaptersSave: os.meetings.results.chaptersSave.handler(meetingsCommand('meetings.chapters.save')),
-        chaptersStatus: os.meetings.results.chaptersStatus.handler(meetingsQuery('meetings.chapters.status')),
+        chaptersStatus: os.meetings.results.chaptersStatus.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => meetingVyStatusOf({ runtime, model: summaryModel, meter: aiMeter ?? (() => null) }, 'meetings.chapters.status', orgId, actor, input.meetingId)),
+        ),
         chaptersCopy: os.meetings.results.chaptersCopy.handler(meetingsCommand('meetings.chapters.copy_result')),
         chaptersRun: os.meetings.results.chaptersRun.handler(({ context, input }) =>
           inMeetings(context, (orgId, actor) => runMeetingChapters({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
@@ -3606,7 +3610,9 @@ export function createRpcHandler(
       // What each speaker committed to or decided (#3954): `status` feeds the button, `list` runs the recorder's own Vy once and returns the checked lines, grouped by speaker, to the browser; nothing is stored,
       // published or made a task. See member-vy-ports.ts.
       commitments: {
-        status: os.meetings.commitments.status.handler(meetingsQuery('meetings.commitments.status')),
+        status: os.meetings.commitments.status.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => meetingVyStatusOf({ runtime, model: summaryModel, meter: aiMeter ?? (() => null) }, 'meetings.commitments.status', orgId, actor, input.meetingId)),
+        ),
         list: os.meetings.commitments.list.handler(({ context, input }) =>
           inMeetings(context, (orgId, actor) => runMeetingCommitments({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
         ),
@@ -3615,7 +3621,9 @@ export function createRpcHandler(
       // is stored, and the recorder accepts with `setTemplate`. See member-vy-ports.ts.
       templateSuggest: {
         suggest: os.meetings.templateSuggest.suggest.handler(meetingsQuery('meetings.template.suggest')),
-        status: os.meetings.templateSuggest.status.handler(meetingsQuery('meetings.template_suggest.status')),
+        status: os.meetings.templateSuggest.status.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => meetingVyStatusOf({ runtime, model: summaryModel, meter: aiMeter ?? (() => null) }, 'meetings.template_suggest.status', orgId, actor, input.meetingId)),
+        ),
         vy: os.meetings.templateSuggest.vy.handler(({ context, input }) =>
           inMeetings(context, (orgId, actor) => runMeetingTemplateSuggest({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
         ),
@@ -3623,7 +3631,9 @@ export function createRpcHandler(
       // What a meeting left open (#4768): `status` feeds the button, `list` runs the recorder's own Vy once and returns the checked questions and decisions, each with the second of its line, to the browser; nothing is
       // stored, published or made a task. See member-vy-ports.ts.
       openPoints: {
-        status: os.meetings.openPoints.status.handler(meetingsQuery('meetings.open_points.status')),
+        status: os.meetings.openPoints.status.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => meetingVyStatusOf({ runtime, model: summaryModel, meter: aiMeter ?? (() => null) }, 'meetings.open_points.status', orgId, actor, input.meetingId)),
+        ),
         list: os.meetings.openPoints.list.handler(({ context, input }) =>
           inMeetings(context, (orgId, actor) => runMeetingOpenPoints({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
         ),
@@ -3631,7 +3641,9 @@ export function createRpcHandler(
       // A decision of the draft that contradicts an earlier one of the same series (#6097): `status` feeds the card, `check` runs the recorder's own Vy once over the draft's decisions and the series' published
       // ones the recorder reads, and returns the checked conflicts (both lines as written, one line of why) to the browser; nothing is stored, sent or published, and it never blocks the publish. See member-vy-ports.ts.
       decisionConflict: {
-        status: os.meetings.decisionConflict.status.handler(meetingsQuery('meetings.decision_conflict.status')),
+        status: os.meetings.decisionConflict.status.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => meetingVyStatusOf({ runtime, model: summaryModel, meter: aiMeter ?? (() => null) }, 'meetings.decision_conflict.status', orgId, actor, input.meetingId)),
+        ),
         check: os.meetings.decisionConflict.check.handler(({ context, input }) =>
           inMeetings(context, (orgId, actor) => runMeetingDecisionConflict({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
         ),

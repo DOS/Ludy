@@ -8,6 +8,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
+import { PgBoss } from 'pg-boss';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
@@ -15,6 +16,9 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import type { AdsAutoboostDueRule, AdsAutoboostRule, AdsAutoboostRuleView, AdsAutoboostRun } from '@ludy/kernel-contract';
 import { mintContextToken, Runtime } from '@ludy/kernel-runtime';
 import { addDays, adsCommands, adsQueries, autoboostRuleHash, todayIn } from '@ludy/mod-ads';
+import { enqueueAdsAutoboostOrgs } from '../src/ads-autoboost.ts';
+import { jobKey } from '../src/job-keys.ts';
+import { JOB_SCHEMA, QUEUES } from '../src/jobs-schema.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -641,5 +645,34 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
         [o.orgId, o.accountId, randomUUID(), randomUUID(), tomorrow(), o.owner, ruleId],
       ),
     ).rejects.toMatchObject({ code: '42501' });
+  });
+
+  it('fans out one stately pg-boss job per org with org-scoped singletonKey coalescing (#6832)', async () => {
+    const u = new URL(adminUrl);
+    u.username = 'ludy_worker';
+    u.password = 'test-worker-pw';
+    const boss = new PgBoss({ connectionString: u.toString(), schema: JOB_SCHEMA, migrate: false, createSchema: false, supervise: false, schedule: false });
+    boss.on('error', () => {});
+    await boss.start();
+    try {
+      const orgA = randomUUID();
+      const orgB = randomUUID();
+      const orgC = randomUUID();
+      // First sweep enqueues orgA and orgB once each (deduping repeated orgA in the same sweep).
+      expect(await enqueueAdsAutoboostOrgs(boss, [orgA, orgB, orgA])).toBe(2);
+      // An overlapping sweep coalesces orgA (already queued) while still enqueueing orgC.
+      expect(await enqueueAdsAutoboostOrgs(boss, [orgA, orgC])).toBe(1);
+      const queued = await rows<{ singleton_key: string; data: { orgId: string } }>(
+        `SELECT singleton_key, data FROM ${JOB_SCHEMA}.job WHERE name = $1 AND state = 'created' ORDER BY singleton_key`,
+        [QUEUES.adsAutoboost],
+      );
+      expect(queued).toEqual(
+        [orgA, orgB, orgC]
+          .map((orgId) => ({ singleton_key: jobKey(orgId, QUEUES.adsAutoboost, 'sweep'), data: { orgId } }))
+          .sort((a, b) => a.singleton_key.localeCompare(b.singleton_key)),
+      );
+    } finally {
+      await boss.stop({ graceful: false });
+    }
   });
 });

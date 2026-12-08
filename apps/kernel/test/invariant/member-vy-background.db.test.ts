@@ -823,7 +823,7 @@ async function scanPolicyContextReads(
 }> {
   const activeKernelSchema = ids ? ids.schema("kernel") : "ludy_kernel";
 
-  const [policyRes, viewRes, viewDepRes, polDepRes, procRes] = await Promise.all([
+  const [policyRes, viewRes, viewDepRes, polDepRes, procRes, mcpCatalogRes] = await Promise.all([
     rawQuery<{ oid: string; t: string; n: string; cmd: string; perm: boolean; roles: string[] | null; text: string }>(
       c,
       `SELECT p.oid::text AS oid, n.nspname || '.' || r.relname AS t, p.polname::text AS n, p.polcmd::text AS cmd, p.polpermissive AS perm,
@@ -884,11 +884,17 @@ async function scanPolicyContextReads(
        WHERE n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema' AND p.prokind IN ('f', 'p')
        ORDER BY 3`,
     ),
+    // The tables a member-bound MCP grant may read (#7647 step 0): empty today, filled by the migration of each private tool. Read here so a read policy on one of them may read the sealed member.
+    rawQuery<{ table_name: string }>(c, `SELECT table_name FROM ${activeKernelSchema}.mcp_member_table ORDER BY 1`),
   ]);
+  const mcpCatalogTables = new Set(mcpCatalogRes.rows.map((r) => r.table_name));
 
   const isStandardCtx = (sig: string) =>
     sig.startsWith(`${activeKernelSchema}.`) && STANDARD_CTX_ACCESSORS.has(sig.slice(activeKernelSchema.length + 1));
-  const isAllowedMcpHelperForPolicy = (sig: string, canonTable: string, policyName: string) => {
+  const isAllowedMcpHelperForPolicy = (sig: string, canonTable: string, policyName: string, cmd?: string) => {
+    // A read policy of a table the member catalog lists may read the sealed member, directly or through a helper named `is_mcp_member_*` (#7647 step 0; the catalog is data a migration fills, so the
+    // first private tool changes no test). Write policies and tables outside the catalog are not let in; the two mail tables stay pinned by name below.
+    if (cmd === "r" && mcpCatalogTables.has(canonTable) && (/(^|\.)ctx_mcp_member_id\(\)$/.test(sig) || /\.is_mcp_member_[a-z0-9_]*\(/.test(sig))) return true;
     if (!sig.startsWith(`${activeKernelSchema}.`)) return false;
     const allowed = PINNED_MCP_HELPER_POLICIES[sig.slice(activeKernelSchema.length + 1)];
     return allowed?.some(([t, n]) => t === canonTable && n === policyName) ?? false;
@@ -994,7 +1000,7 @@ async function scanPolicyContextReads(
       .filter((d) => {
         if (d.refclass !== "pg_proc" || !taintedProcs.has(d.ref_oid)) return false;
         const proc = procByOid.get(d.ref_oid)!;
-        return !isAllowedMcpHelperForPolicy(proc.sig, canonTable, pol.n);
+        return !isAllowedMcpHelperForPolicy(proc.sig, canonTable, pol.n, pol.cmd);
       })
       .map((d) => mapTaintedProc(procByOid.get(d.ref_oid)!));
     const rawRoles = [...(pol.roles ?? [])].sort();
