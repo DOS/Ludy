@@ -78,6 +78,7 @@ import { liveAssembleCommands, liveAssembleQueries } from './live-assemble.ts';
 import { lockMeetingMedia, recordSealedMedia } from './media-record.ts';
 import { createMeetingRow } from './meeting-core.ts';
 import { importCommands } from './import.ts';
+import { transcriptExtractCommands, transcriptExtractQueries } from './transcript-extract.ts';
 import { sampleCommands, sampleQueries } from './sample.ts';
 import { portalUpdateQueries } from './portal-update.ts';
 import { meetingMinutesEsignGet, meetingMinutesEsignSet } from './minutes-esign.ts';
@@ -1309,6 +1310,7 @@ export const meetingsCommands = [
   ...hookCommands,
   ...importCommands,
   ...sampleCommands,
+  ...transcriptExtractCommands,
 ];
 
 export const meetingsQueries = [
@@ -1392,4 +1394,5 @@ export const meetingsQueries = [
   ...speakingStyleQueries,
   ...sampleQueries,
   ...portalUpdateQueries,
+  ...transcriptExtractQueries,
 ];

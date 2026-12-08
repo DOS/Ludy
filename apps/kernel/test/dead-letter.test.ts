@@ -133,6 +133,43 @@ describe('takeDeadLetter for sign docx_convert (#4721)', () => {
   });
 });
 
+describe('takeDeadLetter for meetings-transcript-extract (#7688)', () => {
+  const extractJobId = randomUUID();
+  const extractLetter = (): DeadLetter =>
+    letter({
+      sourceName: QUEUES.meetingsTranscriptExtract,
+      singletonKey: jobKey(orgA, QUEUES.meetingsTranscriptExtract, extractJobId),
+      data: { orgId: orgA, jobId: extractJobId, kind: 'docx' },
+    });
+
+  it('ends the dead-lettered job as failed with a typed code, and rethrows a transient error so the dead letter retries', async () => {
+    const execute = vi.fn(async (command: string, input?: unknown) => {
+      if (command === 'kernel.job.dead_letter') return { raised: true, failures: 1 };
+      expect(command).toBe('meetings.transcript_extract.complete');
+      expect(input).toEqual({ jobId: extractJobId, ok: false, resultSha256: null, errorCode: 'TRANSCRIPT_EXTRACT_FAILED' });
+      return { ok: true };
+    });
+    await expect(takeDeadLetter({ execute } as unknown as Runtime, extractLetter())).resolves.toBe('raised');
+    const failRuntime = {
+      execute: vi.fn(async (command: string) => {
+        if (command === 'kernel.job.dead_letter') return { raised: true, failures: 1 };
+        throw new Error('db connection reset');
+      }),
+    } as unknown as Runtime;
+    await expect(takeDeadLetter(failRuntime, extractLetter())).rejects.toThrow('db connection reset');
+  });
+
+  it('swallows only MODULE_OFF, FORBIDDEN and 404 when the module was switched off or the org closed meanwhile', async () => {
+    for (const err of [new DomainError('MODULE_OFF', 404, 'Module off'), new DomainError('FORBIDDEN', 403, 'Org closed'), new DomainError('NOT_FOUND', 404, 'Missing')]) {
+      const execute = vi.fn(async (command: string) => {
+        if (command === 'kernel.job.dead_letter') return { raised: false, failures: 2 };
+        throw err;
+      });
+      await expect(takeDeadLetter({ execute } as unknown as Runtime, extractLetter())).resolves.toBe('counted');
+    }
+  });
+});
+
 describe('takeDeadLetter for conversation hide (#2331 item 6)', () => {
   const messageId = randomUUID();
   const connectionId = randomUUID();
