@@ -12,6 +12,7 @@ import {
 } from '@ludy/db';
 import {
   SIGN_BY_SOURCE_MAX,
+  SIGN_ENVELOPE_SEARCH_MAX,
   zId,
   zSignDrafterRenderPdfInput,
   zSignFollowupRenderPdfInput,
@@ -19,11 +20,13 @@ import {
   type SignEnvelopeBySourceItem,
   type SignEnvelopeLineageNode,
   type SignEnvelopeLineageResult,
+  type SignEnvelopeRecipientSummary,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { isSignAiStoppedOnTrx } from './ai.ts';
 import { listEnvelopeApprovalStepsWithNames, signApprovalQueries } from './approval.ts';
 import { signBrandingQueries } from './branding.ts';
+import { computeRecipientInitials, signFolderQueries } from './folders.ts';
 import { signReminderQueries } from './reminders.ts';
 import { signSignalQueries } from './signals.ts';
 import { signApiKeyQueries } from './api-keys.ts';
@@ -96,13 +99,85 @@ export const envelopeList = defineQuery({
   input: z.strictObject({
     status: z.enum(SIGN_ENVELOPE_STATUSES).optional(),
     sourceKind: z.enum(SIGN_SOURCE_KINDS).optional(),
+    folderId: zId.optional(),
+    unfiled: z.boolean().optional(),
+    starredOnly: z.boolean().optional(),
+    search: z.string().max(SIGN_ENVELOPE_SEARCH_MAX).optional(),
     limit: z.number().int().min(1).max(100).default(50),
+    offset: z.number().int().min(0).max(10_000).optional(),
   }),
   access: READERS,
   handler: async (ctx, input) => {
     assertUser(ctx);
-    let q = ctx.trx
-      .selectFrom('ludy_sign.envelope')
+    const offset = input.offset ?? 0;
+    const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+    if (input.starredOnly === true && actorUserId === null) {
+      return { items: [], totalCount: 0, hasMore: false };
+    }
+
+    const trimmedSearch = input.search?.trim() ?? '';
+    const escapedSearch =
+      trimmedSearch.length > 0 ? `%${trimmedSearch.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%` : null;
+
+    const buildFilteredBase = () => {
+      let base = ctx.trx.selectFrom('ludy_sign.envelope').where('org_id', '=', ctx.orgId);
+      if (input.status !== undefined) base = base.where('status', '=', input.status);
+      if (input.sourceKind !== undefined) base = base.where('source_kind', '=', input.sourceKind);
+      base = applyEnvelopeVisibilityFilter(base, ctx);
+      base = applyMeetingMinutesVisibilityFilter(base, ctx);
+      if (input.folderId !== undefined) {
+        const folderId = input.folderId;
+        base = base.where((eb) =>
+          eb.exists(
+            eb
+              .selectFrom('ludy_sign.envelope_folder as ef')
+              .select(sql`1`.as('one'))
+              .where('ef.org_id', '=', ctx.orgId)
+              .whereRef('ef.envelope_id', '=', 'ludy_sign.envelope.id')
+              .where('ef.folder_id', '=', folderId),
+          ),
+        );
+      }
+      if (input.unfiled === true) {
+        base = base.where((eb) =>
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom('ludy_sign.envelope_folder as ef')
+                .select(sql`1`.as('one'))
+                .where('ef.org_id', '=', ctx.orgId)
+                .whereRef('ef.envelope_id', '=', 'ludy_sign.envelope.id'),
+            ),
+          ),
+        );
+      }
+      if (input.starredOnly === true && actorUserId !== null) {
+        base = base.where((eb) =>
+          eb.exists(
+            eb
+              .selectFrom('ludy_sign.envelope_star as es')
+              .select(sql`1`.as('one'))
+              .where('es.org_id', '=', ctx.orgId)
+              .where('es.user_id', '=', actorUserId)
+              .whereRef('es.envelope_id', '=', 'ludy_sign.envelope.id'),
+          ),
+        );
+      }
+      if (escapedSearch !== null) {
+        base = base.where(sql<boolean>`title ILIKE ${escapedSearch} ESCAPE '\\'`);
+      }
+      return base;
+    };
+
+    const countRow = await buildFilteredBase()
+      .select(sql<string>`pg_catalog.count(*)::text`.as('cnt'))
+      .executeTakeFirst();
+    const totalCount = Number(countRow?.cnt ?? 0);
+    if (totalCount === 0) {
+      return { items: [], totalCount: 0, hasMore: false };
+    }
+
+    const rows = await buildFilteredBase()
       .select([
         'id',
         'title',
@@ -132,17 +207,19 @@ export const envelopeList = defineQuery({
         'created_at',
         'updated_at',
       ])
-      .where('org_id', '=', ctx.orgId);
-    if (input.status !== undefined) q = q.where('status', '=', input.status);
-    if (input.sourceKind !== undefined) q = q.where('source_kind', '=', input.sourceKind);
-    q = applyEnvelopeVisibilityFilter(q, ctx);
-    q = applyMeetingMinutesVisibilityFilter(q, ctx);
-    const rows = await q.orderBy('created_at', 'desc').orderBy('id', 'desc').limit(input.limit).execute();
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(input.limit)
+      .offset(offset)
+      .execute();
+
     if (rows.length === 0) {
-      return { items: [] };
+      return { items: [], totalCount, hasMore: false };
     }
 
-    const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+    const hasMore = offset + rows.length < totalCount;
+    const envelopeIds = rows.map((r) => r.id);
+
     let actorEmail: string | null = null;
     if (actorUserId !== null) {
       const { rows: profileRows } = await sql<{ email: string | null }>`
@@ -153,17 +230,16 @@ export const envelopeList = defineQuery({
 
     const signerRows = await ctx.trx
       .selectFrom('ludy_sign.signer')
-      .select(['envelope_id', 'status', 'email'])
+      .select(['id', 'envelope_id', 'name', 'status', 'email', 'signer_role', 'routing_order'])
       .where('org_id', '=', ctx.orgId)
-      .where(
-        'envelope_id',
-        'in',
-        rows.map((r) => r.id),
-      )
+      .where('envelope_id', 'in', envelopeIds)
       .where('signer_role', '!=', 'cc')
+      .orderBy('routing_order', 'asc')
+      .orderBy('id', 'asc')
       .execute();
 
     const summaryByEnvelope = new Map<string, { total: number; signed: number; awaitingMe: boolean }>();
+    const recipientsByEnvelope = new Map<string, SignEnvelopeRecipientSummary[]>();
     for (const signer of signerRows) {
       let entry = summaryByEnvelope.get(signer.envelope_id);
       if (!entry) {
@@ -182,13 +258,47 @@ export const envelopeList = defineQuery({
       ) {
         entry.awaitingMe = true;
       }
+      let recipients = recipientsByEnvelope.get(signer.envelope_id);
+      if (!recipients) {
+        recipients = [];
+        recipientsByEnvelope.set(signer.envelope_id, recipients);
+      }
+      recipients.push({
+        displayName: signer.name,
+        initials: computeRecipientInitials(signer.name),
+        status: signer.status,
+        signerRole: signer.signer_role === 'approver' ? 'approver' : 'signer',
+      });
     }
 
-    const primaryDocs = await resolvePrimaryEnvelopeDocMap(
-      ctx.trx,
-      ctx.orgId,
-      rows.map((r) => r.id),
+    const folderRows = await ctx.trx
+      .selectFrom('ludy_sign.envelope_folder as ef')
+      .innerJoin('ludy_sign.folder as f', (join) =>
+        join.onRef('f.org_id', '=', 'ef.org_id').onRef('f.id', '=', 'ef.folder_id'),
+      )
+      .select(['ef.envelope_id', 'f.id as folder_id', 'f.name as folder_name'])
+      .where('ef.org_id', '=', ctx.orgId)
+      .where('ef.envelope_id', 'in', envelopeIds)
+      .execute();
+    const folderByEnvelope = new Map(
+      folderRows.map((fr) => [fr.envelope_id, { folderId: fr.folder_id, folderName: fr.folder_name }]),
     );
+
+    const starredSet = new Set<string>();
+    if (actorUserId !== null) {
+      const starRows = await ctx.trx
+        .selectFrom('ludy_sign.envelope_star')
+        .select(['envelope_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('user_id', '=', actorUserId)
+        .where('envelope_id', 'in', envelopeIds)
+        .execute();
+      for (const sr of starRows) {
+        starredSet.add(sr.envelope_id);
+      }
+    }
+
+    const primaryDocs = await resolvePrimaryEnvelopeDocMap(ctx.trx, ctx.orgId, envelopeIds);
 
     const waitingForMyApprovalSet = new Set<string>();
     if (actorUserId !== null) {
@@ -196,11 +306,7 @@ export const envelopeList = defineQuery({
         .selectFrom('ludy_sign.envelope_approval_step')
         .select(['envelope_id', 'round'])
         .where('org_id', '=', ctx.orgId)
-        .where(
-          'envelope_id',
-          'in',
-          rows.map((r) => r.id),
-        )
+        .where('envelope_id', 'in', envelopeIds)
         .where('approver_user_id', '=', actorUserId)
         .where('status', '=', 'pending')
         .where('round', '>', 0)
@@ -217,6 +323,7 @@ export const envelopeList = defineQuery({
       items: rows.map((r) => {
         const counts = summaryByEnvelope.get(r.id);
         const primaryDoc = primaryDocs.get(r.id);
+        const folderInfo = folderByEnvelope.get(r.id);
         const envelopeActive = r.status === 'sent' || r.status === 'in_progress';
         return {
           id: r.id,
@@ -252,8 +359,14 @@ export const envelopeList = defineQuery({
             signed: counts?.signed ?? 0,
             waitingForMe: Boolean(envelopeActive && counts?.awaitingMe),
           },
+          folderId: folderInfo?.folderId ?? null,
+          folderName: folderInfo?.folderName ?? null,
+          starred: starredSet.has(r.id),
+          recipients: recipientsByEnvelope.get(r.id) ?? [],
         };
       }),
+      totalCount,
+      hasMore,
     };
   },
 });
@@ -1936,6 +2049,7 @@ export const signQueries = [
   ...signBulkQueries,
   ...signApprovalQueries,
   ...signBrandingQueries,
+  ...signFolderQueries,
   ...signReminderQueries,
   ...signPartyBriefQueries,
 ];

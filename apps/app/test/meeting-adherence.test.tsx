@@ -93,6 +93,17 @@ describe('the card', () => {
     expect(show(empty, status())).toContain('data-testid="adherence-no-agenda"');
     expect(show(empty, status(), true, 'en')).toContain('There is nothing to check yet');
   });
+
+  it('says that one check compares the first twelve points when open items were left out, and says nothing when they all fit (#7452)', () => {
+    const items = Array.from({ length: 12 }, (_, i) => ({ text: `Việc còn mở số ${i + 1}` }));
+    const cut = show(agenda({ items, omitted: 3 }), status());
+    expect(cut).toContain('data-testid="adherence-cap-notice"');
+    expect(cut).toContain('chỉ so 12 mục đầu');
+    expect(show(agenda({ items, omitted: 3 }), status(), true, 'en')).toContain('compares the first 12 points only');
+    // Twelve open items and nothing cut fit exactly; two fit with room.
+    expect(show(agenda({ items }), status())).not.toContain('adherence-cap-notice');
+    expect(show(agenda(), status())).not.toContain('adherence-cap-notice');
+  });
 });
 
 describe('the answer', () => {
@@ -124,6 +135,14 @@ describe('the answer', () => {
     // The note says there is no score; what must be absent is a figure: a percentage, a "1/2" or a count of covered lines.
     expect(html).not.toMatch(/\d+\s?%|\b\d+\s?\/\s?\d+\b|đã bàn\s*:?\s*\d/iu);
     expect(html).toContain('Đã chuyển 2 mục');
+  });
+
+  it('says how many points one check left out when there were more than twelve, in vi and en, and nothing when none were (#7452)', () => {
+    const cut = render(<AdherenceResult answer={answer({ omitted: 2 })} onJump={() => undefined} />);
+    expect(cut).toContain('data-testid="adherence-omitted"');
+    expect(cut).toContain('Còn 2 mục nữa không được so sánh');
+    expect(render(<AdherenceResult answer={answer({ omitted: 2 })} onJump={() => undefined} />, 'en')).toContain('2 more points were not compared');
+    expect(render(<AdherenceResult answer={answer()} onJump={() => undefined} />)).not.toContain('adherence-omitted');
   });
 
   it('shows the fixed words of a failure, nothing to check with its reason, and the same in English', () => {

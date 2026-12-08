@@ -182,10 +182,7 @@ const PENDING_TABLES = new Set<string>([
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
-  // #7358 (eSign Slice 15a, step 0 of 2; Refs #7353, #3318): per-org custom folders, envelope-folder mapping, and per-user starred envelopes. Land before their tables.
-  'ludy_sign.envelope_folder',
-  'ludy_sign.envelope_star',
-  'ludy_sign.folder',
+  // #7358 Step 0 -> #7353 (eSign Slice 15a; Refs #3318): ludy_sign.envelope_folder, ludy_sign.envelope_star, and ludy_sign.folder graduated to active RLS checks.
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a

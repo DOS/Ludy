@@ -41,6 +41,7 @@ import {
 import { signApiKeyCommands } from './api-keys.ts';
 import { signApprovalCommands } from './approval.ts';
 import { signBrandingCommands } from './branding.ts';
+import { signFolderCommands } from './folders.ts';
 import { signDirectPublicCommands } from './direct-public.ts';
 import { signDocxConvertCommands, verifySourceDocxProvenance } from './docx-convert.ts';
 import { signDossierCommands } from './dossier.ts';
@@ -2886,6 +2887,7 @@ export const signCommands = [
   ...signBulkCommands,
   ...signApprovalCommands,
   ...signBrandingCommands,
+  ...signFolderCommands,
   ...signReminderCommands,
   ...signNotificationCommands,
 ];
