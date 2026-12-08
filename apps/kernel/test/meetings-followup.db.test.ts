@@ -11,7 +11,7 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { FOLLOWUP_SENDS_PER_MEETING_PER_DAY, type FollowupDraft, type FollowupSent, type TranslationSource } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import { Runtime, sha256Hex } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { renderFollowupMail } from '../src/followup-mail.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
@@ -70,6 +70,22 @@ suite('the follow-up email of a meeting (#2590)', () => {
       key,
     );
   };
+  // What the send writes into the mail's merge data about the items it carried (#7191, #7508): the id of each published item and a 32 character fingerprint of its words (title, who, when as stored), which a later reply
+  // is judged against. Pinned here for both styles of mail, with the formula written out once so a change of it is seen (the replies test copies it to seed a sent mail).
+  async function expectStampOf(meetingId: string, payload: unknown): Promise<void> {
+    const items = (
+      await sqlAdmin<{ id: string; title: string; who_drafted: string | null; when_drafted: string | null }>(
+        "SELECT id, title, who_drafted, when_drafted FROM ludy_meetings.action_item WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published' ORDER BY id",
+        [orgId, meetingId],
+      )
+    ).rows;
+    expect(items.length).toBeGreaterThan(0);
+    const stamp = (payload as { stamp?: Array<{ id: string; fp: string }> }).stamp;
+    expect(stamp).toBeDefined();
+    expect([...(stamp ?? [])].sort((a, b) => a.id.localeCompare(b.id))).toEqual(
+      items.map((i) => ({ id: i.id, fp: sha256Hex(JSON.stringify([i.title, i.who_drafted ?? '', i.when_drafted ?? ''])).slice(0, 32) })),
+    );
+  }
   const mails = (meetingId: string) =>
     sqlAdmin<{ to_address: string; status: string; source: string; source_id: string; template_key: string; payload: Record<string, unknown> }>(
       "SELECT to_address, status, source, source_id, template_key, payload FROM ludy_kernel.mail_message WHERE org_id = $1 AND source_id = $2 AND source = 'meetings.followup' ORDER BY created_at, to_address, id",
@@ -170,6 +186,7 @@ suite('the follow-up email of a meeting (#2590)', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ to_address: 'attendee@followup.test', status: 'queued', source: 'meetings.followup', source_id: m, template_key: 'meetings.followup' });
     expect(rows[0]?.payload).toMatchObject({ lang: 'vi', batch: sent.batchId, facts: { summary: 'Chốt báo giá tuần này.' } });
+    await expectStampOf(m, rows[0]?.payload);
     const audit = await sqlAdmin<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.followup.send' AND detail ->> 'meetingId' = $2", [orgId, m]);
     expect(audit.rows).toHaveLength(1);
     expect(audit.rows[0]?.detail).toMatchObject({ meetingId: m, batchId: sent.batchId, recipientCount: 1, queued: 1, suppressed: 0 });
@@ -389,6 +406,7 @@ suite('the follow-up email of a meeting (#2590)', () => {
       body: noteBody,
       batch: sent.batchId,
     });
+    await expectStampOf(m, rows[0]?.payload);
     const audit = await sqlAdmin<{ detail: Record<string, unknown> }>(
       "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.followup.send' AND detail ->> 'meetingId' = $2",
       [orgId, m],

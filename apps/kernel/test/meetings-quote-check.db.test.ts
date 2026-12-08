@@ -451,6 +451,34 @@ suite('Vy checking a draft quote against published meeting minutes (#6337)', () 
     expect(over.cut).toBe(3);
   });
 
+  it('reads the published minutes alone when the caller is the recorder, and a meeting the caller reads by a reader row (#7597)', async () => {
+    const { deal, quote } = await seedDealAndQuote('Khách Người Ghi');
+    const factsOf = () => runtime.query<QuoteCheckFacts>('meetings.quote_check.facts', { quoteId: quote.id }, { actor: asUser('seller'), orgId });
+    const noMinutes = { quoteId: quote.id, available: false, enabled: false, reason: 'no_minutes', meetingCount: 0, estimate: null };
+    // In a one-person company the seller records the meeting and reads their own drafts: a draft is left out by the explicit published filters, not by row security. A meeting with a draft only has no minutes.
+    await seedMeeting({ dealId: deal.id, recorder: 'seller', visibility: 'org', publish: false, decisions: [CANARY_DRAFT_DECISION], items: [{ title: CANARY_DRAFT_DECISION }], startedAt: '2026-11-20T03:00:00Z' });
+    expect(await quoteCheckStatusOf(deps(), orgId, asUser('seller'), quote.id)).toEqual(noMinutes);
+    // A meeting the seller recorded with published minutes and a newer draft over them: the published words only.
+    const published = await seedMeeting({ dealId: deal.id, recorder: 'seller', visibility: 'org', decisions: ['Chốt giá 10% theo biên bản.'], startedAt: '2026-11-21T03:00:00Z' });
+    await exec('seller', 'meetings.summary.save', { meetingId: published, summary: 'Bản nháp mới của người ghi.', decisions: [CANARY_DRAFT_DECISION] });
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage, flags) VALUES ($1, $2, $3, $4, 'Lan', 'tuần sau', 'draft', '[]'::jsonb)`,
+      [orgId, randomUUID(), published, CANARY_DRAFT_DECISION],
+    );
+    const facts = await factsOf();
+    expect(facts.meetings.map((m) => m.meetingId)).toEqual([published]);
+    expect(facts.meetings[0]?.decisions.map((d) => d.text)).toEqual(['Chốt giá 10% theo biên bản.']);
+    expect(JSON.stringify(facts)).not.toContain(CANARY_DRAFT_DECISION);
+    expect(JSON.stringify(facts)).not.toContain('Bản nháp mới của người ghi.');
+    // An attendees-only meeting of another recorder is read once the seller has a reader row, and not before.
+    const shared = await seedMeeting({ dealId: deal.id, recorder: 'recorder', visibility: 'attendees', decisions: ['Quyết định chỉ người đọc thấy.'], startedAt: '2026-11-22T03:00:00Z' });
+    expect((await factsOf()).meetings.map((m) => m.meetingId)).toEqual([published]);
+    await sqlAdmin('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [orgId, randomUUID(), shared, users.seller]);
+    const withReader = await factsOf();
+    expect(withReader.meetings.map((m) => m.meetingId)).toEqual([shared, published]);
+    expect(JSON.stringify(withReader)).not.toContain(CANARY_DRAFT_DECISION);
+  });
+
   it('caps at newest 3 readable meetings, excludes contact_in_title & canaries, verifies output, and stores counts only', async () => {
     const { deal, quote } = await seedDealAndQuote('Khách Hợp Lệ');
     // Seed 4 org-visible meetings + 1 draft + 1 attendees-only + 1 expired retention
