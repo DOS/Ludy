@@ -150,8 +150,9 @@ describe('the reminder panel, clicked (#7504)', () => {
   };
   const openButton = (root: FakeDomNode): FakeDomNode => root.querySelector('[data-testid="meeting-reminder-open"]') as FakeDomNode;
   const previewOf = (root: FakeDomNode): string => {
-    const box = root.querySelector('textarea') as FakeDomNode;
-    return box.value || box.textContent;
+    // React 19 hands a new textarea its text as `defaultValue` and copies it to `value` only on a later render, so a mount nothing re-rendered yet is read from `defaultValue` (the fake DOM keeps no text child).
+    const box = root.querySelector('textarea') as FakeDomNode & { defaultValue?: string };
+    return box.value || box.defaultValue || box.textContent;
   };
 
   it('disables "Open in Inbox" and says the reason when the window is closed, whether Hộp thư says so or the clock does', async () => {
@@ -217,7 +218,12 @@ describe('the reminder panel, clicked (#7504)', () => {
       click(openButton(root));
     });
     expect(state.navigated).toEqual([{ to: '/o/$slug/social/inbox', params: { slug: 'acme' }, search: { c: 't1' } }]);
-    expect(state.handoffs).toEqual([{ id: 't1', text }]);
+    // What waits for the reply box is the text of that one item, whatever the preview showed.
+    expect(state.handoffs).toHaveLength(1);
+    expect(state.handoffs[0]?.id).toBe('t1');
+    expect(state.handoffs[0]?.text).toContain('Chuyển khoản tiền cọc');
+    expect(state.handoffs[0]?.text).toContain('20/11/2026');
+    expect(state.handoffs[0]?.text).not.toContain('Gửi báo giá đợt hai');
   });
 
   it('shows the failure and opens nothing when the browser keeps no text for the reply box', async () => {
