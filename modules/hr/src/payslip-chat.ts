@@ -43,8 +43,8 @@ async function loadPayslipChatState(
   if (lockRun) {
     runQ = runQ.forShare();
   }
-  const run = await runQ.executeTakeFirst();
-  if (!run) throw runNotFound();
+  const payRun = await runQ.executeTakeFirst();
+  if (!payRun) throw runNotFound();
 
   const [eligibleLines, enabledChannels] = await Promise.all([
     trx
@@ -54,7 +54,7 @@ async function loadPayslipChatState(
       )
       .select(['l.employee_id', 'e.user_id'])
       .where('l.org_id', '=', orgId)
-      .where('l.run_id', '=', run.id)
+      .where('l.run_id', '=', payRun.id)
       .where('l.kind', '=', 'pay')
       .where('l.status', '=', 'calculated')
       .where('e.erased_at', 'is', null)
@@ -127,7 +127,7 @@ async function loadPayslipChatState(
   }
 
   return {
-    run,
+    payRun,
     eligibleCount: eligibleLines.length,
     enabledTelegramChannelsCount: enabledChannelIds.length,
     targets,
@@ -141,7 +141,7 @@ export const payslipChatStatus = defineQuery({
   target: (input) => ({ type: 'hr.payroll_run', id: input.runId }),
   handler: async (ctx: QueryContext, input): Promise<HrPayslipChatStatusResult> => {
     const state = await loadPayslipChatState(ctx.trx, ctx.orgId, input.runId, false);
-    const dedupePrefix = `payslip:${state.run.id}:%`;
+    const dedupePrefix = `payslip:${state.payRun.id}:%`;
     const notifiedRow = await ctx.trx
       .selectFrom('ludy_hr.chat_delivery')
       .select(sql<string>`count(*)`.as('n'))
@@ -152,9 +152,9 @@ export const payslipChatStatus = defineQuery({
       .executeTakeFirstOrThrow();
 
     return zHrPayslipChatStatusResult.parse({
-      runId: state.run.id,
-      month: state.run.month,
-      runStatus: state.run.status,
+      runId: state.payRun.id,
+      month: state.payRun.month,
+      runStatus: state.payRun.status,
       enabledTelegramChannelsCount: state.enabledTelegramChannelsCount,
       eligibleEmployeesCount: state.eligibleCount,
       optedInCount: state.targets.length,
@@ -185,13 +185,13 @@ export const payslipChatNotify = defineCommand({
   handler: async (ctx: CommandContext, input): Promise<HrPayslipChatNotifyResult> => {
     userOf(ctx.actor);
     const state = await loadPayslipChatState(ctx.trx, ctx.orgId, input.runId, true);
-    if (state.run.status === 'draft') {
+    if (state.payRun.status === 'draft') {
       throw new DomainError('HR_RUN_NOT_APPROVED', 409, 'Chỉ gửi thông báo phiếu lương cho bảng lương đã duyệt');
     }
 
     await sql`
       SELECT pg_catalog.pg_advisory_xact_lock(
-        pg_catalog.hashtextextended(${`hr.payslip_chat:${ctx.orgId}:${state.run.id}`}, 0)
+        pg_catalog.hashtextextended(${`hr.payslip_chat:${ctx.orgId}:${state.payRun.id}`}, 0)
       )
     `.execute(ctx.trx);
 
@@ -200,7 +200,7 @@ export const payslipChatNotify = defineCommand({
       .select(['slug'])
       .where('org_id', '=', ctx.orgId)
       .executeTakeFirst();
-    const deepLinkPath = buildHrDeepLinkPath(tenant?.slug, `/hr/my?runId=${state.run.id}`);
+    const deepLinkPath = buildHrDeepLinkPath(tenant?.slug, `/hr/my?runId=${state.payRun.id}`);
     if (!deepLinkPath) {
       throw new DomainError('HR_CHAT_DEEP_LINK_INVALID', 422, 'Đường dẫn thông báo HR không hợp lệ');
     }
@@ -208,7 +208,7 @@ export const payslipChatNotify = defineCommand({
     const metaResult = validateHrChatSummaryMeta({
       event: 'payslip_published',
       kind: 'payslip_published',
-      period: state.run.month,
+      period: state.payRun.month,
       status: 'published',
       title: 'Ludy HR: Có thông báo phát hành mới cần xem',
     });
@@ -227,7 +227,7 @@ export const payslipChatNotify = defineCommand({
             channel_id: target.channelId,
             recipient_user_id: target.userId,
             kind: 'payslip_published',
-            dedupe_key: `payslip:${state.run.id}:${target.employeeId}`,
+            dedupe_key: `payslip:${state.payRun.id}:${target.employeeId}`,
             deep_link_path: deepLinkPath,
             summary_meta: serializedMeta,
             status: 'queued',
@@ -243,8 +243,8 @@ export const payslipChatNotify = defineCommand({
     const skippedNoOptInCount = Math.max(0, state.eligibleCount - state.targets.length);
 
     ctx.audit({
-      runId: state.run.id,
-      legalEntityId: state.run.legal_entity_id,
+      runId: state.payRun.id,
+      legalEntityId: state.payRun.legal_entity_id,
       enabledTelegramChannelsCount: state.enabledTelegramChannelsCount,
       queuedCount,
       deduplicatedCount,
@@ -252,8 +252,8 @@ export const payslipChatNotify = defineCommand({
     });
 
     return zHrPayslipChatNotifyResult.parse({
-      runId: state.run.id,
-      month: state.run.month,
+      runId: state.payRun.id,
+      month: state.payRun.month,
       enabledTelegramChannelsCount: state.enabledTelegramChannelsCount,
       queuedCount,
       deduplicatedCount,

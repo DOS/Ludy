@@ -9,6 +9,7 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
 import { randomUUID } from 'node:crypto';
 import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signIn, signInNewUser, storedSession } from '../lib/session.ts';
+import { nextTotp } from '../lib/totp.ts';
 
 const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 // Built from pieces so secret scanners never flag synthetic fixture values.
@@ -21,6 +22,15 @@ const SLACK_WEBHOOK = [
 
 function vietnamCurrentMonth(): string {
   return new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 7);
+}
+
+async function enrollTotp(page: Page): Promise<void> {
+  await page.getByRole('button', { name: 'Bật xác thực hai lớp' }).click();
+  const secret = (await page.getByLabel('Khóa thiết lập').textContent())?.trim() ?? '';
+  if (!secret) throw new Error('Expected non-empty TOTP setup key');
+  const { code } = await nextTotp(secret);
+  await page.getByLabel('Mã xác thực').fill(code);
+  await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
 }
 
 async function requireAccessToken(page: Page): Promise<string> {
@@ -104,6 +114,10 @@ test('Stage 15 HR chat notifications & PDPL-safe link-only payslip publish (#712
   await page.goto('/');
   await signInNewUser(page, ownerEmail);
   const slug = await createOrg(page, 'Công ty Thông Báo Nhân Sự 15');
+
+  await page.goto(`/o/${slug}/settings/security`);
+  await enrollTotp(page);
+  await expect(page.getByText('Đang bật')).toBeVisible();
 
   const ownerToken = await requireAccessToken(page);
   let ownerUserId = '';

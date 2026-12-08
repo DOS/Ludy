@@ -21,6 +21,7 @@ import {
   SUBJECT_WRAP_INFO,
   SubjectVault,
   parseVaultKey,
+  type UserActor,
 } from '@ludy/kernel-runtime';
 import { hrCommands, hrQueries } from '@ludy/mod-hr';
 import { runHrChatJob } from '../src/hr-chat-job.ts';
@@ -61,16 +62,16 @@ suite('HR Stage 15C PDPL-safe payslip publish chat notifications (#7128)', () =>
   const vault = new CredentialVault([root]);
   const subjectVault = new SubjectVault(vault.deriveKeys(SUBJECT_WRAP_INFO));
 
-  const asUser = (userId: string) => ({
-    type: 'user' as const,
+  const asUser = (userId: string): UserActor => ({
+    type: 'user',
     userId,
-    aal: 'aal1' as const,
+    aal: 'aal1',
     sessionId: randomUUID(),
   });
-  const asMfa = (userId: string) => ({
-    type: 'user' as const,
+  const asMfa = (userId: string): UserActor => ({
+    type: 'user',
     userId,
-    aal: 'aal2' as const,
+    aal: 'aal2',
     sessionId: randomUUID(),
     mfaAt: Math.floor(Date.now() / 1000),
   });
@@ -181,7 +182,7 @@ suite('HR Stage 15C PDPL-safe payslip publish chat notifications (#7128)', () =>
       [orgId, admin, staffOptIn, staffNoConsent, staffRevoked, staffEnded, staffErased, viewer],
     );
 
-    const exec = <T>(userId: string, command: string, input: unknown, actor = asUser(userId)) =>
+    const exec = <T>(userId: string, command: string, input: unknown, actor: UserActor = asUser(userId)) =>
       rt.execute<T>(command, input, { actor, orgId });
     const query = <T>(userId: string, q: string, input: unknown) =>
       rt.query<T>(q, input, { actor: asUser(userId), orgId });
