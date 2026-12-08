@@ -146,6 +146,12 @@ describe('checkTitles', () => {
       titles: ['Gia hạn ba mươi ngày'],
       dropped: 0,
     });
+
+    const enMoney = [seg(0, 10, 'Lan', 'We reviewed the budget of two hundred million dollars.')];
+    expect(checkTitles(json({ titles: ['Budget of five hundred million dollars', 'Budget of two hundred million dollars'] }), enMoney)).toEqual({
+      titles: ['Budget of two hundred million dollars'],
+      dropped: 1,
+    });
   });
 });
 

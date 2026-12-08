@@ -4,12 +4,12 @@
 // than 80 characters, carries a link, an email address, a phone number, a run of 8 or more digits or a figure the transcript does not hold, or repeats another. The characters are cleaned first, with the class the
 // chapters' titles and the minutes templates' titles use (controls, bidi, zero-width and separators). Nothing here reads a database, names a table or command, or persists anything (the boundary test pins that):
 // the candidates go back to the recorder's browser as plain text and are not stored; the recorder's own click on one runs the rename command.
-import { hasAutonomousActionDirective, hasPromptMarkupLeak, stripStealthControls, ungroundedMoneyOrScaleMatches } from '../injection-guards.ts';
+import { hasAutonomousActionDirective, hasPromptMarkupLeak, numberWordsIn, stripStealthControls, ungroundedMoneyOrScaleMatches } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { headingAddsName, nameGuard } from '../added-names.ts';
 import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glossary.ts';
 import { foldTitleText } from './meeting-chapters.ts';
-import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
+import { dayWordsIn } from './meeting-grounding.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
@@ -52,8 +52,8 @@ export interface MeetingTitleResult {
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const NUM_LEAD_WORD =
-  'không|một|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|mốt|trăm|nghìn|ngàn|triệu|tỷ|khong|mot|bon|tu|nam|lam|sau|bay|tam|chin|muoi|tram|nghin|ngan|trieu|ty|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion';
-const LEADING_NUM_WORDS_RE = new RegExp(`(?:^|[^\\p{L}\\p{N}])((?:(?:${NUM_LEAD_WORD})\\s+){1,4})$`, 'iu');
+  'không|một|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|mốt|trăm|nghìn|ngàn|triệu|tỷ|tỉ|lẻ|linh|khong|mot|bon|tu|nam|lam|sau|bay|tam|chin|muoi|tram|nghin|ngan|trieu|ty|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion';
+const LEADING_NUM_WORDS_RE = new RegExp(`(?:^|[^\\p{L}\\p{N}])((?:(?:${NUM_LEAD_WORD})\\s+){1,6})$`, 'iu');
 
 function moneyScalePhrasesIn(text: string): string[] {
   const raw = ungroundedMoneyOrScaleMatches(text);
@@ -64,8 +64,12 @@ function moneyScalePhrasesIn(text: string): string[] {
     const clean = phrase.replace(/\s+/gu, ' ');
     let found = false;
     for (let at = normalized.indexOf(phrase); at >= 0; at = normalized.indexOf(phrase, at + 1)) {
+      if (at > 0 && /\p{L}$/u.test(normalized.slice(Math.max(0, at - 2), at))) continue;
+      if (at + phrase.length < normalized.length && /^\p{L}/u.test(normalized.slice(at + phrase.length, at + phrase.length + 2))) continue;
       found = true;
-      const lead = LEADING_NUM_WORDS_RE.exec(normalized.slice(0, at))?.[1];
+      const start = Math.max(0, at - 120);
+      const prefix = start > 0 ? `a${normalized.slice(start, at)}` : normalized.slice(0, at);
+      const lead = LEADING_NUM_WORDS_RE.exec(prefix)?.[1];
       out.push(lead ? `${lead.trim().replace(/\s+/gu, ' ')} ${clean}` : clean);
     }
     if (!found) out.push(clean);
@@ -96,6 +100,8 @@ export function checkTitles(raw: string, segments: readonly SummarySegment[], gl
   const transcriptText = segments.map((s) => s.text).join('\n');
   const known = new Set(numbersIn(transcriptText));
   const knownMoneyPhrases = new Set(moneyScalePhrasesIn(transcriptText));
+  const knownDayWords = new Set(dayWordsIn(transcriptText));
+  const knownNumberWords = new Set(numberWordsIn(transcriptText));
   // A name nobody said (#7144): the transcript, the speaker labels and the glossary are what a title may name; a title in Title Case is not read (its capitals are style).
   const addsName = nameGuard([transcriptText, ...segments.map((s) => s.speakerLabel), ...glossary], { prose: true, foldMarks: true, headingSeparators: true });
   const seen = new Set<string>();
@@ -118,8 +124,8 @@ export function checkTitles(raw: string, segments: readonly SummarySegment[], gl
       hasPromptMarkupLeak(title) ||
       hasAutonomousActionDirective(title) ||
       moneyScalePhrasesIn(title).some((phrase) => !knownMoneyPhrases.has(phrase)) ||
-      !dayWordsGrounded(title, transcriptText) ||
-      !numberWordsGrounded(title, transcriptText) ||
+      dayWordsIn(title).some((d) => !knownDayWords.has(d)) ||
+      numberWordsIn(title).some((w) => !knownNumberWords.has(w)) ||
       title.includes('@') ||
       digits >= 8 ||
       numbersIn(title).some((n) => !known.has(n)) ||
