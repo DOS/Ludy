@@ -28,12 +28,12 @@ const BRIEFING_HTML_MAX_BYTES = 96 * 1024;
 
 const COPY = {
   vi: {
-    lead: (count: number) => `Hôm nay bạn có ${count} cuộc họp.`,
+    lead: (count: number) => `Hôm nay bạn có ${count} sự kiện trong lịch.`,
     open: 'Xem các cuộc họp hôm nay',
     footer: (brand: string, org: string) => `Thư này do ${brand} gửi theo lựa chọn của bạn ở ${org}. Tắt thông báo này trong phần thông báo của Cài đặt.`,
   },
   en: {
-    lead: (count: number) => (count === 1 ? 'You have 1 meeting today.' : `You have ${count} meetings today.`),
+    lead: (count: number) => (count === 1 ? 'You have 1 event on your calendar today.' : `You have ${count} events on your calendar today.`),
     open: "See today's meetings",
     footer: (brand: string, org: string) => `${brand} sent this because you asked for it in ${org}. Turn this notice off in the notification settings.`,
   },
@@ -43,12 +43,12 @@ const BRIEFING_COPY = {
   vi: {
     subject: 'Lịch họp trong ngày',
     title: (day: string, org: string) => `Lịch họp ngày ${day} tại ${org}`,
-    leadNone: (day: string) => `Ngày ${day} bạn không có cuộc họp nào trong lịch.`,
-    leadCount: (day: string, total: number) => `Ngày ${day} bạn có ${total} cuộc họp.`,
+    leadNone: (day: string) => `Ngày ${day} bạn không có sự kiện nào trong lịch.`,
+    leadCount: (day: string, total: number) => `Ngày ${day} bạn có ${total} sự kiện trong lịch.`,
     truncated: (shown: number, total: number, day: string) =>
       shown === 0
-        ? `Thư này không kèm chi tiết ${total} cuộc họp ngày ${day}.`
-        : `Đang hiển thị ${shown} cuộc họp đầu tiên trong tổng số ${total} cuộc họp ngày ${day}.`,
+        ? `Thư này không kèm chi tiết ${total} sự kiện ngày ${day}.`
+        : `Đang hiển thị ${shown} sự kiện đầu tiên trong tổng số ${total} sự kiện ngày ${day}.`,
     openMeetings: 'Mở trang Cuộc họp',
     meetingLabel: (index: number) => `Cuộc họp ${index}`,
     timeLabel: 'Thời gian',
@@ -81,13 +81,13 @@ const BRIEFING_COPY = {
   en: {
     subject: 'Daily meeting briefing',
     title: (day: string, org: string) => `Meetings for ${day} at ${org}`,
-    leadNone: (day: string) => `You have no meetings scheduled for ${day}.`,
+    leadNone: (day: string) => `You have no events on your calendar for ${day}.`,
     leadCount: (day: string, total: number) =>
-      total === 1 ? `You have 1 meeting scheduled for ${day}.` : `You have ${total} meetings scheduled for ${day}.`,
+      total === 1 ? `You have 1 event on your calendar for ${day}.` : `You have ${total} events on your calendar for ${day}.`,
     truncated: (shown: number, total: number, day: string) =>
       shown === 0
-        ? `Meeting details for the ${total} ${total === 1 ? 'meeting' : 'meetings'} on ${day} are omitted from this email.`
-        : `Showing the first ${shown} of ${total} meetings for ${day}.`,
+        ? `Details for the ${total} ${total === 1 ? 'event' : 'events'} on ${day} are omitted from this email.`
+        : `Showing the first ${shown} of ${total} events for ${day}.`,
     openMeetings: 'Open Meetings',
     meetingLabel: (index: number) => `Meeting ${index}`,
     timeLabel: 'Time',

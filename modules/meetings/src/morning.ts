@@ -38,8 +38,8 @@ import { DomainError, defineCommand, defineQuery, type QueryContext } from '@lud
 import { dayText, vnDay } from './retention.ts';
 import { ROLES, userOf } from './transcript.ts';
 
-// Fixed mail subjects, one line: never carries a meeting title or count.
-const SUBJECT = { vi: 'Hôm nay bạn có cuộc họp', en: 'You have meetings today' } as const;
+// Fixed mail subjects, one line: never carries a meeting title or count (it says events: the count is of calendar events, #7527).
+const SUBJECT = { vi: 'Hôm nay bạn có sự kiện trong lịch', en: 'You have events on your calendar today' } as const;
 const BRIEFING_SUBJECT = { vi: 'Lịch họp trong ngày', en: 'Daily meeting briefing' } as const;
 const DEFAULT_ZONE = 'Asia/Ho_Chi_Minh';
 

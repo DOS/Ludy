@@ -71,7 +71,7 @@ export function describeDesktopNotification(item: DesktopNotificationItem, rawOr
     case 'meetings.morning':
       return {
         title: 'Ludy',
-        body: 'Hôm nay bạn có cuộc họp',
+        body: 'Hôm nay bạn có sự kiện trong lịch',
         path: `/o/${orgSlug}/meetings`,
       };
     case 'meetings.weekly':

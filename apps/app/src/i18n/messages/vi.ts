@@ -2015,7 +2015,7 @@ export const vi = {
       summary_ready: 'Bản nháp biên bản của cuộc họp bạn ghi đã sẵn sàng. Mở cuộc họp để xem và chỉnh.',
       tracker_alert: 'Trong bản ghi một cuộc họp mới: {words}. Mở cuộc họp để đọc.',
       tracker_alert_plain: 'Từ khóa bạn theo dõi có trong bản ghi một cuộc họp mới. Mở cuộc họp để đọc.',
-      morning: 'Hôm nay bạn có {count, plural, other {# cuộc họp}}. Mở trang Cuộc họp để xem.',
+      morning: 'Hôm nay bạn có {count, plural, other {# sự kiện}} trong lịch. Mở trang Cuộc họp để xem.',
       weekly: '7 ngày qua: {cut, select, yes {ít nhất } other {}}{meetings, plural, other {# cuộc họp}} có kết quả đã công bố, {decisions, plural, other {# quyết định}} đã công bố, {open, plural, other {# việc còn mở}}{overdue, plural, =0 {} other {, # việc quá hạn}}{tracked, plural, =0 {} other {, số lần từ khóa theo dõi xuất hiện: {trackedMore, select, atleast {ít nhất } other {}}#{trackedMore, select, max {+} other {}}}}. Mở trang Cuộc họp để xem tuần này.',
       ai_budget_warn: 'Ngân sách AI đã dùng {percent}%. Hết ngân sách thì chỉ phần AI dừng, sổ sách vẫn chạy.',
       ai_budget_stop: 'Ngân sách AI tháng này đã hết. Việc cần AI sẽ chờ; hãy nâng ngân sách hoặc đợi sang tháng mới. Sổ sách vẫn chạy bình thường.',

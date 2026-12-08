@@ -196,11 +196,11 @@ suite('kernel browser push on PostgreSQL (#3736)', () => {
     });
     const t = await targets(o, n.id);
     expect(t?.subscriptions).toHaveLength(1);
-    expect(t).toMatchObject({ line: 'Hôm nay bạn có cuộc họp', path: `/o/${o.slug}/meetings`, tag: `${MORNING_KIND}:${n.id}` });
+    expect(t).toMatchObject({ line: 'Hôm nay bạn có sự kiện trong lịch', path: `/o/${o.slug}/meetings`, tag: `${MORNING_KIND}:${n.id}` });
     const service = fakeService();
     expect(await push(service.sender, o, n.id)).toEqual({ sent: 1, gone: 0, failed: 0 });
     const sentPayload = JSON.parse(service.payloads[0] as string) as { title: string; body: string; url: string; tag: string };
-    expect(sentPayload).toEqual({ title: 'Ludy', body: 'Hôm nay bạn có cuộc họp', url: `/o/${o.slug}/meetings`, tag: `${MORNING_KIND}:${n.id}` });
+    expect(sentPayload).toEqual({ title: 'Ludy', body: 'Hôm nay bạn có sự kiện trong lịch', url: `/o/${o.slug}/meetings`, tag: `${MORNING_KIND}:${n.id}` });
     expect(JSON.stringify(sentPayload)).not.toContain('Secret Board Meeting');
     expect(JSON.stringify(sentPayload)).not.toContain('count');
     // Event-based pending reads never pick up cron-triggered notifications without event_id.

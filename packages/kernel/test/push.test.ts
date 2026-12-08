@@ -31,7 +31,7 @@ describe('kernel push kinds and events', () => {
     const morning = PUSH_KINDS.get(MORNING_KIND);
     expect(morning).toBeDefined();
     expect(morning?.event).toBeUndefined();
-    expect(morning?.line).toBe('Hôm nay bạn có cuộc họp');
+    expect(morning?.line).toBe('Hôm nay bạn có sự kiện trong lịch');
     expect(morning?.path('acme', { type: null, id: null })).toBe('/o/acme/meetings');
     expect(morning?.path('acme', { type: 'meetings.meeting', id: '0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b' })).toBe('/o/acme/meetings');
   });
