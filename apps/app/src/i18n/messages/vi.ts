@@ -10012,6 +10012,13 @@ export const vi = {
       audience: 'Cuộc họp này chỉ dành cho người dự. Bước tiếp theo và ghi chú sẽ hiện cho mọi người trong công ty.',
       needAudience: 'Hãy đánh dấu ô ở trên để xác nhận cả công ty được đọc bước tiếp theo và ghi chú.',
       save: 'Lưu vào cơ hội',
+      saveWill: {
+        both: 'Khi lưu, Ludy tạo một việc từ bước tiếp theo và ghi chú thành phần mô tả của việc đó.',
+        step: 'Khi lưu, Ludy tạo một việc từ bước tiếp theo.',
+        note: 'Khi lưu, Ludy tạo việc "Ghi chú sau cuộc họp" có ghi chú làm phần mô tả.',
+        reminders: 'Lưu cũng đóng nhắc việc "cơ hội này đã lâu không có thay đổi" của cơ hội này, nếu đang có.',
+      },
+      dropped: '{count, plural, other {Các kiểm tra đã bỏ # phần Vy viết vì không khớp với biên bản; bạn có thể tự viết phần đó.}}',
       saved: 'Đã lưu.',
       taskSaved: 'Việc đã nằm trong danh sách việc.',
       noteSaved: 'Ghi chú đã thành phần mô tả của việc đó.',
