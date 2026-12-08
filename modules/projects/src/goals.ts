@@ -1592,7 +1592,8 @@ export const projectGoalCheckin = defineCommand({
       throw new DomainError('PROJECT_GOAL_ARCHIVED', 409, 'Không thể cập nhật tiến độ cho mục tiêu đã lưu trữ');
     }
 
-    const note = normalizeOptionalTrimmedText(input.note);
+    const checkinSummary = normalizeOptionalTrimmedText(input.note);
+    const notePresent = checkinSummary !== null;
     await ctx.trx
       .updateTable('ludy_projects.project_goal')
       .set({
@@ -1603,7 +1604,7 @@ export const projectGoalCheckin = defineCommand({
         ...(input.manualProgressPct !== undefined
           ? { manual_progress_pct: formatGoalPct(money(input.manualProgressPct)) }
           : {}),
-        last_checkin_note: note,
+        last_checkin_note: checkinSummary,
         last_checkin_at: ctx.now,
         last_checkin_by: userId,
         updated_at: ctx.now,
@@ -1619,7 +1620,7 @@ export const projectGoalCheckin = defineCommand({
       health: input.health,
       progressPct: goal.computedProgressPct,
       currentValue: goal.currentValue,
-      hasNote: note !== null,
+      hasNote: notePresent,
     });
 
     return { goalId: existing.id, goal };

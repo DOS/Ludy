@@ -267,18 +267,22 @@ suite('Projects Wave 15D Slice 2: Objective -> KR Hierarchy, Key Task Links & We
     const t1 = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
       projectId: orgProjId,
       title: 'Key Task Done',
+      assigneePositionId: null,
     });
     const t2 = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
       projectId: orgProjId,
       title: 'Key Task Open',
+      assigneePositionId: null,
     });
     const t3 = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
       projectId: orgProjId,
       title: 'Unlinked Task',
+      assigneePositionId: null,
     });
     const privTask = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
       projectId: privProjId,
       title: 'Private Task Done',
+      assigneePositionId: null,
     });
     await exec(owner.userId, org.orgId, 'kernel.task.set_status', { id: t1.taskId, status: 'done' });
     await exec(owner.userId, org.orgId, 'kernel.task.set_status', { id: privTask.taskId, status: 'done' });
