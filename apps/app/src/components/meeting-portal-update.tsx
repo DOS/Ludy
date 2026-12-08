@@ -134,6 +134,8 @@ function PortalUpdateCard({
     setTitle(defaultDraft.title);
     setBodyMd(defaultDraft.bodyMd);
     setDirty(false);
+    handEditedRef.current = false;
+    setVyProposal(null);
     setAiAssisted(false);
     setVyState(null);
     touch();
@@ -153,18 +155,24 @@ function PortalUpdateCard({
   const bodyFieldId = useId();
   const blockedReasonId = useId();
 
+  // The link the card shows now, read when an answer comes back: an answer written for another link (the person changed project or link while Vy was writing) belongs to a draft that is gone.
+  const shownLinkRef = useRef(selectedLink.portalLinkId);
+  shownLinkRef.current = selectedLink.portalLinkId;
+
   const rewriteWithVy = useMutation({
-    mutationFn: () =>
+    mutationFn: (portalLinkId: string) =>
       orpc.meetings.portalUpdate.draftWithVy.call({
         meetingId,
-        portalLinkId: selectedLink.portalLinkId,
+        portalLinkId,
         language: locale === 'en' ? 'en' : 'vi',
       }),
     onMutate: () => setVyProposal(null),
-    onSuccess: (res: MeetingPortalUpdateDraftWithVyResult) => {
-      setVyState(res.ai);
-      setSavedUpdateId(null);
+    onSuccess: (res: MeetingPortalUpdateDraftWithVyResult, askedLinkId: string) => {
+      if (askedLinkId !== shownLinkRef.current) return;
       const action = vyRewriteAction(res, handEditedRef.current);
+      // While a rewrite waits for the person's choice, their own text is still in the editor: no "Vy rewrote this" line.
+      setVyState(action === 'ask' ? null : res.ai);
+      setSavedUpdateId(null);
       if (action === 'ask') setVyProposal({ title: res.title as string, bodyMd: res.bodyMd as string });
       if (action === 'apply') {
         setTitle(res.title as string);
@@ -306,7 +314,7 @@ function PortalUpdateCard({
             data-testid="portal-update-vy-btn"
             onClick={() => {
               if (!blockedReason && !rewriteWithVy.isPending) {
-                rewriteWithVy.mutate();
+                rewriteWithVy.mutate(selectedLink.portalLinkId);
               }
             }}
           >
@@ -436,11 +444,16 @@ function PortalUpdateCard({
 /** The question shown when Vy's rewrite came back over the person's own edits (#7197): use it or keep the text. Nothing is replaced until a click. */
 export function VyProposalNotice({ onUse, onKeep }: { onUse: () => void; onKeep: () => void }) {
   const t = useTranslations('meetings.portalUpdate');
+  // The question appears while the person may be typing in the editor: focus goes to its first choice, which also makes a screen reader read the group and its label.
+  const firstChoiceRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    firstChoiceRef.current?.focus();
+  }, []);
   return (
     <div className="space-y-2 rounded-md border bg-muted/30 p-3 text-xs" role="group" aria-label={t('vyProposalAsk')} data-testid="portal-update-vy-proposal">
       <p>{t('vyProposalAsk')}</p>
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" size="sm" variant="outline" className="min-h-11" onClick={onUse} data-testid="portal-update-vy-use">
+        <Button ref={firstChoiceRef} type="button" size="sm" variant="outline" className="min-h-11" onClick={onUse} data-testid="portal-update-vy-use">
           {t('vyProposalUse')}
         </Button>
         <Button type="button" size="sm" variant="ghost" className="min-h-11" onClick={onKeep} data-testid="portal-update-vy-keep">

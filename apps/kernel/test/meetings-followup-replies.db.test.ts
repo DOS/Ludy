@@ -449,6 +449,10 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
         enabled: false,
         reason: 'paused',
       });
+      // And the runner says what the status says (#7197): a stop answers AI_STOPPED, with no call made.
+      const stopped = replyRunner(() => '{}');
+      expect(await runMeetingFollowupReply(stopped.deps, orgId, asUser('recorder'), m)).toMatchObject({ state: 'failed', errorCode: 'AI_STOPPED' });
+      expect(stopped.calls()).toBe(0);
     } finally {
       await sql('UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = engaged_by WHERE org_id = $1 AND id = $2', [orgId, engaged?.id]);
     }
