@@ -7,6 +7,7 @@ import { z } from 'zod';
 import type { MarketplaceStockPushBatchStatus, MarketplaceStockPushItemStatus, MemberRole } from '@ludy/db';
 import { zId } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { money } from '@ludy/l10n-vn';
 import { normalizeAlias } from './domain/stock.ts';
 import type { MarketplacePlatformKey } from './marketplace-provider.ts';
 import { computeMarketplaceStockPreview, type StockWritebackPreview } from './marketplace-stock-calc.ts';
@@ -78,7 +79,7 @@ async function loadOnHandMap(
   const defaultWarehouseId = defaultWh?.id ?? null;
 
   const { rows: totals } = await sql<{ item_id: string; warehouse_id: string | null; qty: string }>`
-    SELECT m.item_id, m.warehouse_id, pg_catalog.coalesce(pg_catalog.sum(m.quantity), 0)::text AS qty
+    SELECT m.item_id, m.warehouse_id, COALESCE(pg_catalog.sum(m.quantity), 0)::text AS qty
     FROM ludy_finance.stock_move m
     WHERE m.org_id = ${ctx.orgId}::uuid
       AND m.legal_entity_id = ${legalEntityId}::uuid
@@ -97,7 +98,7 @@ async function loadOnHandMap(
   const entityWideMap = new Map<string, string>();
   if (needEntityWide) {
     const { rows: entityRows } = await sql<{ item_id: string; qty: string }>`
-      SELECT m.item_id, pg_catalog.coalesce(pg_catalog.sum(m.quantity), 0)::text AS qty
+      SELECT m.item_id, COALESCE(pg_catalog.sum(m.quantity), 0)::text AS qty
       FROM ludy_finance.stock_move m
       WHERE m.org_id = ${ctx.orgId}::uuid
         AND m.legal_entity_id = ${legalEntityId}::uuid
@@ -109,25 +110,27 @@ async function loadOnHandMap(
   const defaultFoldMap = new Map<string, string>();
   if (defaultWarehouseId !== null && pairs.some((p) => p.warehouseId === defaultWarehouseId)) {
     const { rows: foldedRows } = await sql<{ item_id: string; qty: string }>`
-      SELECT m.item_id, pg_catalog.coalesce(pg_catalog.sum(m.quantity), 0)::text AS qty
+      SELECT m.item_id, COALESCE(pg_catalog.sum(m.quantity), 0)::text AS qty
       FROM ludy_finance.stock_move m
       WHERE m.org_id = ${ctx.orgId}::uuid
         AND m.legal_entity_id = ${legalEntityId}::uuid
         AND m.item_id = ANY(${itemIds}::uuid[])
-        AND pg_catalog.coalesce(m.warehouse_id, ${defaultWarehouseId}::uuid) = ${defaultWarehouseId}::uuid
+        AND COALESCE(m.warehouse_id, ${defaultWarehouseId}::uuid) = ${defaultWarehouseId}::uuid
       GROUP BY m.item_id`.execute(ctx.trx);
     for (const r of foldedRows) defaultFoldMap.set(r.item_id, r.qty);
   }
 
   for (const pair of pairs) {
     const key = `${pair.itemId}:${pair.warehouseId ?? 'ALL'}`;
+    let raw = '0';
     if (pair.warehouseId === null) {
-      out.set(key, entityWideMap.get(pair.itemId) ?? '0');
+      raw = entityWideMap.get(pair.itemId) ?? '0';
     } else if (pair.warehouseId === defaultWarehouseId) {
-      out.set(key, defaultFoldMap.get(pair.itemId) ?? '0');
+      raw = defaultFoldMap.get(pair.itemId) ?? '0';
     } else {
-      out.set(key, whSum.get(`${pair.itemId}:${pair.warehouseId}`) ?? '0');
+      raw = whSum.get(`${pair.itemId}:${pair.warehouseId}`) ?? '0';
     }
+    out.set(key, money(raw).toFixed(4));
   }
   return out;
 }
