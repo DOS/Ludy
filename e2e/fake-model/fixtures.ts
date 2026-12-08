@@ -26,7 +26,8 @@ export const ROUTE_MARKERS: Readonly<Record<Route, string>> = {
   title: 'You suggest a title for one meeting',
   commitments: 'You list what each speaker of one meeting said they would do',
   adherence: 'check whether the meeting covered its agenda',
-  digest: 'look back on the week',
+  // The digest's instruction names the window it was asked for ("the week", "the last 30 days", #7453), so the marker is the part all of them share.
+  digest: 'look back on',
   brief: 'You prepare a person who is about to go into a meeting',
   todo_plan: 'You are Vy, a personal work planner coworker helping one member plan their day',
   organize: 'You are Vy, a notes organization coworker helping one member organize their unfiled inbox notes',

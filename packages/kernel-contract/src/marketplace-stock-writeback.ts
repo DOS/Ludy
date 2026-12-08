@@ -3,6 +3,7 @@
 import { z } from 'zod';
 import { zMarketplacePlatform } from './marketplace.ts';
 import { zId } from './schemas.ts';
+import { STOCK_SURPLUS_NOTE_STATES } from './stock.ts';
 
 const zDigest = z.string().regex(/^[0-9a-f]{64}$/);
 const zTrimmedText = (min: number, max: number) => z.string().trim().min(min).max(max);
@@ -181,3 +182,24 @@ export const zMarketplaceStockPushBatchDetail = zMarketplaceStockPushBatchSummar
   items: z.array(zMarketplaceStockPushItem),
 });
 export type MarketplaceStockPushBatchDetailResult = z.infer<typeof zMarketplaceStockPushBatchDetail>;
+
+export const zMarketplaceStockAnomalyBriefInput = z.strictObject({
+  connectionId: zId,
+  lang: z.enum(['vi', 'en']).optional(),
+});
+export type MarketplaceStockAnomalyBriefInput = z.infer<typeof zMarketplaceStockAnomalyBriefInput>;
+
+export const zMarketplaceStockAnomalyBriefResult = z.object({
+  connectionId: zId,
+  platform: zMarketplacePlatform,
+  stockWritebackEnabled: z.boolean(),
+  providerEnabled: z.boolean(),
+  totalItems: z.number().int().nonnegative(),
+  blockedCount: z.number().int().nonnegative(),
+  zeroOutWarningCount: z.number().int().nonnegative(),
+  recentFailedCount: z.number().int().nonnegative(),
+  recentAmbiguousCount: z.number().int().nonnegative(),
+  ai: z.enum(STOCK_SURPLUS_NOTE_STATES),
+  summary: z.string(),
+});
+export type MarketplaceStockAnomalyBriefResult = z.infer<typeof zMarketplaceStockAnomalyBriefResult>;
