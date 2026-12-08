@@ -71,6 +71,10 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   // The campaign drafter of packages/agent (ads W1b, #2295): the model reads a Social post and the account's caps and writes
   // a campaign plan, which the system context stores as a draft for a person to read, edit and submit.
   adsCampaignWriter: ['provider:ai'],
+  // The provisioning port of packages/agent (#7278, #5673): the sweep that creates an org's default Vy and ends a disabled one calls the agent gateway the operator names in AGENT_GATEWAY_URL
+  // (an endpoint outside the deployment, through the adapter's own client, which keeps to that one host); unset, the port is the no-op one and reaches nothing. Classified before the field exists
+  // (step 0, the PENDING_DEPS rule below), so the base copy of this suite already knows it when the field lands.
+  agentProvisioning: ['provider:agent_gateway'],
   extract: [],
   inboundDomain: [],
   // Supabase Auth.
@@ -178,6 +182,7 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
 // base copy already knows it. Remove the entry once the field is on the base branch.
 export const PENDING_DEPS: Readonly<Record<string, string>> = {
   meetingsBriefWriter: '#5073',
+  agentProvisioning: '#7278',
 };
 
 // What the classification of WorkerDeps gets wrong (#1663), given its top-level fields: a field DEPS_REACH does not

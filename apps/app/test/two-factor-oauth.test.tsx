@@ -14,8 +14,14 @@ import {
   clearOauthMfaAttempt,
   hasRecentOauthMfaAttempt,
   markOauthMfaAttempt,
+  markOauthStepUpAttempt,
+  clearOauthStepUpAttempt,
   OAUTH_MFA_ATTEMPT_KEY,
   OAUTH_MFA_ATTEMPT_TTL_MS,
+  OAUTH_STEP_UP_ATTEMPT_KEY,
+  OAUTH_STEP_UP_ATTEMPT_TTL_MS,
+  oauthStepUpOutcome,
+  tokenHasSecondFactor,
   type OauthSignInConfig,
 } from '../src/lib/oauth-login.ts';
 import { createScopedDomHarness, FakeDomNode } from './fake-dom.ts';
@@ -26,6 +32,7 @@ const state = vi.hoisted(() => ({
   challengeAndVerify: vi.fn(),
   enroll: vi.fn(),
   redirectOauthMfa: vi.fn(),
+  accessToken: vi.fn(async (): Promise<string | null> => null),
 }));
 
 vi.mock('../src/lib/api.ts', () => ({
@@ -45,6 +52,7 @@ vi.mock('../src/lib/auth.ts', () => ({
       unenroll: vi.fn(),
     },
   }),
+  accessToken: state.accessToken,
   authErrorText: (e: unknown) => String(e),
   authFailure: (e: unknown) => e,
   oauthSignInConfig: () => state.oauth,
@@ -354,5 +362,154 @@ describe('OAuth /mfa auto-redirect and aal1 loop guard (#6874)', () => {
     expect(state.redirectOauthMfa).not.toHaveBeenCalled();
     expect(storage.data.has(OAUTH_MFA_ATTEMPT_KEY)).toBe(false);
     expect(container.querySelector('button')?.textContent).toContain('Verify with DOS ID');
+  });
+});
+
+// An unsigned JWT with these claims: the helpers read the payload and never verify it.
+function fakeJwt(claims: Record<string, unknown>): string {
+  const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  return `${part({ alg: 'ES256', typ: 'JWT' })}.${part(claims)}.signature`;
+}
+
+const OLD_SESSION = '0b6c3f1e-2d4a-4c8b-9e7f-1a2b3c4d5e6f';
+const NEW_SESSION = '7d8e9f0a-1b2c-4d3e-8f4a-5b6c7d8e9f0a';
+// What a Supabase Auth OAuth 2.1 server issues on an authorization code (v2.199.0): a new session, aal1, one first-factor amr entry.
+const OAUTH_ONLY_AMR = [{ method: 'oauth_provider/authorization_code', timestamp: 1_765_000_000 }];
+
+describe('OAuth step-up round trip that comes back without a second factor (#7255)', () => {
+  const domHarness = createScopedDomHarness();
+
+  beforeEach(() => {
+    state.oauth = OAUTH;
+    state.listFactors.mockReset();
+    state.redirectOauthMfa.mockReset();
+    state.redirectOauthMfa.mockResolvedValue(undefined);
+    state.accessToken.mockReset();
+    state.accessToken.mockResolvedValue(null);
+  });
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+    delete (globalThis as Record<string, unknown>).sessionStorage;
+  });
+
+  it('reads a second factor in the amr the way the kernel does, and nothing else', () => {
+    expect(tokenHasSecondFactor({ amr: OAUTH_ONLY_AMR })).toBe(false);
+    expect(tokenHasSecondFactor({ amr: [{ method: 'password', timestamp: 1 }] })).toBe(false);
+    expect(tokenHasSecondFactor({ amr: ['totp'] })).toBe(false);
+    expect(tokenHasSecondFactor({ amr: 'totp' })).toBe(false);
+    // The kernel skips an entry without a finite timestamp, so the screen does too.
+    expect(tokenHasSecondFactor({ amr: [{ method: 'totp' }] })).toBe(false);
+    expect(tokenHasSecondFactor({ amr: [{ method: 'totp', timestamp: '1765000101' }] })).toBe(false);
+    expect(tokenHasSecondFactor(null)).toBe(false);
+    for (const method of ['totp', 'mfa/totp', 'phone', 'mfa/phone', 'webauthn', 'mfa/webauthn']) {
+      expect(tokenHasSecondFactor({ amr: [...OAUTH_ONLY_AMR, { method, timestamp: 1_765_000_100 }] })).toBe(true);
+    }
+  });
+
+  it('says re-verifying cannot help only when a new session came back with no second factor', () => {
+    const storage = createMemoryStorage();
+    const start = 1_765_000_000_000;
+    const before = fakeJwt({ session_id: OLD_SESSION, amr: OAUTH_ONLY_AMR });
+
+    // No attempt yet: the normal button.
+    expect(oauthStepUpOutcome(before, { storage, now: () => start })).toBe('none');
+
+    markOauthStepUpAttempt(before, { storage, now: () => start });
+    expect(JSON.parse(storage.data.get(OAUTH_STEP_UP_ATTEMPT_KEY) ?? 'null')).toEqual({ at: start, sessionId: OLD_SESSION });
+
+    // The person came back without finishing on the provider: still the session it left from.
+    expect(oauthStepUpOutcome(before, { storage, now: () => start + 1_000 })).toBe('none');
+    // The provider signed them in again (a new session) and the token names no second factor: the loop.
+    const after = fakeJwt({ session_id: NEW_SESSION.toUpperCase(), amr: OAUTH_ONLY_AMR });
+    expect(oauthStepUpOutcome(after, { storage, now: () => start + 1_000 })).toBe('noSecondFactor');
+    // A new session that does carry a second factor: the provider did its part, nothing to say.
+    const withTotp = fakeJwt({ session_id: NEW_SESSION, amr: [{ method: 'totp', timestamp: 1_765_000_050 }, ...OAUTH_ONLY_AMR] });
+    expect(oauthStepUpOutcome(withTotp, { storage, now: () => start + 1_000 })).toBe('none');
+    // No token, or one without a session id: nothing is concluded.
+    expect(oauthStepUpOutcome(null, { storage, now: () => start + 1_000 })).toBe('none');
+    expect(oauthStepUpOutcome(fakeJwt({ amr: OAUTH_ONLY_AMR }), { storage, now: () => start + 1_000 })).toBe('none');
+
+    // Expired after the TTL: removed.
+    expect(oauthStepUpOutcome(after, { storage, now: () => start + OAUTH_STEP_UP_ATTEMPT_TTL_MS })).toBe('none');
+    expect(storage.data.has(OAUTH_STEP_UP_ATTEMPT_KEY)).toBe(false);
+
+    // Unreadable records are ignored and removed.
+    for (const raw of ['not json', '{"at":"x","sessionId":null}', '{"at":1}', 'null']) {
+      storage.setItem(OAUTH_STEP_UP_ATTEMPT_KEY, raw);
+      expect(oauthStepUpOutcome(after, { storage, now: () => start })).toBe('none');
+      expect(storage.data.has(OAUTH_STEP_UP_ATTEMPT_KEY)).toBe(false);
+    }
+
+    // Started with no session at all: any session that comes back without a second factor is the loop.
+    markOauthStepUpAttempt(null, { storage, now: () => start });
+    expect(oauthStepUpOutcome(after, { storage, now: () => start + 1_000 })).toBe('noSecondFactor');
+    clearOauthStepUpAttempt(storage);
+    expect(storage.data.has(OAUTH_STEP_UP_ATTEMPT_KEY)).toBe(false);
+  });
+
+  async function mountStepUp(locale: 'vi' | 'en') {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <IntlProvider locale={locale} messages={catalog(locale)}>
+            <StepUpPrompt action={locale === 'vi' ? 'cài mẫu Kế toán trưởng' : 'install the Chief accountant template'} onVerified={() => undefined} />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+    // The dialog reads the session token after mounting.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    return container;
+  }
+
+  it('records the session before the redirect, then shows the plain message in vi and en instead of the same loop', async () => {
+    const storage = createMemoryStorage();
+    (globalThis as Record<string, unknown>).sessionStorage = storage;
+    const before = fakeJwt({ session_id: OLD_SESSION, amr: OAUTH_ONLY_AMR });
+    state.accessToken.mockResolvedValue(before);
+
+    // First time: the normal button, no message; pressing it records the session it leaves from, then redirects.
+    let container = await mountStepUp('vi');
+    expect(container.textContent).toContain('Xác thực lại với DOS ID');
+    expect(container.textContent).not.toContain('không gửi kèm xác nhận xác thực hai lớp');
+    const button = container.querySelector('button');
+    await act(async () => {
+      button!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(state.redirectOauthMfa).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(storage.data.get(OAUTH_STEP_UP_ATTEMPT_KEY) ?? 'null')).toMatchObject({ sessionId: OLD_SESSION });
+    await domHarness.teardownScopedDom();
+
+    // Back from DOS ID on a new session that still names no second factor: say so plainly, keep a retry.
+    state.accessToken.mockResolvedValue(fakeJwt({ session_id: NEW_SESSION, amr: OAUTH_ONLY_AMR }));
+    container = await mountStepUp('vi');
+    expect(container.textContent).toContain('DOS ID đã đăng nhập lại cho bạn nhưng không gửi kèm xác nhận xác thực hai lớp');
+    expect(container.textContent).toContain('Hãy bật xác thực hai lớp trong tài khoản DOS ID rồi thử lại.');
+    expect(container.querySelector('button')?.textContent).toContain('Thử xác thực lại với DOS ID');
+    expect(String(container.querySelector('button')?.getAttribute('class') ?? '')).toMatch(/\bmin-h-11\b/);
+    await domHarness.teardownScopedDom();
+
+    container = await mountStepUp('en');
+    expect(container.textContent).toContain('DOS ID signed you in again but did not confirm two-factor verification');
+    expect(container.textContent).toContain('Try verifying again with DOS ID');
+    expect(state.listFactors).not.toHaveBeenCalled();
+  });
+
+  it('keeps the normal button when the provider sent a second factor', async () => {
+    const storage = createMemoryStorage();
+    (globalThis as Record<string, unknown>).sessionStorage = storage;
+    markOauthStepUpAttempt(fakeJwt({ session_id: OLD_SESSION, amr: OAUTH_ONLY_AMR }), { storage });
+    state.accessToken.mockResolvedValue(fakeJwt({ session_id: NEW_SESSION, amr: [{ method: 'totp', timestamp: 1_765_000_050 }] }));
+    const container = await mountStepUp('en');
+    expect(container.textContent).not.toContain('did not confirm two-factor verification');
+    expect(container.querySelector('button')?.textContent).toContain('Re-verify with DOS ID');
   });
 });
