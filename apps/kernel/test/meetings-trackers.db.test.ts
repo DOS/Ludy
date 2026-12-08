@@ -194,6 +194,34 @@ suite('Keyword trackers (#4818)', () => {
     expect(await week('lan', 5)).toMatchObject({ meetings: 0, terms: [] });
   });
 
+  // #7530: the lines a viewer may read end with the text period: a meeting past it is gone to everyone though the nightly purge may not have run yet.
+  it('finds no meeting whose text period has ended, for a reader and for the recorder', async () => {
+    await clearTerms();
+    await add('owner', 'giá');
+    const id = await meeting('Họp hết hạn chữ');
+    await say(id, 10, 'Giá đã quá hạn lưu', 'published');
+    expect((await hits('lan', id)).hits.map((h) => [h.term, h.count])).toEqual([['giá', 1]]);
+    await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = (timezone('Asia/Ho_Chi_Minh', now()))::date WHERE org_id = $1 AND id = $2`, [orgId, id]);
+    for (const who of ['lan', 'rec']) await expect(hits(who, id), who).rejects.toMatchObject({ code: 'MEETING_NOT_FOUND' });
+  });
+
+  it('a week leaves out a meeting whose text period has ended, and counts none of its words', async () => {
+    await clearTerms();
+    await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = $1', [orgId]);
+    await add('owner', 'giá');
+    const now = ["now() - interval '1 minute'", 'now()'] as const;
+    const live = await meeting('Họp còn hạn', ['lan'], ...now);
+    const gone = await meeting('Họp hết hạn', ['lan'], ...now);
+    await say(live, 10, 'Giá còn hạn', 'published');
+    await say(gone, 10, 'Giá giá giá hết hạn', 'published');
+    const before = await week('lan');
+    expect(before.terms.map((t) => [t.term, t.count])).toEqual([['giá', 4]]);
+    await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = (timezone('Asia/Ho_Chi_Minh', now()))::date WHERE org_id = $1 AND id = $2`, [orgId, gone]);
+    const after = await week('lan');
+    expect(after).toMatchObject({ meetings: 1 });
+    expect(after.terms.map((t) => [t.term, t.count, t.meetings.map((m) => [m.title, m.count])])).toEqual([['giá', 1, [['Họp còn hạn', 1]]]]);
+  });
+
   it('the audit rows hold ids and counts, never a word or a line', async () => {
     await clearTerms();
     const made = await add('owner', 'từ khóa kiểm toán riêng');
