@@ -133,12 +133,12 @@ describe('runMeetingFollowupReply carries the clipped mark of a reply to the che
   // The facts hold the reply as the module cut it: the first characters only. The retraction that follows in the real mail is not in them.
   const CUT_TEXT = `${OK_LINE} ${'Cảm ơn anh đã gửi. '.repeat(100)}`.slice(0, FOLLOWUP_REPLY_MESSAGE_CHARS_MAX);
 
-  const answerFor = async (clipped: boolean) => {
+  const answerFor = async (clipped: boolean, withItem = true) => {
     const facts: FollowupReplyFacts = {
       meetingId: MEETING_ID,
       language: 'vi',
       inboxAccess: true,
-      items: [{ id: ITEM_ID, title: 'Gửi hợp đồng bản cuối', who: 'Lan', when: 'thứ Sáu' }],
+      items: withItem ? [{ id: ITEM_ID, title: 'Gửi hợp đồng bản cuối', who: 'Lan', when: 'thứ Sáu' }] : [],
       replies: [
         {
           id: MSG_ID,
@@ -184,5 +184,13 @@ describe('runMeetingFollowupReply carries the clipped mark of a reply to the che
     expect(cut.dropped).toBe(1);
     // The answer says how many replies were cut, so the panel can say a retraction after the cut is not seen (#7634).
     expect(cut.repliesClipped).toBe(1);
+  });
+
+  // The early "nothing to check" return (no action item to judge) still says a reply was read in part, so the panel does not hide it behind the empty answer.
+  it('keeps the clipped count on the nothing-to-check answer, and nothing when no reply was cut', async () => {
+    const cut = await answerFor(true, false);
+    expect(cut).toEqual({ state: 'none', errorCode: null, items: [], dropped: 0, repliesClipped: 1 });
+    const whole = await answerFor(false, false);
+    expect(whole).toEqual({ state: 'none', errorCode: null, items: [], dropped: 0 });
   });
 });

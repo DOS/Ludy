@@ -10,7 +10,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { AiActionButton } from './ai-action-button.tsx';
 import { conversationInboxInstalled } from './task-conversation-link.tsx';
 import { ErrorText } from './ui.tsx';
-import { useLocaleSetting } from '../i18n/provider.tsx';
+import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { formatDate } from '../lib/format.ts';
 import { useModulesVersion } from '../lib/org-modules.ts';
@@ -44,6 +44,7 @@ export function MeetingFollowupReplies({ meetingId }: { meetingId: string }) {
 // What the caps left out of the check (#7509, #7511, #7629): said with the results and also with "nothing to check", so a cap is never hidden behind the empty answer.
 function CutNotes({ answer }: { answer: FollowupReplyCheckAnswer }) {
   const t = useTranslations('meetings.followupReplies');
+  const f = useFormat();
   return (
     <>
       {answer.itemsCut !== undefined && (
@@ -63,7 +64,7 @@ function CutNotes({ answer }: { answer: FollowupReplyCheckAnswer }) {
       )}
       {answer.repliesClipped !== undefined && (
         <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-replies-clipped">
-          {t('vy.repliesClipped', { count: answer.repliesClipped, max: String(FOLLOWUP_REPLY_MESSAGE_CHARS_MAX) })}
+          {t('vy.repliesClipped', { count: answer.repliesClipped, max: f.number(FOLLOWUP_REPLY_MESSAGE_CHARS_MAX) })}
         </p>
       )}
     </>

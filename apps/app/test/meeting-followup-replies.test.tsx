@@ -9,7 +9,8 @@ import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FollowupReplies, FollowupReplyCheckAnswer, FollowupReplyStatus } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
-import { catalog } from '../src/i18n/runtime.ts';
+import { I18nProvider } from '../src/i18n/provider.tsx';
+import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 const modules = vi.hoisted(() => ({ installed: ['kernel', 'social'] as string[] }));
@@ -294,17 +295,28 @@ describe('MeetingFollowupReplies', () => {
       items: [{ itemId: '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a03', title: 'Confirm price appendix', status: 'no_word', quote: null, address: null, conversationId: null, repliedAt: null }],
       ...extra,
     });
-    const one = panel(ONE_REPLY, 'en', { ...status, vyAnswer: answer({ repliesClipped: 1 }) });
+    // Under the real provider, so the number is formatted for the locale ("1,500" in English, "1.500" in Vietnamese).
+    const panelIn = (locale: 'en' | 'vi', extra: { replyStatus: FollowupReplyStatus; vyAnswer: FollowupReplyCheckAnswer }) => {
+      setActiveLocale(locale);
+      return renderToStaticMarkup(
+        <QueryClientProvider client={client.current}>
+          <I18nProvider>
+            <FollowupRepliesPanel replies={ONE_REPLY} initialReplyStatus={extra.replyStatus} initialVyAnswer={extra.vyAnswer} />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    };
+    const one = panelIn('en', { ...status, vyAnswer: answer({ repliesClipped: 1 }) });
     expect(one).toContain('followup-replies-vy-replies-clipped');
-    expect(one).toContain('1 reply was read only to its first 1500 characters');
-    const many = panel(ONE_REPLY, 'en', { ...status, vyAnswer: answer({ repliesClipped: 3 }) });
-    expect(many).toContain('3 replies were read only to their first 1500 characters');
-    const vi = panel(ONE_REPLY, 'vi', { ...status, vyAnswer: answer({ repliesClipped: 2 }) });
-    expect(vi).toContain('2 thư chỉ được đọc 1500 ký tự đầu');
+    expect(one).toContain('1 reply was read only to its first 1,500 characters');
+    const many = panelIn('en', { ...status, vyAnswer: answer({ repliesClipped: 3 }) });
+    expect(many).toContain('3 replies were read only to their first 1,500 characters');
+    const vi = panelIn('vi', { ...status, vyAnswer: answer({ repliesClipped: 2 }) });
+    expect(vi).toContain('2 thư chỉ được đọc 1.500 ký tự đầu');
     expect(vi).not.toMatch(/[–—]/);
-    const none = panel(ONE_REPLY, 'en', { ...status, vyAnswer: { state: 'none', errorCode: null, items: [], dropped: 0, repliesClipped: 1 } });
+    const none = panelIn('en', { ...status, vyAnswer: { state: 'none', errorCode: null, items: [], dropped: 0, repliesClipped: 1 } });
     expect(none).toContain('followup-replies-vy-replies-clipped');
-    expect(panel(ONE_REPLY, 'en', { ...status, vyAnswer: answer({}) })).not.toContain('followup-replies-vy-replies-clipped');
+    expect(panelIn('en', { ...status, vyAnswer: answer({}) })).not.toContain('followup-replies-vy-replies-clipped');
   });
 
   // #7511: "nothing to check" must not hide that the caps left something out.
