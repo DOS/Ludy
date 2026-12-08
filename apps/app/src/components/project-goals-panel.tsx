@@ -5,14 +5,22 @@ import { Link } from '@tanstack/react-router';
 import { useId, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  PROJECT_GOAL_CHECKIN_NOTE_MAX,
   PROJECT_GOAL_CREATE_STATUSES,
   PROJECT_GOAL_DESCRIPTION_MAX,
+  PROJECT_GOAL_HEALTHS,
+  PROJECT_GOAL_MAX_ACTIVE_CHILDREN,
+  PROJECT_GOAL_METRIC_TYPES,
   PROJECT_GOAL_PROGRESS_MODES,
   PROJECT_GOAL_QUARTER_RE,
   PROJECT_GOAL_STATUSES,
   PROJECT_GOAL_TITLE_MAX,
+  PROJECT_GOAL_UNIT_MAX,
   type ProjectGoalAlignmentBadge,
+  type ProjectGoalCheckinItem,
+  type ProjectGoalHealth,
   type ProjectGoalLinkView,
+  type ProjectGoalMetricType,
   type ProjectGoalProgressMode,
   type ProjectGoalStatus,
   type ProjectGoalView,
@@ -55,6 +63,111 @@ function goalStatusVariant(status: ProjectGoalStatus): 'default' | 'secondary' |
     default:
       return 'secondary';
   }
+}
+
+function goalHealthVariant(health: ProjectGoalHealth): 'default' | 'secondary' | 'outline' | 'destructive' {
+  switch (health) {
+    case 'off_track':
+      return 'destructive';
+    case 'at_risk':
+      return 'outline';
+    default:
+      return 'secondary';
+  }
+}
+
+export function GoalHealthBadge({
+  health,
+  testId,
+}: {
+  health: ProjectGoalHealth;
+  testId?: string | undefined;
+}) {
+  const t = useTranslations('projects');
+  return (
+    <Badge
+      variant={goalHealthVariant(health)}
+      className={health === 'at_risk' ? 'border-destructive/50 text-foreground' : undefined}
+      data-testid={testId}
+    >
+      {t(`goals.healths.${health}`)}
+    </Badge>
+  );
+}
+
+export function GoalCheckinHistoryList({
+  checkins,
+  loading,
+}: {
+  checkins: readonly ProjectGoalCheckinItem[];
+  loading?: boolean | undefined;
+}) {
+  const t = useTranslations('projects');
+  const tc = useTranslations('common');
+  const f = useFormat();
+
+  if (loading) {
+    return <p className="text-xs text-muted-foreground">{tc('loading')}</p>;
+  }
+  if (checkins.length === 0) {
+    return (
+      <p className="text-xs text-muted-foreground" data-testid="project-goal-checkin-history-empty">
+        {t('goals.checkinHistoryEmpty')}
+      </p>
+    );
+  }
+  return (
+    <ul className="max-h-56 space-y-2 overflow-y-auto pr-1" data-testid="project-goal-checkin-history">
+      {checkins.map((item) => (
+        <li
+          key={item.id}
+          className="space-y-1 rounded-md border border-border bg-muted/20 px-2.5 py-2 text-xs"
+          data-testid={`project-goal-checkin-item-${item.id}`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <GoalHealthBadge health={item.health} />
+              {item.progressPct !== null && (
+                <span className="font-medium text-foreground tabular-nums">{item.progressPct}%</span>
+              )}
+              {item.currentValue !== null && (
+                <span className="text-muted-foreground tabular-nums">({item.currentValue})</span>
+              )}
+              {item.hasNote && (
+                <Badge variant="outline" className="px-1.5 py-0 text-[11px]">
+                  {t('goals.checkinHasNoteBadge')}
+                </Badge>
+              )}
+            </div>
+            <span className="text-muted-foreground tabular-nums">
+              {item.actorName ? `${item.actorName} · ` : ''}
+              {f.date(item.occurredAt)}
+            </span>
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function goalLinkDisplayLabel(link: ProjectGoalLinkView): string {
+  if (link.taskTitle) return `${link.projectName} · ${link.taskTitle}`;
+  if (link.milestoneName) return `${link.projectName} · ${link.milestoneName}`;
+  return link.projectName;
+}
+
+function formatGoalMetricSummary(
+  goal: Pick<ProjectGoalView, 'metricType' | 'currentValue' | 'targetValue' | 'unit'>,
+  f: ReturnType<typeof useFormat>,
+): string | null {
+  if (goal.targetValue === null) return null;
+  const current = goal.currentValue ?? '0';
+  if (goal.metricType === 'currency') {
+    const unitSuffix = goal.unit ? ` ${goal.unit}` : '';
+    return `${f.money(current)} / ${f.money(goal.targetValue)}${unitSuffix}`;
+  }
+  const unitSuffix = goal.unit ? ` ${goal.unit}` : goal.metricType === 'percent' ? '%' : '';
+  return `${current} / ${goal.targetValue}${unitSuffix}`;
 }
 
 function clampProgressPct(pctText: string): number {
@@ -183,10 +296,10 @@ export function ProjectGoalLinksBreakdown({
       <p className="text-xs font-medium text-muted-foreground">{t('goals.breakdownHeading')}</p>
       <ul className="space-y-2" aria-label={t('goals.breakdownHeading')}>
         {links.map((link) => {
-          const label = link.milestoneName ? `${link.projectName} · ${link.milestoneName}` : link.projectName;
+          const label = goalLinkDisplayLabel(link);
           const linkPct = clampProgressPct(link.progressPct);
           const countLabel =
-            progressMode === 'auto_milestones'
+            progressMode === 'auto_milestones' && link.taskId === null
               ? t('goals.progressMilestonesCount', {
                   done: String(link.doneCount),
                   total: String(link.totalCount),
@@ -385,10 +498,17 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingGoal, setEditingGoal] = useState<ProjectGoalView | null>(null);
+  const [parentObjectiveForDialog, setParentObjectiveForDialog] = useState<ProjectGoalView | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<ProjectGoalView | null>(null);
   const [linkingGoalId, setLinkingGoalId] = useState<string | null>(null);
   const [linkProjectId, setLinkProjectId] = useState('');
   const [linkMilestoneId, setLinkMilestoneId] = useState('');
+  const [linkTaskId, setLinkTaskId] = useState('');
+  const [checkinGoal, setCheckinGoal] = useState<ProjectGoalView | null>(null);
+  const [checkinHealth, setCheckinHealth] = useState<ProjectGoalHealth>('on_track');
+  const [checkinCurrentValue, setCheckinCurrentValue] = useState('');
+  const [checkinManualPct, setCheckinManualPct] = useState('');
+  const [checkinNote, setCheckinNote] = useState('');
 
   // Form state for create / edit dialog
   const titleInputId = useId();
@@ -396,19 +516,34 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
   const quarterInputId = useId();
   const targetDateInputId = useId();
   const statusSelectId = useId();
+  const healthSelectId = useId();
   const modeSelectId = useId();
+  const metricTypeSelectId = useId();
+  const targetValueInputId = useId();
+  const currentValueInputId = useId();
+  const unitInputId = useId();
   const manualPctInputId = useId();
   const hrObjSelectId = useId();
   const hrKrSelectId = useId();
   const linkProjectSelectId = useId();
   const linkMilestoneSelectId = useId();
+  const linkTaskSelectId = useId();
+  const checkinHealthId = useId();
+  const checkinCurrentValId = useId();
+  const checkinManualPctId = useId();
+  const checkinNoteId = useId();
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [quarter, setQuarter] = useState('');
   const [targetDate, setTargetDate] = useState('');
   const [status, setStatus] = useState<ProjectGoalStatus>('active');
+  const [health, setHealth] = useState<ProjectGoalHealth>('on_track');
   const [progressMode, setProgressMode] = useState<ProjectGoalProgressMode>('auto_tasks');
+  const [metricType, setMetricType] = useState<ProjectGoalMetricType>('percent');
+  const [targetValue, setTargetValue] = useState('');
+  const [currentValue, setCurrentValue] = useState('');
+  const [unit, setUnit] = useState('');
   const [manualProgressPct, setManualProgressPct] = useState('0');
   const [ownerUserId, setOwnerUserId] = useState('');
   const [hrOkrObjectiveId, setHrOkrObjectiveId] = useState('');
@@ -434,6 +569,14 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
   const milestonesForLinkQuery = useQuery({
     ...orpc.projects.milestones.list.queryOptions({ input: { projectId: linkProjectId, includeArchived: false } }),
     enabled: linkingGoalId !== null && Boolean(linkProjectId),
+  });
+  const boardForLinkQuery = useQuery({
+    ...orpc.projects.board.queryOptions({ input: { projectId: linkProjectId } }),
+    enabled: linkingGoalId !== null && Boolean(linkProjectId),
+  });
+  const checkinsQuery = useQuery({
+    ...orpc.projects.goal.checkins.queryOptions({ input: { goalId: checkinGoal?.id ?? '' } }),
+    enabled: checkinGoal !== null,
   });
 
   const data = goalsQuery.data;
@@ -486,6 +629,7 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
         setLinkingGoalId(null);
         setLinkProjectId('');
         setLinkMilestoneId('');
+        setLinkTaskId('');
         await invalidateGoalQueries();
       },
     }),
@@ -499,14 +643,30 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
     }),
   );
 
-  const openCreateDialog = () => {
+  const submitCheckin = useMutation(
+    orpc.projects.goal.checkin.mutationOptions({
+      onSuccess: async (res) => {
+        setCheckinGoal(res.goal);
+        setCheckinNote('');
+        await invalidateGoalQueries();
+      },
+    }),
+  );
+
+  const openCreateDialog = (parentObjective: ProjectGoalView | null = null) => {
     setEditingGoal(null);
+    setParentObjectiveForDialog(parentObjective);
     setTitle('');
     setDescription('');
-    setQuarter(currentCalendarQuarter());
-    setTargetDate('');
+    setQuarter(parentObjective?.quarter ?? currentCalendarQuarter());
+    setTargetDate(parentObjective?.targetDate ?? '');
     setStatus('active');
-    setProgressMode('auto_tasks');
+    setHealth('on_track');
+    setProgressMode(parentObjective ? 'metric' : 'auto_tasks');
+    setMetricType('number');
+    setTargetValue('');
+    setCurrentValue('');
+    setUnit('');
     setManualProgressPct('0');
     setOwnerUserId('');
     setHrOkrObjectiveId('');
@@ -516,19 +676,34 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
   };
 
   const openEditDialog = (goal: ProjectGoalView) => {
+    const parentObj = goal.parentGoalId ? (goals.find((g) => g.id === goal.parentGoalId) ?? null) : null;
     setEditingGoal(goal);
+    setParentObjectiveForDialog(parentObj);
     setTitle(goal.title);
     setDescription(goal.description ?? '');
     setQuarter(goal.quarter ?? '');
     setTargetDate(goal.targetDate ?? '');
     setStatus(goal.status);
+    setHealth(goal.health);
     setProgressMode(goal.progressMode);
+    setMetricType(goal.metricType);
+    setTargetValue(goal.targetValue ?? '');
+    setCurrentValue(goal.currentValue ?? '');
+    setUnit(goal.unit ?? '');
     setManualProgressPct(goal.manualProgressPct);
     setOwnerUserId(goal.ownerUserId ?? '');
     setHrOkrObjectiveId(goal.hrOkrObjectiveId ?? '');
     setHrOkrKeyResultId(goal.hrOkrKeyResultId ?? '');
     setFormValidationError(null);
     setDialogOpen(true);
+  };
+
+  const openCheckinDialog = (goal: ProjectGoalView) => {
+    setCheckinGoal(goal);
+    setCheckinHealth(goal.health);
+    setCheckinCurrentValue(goal.currentValue ?? '');
+    setCheckinManualPct(goal.manualProgressPct);
+    setCheckinNote('');
   };
 
   const handleSubmitGoal = (e: FormEvent<HTMLFormElement>) => {
@@ -548,6 +723,9 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
     const nextDesc = description.trim() || null;
     const nextTargetDate = targetDate.trim() || null;
     const nextOwner = ownerUserId || null;
+    const nextTargetVal = targetValue.trim() || null;
+    const nextCurrentVal = currentValue.trim() || null;
+    const nextUnit = unit.trim() || null;
 
     if (editingGoal) {
       const ownerChanged = editingGoal.canReassignOwner && nextOwner !== (editingGoal.ownerUserId ?? null);
@@ -568,7 +746,11 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
         quarter: nextQuarter,
         targetDate: nextTargetDate,
         status,
+        health,
         progressMode,
+        ...(progressMode === 'metric'
+          ? { metricType, targetValue: nextTargetVal, currentValue: nextCurrentVal, unit: nextUnit }
+          : {}),
         ...(progressMode === 'manual' ? { manualProgressPct: pct } : {}),
         ...(ownerChanged ? { ownerUserId: nextOwner } : {}),
         ...hrPatch,
@@ -579,12 +761,17 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
       const nextObjId = hrAvailable ? (hrOkrObjectiveId || null) : undefined;
       const nextKrId = hrAvailable ? (hrOkrObjectiveId ? (hrOkrKeyResultId || null) : null) : undefined;
       createGoal.mutate({
+        ...(parentObjectiveForDialog ? { parentGoalId: parentObjectiveForDialog.id } : {}),
         title: trimmedTitle,
         description: nextDesc,
         quarter: nextQuarter,
         targetDate: nextTargetDate,
         status: createStatus,
+        health,
         progressMode,
+        ...(progressMode === 'metric'
+          ? { metricType, targetValue: nextTargetVal, currentValue: nextCurrentVal, unit: nextUnit }
+          : {}),
         manualProgressPct: pct,
         ownerUserId: nextOwner,
         ...(nextObjId !== undefined ? { hrOkrObjectiveId: nextObjId } : {}),
@@ -592,6 +779,23 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
         idempotencyKey: crypto.randomUUID(),
       });
     }
+  };
+
+  const handleSubmitCheckin = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!checkinGoal) return;
+    submitCheckin.mutate({
+      goalId: checkinGoal.id,
+      health: checkinHealth,
+      note: checkinNote.trim() || null,
+      ...(checkinGoal.progressMode === 'metric'
+        ? { currentValue: checkinCurrentValue.trim() || null }
+        : {}),
+      ...(checkinGoal.progressMode === 'manual' && checkinManualPct.trim()
+        ? { manualProgressPct: checkinManualPct.trim() }
+        : {}),
+      idempotencyKey: crypto.randomUUID(),
+    });
   };
 
   if (goalsQuery.isLoading) {
@@ -620,7 +824,164 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
   const members = orgQuery.data?.members ?? [];
   const projectsForLink = (projectsListQuery.data?.projects ?? []).filter((p) => p.canManage && p.status !== 'archived');
   const milestonesForLink = milestonesForLinkQuery.data?.milestones ?? [];
+  const tasksForLink = (boardForLinkQuery.data?.tasks ?? []).filter((tk) => tk.status !== 'cancelled');
   const activeError = editingGoal ? updateGoal.error : createGoal.error;
+
+  const goalIdsInList = new Set(goals.map((g) => g.id));
+  const childrenByParent = new Map<string, ProjectGoalView[]>();
+  const topLevelGoals: ProjectGoalView[] = [];
+  for (const g of goals) {
+    if (g.parentGoalId !== null && goalIdsInList.has(g.parentGoalId)) {
+      const list = childrenByParent.get(g.parentGoalId) ?? [];
+      list.push(g);
+      childrenByParent.set(g.parentGoalId, list);
+    } else {
+      topLevelGoals.push(g);
+    }
+  }
+
+  const isDialogForKr = parentObjectiveForDialog !== null || editingGoal?.parentGoalId !== null;
+  const availableProgressModes = isDialogForKr
+    ? PROJECT_GOAL_PROGRESS_MODES.filter((m) => m !== 'auto_children')
+    : PROJECT_GOAL_PROGRESS_MODES;
+
+  const renderProgressMeta = (g: ProjectGoalView): string => {
+    if (g.progressMode === 'auto_tasks') {
+      return t('goals.progressTasksCount', {
+        done: String(g.visibleDoneCount),
+        total: String(g.visibleTotalCount),
+      });
+    }
+    if (g.progressMode === 'auto_milestones') {
+      return t('goals.progressMilestonesCount', {
+        done: String(g.visibleDoneCount),
+        total: String(g.visibleTotalCount),
+      });
+    }
+    if (g.progressMode === 'auto_children') {
+      return t('goals.progressChildrenCount', {
+        done: String(g.visibleDoneCount),
+        total: String(g.visibleTotalCount),
+      });
+    }
+    if (g.progressMode === 'metric') {
+      return formatGoalMetricSummary(g, f) ?? t('goals.progressModes.metric');
+    }
+    return t('goals.progressManualLabel');
+  };
+
+  const renderLinkForm = (goalId: string) => (
+    <form
+      className="space-y-2 rounded-lg border border-border bg-muted/25 p-2.5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!linkProjectId) return;
+        linkGoal.mutate({
+          goalId,
+          projectId: linkProjectId,
+          milestoneId: linkMilestoneId || null,
+          taskId: linkTaskId || null,
+          idempotencyKey: crypto.randomUUID(),
+        });
+      }}
+      data-testid={`project-goal-link-form-${goalId}`}
+    >
+      <div className="grid gap-2 sm:grid-cols-3">
+        <div className="space-y-1">
+          <Label htmlFor={linkProjectSelectId} className="text-xs">
+            {t('goals.linkProjectLabel')}
+          </Label>
+          <NativeSelect
+            id={linkProjectSelectId}
+            value={linkProjectId}
+            onChange={(e) => {
+              setLinkProjectId(e.target.value);
+              setLinkMilestoneId('');
+              setLinkTaskId('');
+            }}
+            className="min-h-11"
+            data-testid={`project-goal-link-project-${goalId}`}
+          >
+            <NativeSelectOption value="">{t('goals.linkProjectPlaceholder')}</NativeSelectOption>
+            {projectsForLink.map((p) => (
+              <NativeSelectOption key={p.id} value={p.id}>
+                {p.name}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+
+        <div className="space-y-1">
+          <Label htmlFor={linkMilestoneSelectId} className="text-xs">
+            {t('goals.linkMilestoneLabel')}
+          </Label>
+          <NativeSelect
+            id={linkMilestoneSelectId}
+            value={linkMilestoneId}
+            disabled={!linkProjectId}
+            onChange={(e) => {
+              setLinkMilestoneId(e.target.value);
+              if (e.target.value) setLinkTaskId('');
+            }}
+            className="min-h-11"
+            data-testid={`project-goal-link-milestone-${goalId}`}
+          >
+            <NativeSelectOption value="">{t('goals.linkMilestoneWholeProject')}</NativeSelectOption>
+            {milestonesForLink.map((ms) => (
+              <NativeSelectOption key={ms.id} value={ms.id}>
+                {ms.name}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+
+        <div className="space-y-1">
+          <Label htmlFor={linkTaskSelectId} className="text-xs">
+            {t('goals.linkTaskLabel')}
+          </Label>
+          <NativeSelect
+            id={linkTaskSelectId}
+            value={linkTaskId}
+            disabled={!linkProjectId}
+            onChange={(e) => {
+              setLinkTaskId(e.target.value);
+              if (e.target.value) setLinkMilestoneId('');
+            }}
+            className="min-h-11"
+            data-testid={`project-goal-link-task-${goalId}`}
+          >
+            <NativeSelectOption value="">{t('goals.linkTaskNone')}</NativeSelectOption>
+            {tasksForLink.map((tk) => (
+              <NativeSelectOption key={tk.id} value={tk.id}>
+                {tk.title}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+      </div>
+
+      <div className="flex justify-end gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="min-h-11"
+          onClick={() => setLinkingGoalId(null)}
+        >
+          {t('goals.cancelBtn')}
+        </Button>
+        <Button
+          type="submit"
+          size="sm"
+          className="min-h-11"
+          disabled={!linkProjectId || linkGoal.isPending}
+          data-testid={`project-goal-link-submit-${goalId}`}
+        >
+          {t('goals.linkSubmit')}
+        </Button>
+      </div>
+    </form>
+  );
 
   return (
     <div className="space-y-4" data-testid="project-goals-panel">
@@ -630,7 +991,7 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
           <p className="text-sm text-muted-foreground">{t('goals.panelSubtitle')}</p>
         </div>
         {canCreateGoals && (
-          <Button className="min-h-11" onClick={openCreateDialog} data-testid="project-goal-create-open">
+          <Button className="min-h-11" onClick={() => openCreateDialog(null)} data-testid="project-goal-create-open">
             <ProjectIcon name="plus" />
             {t('goals.newGoal')}
           </Button>
@@ -698,26 +1059,38 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
       {linkGoal.error ? <ErrorText>{errorMessage(linkGoal.error)}</ErrorText> : null}
       {unlinkGoal.error ? <ErrorText>{errorMessage(unlinkGoal.error)}</ErrorText> : null}
 
-      {goals.length === 0 ? (
+      {topLevelGoals.length === 0 ? (
         <div data-testid="project-goals-empty">
           <Empty title={t('goals.emptyTitle')} hint={t('goals.emptyHint')} />
         </div>
       ) : (
         <ul className="grid gap-4 md:grid-cols-2" aria-label={t('goals.panelTitle')}>
-          {goals.map((goal) => {
+          {topLevelGoals.map((goal) => {
             const pctValue = clampProgressPct(goal.computedProgressPct);
             const isLinkingThis = linkingGoalId === goal.id;
             const isExpanded = expandedGoalIds.has(goal.id);
+            const childKrs = childrenByParent.get(goal.id) ?? [];
+            const canAddKr =
+              goal.parentGoalId === null &&
+              canCreateGoals &&
+              goal.status !== 'archived' &&
+              goal.childGoalCount < PROJECT_GOAL_MAX_ACTIVE_CHILDREN;
             return (
               <li key={goal.id} data-testid={`project-goal-card-${goal.id}`}>
                 <Card className="h-full">
                   <CardHeader className="space-y-2 pb-3">
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <Badge variant={goalStatusVariant(goal.status)} data-testid={`project-goal-status-${goal.id}`}>
                             {t(`goals.statuses.${goal.status}`)}
                           </Badge>
+                          <GoalHealthBadge health={goal.health} testId={`project-goal-health-${goal.id}`} />
+                          {goal.staleCheckin && (
+                            <Badge variant="outline" className="border-destructive/50 text-destructive" data-testid={`project-goal-stale-${goal.id}`}>
+                              {t('goals.staleCheckinBadge')}
+                            </Badge>
+                          )}
                           {goal.quarter && (
                             <Badge variant="outline" data-testid={`project-goal-quarter-${goal.id}`}>
                               {goal.quarter}
@@ -733,6 +1106,17 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
                       </div>
                       {goal.canEdit && (
                         <div className="flex items-center gap-1">
+                          {goal.status !== 'archived' && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="min-h-11"
+                              onClick={() => openCheckinDialog(goal)}
+                              data-testid={`project-goal-checkin-open-${goal.id}`}
+                            >
+                              {t('goals.checkinBtn')}
+                            </Button>
+                          )}
                           <Button
                             variant="outline"
                             size="sm"
@@ -762,6 +1146,12 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
                     {goal.ownerName && (
                       <p className="text-xs text-muted-foreground">{t('goals.ownerName', { name: goal.ownerName })}</p>
                     )}
+                    {goal.lastCheckinAt && (
+                      <p className="text-xs text-muted-foreground" data-testid={`project-goal-last-checkin-${goal.id}`}>
+                        {t('goals.checkinLastLabel', { date: f.date(goal.lastCheckinAt) })}
+                        {goal.lastCheckinNote ? ` · ${goal.lastCheckinNote}` : ''}
+                      </p>
+                    )}
                   </CardHeader>
 
                   <CardContent className="space-y-3">
@@ -770,18 +1160,8 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
                         <span className="font-medium text-foreground tabular-nums" data-testid={`project-goal-pct-${goal.id}`}>
                           {t('goals.progressValue', { pct: goal.computedProgressPct })}
                         </span>
-                        <span className="text-muted-foreground tabular-nums">
-                          {goal.progressMode === 'auto_tasks'
-                            ? t('goals.progressTasksCount', {
-                                done: String(goal.visibleDoneCount),
-                                total: String(goal.visibleTotalCount),
-                              })
-                            : goal.progressMode === 'auto_milestones'
-                              ? t('goals.progressMilestonesCount', {
-                                  done: String(goal.visibleDoneCount),
-                                  total: String(goal.visibleTotalCount),
-                                })
-                              : t('goals.progressManualLabel')}
+                        <span className="text-muted-foreground tabular-nums" data-testid={`project-goal-meta-${goal.id}`}>
+                          {renderProgressMeta(goal)}
                         </span>
                       </div>
                       <div
@@ -816,6 +1196,189 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
                       </div>
                     )}
 
+                    {goal.parentGoalId === null && (
+                      <div
+                        className="space-y-2 border-t border-border pt-2.5"
+                        data-testid={`project-goal-krs-${goal.id}`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-muted-foreground">
+                            {t('goals.krHeading')} ({childKrs.length})
+                          </span>
+                          {canAddKr ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="min-h-11"
+                              onClick={() => openCreateDialog(goal)}
+                              data-testid={`project-goal-add-kr-${goal.id}`}
+                            >
+                              <ProjectIcon name="plus" />
+                              {t('goals.addKrBtn')}
+                            </Button>
+                          ) : goal.childGoalCount >= PROJECT_GOAL_MAX_ACTIVE_CHILDREN ? (
+                            <span className="text-xs text-muted-foreground">{t('goals.krLimitReached')}</span>
+                          ) : null}
+                        </div>
+
+                        {childKrs.length > 0 && (
+                          <ul className="space-y-2" aria-label={t('goals.krHeading')}>
+                            {childKrs.map((kr) => {
+                              const krPct = clampProgressPct(kr.computedProgressPct);
+                              const isLinkingKr = linkingGoalId === kr.id;
+                              return (
+                                <li
+                                  key={kr.id}
+                                  className="space-y-1.5 rounded-md border border-border/70 bg-muted/15 p-2.5"
+                                  data-testid={`project-goal-kr-row-${kr.id}`}
+                                >
+                                  <div className="flex flex-wrap items-start justify-between gap-2">
+                                    <div className="min-w-0 space-y-1">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="text-xs font-medium text-foreground break-words">
+                                          {kr.title}
+                                        </span>
+                                        <GoalHealthBadge health={kr.health} testId={`project-goal-health-${kr.id}`} />
+                                        {kr.staleCheckin && (
+                                          <Badge
+                                            variant="outline"
+                                            className="border-destructive/50 text-destructive"
+                                            data-testid={`project-goal-stale-${kr.id}`}
+                                          >
+                                            {t('goals.staleCheckinBadge')}
+                                          </Badge>
+                                        )}
+                                      </div>
+                                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground tabular-nums">
+                                        <span className="font-medium text-foreground" data-testid={`project-goal-pct-${kr.id}`}>
+                                          {t('goals.progressValue', { pct: kr.computedProgressPct })}
+                                        </span>
+                                        <span data-testid={`project-goal-meta-${kr.id}`}>{renderProgressMeta(kr)}</span>
+                                      </div>
+                                    </div>
+
+                                    <div className="flex flex-wrap items-center gap-1">
+                                      {kr.canEdit && kr.status !== 'archived' && (
+                                        <Button
+                                          type="button"
+                                          variant="outline"
+                                          size="sm"
+                                          className="min-h-11"
+                                          onClick={() => openCheckinDialog(kr)}
+                                          data-testid={`project-goal-checkin-open-${kr.id}`}
+                                        >
+                                          {t('goals.checkinBtn')}
+                                        </Button>
+                                      )}
+                                      {kr.status !== 'archived' && canCreateGoals && (
+                                        <Button
+                                          type="button"
+                                          variant="outline"
+                                          size="sm"
+                                          className="min-h-11"
+                                          onClick={() => {
+                                            setLinkingGoalId(isLinkingKr ? null : kr.id);
+                                            setLinkProjectId('');
+                                            setLinkMilestoneId('');
+                                            setLinkTaskId('');
+                                          }}
+                                          aria-label={`${t('goals.linkTrigger')} ${kr.title}`}
+                                          data-testid={`project-goal-link-toggle-${kr.id}`}
+                                        >
+                                          <ProjectIcon name="link" />
+                                        </Button>
+                                      )}
+                                      {kr.canEdit && (
+                                        <>
+                                          <Button
+                                            type="button"
+                                            variant="outline"
+                                            size="sm"
+                                            className="min-h-11"
+                                            onClick={() => openEditDialog(kr)}
+                                            aria-label={`${t('goals.editKrTitle')} ${kr.title}`}
+                                            data-testid={`project-goal-edit-${kr.id}`}
+                                          >
+                                            <ProjectIcon name="edit" />
+                                          </Button>
+                                          <Button
+                                            type="button"
+                                            variant="outline"
+                                            size="sm"
+                                            className="min-h-11 text-destructive"
+                                            onClick={() => setConfirmDelete(kr)}
+                                            aria-label={`${t('goals.deleteBtn')} ${kr.title}`}
+                                            data-testid={`project-goal-delete-${kr.id}`}
+                                          >
+                                            <ProjectIcon name="trash" />
+                                          </Button>
+                                        </>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <div
+                                    role="progressbar"
+                                    aria-valuenow={krPct}
+                                    aria-valuemin={0}
+                                    aria-valuemax={100}
+                                    aria-label={kr.title}
+                                    className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+                                  >
+                                    <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${krPct}%` }} />
+                                  </div>
+
+                                  {kr.links.length > 0 && (
+                                    <ul className="flex flex-wrap gap-1" aria-label={t('goals.linksHeading')}>
+                                      {kr.links.map((link) => {
+                                        const label = goalLinkDisplayLabel(link);
+                                        return (
+                                          <li key={link.id}>
+                                            <Badge
+                                              variant="secondary"
+                                              className="h-auto min-h-11 gap-1.5 py-1 pr-1 md:min-h-6 md:py-0.5"
+                                              data-testid={`project-goal-link-chip-${link.id}`}
+                                            >
+                                              {orgSlug ? (
+                                                <Link
+                                                  to="/o/$slug/projects/$id"
+                                                  params={{ slug: orgSlug, id: link.projectId }}
+                                                  className="inline-flex max-md:min-h-11 items-center rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                                                >
+                                                  {label}
+                                                </Link>
+                                              ) : (
+                                                <span>{label}</span>
+                                              )}
+                                              {link.canUnlink && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => unlinkGoal.mutate({ linkId: link.id, idempotencyKey: crypto.randomUUID() })}
+                                                  disabled={unlinkGoal.isPending}
+                                                  aria-label={t('goals.unlinkBtn', { name: label })}
+                                                  className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6 md:min-w-6"
+                                                  data-testid={`project-goal-unlink-${link.id}`}
+                                                >
+                                                  <ProjectIcon name="remove" className="size-3" />
+                                                </button>
+                                              )}
+                                            </Badge>
+                                          </li>
+                                        );
+                                      })}
+                                    </ul>
+                                  )}
+
+                                  {isLinkingKr && renderLinkForm(kr.id)}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
+                      </div>
+                    )}
+
                     <div className="space-y-2 border-t border-border pt-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-medium text-muted-foreground">{t('goals.linksHeading')}</span>
@@ -828,6 +1391,7 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
                               setLinkingGoalId(isLinkingThis ? null : goal.id);
                               setLinkProjectId('');
                               setLinkMilestoneId('');
+                              setLinkTaskId('');
                             }}
                             data-testid={`project-goal-link-toggle-${goal.id}`}
                           >
@@ -843,9 +1407,7 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
                         <>
                           <ul className="flex flex-wrap gap-1.5" aria-label={t('goals.linksHeading')}>
                             {goal.links.map((link) => {
-                              const label = link.milestoneName
-                                ? `${link.projectName} · ${link.milestoneName}`
-                                : link.projectName;
+                              const label = goalLinkDisplayLabel(link);
                               return (
                                 <li key={link.id}>
                                   <Badge
@@ -916,89 +1478,7 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
                         </>
                       )}
 
-                      {isLinkingThis && (
-                        <form
-                          className="space-y-2 rounded-lg border border-border bg-muted/25 p-2.5"
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            if (!linkProjectId) return;
-                            linkGoal.mutate({
-                              goalId: goal.id,
-                              projectId: linkProjectId,
-                              milestoneId: linkMilestoneId || null,
-                              idempotencyKey: crypto.randomUUID(),
-                            });
-                          }}
-                          data-testid={`project-goal-link-form-${goal.id}`}
-                        >
-                          <div className="grid gap-2 sm:grid-cols-2">
-                            <div className="space-y-1">
-                              <Label htmlFor={linkProjectSelectId} className="text-xs">
-                                {t('goals.linkProjectLabel')}
-                              </Label>
-                              <NativeSelect
-                                id={linkProjectSelectId}
-                                value={linkProjectId}
-                                onChange={(e) => {
-                                  setLinkProjectId(e.target.value);
-                                  setLinkMilestoneId('');
-                                }}
-                                className="min-h-11"
-                                data-testid={`project-goal-link-project-${goal.id}`}
-                              >
-                                <NativeSelectOption value="">{t('goals.linkProjectPlaceholder')}</NativeSelectOption>
-                                {projectsForLink.map((p) => (
-                                  <NativeSelectOption key={p.id} value={p.id}>
-                                    {p.name}
-                                  </NativeSelectOption>
-                                ))}
-                              </NativeSelect>
-                            </div>
-
-                            <div className="space-y-1">
-                              <Label htmlFor={linkMilestoneSelectId} className="text-xs">
-                                {t('goals.linkMilestoneLabel')}
-                              </Label>
-                              <NativeSelect
-                                id={linkMilestoneSelectId}
-                                value={linkMilestoneId}
-                                disabled={!linkProjectId}
-                                onChange={(e) => setLinkMilestoneId(e.target.value)}
-                                className="min-h-11"
-                                data-testid={`project-goal-link-milestone-${goal.id}`}
-                              >
-                                <NativeSelectOption value="">{t('goals.linkMilestoneWholeProject')}</NativeSelectOption>
-                                {milestonesForLink.map((ms) => (
-                                  <NativeSelectOption key={ms.id} value={ms.id}>
-                                    {ms.name}
-                                  </NativeSelectOption>
-                                ))}
-                              </NativeSelect>
-                            </div>
-                          </div>
-
-                          <div className="flex justify-end gap-2">
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              className="min-h-11"
-                              onClick={() => setLinkingGoalId(null)}
-                            >
-                              {t('goals.cancelBtn')}
-                            </Button>
-                            <Button
-                              type="submit"
-                              size="sm"
-                              className="min-h-11"
-                              disabled={!linkProjectId || linkGoal.isPending}
-                              data-testid={`project-goal-link-submit-${goal.id}`}
-                            >
-                              {t('goals.linkSubmit')}
-                            </Button>
-                          </div>
-                        </form>
-                      )}
+                      {isLinkingThis && renderLinkForm(goal.id)}
                     </div>
                   </CardContent>
                 </Card>
@@ -1011,8 +1491,16 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent closeLabel={tc('close')} className="sm:max-w-lg" data-testid="project-goal-dialog">
           <DialogHeader>
-            <DialogTitle>{editingGoal ? t('goals.editGoal') : t('goals.newGoal')}</DialogTitle>
-            <DialogDescription>{t('goals.panelSubtitle')}</DialogDescription>
+            <DialogTitle>
+              {editingGoal
+                ? (isDialogForKr ? t('goals.editKrTitle') : t('goals.editGoal'))
+                : (isDialogForKr ? t('goals.newKrTitle') : t('goals.newGoal'))}
+            </DialogTitle>
+            <DialogDescription>
+              {parentObjectiveForDialog
+                ? t('goals.krParentContext', { title: parentObjectiveForDialog.title })
+                : t('goals.panelSubtitle')}
+            </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSubmitGoal} className="space-y-3">
             <div className="space-y-1">
@@ -1065,7 +1553,7 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
               </div>
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid gap-3 sm:grid-cols-3">
               <div className="space-y-1">
                 <Label htmlFor={statusSelectId}>{t('goals.statusLabel')}</Label>
                 <NativeSelect
@@ -1084,6 +1572,23 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
               </div>
 
               <div className="space-y-1">
+                <Label htmlFor={healthSelectId}>{t('goals.healthLabel')}</Label>
+                <NativeSelect
+                  id={healthSelectId}
+                  value={health}
+                  onChange={(e) => setHealth(e.target.value as ProjectGoalHealth)}
+                  className="min-h-11"
+                  data-testid="project-goal-health-select"
+                >
+                  {PROJECT_GOAL_HEALTHS.map((h) => (
+                    <NativeSelectOption key={h} value={h}>
+                      {t(`goals.healths.${h}`)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+
+              <div className="space-y-1">
                 <Label htmlFor={modeSelectId}>{t('goals.progressModeLabel')}</Label>
                 <NativeSelect
                   id={modeSelectId}
@@ -1092,7 +1597,7 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
                   className="min-h-11"
                   data-testid="project-goal-progress-mode-select"
                 >
-                  {PROJECT_GOAL_PROGRESS_MODES.map((m) => (
+                  {availableProgressModes.map((m) => (
                     <NativeSelectOption key={m} value={m}>
                       {t(`goals.progressModes.${m}`)}
                     </NativeSelectOption>
@@ -1100,6 +1605,66 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
                 </NativeSelect>
               </div>
             </div>
+
+            {progressMode === 'metric' && (
+              <div className="grid gap-3 rounded-lg border border-border bg-muted/20 p-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label htmlFor={metricTypeSelectId}>{t('goals.metricTypeLabel')}</Label>
+                  <NativeSelect
+                    id={metricTypeSelectId}
+                    value={metricType}
+                    onChange={(e) => setMetricType(e.target.value as ProjectGoalMetricType)}
+                    className="min-h-11"
+                    data-testid="project-goal-metric-type-select"
+                  >
+                    {PROJECT_GOAL_METRIC_TYPES.map((mt) => (
+                      <NativeSelectOption key={mt} value={mt}>
+                        {t(`goals.metricTypes.${mt}`)}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+
+                <div className="space-y-1">
+                  <Label htmlFor={unitInputId}>{t('goals.metricUnitLabel')}</Label>
+                  <Input
+                    id={unitInputId}
+                    maxLength={PROJECT_GOAL_UNIT_MAX}
+                    value={unit}
+                    onChange={(e) => setUnit(e.target.value)}
+                    placeholder={t('goals.metricUnitPlaceholder')}
+                    className="min-h-11"
+                    data-testid="project-goal-unit-input"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <Label htmlFor={targetValueInputId}>{t('goals.metricTargetLabel')}</Label>
+                  <Input
+                    id={targetValueInputId}
+                    type="number"
+                    step="0.0001"
+                    value={targetValue}
+                    onChange={(e) => setTargetValue(e.target.value)}
+                    className="min-h-11 tabular-nums"
+                    data-testid="project-goal-target-value-input"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <Label htmlFor={currentValueInputId}>{t('goals.metricCurrentLabel')}</Label>
+                  <Input
+                    id={currentValueInputId}
+                    type="number"
+                    step="0.0001"
+                    value={currentValue}
+                    onChange={(e) => setCurrentValue(e.target.value)}
+                    className="min-h-11 tabular-nums"
+                    data-testid="project-goal-current-value-input"
+                  />
+                </div>
+              </div>
+            )}
 
             {progressMode === 'manual' && (
               <div className="space-y-1">
@@ -1211,6 +1776,129 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={checkinGoal !== null}
+        onOpenChange={(next) => {
+          if (!next) setCheckinGoal(null);
+        }}
+      >
+        <DialogContent closeLabel={tc('close')} className="sm:max-w-lg" data-testid="project-goal-checkin-dialog">
+          <DialogHeader>
+            <DialogTitle>{t('goals.checkinDialogTitle')}</DialogTitle>
+            <DialogDescription>
+              {checkinGoal ? `${checkinGoal.title} · ${t('goals.checkinDialogDesc')}` : t('goals.checkinDialogDesc')}
+            </DialogDescription>
+          </DialogHeader>
+          {checkinGoal && (
+            <div className="space-y-4">
+              <form onSubmit={handleSubmitCheckin} className="space-y-3">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <Label htmlFor={checkinHealthId}>{t('goals.healthLabel')}</Label>
+                    <NativeSelect
+                      id={checkinHealthId}
+                      value={checkinHealth}
+                      onChange={(e) => setCheckinHealth(e.target.value as ProjectGoalHealth)}
+                      className="min-h-11"
+                      data-testid="project-goal-checkin-health"
+                    >
+                      {PROJECT_GOAL_HEALTHS.map((h) => (
+                        <NativeSelectOption key={h} value={h}>
+                          {t(`goals.healths.${h}`)}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </div>
+
+                  {checkinGoal.progressMode === 'metric' && (
+                    <div className="space-y-1">
+                      <Label htmlFor={checkinCurrentValId}>{t('goals.metricCurrentLabel')}</Label>
+                      <Input
+                        id={checkinCurrentValId}
+                        type="number"
+                        step="0.0001"
+                        value={checkinCurrentValue}
+                        onChange={(e) => setCheckinCurrentValue(e.target.value)}
+                        className="min-h-11 tabular-nums"
+                        data-testid="project-goal-checkin-current-value"
+                      />
+                    </div>
+                  )}
+
+                  {checkinGoal.progressMode === 'manual' && (
+                    <div className="space-y-1">
+                      <Label htmlFor={checkinManualPctId}>{t('goals.manualPctLabel')}</Label>
+                      <Input
+                        id={checkinManualPctId}
+                        type="number"
+                        min={0}
+                        max={100}
+                        step="0.01"
+                        value={checkinManualPct}
+                        onChange={(e) => setCheckinManualPct(e.target.value)}
+                        className="min-h-11 tabular-nums"
+                        data-testid="project-goal-checkin-manual-pct"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-1">
+                  <Label htmlFor={checkinNoteId}>{t('goals.checkinNoteLabel')}</Label>
+                  <Textarea
+                    id={checkinNoteId}
+                    rows={3}
+                    maxLength={PROJECT_GOAL_CHECKIN_NOTE_MAX}
+                    value={checkinNote}
+                    onChange={(e) => setCheckinNote(e.target.value)}
+                    placeholder={t('goals.checkinNotePlaceholder')}
+                    data-testid="project-goal-checkin-note"
+                  />
+                </div>
+
+                {submitCheckin.error && <ErrorText>{errorMessage(submitCheckin.error)}</ErrorText>}
+
+                <DialogFooter>
+                  <Button type="button" variant="outline" className="min-h-11" onClick={() => setCheckinGoal(null)}>
+                    {t('goals.cancelBtn')}
+                  </Button>
+                  <Button
+                    type="submit"
+                    className="min-h-11"
+                    disabled={submitCheckin.isPending}
+                    data-testid="project-goal-checkin-submit"
+                  >
+                    {t('goals.checkinSubmit')}
+                  </Button>
+                </DialogFooter>
+              </form>
+
+              {checkinGoal.lastCheckinNote && (
+                <div
+                  className="space-y-1 rounded-md border border-border bg-muted/20 p-2.5 text-xs"
+                  data-testid="project-goal-checkin-latest-note"
+                >
+                  <p className="font-medium text-muted-foreground">{t('goals.checkinLatestNoteLabel')}</p>
+                  <p className="whitespace-pre-wrap text-foreground">{checkinGoal.lastCheckinNote}</p>
+                </div>
+              )}
+
+              <div className="space-y-2 border-t border-border pt-3">
+                <p className="text-xs font-medium text-muted-foreground">{t('goals.checkinHistoryHeading')}</p>
+                {checkinsQuery.error ? (
+                  <ErrorText>{errorMessage(checkinsQuery.error)}</ErrorText>
+                ) : (
+                  <GoalCheckinHistoryList
+                    checkins={checkinsQuery.data?.checkins ?? []}
+                    loading={checkinsQuery.isLoading}
+                  />
+                )}
+              </div>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
 
