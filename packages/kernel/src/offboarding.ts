@@ -165,6 +165,10 @@ export const EXPORT_TABLES = {
   // The last column check per unrecognised order report: the preview of parsed lines is personal data kept seven days at most and a cache of the file, so it stays out (#4036).
   'finance.marketplace_column_check': { from: 'ludy_finance.marketplace_column_check', omit: ['preview'] },
   'finance.marketplace_party': { from: 'ludy_finance.marketplace_party', omit: [] },
+  // Marketplace stock write-back mappings and push batches (#7360, Build 14e-1): ids, SKU codes, quantities, and fixed status/error codes only.
+  'finance.marketplace_stock_listing': { from: 'ludy_finance.marketplace_stock_listing', omit: [] },
+  'finance.marketplace_stock_push_batch': { from: 'ludy_finance.marketplace_stock_push_batch', omit: [] },
+  'finance.marketplace_stock_push_item': { from: 'ludy_finance.marketplace_stock_push_item', omit: [] },
   'finance.stock_item': { from: 'ludy_finance.stock_item', omit: [] },
   'finance.stock_lot': { from: 'ludy_finance.stock_lot', omit: [] },
   'finance.stock_alias': { from: 'ludy_finance.stock_alias', omit: [] },
