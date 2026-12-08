@@ -231,9 +231,10 @@ suite('the recorder\'s Vy procedure route and save (#5888)', () => {
     expect(logged.join('\n')).not.toContain('evil@example.com');
   });
 
-  it('says "no proposal" for an unusable, empty or refused answer, with no run id, and names a model failure and a timeout by a fixed code', async () => {
+  it('says "no proposal" for an empty or refused answer, and names an unreadable answer, a model failure and a timeout by a fixed code, all with no run id', async () => {
     const meetingId = await seedMeeting('recorder');
-    expect(await ask('recorder', meetingId, { model: model('not json at all') })).toEqual({ runId: null, proposal: null, reason: 'empty', errorCode: null, dropped: 0 });
+    // An answer that cannot be read at all is a failure of the run with its own code, not "no procedure" (#7383); the failed run is stored.
+    expect(await ask('recorder', meetingId, { model: model('not json at all') })).toEqual({ runId: null, proposal: null, reason: 'failed', errorCode: 'PROCEDURE_UNPARSABLE', dropped: 0 });
     expect(await ask('recorder', meetingId, { model: model(JSON.stringify({ title: '', steps: [] })) })).toEqual({ runId: null, proposal: null, reason: 'empty', errorCode: null, dropped: 0 });
     // Only a step resting on a line that does not exist: every step is refused.
     expect(await ask('recorder', meetingId, { model: model(JSON.stringify({ title: 'Quy trình', steps: [step('Một bước.', [999])] })) })).toEqual({ runId: null, proposal: null, reason: 'refused', errorCode: null, dropped: 1 });
