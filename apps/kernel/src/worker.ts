@@ -5233,6 +5233,51 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     projectId: row.payload.projectId,
                     cycleId: row.payload.cycleId,
                   };
+                } else if (
+                  row.type === 'projects.cycle.started' &&
+                  typeof row.payload.projectId === 'string' &&
+                  typeof row.payload.cycleId === 'string'
+                ) {
+                  dispatchJob = {
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    triggerEvent: 'cycle.started',
+                    projectId: row.payload.projectId,
+                    cycleId: row.payload.cycleId,
+                  };
+                } else if (
+                  row.type === 'projects.milestone.updated' &&
+                  row.payload.status === 'completed' &&
+                  row.payload.previousStatus !== 'completed' &&
+                  typeof row.payload.projectId === 'string' &&
+                  typeof row.payload.milestoneId === 'string'
+                ) {
+                  dispatchJob = {
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    triggerEvent: 'milestone.completed',
+                    projectId: row.payload.projectId,
+                    milestoneId: row.payload.milestoneId,
+                  };
+                } else if (
+                  row.type === 'projects.goal.health_changed' &&
+                  typeof row.payload.goalId === 'string' &&
+                  (row.payload.health === 'on_track' ||
+                    row.payload.health === 'at_risk' ||
+                    row.payload.health === 'off_track') &&
+                  Array.isArray(row.payload.projectIds)
+                ) {
+                  const linkedProjectIds = row.payload.projectIds.filter((id): id is string => typeof id === 'string');
+                  if (linkedProjectIds.length > 0) {
+                    dispatchJob = {
+                      orgId: row.org_id,
+                      eventId: row.event_id,
+                      triggerEvent: 'goal.health_changed',
+                      goalId: row.payload.goalId,
+                      goalHealth: row.payload.health,
+                      projectIds: linkedProjectIds,
+                    };
+                  }
                 } else if (row.type === MINUTES_PUBLISHED_EVENT && typeof row.payload.meetingId === 'string') {
                   // The minutes of an org-visible meeting were published (#7090): the event carries the meeting's id and the instant, no word of the minutes. The rules it may start are found when the job runs.
                   dispatchJob = {

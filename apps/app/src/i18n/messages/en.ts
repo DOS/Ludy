@@ -21491,6 +21491,7 @@ export const en = {
         removeConditionAria: 'Remove condition {index}',
         conditionAndBadge: 'AND',
         meetingNoConditions: 'A rule that starts from a meeting has no conditions: it runs for the meeting itself, and only for a meeting the person who made the rule can read.',
+        projectLevelNoConditions: 'Project-level triggers (cycle started, milestone completed) run directly without task filter conditions.',
         actionTaskTitleLabel: 'Task title',
         actionTaskTitlePlaceholder: 'For example: Follow up on the minutes',
         actionTaskColumnDefault: 'First column',
@@ -21554,6 +21555,9 @@ export const en = {
         task_overdue: 'Task overdue',
         meeting_minutes_published: 'Meeting minutes published',
         meeting_action_item_overdue: 'Meeting action item overdue',
+        goal_health_changed: 'Goal health changed',
+        cycle_started: 'Cycle started',
+        milestone_completed: 'Milestone completed',
       },
       conditionFields: {
         status: 'Status',
@@ -21565,7 +21569,13 @@ export const en = {
         milestone_id: 'Milestone',
         issue_type: 'Issue type',
         overdue_days: 'Overdue days',
+        goal_health: 'Goal health',
         custom_field: 'Custom field',
+      },
+      goalHealth: {
+        on_track: 'On track',
+        at_risk: 'At risk',
+        off_track: 'Off track',
       },
       conditionOps: {
         eq: 'Equals',

@@ -5,6 +5,7 @@ import {
   PROJECT_AUTOMATION_SUBTASKS_MAX,
   PROJECT_AUTOMATION_VY_ACTION_TYPES,
   isProjectAutomationMeetingTrigger,
+  isProjectAutomationProjectLevelTrigger,
   normalizeSafeHttpsAutomationUrl,
   type ProjectAutomationAction,
   type ProjectAutomationCondition,
@@ -27,7 +28,10 @@ export type StarterTemplateId =
   | 'overdue_escalate'
   | 'triage_vy_suggest'
   | 'urgent_bug_alert'
-  | 'cycle_release_notes';
+  | 'cycle_release_notes'
+  | 'goal_at_risk_alert'
+  | 'cycle_started_kickoff'
+  | 'milestone_completed_notify';
 
 export interface ProjectAutomationStarterTemplate {
   readonly id: StarterTemplateId;
@@ -171,6 +175,45 @@ export const PROJECT_AUTOMATION_STARTER_TEMPLATES: readonly ProjectAutomationSta
       en: 'When a cycle completes, queue a @Vy release notes draft for human review.',
     },
   },
+  {
+    id: 'goal_at_risk_alert',
+    triggerEvent: 'goal.health_changed',
+    tier: 1,
+    name: {
+      vi: 'Cảnh báo khi mục tiêu có nguy cơ hoặc chậm tiến độ',
+      en: 'Alert owner when a goal is at risk or off track',
+    },
+    description: {
+      vi: 'Thông báo ngay cho chủ dự án khi trạng thái mục tiêu liên kết chuyển sang Có nguy cơ hoặc Chậm tiến độ.',
+      en: 'Notify the project owner as soon as a linked goal moves to At risk or Off track.',
+    },
+  },
+  {
+    id: 'cycle_started_kickoff',
+    triggerEvent: 'cycle.started',
+    tier: 1,
+    name: {
+      vi: 'Tạo việc khởi động khi bắt đầu chu kỳ mới',
+      en: 'Create kickoff task when a cycle starts',
+    },
+    description: {
+      vi: 'Khi bắt đầu chu kỳ làm việc mới, tự động tạo công việc rà soát phạm vi và báo cho chủ dự án.',
+      en: 'When a new cycle starts, automatically create a kickoff review task and notify the project owner.',
+    },
+  },
+  {
+    id: 'milestone_completed_notify',
+    triggerEvent: 'milestone.completed',
+    tier: 1,
+    name: {
+      vi: 'Thông báo chủ dự án khi hoàn thành cột mốc',
+      en: 'Notify owner when a milestone is completed',
+    },
+    description: {
+      vi: 'Khi một cột mốc dự án chuyển sang Hoàn thành, gửi thông báo ngay cho chủ dự án để nghiệm thu.',
+      en: 'When a project milestone is completed, notify the project owner immediately for sign-off.',
+    },
+  },
 ] as const;
 
 function findUrgentLabelId(labels: readonly ProjectLabel[] | undefined): string | null {
@@ -255,6 +298,31 @@ export function buildStarterRuleInput(
         conditions: [],
         actions: [{ type: 'vy_draft_release_notes' }],
       };
+    case 'goal_at_risk_alert':
+      return {
+        ...base,
+        conditions: [{ field: 'goal_health', op: 'in', value: ['at_risk', 'off_track'] }],
+        actions: [{ type: 'notify_member', target: 'project_owner' }],
+      };
+    case 'cycle_started_kickoff':
+      return {
+        ...base,
+        conditions: [],
+        actions: [
+          {
+            type: 'create_task',
+            title: locale === 'en' ? 'Cycle kickoff review & scope check' : 'Họp khởi động chu kỳ và rà soát phạm vi',
+            priority: 'medium',
+          },
+          { type: 'notify_member', target: 'project_owner' },
+        ],
+      };
+    case 'milestone_completed_notify':
+      return {
+        ...base,
+        conditions: [],
+        actions: [{ type: 'notify_member', target: 'project_owner' }],
+      };
   }
 }
 
@@ -304,10 +372,21 @@ export const OVERDUE_DAYS_CONDITION_OPS: readonly ProjectAutomationConditionOp[]
   'is_empty',
 ];
 
+export const GOAL_HEALTH_CONDITION_OPS: readonly ProjectAutomationConditionOp[] = [
+  'eq',
+  'neq',
+  'in',
+  'not_in',
+  'is_set',
+  'is_empty',
+];
+
 export function conditionOpsForField(
   field: ProjectAutomationConditionField | '',
 ): readonly ProjectAutomationConditionOp[] {
-  return field === 'overdue_days' ? OVERDUE_DAYS_CONDITION_OPS : ALL_CONDITION_OPS;
+  if (field === 'overdue_days') return OVERDUE_DAYS_CONDITION_OPS;
+  if (field === 'goal_health') return GOAL_HEALTH_CONDITION_OPS;
+  return ALL_CONDITION_OPS;
 }
 
 export function draftRowToCondition(row: ConditionDraftRow): ProjectAutomationCondition | null {
@@ -378,7 +457,14 @@ export function createDefaultActionDraftRow(id: string, defaults: ActionDraftDef
 // A rule that starts from a meeting runs only these actions (#7090). wake_mcp_agent is allowed by the contract but skipped at run time for a meeting event, so the builder does not offer it.
 export const MEETING_ACTION_TYPE_OPTIONS: readonly BuilderActionType[] = ['create_task', 'notify_member', 'emit_webhook'];
 
-// The first action row a rule of this trigger starts with: a meeting rule starts with a task (no priority until a person picks one), every other rule with the usual default.
+// Project-level triggers (goal.health_changed, cycle.started, milestone.completed) have no source task, so only project-level deterministic actions are offered in the builder (#7479).
+export const PROJECT_LEVEL_ACTION_TYPE_OPTIONS: readonly BuilderActionType[] = [
+  'notify_member',
+  'create_task',
+  'emit_webhook',
+];
+
+// The first action row a rule of this trigger starts with: a meeting rule starts with a task (no priority until a person picks one), a project-level rule starts with notify_member, every other rule with the usual default.
 export function createDefaultActionDraftRowFor(
   trigger: string,
   id: string,
@@ -386,7 +472,13 @@ export function createDefaultActionDraftRowFor(
 ): ActionDraftRow {
   const base = createDefaultActionDraftRow(id, defaults);
   // No assignee: a task made by a rule is assigned only when a person picks someone, and the person must hold a position (the engine refuses one without).
-  return isProjectAutomationMeetingTrigger(trigger) ? { ...base, type: 'create_task', priority: 'none', userId: '' } : base;
+  if (isProjectAutomationMeetingTrigger(trigger)) {
+    return { ...base, type: 'create_task', priority: 'none', userId: '' };
+  }
+  if (isProjectAutomationProjectLevelTrigger(trigger)) {
+    return { ...base, type: 'notify_member', notifyTarget: 'project_owner', priority: 'none', userId: '' };
+  }
+  return base;
 }
 
 // What changes on a row when its action type changes. A create_task row starts with no priority and no assignee, so a member that another type defaulted to is never kept silently; a type that
@@ -415,7 +507,12 @@ export function actionRowsForTrigger(
   makeDefault: () => ActionDraftRow,
 ): ActionDraftRow[] {
   const meeting = isProjectAutomationMeetingTrigger(trigger);
-  const kept = meeting ? rows.filter((row) => MEETING_ACTION_TYPE_OPTIONS.includes(row.type)) : [...rows];
+  const projectLevel = isProjectAutomationProjectLevelTrigger(trigger);
+  const kept = meeting
+    ? rows.filter((row) => MEETING_ACTION_TYPE_OPTIONS.includes(row.type))
+    : projectLevel
+      ? rows.filter((row) => PROJECT_LEVEL_ACTION_TYPE_OPTIONS.includes(row.type))
+      : [...rows];
   return kept.length > 0 ? kept : [makeDefault()];
 }
 

@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import { notifyMembers } from '@ludy/kernel';
 import {
+  PROJECT_AUTOMATION_GOAL_HEALTH_VALUES,
   PROJECT_AUTOMATION_PROPOSALS_LIST_DEFAULT,
   PROJECT_AUTOMATION_RECOMMENDATIONS_MAX,
   PROJECT_AUTOMATION_RECURSION_DEPTH_MAX,
@@ -24,7 +25,9 @@ import {
   normalizeSafeHttpsAutomationUrl,
   tableWrite,
   isProjectAutomationMeetingTrigger,
+  isProjectAutomationProjectLevelTrigger,
   projectAutomationMeetingRuleProblem,
+  projectAutomationProjectLevelRuleProblem,
   zProjectAutomationDispatchInput,
   zProjectAutomationDraftRuleInput,
   zProjectAutomationProposalApproveResult,
@@ -50,6 +53,7 @@ import {
   type ProjectAutomationAction,
   type ProjectAutomationCondition,
   type ProjectAutomationDispatchResult,
+  type ProjectAutomationGoalHealthValue,
   type ProjectAutomationPendingWake,
   type ProjectAutomationPendingWebhook,
   type ProjectAutomationProposalActionType,
@@ -670,15 +674,20 @@ function evaluateRuleConditions(
   fieldValues: ReadonlyMap<string, CustomFieldValueRow>,
   overdueDays: number | undefined,
   now: Date,
+  goalHealth?: ProjectAutomationGoalHealthValue | null,
 ): boolean {
   if (conditions.length === 0) return true;
-  if (!task) return false;
 
   const effectiveOverdueDays =
     overdueDays ??
-    (task.due !== null ? Math.max(0, Math.floor((now.getTime() - new Date(task.due).getTime()) / DAY_MS)) : null);
+    (task !== null && task.due !== null ? Math.max(0, Math.floor((now.getTime() - new Date(task.due).getTime()) / DAY_MS)) : null);
 
   for (const cond of conditions) {
+    if (cond.field === 'goal_health') {
+      if (!evaluateScalarCondition(goalHealth ?? null, cond.op, cond.value)) return false;
+      continue;
+    }
+    if (!task) return false;
     switch (cond.field) {
       case 'status':
         if (!evaluateScalarCondition(task.status, cond.op, cond.value, { rank: STATUS_RANK })) return false;
@@ -1230,6 +1239,12 @@ export const projectAutomationRuleCreate = defineCommand({
 
     const meetingProblem = projectAutomationMeetingRuleProblem(input.triggerEvent, input.conditions, input.actions);
     if (meetingProblem) throw invalidRule('Quy tắc bắt đầu từ cuộc họp không có điều kiện và chỉ chạy: tạo việc, thông báo, webhook hoặc đánh thức agent');
+    const projectLevelProblem = projectAutomationProjectLevelRuleProblem(input.triggerEvent, input.conditions, input.actions);
+    if (projectLevelProblem) {
+      throw invalidRule(
+        'Quy tắc cấp dự án (mục tiêu, chu kỳ, cột mốc) chỉ chạy hành động cấp dự án (tạo việc, thông báo, webhook hoặc đánh thức agent) và chỉ hỗ trợ điều kiện trạng thái mục tiêu trên sự kiện mục tiêu',
+      );
+    }
 
     const normalizedActions = await validateRuleReferences(ctx, project, input.conditions, input.actions);
 
@@ -1377,6 +1392,16 @@ export const projectAutomationRuleUpdate = defineCommand({
     const nextActionsRaw = input.actions ?? asArray<ProjectAutomationAction>(existing.actions);
     const nextMeetingProblem = projectAutomationMeetingRuleProblem(input.triggerEvent ?? existing.trigger_event, nextConditions, nextActionsRaw);
     if (nextMeetingProblem) throw invalidRule('Quy tắc bắt đầu từ cuộc họp không có điều kiện và chỉ chạy: tạo việc, thông báo, webhook hoặc đánh thức agent');
+    const nextProjectLevelProblem = projectAutomationProjectLevelRuleProblem(
+      input.triggerEvent ?? existing.trigger_event,
+      nextConditions,
+      nextActionsRaw,
+    );
+    if (nextProjectLevelProblem) {
+      throw invalidRule(
+        'Quy tắc cấp dự án (mục tiêu, chu kỳ, cột mốc) chỉ chạy hành động cấp dự án (tạo việc, thông báo, webhook hoặc đánh thức agent) và chỉ hỗ trợ điều kiện trạng thái mục tiêu trên sự kiện mục tiêu',
+      );
+    }
     const keptAssignees = new Set(
       asArray<ProjectAutomationAction>(existing.actions).flatMap((a) => (a.type === 'create_task' && a.assignUserId ? [a.assignUserId] : [])),
     );
@@ -2934,7 +2959,25 @@ async function executeProjectAutomationDispatch(
         continue;
       }
 
-      if (!evaluateRuleConditions(conditions, conditionTaskState, fieldValues, input.overdueDays, ctx.now)) {
+      if (
+        isProjectAutomationProjectLevelTrigger(triggerEvent) &&
+        projectAutomationProjectLevelRuleProblem(triggerEvent, conditions, actions) !== null
+      ) {
+        skippedRuns += 1;
+        await recordAutomationRun(ctx, {
+          projectId: projectRow.id,
+          ruleId: rule.id,
+          taskId: null,
+          triggerEventId: currentTriggerEventId,
+          triggerEvent,
+          depth,
+          status: 'skipped',
+          detail: withExtraDetail({ reason: 'project_level_rule_not_allowed' }),
+        });
+        continue;
+      }
+
+      if (!evaluateRuleConditions(conditions, conditionTaskState, fieldValues, input.overdueDays, ctx.now, input.goalHealth ?? null)) {
         skippedRuns += 1;
         // Do not burn the per-(rule, due) idempotency key for threshold rules on task.overdue before overdue_days is reached.
         if (triggerEvent !== 'task.overdue' || extraRunDetail !== undefined) {
@@ -3235,6 +3278,8 @@ async function executeProjectAutomationDispatch(
               case 'wake_mcp_agent': {
                 // No wake is sent for a meeting event yet (#7090): the wake body of an MCP agent has a fixed list of triggers.
                 if (isProjectAutomationMeetingTrigger(triggerEvent)) break;
+                // Project-level triggers (goal.health_changed, cycle.started, milestone.completed) also skip MCP wake until ludy_kernel.mcp_wake_body_ok widens its trigger allowlist.
+                if (isProjectAutomationProjectLevelTrigger(triggerEvent)) break;
                 ruleWakes.push({
                   runId: '',
                   projectId: projectRow.id,
@@ -3322,6 +3367,10 @@ async function executeProjectAutomationDispatch(
             actions: executedActions,
             ...(input.meetingId ? { meetingId: input.meetingId } : {}),
             ...(input.actionItemId ? { actionItemId: input.actionItemId } : {}),
+            ...(input.goalId ? { goalId: input.goalId } : {}),
+            ...(input.goalHealth ? { goalHealth: input.goalHealth } : {}),
+            ...(input.cycleId ? { cycleId: input.cycleId } : {}),
+            ...(input.milestoneId ? { milestoneId: input.milestoneId } : {}),
             ...(assigneeDropped ? { assigneeDropped: true } : {}),
           }),
         });
@@ -3436,6 +3485,10 @@ async function executeProjectAutomationDispatch(
       triggerEventId: input.triggerEventId,
       ...(input.meetingId ? { meetingId: input.meetingId } : {}),
       ...(input.actionItemId ? { actionItemId: input.actionItemId } : {}),
+      ...(input.goalId ? { goalId: input.goalId } : {}),
+      ...(input.goalHealth ? { goalHealth: input.goalHealth } : {}),
+      ...(input.cycleId ? { cycleId: input.cycleId } : {}),
+      ...(input.milestoneId ? { milestoneId: input.milestoneId } : {}),
       depth: input.depth,
       evaluated,
       applied,
@@ -3579,11 +3632,33 @@ export const projectAutomationRunRetry = defineCommand({
       );
     }
 
+    const retryGoalId =
+      typeof targetDetail.goalId === 'string' && PROPOSAL_TASK_UUID_RE.test(targetDetail.goalId)
+        ? targetDetail.goalId
+        : undefined;
+    const retryGoalHealth =
+      typeof targetDetail.goalHealth === 'string' &&
+      (PROJECT_AUTOMATION_GOAL_HEALTH_VALUES as readonly string[]).includes(targetDetail.goalHealth)
+        ? (targetDetail.goalHealth as ProjectAutomationGoalHealthValue)
+        : undefined;
+    const retryCycleId =
+      typeof targetDetail.cycleId === 'string' && PROPOSAL_TASK_UUID_RE.test(targetDetail.cycleId)
+        ? targetDetail.cycleId
+        : undefined;
+    const retryMilestoneId =
+      typeof targetDetail.milestoneId === 'string' && PROPOSAL_TASK_UUID_RE.test(targetDetail.milestoneId)
+        ? targetDetail.milestoneId
+        : undefined;
+
     const dispatch = await executeProjectAutomationDispatch(
       ctx,
       {
         projectId: project.id,
         ...(targetRun.task_id ? { taskId: targetRun.task_id } : {}),
+        ...(retryGoalId ? { goalId: retryGoalId } : {}),
+        ...(retryGoalHealth ? { goalHealth: retryGoalHealth } : {}),
+        ...(retryCycleId ? { cycleId: retryCycleId } : {}),
+        ...(retryMilestoneId ? { milestoneId: retryMilestoneId } : {}),
         triggerEventId: nextCandidate.triggerEventId,
         triggerEvent: targetRun.trigger_event as ProjectAutomationTriggerEvent,
         depth: 0,

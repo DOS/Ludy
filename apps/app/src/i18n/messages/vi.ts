@@ -21494,6 +21494,7 @@ export const vi = {
         removeConditionAria: 'Xóa điều kiện {index}',
         conditionAndBadge: 'VÀ',
         meetingNoConditions: 'Quy tắc bắt đầu từ cuộc họp không có điều kiện lọc: quy tắc chạy cho chính cuộc họp đó, và chỉ khi người tạo quy tắc đọc được cuộc họp.',
+        projectLevelNoConditions: 'Sự kiện cấp dự án (chu kỳ bắt đầu, hoàn thành cột mốc) chạy trực tiếp không cần điều kiện lọc theo công việc.',
         actionTaskTitleLabel: 'Tiêu đề công việc',
         actionTaskTitlePlaceholder: 'Ví dụ: Theo dõi các việc sau biên bản',
         actionTaskColumnDefault: 'Cột đầu tiên',
@@ -21557,6 +21558,9 @@ export const vi = {
         task_overdue: 'Khi công việc quá hạn',
         meeting_minutes_published: 'Khi biên bản cuộc họp được công bố',
         meeting_action_item_overdue: 'Khi việc từ cuộc họp quá hạn',
+        goal_health_changed: 'Khi sức khỏe mục tiêu thay đổi',
+        cycle_started: 'Khi bắt đầu chu kỳ mới',
+        milestone_completed: 'Khi hoàn thành cột mốc',
       },
       conditionFields: {
         status: 'Trạng thái',
@@ -21568,7 +21572,13 @@ export const vi = {
         milestone_id: 'Cột mốc',
         issue_type: 'Loại việc',
         overdue_days: 'Số ngày quá hạn',
+        goal_health: 'Sức khỏe mục tiêu',
         custom_field: 'Trường tùy chỉnh',
+      },
+      goalHealth: {
+        on_track: 'Đúng tiến độ',
+        at_risk: 'Có nguy cơ',
+        off_track: 'Chậm tiến độ',
       },
       conditionOps: {
         eq: 'Bằng',

@@ -60,9 +60,33 @@ export const PROJECT_AUTOMATION_TRIGGER_EVENTS = [
   'task.overdue',
   'meeting.minutes_published',
   'meeting.action_item_overdue',
+  'goal.health_changed',
+  'cycle.started',
+  'milestone.completed',
 ] as const;
 export type ProjectAutomationTriggerEvent = (typeof PROJECT_AUTOMATION_TRIGGER_EVENTS)[number];
 export const zProjectAutomationTriggerEvent = z.enum(PROJECT_AUTOMATION_TRIGGER_EVENTS);
+
+export const PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_EVENTS = [
+  'goal.health_changed',
+  'cycle.started',
+  'milestone.completed',
+] as const;
+export type ProjectAutomationProjectLevelTriggerEvent = (typeof PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_EVENTS)[number];
+export const isProjectAutomationProjectLevelTrigger = (
+  event: string,
+): event is ProjectAutomationProjectLevelTriggerEvent =>
+  (PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_EVENTS as readonly string[]).includes(event);
+export const PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_ACTION_TYPES = [
+  'create_task',
+  'notify_member',
+  'emit_webhook',
+  'wake_mcp_agent',
+] as const;
+
+export const PROJECT_AUTOMATION_GOAL_HEALTH_VALUES = ['on_track', 'at_risk', 'off_track'] as const;
+export type ProjectAutomationGoalHealthValue = (typeof PROJECT_AUTOMATION_GOAL_HEALTH_VALUES)[number];
+export const zProjectAutomationGoalHealthValue = z.enum(PROJECT_AUTOMATION_GOAL_HEALTH_VALUES);
 
 // The two meeting events (#7090): they start from a meeting, not from a task, so a rule that holds one has no condition (a condition reads a task) and may only run the actions below, which need no task and
 // carry no meeting text: the task a rule creates, a notice, an outbound webhook. A wake of an MCP agent is allowed in the rule but is not sent for these events yet.
@@ -115,6 +139,7 @@ export const PROJECT_AUTOMATION_CONDITION_FIELDS = [
   'milestone_id',
   'issue_type',
   'overdue_days',
+  'goal_health',
   'custom_field',
 ] as const;
 export type ProjectAutomationConditionField = (typeof PROJECT_AUTOMATION_CONDITION_FIELDS)[number];
@@ -195,6 +220,32 @@ export const zProjectAutomationCondition = z
     }
     if ((cond.op === 'in' || cond.op === 'not_in') && !Array.isArray(cond.value)) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'array value required for in/not_in operator' });
+    }
+    if (cond.field === 'goal_health') {
+      if (cond.op === 'gte' || cond.op === 'lte') {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'goal_health condition does not support gte/lte' });
+      } else if (cond.op === 'eq' || cond.op === 'neq') {
+        if (
+          typeof cond.value !== 'string' ||
+          !(PROJECT_AUTOMATION_GOAL_HEALTH_VALUES as readonly string[]).includes(cond.value)
+        ) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'goal_health condition requires on_track, at_risk, or off_track',
+          });
+        }
+      } else if (cond.op === 'in' || cond.op === 'not_in') {
+        if (
+          !Array.isArray(cond.value) ||
+          cond.value.length === 0 ||
+          cond.value.some((v) => !(PROJECT_AUTOMATION_GOAL_HEALTH_VALUES as readonly string[]).includes(v))
+        ) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'goal_health array condition requires on_track, at_risk, or off_track values',
+          });
+        }
+      }
     }
   });
 export type ProjectAutomationCondition = z.infer<typeof zProjectAutomationCondition>;
@@ -281,6 +332,33 @@ export function projectAutomationMeetingRuleProblem(
   const allowed: readonly string[] = PROJECT_AUTOMATION_MEETING_TRIGGER_ACTION_TYPES;
   const bad = actions.find((a) => !allowed.includes(a.type));
   return bad ? `A rule that starts from a meeting cannot run ${bad.type}` : null;
+}
+
+/**
+ * Why a rule with a project-level trigger (goal.health_changed, cycle.started, milestone.completed)
+ * may not be saved, or null (Wave 15E Slice 3, #7479). These events have no source task, so only
+ * project-level actions are permitted; goal.health_changed allows only goal_health conditions, while
+ * cycle.started and milestone.completed accept no task conditions.
+ */
+export function projectAutomationProjectLevelRuleProblem(
+  triggerEvent: string,
+  conditions: ReadonlyArray<{ field: string }>,
+  actions: ReadonlyArray<{ type: string }>,
+): string | null {
+  if (!isProjectAutomationProjectLevelTrigger(triggerEvent)) {
+    const goalCond = conditions.find((c) => c.field === 'goal_health');
+    if (goalCond) return 'goal_health condition is only supported on goal.health_changed rules';
+    return null;
+  }
+  if (triggerEvent === 'goal.health_changed') {
+    const badCond = conditions.find((c) => c.field !== 'goal_health');
+    if (badCond) return `A goal.health_changed rule only supports goal_health conditions (not ${badCond.field})`;
+  } else if (conditions.length > 0) {
+    return `A ${triggerEvent} rule does not support task conditions`;
+  }
+  const allowed: readonly string[] = PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_ACTION_TYPES;
+  const badAction = actions.find((a) => !allowed.includes(a.type));
+  return badAction ? `A ${triggerEvent} rule cannot run task-only action ${badAction.type}` : null;
 }
 
 export const zProjectAutomationRule = z.object({
@@ -574,6 +652,9 @@ export const zProjectAutomationDispatchInput = z
     projectId: zId.optional(),
     taskId: zId.optional(),
     cycleId: zId.optional(),
+    milestoneId: zId.optional(),
+    goalId: zId.optional(),
+    goalHealth: zProjectAutomationGoalHealthValue.optional(),
     triageItemId: zId.optional(),
     // A meeting event (#7090): the meeting by id and the rules the worker found whose owner may read it (it asks the database, as the owner, before it dispatches). Both only for a meeting trigger.
     meetingId: zId.optional(),

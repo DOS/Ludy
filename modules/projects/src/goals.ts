@@ -166,6 +166,30 @@ function isProjectGoalHealth(value: unknown): value is ProjectGoalHealth {
   return typeof value === 'string' && (PROJECT_GOAL_HEALTHS as readonly string[]).includes(value);
 }
 
+async function emitGoalHealthChanged(
+  ctx: { trx: Trx; orgId: string; emit: (type: string, payload: Record<string, unknown>) => Promise<unknown> },
+  goalId: string,
+  previousHealth: ProjectGoalHealth,
+  nextHealth: ProjectGoalHealth,
+): Promise<void> {
+  if (previousHealth === nextHealth) return;
+  const linkRows = await ctx.trx
+    .selectFrom('ludy_projects.project_goal_link')
+    .select('project_id')
+    .distinct()
+    .where('org_id', '=', ctx.orgId)
+    .where('goal_id', '=', goalId)
+    .orderBy('project_id', 'asc')
+    .execute();
+  const projectIds = linkRows.map((row) => row.project_id);
+  await ctx.emit('projects.goal.health_changed', {
+    goalId,
+    projectIds,
+    previousHealth,
+    health: nextHealth,
+  });
+}
+
 function canEditGoalRow(ctx: QueryContext, row: Pick<GoalRow, 'owner_user_id' | 'created_by'>, userId: string): boolean {
   if (ctx.role === 'owner' || ctx.role === 'admin') return true;
   if (ctx.role !== 'member') return false;
@@ -1310,6 +1334,10 @@ export const projectGoalUpdate = defineCommand({
       hrOkrKeyResultId: nextHrKeyResultId,
     });
 
+    if (input.health !== undefined && input.health !== existing.health) {
+      await emitGoalHealthChanged(ctx, existing.id, existing.health, input.health);
+    }
+
     const goal = await loadSingleGoalView(ctx, existing.id);
     return { goalId: existing.id, goal };
   },
@@ -1623,6 +1651,10 @@ export const projectGoalCheckin = defineCommand({
       currentValue: goal.currentValue,
       hasNote: notePresent,
     });
+
+    if (input.health !== existing.health) {
+      await emitGoalHealthChanged(ctx, existing.id, existing.health, input.health);
+    }
 
     return { goalId: existing.id, goal };
   },

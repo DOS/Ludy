@@ -10,6 +10,7 @@ import {
   PROJECT_AUTOMATION_OVERDUE_SWEEP_BATCH,
   isProjectAutomationMeetingTrigger,
   type ProjectAutomationDispatchResult,
+  type ProjectAutomationGoalHealthValue,
   type ProjectAutomationTriggerEvent,
   normalizeSafeHttpsAutomationUrl,
 } from '@ludy/kernel-contract';
@@ -30,10 +31,14 @@ export interface ProjectsAutomationDispatchJob {
   eventId: string;
   triggerEvent: ProjectAutomationTriggerEvent;
   projectId?: string;
+  projectIds?: string[];
   taskId?: string;
   taskIds?: string[];
   changedFields?: string[];
   cycleId?: string;
+  milestoneId?: string;
+  goalId?: string;
+  goalHealth?: ProjectAutomationGoalHealthValue;
   triageItemId?: string;
   // A meeting event (#7090): the meeting by id. The rules it may start are found by the worker's database check, as each rule's owner, when the job runs.
   meetingId?: string;
@@ -74,6 +79,9 @@ async function runSingleDispatch(
     projectId?: string;
     taskId?: string;
     cycleId?: string;
+    milestoneId?: string;
+    goalId?: string;
+    goalHealth?: ProjectAutomationGoalHealthValue;
     triageItemId?: string;
     meetingId?: string;
     actionItemId?: string;
@@ -196,6 +204,25 @@ export async function runProjectsAutomationDispatchJob(
 
   if (isProjectAutomationMeetingTrigger(job.triggerEvent)) return runMeetingDispatch(deps, job);
 
+  if (job.triggerEvent === 'goal.health_changed' && Array.isArray(job.projectIds) && job.projectIds.length > 0) {
+    const uniqueProjectIds = [...new Set(job.projectIds)];
+    let applied = 0;
+    let deferredLocked = 0;
+    for (const projectId of uniqueProjectIds) {
+      const res = await runSingleDispatch(deps.runtime, job.orgId, {
+        projectId,
+        ...(job.goalId ? { goalId: job.goalId } : {}),
+        ...(job.goalHealth ? { goalHealth: job.goalHealth } : {}),
+        triggerEventId: derivedUuid(`${job.eventId}:goal.health_changed:${projectId}`),
+        triggerEvent: 'goal.health_changed',
+        ...(job.triggeredAt ? { triggeredAt: job.triggeredAt } : {}),
+      });
+      applied += res.applied;
+      deferredLocked += res.deferredLocked;
+    }
+    return { applied, deferredLocked };
+  }
+
   if (Array.isArray(job.taskIds) && job.taskIds.length > 0 && job.projectId) {
     const changed = new Set(job.changedFields ?? []);
     const triggers: ProjectAutomationTriggerEvent[] = [];
@@ -225,6 +252,9 @@ export async function runProjectsAutomationDispatchJob(
     ...(job.projectId ? { projectId: job.projectId } : {}),
     ...(job.taskId ? { taskId: job.taskId } : {}),
     ...(job.cycleId ? { cycleId: job.cycleId } : {}),
+    ...(job.milestoneId ? { milestoneId: job.milestoneId } : {}),
+    ...(job.goalId ? { goalId: job.goalId } : {}),
+    ...(job.goalHealth ? { goalHealth: job.goalHealth } : {}),
     ...(job.triageItemId ? { triageItemId: job.triageItemId } : {}),
     triggerEventId: job.eventId,
     triggerEvent: job.triggerEvent,
