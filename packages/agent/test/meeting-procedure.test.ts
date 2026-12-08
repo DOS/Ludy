@@ -70,7 +70,7 @@ describe('checkProcedure', () => {
   it('names a person only as the transcript spells the label: a made up name, another case or a number becomes nobody, a padded label is trimmed', () => {
     const answer = {
       title: 'Quy trình',
-      steps: [step('Bước đầu tiên.', [0], 'Giám đốc Trần'), step('Bước thứ hai.', [0], 'lan'), step('Bước thứ ba.', [0], ' Lan '), { text: 'Bước thứ tư.', cites: [0] }],
+      steps: [step('Bước đầu tiên.', [0], 'Giám đốc Trần'), step('Bước hai.', [0], 'lan'), step('Bước ba.', [0], ' Lan '), { text: 'Bước bốn.', cites: [0] }],
     };
     expect(checkProcedure(json(answer), SEGMENTS).steps.map((s) => s.who)).toEqual([null, null, 'Lan', null]);
     // A who that is a number is not the shape: the step is dropped.
@@ -127,6 +127,53 @@ describe('checkProcedure', () => {
     expect(out.dropped).toBe(11);
   });
 
+  // #7379: a step is held to the lines it cites, in its words as well as its digits.
+  it('drops a step that says a number in words, a weekday or a relative day or a quotation that no cited line says, and keeps the same words when a cited line says them', () => {
+    const answer = {
+      title: 'Quy trình',
+      steps: [
+        step('Gửi kế toán trưởng duyệt trước thứ sáu.', [65]),
+        step('Gửi kế toán trưởng duyệt trong ba mươi ngày.', [65]),
+        step('Gửi kế toán trưởng duyệt ngày mai.', [65]),
+        step('Gửi kế toán trưởng "duyệt ngay lập tức".', [65]),
+        step('Gửi kế toán trưởng duyệt trước 5 giờ chiều.', [65]),
+        step('Khóa sổ cuối tháng.', [0]),
+      ],
+    };
+    const out = checkProcedure(json(answer), SEGMENTS);
+    expect(out.steps.map((x) => x.text)).toEqual(['Gửi kế toán trưởng duyệt trước 5 giờ chiều.', 'Khóa sổ cuối tháng.']);
+    expect(out.dropped).toBe(4);
+  });
+
+  it('checks a written amount against the cited lines, not the whole transcript: one money phrase elsewhere does not clear every step', () => {
+    const segments = [seg(0, 10, 'Lan', 'Báo giá một trăm triệu đồng cho khách A.'), seg(10, 20, 'Nam', 'Sau đó gửi hợp đồng cho khách A.')];
+    const answer = { title: 'Quy trình', steps: [step('Gửi hợp đồng năm trăm triệu đồng.', [10]), step('Báo giá một trăm triệu đồng.', [0])] };
+    const out = checkProcedure(json(answer), segments);
+    expect(out.steps.map((x) => x.text)).toEqual(['Báo giá một trăm triệu đồng.']);
+    expect(out.dropped).toBe(1);
+  });
+
+  it('drops a step or a title that names someone no cited line (or the transcript) names, and keeps a speaker of a cited line', () => {
+    const answer = { title: 'Quy trình', steps: [step('Gửi hợp đồng cho anh Hùng.', [65]), step('Gửi hợp đồng cho Lan.', [65]), step('Gửi hợp đồng cho Nam.', [65])] };
+    const out = checkProcedure(json(answer), SEGMENTS);
+    expect(out.steps.map((x) => x.text)).toEqual(['Gửi hợp đồng cho Lan.']);
+    expect(out.dropped).toBe(2);
+    expect(codeOf(() => checkProcedure(json({ title: 'Quy trình gửi hợp đồng cho anh Hùng', steps: [step('Khóa sổ cuối tháng.', [0])] }), SEGMENTS))).toBe('PROCEDURE_REFUSED');
+  });
+
+  it('drops a step that turns a cited line around, and a title that says a day or a number nobody said', () => {
+    const segments = [seg(0, 10, 'Lan', 'Do not send the contract before the boss approves it.')];
+    const flipped = checkProcedure(json({ title: 'Contract process', steps: [step('Send the contract before the boss approves it.', [0]), step('Ask the boss first.', [0])] }), segments);
+    expect(flipped.steps.map((x) => x.text)).toEqual(['Ask the boss first.']);
+    expect(flipped.dropped).toBe(1);
+    expect(codeOf(() => checkProcedure(json({ title: 'Quy trình khóa sổ trước thứ sáu', steps: [step('Khóa sổ cuối tháng.', [0])] }), SEGMENTS))).toBe('PROCEDURE_REFUSED');
+  });
+
+  it('keeps who only when that speaker speaks in a cited line: a speaker of the meeting who is not in the cited lines becomes nobody', () => {
+    const answer = { title: 'Quy trình', steps: [step('Đối chiếu sổ phụ ngân hàng với sổ quỹ.', [20], 'Lan'), step('Đối chiếu sổ phụ ngân hàng với sổ quỹ nữa.', [20], 'Nam')] };
+    expect(checkProcedure(json(answer), SEGMENTS).steps.map((x) => x.who)).toEqual([null, 'Nam']);
+  });
+
   it('holds a figure to the lines the step cites: a figure said at another second does not pass, one said in any cited line does', () => {
     const answer = {
       title: 'Quy trình',
@@ -148,7 +195,7 @@ describe('checkProcedure', () => {
   });
 
   it('holds the title to the text rules, and a title that fails refuses the proposal with the count of its steps', () => {
-    const titled = (title: unknown) => json({ title, steps: [step('Bước đầu tiên.'), step('Bước thứ hai.')] });
+    const titled = (title: unknown) => json({ title, steps: [step('Bước đầu tiên.'), step('Bước hai.')] });
     expect(checkProcedure(titled('  Quy​  trình\n khóa sổ '), SEGMENTS).title).toBe('Quy trình khóa sổ');
     // A figure said somewhere in the transcript may be in the title; one that is said nowhere may not.
     expect(checkProcedure(titled('Quy trình duyệt trước 5 giờ'), SEGMENTS).title).toBe('Quy trình duyệt trước 5 giờ');
