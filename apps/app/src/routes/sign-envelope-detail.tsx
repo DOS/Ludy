@@ -424,7 +424,7 @@ function DetailSidebarSection({
           </svg>
         </span>
       </summary>
-      <div className="border-t border-border/60 [&_[data-slot=card]]:border-0 [&_[data-slot=card]]:bg-transparent [&_[data-slot=card]]:shadow-none">
+      <div className="border-t border-border/60 [&_[data-slot=card]]:border-0 [&_[data-slot=card]]:bg-transparent [&_[data-slot=card]]:py-3 [&_[data-slot=card]]:shadow-none [&_[data-slot=card]]:ring-0 [&_[data-slot=card-title]]:hidden">
         {children}
       </div>
     </details>
@@ -662,14 +662,17 @@ export function SignEnvelopeDetailPage() {
       : { queryKey: ['org', 'get', 'noop'], queryFn: async () => null, enabled: false },
   );
   useModulesVersion();
-  const socialOn = (() => {
+  const activeModules = (() => {
     try {
       const mods = installedModules();
-      return Array.isArray(mods) && mods.includes('social');
+      return Array.isArray(mods) ? mods : [];
     } catch {
-      return false;
+      return [];
     }
   })();
+  const socialOn = activeModules.includes('social');
+  const hasFinance = activeModules.includes('finance');
+  const hasCrm = activeModules.includes('crm');
   const reminderSettingsOrpc = (
     orpc as { sign?: { reminderSettings?: typeof orpc.sign.reminderSettings } } | undefined
   )?.sign?.reminderSettings;
@@ -782,6 +785,18 @@ export function SignEnvelopeDetailPage() {
   const signers = useMemo(() => detailQuery.data?.signers ?? [], [detailQuery.data?.signers]);
   const assignableSigners = useMemo(() => signers.filter((s) => s.signerRole !== 'cc'), [signers]);
   const isDraft = envelope?.status === 'draft';
+  const hasUploadedAttachments = Boolean(detailQuery.data?.fields.some((fItem) => Boolean(fItem.attachmentFileId)));
+  const kycGateQuery = useQuery({
+    queryKey: ['sign', 'kyc', id],
+    queryFn: () => signApi.listKycChecks(id),
+    enabled: Boolean(id) && Boolean(envelope) && !isDraft && hasUploadedAttachments,
+  });
+  const showKycSection = Boolean(
+    !isDraft &&
+      hasUploadedAttachments &&
+      !kycGateQuery.isPending &&
+      (Boolean(kycGateQuery.error) || (kycGateQuery.data?.items.length ?? 0) > 0),
+  );
   const roleHere = meQuery.data?.orgs.find((o) => o.slug === slug)?.role ?? orgQuery.data?.role;
   const currentUserId = meQuery.data?.userId ?? null;
   const noticeOrg =
@@ -2083,7 +2098,6 @@ export function SignEnvelopeDetailPage() {
     canUseClauseComments && (meQuery.data ? Boolean(roleHere && roleHere !== 'viewer') : orgQuery.data ? canWriteSign : false),
   );
 
-  const hasUploadedAttachments = Boolean(detailQuery.data?.fields.some((fItem) => Boolean(fItem.attachmentFileId)));
   const hasSecondaryDownloadMenu = Boolean(
     !isDraft &&
       (primarySource?.sourceFileId ||
@@ -2562,6 +2576,7 @@ export function SignEnvelopeDetailPage() {
 
           {canEditDraft ? (
             <DetailSidebarSection
+              key={`${envelope.id}-settings`}
               title={t('detailSections.settings')}
               defaultOpen
               testId="sign-detail-settings-section"
@@ -3165,6 +3180,7 @@ export function SignEnvelopeDetailPage() {
           envelope.sourceKind !== 'meeting_minutes' &&
           (canEditDraft || Boolean(detailQuery.data?.deposit)) ? (
             <DetailSidebarSection
+              key={`${envelope.id}-deposit`}
               title={t('detailSections.deposit')}
               defaultOpen
               autoOpen={Boolean(detailQuery.data?.deposit)}
@@ -3188,6 +3204,7 @@ export function SignEnvelopeDetailPage() {
           envelope.status === 'in_progress' ||
           Boolean(envelope.autoRemindCadenceEnabled) ? (
             <DetailSidebarSection
+              key={`${envelope.id}-reminders`}
               title={t('detailSections.reminders')}
               defaultOpen
               autoOpen={Boolean(envelope.autoRemindCadenceEnabled) || hasStalledSigner}
@@ -3223,8 +3240,10 @@ export function SignEnvelopeDetailPage() {
           {envelope.status === 'completed' &&
           envelope.sealStatus === 'sealed' &&
           envelope.sourceKind !== 'hr_contract' &&
-          envelope.sourceKind !== 'meeting_minutes' ? (
+          envelope.sourceKind !== 'meeting_minutes' &&
+          (hasFinance || (hasCrm && (envelope.sourceKind === 'crm_quote' || envelope.sourceKind === 'crm_order'))) ? (
             <DetailSidebarSection
+              key={`${envelope.id}-post-seal`}
               title={t('detailSections.postSeal')}
               defaultOpen
               testId="sign-detail-post-seal-section"
@@ -3240,6 +3259,7 @@ export function SignEnvelopeDetailPage() {
 
           {envelope.status === 'completed' ? (
             <DetailSidebarSection
+              key={`${envelope.id}-obligations`}
               title={t('detailSections.obligations')}
               defaultOpen
               testId="sign-detail-obligations-section"
@@ -3268,6 +3288,7 @@ export function SignEnvelopeDetailPage() {
 
           {canUseClauseComments ? (
             <DetailSidebarSection
+              key={`${envelope.id}-comments`}
               title={t('detailSections.comments')}
               defaultOpen
               testId="sign-detail-comments-section"
@@ -3315,9 +3336,10 @@ export function SignEnvelopeDetailPage() {
             </DetailSidebarSection>
           ) : null}
 
-          {!isDraft && hasUploadedAttachments ? (
+          {showKycSection ? (
             <div ref={kycSectionRef} tabIndex={-1}>
               <DetailSidebarSection
+                key={`${envelope.id}-kyc`}
                 title={t('detailSections.kyc')}
                 defaultOpen
                 testId="sign-detail-kyc-section"
@@ -3332,6 +3354,7 @@ export function SignEnvelopeDetailPage() {
           ) : null}
 
           <DetailSidebarSection
+            key={`${envelope.id}-playbook`}
             title={t('detailSections.playbook')}
             defaultOpen
             testId="sign-detail-playbook-section"
@@ -3351,6 +3374,7 @@ export function SignEnvelopeDetailPage() {
 
           {canEditSharedSummary || Boolean(envelope.sharedSummary) || Boolean(envelope.shareSummaryWithSigners) ? (
             <DetailSidebarSection
+              key={`${envelope.id}-shared-summary`}
               title={t('detailSections.sharedSummary')}
               defaultOpen={Boolean(envelope.sharedSummary) || Boolean(envelope.shareSummaryWithSigners)}
               autoOpen={Boolean(envelope.sharedSummary) || Boolean(envelope.shareSummaryWithSigners)}
@@ -3371,6 +3395,7 @@ export function SignEnvelopeDetailPage() {
 
           {!isDraft ? (
             <DetailSidebarSection
+              key={`${envelope.id}-evidence`}
               title={t('evidence.title')}
               defaultOpen={envelope.status !== 'draft'}
               autoOpen={envelope.status !== 'draft'}
