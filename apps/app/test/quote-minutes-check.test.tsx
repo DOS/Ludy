@@ -139,6 +139,21 @@ describe('QuoteMinutesCheck', () => {
       'en',
     );
     expect(noneEn).toContain('data-testid="quote-minutes-check-none"');
+    expect(noneEn).not.toContain('quote-minutes-check-cut');
+    // What the per-meeting caps left unread is said under a result of no discrepancy, and under found ones (#7623).
+    const cutEn = render(
+      <QuoteMinutesCheckResult answer={{ state: 'none', errorCode: null, discrepancies: [], dropped: 0, cut: 4 }} meetingCount={2} slug="cong-ty-mau" />,
+      'en',
+    );
+    expect(cutEn).toContain('data-testid="quote-minutes-check-cut"');
+    expect(cutEn).toContain('Not read: 4');
+    expect(cutEn).toContain('beyond the first 30 and action items beyond the first 30');
+    const cutVi = render(
+      <QuoteMinutesCheckResult answer={{ state: 'none', errorCode: null, discrepancies: [], dropped: 0, cut: 4 }} meetingCount={2} slug="cong-ty-mau" />,
+      'vi',
+    );
+    expect(cutVi).toContain('Chưa đọc: 4');
+    expect(cutVi).not.toMatch(EM_OR_EN_DASH);
     expect(noneEn).not.toMatch(EM_OR_EN_DASH);
 
     const failedVi = render(
