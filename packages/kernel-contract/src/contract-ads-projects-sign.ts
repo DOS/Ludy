@@ -253,8 +253,11 @@ import {
   zProjectAutomationProposalApproveResult,
   zProjectAutomationProposalCreateInput,
   zProjectAutomationProposalDecideInput,
+  zProjectAutomationProposalHydrateVyInput,
+  zProjectAutomationProposalHydrateVyOutput,
   zProjectAutomationProposalsListInput,
   zProjectAutomationProposalsListResult,
+  zProjectAutomationProposalUpdateDraftInput,
   zProjectAutomationRule,
   zProjectAutomationRuleCreateInput,
   zProjectAutomationRuleDeleteInput,
@@ -1331,6 +1334,12 @@ export const projectsContract = {
     proposalReject: oc
       .input(zProjectAutomationProposalDecideInput)
       .output(z.strictObject({ proposal: zProjectAutomationProposal })),
+    proposalUpdateDraft: oc
+      .input(zProjectAutomationProposalUpdateDraftInput)
+      .output(z.strictObject({ proposal: zProjectAutomationProposal })),
+    proposalHydrateVy: oc
+      .input(zProjectAutomationProposalHydrateVyInput)
+      .output(zProjectAutomationProposalHydrateVyOutput),
     draftRule: oc.input(zProjectAutomationDraftRuleInput).output(zProjectAutomationDraftRuleResult),
     vySuggest: oc.input(zProjectAutomationVySuggestInput).output(zProjectAutomationVySuggestResult),
     simulate: oc.input(zProjectAutomationSimulateInput).output(zProjectAutomationSimulateResult),

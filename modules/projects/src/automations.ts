@@ -17,6 +17,7 @@ import {
   PROJECT_TASK_LABELS_MAX,
   PROJECT_TASK_SUB_ISSUES_MAX,
   auditValue,
+  automationUtf8Bytes,
   formatProjectTaskKey,
   normalizeSafeHttpsAutomationUrl,
   tableWrite,
@@ -28,6 +29,7 @@ import {
   zProjectAutomationProposalCreateFields,
   zProjectAutomationProposalDecideFields,
   zProjectAutomationProposalsListInput,
+  zProjectAutomationProposalUpdateDraftFields,
   zProjectAutomationRuleCreateFields,
   zProjectAutomationRuleDeleteFields,
   zProjectAutomationRuleUpdateFields,
@@ -1472,6 +1474,14 @@ export const projectAutomationRunsList = defineQuery({
   },
 });
 
+const PROPOSAL_TASK_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function resolveProposalTaskId(row: Pick<ProposalRow, 'task_id' | 'payload'>): string | null {
+  if (row.task_id) return row.task_id;
+  const payload = asRecord(row.payload);
+  return typeof payload.taskId === 'string' && PROPOSAL_TASK_UUID_RE.test(payload.taskId) ? payload.taskId : null;
+}
+
 export const projectAutomationProposalsList = defineQuery({
   name: 'projects.automation.proposal.list',
   input: zProjectAutomationProposalsListInput,
@@ -1506,6 +1516,9 @@ export const projectAutomationProposalsList = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id);
 
+    if (input.proposalId) {
+      q = q.where('id', '=', input.proposalId);
+    }
     if (input.status) {
       q = q.where('status', '=', input.status);
     }
@@ -1514,9 +1527,70 @@ export const projectAutomationProposalsList = defineQuery({
     }
 
     const rows = (await q.orderBy('created_at', 'desc').orderBy('id', 'desc').limit(limit).execute()) as ProposalRow[];
+    if (rows.length === 0) {
+      return {
+        projectId: project.id,
+        proposals: [],
+      };
+    }
+
+    const ruleIds = [...new Set(rows.map((row) => row.rule_id).filter((id): id is string => id !== null))];
+    const taskIds = [...new Set(rows.map(resolveProposalTaskId).filter((id): id is string => id !== null))];
+
+    const [ruleRows, taskRows, bindingRow] = await Promise.all([
+      ruleIds.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_projects.project_automation_rule')
+            .select(['id', 'name'])
+            .where('org_id', '=', ctx.orgId)
+            .where('project_id', '=', project.id)
+            .where('id', 'in', ruleIds)
+            .execute()
+        : Promise.resolve([]),
+      taskIds.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_projects.project_task as pt')
+            .innerJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'pt.org_id').onRef('t.id', '=', 'pt.task_id'))
+            .select(['pt.task_id', 'pt.task_number', 't.title'])
+            .where('pt.org_id', '=', ctx.orgId)
+            .where('pt.project_id', '=', project.id)
+            .where('pt.task_id', 'in', taskIds)
+            .execute()
+        : Promise.resolve([]),
+      taskIds.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_projects.github_project_binding')
+            .select(['github_enabled', 'task_key_prefix'])
+            .where('org_id', '=', ctx.orgId)
+            .where('project_id', '=', project.id)
+            .executeTakeFirst()
+        : Promise.resolve(undefined),
+    ]);
+
+    const taskKeyPrefix = bindingRow?.github_enabled ? bindingRow.task_key_prefix : null;
+    const ruleNameById = new Map(ruleRows.map((r) => [r.id, r.name]));
+    const taskInfoById = new Map(
+      taskRows.map((t) => [
+        t.task_id,
+        {
+          taskKey: formatProjectTaskKey(taskKeyPrefix, t.task_number),
+          taskTitle: t.title,
+        },
+      ]),
+    );
+
     return {
       projectId: project.id,
-      proposals: rows.map(toProposalView),
+      proposals: rows.map((row) => {
+        const effectiveTaskId = resolveProposalTaskId(row);
+        const taskInfo = effectiveTaskId ? taskInfoById.get(effectiveTaskId) : undefined;
+        return {
+          ...toProposalView(row),
+          ruleName: row.rule_id ? (ruleNameById.get(row.rule_id) ?? null) : null,
+          taskKey: taskInfo?.taskKey ?? null,
+          taskTitle: taskInfo?.taskTitle ?? null,
+        };
+      }),
     };
   },
 });
@@ -1675,6 +1749,213 @@ const zApproveDraftUpdatePayload = z.strictObject({
 const zApproveSummarizeThreadPayload = z.strictObject({
   taskId: z.string().uuid().optional(),
   summaryText: z.string().trim().min(1).max(10000),
+});
+
+function validateDraftProposalPayload(
+  actionType: ProjectAutomationProposalActionType,
+  rawPayload: Record<string, unknown>,
+): Record<string, unknown> {
+  if (rawPayload.needsVyGeneration === true) {
+    throw invalidProposal('Bản nháp đề xuất không được giữ trạng thái chờ @Vy soạn');
+  }
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(rawPayload)) {
+    if (key === 'needsVyGeneration' || key === 'triggerEvent' || value === undefined) continue;
+    cleaned[key] = value;
+  }
+
+  let validated: Record<string, unknown>;
+  switch (actionType) {
+    case 'send_portal_reply': {
+      const parsed = zApprovePortalReplyPayload.safeParse(cleaned);
+      if (!parsed.success) throw invalidProposal('Thiếu thông tin phản hồi cổng khách hàng để gửi');
+      validated = parsed.data;
+      break;
+    }
+    case 'change_committed_due_date': {
+      const parsed = zApproveDueDatePayload.safeParse(cleaned);
+      if (!parsed.success) throw invalidProposal('Thiếu thông tin ngày hạn công việc');
+      validated = parsed.data;
+      break;
+    }
+    case 'bulk_edit': {
+      const parsed = zApproveBulkEditPayload.safeParse(cleaned);
+      if (!parsed.success) throw invalidProposal('Dữ liệu chỉnh sửa hàng loạt không hợp lệ');
+      validated = parsed.data;
+      break;
+    }
+    case 'draft_subtasks': {
+      const parsed = zApproveSubtasksPayload.safeParse(cleaned);
+      if (!parsed.success) throw invalidProposal('Thiếu danh sách việc con hợp lệ cho đề xuất');
+      validated = parsed.data;
+      break;
+    }
+    case 'triage_suggest': {
+      const parsed = zApproveTriagePayload.safeParse(cleaned);
+      if (!parsed.success) throw invalidProposal('Dữ liệu phân loại công việc không hợp lệ');
+      const hasChange =
+        Boolean(parsed.data.triageItemId) ||
+        parsed.data.priority !== undefined ||
+        parsed.data.issueType !== undefined ||
+        (parsed.data.labelIds !== undefined && parsed.data.labelIds.length > 0);
+      if (!hasChange) {
+        throw invalidProposal('Cần chọn ít nhất một thuộc tính phân loại công việc');
+      }
+      validated = parsed.data;
+      break;
+    }
+    case 'draft_portal_reply': {
+      const parsed = zApproveDraftUpdatePayload.safeParse(cleaned);
+      if (!parsed.success || (!parsed.data.replyBody && !(parsed.data.title && parsed.data.bodyMd))) {
+        throw invalidProposal('Thiếu nội dung phản hồi cổng khách hàng hoặc bản nháp cập nhật');
+      }
+      validated = parsed.data;
+      break;
+    }
+    case 'draft_release_notes': {
+      const parsed = zApproveDraftUpdatePayload.safeParse(cleaned);
+      if (!parsed.success || !parsed.data.title || !parsed.data.bodyMd) {
+        throw invalidProposal('Thiếu tiêu đề hoặc nội dung ghi chú phát hành');
+      }
+      validated = parsed.data;
+      break;
+    }
+    case 'summarize_thread': {
+      const parsed = zApproveSummarizeThreadPayload.safeParse(cleaned);
+      if (!parsed.success) throw invalidProposal('Thiếu nội dung tóm tắt trao đổi');
+      validated = parsed.data;
+      break;
+    }
+  }
+
+  if (automationUtf8Bytes(JSON.stringify(validated)) > 16384) {
+    throw invalidProposal('Dữ liệu đề xuất vượt quá giới hạn 16KB');
+  }
+  return validated;
+}
+
+export const projectAutomationProposalUpdateDraft = defineCommand({
+  name: 'projects.automation.proposal.update_draft',
+  input: zProjectAutomationProposalUpdateDraftFields,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_automation_proposal', [
+      'title',
+      'reason',
+      'payload',
+      'updated_at',
+    ]),
+  ],
+  target: projectTarget,
+  handler: async (ctx, input): Promise<{ proposal: ProjectAutomationProposalView }> => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
+    assertNotArchived(project);
+
+    const existing = (await ctx.trx
+      .selectFrom('ludy_projects.project_automation_proposal')
+      .select([
+        'id',
+        'project_id',
+        'rule_id',
+        'run_id',
+        'task_id',
+        'action_type',
+        'title',
+        'reason',
+        'payload',
+        'status',
+        'tainted',
+        'decided_by',
+        'decided_at',
+        'decision_note',
+        'expires_at',
+        'created_by',
+        'created_at',
+        'updated_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.proposalId)
+      .forUpdate()
+      .executeTakeFirst()) as ProposalRow | undefined;
+
+    if (!existing) throw proposalNotFound();
+    if (existing.status !== 'pending') {
+      throw new DomainError('PROJECT_AUTOMATION_PROPOSAL_ALREADY_DECIDED', 409, 'Đề xuất này đã được xử lý trước đó');
+    }
+    if (existing.expires_at !== null && new Date(existing.expires_at).getTime() <= ctx.now.getTime()) {
+      throw new DomainError('PROJECT_AUTOMATION_PROPOSAL_EXPIRED', 409, 'Đề xuất này đã hết hạn');
+    }
+
+    const validatedPayload = validateDraftProposalPayload(
+      existing.action_type as ProjectAutomationProposalActionType,
+      input.payload,
+    );
+
+    const nextTitle =
+      input.title !== undefined
+        ? input.title !== null && input.title.length > 0
+          ? input.title
+          : null
+        : existing.title;
+    const nextReason =
+      input.reason !== undefined
+        ? input.reason !== null && input.reason.length > 0
+          ? input.reason
+          : null
+        : existing.reason;
+
+    const updated = (await ctx.trx
+      .updateTable('ludy_projects.project_automation_proposal')
+      .set({
+        title: nextTitle,
+        reason: nextReason,
+        payload: JSON.stringify(validatedPayload),
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', existing.id)
+      .returning([
+        'id',
+        'project_id',
+        'rule_id',
+        'run_id',
+        'task_id',
+        'action_type',
+        'title',
+        'reason',
+        'payload',
+        'status',
+        'tainted',
+        'decided_by',
+        'decided_at',
+        'decision_note',
+        'expires_at',
+        'created_by',
+        'created_at',
+        'updated_at',
+      ])
+      .executeTakeFirstOrThrow()) as ProposalRow;
+
+    const proposal = toProposalView(updated);
+    const actionType = proposal.actionType;
+    ctx.audit({
+      projectId: project.id,
+      proposalId: proposal.id,
+      actionType,
+    });
+    await ctx.emit('projects.automation.proposal.draft_updated', {
+      projectId: project.id,
+      proposalId: proposal.id,
+      actionType,
+    });
+
+    return { proposal };
+  },
 });
 
 export const projectAutomationProposalApprove = defineCommand({
@@ -3132,6 +3413,7 @@ export const projectAutomationCommands = [
   projectAutomationRuleUpdate,
   projectAutomationRuleDelete,
   projectAutomationProposalCreate,
+  projectAutomationProposalUpdateDraft,
   projectAutomationProposalApprove,
   projectAutomationProposalReject,
   projectAutomationDispatch,

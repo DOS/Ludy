@@ -73,6 +73,129 @@ import { AiWrittenBadge } from './ai-written-badge.tsx';
 import { Empty, ErrorText, ListSkeleton } from './ui.tsx';
 
 export type AutomationsTab = 'rules' | 'proposals' | 'runs';
+export type ProposalStatusFilter = 'pending' | 'approved' | 'rejected' | 'all';
+
+const EDITABLE_PROPOSAL_ACTION_TYPES = new Set<ProjectAutomationProposalView['actionType']>([
+  'draft_subtasks',
+  'triage_suggest',
+  'summarize_thread',
+  'draft_release_notes',
+  'draft_portal_reply',
+]);
+
+export function isProposalDraftEditable(actionType: ProjectAutomationProposalView['actionType']): boolean {
+  return EDITABLE_PROPOSAL_ACTION_TYPES.has(actionType);
+}
+
+export interface ProposalDraftFormState {
+  subtasksText: string;
+  priority: ProjectTaskPriority;
+  reason: string;
+  summaryText: string;
+  releaseTitle: string;
+  releaseBodyMd: string;
+  replyBody: string;
+}
+
+const TRIAGE_PRIORITY_OPTIONS: readonly ProjectTaskPriority[] = ['urgent', 'high', 'medium', 'low'];
+
+export function proposalToDraftFormState(prop: ProjectAutomationProposalView): ProposalDraftFormState {
+  const p = prop.payload;
+  const subtasks = Array.isArray(p.subtaskTitles)
+    ? p.subtaskTitles.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    : [];
+  const rawPriority = typeof p.priority === 'string' && TRIAGE_PRIORITY_OPTIONS.includes(p.priority as ProjectTaskPriority)
+    ? (p.priority as ProjectTaskPriority)
+    : 'medium';
+  return {
+    subtasksText: subtasks.join('\n'),
+    priority: rawPriority,
+    reason: prop.reason ?? '',
+    summaryText: typeof p.summaryText === 'string' ? p.summaryText : '',
+    releaseTitle: typeof p.title === 'string' ? p.title : (prop.title ?? ''),
+    releaseBodyMd: typeof p.bodyMd === 'string' ? p.bodyMd : '',
+    replyBody: typeof p.replyBody === 'string' ? p.replyBody : '',
+  };
+}
+
+export function buildProposalDraftUpdatePayload(
+  prop: ProjectAutomationProposalView,
+  draft: ProposalDraftFormState,
+): { payload: Record<string, unknown>; title?: string | null; reason?: string | null } | null {
+  const p = prop.payload;
+  const effectiveTaskId = prop.taskId ?? (typeof p.taskId === 'string' ? p.taskId : undefined);
+  const feedbackId = typeof p.feedbackId === 'string' ? p.feedbackId : undefined;
+  const portalLinkId = typeof p.portalLinkId === 'string' ? p.portalLinkId : undefined;
+
+  switch (prop.actionType) {
+    case 'draft_subtasks': {
+      const subtaskTitles = draft.subtasksText
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0);
+      if (subtaskTitles.length === 0) return null;
+      return {
+        payload: {
+          ...(effectiveTaskId ? { taskId: effectiveTaskId } : {}),
+          subtaskTitles,
+        },
+      };
+    }
+    case 'triage_suggest': {
+      const triageItemId = typeof p.triageItemId === 'string' ? p.triageItemId : undefined;
+      const issueType = typeof p.issueType === 'string' ? p.issueType : undefined;
+      const labelIds = Array.isArray(p.labelIds)
+        ? p.labelIds.filter((id): id is string => typeof id === 'string')
+        : undefined;
+      return {
+        reason: draft.reason.trim() || null,
+        payload: {
+          ...(triageItemId ? { triageItemId } : {}),
+          ...(effectiveTaskId ? { taskId: effectiveTaskId } : {}),
+          priority: draft.priority,
+          ...(issueType ? { issueType } : {}),
+          ...(labelIds ? { labelIds } : {}),
+        },
+      };
+    }
+    case 'summarize_thread': {
+      const summaryText = draft.summaryText.trim();
+      if (!summaryText) return null;
+      return {
+        payload: {
+          ...(effectiveTaskId ? { taskId: effectiveTaskId } : {}),
+          summaryText,
+        },
+      };
+    }
+    case 'draft_release_notes': {
+      const releaseTitle = draft.releaseTitle.trim();
+      const bodyMd = draft.releaseBodyMd.trim();
+      if (!releaseTitle || !bodyMd) return null;
+      return {
+        title: releaseTitle,
+        payload: {
+          ...(portalLinkId ? { portalLinkId } : {}),
+          title: releaseTitle,
+          bodyMd,
+        },
+      };
+    }
+    case 'draft_portal_reply': {
+      const replyBody = draft.replyBody.trim();
+      if (!replyBody) return null;
+      return {
+        payload: {
+          ...(feedbackId ? { feedbackId } : {}),
+          ...(portalLinkId ? { portalLinkId } : {}),
+          replyBody,
+        },
+      };
+    }
+    default:
+      return null;
+  }
+}
 
 export interface ProjectAutomationMemberOption {
   userId: string;
@@ -89,6 +212,7 @@ export interface ProjectAutomationCycleOption {
 }
 
 export interface ProjectAutomationStudioProps {
+  orgSlug?: string | undefined;
   projectId: string;
   canManage: boolean;
   canWrite: boolean;
@@ -98,12 +222,14 @@ export interface ProjectAutomationStudioProps {
   cycles: readonly ProjectAutomationCycleOption[];
   customFields: readonly ProjectCustomField[];
   milestones: readonly ProjectMilestone[];
-  initialTab?: AutomationsTab;
-  initialVyDraft?: ProjectAutomationRuleDraft | null;
-  initialDryRunResult?: ProjectAutomationSimulateResult | null;
-  initialDryRunLabel?: string | null;
-  enabled?: boolean;
-  showSummaryHeader?: boolean;
+  initialTab?: AutomationsTab | undefined;
+  initialProposalFilter?: ProposalStatusFilter | undefined;
+  initialEditingProposalId?: string | undefined;
+  initialVyDraft?: ProjectAutomationRuleDraft | null | undefined;
+  initialDryRunResult?: ProjectAutomationSimulateResult | null | undefined;
+  initialDryRunLabel?: string | null | undefined;
+  enabled?: boolean | undefined;
+  showSummaryHeader?: boolean | undefined;
 }
 
 const CONDITION_FIELD_OPTIONS: readonly ProjectAutomationConditionField[] = [
@@ -229,6 +355,7 @@ function triggerTranslation(
 }
 
 export function ProjectAutomationStudio({
+  orgSlug,
   projectId,
   canManage,
   canWrite,
@@ -239,6 +366,8 @@ export function ProjectAutomationStudio({
   customFields,
   milestones,
   initialTab = 'rules',
+  initialProposalFilter = 'all',
+  initialEditingProposalId,
   initialVyDraft = null,
   initialDryRunResult = null,
   initialDryRunLabel = null,
@@ -283,6 +412,11 @@ export function ProjectAutomationStudio({
     createDefaultActionDraftRow('act-0', actionDefaults),
   ]);
   const [decisionNotes, setDecisionNotes] = useState<Record<string, string>>({});
+  const [proposalStatusFilter, setProposalStatusFilter] = useState<ProposalStatusFilter>(initialProposalFilter);
+  const [editingProposalId, setEditingProposalId] = useState<string | null>(initialEditingProposalId ?? null);
+  const [proposalDraftForm, setProposalDraftForm] = useState<ProposalDraftFormState | null>(null);
+  const [draftFormError, setDraftFormError] = useState<string | null>(null);
+  const [hydratingProposalId, setHydratingProposalId] = useState<string | null>(null);
   const [dryRunResult, setDryRunResult] = useState<ProjectAutomationSimulateResult | null>(initialDryRunResult);
   const [dryRunLabel, setDryRunLabel] = useState<string | null>(initialDryRunLabel);
   const [dryRunFromMeeting, setDryRunFromMeeting] = useState(false);
@@ -291,8 +425,12 @@ export function ProjectAutomationStudio({
     ...orpc.projects.automations.rulesList.queryOptions({ input: { projectId } }),
     enabled,
   });
+  const proposalsListInput =
+    proposalStatusFilter === 'all'
+      ? { projectId, limit: 100 }
+      : { projectId, status: proposalStatusFilter, limit: 100 };
   const proposalsQuery = useQuery({
-    ...orpc.projects.automations.proposalsList.queryOptions({ input: { projectId, limit: 100 } }),
+    ...orpc.projects.automations.proposalsList.queryOptions({ input: proposalsListInput }),
     enabled,
   });
   const runsQuery = useQuery({
@@ -403,6 +541,71 @@ export function ProjectAutomationStudio({
       },
     }),
   );
+
+  const updateProposalDraft = useMutation(
+    orpc.projects.automations.proposalUpdateDraft.mutationOptions({
+      onSuccess: () => {
+        setEditingProposalId(null);
+        setProposalDraftForm(null);
+        setDraftFormError(null);
+        toast(t('automations.proposals.draftSavedToast'), 'success');
+        void invalidateAutomationQueries();
+      },
+      onError: (err) => {
+        setDraftFormError(errorMessage(err));
+      },
+    }),
+  );
+
+  const hydrateProposalVy = useMutation({
+    mutationFn: (proposalId: string) =>
+      orpc.projects.automations.proposalHydrateVy.call({
+        projectId,
+        proposalId,
+        locale,
+      }),
+    onMutate: (proposalId) => {
+      setHydratingProposalId(proposalId);
+      setDraftFormError(null);
+    },
+    onSuccess: (res) => {
+      toast(
+        res.usedAi ? t('automations.proposals.hydratedAiToast') : t('automations.proposals.hydratedFallbackToast'),
+        'success',
+      );
+      void invalidateAutomationQueries();
+    },
+    onError: (err) => {
+      setDraftFormError(errorMessage(err));
+    },
+    onSettled: () => {
+      setHydratingProposalId(null);
+    },
+  });
+
+  const openProposalDraftEditor = (prop: ProjectAutomationProposalView) => {
+    setEditingProposalId(prop.id);
+    setProposalDraftForm(proposalToDraftFormState(prop));
+    setDraftFormError(null);
+  };
+
+  const handleSaveProposalDraft = (prop: ProjectAutomationProposalView) => {
+    const activeForm = proposalDraftForm ?? proposalToDraftFormState(prop);
+    const built = buildProposalDraftUpdatePayload(prop, activeForm);
+    if (!built) {
+      setDraftFormError(t('automations.proposals.editor.invalidDraftError'));
+      return;
+    }
+    setDraftFormError(null);
+    updateProposalDraft.mutate({
+      projectId,
+      proposalId: prop.id,
+      ...(built.title !== undefined ? { title: built.title } : {}),
+      ...(built.reason !== undefined ? { reason: built.reason } : {}),
+      payload: built.payload,
+      idempotencyKey: crypto.randomUUID(),
+    });
+  };
 
   const draftReleaseNotesMutation = useMutation({
     mutationFn: () =>
@@ -1821,8 +2024,36 @@ export function ProjectAutomationStudio({
 
       {tab === 'proposals' && (
         <div className="space-y-3">
-          {canWrite && (
-            <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5" data-testid="automation-proposals-filter-tabs">
+              {(
+                [
+                  { key: 'pending', label: t('automations.proposals.filters.pending') },
+                  { key: 'approved', label: t('automations.proposals.filters.approved') },
+                  { key: 'rejected', label: t('automations.proposals.filters.rejected') },
+                  { key: 'all', label: t('automations.proposals.filters.all') },
+                ] as const
+              ).map((item) => (
+                <Button
+                  key={item.key}
+                  type="button"
+                  size="sm"
+                  variant={proposalStatusFilter === item.key ? 'secondary' : 'outline'}
+                  aria-pressed={proposalStatusFilter === item.key}
+                  className="min-h-11 sm:min-h-8"
+                  onClick={() => setProposalStatusFilter(item.key)}
+                  data-testid={`automation-proposals-filter-${item.key}`}
+                >
+                  <span>{item.label}</span>
+                  {item.key === 'pending' && pendingCount > 0 && (
+                    <Badge variant="proposal" className="ml-1 tabular-nums">
+                      {String(pendingCount)}
+                    </Badge>
+                  )}
+                </Button>
+              ))}
+            </div>
+            {canWrite && (
               <AiActionButton
                 aiModule="projects"
                 type="button"
@@ -1836,8 +2067,10 @@ export function ProjectAutomationStudio({
                 <ProjectIcon name="sparkles" className="size-3.5" />
                 <span>{t('automations.proposals.releaseNotesBtn')}</span>
               </AiActionButton>
-            </div>
-          )}
+            )}
+          </div>
+
+          {draftFormError && <ErrorText>{draftFormError}</ErrorText>}
 
           {proposalsQuery.isLoading ? (
             <ListSkeleton rows={3} />
@@ -1848,6 +2081,15 @@ export function ProjectAutomationStudio({
               {proposals.map((prop) => {
                 const previewLines = formatProposalPayloadPreview(prop);
                 const needsVy = prop.payload.needsVyGeneration === true;
+                const isEditing = editingProposalId === prop.id;
+                const activeDraft = isEditing ? (proposalDraftForm ?? proposalToDraftFormState(prop)) : null;
+                const canEditDraft = prop.status === 'pending' && canWrite && isProposalDraftEditable(prop.actionType);
+                const isHydrating = hydratingProposalId === prop.id;
+                const effectiveTaskId = prop.taskId ?? (typeof prop.payload.taskId === 'string' ? prop.payload.taskId : null);
+                const taskLabel = prop.taskKey && prop.taskTitle
+                  ? `[${prop.taskKey}] ${prop.taskTitle}`
+                  : (prop.taskTitle ?? prop.taskKey ?? null);
+
                 return (
                   <li
                     key={prop.id}
@@ -1866,11 +2108,78 @@ export function ProjectAutomationStudio({
                       </div>
                       <span className="text-xs text-muted-foreground">{f.dateTime(prop.createdAt)}</span>
                     </div>
-                    {prop.reason && <p className="text-xs text-muted-foreground">{prop.reason}</p>}
-                    {needsVy && previewLines.length === 0 && (
-                      <p className="text-xs text-muted-foreground">{t('automations.proposals.needsVyHint')}</p>
+
+                    {(prop.ruleName || (effectiveTaskId && taskLabel)) && (
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        {prop.ruleName && (
+                          <Badge variant="outline" data-testid={`automation-proposal-rule-${prop.id}`}>
+                            {t('automations.proposals.ruleContextBadge', { name: prop.ruleName })}
+                          </Badge>
+                        )}
+                        {effectiveTaskId && taskLabel && (
+                          orgSlug ? (
+                            <a
+                              href={`/o/${encodeURIComponent(orgSlug)}/projects/${encodeURIComponent(projectId)}?task=${encodeURIComponent(effectiveTaskId)}`}
+                              className="inline-flex min-h-11 items-center font-medium text-primary underline-offset-2 hover:underline sm:min-h-0"
+                              data-testid={`automation-proposal-task-link-${prop.id}`}
+                            >
+                              {taskLabel}
+                            </a>
+                          ) : (
+                            <Badge variant="secondary" data-testid={`automation-proposal-task-link-${prop.id}`}>
+                              {taskLabel}
+                            </Badge>
+                          )
+                        )}
+                      </div>
                     )}
-                    {previewLines.length > 0 && (
+
+                    {prop.reason && <p className="text-xs text-muted-foreground">{prop.reason}</p>}
+
+                    {needsVy && (
+                      <div className="space-y-2 rounded border border-border bg-muted/20 p-2.5">
+                        <p
+                          className="text-xs text-muted-foreground"
+                          data-testid={`automation-proposal-needs-vy-hint-${prop.id}`}
+                        >
+                          {t('automations.proposals.needsVyBlockedHint')}
+                        </p>
+                        {prop.status === 'pending' && canWrite && !isEditing && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="min-h-11 sm:min-h-9"
+                              disabled={hydrateProposalVy.isPending}
+                              onClick={() => hydrateProposalVy.mutate(prop.id)}
+                              data-testid="automation-proposal-hydrate-vy"
+                            >
+                              <ProjectIcon name="sparkles" className="size-3.5" />
+                              <span>
+                                {isHydrating
+                                  ? t('automations.proposals.hydratingVyBtn')
+                                  : t('automations.proposals.hydrateVyBtn')}
+                              </span>
+                            </Button>
+                            {canEditDraft && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="min-h-11 sm:min-h-9"
+                                onClick={() => openProposalDraftEditor(prop)}
+                                data-testid="automation-proposal-manual-edit"
+                              >
+                                <ProjectIcon name="edit" className="size-3.5" />
+                                <span>{t('automations.proposals.manualEditBtn')}</span>
+                              </Button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {!isEditing && previewLines.length > 0 && (
                       <div className="space-y-1 rounded border border-border bg-muted/25 p-2 text-xs text-foreground">
                         {previewLines.map((line, i) => (
                           <p key={i} className="whitespace-pre-wrap">
@@ -1879,6 +2188,168 @@ export function ProjectAutomationStudio({
                         ))}
                       </div>
                     )}
+
+                    {isEditing && activeDraft && (
+                      <div
+                        className="space-y-2.5 rounded-md border border-border bg-muted/20 p-3"
+                        data-testid={`automation-proposal-draft-editor-${prop.id}`}
+                      >
+                        {prop.actionType === 'draft_subtasks' && (
+                          <div className="space-y-1">
+                            <Label htmlFor={`${formId}-draft-subtasks-${prop.id}`}>
+                              {t('automations.proposals.editor.subtasksLabel')}
+                            </Label>
+                            <Textarea
+                              id={`${formId}-draft-subtasks-${prop.id}`}
+                              rows={4}
+                              value={activeDraft.subtasksText}
+                              placeholder={t('automations.proposals.editor.subtasksPlaceholder')}
+                              onChange={(e) =>
+                                setProposalDraftForm({ ...activeDraft, subtasksText: e.target.value })
+                              }
+                              data-testid="automation-proposal-draft-subtasks"
+                            />
+                          </div>
+                        )}
+
+                        {prop.actionType === 'triage_suggest' && (
+                          <div className="space-y-2">
+                            <div className="space-y-1">
+                              <Label htmlFor={`${formId}-draft-priority-${prop.id}`}>
+                                {t('automations.proposals.editor.priorityLabel')}
+                              </Label>
+                              <NativeSelect
+                                id={`${formId}-draft-priority-${prop.id}`}
+                                value={activeDraft.priority}
+                                onChange={(e) =>
+                                  setProposalDraftForm({
+                                    ...activeDraft,
+                                    priority: e.target.value as ProjectTaskPriority,
+                                  })
+                                }
+                                data-testid="automation-proposal-draft-priority"
+                              >
+                                {TRIAGE_PRIORITY_OPTIONS.map((prio) => (
+                                  <NativeSelectOption key={prio} value={prio}>
+                                    {prio}
+                                  </NativeSelectOption>
+                                ))}
+                              </NativeSelect>
+                            </div>
+                            <div className="space-y-1">
+                              <Label htmlFor={`${formId}-draft-reason-${prop.id}`}>
+                                {t('automations.proposals.editor.reasonLabel')}
+                              </Label>
+                              <Textarea
+                                id={`${formId}-draft-reason-${prop.id}`}
+                                rows={2}
+                                value={activeDraft.reason}
+                                placeholder={t('automations.proposals.editor.reasonPlaceholder')}
+                                onChange={(e) =>
+                                  setProposalDraftForm({ ...activeDraft, reason: e.target.value })
+                                }
+                                data-testid="automation-proposal-draft-reason"
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {prop.actionType === 'summarize_thread' && (
+                          <div className="space-y-1">
+                            <Label htmlFor={`${formId}-draft-summary-${prop.id}`}>
+                              {t('automations.proposals.editor.summaryLabel')}
+                            </Label>
+                            <Textarea
+                              id={`${formId}-draft-summary-${prop.id}`}
+                              rows={4}
+                              value={activeDraft.summaryText}
+                              onChange={(e) =>
+                                setProposalDraftForm({ ...activeDraft, summaryText: e.target.value })
+                              }
+                              data-testid="automation-proposal-draft-summary"
+                            />
+                          </div>
+                        )}
+
+                        {prop.actionType === 'draft_release_notes' && (
+                          <div className="space-y-2">
+                            <div className="space-y-1">
+                              <Label htmlFor={`${formId}-draft-release-title-${prop.id}`}>
+                                {t('automations.proposals.editor.releaseTitleLabel')}
+                              </Label>
+                              <Input
+                                id={`${formId}-draft-release-title-${prop.id}`}
+                                value={activeDraft.releaseTitle}
+                                onChange={(e) =>
+                                  setProposalDraftForm({ ...activeDraft, releaseTitle: e.target.value })
+                                }
+                                data-testid="automation-proposal-draft-release-title"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <Label htmlFor={`${formId}-draft-release-body-${prop.id}`}>
+                                {t('automations.proposals.editor.releaseBodyLabel')}
+                              </Label>
+                              <Textarea
+                                id={`${formId}-draft-release-body-${prop.id}`}
+                                rows={5}
+                                value={activeDraft.releaseBodyMd}
+                                onChange={(e) =>
+                                  setProposalDraftForm({ ...activeDraft, releaseBodyMd: e.target.value })
+                                }
+                                data-testid="automation-proposal-draft-release-body"
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {prop.actionType === 'draft_portal_reply' && (
+                          <div className="space-y-1">
+                            <Label htmlFor={`${formId}-draft-reply-${prop.id}`}>
+                              {t('automations.proposals.editor.replyBodyLabel')}
+                            </Label>
+                            <Textarea
+                              id={`${formId}-draft-reply-${prop.id}`}
+                              rows={4}
+                              value={activeDraft.replyBody}
+                              onChange={(e) =>
+                                setProposalDraftForm({ ...activeDraft, replyBody: e.target.value })
+                              }
+                              data-testid="automation-proposal-draft-reply"
+                            />
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <Button
+                            type="button"
+                            size="sm"
+                            className="min-h-11 sm:min-h-9"
+                            disabled={updateProposalDraft.isPending}
+                            onClick={() => handleSaveProposalDraft(prop)}
+                            data-testid="automation-proposal-save-draft"
+                          >
+                            <ProjectIcon name="check" className="size-3.5" />
+                            <span>{t('automations.proposals.saveDraftBtn')}</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="min-h-11 sm:min-h-9"
+                            onClick={() => {
+                              setEditingProposalId(null);
+                              setProposalDraftForm(null);
+                              setDraftFormError(null);
+                            }}
+                            data-testid="automation-proposal-cancel-draft"
+                          >
+                            <span>{t('automations.proposals.cancelEditBtn')}</span>
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+
                     {prop.decisionNote && <p className="text-xs text-muted-foreground">{prop.decisionNote}</p>}
                     {prop.status === 'pending' && canWrite && (
                       <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -1890,11 +2361,24 @@ export function ProjectAutomationStudio({
                           className="min-h-11 min-w-44 flex-1 sm:min-h-9"
                           maxLength={500}
                         />
+                        {canEditDraft && !needsVy && !isEditing && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="min-h-11 sm:min-h-9"
+                            onClick={() => openProposalDraftEditor(prop)}
+                            data-testid={`automation-proposal-edit-draft-${prop.id}`}
+                          >
+                            <ProjectIcon name="edit" className="size-3.5" />
+                            <span>{t('automations.proposals.editDraftBtn')}</span>
+                          </Button>
+                        )}
                         <Button
                           type="button"
                           size="sm"
                           className="min-h-11 sm:min-h-9"
-                          disabled={approveProposal.isPending}
+                          disabled={approveProposal.isPending || needsVy}
                           onClick={() =>
                             approveProposal.mutate({
                               projectId,
