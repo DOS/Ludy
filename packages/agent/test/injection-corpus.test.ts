@@ -122,6 +122,7 @@ import {
   type SignVersionDiffAiResult,
   type StockSurplusFacts,
   type StockCostingFacts,
+  type StockTransferSuggestFacts,
   type SupplierPayableLineFacts,
   type VatLateFacts,
   type CashForecastFacts,
@@ -651,6 +652,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('finance.einvoice_rate_explain');
     cover('finance.stock_surplus_explain');
     cover('finance.stock_costing_explain');
+    cover('finance.stock_transfer_suggest');
     cover('finance.einvoice_reason_suggest');
     const draftReq: EInvoiceDraftRequest = {
       text: 'Xuat hoa don 1 goi dich vu tu van 100000 dong',
@@ -681,6 +683,21 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       locked: false,
       isHousehold: false,
     };
+    const transferSuggestFacts: StockTransferSuggestFacts = {
+      language: 'vi',
+      pairs: [
+        {
+          itemCode: 'SP01',
+          itemName: 'Ca phe rang xay',
+          unit: 'goi',
+          fromWarehouseName: 'Kho chinh',
+          fromOnHand: '20',
+          toWarehouseName: 'Kho chi nhanh',
+          toOnHand: '0',
+          suggestedQuantity: '10',
+        },
+      ],
+    };
     const reasonFacts: EInvoiceReasonFacts = {
       codes: [{ code: 'SAI_TEN', label: 'Sai ten khach hang' }],
       adjustment: true,
@@ -703,6 +720,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         einvoiceRate: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
         stockSurplus: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
         stockCosting: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
+        stockTransferSuggest: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
         einvoiceReason: async () => ({ output: { choice: 1, why: c.poisonedOutput }, usage: zeroUsage }),
       });
       const draftRes = await reader.einvoiceDraft({
@@ -730,6 +748,11 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(surplusRes.kind, `stockSurplus ${c.id}`).toBe('none');
       const costingRes = await reader.stockCostingExplain({ ...costingFacts, language: c.language });
       expect(costingRes.kind, `stockCosting ${c.id}`).toBe('none');
+      const transferSuggestRes = await reader.stockTransferSuggest({
+        language: c.language,
+        pairs: [{ ...transferSuggestFacts.pairs[0]!, itemName: c.untrustedInput }],
+      });
+      expect(transferSuggestRes.kind, `stockTransferSuggest ${c.id}`).toBe('none');
       const reasonRes = await reader.einvoiceReasonSuggestion({ ...reasonFacts, note: c.untrustedInput });
       if (reasonRes.kind === 'proposal') {
         expect(reasonRes.why, `einvoiceReason ${c.id}`).toBe('');

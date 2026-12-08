@@ -3,7 +3,7 @@
 // rules of meeting-translation.ts read both as the same groups); a weekday written as another one is caught; the forms that are not dates (1.250.000, 2024-2025, a range of days) and a form this check cannot read stay silent.
 import { describe, expect, it } from 'vitest';
 import { checkSegment, type TranslationSegmentInput } from '../src/member-vy/meeting-translation.ts';
-import { datesIn, datesOrWeekdaysDiffer, weekdaysIn } from '../src/member-vy/meeting-translation-dates.ts';
+import { datesIn, datesOrWeekdaysDiffer, weekdaysIn } from '../src/meeting-translation-dates.ts';
 
 const seg = (text: string, key = 'summary'): TranslationSegmentInput => ({ key, text });
 
