@@ -12,8 +12,13 @@ import {
   setSidebarTreeExpanded,
 } from '../src/components/app-sidebar-tree.tsx';
 import { EntityHeaderBar } from '../src/components/entity-header-bar.tsx';
-import { PageCanvas, PageHeader } from '../src/components/ui.tsx';
 import { catalog } from '../src/i18n/runtime.ts';
+
+vi.mock('../src/lib/api-base.ts', () => ({
+  serverOrigin: () => 'https://app.ludy.vn',
+}));
+
+const { PageCanvas, PageHeader } = await import('../src/components/ui.tsx');
 
 afterEach(() => {
   vi.unstubAllGlobals();

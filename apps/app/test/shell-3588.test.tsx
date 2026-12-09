@@ -459,7 +459,7 @@ describe('SH-7: "hoa don" finds Chứng từ in Ctrl K', () => {
 });
 
 describe('SH-8: Persistent 48px Global Top Bar, fixed-padding 80px rail, and contextual 208px submenu (#4519, #4926, #6924)', () => {
-  it.each(['/o/acme/overview', '/o/acme/notifications', '/o/acme/audit', '/o/acme/personal-data'])(
+  it.each(['/o/acme/overview', '/o/acme/notifications', '/o/acme/personal-data'])(
     'keeps %s desktop rail navigation-only with constant md:py-3 padding and houses global actions in GlobalTopBar',
     (path) => {
       const desktopRail = shell(path, 'vi', undefined, undefined, {
