@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- HR Stage 16a (#7406):
--- Restate ludy_kernel.org_purge verbatim from 20270513080000_ludy_kernel_org_purge_sign_clause_snippets.sql
+-- Restate ludy_kernel.org_purge verbatim from 20270514040000_ludy_projects_comms_channels_threads.sql
 -- adding ludy_hr.contractor_payout, ludy_hr.contractor_commitment, and ludy_hr.contractor in FK child-first order to v_kernel_first.
 SET LOCAL lock_timeout = '2s';
 
@@ -60,6 +60,7 @@ DECLARE
     'ludy_projects.portal_otp', 'ludy_projects.portal_feedback', 'ludy_projects.portal_update', 'ludy_projects.portal_task', 'ludy_projects.portal_link',
     'ludy_projects.github_webhook_notice', 'ludy_projects.github_webhook_hook', 'ludy_projects.github_sync_delivery', 'ludy_projects.github_task_link', 'ludy_projects.github_project_repo', 'ludy_projects.github_project_binding',
     'ludy_projects.project_cycle_snapshot', 'ludy_projects.project_cycle_task_history',
+    'ludy_projects.project_comms_read', 'ludy_projects.project_comms_message', 'ludy_projects.project_comms_thread', 'ludy_projects.project_comms_channel',
     'ludy_projects.task_attachment', 'ludy_projects.task_attachment_blob_cleanup', 'ludy_projects.project_automation_proposal', 'ludy_projects.project_automation_run', 'ludy_projects.project_automation_rule', 'ludy_projects.project_issue_template', 'ludy_projects.project_task_label', 'ludy_projects.project_label', 'ludy_projects.project_triage_item', 'ludy_projects.time_entry', 'ludy_projects.task_dependency', 'ludy_projects.project_task', 'ludy_projects.project_column', 'ludy_projects.project_cycle', 'ludy_projects.project_goal_link', 'ludy_projects.project_goal', 'ludy_projects.project_task_field_value', 'ludy_projects.project_custom_field', 'ludy_projects.project_milestone', 'ludy_projects.project_member', 'ludy_projects.member_capacity', 'ludy_projects.project_saved_view', 'ludy_projects.project',
     'ludy_kernel.activity', 'ludy_kernel.agent_wakeup', 'ludy_kernel.extraction',
     'ludy_kernel.push_subscription', 'ludy_kernel.native_push_device', 'ludy_kernel.native_push_sent', 'ludy_kernel.notification', 'ludy_kernel.notification_mute', 'ludy_kernel.inbox_item',
@@ -270,19 +271,13 @@ BEGIN
       SELECT e.source_id FROM ludy_finance.journal_entry e
       WHERE e.org_id = v_org AND e.source_type = 'kernel.proposal' AND e.source_id IS NOT NULL
       UNION
-      -- An executed reversal (finance.journal.reverse): its entry is posted with source_type 'reversal' and names the ORIGINAL entry, never the proposal, so the proposal is found by
-      -- the entry it reversed (payload.entryId, lower-cased and compared as text: no cast of a payload value, so a malformed one cannot stop the purge). One reversal per entry
-      -- (journal_entry_reverses_uq).
       SELECT p.id FROM ludy_kernel.proposal p
       WHERE p.org_id = v_org AND p.command = 'finance.journal.reverse' AND p.status = 'executed'
         AND EXISTS (SELECT 1 FROM ludy_finance.journal_entry e
                     WHERE e.org_id = v_org AND e.source_type = 'reversal' AND e.reverses_entry_id::pg_catalog.text = pg_catalog.lower(p.payload ->> 'entryId'))
       UNION
-      -- The earlier request a kept proposal resubmits (an expired one, then resubmitted and approved): proposal.resubmitted_from references it with no delete action, so the
-      -- parent is kept with its child, along the whole chain, or the DELETE below would stop on the foreign key and the purge could never finish.
       SELECT r.resubmitted_from FROM ludy_kernel.proposal r JOIN k ON r.org_id = v_org AND r.id = k.id WHERE r.resubmitted_from IS NOT NULL
     ) SELECT id FROM k);
-
   v_keep_task := ARRAY(
     WITH RECURSIVE k(id) AS (
       SELECT c.task_id FROM ludy_kernel.task_comment c WHERE c.org_id = v_org
