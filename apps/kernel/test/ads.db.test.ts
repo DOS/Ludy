@@ -2682,12 +2682,23 @@ suite('ads on PostgreSQL (#2217)', () => {
               return id;
             };
 
+            // Reuse one ad account sorted last so this multi-case test never pushes the shared org's accounts over ads.account.list's LIMIT 200.
+            const account = await ready('ZZ Quảng cáo kèm tệp');
+            expect((await callAs(owner, 'ads/connectSandboxWrite', { adAccountId: account, idempotencyKey: key() })).status).toBe(200);
+            const page = await pageConnection();
+            const queueOnAccount = async (over: Record<string, unknown>) => {
+              await inContext('system', (c) => c.query(`UPDATE ludy_ads.ad_launch SET state = 'stopped', commit_until = NULL, stop_reason = 'test_cleanup' WHERE org_id = $1 AND state IN ('launching', 'needs_attention')`, [orgId]), true);
+              const approved = await approvedPlan(account, { pageConnectionId: page.id, ...over });
+              expect(approved.answer.status, JSON.stringify(approved.answer.body)).toBe(200);
+              return (await launchOf(approved.draft.id)) as NonNullable<Awaited<ReturnType<typeof launchOf>>>;
+            };
+
             // 1. Image file with two variants: uploaded once to the platform (reconciled by deterministic name), both creatives carry the same mediaHash.
             const imageBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 10, 20, 30, 40]);
             const imageFileId = await plantFile('ad-banner.jpg', 'image/jpeg', imageBytes);
             const imgWriter = new Spy();
-            const imgLaunch = await queued('Quảng cáo kèm ảnh', { mediaFileId: imageFileId, variants: [variant(1), variant(2)] });
-            expect(await runAdsLaunch({ runtime: worker, broker: vault, writers: adLaunchWriters({ sandbox: imgWriter }), store }, { orgId, launchId: imgLaunch.launch.id })).toEqual({ steps: 6, ended: 'paused' });
+            const imgLaunch = await queueOnAccount({ mediaFileId: imageFileId, variants: [variant(1), variant(2)] });
+            expect(await runAdsLaunch({ runtime: worker, broker: vault, writers: adLaunchWriters({ sandbox: imgWriter }), store }, { orgId, launchId: imgLaunch.id })).toEqual({ steps: 6, ended: 'paused' });
             expect(imgWriter.mediaUploads).toHaveLength(1);
             expect(imgWriter.mediaUploads[0]?.kind).toBe('image');
             const imgCreatives = [...imgWriter.objects.values()].filter((o) => o.level === 'creative');
@@ -2699,8 +2710,8 @@ suite('ads on PostgreSQL (#2217)', () => {
             const videoBytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
             const videoFileId = await plantFile('promo.mp4', 'video/mp4', videoBytes);
             const vidWriter = new Spy();
-            const vidLaunch = await queued('Quảng cáo kèm video', { mediaFileId: videoFileId });
-            expect(await runAdsLaunch({ runtime: worker, broker: vault, writers: adLaunchWriters({ sandbox: vidWriter }), store }, { orgId, launchId: vidLaunch.launch.id })).toEqual({ steps: 4, ended: 'paused' });
+            const vidLaunch = await queueOnAccount({ mediaFileId: videoFileId });
+            expect(await runAdsLaunch({ runtime: worker, broker: vault, writers: adLaunchWriters({ sandbox: vidWriter }), store }, { orgId, launchId: vidLaunch.id })).toEqual({ steps: 4, ended: 'paused' });
             expect(vidWriter.mediaUploads).toHaveLength(1);
             expect(vidWriter.mediaUploads[0]?.kind).toBe('video');
             const vidCreative = [...vidWriter.objects.values()].find((o) => o.level === 'creative');
@@ -2709,18 +2720,18 @@ suite('ads on PostgreSQL (#2217)', () => {
             // 3. Unsupported MIME: blocked before calling createCreative.
             const pdfFileId = await plantFile('brochure.pdf', 'application/pdf', new Uint8Array([0x25, 0x50, 0x44, 0x46]));
             const pdfWriter = new Spy();
-            const pdfLaunch = await queued('Quảng cáo tệp PDF', { mediaFileId: pdfFileId });
-            expect(await runAdsLaunch({ runtime: worker, broker: vault, writers: adLaunchWriters({ sandbox: pdfWriter }), store }, { orgId, launchId: pdfLaunch.launch.id })).toEqual({ steps: 3, ended: 'MEDIA_UNSUPPORTED_MIME' });
+            const pdfLaunch = await queueOnAccount({ mediaFileId: pdfFileId });
+            expect(await runAdsLaunch({ runtime: worker, broker: vault, writers: adLaunchWriters({ sandbox: pdfWriter }), store }, { orgId, launchId: pdfLaunch.id })).toEqual({ steps: 3, ended: 'MEDIA_UNSUPPORTED_MIME' });
             expect(pdfWriter.creatives).toHaveLength(0);
-            expect(await launchNow(pdfLaunch.launch.id)).toMatchObject({ state: 'needs_attention', stop_reason: 'media_unsupported_mime' });
+            expect(await launchNow(pdfLaunch.id)).toMatchObject({ state: 'needs_attention', stop_reason: 'media_unsupported_mime' });
 
             // 4. Missing blob in store: blocked cleanly with media_not_found before calling createCreative.
             const missingFileId = await plantFile('missing.png', 'image/png', null);
             const missingWriter = new Spy();
-            const missingLaunch = await queued('Quảng cáo thiếu tệp', { mediaFileId: missingFileId });
-            expect(await runAdsLaunch({ runtime: worker, broker: vault, writers: adLaunchWriters({ sandbox: missingWriter }), store }, { orgId, launchId: missingLaunch.launch.id })).toEqual({ steps: 3, ended: 'MEDIA_NOT_FOUND' });
+            const missingLaunch = await queueOnAccount({ mediaFileId: missingFileId });
+            expect(await runAdsLaunch({ runtime: worker, broker: vault, writers: adLaunchWriters({ sandbox: missingWriter }), store }, { orgId, launchId: missingLaunch.id })).toEqual({ steps: 3, ended: 'MEDIA_NOT_FOUND' });
             expect(missingWriter.creatives).toHaveLength(0);
-            expect(await launchNow(missingLaunch.launch.id)).toMatchObject({ state: 'needs_attention', stop_reason: 'media_not_found' });
+            expect(await launchNow(missingLaunch.id)).toMatchObject({ state: 'needs_attention', stop_reason: 'media_not_found' });
 
             // 5. Non-social files (confidential sign_attachment, invoice upload) are refused BEFORE reading from BlobStore or calling createCreative.
             for (const blockedSource of ['sign_attachment', 'upload'] as const) {
@@ -2728,14 +2739,14 @@ suite('ads on PostgreSQL (#2217)', () => {
               const nonSocialFileId = await plantFile(`${blockedSource}.jpg`, 'image/jpeg', secretBytes, blockedSource);
               const getsBefore = store.gets.length;
               const blockedWriter = new Spy();
-              const blockedLaunch = await queued(`Quảng cáo tệp ${blockedSource}`, { mediaFileId: nonSocialFileId });
+              const blockedLaunch = await queueOnAccount({ mediaFileId: nonSocialFileId });
               expect(
-                await runAdsLaunch({ runtime: worker, broker: vault, writers: adLaunchWriters({ sandbox: blockedWriter }), store }, { orgId, launchId: blockedLaunch.launch.id }),
+                await runAdsLaunch({ runtime: worker, broker: vault, writers: adLaunchWriters({ sandbox: blockedWriter }), store }, { orgId, launchId: blockedLaunch.id }),
                 blockedSource,
               ).toEqual({ steps: 3, ended: 'MEDIA_NOT_FOUND' });
               expect(store.gets.length, blockedSource).toBe(getsBefore);
               expect(blockedWriter.creatives, blockedSource).toHaveLength(0);
-              expect(await launchNow(blockedLaunch.launch.id), blockedSource).toMatchObject({ state: 'needs_attention', stop_reason: 'media_not_found' });
+              expect(await launchNow(blockedLaunch.id), blockedSource).toMatchObject({ state: 'needs_attention', stop_reason: 'media_not_found' });
             }
           });
 
