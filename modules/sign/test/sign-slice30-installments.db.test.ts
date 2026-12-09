@@ -211,6 +211,7 @@ suite('eSign Slice 30 multi-installment schedules & VietQR on PostgreSQL 17 (#78
           title: 'Hop dong Lao dong Synthetic',
           routingMode: 'sequential',
           sourceKind: 'hr_contract',
+          sourceId: randomUUID(),
           sourceFileId: hrFileId,
         },
         { actor: asUser(ownerA), orgId: orgA },
