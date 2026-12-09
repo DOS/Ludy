@@ -781,13 +781,14 @@ async function ingestEvents(
       ),
     ];
     if (preloadContactIds.length > 0) {
+      const tombstoneScopes = accountScope === '' ? [''] : [accountScope, ''];
       const erasedContacts = await sql<{ u: string }>`
         SELECT DISTINCT t.u
         FROM pg_catalog.unnest(${preloadContactIds}::text[]) AS t(u)
         JOIN ludy_kernel.conversation_identity i
           ON i.org_id = ${ctx.orgId}::uuid
          AND i.provider = ${connection.provider}
-         AND i.account_scope = ${accountScope}
+         AND i.account_scope = ANY(${tombstoneScopes}::text[])
          AND i.external_user_id IN (t.u, 'erased:' || ludy_kernel.conversation_identity_hash(${connection.provider}, t.u))
         WHERE i.erased_at IS NOT NULL`.execute(ctx.trx);
       for (const r of erasedContacts.rows) erasedPreloadContacts.add(r.u);
@@ -2143,12 +2144,14 @@ async function ingestEvent(
       if (authorExtId) checkKeys.push(authorExtId);
       // Check both the incoming contact id and the stored author's external_user_id / k1 tombstone (covers platform edits that omit from.id
       // and late edits whose webhook delivery time is after erased_at even though m.sent_at preceded erasure) at full timestamptz precision.
+      // Include legacy unscoped ('') tombstones created before account_scope rollout so pre-migration erasures still block replays.
+      const tombstoneScopes = accountScope === '' ? [''] : [accountScope, ''];
       const blocked = await ctx.trx
         .selectFrom('ludy_kernel.conversation_identity')
         .select('id')
         .where('org_id', '=', ctx.orgId)
         .where('provider', '=', provider)
-        .where('account_scope', '=', accountScope)
+        .where('account_scope', 'in', tombstoneScopes)
         .where('external_user_id', 'in', [...new Set(checkKeys)])
         .where('erased_at', 'is not', null)
         .where(sql<boolean>`(${normalizedAt}::timestamptz <= erased_at OR ${existing.sent_at_iso}::timestamptz <= erased_at)`)
@@ -2220,12 +2223,14 @@ async function ingestEvent(
   else event = { ...original, threadId: await nestedThreadId(ctx, connectionId, provider, original) };
   // A customer erased at the org's request: nothing of theirs dated at or before the erasure comes back (a replayed body, a redelivery,
   // a removal notice). Compare directly in PostgreSQL timestamptz via conversation_identity_external_scope_uq to preserve sub-millisecond precision.
+  // Include legacy unscoped ('') tombstones created before account_scope rollout so pre-migration erasures still block replays.
+  const tombstoneScopes = accountScope === '' ? [''] : [accountScope, ''];
   const tomb = await ctx.trx
     .selectFrom('ludy_kernel.conversation_identity')
     .select('id')
     .where('org_id', '=', ctx.orgId)
     .where('provider', '=', provider)
-    .where('account_scope', '=', accountScope)
+    .where('account_scope', 'in', tombstoneScopes)
     .where('external_user_id', 'in', [tombstoneKey, event.contact.id])
     .where('erased_at', 'is not', null)
     .where(sql<boolean>`${normalizedAt}::timestamptz <= erased_at`)

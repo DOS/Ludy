@@ -280,5 +280,17 @@ suite('conversation identity account scoping on PostgreSQL (#2340)', () => {
     );
     expect(scopedAfter?.account_scope).toBe(acct);
     expect(scopedAfter?.erased_at).toBeNull();
+
+    // A legacy unscoped ('') tombstone still blocks pre-erasure replays on a scoped connection within the 30-day window.
+    const replayAt = new Date(Date.now() - 60_000).toISOString();
+    await park(
+      sandboxNoticeBody({
+        accountId: acct,
+        events: [{ kind: 'direct', threadId: 'legacy-replay-blocked', messageId: `m-${randomUUID().slice(0, 8)}`, direction: 'in', contact: { id: 'psid-legacy', name: 'Khách cũ' }, text: 'Replay', at: replayAt }],
+      }),
+    );
+    await intake();
+    const blockedReplay = await rows<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = $2', [orgId, 'legacy-replay-blocked']);
+    expect(blockedReplay).toHaveLength(0);
   });
 });

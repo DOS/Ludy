@@ -32,6 +32,27 @@ WITH candidate_links AS (
   WHERE i.account_scope = ''
     AND i.provider <> 'email'
     AND NULLIF(pg_catalog.btrim(cc.external_account_id), '') IS NOT NULL
+  UNION ALL
+  SELECT
+    i.org_id,
+    i.id,
+    i.provider,
+    i.external_user_id,
+    NULLIF(pg_catalog.btrim(cc.external_account_id), '') AS ext_account_id,
+    m.received_at AS sort_ts
+  FROM ludy_kernel.conversation_identity i
+  JOIN ludy_kernel.conversation_message m
+    ON m.org_id = i.org_id
+   AND m.author_identity_id = i.id
+  JOIN ludy_kernel.conversation c
+    ON c.org_id = m.org_id
+   AND c.id = m.conversation_id
+  JOIN ludy_kernel.channel_connection cc
+    ON cc.org_id = c.org_id
+   AND cc.id = c.channel_connection_id
+  WHERE i.account_scope = ''
+    AND i.provider <> 'email'
+    AND NULLIF(pg_catalog.btrim(cc.external_account_id), '') IS NOT NULL
 ),
 picked AS (
   SELECT DISTINCT ON (org_id, id)
