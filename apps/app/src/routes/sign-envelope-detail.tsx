@@ -961,7 +961,7 @@ export function SignEnvelopeDetailPage() {
     queryKey: ['sign', 'signer-directory', slug],
     queryFn: () => signApi.listSignerDirectory({ limit: 30 }),
     enabled: Boolean(slug && isDraft && canEditDraft && hasWriterRole),
-    staleTime: 60_000,
+    staleTime: 0,
   });
 
   const hasCrmContactsOrpc = Boolean(
@@ -996,6 +996,7 @@ export function SignEnvelopeDetailPage() {
     mutationFn: () => signApi.duplicateEnvelope({ envelopeId: id }),
     onSuccess: async (res) => {
       await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+      await queryClient.invalidateQueries({ queryKey: ['sign', 'signer-directory'] });
       toast(t('actions.duplicatedToast'));
       if (slug) {
         void navigate({
@@ -1276,6 +1277,7 @@ export function SignEnvelopeDetailPage() {
       await queryClient.invalidateQueries({ queryKey: approvalListKey });
     }
     await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+    await queryClient.invalidateQueries({ queryKey: ['sign', 'signer-directory'] });
     await queryClient.invalidateQueries({ queryKey: ['sign', 'events', id] });
     await queryClient.invalidateQueries({ queryKey: ['sign', 'verify', id] });
     await queryClient.invalidateQueries({ queryKey: ['today'] });

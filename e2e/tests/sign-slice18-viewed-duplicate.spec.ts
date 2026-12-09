@@ -87,6 +87,7 @@ test('eSign Slice 18: 1-click duplicate, saved signer directory pick, and standa
   await expect(page.getByTestId('signer-list')).toContainText('Nguyễn Minh Khôi');
 
   // 3. Saved signer directory quick-pick pre-fills Name / Email / Phone
+  await expect(page.getByTestId('signer-directory-toggle')).toBeVisible({ timeout: 15_000 });
   await page.getByTestId('signer-directory-toggle').click();
   await expect(page.getByTestId('signer-directory-panel')).toBeVisible();
   await page.getByTestId('signer-directory-option-0').click();

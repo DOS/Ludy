@@ -284,11 +284,11 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
     const minutesPdf = await ingestPdf(ownerA, orgA, 'minutes-dir');
     await adminReplica(
       `INSERT INTO ludy_sign.envelope (
-         org_id, id, title, status, routing_mode, source_kind, source_id,
+         org_id, id, title, status, routing_mode, source_kind, source_id, source_revision,
          source_file_id, source_storage_key, source_generation, source_sha256,
          inspect_status, created_by
        ) VALUES (
-         $1::uuid, $2::uuid, 'Meeting Minutes Secret', 'draft', 'sequential', 'meeting_minutes', $3::uuid,
+         $1::uuid, $2::uuid, 'Meeting Minutes Secret', 'draft', 'sequential', 'meeting_minutes', $3::uuid, 'legacy',
          $4::uuid, $5, $6, $7, 'passed', $8::uuid
        )`,
       [orgA, minutesEnvId, randomUUID(), minutesPdf.fileId, minutesPdf.storageKey, minutesPdf.generation, minutesPdf.sha256, ownerA],
@@ -382,10 +382,10 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
             fieldType: 'text',
             fieldKey: 'qty',
             pageNumber: 1,
-            xNorm: '0.100000',
-            yNorm: '0.200000',
-            wNorm: '0.200000',
-            hNorm: '0.050000',
+            xNorm: 0.1,
+            yNorm: 0.2,
+            wNorm: 0.2,
+            hNorm: 0.05,
             label: 'Quantity',
             required: true,
           },
@@ -394,20 +394,18 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
             fieldType: 'text',
             fieldKey: 'total',
             pageNumber: 1,
-            xNorm: '0.400000',
-            yNorm: '0.200000',
-            wNorm: '0.200000',
-            hNorm: '0.050000',
+            xNorm: 0.4,
+            yNorm: 0.2,
+            wNorm: 0.2,
+            hNorm: 0.05,
             label: 'Total',
             required: false,
             condition: {
-              dependsOnFieldKey: 'qty',
-              operator: 'is_not_empty',
+              mode: 'all',
+              rules: [{ fieldKey: 'qty', op: 'is_filled' }],
             },
             formula: {
-              kind: 'multiply',
-              leftFieldKey: 'qty',
-              rightNumber: 1000,
+              expression: 'qty * 1000',
               decimals: 0,
             },
           },
@@ -415,10 +413,10 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
             signerId,
             fieldType: 'signature',
             pageNumber: 1,
-            xNorm: '0.100000',
-            yNorm: '0.700000',
-            wNorm: '0.250000',
-            hNorm: '0.080000',
+            xNorm: 0.1,
+            yNorm: 0.7,
+            wNorm: 0.25,
+            hNorm: 0.08,
             label: 'Signature',
             required: true,
           },
@@ -513,8 +511,11 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
       expect(field.filledAt).toBeNull();
     }
     const totalField = detail.fields.find((f) => f.fieldKey === 'total');
-    expect(totalField?.condition).toMatchObject({ dependsOnFieldKey: 'qty', operator: 'is_not_empty' });
-    expect(totalField?.formula).toMatchObject({ kind: 'multiply', leftFieldKey: 'qty', rightNumber: 1000 });
+    expect(totalField?.condition).toMatchObject({
+      mode: 'all',
+      rules: [{ fieldKey: 'qty', op: 'is_filled' }],
+    });
+    expect(totalField?.formula).toMatchObject({ expression: 'qty * 1000', decimals: 0 });
 
     // Rejects hr_contract with 422
     const hrEnv = await createEnvelope(ownerA, orgA, 'HD HR No Duplicate', 'hr_contract');
@@ -527,11 +528,11 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
     const minutesPdf = await ingestPdf(ownerA, orgA, 'minutes-dup');
     await adminReplica(
       `INSERT INTO ludy_sign.envelope (
-         org_id, id, title, status, routing_mode, source_kind, source_id,
+         org_id, id, title, status, routing_mode, source_kind, source_id, source_revision,
          source_file_id, source_storage_key, source_generation, source_sha256,
          inspect_status, created_by
        ) VALUES (
-         $1::uuid, $2::uuid, 'Meeting Minutes No Duplicate', 'draft', 'sequential', 'meeting_minutes', $3::uuid,
+         $1::uuid, $2::uuid, 'Meeting Minutes No Duplicate', 'draft', 'sequential', 'meeting_minutes', $3::uuid, 'legacy',
          $4::uuid, $5, $6, $7, 'passed', $8::uuid
        )`,
       [orgA, minutesEnvId, randomUUID(), minutesPdf.fileId, minutesPdf.storageKey, minutesPdf.generation, minutesPdf.sha256, ownerA],
