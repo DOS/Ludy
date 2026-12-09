@@ -2174,10 +2174,14 @@ export function SignTemplatesPage() {
   const handleApplyVySuggestedFields = async (currentDetail: SignTemplateDetail) => {
     if (!canWriteSign || !vySuggestedFields || vySuggestedFields.templateId !== currentDetail.template.id) return;
     const capturedSlug = slug;
+    const templateId = currentDetail.template.id;
+    const rolesRev = draftTracker.getRolesRevision(templateId);
+    const fieldsRev = draftTracker.getFieldsRevision(templateId);
+    let rolesUpdated = false;
     try {
       let targetRole = currentDetail.roles.find((r) => r.signerRole !== 'cc' && !r.fixedUserId) ?? null;
       if (!targetRole) {
-        const savedRoles = await signApi.setTemplateRoles(currentDetail.template.id, [
+        const savedRoles = await signApi.setTemplateRoles(templateId, [
           {
             roleKey: 'r1',
             signerRole: 'signer',
@@ -2188,6 +2192,7 @@ export function SignTemplatesPage() {
             fixedUserId: null,
           },
         ]);
+        rolesUpdated = true;
         targetRole = savedRoles.roles.find((r) => r.signerRole !== 'cc' && !r.fixedUserId) ?? null;
       }
       if (!targetRole) return;
@@ -2204,10 +2209,22 @@ export function SignTemplatesPage() {
         required: f.required,
         fontSizePt: null,
       }));
-      await signApi.setTemplateFields(currentDetail.template.id, payload);
+      await signApi.setTemplateFields(templateId, payload);
       if (!isSameActiveOrgContext(capturedSlug)) return;
+      draftTracker.markFieldsSavedClean(templateId, fieldsRev);
       setVySuggestedFields(null);
-      await invalidateTemplates(currentDetail.template.id);
+      await invalidateTemplates(templateId);
+      const fresh = queryClient.getQueryData<SignTemplateDetail>(['sign', 'templates', 'detail', templateId]);
+      if (fresh) {
+        if (rolesUpdated && draftTracker.acceptSavedRoles(templateId, rolesRev, fresh.template.version)) {
+          setRolesDraft(toEditableRoles(fresh.roles));
+        }
+        if (draftTracker.acceptSavedFields(templateId, fieldsRev, fresh.template.version)) {
+          const nextFields = toDraftFields(fresh.fields);
+          setFieldsDraft(nextFields);
+          setSelectedFieldId((prev) => (prev && nextFields.some((f) => f.localId === prev) ? prev : null));
+        }
+      }
       toast(t('vySuggestFieldsApplied', { count: String(payload.length) }));
     } catch (err) {
       if (isSameActiveOrgContext(capturedSlug)) {
@@ -2219,13 +2236,18 @@ export function SignTemplatesPage() {
   const handleQuickDirectForm = async (currentDetail: SignTemplateDetail) => {
     if (!canWriteSign || quickDirectFormPending) return;
     const capturedSlug = slug;
+    const templateId = currentDetail.template.id;
+    const rolesRev = draftTracker.getRolesRevision(templateId);
+    const fieldsRev = draftTracker.getFieldsRevision(templateId);
+    let rolesUpdated = false;
+    let fieldsUpdated = false;
     setQuickDirectFormPending(true);
     try {
       const nonCcRoles = currentDetail.roles.filter((r) => r.signerRole !== 'cc');
       const unfixedRoles = nonCcRoles.filter((r) => !r.fixedUserId);
       let externalRole = unfixedRoles.length === 1 && nonCcRoles.length <= 2 ? unfixedRoles[0] : null;
       if (!externalRole) {
-        const savedRoles = await signApi.setTemplateRoles(currentDetail.template.id, [
+        const savedRoles = await signApi.setTemplateRoles(templateId, [
           {
             roleKey: 'r1',
             signerRole: 'signer',
@@ -2236,6 +2258,7 @@ export function SignTemplatesPage() {
             fixedUserId: null,
           },
         ]);
+        rolesUpdated = true;
         externalRole = savedRoles.roles.find((r) => r.signerRole !== 'cc' && !r.fixedUserId) ?? null;
       }
       if (!externalRole) return;
@@ -2244,22 +2267,26 @@ export function SignTemplatesPage() {
       if (!hasExternalFields) {
         const starter = buildStarterFormFields(currentDetail.template.pageCount ?? 1, locale === 'en');
         await signApi.setTemplateFields(
-          currentDetail.template.id,
+          templateId,
           starter.map((f) => ({ ...f, templateRoleId: externalRole.id })),
         );
+        fieldsUpdated = true;
       }
 
       if (currentDetail.template.status === 'draft') {
-        await signApi.updateTemplate({ templateId: currentDetail.template.id, status: 'active' });
+        await signApi.updateTemplate({ templateId, status: 'active' });
       }
 
       const dl = await signApi.setTemplateDirectLink({
-        templateId: currentDetail.template.id,
+        templateId,
         enabled: true,
         requireEmailOtp: false,
       });
 
       if (!isSameActiveOrgContext(capturedSlug)) return;
+      if (fieldsUpdated) {
+        draftTracker.markFieldsSavedClean(templateId, fieldsRev);
+      }
       if (dl.token) {
         const directUrl = buildDirectSigningUrl(dl.token);
         setFreshDirectUrl(directUrl);
@@ -2267,7 +2294,18 @@ export function SignTemplatesPage() {
           void navigator.clipboard.writeText(directUrl).catch(() => undefined);
         }
       }
-      await invalidateTemplates(currentDetail.template.id);
+      await invalidateTemplates(templateId);
+      const fresh = queryClient.getQueryData<SignTemplateDetail>(['sign', 'templates', 'detail', templateId]);
+      if (fresh) {
+        if (rolesUpdated && draftTracker.acceptSavedRoles(templateId, rolesRev, fresh.template.version)) {
+          setRolesDraft(toEditableRoles(fresh.roles));
+        }
+        if (fieldsUpdated && draftTracker.acceptSavedFields(templateId, fieldsRev, fresh.template.version)) {
+          const nextFields = toDraftFields(fresh.fields);
+          setFieldsDraft(nextFields);
+          setSelectedFieldId((prev) => (prev && nextFields.some((f) => f.localId === prev) ? prev : null));
+        }
+      }
       toast(t('quickDirectFormDone'));
     } catch (err) {
       if (isSameActiveOrgContext(capturedSlug)) {

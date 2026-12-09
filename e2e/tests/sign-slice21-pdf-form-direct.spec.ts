@@ -47,7 +47,7 @@ test('Slice 21: 1-click PDF Form & Direct Link -> Step 1 form -> Step 2 pre-fill
   test.setTimeout(120_000);
   const email = newEmail('sign-s21');
   await signInNewUser(page, email);
-  const { slug } = await createOrg(page, 'Cong ty S21 Form');
+  const slug = await createOrg(page, 'Cong ty S21 Form');
   await enableSignApp(page, slug);
 
   await page.goto(`/o/${slug}/sign/templates`);
@@ -105,6 +105,7 @@ test('Slice 21: 1-click PDF Form & Direct Link -> Step 1 form -> Step 2 pre-fill
     await guestPage.getByTestId('direct-start-btn').click();
 
     await expect(guestPage.getByTestId('pdf-page-surface')).toBeVisible({ timeout: 30_000 });
+    await expect(guestPage.locator('[data-testid="pdf-page-surface"] > .z-20')).toHaveCount(0, { timeout: 30_000 });
     // Step 2 has pre-filled form values on the ceremony canvas; complete typed signature
     await guestPage.locator('[data-testid^="ceremony-sign-btn-"]', { hasText: 'Bấm để ký' }).first().click();
     await guestPage

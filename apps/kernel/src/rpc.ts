@@ -9905,7 +9905,7 @@ export function createRpcHandler(
               orgId,
               actor,
               input,
-              meter: 'runtime',
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
               ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
             }),
           ),
