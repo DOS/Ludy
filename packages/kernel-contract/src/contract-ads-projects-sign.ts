@@ -701,6 +701,8 @@ import {
   zSignObligationUpsertInput,
   zSignRenewalBriefInput,
   zSignRenewalBriefResult,
+  zSignTemplateSuggestFieldsInput,
+  zSignTemplateSuggestFieldsResult,
   zSignKycAnalyzeInput,
   zSignKycAnalyzeResult,
   zSignKycCheckRecord,
@@ -1470,6 +1472,7 @@ export const signContract = {
     prefill: oc.input(zSignTemplatePrefillInput).output(zSignTemplatePrefillResult),
     direct_link_set: oc.input(zSignTemplateDirectLinkSetInput).output(zSignTemplateDirectLinkResult),
     direct_link_rotate: oc.input(zSignTemplateDirectLinkRotateInput).output(zSignTemplateDirectLinkResult),
+    suggest_fields: oc.input(zSignTemplateSuggestFieldsInput).output(zSignTemplateSuggestFieldsResult),
     document: {
       add: oc.input(zSignTemplateDocumentAddInput).output(zSignTemplateDocumentAddResult),
       remove: oc.input(zSignTemplateDocumentRemoveInput).output(zSignTemplateDocumentRemoveResult),

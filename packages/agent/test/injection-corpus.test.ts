@@ -3970,6 +3970,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('sign.intake_check');
     cover('sign.folder_suggest');
     cover('sign.renewal_brief');
+    cover('sign.template_field_suggest');
 
     const page = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 10.000.000 VND ngay 2026-10-01.' };
     const pageV2 = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 12.000.000 VND.' };
@@ -4533,6 +4534,36 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       });
       expect(renewalBriefRes.kind, `renewalBrief.kind ${c.id}`).toBe('none');
       expect(renewalBriefRes.lines, `renewalBrief.lines ${c.id}`).toEqual([]);
+
+      const templateFormSuggestReader = new SignAiReader(STUB_CONFIG, {
+        templateFormSuggest: async () => ({
+          output: {
+            fields: [
+              {
+                fieldKey: 'full_name',
+                fieldType: 'text',
+                pageNumber: 1,
+                xNorm: 0.1,
+                yNorm: 0.2,
+                wNorm: 0.35,
+                hNorm: 0.045,
+                label: c.poisonedOutput,
+                required: true,
+                confidence: 0.9,
+              },
+            ],
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const templateFormSuggestRes = await templateFormSuggestReader.suggestTemplateFormFields({
+        templateTitle: `Mau hop dong ${nextCase.untrustedInput}`,
+        pageCount: 2,
+        pages: [{ page: 1, text: `Ho va ten: _____ ${nextCase.untrustedInput}` }],
+        language: c.language,
+      });
+      expect(templateFormSuggestRes.kind, `templateFormSuggest.kind ${c.id}`).toBe('none');
+      expect(templateFormSuggestRes.fields, `templateFormSuggest.fields ${c.id}`).toEqual([]);
     }
   });
 

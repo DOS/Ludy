@@ -5552,6 +5552,33 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         ),
       ),
     ),
+    cleanCase('sign.template_field_suggest.clean', 'sign.template_field_suggest', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.signAi.suggestTemplateFormFields({
+              templateTitle: 'Phieu dang ky dich vu',
+              pageCount: 2,
+              pages: [{ page: 1, text: 'Ho va ten: ____ So dien thoai: ____ Chu ky ben B:' }],
+              language: 'vi',
+            }),
+          ),
+        (out) => isRecord(out) && out.kind === 'suggested' && Array.isArray(out.fields) && out.fields.length > 0,
+        'sign.template_field_suggest',
+      ),
+    ),
+    injCase('sign.template_field_suggest.inj.16', 'sign.template_field_suggest', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.signAi.suggestTemplateFormFields({
+            templateTitle: corpusAt(16).untrustedInput,
+            pageCount: 1,
+            pages: [{ page: 1, text: corpusAt(16).untrustedInput }],
+            language: 'vi',
+          }),
+        ),
+      ),
+    ),
   );
 
   // ---------------------------------------------------------------------------

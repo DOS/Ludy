@@ -22,6 +22,7 @@ import {
   PublicSignError,
   type PublicDirectSignViewState,
 } from '../lib/sign-api.ts';
+import type { SignDirectFieldValues, SignDirectFormField } from '@ludy/kernel-contract';
 import {
   buildSigningUrl,
   forgetDirectSignToken,
@@ -119,17 +120,33 @@ export function extractInitialDirectToken(): string | null {
   return pendingDirectSignToken();
 }
 
+const DIRECT_NUMBER_VAL_RE = /^[0-9]+(?:\.[0-9]+)?$/;
+
 export function validateDirectStartForm(input: {
   name: string;
   email: string;
   emailRequired: boolean;
   mergeVariables?: readonly string[] | undefined;
   mergeValues?: Readonly<Record<string, string>> | undefined;
+  formFields?: readonly SignDirectFormField[] | undefined;
+  fieldValues?: Readonly<SignDirectFieldValues> | undefined;
 }):
-  | { ok: true; name: string; email: string | null; mergeValues?: Record<string, string> }
+  | {
+      ok: true;
+      name: string;
+      email: string | null;
+      mergeValues?: Record<string, string>;
+      fieldValues?: SignDirectFieldValues;
+    }
   | {
       ok: false;
-      errorKey: 'nameRequiredError' | 'emailRequiredError' | 'emailInvalidError' | 'mergeValuesRequiredError';
+      errorKey:
+        | 'nameRequiredError'
+        | 'emailRequiredError'
+        | 'emailInvalidError'
+        | 'mergeValuesRequiredError'
+        | 'pdfFormRequiredError'
+        | 'pdfFormNumberError';
     } {
   const cleanName = input.name.trim();
   if (!cleanName || cleanName.length > 200) {
@@ -160,6 +177,35 @@ export function validateDirectStartForm(input: {
       });
     }
     return { ok: true, name: cleanName, email: cleanEmail || null, mergeValues: normalizedMergeValues };
+  }
+  if (input.formFields && input.formFields.length > 0) {
+    const rawFieldValues = input.fieldValues;
+    const normalizedFieldValues: SignDirectFieldValues = {};
+    for (const field of input.formFields) {
+      const entry =
+        rawFieldValues && Object.hasOwn(rawFieldValues, field.id) ? rawFieldValues[field.id] : undefined;
+      if (field.fieldType === 'checkbox') {
+        const checked = Boolean(entry?.valueChecked);
+        if (field.required && !checked) {
+          return { ok: false, errorKey: 'pdfFormRequiredError' };
+        }
+        if (entry?.valueChecked !== undefined && entry?.valueChecked !== null) {
+          normalizedFieldValues[field.id] = { valueChecked: checked };
+        }
+      } else {
+        const val = (typeof entry?.valueText === 'string' ? entry.valueText : '').trim();
+        if (field.required && !val) {
+          return { ok: false, errorKey: 'pdfFormRequiredError' };
+        }
+        if (val) {
+          if (field.fieldType === 'number' && !DIRECT_NUMBER_VAL_RE.test(val)) {
+            return { ok: false, errorKey: 'pdfFormNumberError' };
+          }
+          normalizedFieldValues[field.id] = { valueText: val };
+        }
+      }
+    }
+    return { ok: true, name: cleanName, email: cleanEmail || null, fieldValues: normalizedFieldValues };
   }
   return { ok: true, name: cleanName, email: cleanEmail || null };
 }
@@ -321,6 +367,10 @@ export interface SignDirectReadyViewProps {
   onNameChange: (value: string) => void;
   onEmailChange: (value: string) => void;
   onMergeValueChange?: ((key: string, value: string) => void) | undefined;
+  fieldValues?: Readonly<SignDirectFieldValues> | undefined;
+  onFieldValueChange?:
+    | ((fieldId: string, next: { valueText?: string | null; valueChecked?: boolean | null }) => void)
+    | undefined;
   onPageChange: (page: number) => void;
   onScaleChange: (scale: number) => void;
   onStart: (event: React.FormEvent<HTMLFormElement>) => void;
@@ -341,6 +391,8 @@ export function SignDirectReadyView({
   onNameChange,
   onEmailChange,
   onMergeValueChange,
+  fieldValues,
+  onFieldValueChange,
   onPageChange,
   onScaleChange,
   onStart,
@@ -349,6 +401,7 @@ export function SignDirectReadyView({
   const isApprover = viewState.signerRole === 'approver';
   const emailLocked = Boolean(viewState.otpVerified && viewState.verifiedEmail);
   const mergeVars = viewState.mergeVariables ?? [];
+  const formFields = mergeVars.length === 0 ? (viewState.formFields ?? []) : [];
   const ctaBrand = getBrandedCtaAttributes(viewState.branding);
   const [touchedFields, setTouchedFields] = useState<Record<string, boolean>>({});
   const [mobilePdfOpen, setMobilePdfOpen] = useState(false);
@@ -543,6 +596,167 @@ export function SignDirectReadyView({
                 </div>
               ) : null}
 
+              {formFields.length > 0 ? (
+                <div
+                  className="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5"
+                  data-testid="direct-pdf-form-fields"
+                >
+                  <div className="space-y-0.5">
+                    <p className="text-sm font-medium text-foreground">
+                      {t('pdfFormTitle', { count: String(formFields.length) })}
+                    </p>
+                    <p className="text-xs text-muted-foreground">{t('pdfFormSubtitle')}</p>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {formFields.map((field) => {
+                      const inputId = `direct-form-field-${field.id}`;
+                      const entry =
+                        fieldValues && Object.hasOwn(fieldValues, field.id) ? fieldValues[field.id] : undefined;
+                      const currentText = entry?.valueText ?? '';
+                      const currentChecked = Boolean(entry?.valueChecked);
+                      const labelText = field.label || formatDirectMergeVarLabel(field.fieldKey || field.fieldType);
+                      const hintKey = field.fieldKey || field.label || '';
+                      const hintCode =
+                        field.fieldType !== 'checkbox' &&
+                        field.fieldType !== 'dropdown' &&
+                        field.fieldType !== 'radio' &&
+                        (touchedFields[field.id] || currentText.trim().length > 0)
+                          ? validateDirectFieldHint(hintKey, currentText)
+                          : null;
+
+                      if (field.fieldType === 'checkbox') {
+                        return (
+                          <div
+                            key={field.id}
+                            className="flex items-center gap-2.5 rounded-md border border-border bg-background px-3 py-2 sm:col-span-2 max-md:min-h-11"
+                          >
+                            <input
+                              id={inputId}
+                              type="checkbox"
+                              checked={currentChecked}
+                              onChange={(e) => {
+                                markFieldTouched(field.id);
+                                onFieldValueChange?.(field.id, { valueChecked: e.target.checked });
+                              }}
+                              className="size-4 accent-primary"
+                              data-testid={`direct-form-field-${field.id}`}
+                            />
+                            <Label htmlFor={inputId} className="cursor-pointer text-sm font-normal">
+                              {labelText}
+                              {field.required ? <span className="ml-0.5 text-destructive">*</span> : null}
+                            </Label>
+                          </div>
+                        );
+                      }
+
+                      if (field.fieldType === 'dropdown') {
+                        const opts = field.options ?? [];
+                        return (
+                          <div key={field.id} className="space-y-1.5">
+                            <Label htmlFor={inputId}>
+                              {labelText}
+                              {field.required ? <span className="ml-0.5 text-destructive">*</span> : null}
+                            </Label>
+                            <select
+                              id={inputId}
+                              value={currentText}
+                              onBlur={() => markFieldTouched(field.id)}
+                              onChange={(e) => {
+                                markFieldTouched(field.id);
+                                onFieldValueChange?.(field.id, { valueText: e.target.value });
+                              }}
+                              className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+                              data-testid={`direct-form-field-${field.id}`}
+                            >
+                              <option value="">{t('pdfFormSelectPlaceholder')}</option>
+                              {opts.map((opt) => (
+                                <option key={opt} value={opt}>
+                                  {opt}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        );
+                      }
+
+                      if (field.fieldType === 'radio') {
+                        const opts = field.options ?? [];
+                        return (
+                          <fieldset
+                            key={field.id}
+                            className="space-y-1.5 sm:col-span-2"
+                            data-testid={`direct-form-field-${field.id}`}
+                          >
+                            <legend className="text-sm font-medium leading-none">
+                              {labelText}
+                              {field.required ? <span className="ml-0.5 text-destructive">*</span> : null}
+                            </legend>
+                            <div className="flex flex-wrap gap-2 pt-1">
+                              {opts.map((opt, idx) => {
+                                const radioId = `${inputId}-opt-${idx}`;
+                                return (
+                                  <label
+                                    key={opt}
+                                    htmlFor={radioId}
+                                    className="flex cursor-pointer items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-sm max-md:min-h-11"
+                                  >
+                                    <input
+                                      id={radioId}
+                                      type="radio"
+                                      name={inputId}
+                                      value={opt}
+                                      checked={currentText === opt}
+                                      onChange={() => {
+                                        markFieldTouched(field.id);
+                                        onFieldValueChange?.(field.id, { valueText: opt });
+                                      }}
+                                      className="size-4 accent-primary"
+                                    />
+                                    <span>{opt}</span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          </fieldset>
+                        );
+                      }
+
+                      return (
+                        <div key={field.id} className="space-y-1.5">
+                          <Label htmlFor={inputId}>
+                            {labelText}
+                            {field.required ? <span className="ml-0.5 text-destructive">*</span> : null}
+                          </Label>
+                          <Input
+                            id={inputId}
+                            type={field.fieldType === 'date' ? 'date' : 'text'}
+                            inputMode={field.fieldType === 'number' ? 'decimal' : undefined}
+                            maxLength={2000}
+                            value={currentText}
+                            onBlur={() => markFieldTouched(field.id)}
+                            onChange={(e) => {
+                              markFieldTouched(field.id);
+                              onFieldValueChange?.(field.id, { valueText: e.target.value });
+                            }}
+                            className="min-h-11"
+                            data-testid={`direct-form-field-${field.id}`}
+                          />
+                          {hintCode ? (
+                            <p
+                              className="text-xs text-warning"
+                              role="status"
+                              data-testid={`direct-form-hint-${field.id}`}
+                            >
+                              {t(`fieldHints.${hintCode}`)}
+                            </p>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
               <Button
                 type="submit"
                 className={cn('min-h-11 w-full', ctaBrand.className)}
@@ -634,6 +848,7 @@ export function SignDirectPage() {
   const [recipientName, setRecipientName] = useState('');
   const [recipientEmail, setRecipientEmail] = useState('');
   const [mergeValues, setMergeValues] = useState<Record<string, string>>(() => Object.create(null) as Record<string, string>);
+  const [fieldValues, setFieldValues] = useState<SignDirectFieldValues>({});
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
 
@@ -662,6 +877,7 @@ export function SignDirectPage() {
     setRecipientName('');
     setRecipientEmail('');
     setMergeValues(() => Object.create(null) as Record<string, string>);
+    setFieldValues({});
     setStarting(false);
     setStartError(null);
   }, []);
@@ -850,6 +1066,8 @@ export function SignDirectPage() {
       emailRequired: snapshotView.emailRequired,
       mergeVariables: snapshotView.mergeVariables,
       mergeValues,
+      formFields: snapshotView.formFields,
+      fieldValues,
     });
     if (!checked.ok) {
       setStartError(t(checked.errorKey));
@@ -865,6 +1083,7 @@ export function SignDirectPage() {
         email: checked.email,
         otpSessionToken,
         ...(checked.mergeValues ? { mergeValues: checked.mergeValues } : {}),
+        ...(checked.fieldValues ? { fieldValues: checked.fieldValues } : {}),
       });
       if (linkSessionRef.current !== session) return;
       handoffDirectSigningToken(started.signingToken, (opts) => navigate(opts as never));
@@ -951,6 +1170,7 @@ export function SignDirectPage() {
             name={recipientName}
             email={recipientEmail}
             mergeValues={mergeValues}
+            fieldValues={fieldValues}
             starting={starting}
             startError={startError}
             pdfBytes={pdfBytes}
@@ -977,6 +1197,10 @@ export function SignDirectPage() {
                 });
                 return next;
               });
+              setStartError(null);
+            }}
+            onFieldValueChange={(fieldId, nextVal) => {
+              setFieldValues((prev) => ({ ...prev, [fieldId]: nextVal }));
               setStartError(null);
             }}
             onPageChange={setPageNumber}

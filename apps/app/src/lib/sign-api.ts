@@ -54,7 +54,11 @@ import {
   type SignFolderSuggestResult,
   type SignObligationRenewalsSummary,
   type SignRadarDepositItem,
+  type SignDirectFieldValues,
+  type SignDirectFormField,
   type SignRenewalBriefResult,
+  type SignTemplateSuggestFieldsInput,
+  type SignTemplateSuggestFieldsResult,
   type SignFolderSummary,
   type SignTemplateApproverRecord,
   type SignTemplateApproversSetInput,
@@ -1671,6 +1675,8 @@ export const signApi = {
     client.sign.ai.folder_suggest({ ...input, language: input.language ?? 'vi' }),
   getRenewalBrief: (input: { language?: 'vi' | 'en' } = {}): Promise<SignRenewalBriefResult> =>
     client.sign.obligation.renewal_brief({ language: input.language ?? 'vi' }),
+  suggestTemplateFields: (input: SignTemplateSuggestFieldsInput): Promise<SignTemplateSuggestFieldsResult> =>
+    client.sign.template.suggest_fields(input),
 };
 
 export const signBulkKeys = {
@@ -2659,6 +2665,7 @@ export type PublicDirectSignViewState =
       pageDimensions?: Array<{ pageNumber: number; widthPt: number; heightPt: number }>;
       fieldCount: number;
       mergeVariables?: string[];
+      formFields?: SignDirectFormField[];
       hasCountersigner?: boolean;
       countersignerRoleLabel?: string | null;
       sharedSummary?: SignSharedSummary | null;
@@ -2728,6 +2735,7 @@ export const publicDirectSignApi = {
     email?: string | null;
     otpSessionToken?: string | null;
     mergeValues?: Record<string, string>;
+    fieldValues?: SignDirectFieldValues;
   }) =>
     postPublicJson<PublicDirectStartResult>('/api/sign/direct/start', {
       token: input.token,
@@ -2735,6 +2743,7 @@ export const publicDirectSignApi = {
       ...(input.email ? { email: input.email } : {}),
       ...(input.otpSessionToken ? { otpSessionToken: input.otpSessionToken } : {}),
       ...(input.mergeValues ? { mergeValues: input.mergeValues } : {}),
+      ...(input.fieldValues ? { fieldValues: input.fieldValues } : {}),
     }),
 };
 
@@ -2795,6 +2804,33 @@ function normalizePublicDirectView(raw: Record<string, unknown>): PublicDirectSi
     fieldCount: Number(raw.fieldCount ?? 0),
     ...(Array.isArray(raw.mergeVariables)
       ? { mergeVariables: raw.mergeVariables.filter((v): v is string => typeof v === 'string') }
+      : {}),
+    ...(Array.isArray(raw.formFields)
+      ? {
+          formFields: raw.formFields.flatMap((entry): SignDirectFormField[] => {
+            if (!entry || typeof entry !== 'object') return [];
+            const item = entry as Record<string, unknown>;
+            const ft = item.fieldType;
+            if (
+              typeof item.id !== 'string' ||
+              (ft !== 'text' && ft !== 'date' && ft !== 'number' && ft !== 'checkbox' && ft !== 'dropdown' && ft !== 'radio')
+            ) {
+              return [];
+            }
+            return [
+              {
+                id: item.id,
+                fieldKey: typeof item.fieldKey === 'string' ? item.fieldKey : null,
+                fieldType: ft,
+                label: typeof item.label === 'string' ? item.label : null,
+                required: Boolean(item.required),
+                options: Array.isArray(item.options)
+                  ? item.options.filter((o): o is string => typeof o === 'string')
+                  : null,
+              },
+            ];
+          }),
+        }
       : {}),
     ...(typeof raw.hasCountersigner === 'boolean' ? { hasCountersigner: raw.hasCountersigner } : {}),
     ...(raw.countersignerRoleLabel !== undefined

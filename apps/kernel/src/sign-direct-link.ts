@@ -6,12 +6,14 @@
 import { sql } from 'kysely';
 import { DEFAULT_MESSAGE_ID_DOMAIN } from '@ludy/kernel';
 import {
+  zSignDirectFormField,
   zSignDirectOtpRequestInput,
   zSignDirectOtpVerifyInput,
   zSignDirectPdfInput,
   zSignDirectStartInput,
   zSignDirectViewInput,
   zSignToken,
+  type SignDirectFormField,
   type SignDirectOtpRequestResult,
   type SignDirectOtpVerifyResult,
   type SignDirectStartResult,
@@ -87,6 +89,7 @@ type SqlDirectResolveRow =
       pageDimensions: unknown;
       fieldCount: number;
       mergeVariables?: unknown;
+      formFields?: unknown;
       hasCountersigner?: boolean;
       countersignerRoleLabel?: string | null;
       sharedSummary?: unknown;
@@ -223,6 +226,13 @@ export async function runSignDirectView(
     };
   }
 
+  const formFields: SignDirectFormField[] = Array.isArray(resolved.formFields)
+    ? resolved.formFields.flatMap((raw) => {
+        const parsedField = zSignDirectFormField.safeParse(raw);
+        return parsedField.success ? [parsedField.data] : [];
+      })
+    : [];
+
   return {
     status: 'ok',
     view: {
@@ -244,6 +254,7 @@ export async function runSignDirectView(
       mergeVariables: Array.isArray(resolved.mergeVariables)
         ? resolved.mergeVariables.filter((x): x is string => typeof x === 'string')
         : [],
+      formFields,
       hasCountersigner: Boolean(resolved.hasCountersigner),
       countersignerRoleLabel: resolved.countersignerRoleLabel ?? null,
       sharedSummary: parseSharedSummary(resolved.sharedSummary ?? null, resolved.pageCount),
@@ -449,11 +460,19 @@ export async function runSignDirectStart(
       }
     }
   }
+  if (parsed.data.fieldValues) {
+    for (const [k, v] of Object.entries(parsed.data.fieldValues)) {
+      if (k.includes('\u0000') || v.valueText?.includes('\u0000')) {
+        return { status: 'validation_error', message: 'NUL is not allowed' };
+      }
+    }
+  }
 
   const signingToken = generateRawSigningToken();
   const signingTokenSha256 = hashSigningToken(signingToken);
   const claimHash = parsed.data.otpSessionToken ? hashSigningToken(parsed.data.otpSessionToken) : null;
   const mergeValuesJson = parsed.data.mergeValues !== undefined ? JSON.stringify(parsed.data.mergeValues) : null;
+  const fieldValuesJson = parsed.data.fieldValues !== undefined ? JSON.stringify(parsed.data.fieldValues) : null;
 
   type SqlDirectStartRow =
     | { status: 'not_found' }
@@ -472,6 +491,22 @@ export async function runSignDirectStart(
     | null;
 
   const res = await runtime.orgless(async (db) => {
+    if (fieldValuesJson !== null) {
+      const { rows } = await sql<{ result: SqlDirectStartRow }>`
+        SELECT ludy_sign.public_direct_start(
+          ${tokenHash},
+          ${parsed.data.name},
+          ${parsed.data.email ?? null},
+          ${claimHash},
+          ${signingTokenSha256},
+          ${mergeValuesJson}::jsonb,
+          ${signIpHash(meta.ip)},
+          ${sanitizeSignUserAgent(meta.userAgent)},
+          ${fieldValuesJson}::jsonb
+        ) AS result
+      `.execute(db);
+      return rows[0]?.result ?? { status: 'not_found' as const };
+    }
     if (mergeValuesJson !== null) {
       const { rows } = await sql<{ result: SqlDirectStartRow }>`
         SELECT ludy_sign.public_direct_start(

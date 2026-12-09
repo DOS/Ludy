@@ -187,6 +187,7 @@ export {
   type SignAiSource,
   type SignLogicSuggestSource,
   type SignPostSealSource,
+  type SignTemplateAiSource,
 } from './ai.ts';
 export {
   SIGN_COMPLETED_MAIL_SOURCE,
