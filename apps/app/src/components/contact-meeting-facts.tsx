@@ -12,6 +12,7 @@ import { Alert } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Label } from '@ludy/ui/components/label';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText } from './ui.tsx';
@@ -468,11 +469,10 @@ function ContactFactItem({
         </h4>
         {contact.websiteUrl && (
           <label className="flex min-h-11 cursor-pointer items-start gap-2.5 py-1.5 text-xs text-foreground">
-            <input
-              type="checkbox"
-              className="mt-0.5 h-5 w-5 shrink-0 rounded border border-input accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+            <Checkbox
+              className="mt-0.5"
               checked={readWebsite}
-              onChange={(e) => setReadWebsite(e.target.checked)}
+              onCheckedChange={(checked) => setReadWebsite(checked === true)}
               data-testid="contact-facts-website-confirm"
             />
             <span className="min-w-0 break-all">{t('researchConfirmWebsite', { url: contact.websiteUrl })}</span>

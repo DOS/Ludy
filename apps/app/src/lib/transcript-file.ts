@@ -38,7 +38,12 @@ export function transcriptFileFormat(name: string): TranscriptFileFormat | null 
   return m === null ? null : (m[1]?.toLowerCase() as TranscriptFileFormat);
 }
 
-// Whether a picked file should go through the server-side .docx extraction relay (#7688).
+// Whether a picked file should go through the server-side .docx / .pdf extraction relay (#7688).
+export function needsServerTranscriptExtract(name: string): boolean {
+  return /\.(docx|pdf)$/i.test(name.trim());
+}
+
+// Whether a picked file is a .docx transcript (kept for compatibility with Slice 1 callers).
 export function isDocxTranscriptFile(name: string): boolean {
   return /\.docx$/i.test(name.trim());
 }
@@ -49,13 +54,10 @@ export function unsupportedDocumentProblem(name: string): TranscriptExtractError
   if (lower.endsWith('.docm') || lower.endsWith('.dotm') || lower.endsWith('.doc')) {
     return 'TRANSCRIPT_EXTRACT_MACRO_OR_OLD';
   }
-  if (lower.endsWith('.pdf')) {
-    return 'TRANSCRIPT_EXTRACT_PDF_UNSUPPORTED';
-  }
   return null;
 }
 
-// Validates a .docx file's size on the client before uploading.
+// Validates a .docx or .pdf file's size on the client before uploading.
 export function checkDocxTranscriptSize(file: File): TranscriptExtractErrorCode | null {
   if (file.size === 0) return 'TRANSCRIPT_EXTRACT_NO_FILE';
   if (file.size > TRANSCRIPT_EXTRACT_MAX_BYTES) return 'TRANSCRIPT_EXTRACT_TOO_LARGE';
@@ -78,7 +80,7 @@ export function transcriptExtractProblemOf(error: unknown): TranscriptFileProble
 // A meeting name from a file name: the name without its extension and without the underscores and dashes a tool puts between words.
 export function titleFromFileName(name: string): string {
   return name
-    .replace(/\.(vtt|srt|txt|docx)$/i, '')
+    .replace(/\.(vtt|srt|txt|docx|pdf)$/i, '')
     .replace(/[_]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()

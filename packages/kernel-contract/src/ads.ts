@@ -466,6 +466,31 @@ export type AdsFlagSettings = z.infer<typeof zAdsFlagSettings>;
 export const zAdsSummaryInput =z.strictObject({ adAccountId: zId, from: zLocalDate, to: zLocalDate });
 export type AdsSummaryInput = z.infer<typeof zAdsSummaryInput>;
 
+export const ADS_MANAGED_SPEND_MONTH_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
+export const zAdsManagedSpendMonth = z.string().regex(ADS_MANAGED_SPEND_MONTH_PATTERN);
+
+export const zAdsManagedSpendInput = z.strictObject({
+  month: zAdsManagedSpendMonth.optional(),
+  adAccountId: zId.optional(),
+});
+export type AdsManagedSpendInput = z.infer<typeof zAdsManagedSpendInput>;
+
+export const zAdsManagedSpendCurrency = z.object({
+  currency: z.string(),
+  ludyManagedSpend: z.string(),
+  externalSpend: z.string(),
+  totalSpend: z.string(),
+  managedCampaignCount: z.number().int().nonnegative(),
+  externalCampaignCount: z.number().int().nonnegative(),
+});
+export type AdsManagedSpendCurrency = z.infer<typeof zAdsManagedSpendCurrency>;
+
+export const zAdsManagedSpendSummary = z.object({
+  month: zAdsManagedSpendMonth,
+  currencies: z.array(zAdsManagedSpendCurrency),
+});
+export type AdsManagedSpendSummary = z.infer<typeof zAdsManagedSpendSummary>;
+
 export const zAdAccountView = z.object({
   id: zId,
   connectionId: zId,

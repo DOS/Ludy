@@ -21,13 +21,14 @@
 // running is refused and said so (#1044). The Social home keeps the month or week and its day in the address (#1300).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { useEffect, useId, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { occasionsBetween, type Occasion } from '@ludy/mod-social/contract';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { Dialog, DialogContent, DialogTitle } from '@ludy/ui/components/dialog';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { RepeatIcon } from '@ludy/ui/components/repeat-icon';
@@ -560,17 +561,11 @@ export function DayDialog({
   });
   const t = useTranslations('social');
   const f = useFormat();
-  const dialog = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const headingId = useId();
   useEffect(() => {
-    const el = dialog.current;
-    if (!el) return;
     const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    if (!el.open) el.showModal();
     heading.current?.focus();
     return () => {
-      if (el.open) el.close();
       const to = back.current ? back.current() : trigger;
       if (to?.isConnected) to.focus();
     };
@@ -582,57 +577,61 @@ export function DayDialog({
     wasEditing.current = editing;
   }, [editing]);
   return (
-    <dialog
-      ref={dialog}
-      aria-labelledby={headingId}
-      onClose={onClose}
-      // A click on the backdrop lands on the dialog element itself.
-      onClick={(e) => e.target === dialog.current && onClose()}
-      className="m-auto max-h-[calc(100dvh-2rem)] w-[min(40rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border bg-popover p-0 text-popover-foreground backdrop:bg-background/70"
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
     >
-      <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b bg-popover px-4 py-3">
-        <h3 ref={heading} id={headingId} tabIndex={-1} className="text-sm font-medium text-foreground outline-none first-letter:uppercase">
-          {title}
-        </h3>
-        <Button size="sm" variant="ghost" onClick={onClose}>
-          {t('calendar.dayClose')}
-        </Button>
-      </div>
-      <div className="space-y-3 p-4">
-        {children}
-        {groups.length === 0 ? (
-          <p className="text-sm text-subtle-foreground">{t('calendar.dayEmpty')}</p>
-        ) : (
-          <ul className="space-y-2">
-            {groups.map((g) => {
-              const text = groupText(g, t('emptyText'));
-              return (
-                <li key={g.key} data-testid="day-post" className="space-y-2 rounded-lg border p-2.5">
-                  <div className="flex min-w-0 items-baseline gap-2">
-                    <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">{f.time(g.at.toISOString())}</span>
-                    <Link to="/o/$slug/social/$id" params={{ slug, id: g.post.id }} className="min-w-0 flex-1 truncate text-sm text-foreground hover:underline">
-                      {text}
-                    </Link>
-                    {g.planned && <span className="shrink-0 text-xs text-subtle-foreground">{t('calendar.plannedTime')}</span>}
-                  </div>
-                  <ul className="flex flex-wrap gap-1" aria-label={t('calendar.dayChannels')}>
-                    {g.items.map((i) => (
-                      <li key={i.v.id}>
-                        <Badge variant={variantTone(i.v)}>
-                          {channelLabel(i, names)} · {t(`status.${variantStatusKey(i.v)}`)}
-                        </Badge>
-                      </li>
-                    ))}
-                  </ul>
-                  {actions(g, text)}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-        {ads}
-      </div>
-    </dialog>
+      <DialogContent
+        showCloseButton={false}
+        initialFocus={heading}
+        className="w-[min(40rem,calc(100vw-2rem))] max-w-none gap-0 p-0 sm:max-w-[40rem]"
+      >
+        <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b bg-popover px-4 py-3">
+          <DialogTitle ref={heading} tabIndex={-1} className="text-sm font-medium text-foreground outline-none first-letter:uppercase">
+            {title}
+          </DialogTitle>
+          <Button size="sm" variant="ghost" onClick={onClose}>
+            {t('calendar.dayClose')}
+          </Button>
+        </div>
+        <div className="space-y-3 p-4">
+          {children}
+          {groups.length === 0 ? (
+            <p className="text-sm text-subtle-foreground">{t('calendar.dayEmpty')}</p>
+          ) : (
+            <ul className="space-y-2">
+              {groups.map((g) => {
+                const text = groupText(g, t('emptyText'));
+                return (
+                  <li key={g.key} data-testid="day-post" className="space-y-2 rounded-lg border p-2.5">
+                    <div className="flex min-w-0 items-baseline gap-2">
+                      <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">{f.time(g.at.toISOString())}</span>
+                      <Link to="/o/$slug/social/$id" params={{ slug, id: g.post.id }} className="min-w-0 flex-1 truncate text-sm text-foreground hover:underline">
+                        {text}
+                      </Link>
+                      {g.planned && <span className="shrink-0 text-xs text-subtle-foreground">{t('calendar.plannedTime')}</span>}
+                    </div>
+                    <ul className="flex flex-wrap gap-1" aria-label={t('calendar.dayChannels')}>
+                      {g.items.map((i) => (
+                        <li key={i.v.id}>
+                          <Badge variant={variantTone(i.v)}>
+                            {channelLabel(i, names)} · {t(`status.${variantStatusKey(i.v)}`)}
+                          </Badge>
+                        </li>
+                      ))}
+                    </ul>
+                    {actions(g, text)}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {ads}
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 

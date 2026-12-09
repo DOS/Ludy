@@ -15,9 +15,11 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { CardSkeleton, Empty, ErrorText, Field } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { toast } from '../lib/toast.ts';
@@ -408,10 +410,9 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
                     )}
                   </div>
                   <label className="flex min-h-[44px] items-center gap-2 text-sm text-foreground cursor-pointer">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={filterVerifiedOnly}
-                      onChange={(e) => setFilterVerifiedOnly(e.target.checked)}
+                      onCheckedChange={(checked) => setFilterVerifiedOnly(checked === true)}
                     />
                     <span>{t('filterVerifiedOnly')}</span>
                   </label>
@@ -503,10 +504,9 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
                         <div className="max-h-48 space-y-1 overflow-y-auto">
                           {addableContacts.map((c) => (
                             <label key={c.id} className="flex min-h-[44px] items-center gap-2 text-sm text-foreground cursor-pointer">
-                              <input
-                                type="checkbox"
+                              <Checkbox
                                 checked={selectedContactIds.includes(c.id)}
-                                onChange={() => togglePickContact(c.id)}
+                                onCheckedChange={() => togglePickContact(c.id)}
                               />
                               <span>
                                 {c.partyName} ({c.valueNorm})
@@ -536,55 +536,53 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
                 {detail.contacts.length === 0 ? (
                   <p className="text-sm text-muted-foreground">{t('emptyMembers')}</p>
                 ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-sm">
-                      <caption className="sr-only">{detail.audience.name}</caption>
-                      <thead>
-                        <tr className="border-b border-border text-muted-foreground">
-                          <th scope="col" className="py-2 pe-3 font-medium">{t('colName')}</th>
-                          <th scope="col" className="py-2 pe-3 font-medium">{t('colEmail')}</th>
-                          <th scope="col" className="py-2 pe-3 font-medium">{t('colTopicStatus')}</th>
+                  <Table>
+                    <TableCaption className="sr-only">{detail.audience.name}</TableCaption>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead scope="col">{t('colName')}</TableHead>
+                        <TableHead scope="col">{t('colEmail')}</TableHead>
+                        <TableHead scope="col">{t('colTopicStatus')}</TableHead>
+                        {detail.audience.kind === 'list' && (
+                          <TableHead scope="col">{t('colActions')}</TableHead>
+                        )}
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {detail.contacts.map((c) => (
+                        <TableRow key={c.contactPointId}>
+                          <TableCell className="text-foreground">{c.partyName}</TableCell>
+                          <TableCell className="font-mono text-xs text-foreground">{c.email ?? '-'}</TableCell>
+                          <TableCell>
+                            <div className="flex flex-wrap gap-1">
+                              {c.subscribedToTopic === true && <Badge variant="secondary">{t('subscribedBadge')}</Badge>}
+                              {c.subscribedToTopic === false && <Badge variant="outline">{t('notSubscribedBadge')}</Badge>}
+                              {c.suppressed && <Badge variant="destructive">{t('suppressedBadge')}</Badge>}
+                            </div>
+                          </TableCell>
                           {detail.audience.kind === 'list' && (
-                            <th scope="col" className="py-2 font-medium">{t('colActions')}</th>
+                            <TableCell>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                className={TOUCH_BUTTON}
+                                disabled={removeMembersMutation.isPending}
+                                onClick={() =>
+                                  removeMembersMutation.mutate({
+                                    audienceId: detail.audience.id,
+                                    contactPointIds: [c.contactPointId],
+                                    idempotencyKey: crypto.randomUUID(),
+                                  })
+                                }
+                              >
+                                {t('removeMemberButton')}
+                              </Button>
+                            </TableCell>
                           )}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {detail.contacts.map((c) => (
-                          <tr key={c.contactPointId} className="border-t border-border">
-                            <td className="py-2 pe-3 text-foreground">{c.partyName}</td>
-                            <td className="py-2 pe-3 font-mono text-xs text-foreground">{c.email ?? '-'}</td>
-                            <td className="py-2 pe-3">
-                              <div className="flex flex-wrap gap-1">
-                                {c.subscribedToTopic === true && <Badge variant="secondary">{t('subscribedBadge')}</Badge>}
-                                {c.subscribedToTopic === false && <Badge variant="outline">{t('notSubscribedBadge')}</Badge>}
-                                {c.suppressed && <Badge variant="destructive">{t('suppressedBadge')}</Badge>}
-                              </div>
-                            </td>
-                            {detail.audience.kind === 'list' && (
-                              <td className="py-2">
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  className={TOUCH_BUTTON}
-                                  disabled={removeMembersMutation.isPending}
-                                  onClick={() =>
-                                    removeMembersMutation.mutate({
-                                      audienceId: detail.audience.id,
-                                      contactPointIds: [c.contactPointId],
-                                      idempotencyKey: crypto.randomUUID(),
-                                    })
-                                  }
-                                >
-                                  {t('removeMemberButton')}
-                                </Button>
-                              </td>
-                            )}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
                 )}
               </SheetBody>
             </>

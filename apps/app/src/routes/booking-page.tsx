@@ -11,6 +11,7 @@ import { useTranslations } from 'use-intl';
 import { BOOKING_ZNS_CONSENT_VERSION, zonedDate, type BookingManage, type BookingPage as Page, type BookingStatus } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { Skeleton } from '@ludy/ui/components/skeleton';
@@ -512,12 +513,11 @@ function Book({ path, zone }: { path: string; zone: string }) {
             </div>
             {form.phone.trim().length > 0 ? (
               <label htmlFor="booking-zns-consent" className="flex min-h-11 cursor-pointer items-start gap-2.5 text-sm text-muted-foreground">
-                <input
+                <Checkbox
                   id="booking-zns-consent"
-                  type="checkbox"
-                  className="mt-1 h-5 w-5 shrink-0 accent-primary"
+                  className="mt-1"
                   checked={form.znsConsent}
-                  onChange={(e) => setForm({ ...form, znsConsent: e.target.checked })}
+                  onCheckedChange={(checked) => setForm({ ...form, znsConsent: checked === true })}
                 />
                 <span>{t('znsConsent')}</span>
               </label>

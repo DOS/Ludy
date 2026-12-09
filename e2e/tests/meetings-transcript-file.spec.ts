@@ -38,7 +38,7 @@ test('a transcript file is imported with the consent step and its lines are stor
     await expect(dialog.getByText('Tệp .vtt phải bắt đầu bằng dòng WEBVTT.')).toBeVisible();
     await expect(dialog.getByTestId('transcript-file-ready')).toHaveCount(0);
     await fileInput.setInputFiles({ name: 'ghi-chu.csv', mimeType: 'text/csv', buffer: Buffer.from('x') });
-    await expect(dialog.getByText('Chỉ nhận tệp .vtt, .srt, .txt hoặc .docx.')).toBeVisible();
+    await expect(dialog.getByText('Chỉ nhận tệp .vtt, .srt, .txt, .docx hoặc .pdf.')).toBeVisible();
     // With the consent step done, a refused file still blocks the form: it must never make a meeting with no transcript.
     await dialog.getByLabel('Hình thức thông báo').selectOption('told_at_start');
     await dialog.getByRole('checkbox', { name: /Tôi xác nhận đã thông báo/ }).click();

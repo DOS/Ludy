@@ -428,6 +428,7 @@ import { opsAlert } from './ops-alert.ts';
 import { shortLinkTarget, SHORT_LINK_HITS_PER_MINUTE } from './short-link.ts';
 import { ORG_SLUG, attachmentDisposition } from './attachment.ts';
 import { createExternalAgentHttpClient, NOOP_EXTERNAL_AGENT_CHAT_PORT, withAiScope, type AiMeter, type ExternalAgentChatPort } from '@ludy/agent';
+import { mountAdsManagedSpendRoutes } from './ads-managed-spend.ts';
 import { mountCoworkerChatRoutes } from './coworker-chat.ts';
 import { handleHrCvExtractPoll, handleHrCvExtractUpload } from './hr-cv-http.ts';
 import { mountMeetingTranscriptExtractRoutes } from './meeting-transcript-extract-http.ts';
@@ -5276,6 +5277,7 @@ export function createHttpApp(deps: HttpDeps) {
     turnSlots: deps.coworkerChatConcurrency,
     problem,
   });
+  mountAdsManagedSpendRoutes(app, { runtime, problem });
 
   // Files are written and recorded the same way on every path: the server computes the sha256 of the bytes it
   // holds, writes them create-only to org/<org_id>/<sha256> and records the triple with the generation the store

@@ -53,7 +53,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, extractMeetingTranscriptDocx, orpc, queryClient, uploadMeetingMedia } from '../lib/api.ts';
 import {
   checkDocxTranscriptSize,
-  isDocxTranscriptFile,
+  needsServerTranscriptExtract,
   parseExtractedTranscriptText,
   readTranscriptFile,
   titleFromFileName,
@@ -252,7 +252,7 @@ export function NewMeetingFormPanel({
     }
     const defaultSpeaker = language === 'en' ? 'Speaker' : 'Người nói';
     let read: Awaited<ReturnType<typeof readTranscriptFile>>;
-    if (isDocxTranscriptFile(file.name)) {
+    if (needsServerTranscriptExtract(file.name)) {
       const sizeProblem = checkDocxTranscriptSize(file);
       if (sizeProblem !== null) {
         setTranscriptReading(false);
@@ -472,7 +472,7 @@ export function NewMeetingFormPanel({
         <Input
           id="meeting-transcript-file"
           type="file"
-          accept=".vtt,.srt,.txt,.docx,text/vtt,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+          accept=".vtt,.srt,.txt,.docx,.pdf,text/vtt,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf"
           aria-describedby={`meeting-transcript-file-hint${transcriptProblem !== null ? ' meeting-transcript-file-error' : ''}${audioFile !== null || videoFile !== null ? ' meeting-transcript-file-off' : ''}`}
           aria-invalid={transcriptProblem !== null}
           onChange={(e) => void pickTranscript(e.target.files?.[0] ?? null)}

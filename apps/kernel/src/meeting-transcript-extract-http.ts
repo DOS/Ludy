@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// HTTP upload and poll relay for sandboxed Meetings .docx transcript extraction (#7688, Slice 1, Gate T12).
-// Never parses untrusted .docx bytes in the API process: checks magic bytes, extension, MIME, and size,
+// HTTP upload and poll relay for sandboxed Meetings .docx and .pdf transcript extraction (#7688, Gate T12).
+// Never parses untrusted document bytes in the API process: checks magic bytes, extension, MIME, and size,
 // stages raw bytes into BlobStore tmp/<orgId>/<sha256>, triggers worker crove-extract via outbox,
 // waits briefly (or returns 202 pending), and serves verified plain text strictly to the requesting member.
 import { randomUUID } from 'node:crypto';
@@ -42,12 +42,18 @@ const TRANSCRIPT_EXTRACT_RESULT_MAX_BYTES = 2 * 1024 * 1024;
 const transcriptExtractBlobKey = (orgId: string, sha256: string): string => tmpKey(orgId, sha256);
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const PDF_MIME = 'application/pdf';
 const ALLOWED_DOCX_MIMES: ReadonlySet<string> = new Set([
   '',
   'application/octet-stream',
   'application/zip',
   'application/x-zip-compressed',
   DOCX_MIME,
+]);
+const ALLOWED_PDF_MIMES: ReadonlySet<string> = new Set([
+  '',
+  'application/octet-stream',
+  PDF_MIME,
 ]);
 const ZIP_MAGIC = [0x50, 0x4b, 0x03, 0x04] as const;
 const OLE2_MAGIC = [0xd0, 0xcf, 0x11, 0xe0] as const;
@@ -56,7 +62,7 @@ const PDF_MAGIC = [0x25, 0x50, 0x44, 0x46] as const;
 const ERROR_MESSAGES: Readonly<Record<TranscriptExtractErrorCode, { status: 400 | 404 | 413 | 415 | 422; message: string }>> = {
   TRANSCRIPT_EXTRACT_NO_FILE: { status: 400, message: 'Chưa chọn tệp hoặc tệp rỗng' },
   TRANSCRIPT_EXTRACT_TOO_LARGE: { status: 413, message: 'Tệp vượt quá giới hạn 10 MB' },
-  TRANSCRIPT_EXTRACT_UNSUPPORTED: { status: 415, message: 'Chỉ đọc được tệp Word .docx; nội dung, tên hoặc loại của tệp không khớp' },
+  TRANSCRIPT_EXTRACT_UNSUPPORTED: { status: 415, message: 'Chỉ đọc được tệp Word (.docx) hoặc PDF (.pdf); nội dung, tên hoặc loại của tệp không khớp' },
   TRANSCRIPT_EXTRACT_MACRO_OR_OLD: {
     status: 422,
     message: 'Không đọc được tệp Word có macro (.docm, .dotm) hoặc định dạng .doc cũ; hãy lưu lại dưới dạng .docx thường',
@@ -65,9 +71,21 @@ const ERROR_MESSAGES: Readonly<Record<TranscriptExtractErrorCode, { status: 400 
     status: 415,
     message: 'Chưa đọc được tệp PDF; hãy xuất bản chép lời ra tệp văn bản hoặc .docx',
   },
+  TRANSCRIPT_EXTRACT_PDF_TOO_MANY_PAGES: {
+    status: 422,
+    message: 'Tệp PDF có quá 300 trang; hãy tách thành các phần nhỏ hơn',
+  },
+  TRANSCRIPT_EXTRACT_PDF_PASSWORD: {
+    status: 422,
+    message: 'Tệp PDF đang đặt mật khẩu bảo vệ; hãy gỡ mật khẩu hoặc xuất bản chép lời ra tệp văn bản',
+  },
+  TRANSCRIPT_EXTRACT_PDF_NO_TEXT: {
+    status: 422,
+    message: 'Tệp PDF dạng ảnh scan không có lớp văn bản để đọc; Ludy chưa hỗ trợ OCR, hãy xuất bản chép lời ra tệp văn bản',
+  },
   TRANSCRIPT_EXTRACT_INVALID: {
     status: 422,
-    message: 'Không đọc được tệp Word (.docx); tệp có thể bị hỏng hoặc có mật khẩu',
+    message: 'Không đọc được tệp tài liệu (.docx hoặc .pdf); tệp có thể bị hỏng hoặc có mật khẩu',
   },
   TRANSCRIPT_EXTRACT_TEXT_TOO_LONG: {
     status: 422,
@@ -78,7 +96,7 @@ const ERROR_MESSAGES: Readonly<Record<TranscriptExtractErrorCode, { status: 400 
     status: 404,
     message: 'Không tìm thấy yêu cầu đọc tệp này hoặc kết quả đã hết hạn; hãy chọn lại tệp',
   },
-  TRANSCRIPT_EXTRACT_FAILED: { status: 422, message: 'Không đọc được nội dung tệp Word; hãy thử lại' },
+  TRANSCRIPT_EXTRACT_FAILED: { status: 422, message: 'Không đọc được nội dung tệp tài liệu; hãy thử lại' },
 };
 
 interface TranscriptExtractStatus {
@@ -153,11 +171,13 @@ export function classifyTranscriptUpload(
     throw failureError('TRANSCRIPT_EXTRACT_MACRO_OR_OLD');
   }
   if (startsWith(bytes, OLE2_MAGIC)) throw failureError('TRANSCRIPT_EXTRACT_MACRO_OR_OLD');
-  if (startsWith(bytes, PDF_MAGIC)) throw failureError('TRANSCRIPT_EXTRACT_PDF_UNSUPPORTED');
-  if (!startsWith(bytes, ZIP_MAGIC) || !leaf.endsWith('.docx') || !ALLOWED_DOCX_MIMES.has(mime)) {
-    throw failureError('TRANSCRIPT_EXTRACT_UNSUPPORTED');
+  if (startsWith(bytes, PDF_MAGIC) && leaf.endsWith('.pdf') && ALLOWED_PDF_MIMES.has(mime)) {
+    return { kind: 'pdf', contentType: PDF_MIME };
   }
-  return { kind: 'docx', contentType: DOCX_MIME };
+  if (startsWith(bytes, ZIP_MAGIC) && leaf.endsWith('.docx') && ALLOWED_DOCX_MIMES.has(mime)) {
+    return { kind: 'docx', contentType: DOCX_MIME };
+  }
+  throw failureError('TRANSCRIPT_EXTRACT_UNSUPPORTED');
 }
 
 async function readTranscriptUploadForm(req: Request): Promise<{
@@ -265,6 +285,7 @@ async function resolveStatusResponse(deps: {
     text: parsed.data.text,
     chars: parsed.data.chars,
     lines: parsed.data.lines,
+    ...(parsed.data.pages !== undefined ? { pages: parsed.data.pages } : {}),
   };
 }
 

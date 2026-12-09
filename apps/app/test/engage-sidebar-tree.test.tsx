@@ -207,6 +207,12 @@ describe('Engage secondary sidebar collapsible tree', () => {
     expect(html).toContain('href="/o/acme/social/inbox?status=resolved"');
     expect(html).toContain('>Đã xong</span>');
 
+    // All 4 Engage section headings are rendered cleanly (Audit Wave 1C, #7772).
+    expect(html).toContain('>Hộp thư</p>');
+    expect(html).toContain('>CRM</p>');
+    expect(html).toContain('>Marketing</p>');
+    expect(html).toContain('>Báo cáo</p>');
+
     // Contacts sub-items.
     expect(html).toContain('data-testid="sidebar-engage-contacts-people"');
     expect(html).toContain('href="/o/acme/contacts"');
@@ -322,6 +328,10 @@ describe('Engage secondary sidebar collapsible tree', () => {
     expect(enHtml).toContain('>New</span>');
     expect(enHtml).toContain('>Pending</span>');
     expect(enHtml).toContain('>Resolved</span>');
+    expect(enHtml).toContain('>Inbox</p>');
+    expect(enHtml).toContain('>CRM</p>');
+    expect(enHtml).toContain('>Marketing</p>');
+    expect(enHtml).toContain('>Reports</p>');
     expect(enHtml).toContain('>Contacts</span>');
     expect(enHtml).toContain('>Companies</span>');
     expect(enHtml).toContain('>Schedule</span>');
