@@ -240,7 +240,7 @@ export type HrSelfChatLinkState = z.infer<typeof zHrSelfChatLinkState>;
 
 export const zHrSelfChatLinkSave = z.strictObject({
   channelId: zId,
-  externalChatId: z.string().trim().regex(/^-?[A-Za-z0-9_-]{5,64}$/),
+  externalChatId: z.string().trim().min(5).max(64).regex(/^-?[A-Za-z0-9_-]+$/),
   consentAccepted: z.literal(true),
 });
 export type HrSelfChatLinkSave = z.infer<typeof zHrSelfChatLinkSave>;

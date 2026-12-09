@@ -252,7 +252,6 @@ suite('HR Stage 17A Zalo OA HR chat notifications (#7794)', () => {
       body: { error: 0, message: 'Success', data: { message_id: 'zalo-msg-1' } },
     };
     await sqlAdmin('DELETE FROM ludy_hr.chat_channel WHERE org_id = $1', [orgId]);
-    await sqlAdmin('DELETE FROM ludy_hr.payroll_run WHERE org_id = $1', [orgId]);
     await sqlAdmin(
       `UPDATE ludy_kernel.tenant SET apps_off = ARRAY[]::text[], apps_version = apps_version + 1 WHERE org_id = $1`,
       [orgId],

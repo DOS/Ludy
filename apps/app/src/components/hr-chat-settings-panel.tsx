@@ -79,13 +79,16 @@ export function HrChatSettingsPanel({
           webhookUrl: webhookUrl.trim(),
         });
       }
-      const trimmedOaId = oaId.trim();
-      return client.hr.chat.save({
-        kind: 'zalo_oa',
-        label: label.trim(),
-        oaAccessToken: oaAccessToken.trim(),
-        ...(trimmedOaId ? { oaId: trimmedOaId } : {}),
-      });
+      if (kind === 'zalo_oa') {
+        const trimmedOaId = oaId.trim();
+        return client.hr.chat.save({
+          kind: 'zalo_oa',
+          label: label.trim(),
+          oaAccessToken: oaAccessToken.trim(),
+          ...(trimmedOaId ? { oaId: trimmedOaId } : {}),
+        });
+      }
+      throw new Error(`Unsupported channel kind: ${String(kind)}`);
     },
     onSuccess: async () => {
       setLabel('');
@@ -369,7 +372,7 @@ export function HrChatSettingsPanel({
               required
             />
           </div>
-        ) : (
+        ) : kind === 'zalo_oa' ? (
           <div className="space-y-2">
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
@@ -399,7 +402,7 @@ export function HrChatSettingsPanel({
             </div>
             <p className="text-xs text-muted-foreground">{t('zaloHelpHint')}</p>
           </div>
-        )}
+        ) : null}
 
         <div className="flex justify-end">
           <Button

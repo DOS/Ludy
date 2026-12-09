@@ -67,8 +67,8 @@ describe('HR Stage 17A Zalo OA chat notifications UI (#7794)', () => {
     expect(Object.keys(viMessages.hrMy.chatLink).sort()).toEqual(
       Object.keys(enMessages.hrMy.chatLink).sort(),
     );
-    const viHrChatErrors = Object.keys(viMessages.errors.codes).filter((k) => k.startsWith('HR_CHAT_')).sort();
-    const enHrChatErrors = Object.keys(enMessages.errors.codes).filter((k) => k.startsWith('HR_CHAT_')).sort();
+    const viHrChatErrors = Object.keys(viMessages.kernelErrors.codes).filter((k) => k.startsWith('HR_CHAT_')).sort();
+    const enHrChatErrors = Object.keys(enMessages.kernelErrors.codes).filter((k) => k.startsWith('HR_CHAT_')).sort();
     expect(viHrChatErrors).toEqual(enHrChatErrors);
     expect(viHrChatErrors).toContain('HR_CHAT_ZALO_TOKEN_INVALID');
     expect(viHrChatErrors).toContain('HR_CHAT_ZALO_TEST_REQUIRES_LINK');
@@ -115,6 +115,7 @@ describe('HR Stage 17A Zalo OA chat notifications UI (#7794)', () => {
 
     const formVi = wrap(<HrSelfChatLinkCard />, 'vi');
     expect(formVi).toContain('Zalo OA Nhan su (Zalo OA)');
+    expect(formVi).toContain('hr-self-zalo-id');
     expect(formVi).toContain('hr-self-chat-consent');
     expect(formVi).toContain('91/2025/QH15');
 

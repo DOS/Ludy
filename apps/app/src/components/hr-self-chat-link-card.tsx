@@ -85,6 +85,7 @@ export function HrSelfChatLinkCard() {
   const selectedChannel = state.channels.find((ch) => ch.id === channelId) ?? state.channels[0] ?? null;
   const isZaloSelected = selectedChannel?.kind === 'zalo_oa';
   const isZaloActive = activeLink?.kind === 'zalo_oa';
+  const externalChatIdInputId = isZaloSelected ? 'hr-self-zalo-id' : 'hr-self-telegram-id';
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -161,11 +162,11 @@ export function HrSelfChatLinkCard() {
               </div>
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="hr-self-telegram-id">
+              <Label htmlFor={externalChatIdInputId}>
                 {isZaloSelected ? t('externalChatIdZaloLabel') : t('externalChatIdLabel')}
               </Label>
               <Input
-                id="hr-self-telegram-id"
+                id={externalChatIdInputId}
                 className={PHONE_INPUT_TARGET}
                 value={externalChatId}
                 placeholder={isZaloSelected ? t('externalChatIdZaloPlaceholder') : t('externalChatIdPlaceholder')}
