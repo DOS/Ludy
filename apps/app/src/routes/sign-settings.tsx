@@ -5,15 +5,19 @@
 //   2. Member-private saved signature & initials profile (author-only RLS) and corporate/title PNG stamps.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
+import { CopyField } from '@ludy/ui/components/copy-field';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { AiActionButton } from '../components/ai-action-button.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { PlaybookRulesCard } from '../components/sign/playbook-rules-card.tsx';
 import { SignBrandingCard } from '../components/sign/sign-branding-card.tsx';
@@ -22,8 +26,9 @@ import { SignReminderSettingsCard } from '../components/sign/sign-reminder-setti
 import { SignaturePadModal } from '../components/sign/signature-pad-modal.tsx';
 import { SignWebhooksSection } from '../components/sign/sign-webhooks-card.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
-import { Empty, ErrorText, ListSkeleton, PageHeader } from '../components/ui.tsx';
+import { Empty, ErrorText, ListSkeleton, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
+import { useAiAvailability } from '../lib/ai-availability.ts';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import {
   signApi,
@@ -37,10 +42,14 @@ import {
   type SignOrgStampItem,
 } from '../lib/sign-api.ts';
 import {
+  SIGNATURE_PHOTO_ACCEPT,
+  cleanupSignatureOrStampImageFile,
+  inspectPngDataUrlMetrics,
   rawBase64ToPngDataUrl,
   readPngFileAsDataUrl,
   stampTextToPngDataUrl,
   stripPngDataUrlPrefix,
+  type SignatureImageMetrics,
 } from '../lib/sign-signature.ts';
 import { toast } from '../lib/toast.ts';
 
@@ -641,8 +650,13 @@ export function SignSettingsView({
   );
 }
 
+type SignatureKitCheckDisplay = Awaited<ReturnType<typeof signApi.checkSignatureKit>>;
+
 export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | null }) {
   const t = useTranslations('sign.settings');
+  const locale = useLocale();
+  const language: 'vi' | 'en' = locale.startsWith('en') ? 'en' : 'vi';
+  const signAiAvailability = useAiAvailability('sign');
 
   const [editingKind, setEditingKind] = useState<'signature' | 'initials' | null>(null);
   const [deletingKind, setDeletingKind] = useState<'signature' | 'initials' | null>(null);
@@ -652,8 +666,13 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
   const [stampTitle, setStampTitle] = useState('');
   const [stampSubtitle, setStampSubtitle] = useState('');
   const [stampKind, setStampKind] = useState<'company' | 'title' | 'custom'>('company');
+  const [stampUploadFile, setStampUploadFile] = useState<File | null>(null);
+  const [stampRemoveBackground, setStampRemoveBackground] = useState(true);
   const [uploadedPngDataUrl, setUploadedPngDataUrl] = useState<string | null>(null);
+  const [uploadedStampMetrics, setUploadedStampMetrics] = useState<SignatureImageMetrics | null>(null);
   const [stampFormError, setStampFormError] = useState<string | null>(null);
+  const [kitChecks, setKitChecks] = useState<Record<string, SignatureKitCheckDisplay>>({});
+  const [checkingKitTarget, setCheckingKitTarget] = useState<string | null>(null);
 
   useEffect(() => {
     setEditingKind(null);
@@ -661,9 +680,51 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
     setArchivingStamp(null);
     setStampTitle('');
     setStampSubtitle('');
+    setStampUploadFile(null);
+    setStampRemoveBackground(true);
     setUploadedPngDataUrl(null);
+    setUploadedStampMetrics(null);
     setStampFormError(null);
+    setKitChecks({});
+    setCheckingKitTarget(null);
   }, [slug]);
+
+  useEffect(() => {
+    if (!stampUploadFile) return;
+    let cancelled = false;
+    setStampFormError(null);
+    void cleanupSignatureOrStampImageFile(stampUploadFile, {
+      mode: 'stamp',
+      removeBackground: stampRemoveBackground,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        setUploadedPngDataUrl(res.pngDataUrl);
+        setUploadedStampMetrics(res.metrics);
+        setKitChecks((prev) => {
+          const next = { ...prev };
+          delete next.stamp_draft;
+          return next;
+        });
+      })
+      .catch(async () => {
+        // Fallback to raw PNG read when cleanup fails in minimal environments.
+        try {
+          const rawUrl = await readPngFileAsDataUrl(stampUploadFile);
+          if (cancelled) return;
+          setUploadedPngDataUrl(rawUrl);
+          setUploadedStampMetrics(null);
+        } catch {
+          if (cancelled) return;
+          setUploadedPngDataUrl(null);
+          setUploadedStampMetrics(null);
+          setStampFormError(t('stampPngInvalid'));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [stampUploadFile, stampRemoveBackground, t]);
 
   const memberSigQuery = useQuery({
     queryKey: ['sign', 'member_signature', 'list', slug],
@@ -721,8 +782,15 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
     onSuccess: async () => {
       setStampTitle('');
       setStampSubtitle('');
+      setStampUploadFile(null);
       setUploadedPngDataUrl(null);
+      setUploadedStampMetrics(null);
       setStampFormError(null);
+      setKitChecks((prev) => {
+        const next = { ...prev };
+        delete next.stamp_draft;
+        return next;
+      });
       await queryClient.invalidateQueries({ queryKey: ['sign', 'stamp'] });
       toast(t('stampCreatedToast'));
     },
@@ -754,21 +822,75 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
     [stampTitle, stampSubtitle, stampKind],
   );
 
-  const handleUploadStampFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+  const handleUploadStampFile = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
     setStampFormError(null);
-    try {
-      const dataUrl = await readPngFileAsDataUrl(file);
-      setUploadedPngDataUrl(dataUrl);
-      if (!stampTitle.trim()) {
-        setStampTitle(file.name.replace(/\.png$/i, '').slice(0, 120));
-      }
-    } catch {
-      setUploadedPngDataUrl(null);
-      setStampFormError(t('stampPngInvalid'));
+    setStampUploadFile(file);
+    if (!stampTitle.trim()) {
+      setStampTitle(file.name.replace(/\.(png|jpe?g)$/i, '').slice(0, 120));
     }
+  };
+
+  const runClarityCheck = async (params: {
+    targetKey: string;
+    assetKind: 'signature' | 'initials' | 'company_stamp' | 'title_stamp' | 'custom_stamp';
+    label: string;
+    pngDataUrl: string;
+    cachedMetrics?: SignatureImageMetrics | null;
+    includeAi: boolean;
+  }) => {
+    setCheckingKitTarget(params.targetKey);
+    try {
+      const metrics = params.cachedMetrics ?? (await inspectPngDataUrlMetrics(params.pngDataUrl));
+      if (!metrics) {
+        toast(t('clarityCheckUnavailable'), 'error');
+        return;
+      }
+      const res = await signApi.checkSignatureKit({
+        assetKind: params.assetKind,
+        label: params.label.slice(0, 120),
+        metrics,
+        language,
+        includeAi: params.includeAi,
+      });
+      setKitChecks((prev) => ({ ...prev, [params.targetKey]: res }));
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    } finally {
+      setCheckingKitTarget((prev) => (prev === params.targetKey ? null : prev));
+    }
+  };
+
+  const renderClarityResult = (targetKey: string) => {
+    const result = kitChecks[targetKey];
+    if (!result) return null;
+    return (
+      <div
+        className="space-y-2 rounded-md border border-border bg-muted/30 p-3 text-xs"
+        data-testid={`clarity-check-result-${targetKey}`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge variant={result.readiness === 'ready' ? 'success' : 'warning'}>
+              {result.readiness === 'ready' ? t('clarityReadyBadge') : t('clarityNeedsAttentionBadge')}
+            </Badge>
+            <span className="font-medium text-foreground tabular-nums">
+              {t('clarityScoreLabel', { score: String(result.score) })}
+            </span>
+          </div>
+          <Badge variant="outline">
+            {result.proposedByAi ? t('claritySourceVy') : t('claritySourceDeterministic')}
+          </Badge>
+        </div>
+        <ul className="list-disc space-y-1 pl-4 text-muted-foreground">
+          {result.tips.map((tip, idx) => (
+            <li key={`${targetKey}-tip-${idx}`}>{tip}</li>
+          ))}
+        </ul>
+      </div>
+    );
   };
 
   const handleCreateStamp = (event: FormEvent) => {
@@ -840,27 +962,71 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
                       )}
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      type="button"
-                      variant={saved ? 'outline' : 'default'}
-                      className="min-h-11"
-                      onClick={() => setEditingKind(kind)}
-                      data-testid={`member-signature-edit-${kind}`}
-                    >
-                      {saved ? t('replaceButton') : t('createButton')}
-                    </Button>
-                    {saved ? (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Button
                         type="button"
-                        variant="destructive"
+                        variant={saved ? 'outline' : 'default'}
                         className="min-h-11"
-                        onClick={() => setDeletingKind(kind)}
-                        data-testid={`member-signature-delete-${kind}`}
+                        onClick={() => setEditingKind(kind)}
+                        data-testid={`member-signature-edit-${kind}`}
                       >
-                        {t('deleteSignatureButton')}
+                        {saved ? t('replaceButton') : t('createButton')}
                       </Button>
-                    ) : null}
+                      {saved ? (
+                        <>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="min-h-11"
+                            loading={checkingKitTarget === kind}
+                            onClick={() =>
+                              void runClarityCheck({
+                                targetKey: kind,
+                                assetKind: kind,
+                                label: kind === 'signature' ? t('mySignatureLabel') : t('myInitialsLabel'),
+                                pngDataUrl: rawBase64ToPngDataUrl(saved.signaturePngBase64),
+                                includeAi: false,
+                              })
+                            }
+                            data-testid={`member-signature-clarity-basic-${kind}`}
+                          >
+                            {t('clarityCheckBasicButton')}
+                          </Button>
+                          <AiActionButton
+                            aiModule="sign"
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="min-h-11"
+                            loading={checkingKitTarget === kind}
+                            onClick={() =>
+                              void runClarityCheck({
+                                targetKey: kind,
+                                assetKind: kind,
+                                label: kind === 'signature' ? t('mySignatureLabel') : t('myInitialsLabel'),
+                                pngDataUrl: rawBase64ToPngDataUrl(saved.signaturePngBase64),
+                                includeAi: signAiAvailability.status === 'ready',
+                              })
+                            }
+                            data-testid={`member-signature-clarity-vy-${kind}`}
+                          >
+                            {t('clarityCheckVyButton')}
+                          </AiActionButton>
+                          <Button
+                            type="button"
+                            variant="destructive"
+                            className="min-h-11"
+                            onClick={() => setDeletingKind(kind)}
+                            data-testid={`member-signature-delete-${kind}`}
+                          >
+                            {t('deleteSignatureButton')}
+                          </Button>
+                        </>
+                      ) : null}
+                    </div>
+                    {renderClarityResult(kind)}
                   </div>
                 </div>
               );
@@ -963,24 +1129,120 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
                         <Input
                           id="org-stamp-file-input"
                           type="file"
-                          accept="image/png"
+                          accept={SIGNATURE_PHOTO_ACCEPT}
                           className="min-h-11"
-                          onChange={(e) => void handleUploadStampFile(e)}
+                          onChange={handleUploadStampFile}
                           data-testid="org-stamp-file-input"
                         />
                         <p className="text-xs text-muted-foreground">{t('stampUploadHint')}</p>
                       </div>
+                      <label
+                        htmlFor="org-stamp-remove-bg"
+                        className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-foreground"
+                      >
+                        <Checkbox
+                          id="org-stamp-remove-bg"
+                          checked={stampRemoveBackground}
+                          onCheckedChange={(checked) => setStampRemoveBackground(Boolean(checked))}
+                          data-testid="org-stamp-remove-bg"
+                        />
+                        <span>{t('stampRemoveBackgroundToggle')}</span>
+                      </label>
                       {uploadedPngDataUrl ? (
-                        <div className="flex h-32 items-center justify-center rounded-md border border-field-border bg-image-surface p-2">
-                          <img
-                            src={uploadedPngDataUrl}
-                            alt={stampTitle || t('stampsSectionTitle')}
-                            className="max-h-full max-w-full object-contain"
-                          />
+                        <div className="space-y-2" data-testid="org-stamp-upload-preview">
+                          <div className="flex h-32 items-center justify-center rounded-md border border-field-border bg-image-surface p-2">
+                            <img
+                              src={uploadedPngDataUrl}
+                              alt={stampTitle || t('stampsSectionTitle')}
+                              className="max-h-full max-w-full object-contain"
+                            />
+                          </div>
+                          {uploadedStampMetrics ? (
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                              <Badge variant="outline">
+                                {uploadedStampMetrics.widthPx}x{uploadedStampMetrics.heightPx} px
+                              </Badge>
+                              <Badge variant="outline">
+                                {Math.max(1, Math.round(uploadedStampMetrics.byteLength / 1024))} KB
+                              </Badge>
+                              <Badge
+                                variant={uploadedStampMetrics.transparentRatio >= 0.25 ? 'success' : 'warning'}
+                              >
+                                {t('stampTransparentBgPercent', {
+                                  percent: String(Math.round(uploadedStampMetrics.transparentRatio * 100)),
+                                })}
+                              </Badge>
+                            </div>
+                          ) : null}
                         </div>
                       ) : null}
                     </TabsContent>
                   </Tabs>
+
+                  {(stampSourceTab === 'upload' ? uploadedPngDataUrl : generatedStampPreview) ? (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="min-h-11"
+                          loading={checkingKitTarget === 'stamp_draft'}
+                          onClick={() => {
+                            const previewUrl =
+                              stampSourceTab === 'upload' ? uploadedPngDataUrl : generatedStampPreview;
+                            if (!previewUrl) return;
+                            void runClarityCheck({
+                              targetKey: 'stamp_draft',
+                              assetKind:
+                                stampKind === 'company'
+                                  ? 'company_stamp'
+                                  : stampKind === 'title'
+                                    ? 'title_stamp'
+                                    : 'custom_stamp',
+                              label: stampTitle.trim() || t('stampsSectionTitle'),
+                              pngDataUrl: previewUrl,
+                              cachedMetrics: stampSourceTab === 'upload' ? uploadedStampMetrics : null,
+                              includeAi: false,
+                            });
+                          }}
+                          data-testid="org-stamp-clarity-basic-btn"
+                        >
+                          {t('clarityCheckBasicButton')}
+                        </Button>
+                        <AiActionButton
+                          aiModule="sign"
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="min-h-11"
+                          loading={checkingKitTarget === 'stamp_draft'}
+                          onClick={() => {
+                            const previewUrl =
+                              stampSourceTab === 'upload' ? uploadedPngDataUrl : generatedStampPreview;
+                            if (!previewUrl) return;
+                            void runClarityCheck({
+                              targetKey: 'stamp_draft',
+                              assetKind:
+                                stampKind === 'company'
+                                  ? 'company_stamp'
+                                  : stampKind === 'title'
+                                    ? 'title_stamp'
+                                    : 'custom_stamp',
+                              label: stampTitle.trim() || t('stampsSectionTitle'),
+                              pngDataUrl: previewUrl,
+                              cachedMetrics: stampSourceTab === 'upload' ? uploadedStampMetrics : null,
+                              includeAi: signAiAvailability.status === 'ready',
+                            });
+                          }}
+                          data-testid="org-stamp-clarity-vy-btn"
+                        >
+                          {t('clarityCheckVyButton')}
+                        </AiActionButton>
+                      </div>
+                      {renderClarityResult('stamp_draft')}
+                    </div>
+                  ) : null}
 
                   {stampFormError ? <ErrorText>{stampFormError}</ErrorText> : null}
 
@@ -1167,19 +1429,12 @@ export function SignApiKeysView({
     });
   };
 
-  const handleCopy = async (secret: string) => {
+  const handleCopied = (secret: string) => {
     if (onCopySecret) {
       onCopySecret(secret);
       return;
     }
-    try {
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(secret);
-        toast(t('copiedSecretToast'));
-      }
-    } catch (err) {
-      toast(errorMessage(err), 'error');
-    }
+    toast(t('copiedSecretToast'));
   };
 
   return (
@@ -1202,37 +1457,24 @@ export function SignApiKeysView({
                 <CardDescription>{t('createdBannerHint')}</CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
-                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                  <Label htmlFor="sign-api-key-secret-input" className="sr-only">
-                    {t('createdBannerTitle')}
-                  </Label>
-                  <Input
-                    id="sign-api-key-secret-input"
-                    readOnly
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                  <CopyField
                     value={createdSecret}
-                    className="min-h-11 font-mono text-xs"
-                    data-testid="sign-api-key-secret-input"
+                    label={t('createdBannerTitle')}
+                    copyLabel={t('copySecretButton')}
+                    copiedLabel={t('copiedSecretToast')}
+                    onCopied={handleCopied}
+                    className="flex-1"
                   />
-                  <div className="flex shrink-0 flex-wrap gap-2">
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      className="min-h-11"
-                      onClick={() => void handleCopy(createdSecret)}
-                      data-testid="sign-api-key-copy-btn"
-                    >
-                      {t('copySecretButton')}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      className="min-h-11"
-                      onClick={onDismissSecret}
-                      data-testid="sign-api-key-dismiss-btn"
-                    >
-                      {t('dismissSecretButton')}
-                    </Button>
-                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11 shrink-0"
+                    onClick={onDismissSecret}
+                    data-testid="sign-api-key-dismiss-btn"
+                  >
+                    {t('dismissSecretButton')}
+                  </Button>
                 </div>
               </CardContent>
             </Card>
@@ -1264,12 +1506,11 @@ export function SignApiKeysView({
                       htmlFor="sign-api-key-scope-read"
                       className="flex min-h-11 cursor-pointer items-start gap-3 rounded-md border border-field-border p-3"
                     >
-                      <input
+                      <Checkbox
                         id="sign-api-key-scope-read"
-                        type="checkbox"
                         checked={scopeRead}
-                        onChange={(e) => setScopeRead(e.target.checked)}
-                        className="mt-1 h-4 w-4 shrink-0"
+                        onCheckedChange={(checked) => setScopeRead(Boolean(checked))}
+                        className="mt-1 shrink-0"
                         data-testid="sign-api-key-scope-read"
                       />
                       <span className="space-y-0.5 text-sm">
@@ -1281,12 +1522,11 @@ export function SignApiKeysView({
                       htmlFor="sign-api-key-scope-draft"
                       className="flex min-h-11 cursor-pointer items-start gap-3 rounded-md border border-field-border p-3"
                     >
-                      <input
+                      <Checkbox
                         id="sign-api-key-scope-draft"
-                        type="checkbox"
                         checked={scopeDraft}
-                        onChange={(e) => setScopeDraft(e.target.checked)}
-                        className="mt-1 h-4 w-4 shrink-0"
+                        onCheckedChange={(checked) => setScopeDraft(Boolean(checked))}
+                        className="mt-1 shrink-0"
                         data-testid="sign-api-key-scope-draft"
                       />
                       <span className="space-y-0.5 text-sm">
@@ -1505,26 +1745,11 @@ function SettingsCollapsibleSection({
 }) {
   return (
     <section id={id} className="scroll-mt-20">
-      <details open className="group rounded-xl border border-border bg-card">
-        <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-xl px-4 py-3 text-sm font-semibold text-foreground select-none hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 [&::-webkit-details-marker]:hidden">
-          <span className="min-w-0 truncate">{title}</span>
-          <svg
-            viewBox="0 0 20 20"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={1.75}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-            className="size-4 shrink-0 text-muted-foreground transition-transform duration-150 group-open:rotate-180"
-          >
-            <path d="M5 7.5 10 12.5 15 7.5" />
-          </svg>
-        </summary>
-        <div className="border-t border-border/60 [&_[data-slot=card]]:border-0 [&_[data-slot=card]]:bg-transparent [&_[data-slot=card]]:py-3 [&_[data-slot=card]]:shadow-none [&_[data-slot=card]]:ring-0 [&_[data-slot=card-title]]:hidden">
+      <DisclosureCard title={title} defaultOpen>
+        <div className="[&_[data-slot=card]]:border-0 [&_[data-slot=card]]:bg-transparent [&_[data-slot=card]]:py-2 [&_[data-slot=card]]:shadow-none [&_[data-slot=card]]:ring-0 [&_[data-slot=card-title]]:hidden">
           {children}
         </div>
-      </details>
+      </DisclosureCard>
     </section>
   );
 }
@@ -1617,6 +1842,7 @@ export function SignSettingsPage() {
     queryFn: () => signApi.getCaSettings(),
   });
   const [busyProvider, setBusyProvider] = useState<SignCaProvider | null>(null);
+  const [activeTab, setActiveTab] = useState<string>('settings-branding');
   const slug = (orgQuery.data as { slug?: string } | undefined)?.slug ?? null;
   const orgName = (orgQuery.data as { name?: string } | undefined)?.name ?? null;
 
@@ -1702,94 +1928,117 @@ export function SignSettingsPage() {
       : []),
   ];
 
+  const resolvedTab = navItems.some((item) => item.id === activeTab)
+    ? activeTab
+    : (navItems[0]?.id ?? 'settings-playbook');
+
   return (
-    <div className="mx-auto w-full max-w-5xl space-y-6">
+    <PageCanvas>
       <PageHeader title={tSettings('pageTitle')} subtitle={tSettings('pageSubtitle')} />
 
-      <nav
-        aria-label={tSettings('navLabel')}
-        data-testid="sign-settings-nav"
-        className="flex flex-wrap items-center gap-1.5 border-b border-border/60 pb-3"
-      >
-        {navItems.map((item) => (
-          <a
-            key={item.id}
-            href={`#${item.id}`}
-            className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
-          >
-            <SettingsNavIcon kind={item.kind} />
-            <span>{item.label}</span>
-          </a>
-        ))}
-      </nav>
+      <Tabs value={resolvedTab} onValueChange={setActiveTab} className="space-y-6">
+        <TabsList
+          aria-label={tSettings('navLabel')}
+          data-testid="sign-settings-nav"
+          className="flex max-w-full flex-wrap gap-1 group-data-horizontal/tabs:h-auto"
+        >
+          {navItems.map((item) => (
+            <TabsTrigger
+              key={item.id}
+              value={item.id}
+              className="flex-none px-3 py-1.5"
+              data-testid={`sign-settings-tab-${item.kind}`}
+            >
+              <SettingsNavIcon kind={item.kind} />
+              <span>{item.label}</span>
+            </TabsTrigger>
+          ))}
+        </TabsList>
 
-      {!orgQuery.isPending ? (
-        <>
-          <SettingsCollapsibleSection id="settings-branding" title={tBranding('title')}>
-            <SignBrandingCard slug={slug} role={orgQuery.data?.role} orgName={orgName} />
+        {!orgQuery.isPending ? (
+          <>
+            <TabsContent value="settings-branding" keepMounted>
+              <SettingsCollapsibleSection id="settings-branding" title={tBranding('title')}>
+                <SignBrandingCard slug={slug} role={orgQuery.data?.role} orgName={orgName} />
+              </SettingsCollapsibleSection>
+            </TabsContent>
+            <TabsContent value="settings-reminders" keepMounted>
+              <SettingsCollapsibleSection id="settings-reminders" title={tReminders('title')}>
+                <SignReminderSettingsCard slug={slug} role={orgQuery.data?.role} />
+              </SettingsCollapsibleSection>
+            </TabsContent>
+          </>
+        ) : null}
+
+        {canRenderProfilesSection ? (
+          <TabsContent value="settings-profiles" keepMounted>
+            <section id="settings-profiles" className="scroll-mt-20">
+              <SignMemberSignaturesAndStampsSection slug={slug} />
+            </section>
+          </TabsContent>
+        ) : null}
+
+        {canRenderProfilesSection ? (
+          <TabsContent value="settings-deposit" keepMounted>
+            <SettingsCollapsibleSection id="settings-deposit" title={tDeposit('title')}>
+              <SignDepositProfileSettingsCard slug={slug} />
+            </SettingsCollapsibleSection>
+          </TabsContent>
+        ) : null}
+
+        <TabsContent value="settings-playbook" keepMounted>
+          <SettingsCollapsibleSection id="settings-playbook" title={tPlaybook('settingsTitle')}>
+            <PlaybookRulesCard slug={slug} role={orgQuery.data?.role} />
           </SettingsCollapsibleSection>
-          <SettingsCollapsibleSection id="settings-reminders" title={tReminders('title')}>
-            <SignReminderSettingsCard slug={slug} role={orgQuery.data?.role} />
-          </SettingsCollapsibleSection>
-        </>
-      ) : null}
+        </TabsContent>
 
-      {canRenderProfilesSection ? (
-        <section id="settings-profiles" className="scroll-mt-20">
-          <SignMemberSignaturesAndStampsSection slug={slug} />
-        </section>
-      ) : null}
+        <TabsContent value="settings-api-keys" keepMounted>
+          <section id="settings-api-keys" className="scroll-mt-20">
+            <SignApiKeysSection slug={slug} role={orgQuery.data?.role} />
+          </section>
+        </TabsContent>
 
-      {canRenderProfilesSection ? (
-        <SettingsCollapsibleSection id="settings-deposit" title={tDeposit('title')}>
-          <SignDepositProfileSettingsCard slug={slug} />
-        </SettingsCollapsibleSection>
-      ) : null}
+        <TabsContent value="settings-ca" keepMounted>
+          <section id="settings-ca" className="scroll-mt-20">
+            {orgQuery.isPending || settingsQuery.isPending ? (
+              <ListSkeleton />
+            ) : settingsQuery.error ? (
+              <ErrorText>{errorMessage(settingsQuery.error)}</ErrorText>
+            ) : (
+              <SignSettingsView
+                role={orgQuery.data?.role}
+                settings={settingsQuery.data}
+                busyProvider={busyProvider}
+                onSaveSandbox={({ label, certRef }) =>
+                  saveMutation.mutate({ provider: 'sandbox', label, certRef })
+                }
+                onSaveLiveProvider={(provider, { label, certRef, credentials }) =>
+                  saveMutation.mutate({
+                    provider,
+                    label,
+                    certRef,
+                    credentials,
+                  })
+                }
+                onTestConnection={(connectionId, provider) =>
+                  testMutation.mutate({ connectionId, provider })
+                }
+                onDisableConnection={(connectionId, provider) =>
+                  disableMutation.mutate({ connectionId, provider })
+                }
+              />
+            )}
+          </section>
+        </TabsContent>
 
-      <SettingsCollapsibleSection id="settings-playbook" title={tPlaybook('settingsTitle')}>
-        <PlaybookRulesCard slug={slug} role={orgQuery.data?.role} />
-      </SettingsCollapsibleSection>
-
-      <section id="settings-api-keys" className="scroll-mt-20">
-        <SignApiKeysSection slug={slug} role={orgQuery.data?.role} />
-      </section>
-
-      <section id="settings-ca" className="scroll-mt-20">
-        {orgQuery.isPending || settingsQuery.isPending ? (
-          <ListSkeleton />
-        ) : settingsQuery.error ? (
-          <ErrorText>{errorMessage(settingsQuery.error)}</ErrorText>
-        ) : (
-          <SignSettingsView
-            role={orgQuery.data?.role}
-            settings={settingsQuery.data}
-            busyProvider={busyProvider}
-            onSaveSandbox={({ label, certRef }) =>
-              saveMutation.mutate({ provider: 'sandbox', label, certRef })
-            }
-            onSaveLiveProvider={(provider, { label, certRef, credentials }) =>
-              saveMutation.mutate({
-                provider,
-                label,
-                certRef,
-                credentials,
-              })
-            }
-            onTestConnection={(connectionId, provider) =>
-              testMutation.mutate({ connectionId, provider })
-            }
-            onDisableConnection={(connectionId, provider) =>
-              disableMutation.mutate({ connectionId, provider })
-            }
-          />
-        )}
-      </section>
-
-      {!orgQuery.isPending ? (
-        <section id="settings-webhooks" className="scroll-mt-20">
-          <SignWebhooksSection role={orgQuery.data?.role} />
-        </section>
-      ) : null}
-    </div>
+        {!orgQuery.isPending ? (
+          <TabsContent value="settings-webhooks" keepMounted>
+            <section id="settings-webhooks" className="scroll-mt-20">
+              <SignWebhooksSection role={orgQuery.data?.role} />
+            </section>
+          </TabsContent>
+        ) : null}
+      </Tabs>
+    </PageCanvas>
   );
 }

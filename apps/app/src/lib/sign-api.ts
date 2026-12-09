@@ -58,10 +58,17 @@ import {
   type SignFolderListResult,
   type SignFolderRenameResult,
   type SignFolderSuggestResult,
+  type SignAttachmentChecklistCheckResult,
   type SignObligationRenewalsSummary,
   type SignRadarDepositItem,
   type SignDirectFieldValues,
   type SignDirectFormField,
+  type SignEnvelopePulseInput,
+  type SignEnvelopePulseResult,
+  type SignPipelinePulseBriefInput,
+  type SignPipelinePulseBriefResult,
+  type SignPulseStuckDeal,
+  type SignPulseWindowDays,
   type SignRenewalBriefResult,
   type SignTemplateSuggestFieldsInput,
   type SignTemplateSuggestFieldsResult,
@@ -283,8 +290,15 @@ export type {
   SignFolderColor,
   SignFolderListResult,
   SignFolderSuggestResult,
+  SignAttachmentChecklistCheckResult,
   SignObligationRenewalsSummary,
   SignRadarDepositItem,
+  SignEnvelopePulseInput,
+  SignEnvelopePulseResult,
+  SignPipelinePulseBriefInput,
+  SignPipelinePulseBriefResult,
+  SignPulseStuckDeal,
+  SignPulseWindowDays,
   SignRenewalBriefResult,
   SignFolderSummary,
   SignFieldCondition,
@@ -1070,11 +1084,14 @@ export const signApi = {
       folderId?: string;
       unfiled?: boolean;
       starredOnly?: boolean;
+      stuckViewed48h?: boolean;
       search?: string;
       limit?: number;
       offset?: number;
     } = {},
   ) => client.sign.envelope.list(input),
+  getEnvelopePulse: (input: SignEnvelopePulseInput = {}): Promise<SignEnvelopePulseResult> =>
+    client.sign.envelope.pulse(input),
   getEnvelope: (envelopeId: string) => client.sign.envelope.get({ envelopeId }),
   getEnvelopeEvents: (envelopeId: string) => client.sign.envelope.events({ envelopeId }),
   verifyEnvelope: (envelopeId: string) => client.sign.envelope.verify({ envelopeId }),
@@ -1490,6 +1507,23 @@ export const signApi = {
   }) => client.sign.member_signature.upsert({ ...input, idempotencyKey: crypto.randomUUID() }),
   deleteMemberSignature: (kind: 'signature' | 'initials') =>
     client.sign.member_signature.delete({ kind, idempotencyKey: crypto.randomUUID() }),
+  checkSignatureKit: (input: {
+    assetKind: 'signature' | 'initials' | 'company_stamp' | 'title_stamp' | 'custom_stamp';
+    label?: string | null;
+    metrics: {
+      widthPx: number;
+      heightPx: number;
+      byteLength: number;
+      transparentRatio: number;
+      inkCoverageRatio: number;
+      averageInkContrast: number;
+      redInkRatio: number;
+      minMarginRatio: number;
+      clippedEdges: boolean;
+    };
+    language?: 'vi' | 'en';
+    includeAi?: boolean;
+  }) => client.sign.member_signature.check_kit(input),
   listStamps: (status?: 'active' | 'archived') =>
     client.sign.stamp.list(status ? { status } : {}),
   createStamp: (input: {
@@ -1696,8 +1730,23 @@ export const signApi = {
     client.sign.envelope.star_set({ ...input, idempotencyKey: crypto.randomUUID() }),
   suggestFolder: (input: { envelopeId: string; language?: 'vi' | 'en' }): Promise<SignFolderSuggestResult> =>
     client.sign.ai.folder_suggest({ ...input, language: input.language ?? 'vi' }),
+  checkAttachmentChecklist: (input: {
+    envelopeId: string;
+    language?: 'vi' | 'en';
+    useAi?: boolean;
+  }): Promise<SignAttachmentChecklistCheckResult> =>
+    client.sign.ai.check_attachment_checklist({
+      envelopeId: input.envelopeId,
+      language: input.language ?? 'vi',
+      ...(input.useAi === undefined ? {} : { useAi: input.useAi }),
+    }),
   getRenewalBrief: (input: { language?: 'vi' | 'en' } = {}): Promise<SignRenewalBriefResult> =>
     client.sign.obligation.renewal_brief({ language: input.language ?? 'vi' }),
+  getPipelinePulseBrief: (input: SignPipelinePulseBriefInput = {}): Promise<SignPipelinePulseBriefResult> =>
+    client.sign.ai.pipeline_pulse_brief({
+      windowDays: input.windowDays ?? 30,
+      language: input.language ?? 'vi',
+    }),
   suggestTemplateFields: (input: SignTemplateSuggestFieldsInput): Promise<SignTemplateSuggestFieldsResult> =>
     client.sign.template.suggest_fields(input),
   listClauseSnippets: (input: SignClauseSnippetListInput = {}): Promise<SignClauseSnippetListResult> =>

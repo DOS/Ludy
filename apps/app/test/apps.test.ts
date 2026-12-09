@@ -175,7 +175,7 @@ describe('apps of the shell (#1528, #3225)', () => {
     }
     expect(isSettingsPath('/o/acme/overview')).toBe(false);
     expect(isSettingsPath('/o/acme/notifications')).toBe(false);
-    expect(isSettingsPath('/o/acme/audit')).toBe(false);
+    expect(isSettingsPath('/o/acme/audit')).toBe(true);
     expect(isSettingsPath('/o/acme/settings-other')).toBe(false);
   });
   // The "Thêm" group (#4790, #4797): `more: true` on a nav declaration moves the item to the app's last group.

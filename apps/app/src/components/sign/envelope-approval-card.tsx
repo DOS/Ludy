@@ -1014,7 +1014,7 @@ export function EnvelopeApprovalCard({
                             </p>
                           ) : null}
                           {step.decidedAt ? (
-                            <p className="text-[11px] text-subtle-foreground tabular-nums [overflow-wrap:anywhere]">
+                            <p className="text-xs text-subtle-foreground tabular-nums [overflow-wrap:anywhere]">
                               {t('timeline.decidedMeta', {
                                 name: step.decidedByName ?? step.approverName,
                                 time: f.dateTime(step.decidedAt),

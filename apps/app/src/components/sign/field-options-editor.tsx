@@ -5,6 +5,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import {
+  SIGN_ATTACHMENT_PRESET_KEYS,
   SIGN_CHOICE_MAX_OPTIONS,
   isChoiceFieldType,
   type DraftFieldPlacement,
@@ -16,8 +17,6 @@ export interface FieldOptionsAndAttachmentEditorProps {
   onChangeOptions: (nextOptions: string[]) => void;
   onChangeLabel: (nextLabel: string | null) => void;
 }
-
-const ATTACHMENT_PRESET_KEYS = ['idCard', 'businessLicense', 'powerOfAttorney', 'supportingDoc'] as const;
 
 export function FieldOptionsAndAttachmentEditor({
   field,
@@ -97,7 +96,7 @@ export function FieldOptionsAndAttachmentEditor({
             );
           })}
         </div>
-        <p className="text-[11px] text-muted-foreground">{t('optionsHint')}</p>
+        <p className="text-xs text-muted-foreground">{t('optionsHint')}</p>
       </div>
     );
   }
@@ -107,7 +106,7 @@ export function FieldOptionsAndAttachmentEditor({
       <div className="space-y-2 rounded-md border border-border bg-muted/20 p-2.5" data-testid="field-attachment-presets">
         <span className="block text-xs font-medium text-foreground">{t('attachmentPresetHeading')}</span>
         <div className="flex flex-wrap gap-1.5">
-          {ATTACHMENT_PRESET_KEYS.map((presetKey) => {
+          {SIGN_ATTACHMENT_PRESET_KEYS.map((presetKey) => {
             const presetLabel = t(`attachmentPresets.${presetKey}`);
             return (
               <Button
@@ -125,7 +124,7 @@ export function FieldOptionsAndAttachmentEditor({
             );
           })}
         </div>
-        <p className="text-[11px] text-muted-foreground">{t('attachmentHint')}</p>
+        <p className="text-xs text-muted-foreground">{t('attachmentHint')}</p>
       </div>
     );
   }

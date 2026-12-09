@@ -102,7 +102,7 @@ export function MyWorkDayStrip({
                       : 'border-transparent bg-transparent text-foreground hover:bg-accent',
               )}
             >
-              <span className="truncate text-[10px] font-medium uppercase">{weekday}</span>
+              <span className="truncate text-xs font-medium uppercase">{weekday}</span>
               <span className={cn('text-xs font-semibold tabular-nums', isToday && 'text-primary')}>
                 {dayNum}
               </span>
@@ -111,7 +111,7 @@ export function MyWorkDayStrip({
                   <span
                     data-testid={`day-strip-count-${day}`}
                     className={cn(
-                      'inline-flex min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-medium tabular-nums',
+                      'inline-flex min-w-4 items-center justify-center rounded-full px-1 text-xs font-medium tabular-nums',
                       isSelected || isToday ? 'bg-primary text-primary-foreground' : 'bg-muted text-foreground',
                     )}
                   >

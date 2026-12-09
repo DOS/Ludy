@@ -311,6 +311,54 @@
     opacity: 0;
   }
 }
+/* Ludy Engage GPU-only micro-motion (transform, opacity only; CLS = 0). */
+@keyframes engage-shimmer {
+  0% {
+    transform: translateX(-100%);
+    opacity: 0;
+  }
+  25%,
+  75% {
+    opacity: 0.7;
+  }
+  100% {
+    transform: translateX(100%);
+    opacity: 0;
+  }
+}
+@keyframes engage-flow-dot {
+  0% {
+    transform: translateX(0);
+    opacity: 0;
+  }
+  15%,
+  85% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(calc(100% - 8px));
+    opacity: 0;
+  }
+}
+@keyframes engage-pulse-ring {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.65;
+  }
+  100% {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+}
+@keyframes engage-deal-glide {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
 @layer components {
   .travel-up {
     animation: ludy-travel-up 3.6s ease-in-out infinite;
@@ -342,6 +390,18 @@
   .esign-packet-flow {
     animation: esign-packet-flow 2.4s ease-in-out infinite;
   }
+  .engage-shimmer {
+    animation: engage-shimmer 2.8s ease-in-out infinite;
+  }
+  .engage-flow-dot {
+    animation: engage-flow-dot 2.4s ease-in-out infinite;
+  }
+  .engage-pulse-ring {
+    animation: engage-pulse-ring 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  }
+  .engage-deal-glide {
+    animation: engage-deal-glide 3.8s ease-in-out infinite;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .travel-up {
@@ -362,11 +422,15 @@
   .esign-scan-beam,
   .esign-clause-sweep,
   .esign-pulse-ring,
-  .esign-packet-flow {
+  .esign-packet-flow,
+  .engage-shimmer,
+  .engage-flow-dot,
+  .engage-pulse-ring {
     animation: none;
     display: none;
   }
-  .esign-float {
+  .esign-float,
+  .engage-deal-glide {
     animation: none;
     transform: none;
   }

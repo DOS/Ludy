@@ -203,7 +203,7 @@ export function CeremonyCommentsDrawer(props: CeremonyCommentsDrawerProps) {
                 placeholder={t('bodyPlaceholder')}
                 data-testid="ceremony-comment-body-input"
               />
-              <p className="text-right text-[11px] text-muted-foreground">
+              <p className="text-right text-xs text-muted-foreground">
                 {body.trim().length}/{SIGN_COMMENT_BODY_MAX}
               </p>
             </div>

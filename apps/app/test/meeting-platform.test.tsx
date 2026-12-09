@@ -188,8 +188,8 @@ describe('MeetingPlatforms (Settings)', () => {
     expect(html).toContain(en.meetings.platform.settings.connectZoom);
     expect(html).toContain(esc(en.meetings.platform.settings.zoomNote));
     // The note says where a video-only recording stands, in words a member knows (no setting name).
-    expect(en.meetings.platform.settings.zoomNote).toContain('system administrator');
-    expect(en.meetings.platform.settings.zoomNote).not.toMatch(/MEDIA_URL|[A-Z]{3,}_[A-Z_]+/);
+    expect(en.meetings.platform.settings.zoomNoteInfo).toContain('system administrator');
+    expect(en.meetings.platform.settings.zoomNoteInfo).not.toMatch(/MEDIA_URL|[A-Z]{3,}_[A-Z_]+/);
     const vn = renderToStaticMarkup(wrap(<MeetingPlatforms canConnect />, 'vi'));
     expect(vn).toContain(viMessages.meetings.platform.settings.connectZoom);
     // A viewer connects nothing.
@@ -217,9 +217,9 @@ describe('MeetingPlatforms (Settings)', () => {
     expect(html).toContain(esc(en.meetings.platform.settings.googleNote));
     expect(html).not.toMatch(/later version/i);
     // The note says what is read (the transcript Google makes, no recording, no Drive) and whose words they are, with no setting name.
-    expect(en.meetings.platform.settings.googleNote).toContain("Google's transcription, not Ludy's");
-    expect(en.meetings.platform.settings.googleNote).toContain('does not touch Drive');
-    expect(en.meetings.platform.settings.googleNote).not.toMatch(/MEETINGS_GOOGLE|[A-Z]{3,}_[A-Z_]+/);
+    expect(en.meetings.platform.settings.googleNoteInfo).toContain("Google's transcription, not Ludy's");
+    expect(en.meetings.platform.settings.googleNoteInfo).toContain('does not touch Drive');
+    expect(en.meetings.platform.settings.googleNoteInfo).not.toMatch(/MEETINGS_GOOGLE|[A-Z]{3,}_[A-Z_]+/);
     const vn = renderToStaticMarkup(wrap(<MeetingPlatforms canConnect />, 'vi'));
     expect(vn).toContain(viMessages.meetings.platform.settings.connectGoogle);
     expect(vn).toContain(esc(viMessages.meetings.platform.settings.googleNote));
@@ -243,8 +243,8 @@ describe('MeetingPlatforms (Settings)', () => {
     expect(html).toContain(`href="${MEETINGS_TEAMS_GUIDE}"`);
     expect(MEETINGS_TEAMS_GUIDE).toBe('https://github.com/DOS/Ludy/blob/main/docs/runbooks/meetings-teams.md');
     // Plain words, no setting names; and it says the administrator has to act and Ludy cannot.
-    expect(en.meetings.platform.settings.teamsNote).toContain('administrator');
-    expect(en.meetings.platform.settings.teamsNote).not.toMatch(/MEDIA_URL|TEAMS_OAUTH|[A-Z]{3,}_[A-Z_]+/);
+    expect(en.meetings.platform.settings.teamsNoteInfo).toContain('administrator');
+    expect(en.meetings.platform.settings.teamsNoteInfo).not.toMatch(/MEDIA_URL|TEAMS_OAUTH|[A-Z]{3,}_[A-Z_]+/);
     const vn = renderToStaticMarkup(wrap(<MeetingPlatforms canConnect />, 'vi'));
     expect(vn).toContain(viMessages.meetings.platform.settings.connectTeams);
     expect(vn).toContain(esc(viMessages.meetings.platform.settings.teamsCost));

@@ -15,9 +15,11 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Empty, ErrorText, TableSkeleton } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -416,57 +418,55 @@ export function HrShiftsPanel({
             hint={t('noEmployeesBody')}
           />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-sm" data-testid="hr-shifts-grid">
-              <thead>
-                <tr className="border-b border-border text-left text-muted-foreground">
-                  <th className="py-2 pr-3 font-medium">{t('colEmployee')}</th>
-                  {weekDates.map((d) => (
-                    <th key={d} className="min-w-28 px-2 py-2 font-medium tabular-nums">
-                      {d.slice(5)}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {employees.map((emp) => (
-                  <tr key={emp.id} className="border-b border-border/60">
-                    <td className="py-2 pr-3 align-top">
-                      <div className="font-medium text-foreground">{emp.displayName}</div>
-                      {emp.departmentName && (
-                        <div className="text-xs text-muted-foreground">{emp.departmentName}</div>
-                      )}
-                    </td>
-                    {weekDates.map((d) => {
-                      const assign = assignmentByCell.get(`${emp.id}:${d}`);
-                      return (
-                        <td key={d} className="px-2 py-2 align-top">
-                          <button
-                            type="button"
-                            onClick={() => openCellEditor(emp.id, emp.displayName, d)}
-                            className="flex min-h-11 w-full flex-col items-start justify-center rounded-md border border-border bg-muted/20 px-2 py-1 text-left transition-colors hover:border-primary"
-                            aria-label={t('cellAria', { name: emp.displayName, date: d })}
-                            data-testid={`hr-shift-cell-${emp.id}-${d}`}
-                          >
-                            {assign ? (
-                              <>
-                                <span className="font-medium text-foreground">{assign.shiftCode}</span>
-                                <span className="text-xs text-muted-foreground tabular-nums">
-                                  {formatMinuteClock(assign.startMinute)} - {formatMinuteClock(assign.endMinute)}
-                                </span>
-                              </>
-                            ) : (
-                              <span className="text-xs text-muted-foreground">{t('assignCellEmpty')}</span>
-                            )}
-                          </button>
-                        </td>
-                      );
-                    })}
-                  </tr>
+          <Table data-testid="hr-shifts-grid">
+            <TableHeader>
+              <TableRow>
+                <TableHead scope="col">{t('colEmployee')}</TableHead>
+                {weekDates.map((d) => (
+                  <TableHead key={d} scope="col" className="min-w-28 tabular-nums">
+                    {d.slice(5)}
+                  </TableHead>
                 ))}
-              </tbody>
-            </table>
-          </div>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {employees.map((emp) => (
+                <TableRow key={emp.id}>
+                  <TableCell className="align-top whitespace-normal">
+                    <div className="font-medium text-foreground">{emp.displayName}</div>
+                    {emp.departmentName && (
+                      <div className="text-xs text-muted-foreground">{emp.departmentName}</div>
+                    )}
+                  </TableCell>
+                  {weekDates.map((d) => {
+                    const assign = assignmentByCell.get(`${emp.id}:${d}`);
+                    return (
+                      <TableCell key={d} className="align-top">
+                        <button
+                          type="button"
+                          onClick={() => openCellEditor(emp.id, emp.displayName, d)}
+                          className="flex min-h-11 w-full flex-col items-start justify-center rounded-md border border-border bg-muted/20 px-2 py-1 text-left transition-colors hover:border-primary"
+                          aria-label={t('cellAria', { name: emp.displayName, date: d })}
+                          data-testid={`hr-shift-cell-${emp.id}-${d}`}
+                        >
+                          {assign ? (
+                            <>
+                              <span className="font-medium text-foreground">{assign.shiftCode}</span>
+                              <span className="text-xs text-muted-foreground tabular-nums">
+                                {formatMinuteClock(assign.startMinute)} - {formatMinuteClock(assign.endMinute)}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">{t('assignCellEmpty')}</span>
+                          )}
+                        </button>
+                      </TableCell>
+                    );
+                  })}
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
         )}
 
         {editingCell && (
@@ -853,12 +853,10 @@ export function HrShiftsPanel({
                     className={PHONE_TARGET}
                   />
                 </div>
-                <label className="flex min-h-11 items-center gap-2 pt-5 text-sm">
-                  <input
-                    type="checkbox"
+                <label className="flex min-h-11 cursor-pointer items-center gap-2 pt-5 text-sm">
+                  <Checkbox
                     checked={tplCrossesMidnight}
-                    onChange={(e) => setTplCrossesMidnight(e.target.checked)}
-                    className="h-4 w-4"
+                    onCheckedChange={(checked) => setTplCrossesMidnight(Boolean(checked))}
                   />
                   <span>{t('tplCrossesMidnightLabel')}</span>
                 </label>

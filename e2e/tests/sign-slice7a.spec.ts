@@ -541,7 +541,7 @@ test.describe('eSign Slice 7a E2E', () => {
     await expect(page.getByText('Đã gửi', { exact: true }).first()).toBeVisible({ timeout: 20_000 });
 
     const linkCard = page.getByTestId('minted-zalo-links-card');
-    const urlInput = linkCard.locator('[data-testid^="zalo-link-input-"]').first();
+    const urlInput = linkCard.locator('[data-slot="copy-field"] input').first();
     const mintResp = page.waitForResponse(
       (res) => res.url().includes('/api/rpc/sign/signer/create_link') && res.request().method() === 'POST',
     );
@@ -584,6 +584,7 @@ test.describe('eSign Slice 7a E2E', () => {
 
     // 8. Verify SHA-256 sealing and sealed PDF download on host detail.
     await expect(page.getByText('Đã niêm phong SHA-256', { exact: true }).first()).toBeVisible({ timeout: 60_000 });
+    await page.getByTestId('sign-detail-tab-audit').click();
     const evidenceCard = page.getByTestId('sign-evidence-card');
     await expect(evidenceCard).toBeVisible();
     await expect(evidenceCard).toContainText('SHA-256 bản niêm phong', { timeout: 20_000 });
@@ -821,7 +822,7 @@ test.describe('eSign Slice 7a E2E', () => {
     await expect(page.getByText('Đã gửi', { exact: true }).first()).toBeVisible({ timeout: 20_000 });
 
     const linkCard = page.getByTestId('minted-zalo-links-card');
-    const urlInput = linkCard.locator('[data-testid^="zalo-link-input-"]').first();
+    const urlInput = linkCard.locator('[data-slot="copy-field"] input').first();
     const mintResp = page.waitForResponse(
       (res) => res.url().includes('/api/rpc/sign/signer/create_link') && res.request().method() === 'POST',
     );
@@ -879,6 +880,7 @@ test.describe('eSign Slice 7a E2E', () => {
     // 7. Assert unified SHA-256 sealing completes cleanly with certificate.json and PDF bookmarks.
     await expect(page.getByText('Đã niêm phong SHA-256', { exact: true }).first()).toBeVisible({ timeout: 60_000 });
 
+    await page.getByTestId('sign-detail-tab-audit').click();
     const evidenceCard = page.getByTestId('sign-evidence-card');
     await expect(evidenceCard).toBeVisible();
     await expect(evidenceCard).toContainText('SHA-256 bản niêm phong', { timeout: 20_000 });

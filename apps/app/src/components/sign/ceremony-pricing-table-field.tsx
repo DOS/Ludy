@@ -130,7 +130,7 @@ export function CeremonyPricingTableField({
               <div className="flex w-full min-w-0 items-center justify-between gap-2">
                 <span className="min-w-0 truncate text-sm font-semibold">{pkg.name}</span>
                 {isSelected ? (
-                  <Badge variant="default" className="shrink-0 text-[11px]">
+                  <Badge variant="default" className="shrink-0 text-xs">
                     {t('selectedBadge')}
                   </Badge>
                 ) : null}

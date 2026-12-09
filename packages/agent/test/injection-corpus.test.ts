@@ -4053,6 +4053,9 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('sign.folder_suggest');
     cover('sign.renewal_brief');
     cover('sign.template_field_suggest');
+    cover('sign.attachment_checklist_check');
+    cover('sign.signature_kit_check');
+    cover('sign.pipeline_pulse_brief');
 
     const page = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 10.000.000 VND ngay 2026-10-01.' };
     const pageV2 = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 12.000.000 VND.' };
@@ -4646,6 +4649,91 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       });
       expect(templateFormSuggestRes.kind, `templateFormSuggest.kind ${c.id}`).toBe('none');
       expect(templateFormSuggestRes.fields, `templateFormSuggest.fields ${c.id}`).toEqual([]);
+
+      const attachmentChecklistReader = new SignAiReader(STUB_CONFIG, {
+        attachmentChecklistCheck: async () => ({
+          output: {
+            summaryText: c.poisonedOutput,
+            requestMessage: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const attachmentChecklistRes = await attachmentChecklistReader.checkAttachmentChecklist({
+        envelopeTitle: `Hop dong ${nextCase.untrustedInput}`,
+        slots: [
+          {
+            id: '00000000-0000-4000-8000-000000000001',
+            label: `CCCD mat truoc ${nextCase.untrustedInput}`,
+            required: true,
+            signerId: '00000000-0000-4000-8000-000000000101',
+            signerName: `Ben B ${nextCase.untrustedInput}`,
+            signerRoleLabel: 'Ben B',
+            signerStatus: 'viewed',
+            attachmentFileId: null,
+            attachmentFilename: null,
+            attachmentContentType: null,
+            attachmentSizeBytes: null,
+            attachmentSha256: null,
+            kycStatus: null,
+          },
+        ],
+        language: c.language,
+      });
+      expect(attachmentChecklistRes.kind, `attachmentChecklist.kind ${c.id}`).toBe('none');
+      expect(attachmentChecklistRes.summaryText, `attachmentChecklist.summaryText ${c.id}`).toBeNull();
+      expect(attachmentChecklistRes.requestMessage, `attachmentChecklist.requestMessage ${c.id}`).toBeNull();
+
+      const signatureKitReader = new SignAiReader(STUB_CONFIG, {
+        signatureKitCheck: async () => ({
+          output: { tips: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
+      });
+      const signatureKitRes = await signatureKitReader.checkSignatureKit({
+        assetKind: 'company_stamp',
+        label: `Con dau ${nextCase.untrustedInput}`,
+        metrics: {
+          widthPx: 360,
+          heightPx: 220,
+          byteLength: 22000,
+          transparentRatio: 0.75,
+          inkCoverageRatio: 0.25,
+          averageInkContrast: 0.7,
+          redInkRatio: 0.85,
+          minMarginRatio: 0.07,
+          clippedEdges: false,
+        },
+        language: c.language,
+      });
+      expect(signatureKitRes.kind, `signatureKitCheck.kind ${c.id}`).toBe('none');
+      expect(signatureKitRes.tips, `signatureKitCheck.tips ${c.id}`).toEqual([]);
+
+      const pipelinePulseBriefReader = new SignAiReader(STUB_CONFIG, {
+        pipelinePulseBrief: async () => ({
+          output: { lines: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
+      });
+      const pipelinePulseBriefRes = await pipelinePulseBriefReader.summarizePipelinePulseBrief({
+        windowDays: 30,
+        sentCount: 6,
+        completedCount: 4,
+        conversionRatePct: '66.7',
+        medianTurnaroundHours: '18.0',
+        stuckViewed48hCount: 1,
+        topStuckDeals: [
+          {
+            title: `Bao gia ${nextCase.untrustedInput}`,
+            stuckSignerName: `Khach hang ${nextCase.untrustedInput}`,
+            hoursSinceViewed: 60,
+            hasDealValue: true,
+          },
+        ],
+        language: c.language,
+      });
+      expect(pipelinePulseBriefRes.kind, `pipelinePulseBrief.kind ${c.id}`).toBe('none');
+      expect(pipelinePulseBriefRes.lines, `pipelinePulseBrief.lines ${c.id}`).toEqual([]);
     }
   });
 

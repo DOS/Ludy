@@ -12,6 +12,7 @@ import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { cn } from '@ludy/ui/lib/utils';
 import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { CopyField } from '@ludy/ui/components/copy-field';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -50,7 +51,7 @@ import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { SignTemplatePacketManager } from '../components/sign/sign-template-packet-manager.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import { TemplateApproversCard } from '../components/sign/template-approvers-card.tsx';
-import { Empty, ErrorText, ListSkeleton, PageHeader } from '../components/ui.tsx';
+import { Empty, ErrorText, ListSkeleton, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import {
   SIGN_UPLOAD_ACCEPT,
@@ -88,6 +89,9 @@ import {
   nudgeFieldBox,
   planDetectedTagsForTemplateRoles,
   planInitialAllPrecedingPages,
+  SIGN_ATTACHMENT_CHECKLIST_PACKS,
+  planAttachmentChecklistPack,
+  type SignAttachmentChecklistPackKey,
   resizeFieldBox,
   signerChipStyle,
   type DraftFieldPlacement,
@@ -831,38 +835,24 @@ export function DirectLinkCard({
                 ) : null}
 
                 {listedOnPublicHub && publicHubUrl ? (
-                  <div className="space-y-1.5" data-testid="sign-tpl-public-hub-url-box">
-                    <Label htmlFor="sign-tpl-public-hub-url">{t('publicHubUrlLabel')}</Label>
-                    <div className="flex flex-col gap-2 sm:flex-row">
-                      <Input
-                        id="sign-tpl-public-hub-url"
-                        readOnly
-                        value={publicHubUrl}
-                        className="font-mono text-xs"
-                        data-testid="sign-tpl-public-hub-url-input"
-                      />
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="max-sm:min-h-11"
-                        onClick={() => onCopyUrl(publicHubUrl)}
-                      >
-                        {t('copyButton')}
-                      </Button>
-                    </div>
+                  <div data-testid="sign-tpl-public-hub-url-box">
+                    <CopyField
+                      value={publicHubUrl}
+                      label={t('publicHubUrlLabel')}
+                      copyLabel={t('copyButton')}
+                      onCopied={() => onCopyUrl(publicHubUrl)}
+                    />
                   </div>
                 ) : null}
 
                 {freshDirectUrl ? (
-                  <div className="space-y-1.5">
-                    <Label htmlFor="sign-tpl-direct-url">{t('directLinkUrlLabel')}</Label>
-                    <div className="flex flex-col gap-2 sm:flex-row">
-                      <Input id="sign-tpl-direct-url" readOnly value={freshDirectUrl} className="font-mono text-xs" />
-                      <Button type="button" variant="outline" size="sm" className="max-sm:min-h-11" onClick={() => onCopyUrl(freshDirectUrl)}>
-                        {t('copyButton')}
-                      </Button>
-                    </div>
+                  <div data-testid="sign-tpl-direct-url-box">
+                    <CopyField
+                      value={freshDirectUrl}
+                      label={t('directLinkUrlLabel')}
+                      copyLabel={t('copyButton')}
+                      onCopied={() => onCopyUrl(freshDirectUrl)}
+                    />
                   </div>
                 ) : (
                   <p className="text-xs text-muted-foreground">{t('directLinkActiveNoSecret')}</p>
@@ -2612,6 +2602,47 @@ export function SignTemplatesPage() {
     setSelectedFieldId(localId);
   };
 
+  const handleAddAttachmentPack = (packKey: SignAttachmentChecklistPackKey) => {
+    if (!fieldsEditable || !activeRoleId) return;
+    const curDocIndex = activeDoc?.docIndex ?? 1;
+    const presetKeys = SIGN_ATTACHMENT_CHECKLIST_PACKS[packKey];
+    const labels = presetKeys.map((key) => tSign(`fields.attachmentPresets.${key}`));
+    const planned = planAttachmentChecklistPack({
+      signerId: activeRoleId,
+      pageNumber,
+      labels,
+      existingFields: fieldsForActiveDoc,
+    });
+    if (planned.length === 0) return;
+    const placed: DraftFieldPlacement[] = planned.map((item) => ({
+      localId: `tpl-field-${crypto.randomUUID()}`,
+      docIndex: curDocIndex,
+      signerId: item.signerId,
+      fieldType: 'attachment',
+      pageNumber: item.pageNumber,
+      xNorm: item.xNorm,
+      yNorm: item.yNorm,
+      wNorm: item.wNorm,
+      hNorm: item.hNorm,
+      label: item.label,
+      required: true,
+      proposedByAi: false,
+      fontSizePt: null,
+      options: null,
+      fieldKey: item.fieldKey,
+      condition: null,
+      formula: null,
+    }));
+    updateFieldsDraft((prev) => [...prev, ...placed]);
+    setSelectedFieldId(placed[0]!.localId);
+    toast(
+      tSign('fields.attachmentPackAddedToast', {
+        pack: tSign(`fields.attachmentPacks.${packKey}`),
+        count: String(placed.length),
+      }),
+    );
+  };
+
   const handleInitialAllPrecedingPages = () => {
     if (!fieldsEditable || !activeRoleId || effectivePageCount < 2) return;
     const curDocIndex = activeDoc?.docIndex ?? 1;
@@ -2691,7 +2722,7 @@ export function SignTemplatesPage() {
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 px-3 py-4 sm:px-6">
+    <PageCanvas>
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
@@ -3513,6 +3544,32 @@ export function SignTemplatesPage() {
                             ))}
                           </div>
                         ) : null}
+                        {editable ? (
+                          <div
+                            className="flex flex-wrap items-center gap-1.5"
+                            data-testid="sign-tpl-attachment-packs"
+                          >
+                            <span className="text-xs font-medium text-muted-foreground">
+                              {tSign('fields.attachmentPackHeading')}
+                            </span>
+                            {(Object.keys(SIGN_ATTACHMENT_CHECKLIST_PACKS) as SignAttachmentChecklistPackKey[]).map(
+                              (packKey) => (
+                                <Button
+                                  key={packKey}
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  className="min-h-11 text-xs sm:min-h-8"
+                                  disabled={!fieldsEditable || !activeRoleId}
+                                  onClick={() => handleAddAttachmentPack(packKey)}
+                                  data-testid={`sign-tpl-add-checklist-pack-${packKey}`}
+                                >
+                                  + {tSign(`fields.attachmentPacks.${packKey}`)}
+                                </Button>
+                              ),
+                            )}
+                          </div>
+                        ) : null}
                         {editable && effectivePageCount >= 2 ? (
                           <div
                             className="flex flex-wrap items-center gap-2"
@@ -4008,6 +4065,6 @@ export function SignTemplatesPage() {
           }}
         />
       ) : null}
-    </div>
+    </PageCanvas>
   );
 }

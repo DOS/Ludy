@@ -2007,6 +2007,77 @@ export function SignCeremonyPage() {
   );
 }
 
+export interface CeremonySavedKitFillPlanItem {
+  readonly fieldId: string;
+  readonly fieldType: 'signature' | 'initials' | 'stamp';
+  readonly pngDataUrl: string;
+  readonly signatureKind?: 'drawn' | 'typed';
+  readonly signatureTypedText?: string;
+}
+
+// Pure 1-tap Saved Kit planner (#7784): strictly disabled on in-person ceremonies and when no unique org match exists,
+// and fills only unfilled signature/initials/stamp fields (never auto-submitting).
+export function planSavedKitFill(params: {
+  isInPerson: boolean;
+  hasWorkspaceOrgMatch: boolean;
+  isApproverCeremony?: boolean;
+  fields: readonly PublicSignField[];
+  answers: Readonly<Record<string, CeremonyFieldAnswer>>;
+  savedSignatures: readonly SignMemberSignatureItem[];
+  selectedStamp: SignOrgStampItem | null;
+}): CeremonySavedKitFillPlanItem[] {
+  if (params.isInPerson || !params.hasWorkspaceOrgMatch || params.isApproverCeremony) {
+    return [];
+  }
+
+  const savedSig = params.savedSignatures.find((item) => item.kind === 'signature') ?? null;
+  const savedInit = params.savedSignatures.find((item) => item.kind === 'initials') ?? null;
+  const activeStamp = params.selectedStamp && params.selectedStamp.status === 'active' ? params.selectedStamp : null;
+
+  const plan: CeremonySavedKitFillPlanItem[] = [];
+  for (const field of params.fields) {
+    if (field.fieldType !== 'signature' && field.fieldType !== 'initials' && field.fieldType !== 'stamp') {
+      continue;
+    }
+    if (isFieldFilled(field, params.answers[field.id])) {
+      continue;
+    }
+    if (field.fieldType === 'signature' && savedSig) {
+      const pngDataUrl = rawBase64ToPngDataUrl(savedSig.signaturePngBase64);
+      if (pngDataUrl) {
+        plan.push({
+          fieldId: field.id,
+          fieldType: 'signature',
+          pngDataUrl,
+          signatureKind: savedSig.signatureKind === 'type' ? 'typed' : 'drawn',
+          ...(savedSig.signatureTypedText ? { signatureTypedText: savedSig.signatureTypedText } : {}),
+        });
+      }
+    } else if (field.fieldType === 'initials' && savedInit) {
+      const pngDataUrl = rawBase64ToPngDataUrl(savedInit.signaturePngBase64);
+      if (pngDataUrl) {
+        plan.push({
+          fieldId: field.id,
+          fieldType: 'initials',
+          pngDataUrl,
+          signatureKind: savedInit.signatureKind === 'type' ? 'typed' : 'drawn',
+          ...(savedInit.signatureTypedText ? { signatureTypedText: savedInit.signatureTypedText } : {}),
+        });
+      }
+    } else if (field.fieldType === 'stamp' && activeStamp) {
+      const pngDataUrl = rawBase64ToPngDataUrl(activeStamp.stampPngBase64);
+      if (pngDataUrl) {
+        plan.push({
+          fieldId: field.id,
+          fieldType: 'stamp',
+          pngDataUrl,
+        });
+      }
+    }
+  }
+  return plan;
+}
+
 export interface SignCeremonyReadyViewProps {
   viewState: ReadySignView;
   inPerson?: boolean;
@@ -2228,6 +2299,74 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
     ? nextIncompleteField.label || tField(`types.${nextIncompleteField.fieldType}`)
     : '';
 
+  const activeSavedStamps = useMemo(
+    () => (props.savedStamps ?? []).filter((item) => item.status === 'active'),
+    [props.savedStamps],
+  );
+  const [selectedKitStampId, setSelectedKitStampId] = useState<string>('');
+  useEffect(() => {
+    if (activeSavedStamps.length === 0) {
+      setSelectedKitStampId('');
+      return;
+    }
+    if (!activeSavedStamps.some((s) => s.id === selectedKitStampId)) {
+      setSelectedKitStampId(activeSavedStamps[0]!.id);
+    }
+  }, [activeSavedStamps, selectedKitStampId]);
+
+  const selectedKitStamp = useMemo(
+    () => activeSavedStamps.find((s) => s.id === selectedKitStampId) ?? activeSavedStamps[0] ?? null,
+    [activeSavedStamps, selectedKitStampId],
+  );
+  const savedKitSignature = useMemo(
+    () => (props.savedSignatures ?? []).find((item) => item.kind === 'signature') ?? null,
+    [props.savedSignatures],
+  );
+  const savedKitInitials = useMemo(
+    () => (props.savedSignatures ?? []).find((item) => item.kind === 'initials') ?? null,
+    [props.savedSignatures],
+  );
+  const hasVisibleStampField = useMemo(
+    () => visibleFields.some((field) => field.fieldType === 'stamp'),
+    [visibleFields],
+  );
+  const savedKitPlan = useMemo(
+    () =>
+      planSavedKitFill({
+        isInPerson,
+        hasWorkspaceOrgMatch: Boolean(props.canSaveSignatureProfile),
+        isApproverCeremony,
+        fields: visibleFields,
+        answers,
+        savedSignatures: props.savedSignatures ?? [],
+        selectedStamp: selectedKitStamp,
+      }),
+    [
+      isInPerson,
+      props.canSaveSignatureProfile,
+      isApproverCeremony,
+      visibleFields,
+      answers,
+      props.savedSignatures,
+      selectedKitStamp,
+    ],
+  );
+
+  const handleApplySavedKit = () => {
+    if (savedKitPlan.length === 0) return;
+    for (const item of savedKitPlan) {
+      props.onUpdateAnswer(item.fieldId, (prev) =>
+        withPreservedCeremonyFieldValues(prev, {
+          signaturePngDataUrl: item.pngDataUrl,
+          ...(item.signatureKind ? { signatureKind: item.signatureKind } : {}),
+          ...(item.signatureTypedText ? { signatureTypedText: item.signatureTypedText } : {}),
+        }),
+      );
+    }
+    advanceActiveFieldAfter(savedKitPlan.map((item) => item.fieldId));
+    toast(t('savedKitAppliedToast', { count: String(savedKitPlan.length) }));
+  };
+
   return (
     <div
       className={cn('space-y-4', !isApproverCeremony ? 'pb-28 sm:pb-8' : '')}
@@ -2366,6 +2505,80 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
               {t('guidedReviewAndFinish')}
             </Button>
           )}
+        </div>
+      ) : null}
+
+      {savedKitPlan.length > 0 ? (
+        <div
+          className="flex flex-col gap-3 rounded-xl border border-border bg-card px-3 py-3 shadow-sm sm:flex-row sm:items-center sm:justify-between sm:px-4"
+          data-testid="ceremony-saved-kit-bar"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-sm font-semibold text-foreground">{t('savedKitTitle')}</p>
+              <p className="text-xs text-muted-foreground">
+                {t('savedKitHint', { count: String(savedKitPlan.length) })}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {savedKitSignature ? (
+                <div className="flex h-10 w-20 items-center justify-center rounded border border-field-border bg-image-surface p-1">
+                  <img
+                    src={rawBase64ToPngDataUrl(savedKitSignature.signaturePngBase64)}
+                    alt={t('savedSignatureLabel')}
+                    className="max-h-full max-w-full object-contain"
+                  />
+                </div>
+              ) : null}
+              {savedKitInitials ? (
+                <div className="flex h-10 w-16 items-center justify-center rounded border border-field-border bg-image-surface p-1">
+                  <img
+                    src={rawBase64ToPngDataUrl(savedKitInitials.signaturePngBase64)}
+                    alt={t('savedInitialsLabel')}
+                    className="max-h-full max-w-full object-contain"
+                  />
+                </div>
+              ) : null}
+              {hasVisibleStampField && activeSavedStamps.length > 0 ? (
+                <div className="flex items-center gap-2">
+                  {selectedKitStamp ? (
+                    <div className="flex h-10 w-14 items-center justify-center rounded border border-field-border bg-image-surface p-1">
+                      <img
+                        src={rawBase64ToPngDataUrl(selectedKitStamp.stampPngBase64)}
+                        alt={selectedKitStamp.name}
+                        className="max-h-full max-w-full object-contain"
+                      />
+                    </div>
+                  ) : null}
+                  {activeSavedStamps.length > 1 ? (
+                    <NativeSelect
+                      aria-label={t('savedKitStampSelectLabel')}
+                      className="min-h-11 w-40"
+                      value={selectedKitStamp?.id ?? ''}
+                      onChange={(e) => setSelectedKitStampId(e.target.value)}
+                      data-testid="ceremony-saved-kit-stamp-select"
+                    >
+                      {activeSavedStamps.map((stamp) => (
+                        <NativeSelectOption key={stamp.id} value={stamp.id}>
+                          {stamp.name}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          <Button
+            type="button"
+            size="sm"
+            className="min-h-11 shrink-0"
+            onClick={handleApplySavedKit}
+            data-testid="ceremony-apply-saved-kit-btn"
+          >
+            {t('applySavedKitButton')}
+          </Button>
         </div>
       ) : null}
 
@@ -2529,13 +2742,231 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         </Card>
       ) : null}
 
-      {visibleFields.length > 0 ? (
+      {(() => {
+        const visibleAttachmentFields = visibleFields.filter((f) => f.fieldType === 'attachment');
+        if (visibleAttachmentFields.length === 0) return null;
+        const uploadedAttachmentCount = visibleAttachmentFields.filter((f) =>
+          isFieldFilled(f, answers[f.id], logicEval),
+        ).length;
+        const firstMissingAttachment =
+          visibleAttachmentFields.find((f) => f.required && !isFieldFilled(f, answers[f.id], logicEval)) ??
+          visibleAttachmentFields.find((f) => !isFieldFilled(f, answers[f.id], logicEval)) ??
+          null;
+        const allAttachmentsDone = uploadedAttachmentCount === visibleAttachmentFields.length;
+        return (
+          <Card data-testid="ceremony-attachment-checklist-card">
+            <CardHeader className="pb-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 space-y-0.5">
+                  <CardTitle className="text-sm">{t('attachmentChecklistTitle')}</CardTitle>
+                  <p className="text-xs text-muted-foreground">{t('attachmentChecklistSubtitle')}</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge
+                    variant={allAttachmentsDone ? 'success' : 'secondary'}
+                    data-testid="ceremony-attachment-checklist-progress"
+                  >
+                    {t('attachmentChecklistProgress', {
+                      uploaded: String(uploadedAttachmentCount),
+                      total: String(visibleAttachmentFields.length),
+                    })}
+                  </Badge>
+                  {firstMissingAttachment ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="min-h-11 text-xs sm:min-h-8"
+                      onClick={() => {
+                        setResolvedActiveFieldId(firstMissingAttachment.id);
+                        const inputBtn = document.getElementById(`ceremony-field-input-${firstMissingAttachment.id}`);
+                        inputBtn?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+                        inputBtn?.focus?.();
+                      }}
+                      data-testid="ceremony-attachment-jump-missing"
+                    >
+                      {t('attachmentChecklistJumpMissing')}
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {visibleAttachmentFields.map((field) => {
+                const answer = answers[field.id];
+                const filled = isFieldFilled(field, answer, logicEval);
+                const fieldLabel = field.label || tField('types.attachment');
+                const isActiveCard = resolvedActiveFieldId === field.id;
+                const isUploading = Boolean(props.uploadingFieldIds?.[field.id]);
+                const currentAttachment = answer?.attachment ?? field.attachment ?? null;
+                const fieldAttachmentError = props.attachmentErrors?.[field.id] ?? null;
+                const localPreviewUrl = props.attachmentPreviews?.[field.id] ?? null;
+                return (
+                  <div
+                    key={field.id}
+                    ref={(el) => {
+                      props.setFieldCardRef?.(field.id, el);
+                    }}
+                    tabIndex={-1}
+                    data-testid={`ceremony-field-card-${field.id}`}
+                    data-active={isActiveCard ? 'true' : undefined}
+                    className={cn(
+                      'flex flex-col gap-2.5 rounded-lg border p-3 transition-all sm:flex-row sm:items-start sm:justify-between',
+                      filled
+                        ? 'border-success/30 bg-success/5'
+                        : field.required
+                          ? 'border-primary/30 bg-card'
+                          : 'border-border bg-card',
+                      isActiveCard ? 'ring-2 ring-primary ring-offset-2' : '',
+                    )}
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {filled ? (
+                          <svg
+                            viewBox="0 0 20 20"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth={2}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                            className="size-4 shrink-0 text-success"
+                          >
+                            <path d="m4.5 10.5 3.5 3.5 7.5-7.5" />
+                          </svg>
+                        ) : field.required ? (
+                          <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-primary" />
+                        ) : null}
+                        <span
+                          className={cn('text-sm font-medium', filled ? 'text-muted-foreground' : 'text-foreground')}
+                        >
+                          {fieldLabel}
+                        </span>
+                        <Badge variant={filled ? 'success' : field.required ? 'warning' : 'outline'}>
+                          {filled
+                            ? t('attachmentStatusUploaded')
+                            : field.required
+                              ? tField('requiredToggle')
+                              : tField('optionalBadge')}
+                        </Badge>
+                      </div>
+                      <p className="text-xs text-muted-foreground">{t('attachmentAcceptHint')}</p>
+                    </div>
+
+                    <div className="w-full space-y-2 sm:max-w-xs" data-testid={`ceremony-attachment-${field.id}`}>
+                      <input
+                        id={`ceremony-camera-picker-${field.id}`}
+                        type="file"
+                        tabIndex={-1}
+                        aria-hidden="true"
+                        accept="image/jpeg,image/png"
+                        capture="environment"
+                        disabled={isUploading}
+                        className="sr-only"
+                        onChange={(e) => {
+                          const picked = e.currentTarget.files?.[0];
+                          e.currentTarget.value = '';
+                          if (picked) {
+                            props.onUploadAttachment?.(field.id, picked);
+                          }
+                        }}
+                        data-testid={`ceremony-attachment-camera-input-${field.id}`}
+                      />
+                      <input
+                        id={`ceremony-file-picker-${field.id}`}
+                        type="file"
+                        tabIndex={-1}
+                        aria-hidden="true"
+                        accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg"
+                        disabled={isUploading}
+                        className="sr-only"
+                        onChange={(e) => {
+                          const picked = e.currentTarget.files?.[0];
+                          e.currentTarget.value = '';
+                          if (picked) {
+                            props.onUploadAttachment?.(field.id, picked);
+                          }
+                        }}
+                        data-testid={`ceremony-attachment-input-${field.id}`}
+                      />
+                      <div className="flex flex-col gap-1.5 sm:flex-row">
+                        <Button
+                          id={`ceremony-field-input-${field.id}`}
+                          type="button"
+                          variant={currentAttachment ? 'outline' : 'default'}
+                          className="min-h-11 w-full flex-1"
+                          loading={isUploading}
+                          aria-label={`${fieldLabel} - ${
+                            isUploading
+                              ? t('attachmentUploading')
+                              : currentAttachment
+                                ? t('attachmentRetakeButton')
+                                : t('attachmentCameraButton')
+                          }`}
+                          onClick={() => document.getElementById(`ceremony-camera-picker-${field.id}`)?.click()}
+                          data-testid={`ceremony-attachment-camera-btn-${field.id}`}
+                        >
+                          {isUploading
+                            ? t('attachmentUploading')
+                            : currentAttachment
+                              ? t('attachmentRetakeButton')
+                              : t('attachmentCameraButton')}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="min-h-11 w-full flex-1"
+                          disabled={isUploading}
+                          aria-label={`${fieldLabel} - ${
+                            currentAttachment ? t('attachmentReplaceButton') : t('attachmentPickFileButton')
+                          }`}
+                          onClick={() => document.getElementById(`ceremony-file-picker-${field.id}`)?.click()}
+                          data-testid={`ceremony-attachment-btn-${field.id}`}
+                        >
+                          {currentAttachment ? t('attachmentReplaceButton') : t('attachmentPickFileButton')}
+                        </Button>
+                      </div>
+                      {localPreviewUrl ? (
+                        <img
+                          src={localPreviewUrl}
+                          alt={fieldLabel}
+                          className="max-h-40 w-full rounded-md border border-border bg-card object-contain"
+                          data-testid={`ceremony-attachment-preview-${field.id}`}
+                        />
+                      ) : null}
+                      {currentAttachment ? (
+                        <div
+                          className="rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs"
+                          data-testid={`ceremony-attachment-summary-${field.id}`}
+                        >
+                          <p className="truncate font-medium text-foreground">{currentAttachment.filename}</p>
+                          {currentAttachment.sha256 ? (
+                            <p className="truncate font-mono text-xs text-muted-foreground">
+                              SHA-256: {currentAttachment.sha256.slice(0, 16)}...
+                            </p>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      {fieldAttachmentError ? <ErrorText>{fieldAttachmentError}</ErrorText> : null}
+                    </div>
+                  </div>
+                );
+              })}
+            </CardContent>
+          </Card>
+        );
+      })()}
+
+      {visibleFields.some((f) => f.fieldType !== 'attachment') ? (
         <Card>
           <CardHeader className="pb-2">
             <CardTitle className="text-sm">{tField('paletteTitle')}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
-            {visibleFields.map((field) => {
+            {visibleFields
+              .filter((f) => f.fieldType !== 'attachment')
+              .map((field) => {
               const answer = answers[field.id];
               const complete = isFieldComplete(field, answer, logicEval);
               const filled = isFieldFilled(field, answer, logicEval);
@@ -2869,13 +3300,13 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                               >
                                 <p className="truncate font-medium text-foreground">{currentAttachment.filename}</p>
                                 {currentAttachment.sha256 ? (
-                                  <p className="truncate font-mono text-[11px] text-muted-foreground">
+                                  <p className="truncate font-mono text-xs text-muted-foreground">
                                     SHA-256: {currentAttachment.sha256.slice(0, 16)}...
                                   </p>
                                 ) : null}
                               </div>
                             ) : (
-                              <p className="text-[11px] text-muted-foreground">{t('attachmentAcceptHint')}</p>
+                              <p className="text-xs text-muted-foreground">{t('attachmentAcceptHint')}</p>
                             )}
                             {fieldAttachmentError ? <ErrorText>{fieldAttachmentError}</ErrorText> : null}
                           </>

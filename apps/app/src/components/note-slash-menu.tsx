@@ -30,7 +30,7 @@ export function NoteSlashMenu({
       data-testid="note-slash-menu-container"
       className="rounded-md border border-border bg-popover p-1.5 text-xs text-popover-foreground shadow-sm"
     >
-      <p className="px-2 py-0.5 text-[11px] text-subtle-foreground">{t('slashMenu.hint')}</p>
+      <p className="px-2 py-0.5 text-xs text-subtle-foreground">{t('slashMenu.hint')}</p>
       {commands.length === 0 ? (
         <p role="status" className="px-2 py-1 text-subtle-foreground">
           {t('slashMenu.noMatches')}
@@ -64,11 +64,11 @@ export function NoteSlashMenu({
               >
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">{cmd.label}</span>
-                  <span className="block truncate text-[11px] font-normal text-muted-foreground">
+                  <span className="block truncate text-xs font-normal text-muted-foreground">
                     {cmd.description}
                   </span>
                 </span>
-                <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
                   {cmd.shortcut}
                 </code>
               </button>
@@ -112,7 +112,7 @@ export function NoteWikilinkMenu({
         data-testid="note-wiki-autocomplete"
         className="rounded-md border border-border bg-popover p-1.5 text-xs text-popover-foreground shadow-sm"
       >
-        <p className="px-2 py-0.5 text-[11px] text-subtle-foreground">{t('wikiLinks.hint')}</p>
+        <p className="px-2 py-0.5 text-xs text-subtle-foreground">{t('wikiLinks.hint')}</p>
         {filtered.length === 0 ? (
           <p role="status" className="px-2 py-1 text-subtle-foreground">
             {t('wikiLinks.noMatches')}

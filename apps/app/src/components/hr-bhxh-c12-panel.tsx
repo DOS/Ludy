@@ -22,6 +22,7 @@ import { Alert } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -463,17 +464,15 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <label
           htmlFor="hr-c12-match-ins"
-          className={`flex cursor-pointer items-center gap-2 text-xs text-muted-foreground ${PHONE_TARGET}`}
+          className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-muted-foreground"
         >
-          <input
+          <Checkbox
             id="hr-c12-match-ins"
-            type="checkbox"
             checked={matchByInsuranceNumber}
-            onChange={(e) => {
-              setMatchByInsuranceNumber(e.target.checked);
+            onCheckedChange={(checked) => {
+              setMatchByInsuranceNumber(Boolean(checked));
               onParamChange();
             }}
-            className="h-4 w-4 rounded border-border"
             data-testid="hr-c12-match-ins"
           />
           <span>{t('matchByInsuranceLabel')}</span>

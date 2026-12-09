@@ -405,7 +405,7 @@ describe('HR Stage 13B BHXH C12 UI & i18n (#6741, #7049)', () => {
 
     // Toggling matchByInsuranceNumber clears preview and shows stale notice again.
     const matchCheckbox = findElements(capturedTree, (el) => el.props['data-testid'] === 'hr-c12-match-ins')[0]!;
-    (matchCheckbox.props.onChange as (e: { target: { checked: boolean } }) => void)({ target: { checked: true } });
+    (matchCheckbox.props.onCheckedChange as (checked: boolean) => void)(true);
     html = renderProbe('en');
     expect(html).toContain('data-testid="hr-c12-stale-preview-notice"');
     expect(html).not.toContain('data-testid="hr-c12-save-btn"');

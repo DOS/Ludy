@@ -17,6 +17,7 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { MarketplaceOrders, MarketplaceUnassigned } from '../components/marketplace-orders.tsx';
 import { StockItemNames } from '../components/stock-item-names.tsx';
@@ -30,7 +31,7 @@ import { StockMarketplaceWritebackSection } from '../components/stock-marketplac
 import { StockTransfersSection } from '../components/stock-transfers.tsx';
 import { StockWarehousesCard } from '../components/stock-warehouses.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
-import { DataTable, Empty, ErrorText, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, getCurrentOrg, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
@@ -726,10 +727,11 @@ export function StockPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
 
   return (
-    <>
+    <PageCanvas>
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
+        info={t('subtitleInfo')}
         actions={
           canWrite ? (
             <Button disabled={editing !== null} onClick={() => setEditing(blankItem())} data-testid="stock-new">
@@ -738,13 +740,8 @@ export function StockPage() {
           ) : undefined
         }
       />
-      <p className="mb-4 text-sm">
-        <Link to="/o/$slug/marketplace" params={{ slug }} className="text-link underline" data-testid="stock-marketplace-link">
-          {t('marketplaceLink')}
-        </Link>
-      </p>
       {negative.length > 0 && (
-        <Alert className="mb-4" data-testid="stock-negative">
+        <Alert data-testid="stock-negative">
           <AlertDescription>
             <strong>{t('negative')}:</strong> {negative.map((i) => `${i.code} (${i.onHand})`).join(', ')}. {t('negativeHint')}
           </AlertDescription>
@@ -765,131 +762,166 @@ export function StockPage() {
         <StockItemNames key={viewingNames.id} item={viewingNames} canWrite={canWrite} onClose={() => setViewingNames(null)} />
       )}
 
-      {/* The delivery time the running-low list uses, changed by owners and admins (#7283); it stays reachable when no item is low. */}
-      {canRecordOpening && <StockLeadTime ready={entity.ready} />}
-      <LowStock legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} />
+      <Tabs defaultValue="inventory">
+        <div className="-mb-1 overflow-x-auto pb-1">
+          <TabsList variant="line" className="w-max min-w-full justify-start border-b border-border">
+            <TabsTrigger value="inventory" className="flex-none px-3">
+              {t('tabs.inventory')}
+            </TabsTrigger>
+            <TabsTrigger value="movements" className="flex-none px-3">
+              {t('tabs.movements')}
+            </TabsTrigger>
+            <TabsTrigger value="warehouses" className="flex-none px-3">
+              {t('tabs.warehouses')}
+            </TabsTrigger>
+            <TabsTrigger value="settings" className="flex-none px-3">
+              {t('tabs.settings')}
+            </TabsTrigger>
+          </TabsList>
+        </div>
 
-      {lines.length > 0 && (
-        <section className="mb-8" aria-label={t('unassignedTitle')} data-testid="stock-unassigned">
-          <h2 className="text-base font-medium text-foreground">{t('unassignedTitle')}</h2>
-          <p className="mb-3 text-sm text-subtle-foreground">{t('unassignedHint')}</p>
-          {canWrite && list.filter((i) => i.active).length === 0 && <p className="mb-3 text-sm text-foreground">{t('noItemsToAssign')}</p>}
-          {/* A work queue: an assigned line leaves it and an older one takes its place. */}
-          {lines.length >= UNASSIGNED_SHOWN && (
-            <p className="mb-3 text-sm text-subtle-foreground" data-testid="stock-unassigned-capped">
-              {t('unassignedCapped', { count: UNASSIGNED_SHOWN })}
-            </p>
+        <TabsContent value="inventory" className="pt-4">
+          {/* The delivery time the running-low list uses, changed by owners and admins (#7283); it stays reachable when no item is low. */}
+          {canRecordOpening && <StockLeadTime ready={entity.ready} />}
+          <LowStock legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} />
+
+          {lines.length > 0 && (
+            <section className="mb-8" aria-label={t('unassignedTitle')} data-testid="stock-unassigned">
+              <h2 className="text-base font-medium text-foreground">{t('unassignedTitle')}</h2>
+              <p className="mb-3 text-sm text-subtle-foreground">{t('unassignedHint')}</p>
+              {canWrite && list.filter((i) => i.active).length === 0 && <p className="mb-3 text-sm text-foreground">{t('noItemsToAssign')}</p>}
+              {/* A work queue: an assigned line leaves it and an older one takes its place. */}
+              {lines.length >= UNASSIGNED_SHOWN && (
+                <p className="mb-3 text-sm text-subtle-foreground" data-testid="stock-unassigned-capped">
+                  {t('unassignedCapped', { count: UNASSIGNED_SHOWN })}
+                </p>
+              )}
+              {canWrite && list.some((i) => i.active) && <SuggestBar suggestions={suggestions} />}
+              <DataTable head={[t('invoice'), t('description'), t('quantity'), '']} numeric={[2]}>
+                {lines.map((line) => (
+                  <UnassignedRow key={`${line.documentId}-${line.lineNo}`} line={line} items={list} warehouses={activeWarehouses} canWrite={canWrite} suggestion={suggestions.suggestionOf(lineKey(line))} asked={suggestions.isAsked(lineKey(line))} />
+                ))}
+              </DataTable>
+            </section>
           )}
-          {canWrite && list.some((i) => i.active) && <SuggestBar suggestions={suggestions} />}
-          <DataTable head={[t('invoice'), t('description'), t('quantity'), '']} numeric={[2]}>
-            {lines.map((line) => (
-              <UnassignedRow key={`${line.documentId}-${line.lineNo}`} line={line} items={list} warehouses={activeWarehouses} canWrite={canWrite} suggestion={suggestions.suggestionOf(lineKey(line))} asked={suggestions.isAsked(lineKey(line))} />
-            ))}
-          </DataTable>
-        </section>
-      )}
-      {unassigned.error && <ErrorText>{errorMessage(unassigned.error)}</ErrorText>}
-      <MarketplaceUnassigned legalEntityId={entity.legalEntityId} ready={entity.ready} items={list} canWrite={canWrite} />
+          {unassigned.error && <ErrorText>{errorMessage(unassigned.error)}</ErrorText>}
+          <MarketplaceUnassigned legalEntityId={entity.legalEntityId} ready={entity.ready} items={list} canWrite={canWrite} />
 
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <h2 className="text-base font-medium text-foreground">{t('items')}</h2>
-        <label className="flex min-h-11 items-center gap-1.5 text-xs text-subtle-foreground md:min-h-0">
-          <Checkbox checked={showInactive} onCheckedChange={(on) => setShowInactive(on === true)} />
-          {t('showInactive')}
-        </label>
-      </div>
-      {items.isPending ? (
-        <TableSkeleton columns={5} />
-      ) : items.error ? (
-        <LoadError error={items.error} refetch={items.refetch} isFetching={items.isFetching} />
-      ) : list.length === 0 ? (
-        <Empty title={t('empty')} hint={t('emptyHint')} />
-      ) : (
-        <DataTable head={[t('code'), t('name'), t('unit'), t('onHand'), '']} numeric={[3]} stacked>
-          {list.map((i) => (
-            <TableRow key={i.id} data-testid="stock-item">
-              <TableCell data-label={t('code')}>{i.code}</TableCell>
-              <TableCell>
-                {i.name}
-                {i.trackLots && (
-                  <Badge className="ml-2" variant="outline">
-                    {t('trackLotsBadge')}
-                  </Badge>
-                )}
-                {!i.active && (
-                  <Badge className="ml-2" variant="secondary">
-                    {t('inactive')}
-                  </Badge>
-                )}
-              </TableCell>
-              <TableCell data-label={t('unit')}>{i.unit}</TableCell>
-              <TableCell data-label={t('onHand')} className={NUM}>
-                {i.onHand}
-                {i.onHand.startsWith('-') && (
-                  <Badge className="ml-2" variant="destructive">
-                    {t('negative')}
-                  </Badge>
-                )}
-              </TableCell>
-              <TableCell className="text-right">
-                <span className="flex justify-end gap-1">
-                  <Button variant="ghost" size="sm" onClick={() => { setViewingNames(null); setViewing(i); }} data-testid="stock-item-moves">
-                    {t('moves')}
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={() => { setViewing(null); setViewingNames(i); }} data-testid="stock-item-names">
-                    {t('names')}
-                  </Button>
-                  {canWrite && (
-                    <>
-                      <Button variant="ghost" size="sm" disabled={editing !== null} onClick={() => setEditing(fromItem(i))} data-testid="stock-item-edit">
-                        {t('edit')}
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <h2 className="text-base font-medium text-foreground">{t('items')}</h2>
+            <label className="flex min-h-11 items-center gap-1.5 text-xs text-subtle-foreground md:min-h-0">
+              <Checkbox checked={showInactive} onCheckedChange={(on) => setShowInactive(on === true)} />
+              {t('showInactive')}
+            </label>
+          </div>
+          {items.isPending ? (
+            <TableSkeleton columns={5} />
+          ) : items.error ? (
+            <LoadError error={items.error} refetch={items.refetch} isFetching={items.isFetching} />
+          ) : list.length === 0 ? (
+            <Empty title={t('empty')} hint={t('emptyHint')} />
+          ) : (
+            <DataTable head={[t('code'), t('name'), t('unit'), t('onHand'), '']} numeric={[3]} stacked>
+              {list.map((i) => (
+                <TableRow key={i.id} data-testid="stock-item">
+                  <TableCell data-label={t('code')}>{i.code}</TableCell>
+                  <TableCell>
+                    {i.name}
+                    {i.trackLots && (
+                      <Badge className="ml-2" variant="outline">
+                        {t('trackLotsBadge')}
+                      </Badge>
+                    )}
+                    {!i.active && (
+                      <Badge className="ml-2" variant="secondary">
+                        {t('inactive')}
+                      </Badge>
+                    )}
+                  </TableCell>
+                  <TableCell data-label={t('unit')}>{i.unit}</TableCell>
+                  <TableCell data-label={t('onHand')} className={NUM}>
+                    {i.onHand}
+                    {i.onHand.startsWith('-') && (
+                      <Badge className="ml-2" variant="destructive">
+                        {t('negative')}
+                      </Badge>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <span className="flex justify-end gap-1">
+                      <Button variant="ghost" size="sm" onClick={() => { setViewingNames(null); setViewing(i); }} data-testid="stock-item-moves">
+                        {t('moves')}
                       </Button>
-                      <Button variant="ghost" size="sm" loading={setActive.isPending && setActive.variables?.itemId === i.id} onClick={() => setActive.mutate({ itemId: i.id, active: !i.active })}>
-                        {i.active ? t('deactivate') : t('activate')}
+                      <Button variant="ghost" size="sm" onClick={() => { setViewing(null); setViewingNames(i); }} data-testid="stock-item-names">
+                        {t('names')}
                       </Button>
-                    </>
-                  )}
-                </span>
-              </TableCell>
-            </TableRow>
-          ))}
-        </DataTable>
-      )}
-      {setActive.error && <ErrorText>{errorMessage(setActive.error)}</ErrorText>}
-      <StockOpeningPanel key={`opening-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} items={list} warehouses={activeWarehouses} canRecord={canRecordOpening} />
-      <StockLotsSection
-        key={`lots-${entity.legalEntityId ?? 'all'}`}
-        legalEntityId={entity.legalEntityId}
-        ready={entity.ready}
-        items={list}
-        warehouses={activeWarehouses}
-        canWrite={canWrite}
-        canManageSettings={canRecordOpening}
-      />
-      <StockWarehousesCard key={`warehouses-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canManage={canRecordOpening} />
-      <StockTransfersSection
-        key={`transfers-${entity.legalEntityId ?? 'all'}`}
-        legalEntityId={entity.legalEntityId}
-        ready={entity.ready}
-        items={list}
-        warehouses={activeWarehouses}
-        canWrite={canWrite}
-        canReverse={canRecordOpening}
-      />
-      <StockCostingCard key={`costing-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canManage={canRecordOpening} />
-      {/* Keyed by the entity: the open card is dropped when the entity on screen changes. */}
-      <ReportSection key={entity.legalEntityId ?? 'all'} legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} warehouses={activeWarehouses} />
-      <StockCounts key={`counts-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} warehouses={activeWarehouses} />
-      <MarketplaceOrders legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} />
-      <StockMarketplaceWritebackSection
-        key={`mp-writeback-${entity.legalEntityId ?? 'all'}`}
-        legalEntityId={entity.legalEntityId}
-        ready={entity.ready}
-        items={list}
-        warehouses={activeWarehouses}
-        canWrite={canWrite}
-        canManage={canRecordOpening}
-      />
-    </>
+                      {canWrite && (
+                        <>
+                          <Button variant="ghost" size="sm" disabled={editing !== null} onClick={() => setEditing(fromItem(i))} data-testid="stock-item-edit">
+                            {t('edit')}
+                          </Button>
+                          <Button variant="ghost" size="sm" loading={setActive.isPending && setActive.variables?.itemId === i.id} onClick={() => setActive.mutate({ itemId: i.id, active: !i.active })}>
+                            {i.active ? t('deactivate') : t('activate')}
+                          </Button>
+                        </>
+                      )}
+                    </span>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </DataTable>
+          )}
+          {setActive.error && <ErrorText>{errorMessage(setActive.error)}</ErrorText>}
+          {/* Keyed by the entity: the open card is dropped when the entity on screen changes. */}
+          <ReportSection key={entity.legalEntityId ?? 'all'} legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} warehouses={activeWarehouses} />
+          <StockCounts key={`counts-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} warehouses={activeWarehouses} />
+          <MarketplaceOrders legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} />
+        </TabsContent>
+
+        <TabsContent value="movements" className="pt-4">
+          <StockOpeningPanel key={`opening-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} items={list} warehouses={activeWarehouses} canRecord={canRecordOpening} />
+          <StockTransfersSection
+            key={`transfers-${entity.legalEntityId ?? 'all'}`}
+            legalEntityId={entity.legalEntityId}
+            ready={entity.ready}
+            items={list}
+            warehouses={activeWarehouses}
+            canWrite={canWrite}
+            canReverse={canRecordOpening}
+          />
+        </TabsContent>
+
+        <TabsContent value="warehouses" className="pt-4">
+          <StockLotsSection
+            key={`lots-${entity.legalEntityId ?? 'all'}`}
+            legalEntityId={entity.legalEntityId}
+            ready={entity.ready}
+            items={list}
+            warehouses={activeWarehouses}
+            canWrite={canWrite}
+            canManageSettings={canRecordOpening}
+          />
+          <StockWarehousesCard key={`warehouses-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canManage={canRecordOpening} />
+        </TabsContent>
+
+        <TabsContent value="settings" className="pt-4">
+          <p className="mb-4 text-sm">
+            <Link to="/o/$slug/marketplace" params={{ slug }} className="text-link underline" data-testid="stock-marketplace-link">
+              {t('marketplaceLink')}
+            </Link>
+          </p>
+          <StockCostingCard key={`costing-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canManage={canRecordOpening} />
+          <StockMarketplaceWritebackSection
+            key={`mp-writeback-${entity.legalEntityId ?? 'all'}`}
+            legalEntityId={entity.legalEntityId}
+            ready={entity.ready}
+            items={list}
+            warehouses={activeWarehouses}
+            canWrite={canWrite}
+            canManage={canRecordOpening}
+          />
+        </TabsContent>
+      </Tabs>
+    </PageCanvas>
   );
 }

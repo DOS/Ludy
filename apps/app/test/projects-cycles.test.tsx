@@ -256,7 +256,8 @@ describe('Projects cycles UI & accessibility (#4361)', () => {
     expect(html).toContain('cycle-burndown-svg');
     expect(html).toContain('cycle-velocity-chart');
     expect(html).toContain('cycle-metrics-tables');
-    expect(html).toContain('<caption class="sr-only">Cycle burndown</caption>');
+    expect(html).toContain('data-slot="table-caption"');
+    expect(html).toContain('sr-only">Cycle burndown</caption>');
     expect(html).toContain('ask-vy-cycle-summary');
     expect(html).toContain('task-points-trigger');
     expect(html).toContain('5 pt');

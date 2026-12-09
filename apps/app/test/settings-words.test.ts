@@ -76,8 +76,8 @@ describe('Settings says nothing about the server or a sandbox to an owner (ST-4)
         ['settings.inviteMailOff', c.settings.inviteMailOff],
         ['einvoiceConnections.states.ip_not_allowed', c.einvoiceConnections.states.ip_not_allowed],
         ['marketplaceConnections.testStates.ip_not_allowed', c.marketplaceConnections.testStates.ip_not_allowed],
-        ['meetings.platform.settings.zoomNote', c.meetings.platform.settings.zoomNote],
-        ['meetings.platform.settings.teamsNote', c.meetings.platform.settings.teamsNote],
+        ['meetings.platform.settings.zoomNoteInfo', c.meetings.platform.settings.zoomNoteInfo],
+        ['meetings.platform.settings.teamsNoteInfo', c.meetings.platform.settings.teamsNoteInfo],
       ] as const) {
         expect(text, `${name} ${path}`).toContain(ask);
       }

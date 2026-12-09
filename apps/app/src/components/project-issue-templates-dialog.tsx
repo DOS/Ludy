@@ -349,18 +349,18 @@ export function ProjectIssueTemplatesDialog({
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="text-sm font-medium text-foreground">{tpl.name}</span>
                               {tpl.titlePrefix && (
-                                <Badge variant="outline" className="h-5 font-mono text-[11px]">
+                                <Badge variant="outline" className="h-5 font-mono text-xs">
                                   {tpl.titlePrefix}
                                 </Badge>
                               )}
                               {tpl.issueType !== 'task' && (
-                                <Badge variant={ISSUE_TYPE_BADGE_VARIANT[tpl.issueType]} className="h-5 gap-1 text-[11px]">
+                                <Badge variant={ISSUE_TYPE_BADGE_VARIANT[tpl.issueType]} className="h-5 gap-1 text-xs">
                                   <ProjectIcon name={ISSUE_TYPE_ICON_NAME[tpl.issueType]} className="size-3" />
                                   <span>{t(`softwareMeta.issueTypes.${tpl.issueType}`)}</span>
                                 </Badge>
                               )}
                               {tpl.defaultPriority !== 'none' && (
-                                <Badge variant={PRIORITY_BADGE_VARIANT[tpl.defaultPriority]} className="h-5 gap-1 text-[11px]">
+                                <Badge variant={PRIORITY_BADGE_VARIANT[tpl.defaultPriority]} className="h-5 gap-1 text-xs">
                                   <ProjectIcon name={PRIORITY_ICON_NAME[tpl.defaultPriority]} className="size-3" />
                                   <span>{t(`softwareMeta.priorities.${tpl.defaultPriority}`)}</span>
                                 </Badge>
@@ -371,7 +371,7 @@ export function ProjectIssueTemplatesDialog({
                                 {tplLabels.map((lbl) => (
                                   <span
                                     key={lbl.id}
-                                    className={`inline-flex h-5 items-center gap-1 rounded-full border px-2 text-[11px] font-medium ${PROJECT_LABEL_TONE[lbl.colorToken]}`}
+                                    className={`inline-flex h-5 items-center gap-1 rounded-full border px-2 text-xs font-medium ${PROJECT_LABEL_TONE[lbl.colorToken]}`}
                                   >
                                     <span className={`size-1.5 rounded-full ${PROJECT_LABEL_SWATCH[lbl.colorToken]}`} aria-hidden="true" />
                                     <span>{lbl.name}</span>

@@ -67,26 +67,32 @@ describe('BankAccountRulesCard in Settings', () => {
     state.hash = '';
   });
 
-  it('renders a collapsed 44px summary and empty message in both locales', () => {
+  it('renders a collapsed 44px summary in both locales', () => {
     const viHtml = render([], 'vi', true);
     expect(viHtml).toContain('data-testid="bank-account-rules-card"');
     expect(viHtml).toContain('min-h-11');
     expect(viHtml).toContain('Quy tắc tài khoản dòng sao kê đã học');
-    expect(viHtml).toContain('Chưa có quy tắc');
-    expect(viHtml).not.toContain('<details open');
+    expect(viHtml).toContain('aria-expanded="false"');
+    expect(viHtml).not.toContain('data-open=""');
     state.qc.clear();
     const enHtml = render([], 'en', false);
     expect(enHtml).toContain('Learned bank account rules');
+    expect(enHtml).toContain('aria-expanded="false"');
+  });
+
+  it('opens automatically when navigated to via #bank-account-rules and shows empty message', () => {
+    state.hash = '#bank-account-rules';
+    const viHtml = render([], 'vi', true);
+    expect(viHtml).toContain('data-open=""');
+    expect(viHtml).toContain('aria-expanded="true"');
+    expect(viHtml).toContain('Chưa có quy tắc');
+    state.qc.clear();
+    const enHtml = render([], 'en', false);
     expect(enHtml).toContain('No rules yet');
   });
 
-  it('opens automatically when navigated to via #bank-account-rules', () => {
-    state.hash = '#bank-account-rules';
-    const html = render([], 'vi', true);
-    expect(html).toContain('open=""');
-  });
-
   it('lists learned rules with account, provenance, and manager-only remove controls', () => {
+    state.hash = '#bank-account-rules';
     const managerHtml = render([RULE], 'en', true);
     expect(managerHtml).toContain('635 (Chi phí tài chính)');
     expect(managerHtml).toContain('BN00001');

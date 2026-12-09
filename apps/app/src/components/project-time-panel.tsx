@@ -577,7 +577,7 @@ function ProjectTimeEntryForm({
         )}
       </div>
 
-      {!isEditingRunning && <p className="text-[11px] text-subtle-foreground">{t('durationOrEndHint')}</p>}
+      {!isEditingRunning && <p className="text-xs text-subtle-foreground">{t('durationOrEndHint')}</p>}
 
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground">
@@ -672,15 +672,15 @@ function TimeEntryRow({
     >
       <div className="min-w-0 space-y-1">
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          <Badge variant={entry.running ? 'brand' : 'outline'} className="h-5 px-1.5 text-[11px] tabular-nums">
+          <Badge variant={entry.running ? 'brand' : 'outline'} className="h-5 px-1.5 text-xs tabular-nums">
             {durationText}
           </Badge>
           {entry.billable ? (
-            <Badge variant="success" className="h-5 px-1.5 text-[11px]">
+            <Badge variant="success" className="h-5 px-1.5 text-xs">
               {t('billableBadge')}
             </Badge>
           ) : (
-            <Badge variant="outline" className="h-5 px-1.5 text-[11px]">
+            <Badge variant="outline" className="h-5 px-1.5 text-xs">
               {t('nonBillableBadge')}
             </Badge>
           )}
@@ -1511,7 +1511,7 @@ export function ProjectTimeTab({
               <dd className="mt-1 text-xl font-semibold text-foreground tabular-nums">
                 {formatDecimalHours(summary.totals.totalHours, locale)} h
               </dd>
-              <p className="mt-0.5 text-[11px] text-muted-foreground">
+              <p className="mt-0.5 text-xs text-muted-foreground">
                 {t('summaryEntryCount', { count: summary.totals.entryCount })}
               </p>
             </Card>

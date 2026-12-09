@@ -21,6 +21,7 @@ import {
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { AiMeter } from '../ai-meter.tsx';
 import { Empty, ErrorText } from '../ui.tsx';
@@ -437,22 +438,24 @@ export function AuditDossierDialog({
               {readiness.items.length === 0 ? (
                 <Empty title={t('emptyTitle')} />
               ) : (
-                <div className="max-h-72 overflow-auto rounded-lg border border-border">
-                  <table className="w-full border-collapse text-left text-xs">
-                    <thead className="sticky top-0 bg-muted/80 text-muted-foreground">
-                      <tr className="border-b border-border">
-                        <th className="px-3 py-2 font-medium">{t('colEnvelope')}</th>
-                        <th className="px-3 py-2 font-medium">{t('colCounterparty')}</th>
-                        <th className="px-3 py-2 font-medium">{t('colValue')}</th>
-                        <th className="px-3 py-2 font-medium">{t('colReadiness')}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border bg-card">
+                <Table
+                  container={{ className: 'max-h-72 overflow-auto rounded-lg border border-border' }}
+                  className="text-xs"
+                >
+                    <TableHeader className="sticky top-0 bg-muted/80 text-muted-foreground">
+                      <TableRow>
+                        <TableHead>{t('colEnvelope')}</TableHead>
+                        <TableHead>{t('colCounterparty')}</TableHead>
+                        <TableHead>{t('colValue')}</TableHead>
+                        <TableHead>{t('colReadiness')}</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody className="bg-card">
                       {readiness.items.map((item) => {
                         const kycBadge = kycBadgeMeta(item, (k) => t(k as never));
                         return (
-                          <tr key={item.envelopeId} data-testid={`sign-dossier-row-${item.envelopeId}`}>
-                            <td className="px-3 py-2.5 align-top">
+                          <TableRow key={item.envelopeId} data-testid={`sign-dossier-row-${item.envelopeId}`}>
+                            <TableCell className="py-2.5 align-top whitespace-normal">
                               <div className="font-medium text-foreground">{item.title}</div>
                               <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-muted-foreground">
                                 <Badge variant="outline">{tSign(`statuses.${item.status}`)}</Badge>
@@ -460,8 +463,8 @@ export function AuditDossierDialog({
                                   <span className="font-mono">{item.certificateCode}</span>
                                 ) : null}
                               </div>
-                            </td>
-                            <td className="px-3 py-2.5 align-top">
+                            </TableCell>
+                            <TableCell className="py-2.5 align-top whitespace-normal">
                               <div className="text-foreground">
                                 {item.counterpartyName ?? (
                                   <span className="text-muted-foreground">{t('noCounterparty')}</span>
@@ -470,8 +473,8 @@ export function AuditDossierDialog({
                               <div className="mt-0.5 font-mono text-muted-foreground">
                                 {item.taxCode ?? t('missingTaxCode')}
                               </div>
-                            </td>
-                            <td className="px-3 py-2.5 align-top tabular-nums">
+                            </TableCell>
+                            <TableCell className="py-2.5 align-top whitespace-normal tabular-nums">
                               <div className="text-foreground">
                                 {item.contractValue
                                   ? `${f.number(item.contractValue)} ${item.currency}`
@@ -484,8 +487,8 @@ export function AuditDossierDialog({
                                   })}
                                 </div>
                               ) : null}
-                            </td>
-                            <td className="px-3 py-2.5 align-top">
+                            </TableCell>
+                            <TableCell className="py-2.5 align-top whitespace-normal">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <Badge variant={READINESS_BADGE_VARIANT[item.readinessStatus]}>
                                   {t(`readinessBadge.${item.readinessStatus}`)}
@@ -501,13 +504,12 @@ export function AuditDossierDialog({
                                   ))}
                                 </ul>
                               ) : null}
-                            </td>
-                          </tr>
+                            </TableCell>
+                          </TableRow>
                         );
                       })}
-                    </tbody>
-                  </table>
-                </div>
+                    </TableBody>
+                  </Table>
               )}
             </div>
           ) : null}

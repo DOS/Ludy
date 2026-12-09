@@ -317,7 +317,7 @@ export function ProjectLabelsDialog({
                                 />
                                 <span>{label.name}</span>
                               </span>
-                              <Badge variant="outline" className="h-5 px-1.5 text-[11px] tabular-nums">
+                              <Badge variant="outline" className="h-5 px-1.5 text-xs tabular-nums">
                                 {t('softwareMeta.labelTasksCount', { count: String(label.taskCount ?? 0) })}
                               </Badge>
                             </div>

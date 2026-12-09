@@ -6,6 +6,7 @@ import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -184,12 +185,11 @@ export function HrSelfChatLinkCard() {
             htmlFor="hr-self-chat-consent"
             className="flex min-h-11 cursor-pointer items-start gap-2.5 rounded-md border border-border/60 p-2.5 text-xs text-foreground"
           >
-            <input
+            <Checkbox
               id="hr-self-chat-consent"
-              type="checkbox"
-              className="mt-0.5 h-4 w-4 shrink-0"
+              className="mt-0.5"
               checked={consentAccepted}
-              onChange={(e) => setConsentAccepted(e.target.checked)}
+              onCheckedChange={(checked) => setConsentAccepted(Boolean(checked))}
               required
             />
             <span>{isZaloSelected ? t('consentZaloLabel') : t('consentLabel')}</span>

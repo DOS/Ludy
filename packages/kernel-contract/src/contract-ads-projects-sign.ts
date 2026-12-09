@@ -632,6 +632,10 @@ import {
   zSignEnvelopeLineageResult,
   zSignEnvelopeListInput,
   zSignEnvelopeListResult,
+  zSignEnvelopePulseInput,
+  zSignEnvelopePulseResult,
+  zSignPipelinePulseBriefInput,
+  zSignPipelinePulseBriefResult,
   zSignEnvelopeRemindInput,
   zSignEnvelopeRemindResult,
   zSignEnvelopeReminderScheduleSetInput,
@@ -739,6 +743,8 @@ import {
   zSignRenewalBriefResult,
   zSignTemplateSuggestFieldsInput,
   zSignTemplateSuggestFieldsResult,
+  zSignSignatureKitCheckInput,
+  zSignSignatureKitCheckResult,
   zSignKycAnalyzeInput,
   zSignKycAnalyzeResult,
   zSignKycCheckRecord,
@@ -782,6 +788,8 @@ import {
   zSignIntakeCheckResult,
   zSignFolderSuggestInput,
   zSignFolderSuggestResult,
+  zSignAttachmentChecklistCheckInput,
+  zSignAttachmentChecklistCheckResult,
   zSignEnvelopeExtendExpiryInput,
   zSignEnvelopeExtendExpiryResult,
   zSignEnvelopeFolderSetInput,
@@ -1455,6 +1463,7 @@ export const projectsContract = {
 export const signContract = {
   envelope: {
     list: oc.input(zSignEnvelopeListInput).output(zSignEnvelopeListResult),
+    pulse: oc.input(zSignEnvelopePulseInput).output(zSignEnvelopePulseResult),
     get: oc.input(z.strictObject({ envelopeId: zId })).output(zSignEnvelopeDetail),
     by_source: oc.input(zSignEnvelopeBySourceInput).output(zSignEnvelopeBySourceResult),
     events: oc.input(z.strictObject({ envelopeId: zId })).output(zSignEnvelopeEventsResult),
@@ -1514,6 +1523,10 @@ export const signContract = {
     draft_invite: oc.input(zSignInviteDraftInput).output(zSignInviteDraftResult),
     intake_check: oc.input(zSignIntakeCheckInput).output(zSignIntakeCheckResult),
     folder_suggest: oc.input(zSignFolderSuggestInput).output(zSignFolderSuggestResult),
+    check_attachment_checklist: oc
+      .input(zSignAttachmentChecklistCheckInput)
+      .output(zSignAttachmentChecklistCheckResult),
+    pipeline_pulse_brief: oc.input(zSignPipelinePulseBriefInput).output(zSignPipelinePulseBriefResult),
   },
   acceptance: {
     draft_summary: oc.input(zSignAcceptanceDraftInput).output(zSignAcceptanceDraftResult),
@@ -1572,6 +1585,7 @@ export const signContract = {
     list: oc.input(zSignMemberSignatureListInput).output(zSignMemberSignatureListResult),
     upsert: oc.input(zSignMemberSignatureUpsertInput).output(zSignMemberSignatureUpsertResult),
     delete: oc.input(zSignMemberSignatureDeleteInput).output(zSignMemberSignatureDeleteResult),
+    check_kit: oc.input(zSignSignatureKitCheckInput).output(zSignSignatureKitCheckResult),
   },
   stamp: {
     list: oc.input(zSignOrgStampListInput).output(zSignOrgStampListResult),

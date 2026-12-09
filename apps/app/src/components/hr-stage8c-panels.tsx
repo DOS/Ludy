@@ -26,6 +26,7 @@ import { Decimal, money, PAYROLL_RULES, resolveRecurringAllowanceCap, toMoney } 
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -192,11 +193,10 @@ export function HrRecurringAllowancesPanel({
           <h3 className="text-base font-semibold text-foreground">{t('allowancesTitle')}</h3>
           <p className="mt-0.5 text-xs text-muted-foreground">{t('allowancesSubtitle')}</p>
         </div>
-        <label className={`flex items-center gap-2 text-xs text-muted-foreground ${PHONE_TARGET}`}>
-          <input
-            type="checkbox"
+        <label className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+          <Checkbox
             checked={showInactive}
-            onChange={(e) => setShowInactive(e.target.checked)}
+            onCheckedChange={(checked) => setShowInactive(Boolean(checked))}
             data-testid="hr-allowance-show-inactive"
           />
           {t('allowanceShowInactive')}
@@ -326,11 +326,10 @@ export function HrRecurringAllowancesPanel({
               <span className="text-muted-foreground" data-testid="hr-allowance-taxable-preview">
                 {t('allowanceTaxablePreview', { amount: f.money(preview.taxableAmount, 'VND') })}
               </span>
-              <label className={`ml-2 flex items-center gap-1.5 text-foreground ${PHONE_TARGET}`}>
-                <input
-                  type="checkbox"
+              <label className="ml-2 flex min-h-11 cursor-pointer items-center gap-1.5 text-foreground">
+                <Checkbox
                   checked={namedInContract}
-                  onChange={(e) => setNamedInContract(e.target.checked)}
+                  onCheckedChange={(checked) => setNamedInContract(Boolean(checked))}
                 />
                 {t('allowanceNamedInContract')}
               </label>

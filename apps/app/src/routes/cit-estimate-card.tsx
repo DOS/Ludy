@@ -11,6 +11,7 @@ import { CIT_TRUE_UP_FIRST_YEAR, vietnamToday, type CitYearInputView, type Finan
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -513,15 +514,14 @@ export function CitEstimateCard({ slug, legalEntityId, ready }: { slug: string; 
         ) : (
           <>
             <CitEstimateTable data={data} note={note} />
-            <details className="mt-4" data-testid="cit-inputs">
-              <summary className="min-h-11 cursor-pointer text-sm font-medium md:min-h-8">{t('inputs.title')}</summary>
-              <p className="mt-2 text-xs text-subtle-foreground">{t('inputs.intro')}</p>
+            <DisclosureCard title={t('inputs.title')} className="mt-4" data-testid="cit-inputs">
+              <p className="text-xs text-subtle-foreground">{t('inputs.intro')}</p>
               <div className="mt-3 grid gap-3 md:grid-cols-2">
                 <CitYearInputPanel key={`this:${legalEntityId ?? ''}:${data.year}`} kind="thisYear" year={data.year} legalEntityId={legalEntityId} view={data.inputs.thisYear} />
                 <CitYearInputPanel key={`prior:${legalEntityId ?? ''}:${data.year}`} kind="priorYear" year={data.year - 1} legalEntityId={legalEntityId} view={data.inputs.priorYear} />
               </div>
               <p className="mt-2 text-xs text-subtle-foreground">{t('inputs.ownerHint')}</p>
-            </details>
+            </DisclosureCard>
             {trueUpYears.length > 0 && <CitTrueUpPanel key={`true-up:${legalEntityId ?? ''}`} slug={slug} legalEntityId={legalEntityId} years={trueUpYears} />}
             {data.calendarYear && data.quarterEnded && quarter.endsWith('-Q4') && !data.empty && !/^0+(\.0+)?$/.test(data.toBook) && (
               <CitProposePanel key={`${quarter}:${legalEntityId ?? ''}`} slug={slug} year={String(data.year)} legalEntityId={legalEntityId} amount={data.toBook} />

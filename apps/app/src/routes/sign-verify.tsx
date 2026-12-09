@@ -5,15 +5,16 @@ import { useTranslations } from 'use-intl';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { CopyField } from '@ludy/ui/components/copy-field';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { cn } from '@ludy/ui/lib/utils';
 import { publicSignApi } from '../lib/sign-api.ts';
-import { copyTextToClipboard, hashFileSha256 } from '../lib/sign-hash.ts';
+import { hashFileSha256 } from '../lib/sign-hash.ts';
 import { publicErrorMessage } from '../lib/public-errors.ts';
 import { toast } from '../lib/toast.ts';
 import { useFormat } from '../i18n/provider.tsx';
-import { ErrorText, PageHeader } from '../components/ui.tsx';
+import { ErrorText, PageCanvas, PageHeader } from '../components/ui.tsx';
 
 interface ParsedCertificateJson {
   certificateCode?: string;
@@ -219,16 +220,9 @@ export function SignVerifyPage() {
     }
   };
 
-  const handleCopyDigest = async () => {
-    if (!computedSha256) return;
-    if (await copyTextToClipboard(computedSha256)) {
-      toast(tEvidence('copiedToast'));
-    }
-  };
-
   return (
-    <div className="mx-auto w-full max-w-5xl space-y-6">
-      <PageHeader title={t('title')} subtitle={t('subtitle')} />
+    <PageCanvas>
+      <PageHeader title={t('title')} subtitle={t('subtitle')} info={t('offlineNote')} />
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>
@@ -324,31 +318,14 @@ export function SignVerifyPage() {
             {fileError ? <ErrorText>{fileError}</ErrorText> : null}
 
             {computedSha256 ? (
-              <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3" data-testid="verify-computed-sha256">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                    <svg
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.75"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      className="size-3.5 shrink-0 text-primary"
-                      aria-hidden="true"
-                    >
-                      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-                      <path d="m9 12 2 2 4-4" />
-                    </svg>
-                    <span className="truncate">
-                      {t('computedDigest')} ({fileName})
-                    </span>
-                  </span>
-                  <Button type="button" size="sm" variant="ghost" onClick={() => void handleCopyDigest()}>
-                    {tEvidence('copyDigest')}
-                  </Button>
-                </div>
-                <p className="break-all font-mono text-xs text-foreground">{computedSha256}</p>
+              <div className="rounded-lg border border-border bg-muted/40 p-3" data-testid="verify-computed-sha256">
+                <CopyField
+                  value={computedSha256}
+                  label={`${t('computedDigest')} (${fileName})`}
+                  copyLabel={tEvidence('copyDigest')}
+                  copiedLabel={tEvidence('copiedToast')}
+                  onCopied={() => toast(tEvidence('copiedToast'))}
+                />
               </div>
             ) : null}
           </CardContent>
@@ -467,6 +444,6 @@ export function SignVerifyPage() {
           </CardContent>
         </Card>
       </div>
-    </div>
+    </PageCanvas>
   );
 }

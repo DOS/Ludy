@@ -276,6 +276,7 @@ test('eSign Slice 13b: Visual Redline Diff, 1-Click Lineage Compare, and Multi-L
     v2EnvelopeUrl = page.url();
 
     // 1-click compare on desktop via EnvelopeLineageCard.
+    await page.getByTestId('sign-detail-tab-obligations').click();
     const compareBtn = page.getByTestId('lineage-compare-prev-btn');
     await expect(compareBtn).toBeVisible({ timeout: 20_000 });
     await compareBtn.click();
@@ -304,6 +305,7 @@ test('eSign Slice 13b: Visual Redline Diff, 1-Click Lineage Compare, and Multi-L
 
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto(v2EnvelopeUrl);
+    await page.getByTestId('sign-detail-tab-obligations').click();
     const mobileCompareBtn = page.getByTestId('lineage-compare-prev-btn');
     await assertMinTouchHeight(mobileCompareBtn);
     await assertNoHorizontalOverflow(page);

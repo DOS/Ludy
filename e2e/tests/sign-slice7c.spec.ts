@@ -319,7 +319,7 @@ async function sendEnvelopeAndMintLink(page: Page, slug: string): Promise<string
   await expect(page.getByText('Đã gửi', { exact: true }).first()).toBeVisible({ timeout: 20_000 });
 
   const linkCard = page.getByTestId('minted-zalo-links-card');
-  const urlInput = linkCard.locator('[data-testid^="zalo-link-input-"]').first();
+  const urlInput = linkCard.locator('[data-slot="copy-field"] input').first();
   const prevUrl = (await urlInput.count()) > 0 ? await urlInput.inputValue() : '';
   const mintResp = page.waitForResponse(
     (res) => res.url().includes('/api/rpc/sign/signer/create_link') && res.request().method() === 'POST',
@@ -351,6 +351,7 @@ test.describe('eSign Slice 7c E2E', () => {
     await page.getByRole('link', { name: 'Chữ ký số & con dấu', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/settings`));
 
+    await page.getByTestId('sign-settings-tab-deposit').click();
     const depositProfileForm = page.getByTestId('sign-deposit-profile-form');
     await expect(depositProfileForm).toBeVisible({ timeout: 30_000 });
     await depositProfileForm.getByTestId('hr-bank-select').selectOption('VCB');
@@ -401,6 +402,7 @@ test.describe('eSign Slice 7c E2E', () => {
 
     await saveEnvelopeFields(page);
 
+    await page.getByTestId('sign-detail-tab-actions').click();
     await page.getByTestId('sign-deposit-enable-btn').click();
     await expect(page.getByTestId('sign-envelope-deposit-form')).toBeVisible();
     await page.getByTestId('sign-deposit-mode-formula').click();
@@ -418,7 +420,9 @@ test.describe('eSign Slice 7c E2E', () => {
     await expect(memoInput).toHaveValue(/^CK-[A-Z0-9]{6,12}$/, { timeout: 15_000 });
     const depositMemo = await memoInput.inputValue();
 
+    await page.getByTestId('sign-detail-tab-documents').click();
     const mintedLink = await sendEnvelopeAndMintLink(page, slug);
+    await page.getByTestId('sign-detail-tab-actions').click();
     const snapshotCard = page.getByTestId('sign-envelope-deposit-snapshot-card');
     await expect(snapshotCard).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('sign-deposit-snapshot-amount')).toContainText('Chờ tính (30% của tong_cong)');
@@ -461,12 +465,14 @@ test.describe('eSign Slice 7c E2E', () => {
     // 4. Verify host seals, computed deposit snapshot updates, PostSealBridgeCard renders, and Finance invoice draft saves.
     await expect(page.getByText('Đã niêm phong SHA-256', { exact: true }).first()).toBeVisible({ timeout: 60_000 });
 
+    await page.getByTestId('sign-detail-tab-audit').click();
     const evidenceCard = page.getByTestId('sign-evidence-card');
     await expect(evidenceCard).toBeVisible();
     const evidenceText = (await evidenceCard.textContent()) ?? '';
     const certCode = evidenceText.match(/CS-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}/)?.[0] ?? '';
     expect(certCode).toMatch(/^CS-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
 
+    await page.getByTestId('sign-detail-tab-actions').click();
     await expect(page.getByTestId('sign-deposit-snapshot-amount')).toHaveText(/^3\.300\.000[\s\u00a0]₫$/);
 
     const bridgeCard = page.getByTestId('sign-post-seal-bridge-card');
@@ -562,6 +568,7 @@ test.describe('eSign Slice 7c E2E', () => {
 
     await expect(page.getByText('Đã niêm phong SHA-256', { exact: true }).first()).toBeVisible({ timeout: 60_000 });
 
+    await page.getByTestId('sign-detail-tab-audit').click();
     const evidenceCard = page.getByTestId('sign-evidence-card');
     await expect(evidenceCard).toBeVisible();
     const certCode = ((await evidenceCard.textContent()) ?? '').match(/CS-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}/)?.[0] ?? '';
@@ -759,6 +766,7 @@ test.describe('eSign Slice 7c E2E', () => {
 
       // Internal owner views EnvelopeCommentsCard, tests AI-off Vy draft notice, replies, and resolves.
       await page.reload();
+      await page.getByTestId('sign-detail-tab-actions').click();
       const internalCard = page.getByTestId('envelope-comments-card');
       await expect(internalCard).toBeVisible({ timeout: 20_000 });
       await expect(page.getByTestId('envelope-comments-open-badge')).toHaveText('1 đang mở');
@@ -809,6 +817,7 @@ test.describe('eSign Slice 7c E2E', () => {
     await expect(page.getByRole('heading', { name: `${parentTitle} (Bản sửa đổi)` })).toBeVisible();
     await expect(page.getByText('Bản nháp', { exact: true }).first()).toBeVisible();
 
+    await page.getByTestId('sign-detail-tab-obligations').click();
     const lineageCard = page.getByTestId('sign-lineage-card');
     await expect(lineageCard).toBeVisible({ timeout: 15_000 });
     const ancestorsBox = page.getByTestId('sign-lineage-ancestors');

@@ -6,8 +6,10 @@ import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { NativeSelect } from '@ludy/ui/components/native-select';
 import { cn } from '@ludy/ui/lib/utils';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { CounterpartySummaryBanner } from '../components/sign/shared-summary-card.tsx';
@@ -556,7 +558,7 @@ export function SignDirectReadyView({
                           <Label htmlFor={inputId} className="flex items-baseline justify-between gap-2">
                             <span className="truncate">{humanLabel}</span>
                             {humanLabel.toLowerCase() !== varKey.toLowerCase() ? (
-                              <span className="shrink-0 font-mono text-[11px] font-normal text-muted-foreground">
+                              <span className="shrink-0 font-mono text-xs font-normal text-muted-foreground">
                                 {varKey}
                               </span>
                             ) : null}
@@ -623,15 +625,13 @@ export function SignDirectReadyView({
                             key={field.id}
                             className="flex items-center gap-2.5 rounded-md border border-border bg-background px-3 py-2 sm:col-span-2 max-md:min-h-11"
                           >
-                            <input
+                            <Checkbox
                               id={inputId}
-                              type="checkbox"
                               checked={currentChecked}
-                              onChange={(e) => {
+                              onCheckedChange={(checked) => {
                                 markFieldTouched(field.id);
-                                onFieldValueChange?.(field.id, { valueChecked: e.target.checked });
+                                onFieldValueChange?.(field.id, { valueChecked: Boolean(checked) });
                               }}
-                              className="size-4 accent-primary"
                               data-testid={`direct-form-field-${field.id}`}
                             />
                             <Label htmlFor={inputId} className="cursor-pointer text-sm font-normal">
@@ -650,7 +650,7 @@ export function SignDirectReadyView({
                               {labelText}
                               {field.required ? <span className="ml-0.5 text-destructive">*</span> : null}
                             </Label>
-                            <select
+                            <NativeSelect
                               id={inputId}
                               value={currentText}
                               onBlur={() => markFieldTouched(field.id)}
@@ -658,7 +658,7 @@ export function SignDirectReadyView({
                                 markFieldTouched(field.id);
                                 onFieldValueChange?.(field.id, { valueText: e.target.value });
                               }}
-                              className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+                              className="w-full max-md:min-h-11"
                               data-testid={`direct-form-field-${field.id}`}
                             >
                               <option value="">{t('pdfFormSelectPlaceholder')}</option>
@@ -667,7 +667,7 @@ export function SignDirectReadyView({
                                   {opt}
                                 </option>
                               ))}
-                            </select>
+                            </NativeSelect>
                           </div>
                         );
                       }

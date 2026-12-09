@@ -1,7 +1,7 @@
 ---
 name: "Ludy"
-version: "4.5"
-date: "2026-11-25"
+version: "4.6"
+date: "2026-12-09"
 # Machine-readable tokens of the design system, for design tools and coding agents. Everything outside `rules` is copied
 # from the CSS files and checked against them by tools/test/design-tokens.test.ts, so it cannot drift: when a value here
 # and the CSS disagree, the CSS is right and this block is fixed. `rules` holds the values that DESIGN.md decides in prose
@@ -348,9 +348,11 @@ rules:
 
 # Ludy design system and UI/UX guidelines
 
-Version 4.5 (2026-11-25). Applies to the marketing site (`apps/web`, ludy.vn), the web app (`apps/app`) and the component package (`packages/ui`). Written for engineers, designers and coding agents. The machine-readable tokens are the block at the top of this file; the research behind each rule, with sources and measurements, is summarized in [docs/design/ui-ux-research-2026-10.vi.html](docs/design/ui-ux-research-2026-10.vi.html).
+Version 4.6 (2026-12-09). Applies to the marketing site (`apps/web`, ludy.vn), the web app (`apps/app`) and the component package (`packages/ui`). Written for engineers, designers and coding agents. The machine-readable tokens are the block at the top of this file; the research behind each rule, with sources and measurements, is summarized in [docs/design/ui-ux-research-2026-10.vi.html](docs/design/ui-ux-research-2026-10.vi.html).
 
 ## What changed since 3.0 (2026-10-18)
+
+- **World-class SaaS visual rhythm, layout primitives, copy budgets, and CI ratchets (4.6, [#7771](https://github.com/DOS/Ludy/issues/7771)).** Added §4.7 codifying the Linear/Notion/Attio/Stripe/Rippling/Documenso visual rhythm (`PageCanvas`, `EntityHeaderBar`, `AppSidebarTree`, `InfoPopover`, `StatStrip`, `FilterBar`, `CopyField`, `DisclosureCard`), strict inline copy budgets (`<= 75 char` 1-line subtitle, `<= 140 char` inline strings, deep rules in `InfoPopover`), zero-allowlist ban on leaked issue IDs and dev jargon, and two fast CI ratchets (`tools/ci/ui-primitives-ratchet.mjs` and `tools/ci/i18n-copy-ratchet.mjs`) wired into `pnpm lint`.
 
 - **Unified Global Top Bar, stable rail, 2-column Notifications, and customizable Global Home (4.5, [#4923](https://github.com/DOS/Ludy/issues/4923), [plan](docs/plan/ui-shell-top-bar-and-home.md)).** Rewrote §3.8 around a persistent HubSpot-style `48px` Global Top Bar across every authenticated org screen (Logo, `[` sidebar toggle, `⌘K` search, **Vy** trigger, universal quick-create `+` including `Tải chứng từ lên`, Notifications bell, Settings gear, compact AI budget meter, and `AccountPopover`), fixed `md:py-3` padding on the `64px` primary app rail (fixing the `8px` vertical icon jump and missing Home `<Logo />`), a Clarify-style 2-column Notifications master-detail view (`>= lg`), and a DB-persisted Role x Enabled-App customizable Global Home (`/o/$slug/overview`); added matching anti-patterns in §10 and marked pre-4.5 rail-only chrome placement as superseded.
 
@@ -641,6 +643,21 @@ Components come from shadcn (base-nova style on Base UI) and are themed only thr
 - `@ludy/ui` `SegmentedControl` (`packages/ui/src/components/segmented-control.tsx`, `role="radiogroup"` with `role="radio"` items and `aria-checked`, 28px to 32px desktop height, `max-md:min-h-11` and `max-md:min-w-11` mobile hit targets): crisp pill/button group with `bg-muted` track and `bg-background text-foreground shadow-xs` active thumb, supporting arrow-key roving focus (`Home`, `End`, left/right/up/down).
 - **Rule:** Every 2-to-4 option chrome or view preference (`Theme`: Light `Sun` / Dark `Moon` / System `Monitor`; `Language`: `VI` / `EN`; `View`: Board / List; `Density`: Compact / Comfortable) MUST use `SegmentedControl`, never `<NativeSelect>` (`<select>`). Icon-only segment items carry both `aria-label` and a tooltip (`title`).
 - **Theme sync invariant:** `apps/app/src/lib/theme-runtime.ts` must keep `<html>.classList.contains('dark')`, `root.style.colorScheme`, `localStorage('ludy-theme')`, and React `useSyncExternalStore` strictly synchronized (handling `event.key === null` storage clears, `storageArea` checks, legacy key events, `focus`/`pageshow` re-sync, external `<html>.classList` drift when not printing, and re-syncing on `startThemeSync()`).
+
+### 4.7 World-class visual rhythm, layout primitives, copy budgets, and CI ratchets (4.6, #7771)
+
+Every app screen follows a restrained, scannable rhythm benchmarked against Linear, Notion, Attio, Stripe/Mercury, Rippling, and Documenso:
+
+- **Shell and canvas (Linear / Notion):** Wrap screens in `PageCanvas` with consistent horizontal rhythm and opt-in full-bleed mode for boards/tables; render nested module navigation through `AppSidebarTree` directly beneath its parent item.
+- **Entity headers and tabs (Rippling / Documenso):** Multi-view entities use a single-line `EntityHeaderBar` with at most 4 primary tabs, concise count badges, and one primary action on the right.
+- **Lists and filters (Attio):** Data views pair a compact `FilterBar` with `@ludy/ui` `Table` / `DataTable` primitives, never raw HTML `<table>`, `<select>`, `<textarea>`, `<input type="checkbox">`, `<dialog>`, or `<details>`.
+- **KPIs and progressive disclosure (Stripe / Mercury):** Pair `StatStrip` for headline figures, `CopyField` for copyable identifiers/URLs, `DisclosureCard` for optional secondary sections, and `InfoPopover` for accounting/legal/policy detail instead of inline prose walls or native `title=` tooltips.
+- **Typography floor:** Never use sub-12px micro-fonts (`text-[10px]` / `text-[11px]`); `text-xs` (12px) is the minimum UI size.
+- **Copy budgets and zero-allowlist rules:** Page subtitles stay to one line (`<= 75` characters); inline UI strings stay `<= 140` characters, moving deep explanations into `InfoPopover` keys (`*Info`, `*Help`, `*Legal`, `*Popover`, `*Details`, `*Body`, `*Disclaimer`, `*Checklist`). User-facing i18n copy in `vi.ts` and `en.ts` must contain zero leaked GitHub issue IDs (`#NNNN`) and zero internal dev jargon (`decimal.js`, `SubjectVault`, `Stage N`, `Haversine`, `Crove`, `tác tử AI`, `khóa tác vụ`).
+- **Automated CI ratchets (`pnpm lint`):**
+  - `tools/ci/ui-primitives-ratchet.mjs` (`tools/ci/ui-primitives-baseline.json`) blocks any new or increased occurrence of raw HTML controls (`raw-checkbox`, `raw-select`, `raw-textarea`, `raw-table`, `raw-dialog`, `raw-details`), `<12px` `micro-font`, or `native-title` across `apps/app/src/{routes,components}`.
+  - `tools/ci/i18n-copy-ratchet.mjs` (`tools/ci/i18n-copy-baseline.json`) enforces the zero-allowlist issue-ID/jargon rules across `vi.ts` and `en.ts` and blocks any new `>140`-char inline key in `vi.ts`.
+  - Both scripts support `--update-baseline` so cleanup PRs shrink the baseline downward; never raise a baseline count.
 
 ## 5. Interaction patterns
 

@@ -232,7 +232,7 @@ test('eSign Slice 16: desktop guided signing bar & mobile 375px Direct Link 2-st
     await expect(intakeBtn).toHaveAttribute('data-ai-blocked', 'off');
 
     await page.locator('label[for="sign-tpl-direct-enabled"]').click();
-    const directUrlInput = page.locator('#sign-tpl-direct-url');
+    const directUrlInput = page.getByTestId('sign-tpl-direct-url-box').locator('input');
     await expect(directUrlInput).toBeVisible({ timeout: 15_000 });
     directUrl = await directUrlInput.inputValue();
     expect(directUrl).toContain('/-/sign/d#');

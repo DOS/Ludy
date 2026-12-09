@@ -449,7 +449,7 @@ describe('HR Stage 14B JD-CV screening & granular channel ROI UI (#6972)', () =>
 
     // Toggle includeNotes while screenDraft is still in flight.
     const includeNotesBox = findByTestId(capturedTree, 'hr-candidate-screen-include-notes')!;
-    (includeNotesBox.props.onChange as (e: { target: { checked: boolean } }) => void)({ target: { checked: true } });
+    (includeNotesBox.props.onCheckedChange as (checked: boolean) => void)(true);
     renderToStaticMarkup(
       <QueryClientProvider client={cache.current}>
         <I18nProvider>
