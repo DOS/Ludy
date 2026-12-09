@@ -3916,7 +3916,7 @@ export function SignEnvelopesPage() {
             <CopyField
               value={sharedLinkDialog.url}
               label={sharedLinkDialog.title}
-              copyLabel={t('actions.copyZaloLink')}
+              copyLabel={t('actions.copyZalo')}
               onCopied={() => toast(t('actions.linkCopiedToast'))}
             />
           ) : null}
