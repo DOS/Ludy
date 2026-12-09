@@ -333,11 +333,26 @@ describe('HR Stage 16B contractor payouts, VietQR & ledger posting UI (#7407)', 
     expect(populatedVi).toContain(`hr-ctv-payout-vietqr-${SAMPLE_PAYOUTS[0]!.id}`);
     expect(populatedVi).toContain(`hr-ctv-payout-vietqr-${SAMPLE_PAYOUTS[2]!.id}`);
     expect(populatedVi).not.toContain(`hr-ctv-payout-mark-paid-${SAMPLE_PAYOUTS[2]!.id}`);
+    expect(populatedVi).not.toContain(`hr-ctv-payout-void-${SAMPLE_PAYOUTS[2]!.id}`);
     expect(populatedVi).toContain('hr-ctv-vietqr-svg');
     expect(populatedVi).toContain('CTV202603');
     expect(populatedVi).toContain('hr-ctv-posting-result');
     expect(populatedVi).toContain('TT99');
     expect(populatedVi).toContain('#2535');
+
+    const previewLoadingHtml = renderWithLocale(
+      'vi',
+      <HrContractorPayoutsPanel
+        contractors={[SAMPLE_CONTRACTOR]}
+        entities={ENTITIES}
+        defaultEntityId={ENTITIES[0]!.id}
+        initialFormOpenOverride
+        initialGrossAmountOverride="1500000"
+      />,
+    );
+    expect(previewLoadingHtml).toContain('data-testid="hr-ctv-payout-preview-loading"');
+    expect(previewLoadingHtml).toContain('role="status"');
+    expect(previewLoadingHtml).not.toContain('hr-ctv-payout-live-preview');
 
     const populatedEn = renderWithLocale(
       'en',

@@ -68,6 +68,8 @@ export function HrContractorPayoutsPanel({
   initialPayoutsOverride,
   initialVietQrOverride,
   initialPostingOverride,
+  initialFormOpenOverride,
+  initialGrossAmountOverride,
 }: {
   contractors: readonly HrContractorSummary[];
   entities: readonly LegalEntity[];
@@ -76,6 +78,8 @@ export function HrContractorPayoutsPanel({
   initialPayoutsOverride?: readonly HrContractorPayoutSummary[] | undefined;
   initialVietQrOverride?: HrContractorVietQrResult | null | undefined;
   initialPostingOverride?: HrContractorPostingResult | null | undefined;
+  initialFormOpenOverride?: boolean | undefined;
+  initialGrossAmountOverride?: string | undefined;
 }) {
   const t = useTranslations('hrPayroll.contractors');
   const common = useTranslations('common');
@@ -90,12 +94,12 @@ export function HrContractorPayoutsPanel({
   const [monthFilter, setMonthFilter] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
 
-  const [formOpen, setFormOpen] = useState(false);
+  const [formOpen, setFormOpen] = useState(initialFormOpenOverride ?? false);
   const [contractorId, setContractorId] = useState(() => selectedContractorId ?? activeContractors[0]?.id ?? '');
   const [payoutDate, setPayoutDate] = useState(() => vietnamToday());
   const [description, setDescription] = useState('');
   const [costFunction, setCostFunction] = useState<HrPayFunction>('admin');
-  const [grossAmount, setGrossAmount] = useState('');
+  const [grossAmount, setGrossAmount] = useState(initialGrossAmountOverride ?? '');
   const [paymentMethod, setPaymentMethod] = useState<HrContractorPayoutPaymentMethod>('bank');
   const [notes, setNotes] = useState('');
   const [formValidationError, setFormValidationError] = useState<string | null>(null);
@@ -139,8 +143,8 @@ export function HrContractorPayoutsPanel({
   const previewPayoutsQ = useQuery({
     ...orpc.hr.contractors.payoutList.queryOptions({
       input: {
-        contractorId: resolvedContractorId || undefined,
-        payoutMonth: previewTargetMonth || undefined,
+        ...(resolvedContractorId ? { contractorId: resolvedContractorId } : {}),
+        ...(previewTargetMonth ? { payoutMonth: previewTargetMonth } : {}),
         status: 'all',
         limit: 200,
       },
@@ -148,6 +152,11 @@ export function HrContractorPayoutsPanel({
     ...ONCE,
     enabled: !initialPayoutsOverride && formOpen && Boolean(resolvedContractorId) && previewTargetMonth !== '',
   });
+
+  const selectedContractor = useMemo(
+    () => activeContractors.find((c) => c.id === resolvedContractorId) ?? null,
+    [activeContractors, resolvedContractorId],
+  );
 
   const canUseUnfilteredTableList =
     !initialPayoutsOverride &&
@@ -158,21 +167,24 @@ export function HrContractorPayoutsPanel({
     initialPayoutsOverride ??
     previewPayoutsQ.data ??
     (canUseUnfilteredTableList ? payouts : null);
+  const previewHasRequiredInputs =
+    Boolean(selectedContractor) && isPositiveWholeVnd(grossAmount) && previewTargetMonth !== '';
   const previewLoadingUnfiltered =
     !initialPayoutsOverride &&
+    !previewPayoutsQ.isError &&
     previewSourcePayouts === null &&
-    Boolean(selectedContractor) &&
-    isPositiveWholeVnd(grossAmount) &&
-    previewTargetMonth !== '';
+    previewHasRequiredInputs;
+  const previewUnfilteredError =
+    !initialPayoutsOverride &&
+    previewPayoutsQ.isError &&
+    previewSourcePayouts === null &&
+    previewHasRequiredInputs
+      ? previewPayoutsQ.error
+      : null;
 
   const refreshPayouts = async () => {
     await queryClient.invalidateQueries({ queryKey: orpc.hr.contractors.key() });
   };
-
-  const selectedContractor = useMemo(
-    () => activeContractors.find((c) => c.id === resolvedContractorId) ?? null,
-    [activeContractors, resolvedContractorId],
-  );
 
   const livePreview = useMemo(() => {
     if (
@@ -480,10 +492,17 @@ export function HrContractorPayoutsPanel({
 
             {previewLoadingUnfiltered && (
               <div
+                role="status"
                 className="rounded-lg border border-border bg-muted/30 p-3 text-xs text-muted-foreground sm:col-span-2"
                 data-testid="hr-ctv-payout-preview-loading"
               >
                 {t('payouts.previewLoadingUnfiltered')}
+              </div>
+            )}
+
+            {previewUnfilteredError && (
+              <div className="sm:col-span-2" data-testid="hr-ctv-payout-preview-error">
+                <ErrorText>{errorMessage(previewUnfilteredError)}</ErrorText>
               </div>
             )}
 
