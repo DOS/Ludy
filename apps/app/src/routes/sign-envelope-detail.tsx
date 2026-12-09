@@ -2305,17 +2305,21 @@ export function SignEnvelopeDetailPage() {
           </div>
         }
         tabs={
-          <TabsList variant="line" className="max-w-full overflow-x-auto" data-testid="sign-detail-tabs">
-            <TabsTrigger value="documents" data-testid="sign-detail-tab-documents">
+          <TabsList
+            variant="line"
+            className="flex w-full max-w-full flex-wrap justify-start gap-1 group-data-horizontal/tabs:h-auto"
+            data-testid="sign-detail-tabs"
+          >
+            <TabsTrigger value="documents" className="flex-none px-2.5 py-1.5" data-testid="sign-detail-tab-documents">
               {t('detailTabs.documents')}
             </TabsTrigger>
-            <TabsTrigger value="actions" data-testid="sign-detail-tab-actions">
+            <TabsTrigger value="actions" className="flex-none px-2.5 py-1.5" data-testid="sign-detail-tab-actions">
               {t('detailTabs.actions')}
             </TabsTrigger>
-            <TabsTrigger value="audit" data-testid="sign-detail-tab-audit">
+            <TabsTrigger value="audit" className="flex-none px-2.5 py-1.5" data-testid="sign-detail-tab-audit">
               {t('detailTabs.audit')}
             </TabsTrigger>
-            <TabsTrigger value="obligations" data-testid="sign-detail-tab-obligations">
+            <TabsTrigger value="obligations" className="flex-none px-2.5 py-1.5" data-testid="sign-detail-tab-obligations">
               {t('detailTabs.obligations')}
             </TabsTrigger>
           </TabsList>
