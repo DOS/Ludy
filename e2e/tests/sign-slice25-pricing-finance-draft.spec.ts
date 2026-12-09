@@ -87,6 +87,7 @@ test('Slice 25: sealed pricing_table 1-click handoff creates multi-line Finance 
     slug = await createOrg(page, 'E2E eSign S25');
 
     await page.goto(`/o/${slug}/sign/settings`);
+    await page.getByTestId('sign-settings-tab-deposit').click();
     const depositProfileForm = page.getByTestId('sign-deposit-profile-form');
     await expect(depositProfileForm).toBeVisible({ timeout: 30_000 });
     await depositProfileForm.getByTestId('hr-bank-select').selectOption('VCB');
@@ -143,6 +144,7 @@ test('Slice 25: sealed pricing_table 1-click handoff creates multi-line Finance 
     await saveFieldsPromise;
     await expect(page.getByTestId('sign-save-fields-btn')).toBeDisabled();
 
+    await page.getByTestId('sign-detail-tab-actions').click();
     await page.getByTestId('sign-deposit-enable-btn').click();
     await expect(page.getByTestId('sign-envelope-deposit-form')).toBeVisible();
     await page.getByTestId('sign-deposit-mode-formula').click();
@@ -163,7 +165,7 @@ test('Slice 25: sealed pricing_table 1-click handoff creates multi-line Finance 
     await confirmDialog.getByRole('button', { name: 'Gửi yêu cầu ký' }).click();
     expect((await sendPromise).status()).toBe(200);
 
-    const linkInput = page.locator('[data-testid^="zalo-link-input-"]').first();
+    const linkInput = page.getByTestId('minted-zalo-links-card').locator('[data-slot="copy-field"] input').first();
     await expect(linkInput).toBeVisible({ timeout: 20_000 });
     signingUrl = await linkInput.inputValue();
     expect(signingUrl).toContain('/-/sign#');
@@ -192,6 +194,7 @@ test('Slice 25: sealed pricing_table 1-click handoff creates multi-line Finance 
 
   await test.step('owner opens 1-click review dialog on sealed envelope and creates Finance draft invoice', async () => {
     await page.goto(envelopeUrl);
+    await page.getByTestId('sign-detail-tab-actions').click();
     const bridgeCard = page.getByTestId('sign-post-seal-bridge-card');
     await expect(bridgeCard).toBeVisible({ timeout: 60_000 });
     await expect(bridgeCard.getByTestId('post-seal-contract-total')).toContainText(/12[.,]100[.,]000/);

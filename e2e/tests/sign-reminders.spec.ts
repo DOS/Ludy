@@ -103,6 +103,7 @@ test('eSign Slice 11b: org reminder settings, per-envelope cadence, Vy Smart Rem
 
   await test.step('configure org reminder cadence settings, validate bounds, persist across reload, and reset', async () => {
     await page.goto(`/o/${slug}/sign/settings`);
+    await page.getByTestId('sign-settings-tab-reminders').click();
     const card = page.getByTestId('sign-reminder-settings-card');
     await expect(card).toBeVisible({ timeout: 20_000 });
     await expect(page.getByTestId('sign-reminder-enabled-badge')).toContainText('Đang tắt (mặc định)');
@@ -127,6 +128,7 @@ test('eSign Slice 11b: org reminder settings, per-envelope cadence, Vy Smart Rem
     await expect(page.getByTestId('sign-reminder-enabled-badge')).toContainText('Đang bật nhắc tự động');
 
     await page.reload();
+    await page.getByTestId('sign-settings-tab-reminders').click();
     await expect(page.getByTestId('sign-reminder-first-days-input')).toHaveValue('2');
     await expect(page.getByTestId('sign-reminder-repeat-days-input')).toHaveValue('4');
     await expect(page.getByTestId('sign-reminder-max-count-input')).toHaveValue('5');
@@ -185,6 +187,7 @@ test('eSign Slice 11b: org reminder settings, per-envelope cadence, Vy Smart Rem
     await expect(page.getByTestId('sign-save-fields-btn')).toBeDisabled();
 
     // Update per-envelope cadence while in draft.
+    await page.getByTestId('sign-detail-tab-actions').click();
     await expect(page.getByTestId('sign-envelope-cadence-card')).toBeVisible();
     await page.getByTestId('env-cadence-enabled-checkbox').click();
     await page.getByTestId('env-cadence-first-days-input').fill('1');
@@ -207,7 +210,9 @@ test('eSign Slice 11b: org reminder settings, per-envelope cadence, Vy Smart Rem
     await expect(page.getByText('Đã gửi', { exact: true }).first()).toBeVisible({ timeout: 20_000 });
 
     // Progress badge and timeline label for reminder_schedule_updated are visible.
+    await page.getByTestId('sign-detail-tab-documents').click();
     await expect(page.getByTestId(`signer-auto-remind-progress-${signerId}`)).toContainText('0/4');
+    await page.getByTestId('sign-detail-tab-audit').click();
     await expect(page.getByTestId('sign-event-label-reminder_schedule_updated').first()).toContainText(
       'Đã cập nhật lịch nhắc tự động',
     );
@@ -289,11 +294,13 @@ test('eSign Slice 11b: org reminder settings, per-envelope cadence, Vy Smart Rem
     const mobilePage = await mobileCtx.newPage();
     try {
       await mobilePage.goto(`/o/${slug}/sign/settings`);
+      await mobilePage.getByTestId('sign-settings-tab-reminders').click();
       await expect(mobilePage.getByTestId('sign-reminder-settings-card')).toBeVisible({ timeout: 20_000 });
       await assertMinTouchHeight(mobilePage.getByTestId('sign-reminder-save-btn'));
       await assertNoHorizontalOverflow(mobilePage);
 
       await mobilePage.goto(envelopeUrl);
+      await mobilePage.getByTestId('sign-detail-tab-actions').click();
       await expect(mobilePage.getByTestId('sign-envelope-cadence-card')).toBeVisible({ timeout: 20_000 });
       await assertMinTouchHeight(mobilePage.getByTestId('env-cadence-save-btn'));
       await assertMinTouchHeight(mobilePage.getByTestId('sign-smart-remind-open-btn'));

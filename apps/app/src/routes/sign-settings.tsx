@@ -1842,6 +1842,7 @@ export function SignSettingsPage() {
     queryFn: () => signApi.getCaSettings(),
   });
   const [busyProvider, setBusyProvider] = useState<SignCaProvider | null>(null);
+  const [activeTab, setActiveTab] = useState<string>('settings-branding');
   const slug = (orgQuery.data as { slug?: string } | undefined)?.slug ?? null;
   const orgName = (orgQuery.data as { name?: string } | undefined)?.name ?? null;
 
@@ -1927,20 +1928,27 @@ export function SignSettingsPage() {
       : []),
   ];
 
-  const defaultTabId = navItems[0]?.id ?? 'settings-playbook';
+  const resolvedTab = navItems.some((item) => item.id === activeTab)
+    ? activeTab
+    : (navItems[0]?.id ?? 'settings-playbook');
 
   return (
     <PageCanvas>
       <PageHeader title={tSettings('pageTitle')} subtitle={tSettings('pageSubtitle')} />
 
-      <Tabs defaultValue={defaultTabId} className="space-y-6">
+      <Tabs value={resolvedTab} onValueChange={setActiveTab} className="space-y-6">
         <TabsList
           aria-label={tSettings('navLabel')}
           data-testid="sign-settings-nav"
           className="flex max-w-full flex-wrap gap-1 group-data-horizontal/tabs:h-auto"
         >
           {navItems.map((item) => (
-            <TabsTrigger key={item.id} value={item.id} className="flex-none px-3 py-1.5">
+            <TabsTrigger
+              key={item.id}
+              value={item.id}
+              className="flex-none px-3 py-1.5"
+              data-testid={`sign-settings-tab-${item.kind}`}
+            >
               <SettingsNavIcon kind={item.kind} />
               <span>{item.label}</span>
             </TabsTrigger>

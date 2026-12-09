@@ -10,7 +10,7 @@ import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { CopyField } from '@ludy/ui/components/copy-field';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
-import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { SignBulkWizard } from '../components/sign/sign-bulk-wizard.tsx';
@@ -538,11 +538,11 @@ export function SignBulkBatchDetailPage() {
           </Card>
 
           <Card>
-            <CardHeader className="space-y-3 pb-3">
-              <Tabs
-                value={statusFilter}
-                onValueChange={(value) => setStatusFilter(value as SignBulkRecipientStatus | 'all')}
-              >
+            <Tabs
+              value={statusFilter}
+              onValueChange={(value) => setStatusFilter(value as SignBulkRecipientStatus | 'all')}
+            >
+              <CardHeader className="space-y-3 pb-3">
                 <TabsList
                   className="flex max-w-full flex-wrap group-data-horizontal/tabs:h-auto"
                   aria-label={t('filterStatusLabel')}
@@ -556,11 +556,11 @@ export function SignBulkBatchDetailPage() {
                     </TabsTrigger>
                   ))}
                 </TabsList>
-              </Tabs>
-            </CardHeader>
+              </CardHeader>
 
-            <CardContent>
-              <DataTable
+              <CardContent>
+                <TabsContent value={statusFilter} className="mt-0">
+                  <DataTable
                 head={[t('colRow'), t('colName'), t('colEmail'), t('colStatus'), '']}
                 stacked
               >
@@ -620,8 +620,10 @@ export function SignBulkBatchDetailPage() {
                     </TableRow>
                   );
                 })}
-              </DataTable>
-            </CardContent>
+                  </DataTable>
+                </TabsContent>
+              </CardContent>
+            </Tabs>
           </Card>
 
           <ConfirmDialog

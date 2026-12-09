@@ -239,7 +239,7 @@ test('eSign Slice 10b: custom branding settings, branded public ceremony/direct/
     const publicHubToggle = page.getByRole('checkbox', { name: 'Hiển thị trên cổng biểu mẫu công khai' });
     await publicHubToggle.click();
     await expect(publicHubToggle).toHaveAttribute('aria-checked', 'true');
-    publicHubUrl = await page.getByTestId('sign-tpl-public-hub-url-input').inputValue();
+    publicHubUrl = await page.getByTestId('sign-tpl-public-hub-url-box').locator('input').inputValue();
     expect(publicHubUrl).toContain(`/-/sign/p/${slug}`);
 
     const mobileCtx = await browser.newContext({ viewport: { width: 375, height: 812 } });

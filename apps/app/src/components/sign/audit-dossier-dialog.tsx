@@ -438,8 +438,10 @@ export function AuditDossierDialog({
               {readiness.items.length === 0 ? (
                 <Empty title={t('emptyTitle')} />
               ) : (
-                <div className="max-h-72 overflow-auto rounded-lg border border-border">
-                  <Table className="text-xs">
+                <Table
+                  container={{ className: 'max-h-72 overflow-auto rounded-lg border border-border' }}
+                  className="text-xs"
+                >
                     <TableHeader className="sticky top-0 bg-muted/80 text-muted-foreground">
                       <TableRow>
                         <TableHead>{t('colEnvelope')}</TableHead>
@@ -508,7 +510,6 @@ export function AuditDossierDialog({
                       })}
                     </TableBody>
                   </Table>
-                </div>
               )}
             </div>
           ) : null}

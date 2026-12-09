@@ -166,7 +166,7 @@ test.describe('eSign Slices 2-5 E2E', () => {
     expect((await enableHubResp).status()).toBe(200);
     await expect(publicHubToggle).toHaveAttribute('aria-checked', 'true');
 
-    const publicHubUrlInput = page.getByTestId('sign-tpl-public-hub-url-input');
+    const publicHubUrlInput = page.getByTestId('sign-tpl-public-hub-url-box').locator('input');
     await expect(publicHubUrlInput).toBeVisible();
     const publicHubUrl = await publicHubUrlInput.inputValue();
     expect(publicHubUrl).toContain(`/-/sign/p/${slug}`);
@@ -246,6 +246,7 @@ test.describe('eSign Slices 2-5 E2E', () => {
 
     await expect(page.getByText('Đã niêm phong SHA-256')).toBeVisible({ timeout: 60_000 });
 
+    await page.getByTestId('sign-detail-tab-audit').click();
     const evidenceCard = page.getByTestId('sign-evidence-card');
     await expect(evidenceCard).toBeVisible();
     await expect(evidenceCard).toContainText('SHA-256 bản niêm phong', { timeout: 20_000 });
@@ -272,6 +273,7 @@ test.describe('eSign Slices 2-5 E2E', () => {
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/settings`));
 
     // Verify 6 VN SME default playbook rules and add a custom keyword rule.
+    await page.getByTestId('sign-settings-tab-playbook').click();
     const playbookCard = page.getByTestId('sign-playbook-rules-card');
     await expect(playbookCard).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('playbook-rules-list').locator('li')).toHaveCount(6);
@@ -284,6 +286,7 @@ test.describe('eSign Slices 2-5 E2E', () => {
     await expect(page.getByTestId('playbook-rules-list').locator('li')).toHaveCount(7);
 
     // Create a scoped API key (sign:read + sign:draft) and capture its once-shown secret.
+    await page.getByTestId('sign-settings-tab-api-keys').click();
     const apiKeysSection = page.getByTestId('sign-api-keys-section');
     await expect(apiKeysSection).toBeVisible();
     await page.getByTestId('sign-api-key-name-input').fill('E2E Partner Integration Key');
@@ -292,12 +295,13 @@ test.describe('eSign Slices 2-5 E2E', () => {
 
     await page.getByTestId('sign-api-key-create-btn').click();
     await expect(page.getByTestId('sign-api-key-secret-banner')).toBeVisible({ timeout: 15_000 });
-    const apiKeySecret = await page.getByTestId('sign-api-key-secret-input').inputValue();
+    const apiKeySecret = await page.getByTestId('sign-api-key-secret-banner').locator('input').inputValue();
     expect(apiKeySecret).toMatch(/^ludy_sk_/);
     await page.getByTestId('sign-api-key-dismiss-btn').click();
     await expect(page.getByTestId('sign-api-key-list')).toContainText('E2E Partner Integration Key');
 
     // Webhook SSRF check: private loopback IP must be rejected at Zod validation with 400.
+    await page.getByTestId('sign-settings-tab-webhooks').click();
     const webhooksSection = page.getByTestId('sign-webhooks-section');
     await expect(webhooksSection).toBeVisible();
     await expect(page.getByTestId('sign-webhooks-count-badge')).toContainText('0 / 20 địa chỉ');
@@ -322,7 +326,7 @@ test.describe('eSign Slices 2-5 E2E', () => {
     expect((await createWebhookResp).status()).toBe(200);
 
     await expect(page.getByTestId('sign-webhooks-secret-reveal')).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByTestId('sign-webhooks-secret-value')).toHaveText(/^whsec_[A-Za-z0-9_-]+$/);
+    await expect(page.getByTestId('sign-webhooks-secret-reveal').locator('input')).toHaveValue(/^whsec_[A-Za-z0-9_-]+$/);
     await page.getByTestId('sign-webhooks-secret-dismiss').click();
     await expect(page.getByTestId('sign-webhooks-list')).toContainText('https://example.com/ludy-esign-webhook');
     await expect(page.getByTestId('sign-webhooks-count-badge')).toContainText('1 / 20 địa chỉ');
@@ -371,6 +375,7 @@ test.describe('eSign Slices 2-5 E2E', () => {
     }).toPass({ timeout: 60_000, intervals: [2000, 3000] });
 
     // Run deterministic SME Playbook check with zero LLM dependency.
+    await page.getByTestId('sign-detail-tab-audit').click();
     const envPlaybookCard = page.getByTestId('envelope-playbook-card');
     await expect(envPlaybookCard).toBeVisible();
     await page.getByTestId('playbook-run-rule-btn').click();
@@ -407,6 +412,7 @@ test.describe('eSign Slices 2-5 E2E', () => {
     );
 
     // 3. Add link-based signer, place signature + KYC attachment fields, and send envelope.
+    await page.getByTestId('sign-detail-tab-documents').click();
     const signerName = 'Nguyen Van An';
     const addSignerForm = page.getByTestId('add-signer-form');
     await addSignerForm.locator('#signer-name').fill(signerName);
@@ -430,7 +436,7 @@ test.describe('eSign Slices 2-5 E2E', () => {
 
     const zaloLinksCard = page.getByTestId('minted-zalo-links-card');
     await expect(zaloLinksCard).toBeVisible({ timeout: 15_000 });
-    const zaloLinkInput = zaloLinksCard.locator('[data-testid^="zalo-link-input-"]').first();
+    const zaloLinkInput = zaloLinksCard.locator('[data-slot="copy-field"] input').first();
     const prevUrl = await zaloLinkInput.inputValue();
 
     const mintResp = page.waitForResponse(
@@ -494,6 +500,7 @@ test.describe('eSign Slices 2-5 E2E', () => {
 
     // 5. Inspect KYC attachment on envelope detail: deterministic check, preview, and manual match.
     await page.reload();
+    await page.getByTestId('sign-detail-tab-audit').click();
     const kycCard = page.getByTestId('sign-kyc-card');
     await expect(kycCard).toBeVisible({ timeout: 30_000 });
 
@@ -518,6 +525,7 @@ test.describe('eSign Slices 2-5 E2E', () => {
 
     // Wait for background SHA-256 sealing before hitting /api/v1/sign/envelopes/:id/sealed.
     await expect(page.getByText('Đã niêm phong SHA-256')).toBeVisible({ timeout: 60_000 });
+    await page.getByTestId('sign-detail-tab-audit').click();
     const evidenceCard = page.getByTestId('sign-evidence-card');
     await expect(evidenceCard).toBeVisible();
     await expect(evidenceCard).toContainText('SHA-256 bản niêm phong', { timeout: 20_000 });
@@ -582,6 +590,7 @@ test.describe('eSign Slices 2-5 E2E', () => {
 
       // Revoke the API key in Settings and verify immediate 401 rejection.
       await page.goto(`${baseURL}/o/${slug}/sign/settings`);
+      await page.getByTestId('sign-settings-tab-api-keys').click();
       await expect(page.getByTestId('sign-api-keys-section')).toBeVisible({ timeout: 20_000 });
       await page.locator('[data-testid^="sign-api-key-revoke-btn-"]').first().click();
       await page

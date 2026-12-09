@@ -92,6 +92,7 @@ test('Slice 19: sender places pricing_table linked to dynamic VietQR deposit and
     slug = await createOrg(page, 'E2E eSign S19');
 
     await page.goto(`/o/${slug}/sign/settings`);
+    await page.getByTestId('sign-settings-tab-deposit').click();
     const depositProfileForm = page.getByTestId('sign-deposit-profile-form');
     await expect(depositProfileForm).toBeVisible({ timeout: 30_000 });
     await depositProfileForm.getByTestId('hr-bank-select').selectOption('VCB');
@@ -152,6 +153,7 @@ test('Slice 19: sender places pricing_table linked to dynamic VietQR deposit and
     await expect(page.getByTestId('sign-save-fields-btn')).toBeDisabled();
 
     // Bind 30% dynamic VietQR deposit to bang_gia
+    await page.getByTestId('sign-detail-tab-actions').click();
     await page.getByTestId('sign-deposit-enable-btn').click();
     await expect(page.getByTestId('sign-envelope-deposit-form')).toBeVisible();
     await page.getByTestId('sign-deposit-mode-formula').click();
@@ -173,7 +175,7 @@ test('Slice 19: sender places pricing_table linked to dynamic VietQR deposit and
     await confirmDialog.getByRole('button', { name: 'Gửi yêu cầu ký' }).click();
     expect((await sendPromise).status()).toBe(200);
 
-    const linkInput = page.locator('[data-testid^="zalo-link-input-"]').first();
+    const linkInput = page.getByTestId('minted-zalo-links-card').locator('[data-slot="copy-field"] input').first();
     await expect(linkInput).toBeVisible({ timeout: 20_000 });
     signingUrl = await linkInput.inputValue();
     expect(signingUrl).toContain('/-/sign#');

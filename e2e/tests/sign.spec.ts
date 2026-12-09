@@ -164,7 +164,7 @@ test('eSign workflow: upload, manual field placement, mobile 375px sequential si
   const signer1Url = await test.step('mint Zalo link for Signer 1 and verify fragment-only URL', async () => {
     const firstRow = page.locator('[data-testid^="signer-row-"]').first();
     const linkCard = page.getByTestId('minted-zalo-links-card');
-    const urlInput = linkCard.locator('[data-testid^="zalo-link-input-"]').first();
+    const urlInput = linkCard.locator('[data-slot="copy-field"] input').first();
     const prevUrl = (await urlInput.count()) > 0 ? await urlInput.inputValue() : '';
     const createLinkResponse = page.waitForResponse(
       (res) => res.url().includes('/api/rpc/sign/signer/create_link') && res.request().method() === 'POST',
@@ -276,6 +276,7 @@ test('eSign workflow: upload, manual field placement, mobile 375px sequential si
       )
       .toBe(true);
 
+    await page.getByTestId('sign-detail-tab-audit').click();
     const evidenceCard = page.getByTestId('sign-evidence-card');
     await expect(evidenceCard).toBeVisible();
     const evidenceText = (await evidenceCard.textContent()) ?? '';

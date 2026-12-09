@@ -77,7 +77,7 @@ import { VyInviteComposer } from '../components/sign/vy-invite-composer.tsx';
 import { VersionDiffDialog } from '../components/sign/version-diff-dialog.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { EntityHeaderBar } from '../components/entity-header-bar.tsx';
-import { ErrorText, isEmailAddress, ListSkeleton, ScreenTitle } from '../components/ui.tsx';
+import { Empty, ErrorText, isEmailAddress, ListSkeleton, ScreenTitle } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { AiActionButton } from '../components/ai-action-button.tsx';
@@ -603,6 +603,10 @@ export function SignEnvelopeDetailPage() {
   const [inPersonSignerId, setInPersonSignerId] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<'documents' | 'actions' | 'audit' | 'obligations'>('documents');
   const [counterQrSignerId, setCounterQrSignerId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDetailTab('documents');
+  }, [id]);
   const kycSectionRef = useRef<HTMLDivElement | null>(null);
   const [inPersonSession, setInPersonSession] = useState<{
     signerId: string;
@@ -3703,6 +3707,8 @@ export function SignEnvelopeDetailPage() {
                 onOpenFollowup={canCreateFollowup ? () => setFollowupOpen(true) : undefined}
               />
             </DetailSidebarSection>
+          ) : !envelope.parentEnvelopeId ? (
+            <Empty title={t('detailSections.obligations')} compact />
           ) : null}
 
           <EnvelopeLineageCard

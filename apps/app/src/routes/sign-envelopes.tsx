@@ -774,6 +774,7 @@ function renderRecipientInitialsCell(
           {visible.map((r, idx) => (
             <span
               key={`${r.displayName}-${idx}`}
+              role="img"
               aria-label={formatRecipientAvatarTitle(r, formatViewedTooltip)}
               data-status={r.status}
               className={cn(

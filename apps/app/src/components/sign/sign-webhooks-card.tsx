@@ -174,7 +174,7 @@ export function SignWebhooksView({
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
                   <CopyField
                     value={revealedSecret.secret}
-                    label={t('copySecretButton')}
+                    label={revealedSecret.hint}
                     copyLabel={t('copySecretButton')}
                     copiedLabel={t('secretCopiedToast')}
                     onCopied={() => toast(t('secretCopiedToast'))}

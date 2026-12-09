@@ -104,6 +104,7 @@ test('eSign Slice 11B-b: org default expiry, Extend Deadline, Zalo OA remind+Vy 
 
   await test.step('configure org default expiry days and Zalo OA toggle, persist across reload, and reset', async () => {
     await page.goto(`/o/${slug}/sign/settings`);
+    await page.getByTestId('sign-settings-tab-reminders').click();
     await expect(page.getByTestId('sign-reminder-settings-card')).toBeVisible({ timeout: 20_000 });
 
     await page.getByTestId('sign-reminder-expiry-preset-14').click();
@@ -117,6 +118,7 @@ test('eSign Slice 11B-b: org default expiry, Extend Deadline, Zalo OA remind+Vy 
     expect((await savePromise).status()).toBe(200);
 
     await page.reload();
+    await page.getByTestId('sign-settings-tab-reminders').click();
     await expect(page.getByTestId('sign-reminder-default-expiry-input')).toHaveValue('14');
     await expect(page.getByTestId('sign-reminder-zalo-enabled-checkbox')).not.toBeChecked();
 
@@ -272,6 +274,7 @@ test('eSign Slice 11B-b: org default expiry, Extend Deadline, Zalo OA remind+Vy 
     const mobilePage = await mobileCtx.newPage();
     try {
       await mobilePage.goto(`/o/${slug}/sign/settings`);
+      await mobilePage.getByTestId('sign-settings-tab-reminders').click();
       await expect(mobilePage.getByTestId('sign-reminder-settings-card')).toBeVisible({ timeout: 20_000 });
       await assertMinTouchHeight(mobilePage.getByTestId('sign-reminder-expiry-preset-7'));
       await assertMinTouchHeight(mobilePage.getByTestId('sign-reminder-save-btn'));
@@ -280,6 +283,7 @@ test('eSign Slice 11B-b: org default expiry, Extend Deadline, Zalo OA remind+Vy 
       await mobilePage.goto(envelopeUrl);
       await expect(mobilePage.getByTestId('sign-extend-expiry-open-btn')).toBeVisible({ timeout: 20_000 });
       await assertMinTouchHeight(mobilePage.getByTestId('sign-extend-expiry-open-btn'));
+      await mobilePage.getByTestId('sign-detail-tab-actions').click();
       await assertMinTouchHeight(mobilePage.getByTestId('env-cadence-extend-expiry-btn'));
       await assertNoHorizontalOverflow(mobilePage);
 
