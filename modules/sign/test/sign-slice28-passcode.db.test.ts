@@ -160,13 +160,6 @@ suite('eSign Slice 28 signer passcode / access PIN on PostgreSQL 17 (#7839)', ()
     const b = await createOrg(runtime, asUser(ownerB), 'Org B S28');
     orgA = a.orgId;
     orgB = b.orgId;
-
-    for (const [orgId, userId] of [
-      [orgA, ownerA],
-      [orgB, ownerB],
-    ] as const) {
-      await runtime.execute('kernel.org.app.enable', { appId: 'sign' }, { actor: asUser(userId), orgId });
-    }
   }, 120_000);
 
   afterAll(async () => {
@@ -254,7 +247,7 @@ suite('eSign Slice 28 signer passcode / access PIN on PostgreSQL 17 (#7839)', ()
 
     const commentBefore = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ c: Record<string, unknown> }>`
-        SELECT ludy_sign.public_add_comment(${env.tokenHash}, 1, NULL, NULL, 'hello', NULL, 'TestUA') AS c
+        SELECT ludy_sign.public_add_comment(${env.tokenHash}, 1, NULL::integer, NULL::text, 'hello', NULL::text, 'TestUA') AS c
       `.execute(db);
       return rows[0]?.c ?? null;
     });
@@ -337,7 +330,7 @@ suite('eSign Slice 28 signer passcode / access PIN on PostgreSQL 17 (#7839)', ()
     // Cross-tenant isolation: Org B cannot read Org A's envelope
     await expect(
       runtime.query('sign.envelope.get', { envelopeId: env.envelopeId }, { actor: asUser(ownerB), orgId: orgB }),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ code: 'SIGN_ENVELOPE_NOT_FOUND' });
 
     // signer_guard() blocks tenant user from tampering with passcode_verified_at or passcode_hash after send
     const client = await appPool!.connect();
@@ -349,7 +342,7 @@ suite('eSign Slice 28 signer passcode / access PIN on PostgreSQL 17 (#7839)', ()
           `UPDATE ludy_sign.signer SET passcode_verified_at = now() WHERE org_id = $1 AND id = $2`,
           [orgA, env.signerId],
         ),
-      ).rejects.toThrow(/SIGNER_SYSTEM_ONLY/);
+      ).rejects.toMatchObject({ code: '42501', message: 'SIGNER_SYSTEM_ONLY' });
       await client.query('ROLLBACK');
     } finally {
       client.release();
