@@ -120,6 +120,9 @@ function throwSqlDomainError(row: SqlErrorPayload): never {
   if (row.code === 'SIGN_OTP_EMAIL_MISMATCH') {
     throw new DomainError('SIGN_OTP_EMAIL_MISMATCH', status, message);
   }
+  if (row.code === 'SIGN_INVALID_FIELD_VALUE') {
+    throw new DomainError('SIGN_INVALID_FIELD_VALUE', status, message);
+  }
   throw new DomainError(row.code ?? 'VALIDATION', status, message);
 }
 

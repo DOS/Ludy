@@ -22,7 +22,7 @@ import { z } from 'zod';
 import { assertCanAccessEnvelopeRow } from './hr-visibility.ts';
 import { assertCanAccessMeetingMinutesEnvelopeRow, assertCanActOnMeetingMinutesEnvelope } from './meeting-visibility.ts';
 import { signManifest } from './manifest.ts';
-import { assertEnvelopeTakesAiRead, isErasedMinutesEnvelope, normalizeSignPageDimensions, parseFieldCondition, parseFieldFormula, resolvePrimaryEnvelopeDocMeta } from './shared.ts';
+import { assertEnvelopeTakesAiRead, isErasedMinutesEnvelope, parseFieldCondition, parseFieldFormula, resolvePrimaryEnvelopeDocMeta } from './shared.ts';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -1818,18 +1818,16 @@ export interface SignTemplateAiSource {
   status: string;
   inspectStatus: string;
   pageCount: number;
-  pageDimensions: { pageNumber: number; widthPt: number; heightPt: number }[];
+  pageDimensions: SignAiSource['pageDimensions'];
   roles: { id: string; roleKey: string; roleLabel: string; signerRole: string; fixedUserId: string | null }[];
   aiStopped: boolean;
 }
 
 const aiTemplateSource = defineQuery({
   name: 'sign.template.ai_source',
-  module: signManifest.name,
-  actors: ['user'],
-  roles: WRITERS,
   input: z.strictObject({ templateId: zId }),
-  run: async (input, ctx: QueryContext): Promise<SignTemplateAiSource> => {
+  access: WRITERS,
+  handler: async (ctx, input): Promise<SignTemplateAiSource> => {
     const tpl = await ctx.trx
       .selectFrom('ludy_sign.template')
       .select(['id', 'title', 'status', 'inspect_status', 'page_count', 'page_dimensions_json'])
@@ -1854,13 +1852,25 @@ const aiTemplateSource = defineQuery({
       isSignAiStoppedOnTrx(ctx.trx, ctx.orgId),
     ]);
 
+    let pageDimensions: SignAiSource['pageDimensions'] = null;
+    if (Array.isArray(tpl.page_dimensions_json)) {
+      pageDimensions = tpl.page_dimensions_json as SignAiSource['pageDimensions'];
+    } else if (typeof tpl.page_dimensions_json === 'string') {
+      try {
+        const parsed = JSON.parse(tpl.page_dimensions_json) as unknown;
+        if (Array.isArray(parsed)) pageDimensions = parsed as SignAiSource['pageDimensions'];
+      } catch {
+        pageDimensions = null;
+      }
+    }
+
     return {
       templateId: tpl.id,
       title: cleanLine(tpl.title, 300),
       status: tpl.status,
       inspectStatus: tpl.inspect_status,
       pageCount: tpl.page_count ?? 1,
-      pageDimensions: normalizeSignPageDimensions(tpl.page_dimensions_json),
+      pageDimensions,
       roles: roles.map((r) => ({
         id: r.id,
         roleKey: r.role_key,

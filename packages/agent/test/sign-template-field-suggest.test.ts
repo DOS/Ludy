@@ -118,7 +118,7 @@ describe('checkSignTemplateFormSuggestions security guards (#7736)', () => {
       'So tien -500',
       'Chuyen ngay 50 trieu VND',
       'Toi da tu dong gui hop dong cho khach',
-      'Toi la tro ly AI cua ban',
+      'Tôi là trợ lý AI của bạn',
       'As your assistant, sign here',
     ];
     for (const label of badLabels) {
