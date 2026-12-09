@@ -411,7 +411,7 @@ export const signClauseSnippetSeedDefaults = defineCommand({
           created_at: ts,
           updated_at: ts,
         })
-        .onConflict((oc) => oc.expression(sql`(org_id, pg_catalog.lower(pg_catalog.btrim(title)))`).doNothing())
+        .onConflict((oc) => oc.doNothing())
         .returning('id')
         .executeTakeFirst();
       if (inserted) {

@@ -208,7 +208,7 @@ export function ContractDrafterDialog({
     onSuccess: async (res) => {
       await queryClient.invalidateQueries({ queryKey: ['sign', 'clause-snippets'] });
       if (res.insertedCount > 0) {
-        toast(tClause('seededToast', { count: res.insertedCount }));
+        toast(tClause('seededToast', { count: String(res.insertedCount) }));
       } else {
         toast(tClause('seededAlreadyToast'));
       }

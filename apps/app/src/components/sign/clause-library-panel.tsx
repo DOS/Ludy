@@ -95,7 +95,7 @@ export function ClauseLibraryPanel({ orgSlug, canWrite }: ClauseLibraryPanelProp
     onSuccess: async (res) => {
       await invalidateSnippets();
       if (res.insertedCount > 0) {
-        toast(t('seededToast', { count: res.insertedCount }));
+        toast(t('seededToast', { count: String(res.insertedCount) }));
       } else {
         toast(t('seededAlreadyToast'));
       }

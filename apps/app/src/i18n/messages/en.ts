@@ -33041,7 +33041,7 @@ export const en = {
     },
     clauseLibrary: {
       sectionTitle: 'Clause library',
-      sectionSubtitle: 'Reusable SME contract clauses ready to insert into any drafted contract, even with AI off.',
+      sectionSubtitle: 'Reusable SME contract clauses ready to add to any drafted contract, even with AI off.',
       pickerTitle: 'Clause library',
       pickerEmpty: 'No saved clauses yet. Seed 6 Vietnamese SME starter clauses to insert in one click.',
       pickerInsertButton: 'Insert',
