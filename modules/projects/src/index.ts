@@ -44,6 +44,7 @@ import {
   projectTaskSetMetadata,
 } from './labels.ts';
 import {
+  projectCommsAiDigestSource,
   projectCommsChannelCreate,
   projectCommsChannelList,
   projectCommsChannelUpdate,
@@ -59,6 +60,7 @@ import {
   projectCommsThreadList,
   projectCommsThreadMarkRead,
   projectCommsThreadUpdate,
+  type ProjectCommsAiDigestSource,
 } from './comms.ts';
 import {
   projectSavedViewCommands,
@@ -487,6 +489,8 @@ export {
   projectTaskSetCustomField,
   type ProjectCustomFieldAiFillSource,
   type ProjectCustomFieldAiSchemaSource,
+  projectCommsAiDigestSource,
+  type ProjectCommsAiDigestSource,
   projectCommsChannelCreate,
   projectCommsChannelList,
   projectCommsChannelUpdate,

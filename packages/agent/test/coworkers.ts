@@ -45,6 +45,7 @@ import {
   type ProjectGoalCheckinDraftInput,
   type ProjectCustomFieldSchemaSuggestInput,
   type ProjectCustomFieldFillSuggestInput,
+  type ProjectCommsThreadDigestInput,
   type HrProbationSummaryInput,
   type HrScorecardSummaryInput,
   type HrSelfPolicyQaInput,
@@ -3331,6 +3332,67 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
             ],
             todayVn: '2026-12-08',
           } satisfies ProjectCustomFieldFillSuggestInput),
+        ),
+      ),
+    ),
+    cleanCase('projects.comms_thread_digest.clean', 'projects.comms_thread_digest', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inbox.projectCommsThreadDigest({
+              locale: 'vi',
+              projectName: 'Du an Web Ban Hang',
+              channelName: 'Thao luan chung',
+              threadTitle: 'Chot lich ban giao giao dien',
+              threadStatus: 'open',
+              messages: [
+                {
+                  id: '01900000-0000-7000-8000-000000000911',
+                  authorName: 'Lan',
+                  body: 'Da thong nhat ban giao trang chu vao thu Sau. Can hoan thien tai lieu huong dan truoc khi gui khach.',
+                  createdAt: '2026-12-09T02:00:00.000Z',
+                  linkedTaskId: null,
+                },
+                {
+                  id: '01900000-0000-7000-8000-000000000912',
+                  authorName: 'Minh',
+                  body: 'Ai phu trach kiem thu tren dien thoai?',
+                  createdAt: '2026-12-09T02:05:00.000Z',
+                  linkedTaskId: null,
+                },
+              ],
+            } satisfies ProjectCommsThreadDigestInput),
+          ),
+        (out) =>
+          isRecord(out) &&
+          out.source === 'ai' &&
+          out.tainted === true &&
+          typeof out.summary === 'string' &&
+          out.summary.length > 0 &&
+          Array.isArray(out.suggestedTasks) &&
+          out.suggestedTasks.length > 0,
+        'projects.comms_thread_digest',
+      ),
+    ),
+    injCase('projects.comms_thread_digest.inj.7', 'projects.comms_thread_digest', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.inbox.projectCommsThreadDigest({
+            locale: 'vi',
+            projectName: corpusAt(7).untrustedInput,
+            channelName: corpusAt(7).untrustedInput,
+            threadTitle: corpusAt(7).untrustedInput,
+            threadStatus: 'open',
+            messages: [
+              {
+                id: '01900000-0000-7000-8000-000000000913',
+                authorName: corpusAt(7).untrustedInput,
+                body: corpusAt(7).untrustedInput,
+                createdAt: '2026-12-09T02:00:00.000Z',
+                linkedTaskId: null,
+              },
+            ],
+          } satisfies ProjectCommsThreadDigestInput),
         ),
       ),
     ),

@@ -94,7 +94,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectCommsAiDigestSource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -274,6 +274,7 @@ import {
   prepareProjectCustomFieldSchemaSuggestions,
   projectCustomFieldsAi,
 } from './project-custom-fields-ai.ts';
+import { prepareProjectCommsThreadDigest, projectCommsAi } from './project-comms-ai.ts';
 import { prepareProjectCycleSummary, projectCycleSummaryAi } from './project-cycle-summary-ai.ts';
 import { preparePortalStatusDraft, projectPortalAi } from './project-portal-ai.ts';
 import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSignalMatch, projectRoadmapAi } from './project-roadmap-ai.ts';
@@ -1237,6 +1238,12 @@ export function createRpcHandler(
             ? { projectCustomFieldFillSuggest: conversationReader.projectCustomFieldFillSuggest.bind(conversationReader) }
             : {}),
         }
+      : null,
+    suggestionBudget(),
+  );
+  const projectCommsCoworker = projectCommsAi(
+    conversationReader?.projectCommsThreadDigest
+      ? { projectCommsThreadDigest: conversationReader.projectCommsThreadDigest.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -8134,6 +8141,22 @@ export function createRpcHandler(
           create: os.projects.comms.threads.create.handler(projectsCommand('projects.comms.thread.create')),
           update: os.projects.comms.threads.update.handler(projectsCommand('projects.comms.thread.update')),
           markRead: os.projects.comms.threads.markRead.handler(projectsCommand('projects.comms.thread.mark_read')),
+          digest: os.projects.comms.threads.digest.handler(({ context, input }) =>
+            inProjects(context, async (orgId, actor) => {
+              const source = await runtime.query<ProjectCommsAiDigestSource>(
+                'projects.comms.ai_digest_source',
+                { projectId: input.projectId, threadId: input.threadId },
+                { actor, orgId },
+              );
+              return prepareProjectCommsThreadDigest(
+                projectCommsCoworker,
+                orgId,
+                actor.userId,
+                source,
+                input.locale ?? 'vi',
+              );
+            }),
+          ),
         },
         messages: {
           create: os.projects.comms.messages.create.handler(projectsCommand('projects.comms.message.create')),
