@@ -616,7 +616,7 @@ export function ProjectGithubSettingsDialog({
                         setBitbucketWorkspaceError(null);
                       }}
                     >
-                      <TabsList aria-label={t('providerSelectorLabel')}>
+                      <TabsList aria-label={t('providerSelectorLabel')} className="max-w-full flex-wrap">
                         <TabsTrigger value="github" className="min-h-11 px-3 sm:min-h-9" data-testid="git-provider-tab-github">
                           GitHub
                         </TabsTrigger>
@@ -635,7 +635,7 @@ export function ProjectGithubSettingsDialog({
                 {providerTab === 'github' && (
                   <div className="space-y-3">
                     <Tabs value={authTab} onValueChange={(v) => setAuthTab(v as 'app' | 'pat')}>
-                      <TabsList>
+                      <TabsList className="max-w-full flex-wrap">
                         <TabsTrigger value="app" className="min-h-11 px-3 sm:min-h-9" data-testid="github-tab-app">
                           {t('connectAppTab')}
                         </TabsTrigger>
@@ -1066,8 +1066,8 @@ export function ProjectGithubSettingsDialog({
                           className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/20 px-2.5 py-1.5 text-xs"
                           data-testid="github-bound-repo-item"
                         >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex min-w-0 items-center gap-1.5">
                               <Badge variant="outline" className="h-5 shrink-0 px-1.5 text-xs">
                                 {gitProviderDisplayName(repo.provider)}
                               </Badge>
