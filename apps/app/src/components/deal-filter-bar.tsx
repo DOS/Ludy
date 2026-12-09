@@ -9,6 +9,7 @@ import { useTranslations } from 'use-intl';
 import type { PipelineStage, SavedViewSort } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -110,12 +111,20 @@ export function DealFilterBar({
     );
   };
   return (
-    <>
-      <div className="mb-4 flex flex-wrap items-center gap-2" role="search" aria-label={t('filters.label')}>
-        {leading}
-        <div className="min-w-44 flex-1 sm:max-w-xs">
-          <Input id="deal-search" type="search" aria-label={t('filters.search')} placeholder={t('filters.searchPlaceholder')} maxLength={100} value={bar.search} onChange={(e) => setBar({ ...bar, search: e.target.value })} />
-        </div>
+    <FilterBar
+      className="mb-4"
+      role="search"
+      aria-label={t('filters.label')}
+      search={
+        <>
+          {leading}
+          <div className="min-w-44 flex-1 sm:max-w-xs">
+            <Input id="deal-search" type="search" aria-label={t('filters.search')} placeholder={t('filters.searchPlaceholder')} maxLength={100} value={bar.search} onChange={(e) => setBar({ ...bar, search: e.target.value })} />
+          </div>
+        </>
+      }
+      filters={
+        <>
         <Popover>
           <PopoverTrigger
             data-testid="deal-filter-button"
@@ -235,16 +244,19 @@ export function DealFilterBar({
             {t('filters.clear')}
           </Button>
         )}
-        {extra}
-      </div>
-      <ConditionChips
-        scope="deal"
-        rest={bar.rest}
-        onChange={(rest) => setBar({ ...bar, rest })}
-        names={chipNames}
-        listLabel={t('filters.other')}
-        removeLabel={(condition) => t('filters.remove', { condition })}
-      />
-    </>
+        </>
+      }
+      actions={extra}
+      activeChips={
+        <ConditionChips
+          scope="deal"
+          rest={bar.rest}
+          onChange={(rest) => setBar({ ...bar, rest })}
+          names={chipNames}
+          listLabel={t('filters.other')}
+          removeLabel={(condition) => t('filters.remove', { condition })}
+        />
+      }
+    />
   );
 }

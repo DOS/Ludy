@@ -8,10 +8,10 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { hashtagSuggestions, hashtagsOf, REPOST_HOURS_MAX, REPOST_PROVIDERS, AUTO_REPLY_LIKES_MAX, AUTO_REPLY_RULES, COMMENT_RULES, THREAD_PARTS_MAX, THREAD_RULES, threadPartsOf, COVER_RULES, GBP_CTAS, GBP_LANGUAGES, GBP_TOPICS, gbpOf, POLL_RULES, POST_TYPE_RULES, TOPIC_TAG_RULES, coverKind, coverOf, isProvider, pollDurationOf, pollFlagOf, pollOptionsOf, pollQuestionOf, postTypeOf, REMOVE_READY, sentLink, topicTagOf, utmOf, type Cover, type CoverKind, type Issue, YOUTUBE_CATEGORIES, YOUTUBE_DEFAULT_CATEGORY, YOUTUBE_TAGS_MAX, youtubeTagsLength, YOUTUBE_PLAYLISTS_MAX, youtubePlaylistIdFrom, youtubePlaylistsOf, SENT_TO_APP, TIKTOK_NO_POST_ID, tiktokModeOf, tiktokDisclosureOf, type TikTokDisclosure, TIKTOK_PRIVACY_LEVELS, tiktokCreatorOf, type TikTokInteraction, type TikTokPrivacyLevel, removeAtFit, removeAtOf, WORDPRESS_CATEGORIES_MAX, WORDPRESS_EXCERPT_MAX, WORDPRESS_STATUSES, WORDPRESS_TAGS_MAX, WORDPRESS_DRAFT, WORDPRESS_PENDING, TELEGRAM_PIN_SCOPE, telegramOptionsOf, localTime, REPLY_SETTINGS, replySettingOf, linkedinVisibilities, telegramButtonsOf, TELEGRAM_BUTTON_ROWS_MAX, TELEGRAM_BUTTONS_PER_ROW_MAX, TELEGRAM_BUTTON_TEXT_MAX, isButtonUrl, countText, type TelegramButton, IG_REEL_FEEDS, IG_TRIAL_GRADUATIONS, instagramReelOf, isInstagramReel, variantTexts, wordsForChannel, wordsForChannels, DISCORD_TAGS_MAX, DISCORD_THREAD_NAME_MAX, discordOptionsOf, discordThreadName, isDiscordId, BLUESKY_REPLY_RULES, blueskyQuotesOff, blueskyRepliesOf, type BlueskyReplyRule, DOCUMENT_PROVIDERS, DOCUMENT_TITLE_MAX, documentTitleOf, mediaKindOf, pinterestSectionOf, DUPLICATE_CONTENT, POSSIBLE_DUPLICATE, duplicateText, type DuplicateOf, prefillUtm, signatureText, withChannelSignature, withSignature, editRefusal } from '@ludy/mod-social/contract';
@@ -58,7 +58,7 @@ import { AdvancedOptions } from '../components/social-advanced-options.tsx';
 import { postStatus } from '../lib/social-post-status.ts';
 import { ProofreadProposal } from '../components/social-proofread.tsx';
 import { TextVariationsCard } from '../components/social-text-variations.tsx';
-import { ErrorText, Notice, PageHeader, Spinner } from '../components/ui.tsx';
+import { ErrorText, Notice, PageCanvas, PageHeader, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
@@ -121,28 +121,13 @@ const canonical = (value: unknown): string =>
   JSON.stringify(value, (_key, v: unknown) => (v !== null && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0))) : v));
 const sameSettings = (a: Record<string, unknown> | null | undefined, b: Record<string, unknown> | null | undefined) => canonical(a ?? {}) === canonical(b ?? {});
 
-// Compact on-demand help popover for field hints (Audit Wave 1C, #7772): keeps inline prose scannable while preserving every rule and disclosure.
+// Compact on-demand help popover for field hints (Audit Wave 1C, #7772): delegates to @ludy/ui InfoPopover.
 function HintPopover({ text, className }: { text: string; className?: string }) {
   const t = useTranslations('social');
   return (
-    <Popover>
-      <PopoverTrigger
-        render={
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label={t('hintTrigger')}
-            className={cn('size-6 rounded-full text-xs text-muted-foreground max-md:min-h-11 max-md:min-w-11', className)}
-          />
-        }
-      >
-        ?
-      </PopoverTrigger>
-      <PopoverContent align="start">
-        <p className="text-xs text-muted-foreground">{text}</p>
-      </PopoverContent>
-    </Popover>
+    <InfoPopover label={t('hintTrigger')} align="start" className={className}>
+      {text}
+    </InfoPopover>
   );
 }
 
@@ -2893,6 +2878,7 @@ export function SocialComposePage() {
   return (
     <MediaReplace.Provider value={fixEverywhere}>
     <LeavePageDialog blocker={leave} />
+    <PageCanvas>
     <div onKeyDown={onKey}>
       <PageHeader
         title={t('composeTitle')}
@@ -3158,6 +3144,7 @@ export function SocialComposePage() {
         </div>
       </div>
     </div>
+    </PageCanvas>
     </MediaReplace.Provider>
   );
 }
@@ -4328,6 +4315,7 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
   return (
     <MediaReplace.Provider value={fixEverywhere}>
     <LeavePageDialog blocker={leave} />
+    <PageCanvas>
     <div onKeyDown={onKey}>
       <p role="status" className="sr-only" data-testid="review-arrival">
         {arrival}
@@ -4681,6 +4669,7 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
         />
       </div>
     </div>
+    </PageCanvas>
     </MediaReplace.Provider>
   );
 }

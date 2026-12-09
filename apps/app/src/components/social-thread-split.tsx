@@ -7,6 +7,7 @@ import { useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { cn } from '@ludy/ui/lib/utils';
 import { THREAD_PARTS_MAX, THREAD_SPLIT_PROVIDERS, firstCommentOf, isProvider, joinThread, splitThread, threadPartsOf, type ThreadSplit } from '@ludy/mod-social/contract';
 
@@ -96,21 +97,20 @@ export function ThreadSplitField({
         <Checkbox checked={numbered} onCheckedChange={(checked) => setNumbered(checked === true)} />
         {t('numbered')}
       </label>
-      <details open className="space-y-1">
-        <summary className="cursor-pointer text-xs font-medium text-foreground">{t('preview')}</summary>
-        <ol className="space-y-1.5 pt-1">
+      <DisclosureCard defaultOpen title={t('preview')}>
+        <ol className="space-y-1.5">
           {split.sent.map((text, i) => {
             const max = (i === 0 ? split.limits.first : split.limits.part) ?? 0;
             const used = split.counts[i] ?? 0;
             return (
               <li key={i} className="rounded border bg-muted/40 p-2">
-                <div className={cn('font-mono text-[11px] tabular-nums', used > max ? 'text-destructive' : 'text-subtle-foreground')}>{t('part', { n: i + 1, used, max })}</div>
+                <div className={cn('font-mono text-xs tabular-nums', used > max ? 'text-destructive' : 'text-subtle-foreground')}>{t('part', { n: i + 1, used, max })}</div>
                 <p className="whitespace-pre-wrap break-words text-xs text-foreground">{text}</p>
               </li>
             );
           })}
         </ol>
-      </details>
+      </DisclosureCard>
       {split.leftover !== '' && <p className="text-xs text-destructive">{t('leftover', { max: maxPosts, count: split.leftoverCount })}</p>}
       {firstCommentOf(value.settings) !== null && <p className="text-xs text-warning">{t('comment')}</p>}
       <Button

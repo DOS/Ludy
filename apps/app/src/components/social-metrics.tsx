@@ -7,6 +7,8 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { StatStrip } from '@ludy/ui/components/stat-card';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { bestTimes, engagementRateOfBases, type PublishedSample } from '@ludy/mod-social/contract';
 import { Empty, ErrorText, Spinner } from './ui.tsx';
 import { AccountGrowth, ChangeChip, ChannelTotals, EngagementRateCard, TopPosts } from './social-growth.tsx';
@@ -99,7 +101,7 @@ export function SocialMetrics({ slug, names, labelId, action }: { slug: string; 
         <Empty title={t('empty.metrics')} hint={t('metricsHint')} action={action} />
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <StatStrip columns={4}>
             {totals.data && (
               <Card className="block p-4">
                 <p className="text-xs text-subtle-foreground">{t('growth.posts')}</p>
@@ -123,7 +125,7 @@ export function SocialMetrics({ slug, names, labelId, action }: { slug: string; 
                 {previous && <ChangeChip current={clicks} previous={previous.clicks} against={against} withPrevious className="mt-1" />}
               </Card>
             )}
-          </div>
+          </StatStrip>
           {totals.data && <StoryTotals metrics={totals.data.metrics} />}
           {totals.data && totals.data.channels.length > 0 && <ChannelTotals current={totals.data.channels} previous={previous?.channels ?? []} days={days} names={names} />}
           {data.length >= 500 && <p className="text-xs text-subtle-foreground">{t(totals.data ? 'metricsCapped' : 'metricsCappedPartial')}</p>}
@@ -131,27 +133,27 @@ export function SocialMetrics({ slug, names, labelId, action }: { slug: string; 
           <WhatWorks slug={slug} days={days} labelId={labelId} names={names} />
           <TopPosts rows={data} names={names} slug={slug} />
           <div className="overflow-x-auto rounded-xl border">
-            <table className="w-full text-sm">
-              <thead className="bg-muted text-xs text-subtle-foreground">
-                <tr>
-                  <th className="px-3 py-2 text-left font-medium">{t('metricsPost')}</th>
+            <Table>
+              <TableHeader className="bg-muted text-xs text-subtle-foreground">
+                <TableRow>
+                  <TableHead className="text-left font-medium">{t('metricsPost')}</TableHead>
                   {METRIC_COLUMNS.map((m) => (
-                    <th key={m} className="px-3 py-2 text-right font-medium">
+                    <TableHead key={m} className="text-right font-medium">
                       {t(`metric.${m}`)}
-                    </th>
+                    </TableHead>
                   ))}
-                  {hasClicks && <th className="px-3 py-2 text-right font-medium">{t('metricsClicks')}</th>}
-                </tr>
-              </thead>
-              <tbody>
+                  {hasClicks && <TableHead className="text-right font-medium">{t('metricsClicks')}</TableHead>}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {mergePublished(data, extra).map((item) => {
                   const r = item.row;
                   const meta = [providerName(r.provider), names.get(r.connectionId), r.publishedAt ? f.dateTime(r.publishedAt) : null, r.capturedAt ? t('metricsAsOf', { when: f.dateTime(r.capturedAt) }) : t('metricsPending')]
                     .filter(Boolean)
                     .join(' · ');
                   return (
-                    <tr key={item.kind === 'ludy' ? item.row.variantId : `outside-${item.row.id}`} className="border-t">
-                      <td className="max-w-md px-3 py-2">
+                    <TableRow key={item.kind === 'ludy' ? item.row.variantId : `outside-${item.row.id}`}>
+                      <TableCell className="max-w-md">
                         {item.kind === 'ludy' ? (
                           <>
                             <Link to="/o/$slug/social/$id" params={{ slug, id: item.row.postId }} className="line-clamp-1 text-foreground hover:underline">
@@ -163,18 +165,18 @@ export function SocialMetrics({ slug, names, labelId, action }: { slug: string; 
                         ) : (
                           <OutsidePostCell excerpt={item.row.excerpt} url={item.row.url} meta={meta} />
                         )}
-                      </td>
+                      </TableCell>
                       {METRIC_COLUMNS.map((m) => (
-                        <td key={m} className="px-3 py-2 text-right text-foreground tabular-nums">
+                        <TableCell key={m} className="text-right text-foreground tabular-nums">
                           {r.metrics[m] === undefined ? '-' : f.number(r.metrics[m])}
-                        </td>
+                        </TableCell>
                       ))}
-                      {hasClicks && <td className="px-3 py-2 text-right text-foreground tabular-nums">{item.kind === 'ludy' && item.row.clicks !== null ? f.number(item.row.clicks) : '-'}</td>}
-                    </tr>
+                      {hasClicks && <TableCell className="text-right text-foreground tabular-nums">{item.kind === 'ludy' && item.row.clicks !== null ? f.number(item.row.clicks) : '-'}</TableCell>}
+                    </TableRow>
                   );
                 })}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
           </div>
         </>
       )}

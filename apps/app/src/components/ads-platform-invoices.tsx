@@ -6,6 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useId } from 'react';
 import { useTranslations } from 'use-intl';
 import type { AdAccountView, AdInvoiceView } from '@ludy/kernel-contract';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
@@ -85,12 +86,12 @@ export function AdsPlatformInvoices({
                       <span className="ml-2 text-muted-foreground">{t('platformInvoices.noneMonth')}</span>
                     </p>
                   ) : (
-                    <details open>
-                      <summary className="min-h-11 cursor-pointer py-1">
-                        <span className="font-medium">{monthLabel(row.month)}</span>
-                        <span className="ml-2 text-muted-foreground">{t('platformInvoices.summary', { count: items.length })}</span>
-                      </summary>
-                      <ul className="mt-1 space-y-1 border-l pl-4">
+                    <DisclosureCard
+                      defaultOpen
+                      title={monthLabel(row.month)}
+                      summary={t('platformInvoices.summary', { count: items.length })}
+                    >
+                      <ul className="space-y-1 border-l pl-4">
                         {items.map((inv) => (
                           <li key={inv.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                             <span className="font-mono text-xs text-foreground">{inv.externalInvoiceId}</span>
@@ -123,7 +124,7 @@ export function AdsPlatformInvoices({
                           </li>
                         ))}
                       </ul>
-                    </details>
+                    </DisclosureCard>
                   )}
                 </li>
               );

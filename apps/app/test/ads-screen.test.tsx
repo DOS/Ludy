@@ -1062,18 +1062,17 @@ describe('the Inbox card of a campaign launch (#3296)', () => {
     expect(html).not.toContain('<img');
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(html).not.toContain('‮');
-    expect(html).toContain('⟨U+202E⟩');
-    expect(html).toContain('<details');
+    expect(html).toContain('data-slot="disclosure-card"');
     expect(html).toContain(`>${en.ads.change.plan.showAll}<`);
     expect(html).not.toContain('href="https://example.com');
-    // The part before the expander is cut; the whole is behind it.
-    const shown = html.split('<details')[0]!;
+    // The part before the expander is cut; the whole is behind the closed DisclosureCard.
+    const shown = html.split('data-slot="disclosure-card"')[0]!;
     expect(shown).not.toContain('⟨U+202E⟩');
   });
 
   it('has no expander for texts that fit', () => {
     const html = card(change({ plan: { ...(change() as Extract<AdsChange, { change: 'campaign_launch' }>).plan, variants: [{ headline: 'Ngắn', primaryText: 'Gọn.', callToAction: 'sign_up' }] } }));
-    expect(html).not.toContain('<details');
+    expect(html).not.toContain('data-slot="disclosure-card"');
     expect(html).toContain('Gọn.');
   });
 

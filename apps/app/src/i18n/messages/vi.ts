@@ -14598,7 +14598,7 @@ export const vi = {
     },
     templates: {
       title: 'Mẫu email',
-      subtitle: 'Tùy chỉnh mẫu thư giao dịch theo từng vị trí hoặc soạn mẫu chiến dịch tiếp thị. Khi tắt tùy chỉnh hoặc chưa xuất bản, hệ thống dùng mẫu mặc định tích hợp.',
+      subtitle: 'Tùy chỉnh mẫu thư giao dịch hoặc mẫu chiến dịch tiếp thị.',
       newButton: '+ Tạo mẫu',
       createTitle: 'Tạo mẫu email mới',
       kindLabel: 'Loại mẫu',
@@ -14677,7 +14677,7 @@ export const vi = {
     },
     messages: {
       title: 'Nhật ký gửi thư',
-      subtitle: 'Theo dõi trạng thái từng thư đã gửi và tìm kiếm theo địa chỉ (email đầy đủ khớp cả thư đã xóa địa chỉ).',
+      subtitle: 'Theo dõi trạng thái từng thư đã gửi và tìm theo địa chỉ.',
       searchLabel: 'Tìm người nhận',
       searchPlaceholder: 'Nhập email đầy đủ (kể cả đã xóa) hoặc một phần…',
       statusLabel: 'Trạng thái',
@@ -14718,7 +14718,7 @@ export const vi = {
     audiences: {
       newButton: '+ Tạo tệp',
       createTitle: 'Tạo tệp người nhận',
-      subtitle: 'Tạo danh sách liên hệ tĩnh hoặc phân khúc lọc động. Khi gửi, hệ thống tự thu hẹp chỉ giữ người đã đăng ký chủ đề và chưa bị chặn.',
+      subtitle: 'Tạo danh sách tĩnh hoặc phân khúc động cho chiến dịch gửi thư.',
       kindLabel: 'Loại tệp người nhận',
       kinds: {
         list: 'Danh sách tĩnh',
@@ -14808,7 +14808,7 @@ export const vi = {
       editTitle: 'Chỉnh sửa bản nháp chiến dịch',
       createTitle: 'Soạn chiến dịch email tiếp thị',
       newButton: '+ Tạo chiến dịch',
-      subtitle: 'Soạn nội dung, gửi thử cho thành viên nội bộ, trình duyệt trước khi gửi và lên lịch giãn nhịp (tối đa 3 thư tiếp thị mỗi địa chỉ trong 24 giờ).',
+      subtitle: 'Soạn nội dung, gửi thử, trình duyệt và lên lịch gửi chiến dịch.',
       newDraftButton: 'Soạn chiến dịch mới',
       verifiedDomainMissingNotice: 'Chưa có tên miền gửi thư đã xác minh kèm SPF/DKIM và DMARC. Hãy xác minh tên miền ở mục Tên miền gửi thư trước khi lên lịch.',
       nameLabel: 'Tên chiến dịch',

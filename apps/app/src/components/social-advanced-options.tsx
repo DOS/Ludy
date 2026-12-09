@@ -3,7 +3,7 @@
 // repost rule. Closed by default so the settings and the preview come first; open from the start when one is already set,
 // so a rule that is on is never hidden.
 import { useEffect, useState, type ReactNode } from 'react';
-import { cn } from '@ludy/ui/lib/utils';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 
 export function AdvancedOptions({ title, filled, children }: { title: string; filled: boolean; children: ReactNode }) {
   const [open, setOpen] = useState(filled);
@@ -12,14 +12,8 @@ export function AdvancedOptions({ title, filled, children }: { title: string; fi
     if (filled) setOpen(true);
   }, [filled]);
   return (
-    <details open={open} onToggle={(e) => setOpen(e.currentTarget.open)} className="group rounded-lg border px-3" data-testid="advanced-options">
-      <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-2 text-sm font-medium text-foreground select-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-9">
-        <span>{title}</span>
-        <span aria-hidden="true" className={cn('text-muted-foreground transition-transform', open && 'rotate-180')}>
-          ▾
-        </span>
-      </summary>
-      <div className="space-y-3 pb-3">{children}</div>
-    </details>
+    <DisclosureCard title={title} open={open} onOpenChange={setOpen} data-testid="advanced-options">
+      <div className="space-y-3">{children}</div>
+    </DisclosureCard>
   );
 }

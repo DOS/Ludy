@@ -17,6 +17,7 @@ import { type AdAccountView, type AdsSummary, type LegalEntity } from '@ludy/ker
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
@@ -32,7 +33,7 @@ import { AdsManagedSpendCard } from '../components/ads-managed-spend.tsx';
 import { AdsWeeklyNoteCard } from '../components/ads-weekly-note.tsx';
 import { AdsRevokeNotice, AdsWriteCard } from '../components/ads-write.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
-import { CardSkeleton, DataTable, Empty, ErrorText, Field, focusFirstInvalid, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
+import { CardSkeleton, DataTable, Empty, ErrorText, Field, focusFirstInvalid, PageCanvas, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
@@ -305,31 +306,29 @@ function SyncRuns({ account }: { account: AdAccountView }) {
   const [open, setOpen] = useState(false);
   const runs = useQuery({ ...orpc.ads.syncRuns.queryOptions({ input: { adAccountId: account.id } }), enabled: open });
   return (
-    <details onToggle={(e) => setOpen(e.currentTarget.open)} className="text-sm">
-      <summary className="flex min-h-11 cursor-pointer items-center text-link md:min-h-8">{t('runs.title')}</summary>
-      {open &&
-        (runs.error ? (
-          <ErrorText>{errorMessage(runs.error)}</ErrorText>
-        ) : !runs.data ? (
-          <TableSkeleton columns={3} rows={3} />
-        ) : runs.data.length === 0 ? (
-          <p className="text-muted-foreground">{t('runs.empty')}</p>
-        ) : (
-          <ul className="divide-y rounded-lg border">
-            {runs.data.slice(0, 10).map((run) => (
-              <li key={run.id} className="space-y-1 px-3 py-2">
-                <p className="flex flex-wrap items-center gap-2">
-                  <span className="text-foreground">{f.dateTime(run.startedAt)}</span>
-                  <Badge variant={run.status === 'ok' ? 'success' : 'warning'}>{t(`runs.${run.status}`)}</Badge>
-                  {run.windowFrom && run.windowTo && <span className="text-xs text-subtle-foreground">{t('runs.window', { from: f.date(run.windowFrom), to: f.date(run.windowTo) })}</span>}
-                  <span className="text-xs text-subtle-foreground">{t('runs.rows', { count: run.rowsWritten })}</span>
-                </p>
-                {run.errorKind && <p className="text-xs text-muted-foreground">{t(`errors.${run.errorKind}`)}</p>}
-              </li>
-            ))}
-          </ul>
-        ))}
-    </details>
+    <DisclosureCard title={t('runs.title')} open={open} onOpenChange={setOpen}>
+      {runs.error ? (
+        <ErrorText>{errorMessage(runs.error)}</ErrorText>
+      ) : !runs.data ? (
+        <TableSkeleton columns={3} rows={3} />
+      ) : runs.data.length === 0 ? (
+        <p className="text-muted-foreground">{t('runs.empty')}</p>
+      ) : (
+        <ul className="divide-y rounded-lg border">
+          {runs.data.slice(0, 10).map((run) => (
+            <li key={run.id} className="space-y-1 px-3 py-2">
+              <p className="flex flex-wrap items-center gap-2">
+                <span className="text-foreground">{f.dateTime(run.startedAt)}</span>
+                <Badge variant={run.status === 'ok' ? 'success' : 'warning'}>{t(`runs.${run.status}`)}</Badge>
+                {run.windowFrom && run.windowTo && <span className="text-xs text-subtle-foreground">{t('runs.window', { from: f.date(run.windowFrom), to: f.date(run.windowTo) })}</span>}
+                <span className="text-xs text-subtle-foreground">{t('runs.rows', { count: run.rowsWritten })}</span>
+              </p>
+              {run.errorKind && <p className="text-xs text-muted-foreground">{t(`errors.${run.errorKind}`)}</p>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </DisclosureCard>
   );
 }
 
@@ -894,7 +893,7 @@ export function AdsPage() {
   };
   const connectAnother = inSettings && (sandbox || metaOffered || googleOffered) && list.length > 0;
   return (
-    <div>
+    <PageCanvas>
       <PageHeader
         title={inSettings ? t('adsSettings.title') : t('title')}
         subtitle={inSettings ? t('adsSettings.subtitle') : t('subtitle')}
@@ -1031,6 +1030,6 @@ export function AdsPage() {
           />
         </div>
       )}
-    </div>
+    </PageCanvas>
   );
 }
