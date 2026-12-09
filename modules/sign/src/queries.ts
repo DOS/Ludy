@@ -2106,6 +2106,153 @@ export interface SignFolderSuggestSource {
   existingFolders: Array<{ id: string; name: string }>;
 }
 
+export interface SignAttachmentChecklistSlotSource {
+  id: string;
+  label: string | null;
+  required: boolean;
+  signerId: string;
+  signerName: string;
+  signerRoleLabel: string | null;
+  signerStatus: string;
+  attachmentFileId: string | null;
+  attachmentFilename: string | null;
+  attachmentContentType: string | null;
+  attachmentSizeBytes: number | null;
+  attachmentSha256: string | null;
+  kycStatus: 'unverified' | 'pending' | 'matched' | 'mismatch' | 'needs_review' | null;
+  kycMode: string | null;
+}
+
+export interface SignAttachmentChecklistSource {
+  aiStopped: boolean;
+  envelopeId: string;
+  title: string;
+  status: string;
+  sourceKind: string;
+  slots: SignAttachmentChecklistSlotSource[];
+}
+
+export const signAiAttachmentChecklistSource = defineQuery({
+  name: 'sign.ai.attachment_checklist_source',
+  input: z.strictObject({
+    envelopeId: zId,
+  }),
+  access: READERS,
+  handler: async (ctx, input): Promise<SignAttachmentChecklistSource> => {
+    assertUser(ctx);
+
+    const envelope = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .executeTakeFirst();
+    if (!envelope) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    assertCanAccessEnvelopeRow(ctx, envelope);
+    await assertCanAccessMeetingMinutesEnvelopeRow(ctx, envelope);
+
+    const [aiStopped, fieldRows, signerRows, kycRows] = await Promise.all([
+      isSignAiStoppedOnTrx(ctx.trx, ctx.orgId),
+      ctx.trx
+        .selectFrom('ludy_sign.field')
+        .select([
+          'id',
+          'label',
+          'required',
+          'signer_id',
+          'attachment_file_id',
+          'attachment_filename',
+          'attachment_content_type',
+          'attachment_size_bytes',
+          'attachment_sha256',
+          'page_number',
+          'y_norm',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', envelope.id)
+        .where('field_type', '=', 'attachment')
+        .orderBy('page_number', 'asc')
+        .orderBy('y_norm', 'asc')
+        .orderBy('id', 'asc')
+        .limit(200)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_sign.signer')
+        .select(['id', 'name', 'role_label', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', envelope.id)
+        .limit(200)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_sign.kyc_check')
+        .select(['field_id', 'file_id', 'status', 'mode', 'updated_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', envelope.id)
+        .orderBy('updated_at', 'desc')
+        .limit(200)
+        .execute(),
+    ]);
+
+    const signerById = new Map(signerRows.map((row) => [row.id, row]));
+    const kycByFieldAndFile = new Map<
+      string,
+      { status: SignAttachmentChecklistSlotSource['kycStatus']; mode: string | null }
+    >();
+    for (const row of kycRows) {
+      const key = `${row.field_id}:${row.file_id}`;
+      if (!kycByFieldAndFile.has(key)) {
+        const status =
+          row.status === 'matched' ||
+          row.status === 'mismatch' ||
+          row.status === 'needs_review' ||
+          row.status === 'pending' ||
+          row.status === 'unverified'
+            ? row.status
+            : null;
+        kycByFieldAndFile.set(key, { status, mode: row.mode ?? null });
+      }
+    }
+
+    const slots: SignAttachmentChecklistSlotSource[] = fieldRows.map((row) => {
+      const signer = signerById.get(row.signer_id);
+      const kyc = row.attachment_file_id
+        ? kycByFieldAndFile.get(`${row.id}:${row.attachment_file_id}`) ?? null
+        : null;
+      const sizeBytes =
+        row.attachment_size_bytes === null || row.attachment_size_bytes === undefined
+          ? null
+          : Number(row.attachment_size_bytes);
+      return {
+        id: row.id,
+        label: row.label ?? null,
+        required: Boolean(row.required),
+        signerId: row.signer_id,
+        signerName: signer?.name ?? '',
+        signerRoleLabel: signer?.role_label ?? null,
+        signerStatus: signer?.status ?? 'pending',
+        attachmentFileId: row.attachment_file_id ?? null,
+        attachmentFilename: row.attachment_filename ?? null,
+        attachmentContentType: row.attachment_content_type ?? null,
+        attachmentSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : null,
+        attachmentSha256: row.attachment_sha256 ?? null,
+        kycStatus: kyc?.status ?? null,
+        kycMode: kyc?.mode ?? null,
+      };
+    });
+
+    return {
+      aiStopped,
+      envelopeId: envelope.id,
+      title: envelope.title,
+      status: envelope.status,
+      sourceKind: envelope.source_kind,
+      slots,
+    };
+  },
+});
+
 export interface SignRenewalBriefSource {
   aiStopped: boolean;
   expiringCount: number;
@@ -2334,6 +2481,7 @@ export const signQueries = [
   signAiInviteDraftSource,
   signAiIntakeCheckSource,
   signAiFolderSuggestSource,
+  signAiAttachmentChecklistSource,
   signAiRenewalBriefSource,
   ...signTemplateQueries,
   ...signAcceptanceQueries,

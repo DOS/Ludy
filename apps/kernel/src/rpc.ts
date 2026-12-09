@@ -306,6 +306,7 @@ import {
   draftEnvelopePostSealSummary,
   checkSignIntake,
   suggestSignEnvelopeFolder,
+  checkSignAttachmentChecklist,
   getSignPipelinePulseBrief,
   getSignRenewalBrief,
   suggestSignTemplateFields,
@@ -9630,6 +9631,19 @@ export function createRpcHandler(
         folder_suggest: os.sign.ai.folder_suggest.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             suggestSignEnvelopeFolder({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
+        check_attachment_checklist: os.sign.ai.check_attachment_checklist.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            checkSignAttachmentChecklist({
               ai: signCoworker,
               runtime,
               orgId,

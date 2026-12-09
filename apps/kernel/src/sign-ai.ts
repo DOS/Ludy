@@ -17,6 +17,7 @@ import {
   buildDeterministicSignIntakeCheck,
   buildDeterministicSignInviteDraft,
   buildDeterministicSignFolderSuggest,
+  evaluateAttachmentChecklistDeterministic,
   buildDeterministicPipelinePulseBrief,
   buildDeterministicRenewalBrief,
   buildDeterministicTemplateFormFields,
@@ -82,6 +83,8 @@ import {
   type SignIntakeCheckResult,
   type SignFolderSuggestInput,
   type SignFolderSuggestResult,
+  type SignAttachmentChecklistCheckInput,
+  type SignAttachmentChecklistCheckResult,
   type SignPipelinePulseBriefInput,
   type SignPipelinePulseBriefResult,
   type SignRenewalBriefInput,
@@ -141,6 +144,7 @@ import {
   type SignInviteDraftSource,
   type SignIntakeCheckSource,
   type SignFolderSuggestSource,
+  type SignAttachmentChecklistSource,
   type SignPipelinePulseBriefSource,
   type SignRenewalBriefSource,
   type SignKycSource,
@@ -179,6 +183,7 @@ export type SignAiReaderPort = Pick<SignAiReader, 'proposeFields' | 'summarizeRi
       | 'suggestFolder'
       | 'summarizeRenewalBrief'
       | 'suggestTemplateFormFields'
+      | 'checkAttachmentChecklist'
       | 'checkSignatureKit'
       | 'summarizePipelinePulseBrief'
     >
@@ -3773,6 +3778,128 @@ export async function suggestSignEnvelopeFolder(params: {
       throw error;
     }
     console.error('[sign-ai] folder suggest failed', error instanceof Error ? error.name : typeof error);
+    return buildResult('failed');
+  } finally {
+    ticket.release();
+  }
+}
+
+export async function checkSignAttachmentChecklist(params: {
+  ai: SignAi;
+  runtime: Pick<Runtime, 'query'>;
+  orgId: string;
+  actor: Actor;
+  input: SignAttachmentChecklistCheckInput;
+  meter: 'runtime' | AiMeter;
+  meterOptions?: Parameters<typeof memberMeter>[2];
+}): Promise<SignAttachmentChecklistCheckResult> {
+  const { ai, runtime, orgId, actor, input } = params;
+  if (actor.type !== 'user') {
+    throw new DomainError('FORBIDDEN', 403, 'Workspace user context required');
+  }
+
+  const language = input.language ?? 'vi';
+  const source = await runtime.query<SignAttachmentChecklistSource>(
+    'sign.ai.attachment_checklist_source',
+    { envelopeId: input.envelopeId },
+    { actor, orgId },
+  );
+
+  const request = {
+    envelopeTitle: source.title,
+    slots: source.slots.map((slot) => ({
+      id: slot.id,
+      label: slot.label,
+      required: slot.required,
+      signerId: slot.signerId,
+      signerName: slot.signerName,
+      signerRoleLabel: slot.signerRoleLabel,
+      signerStatus: slot.signerStatus,
+      attachmentFileId: slot.attachmentFileId,
+      attachmentFilename: slot.attachmentFilename,
+      attachmentContentType: slot.attachmentContentType,
+      attachmentSizeBytes: slot.attachmentSizeBytes,
+      attachmentSha256: slot.attachmentSha256,
+      kycStatus: slot.kycStatus,
+    })),
+    language,
+  };
+  const deterministic = evaluateAttachmentChecklistDeterministic(request);
+
+  const buildResult = (
+    aiStatus: SignAttachmentChecklistCheckResult['ai'],
+    summaryText: string = deterministic.summaryText,
+    requestMessage: string | null = deterministic.requestMessage,
+    proposedByAi = false,
+  ): SignAttachmentChecklistCheckResult => ({
+    ai: aiStatus,
+    source: proposedByAi ? 'ai' : 'deterministic',
+    tainted: true,
+    proposedByAi,
+    totalSlots: deterministic.totalSlots,
+    requiredSlots: deterministic.requiredSlots,
+    uploadedSlots: deterministic.uploadedSlots,
+    uploadedRequiredSlots: deterministic.uploadedRequiredSlots,
+    missingRequiredCount: deterministic.missingRequiredCount,
+    ready: deterministic.ready,
+    findings: deterministic.findings,
+    summaryText,
+    requestMessage,
+    language,
+  });
+
+  if (input.useAi === false || !ai.reader?.checkAttachmentChecklist || source.aiStopped) {
+    return buildResult('off');
+  }
+
+  const ticket = ai.budget.take(orgId, actorRateKey(actor));
+  if (!ticket.allowed) {
+    return buildResult('busy');
+  }
+
+  const isAiStopped = async (): Promise<boolean> => {
+    const latest = await runtime.query<SignAttachmentChecklistSource>(
+      'sign.ai.attachment_checklist_source',
+      { envelopeId: input.envelopeId },
+      { actor, orgId },
+    );
+    return latest.aiStopped;
+  };
+
+  const baseMeter =
+    params.meter === 'runtime'
+      ? memberMeter(runtime as Runtime, actor, params.meterOptions ?? {})
+      : params.meter;
+  const guardedMeter = guardAiMeter(baseMeter, {
+    isStopped: isAiStopped,
+    stoppedError: () => new SignAiStoppedError(),
+  });
+
+  try {
+    const runCheck = ai.reader.checkAttachmentChecklist.bind(ai.reader);
+    const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () => runCheck(request, deterministic));
+
+    if (await isAiStopped()) {
+      return buildResult('off');
+    }
+    if (aiRes.kind === 'none' || !aiRes.summaryText) {
+      return buildResult('failed');
+    }
+    return buildResult('used', aiRes.summaryText, aiRes.requestMessage, true);
+  } catch (error: unknown) {
+    if (error instanceof SignAiStoppedError) {
+      return buildResult('off');
+    }
+    if (error instanceof AiBudgetExhaustedError) {
+      return buildResult('budget');
+    }
+    if (error instanceof AiMeterMissingError) {
+      throw error;
+    }
+    if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
+      throw error;
+    }
+    console.error('[sign-ai] attachment checklist check failed', error instanceof Error ? error.name : typeof error);
     return buildResult('failed');
   } finally {
     ticket.release();

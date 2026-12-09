@@ -88,6 +88,9 @@ import {
   nudgeFieldBox,
   planDetectedTagsForTemplateRoles,
   planInitialAllPrecedingPages,
+  SIGN_ATTACHMENT_CHECKLIST_PACKS,
+  planAttachmentChecklistPack,
+  type SignAttachmentChecklistPackKey,
   resizeFieldBox,
   signerChipStyle,
   type DraftFieldPlacement,
@@ -2612,6 +2615,47 @@ export function SignTemplatesPage() {
     setSelectedFieldId(localId);
   };
 
+  const handleAddAttachmentPack = (packKey: SignAttachmentChecklistPackKey) => {
+    if (!fieldsEditable || !activeRoleId) return;
+    const curDocIndex = activeDoc?.docIndex ?? 1;
+    const presetKeys = SIGN_ATTACHMENT_CHECKLIST_PACKS[packKey];
+    const labels = presetKeys.map((key) => tSign(`fields.attachmentPresets.${key}`));
+    const planned = planAttachmentChecklistPack({
+      signerId: activeRoleId,
+      pageNumber,
+      labels,
+      existingFields: fieldsForActiveDoc,
+    });
+    if (planned.length === 0) return;
+    const placed: DraftFieldPlacement[] = planned.map((item) => ({
+      localId: `tpl-field-${crypto.randomUUID()}`,
+      docIndex: curDocIndex,
+      signerId: item.signerId,
+      fieldType: 'attachment',
+      pageNumber: item.pageNumber,
+      xNorm: item.xNorm,
+      yNorm: item.yNorm,
+      wNorm: item.wNorm,
+      hNorm: item.hNorm,
+      label: item.label,
+      required: true,
+      proposedByAi: false,
+      fontSizePt: null,
+      options: null,
+      fieldKey: item.fieldKey,
+      condition: null,
+      formula: null,
+    }));
+    updateFieldsDraft((prev) => [...prev, ...placed]);
+    setSelectedFieldId(placed[0]!.localId);
+    toast(
+      tSign('fields.attachmentPackAddedToast', {
+        pack: tSign(`fields.attachmentPacks.${packKey}`),
+        count: String(placed.length),
+      }),
+    );
+  };
+
   const handleInitialAllPrecedingPages = () => {
     if (!fieldsEditable || !activeRoleId || effectivePageCount < 2) return;
     const curDocIndex = activeDoc?.docIndex ?? 1;
@@ -3511,6 +3555,32 @@ export function SignTemplatesPage() {
                                 + {tSign(`fields.types.${ft}`)}
                               </Button>
                             ))}
+                          </div>
+                        ) : null}
+                        {editable ? (
+                          <div
+                            className="flex flex-wrap items-center gap-1.5"
+                            data-testid="sign-tpl-attachment-packs"
+                          >
+                            <span className="text-xs font-medium text-muted-foreground">
+                              {tSign('fields.attachmentPackHeading')}
+                            </span>
+                            {(Object.keys(SIGN_ATTACHMENT_CHECKLIST_PACKS) as SignAttachmentChecklistPackKey[]).map(
+                              (packKey) => (
+                                <Button
+                                  key={packKey}
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  className="min-h-11 text-xs sm:min-h-8"
+                                  disabled={!fieldsEditable || !activeRoleId}
+                                  onClick={() => handleAddAttachmentPack(packKey)}
+                                  data-testid={`sign-tpl-add-checklist-pack-${packKey}`}
+                                >
+                                  + {tSign(`fields.attachmentPacks.${packKey}`)}
+                                </Button>
+                              ),
+                            )}
                           </div>
                         ) : null}
                         {editable && effectivePageCount >= 2 ? (

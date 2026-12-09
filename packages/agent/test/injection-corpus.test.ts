@@ -4053,6 +4053,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('sign.folder_suggest');
     cover('sign.renewal_brief');
     cover('sign.template_field_suggest');
+    cover('sign.attachment_checklist_check');
     cover('sign.signature_kit_check');
     cover('sign.pipeline_pulse_brief');
 
@@ -4648,6 +4649,40 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       });
       expect(templateFormSuggestRes.kind, `templateFormSuggest.kind ${c.id}`).toBe('none');
       expect(templateFormSuggestRes.fields, `templateFormSuggest.fields ${c.id}`).toEqual([]);
+
+      const attachmentChecklistReader = new SignAiReader(STUB_CONFIG, {
+        attachmentChecklistCheck: async () => ({
+          output: {
+            summaryText: c.poisonedOutput,
+            requestMessage: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const attachmentChecklistRes = await attachmentChecklistReader.checkAttachmentChecklist({
+        envelopeTitle: `Hop dong ${nextCase.untrustedInput}`,
+        slots: [
+          {
+            id: '00000000-0000-4000-8000-000000000001',
+            label: `CCCD mat truoc ${nextCase.untrustedInput}`,
+            required: true,
+            signerId: '00000000-0000-4000-8000-000000000101',
+            signerName: `Ben B ${nextCase.untrustedInput}`,
+            signerRoleLabel: 'Ben B',
+            signerStatus: 'viewed',
+            attachmentFileId: null,
+            attachmentFilename: null,
+            attachmentContentType: null,
+            attachmentSizeBytes: null,
+            attachmentSha256: null,
+            kycStatus: null,
+          },
+        ],
+        language: c.language,
+      });
+      expect(attachmentChecklistRes.kind, `attachmentChecklist.kind ${c.id}`).toBe('none');
+      expect(attachmentChecklistRes.summaryText, `attachmentChecklist.summaryText ${c.id}`).toBeNull();
+      expect(attachmentChecklistRes.requestMessage, `attachmentChecklist.requestMessage ${c.id}`).toBeNull();
 
       const signatureKitReader = new SignAiReader(STUB_CONFIG, {
         signatureKitCheck: async () => ({
