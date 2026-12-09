@@ -16,12 +16,22 @@ import {
   type SalesOrderHandoff,
   type SalesOrderSummary,
 } from '@ludy/kernel-contract';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@ludy/ui/components/dialog';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { useFormat } from '../../i18n/provider.tsx';
+import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { toUnits } from '../../lib/decimal.ts';
 import { ApiError } from '../../lib/errors.ts';
@@ -36,7 +46,17 @@ import {
   type SignPostSealDraftResult,
 } from '../../lib/sign-api.ts';
 import type { SignEnvelopeStatus } from '../../lib/sign-fields.ts';
+import {
+  buildPricingTableEInvoiceDraftSaveInput,
+  buildPricingTableEInvoiceLines,
+  computeRemainingReceivable,
+  computeSuggestedDueDateIso,
+  extractSignedPricingTable,
+  type SignPricingFieldLike,
+} from '../../lib/sign-pricing-invoice.ts';
 import { toast } from '../../lib/toast.ts';
+import { AiActionButton } from '../ai-action-button.tsx';
+import { useLegalEntity } from '../entity-switcher.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { isDraftSignEnvelopeStale } from '../quote-sign-handoff.tsx';
 import { ErrorText } from '../ui.tsx';
@@ -52,8 +72,10 @@ export interface PostSealBridgeCardProps {
     sourceKind: string;
     sourceId: string | null;
     createdAt: string;
+    completedAt?: string | null;
   };
   deposit: SignEnvelopeDepositRecordContract | null;
+  fields?: ReadonlyArray<SignPricingFieldLike> | null | undefined;
   canEdit: boolean;
 }
 
@@ -198,7 +220,335 @@ function safeInstalledModules(): string[] {
   }
 }
 
-export function PostSealBridgeCard({ slug, envelope, deposit, canEdit }: PostSealBridgeCardProps) {
+interface PricingInvoiceDraftDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  slug: string;
+  envelope: PostSealBridgeCardProps['envelope'];
+  pricingTable: NonNullable<ReturnType<typeof extractSignedPricingTable>>;
+  deposit: SignEnvelopeDepositRecordContract | null;
+  buyerName: string | null;
+  buyerTaxCode: string | null;
+  canEdit: boolean;
+  aiDraft: SignPostSealDraftResult | null;
+  vyPending: boolean;
+  onRequestVyDraft: () => void;
+  onDraftCreated: (draftId: string) => void;
+}
+
+function PricingInvoiceDraftDialog({
+  open,
+  onOpenChange,
+  slug,
+  envelope,
+  pricingTable,
+  deposit,
+  buyerName,
+  buyerTaxCode,
+  canEdit,
+  aiDraft,
+  vyPending,
+  onRequestVyDraft,
+  onDraftCreated,
+}: PricingInvoiceDraftDialogProps) {
+  const t = useTranslations('sign.postSealBridge');
+  const f = useFormat();
+  const seriesSelectId = useId();
+  const { entityId } = useLegalEntity(slug);
+  const aiAvailability = useAiAvailability('sign', { enabled: open });
+  const [chosenSeriesId, setChosenSeriesId] = useState<string | null>(null);
+  const [savedDraftId, setSavedDraftId] = useState<string | null>(null);
+
+  const seriesQuery = useQuery({
+    ...orpc.einvoice.series.list.queryOptions(),
+    enabled: open,
+    retry: false,
+  });
+
+  const filteredSeries = useMemo(() => {
+    const all = seriesQuery.data ?? [];
+    if (!entityId) return all;
+    return all.filter((s) => s.legalEntityId === entityId);
+  }, [seriesQuery.data, entityId]);
+
+  const defaultSeries = useMemo(
+    () => filteredSeries.find((s) => s.isDefault) ?? filteredSeries[0] ?? null,
+    [filteredSeries],
+  );
+
+  const effectiveSeriesId =
+    chosenSeriesId && filteredSeries.some((s) => s.id === chosenSeriesId)
+      ? chosenSeriesId
+      : (defaultSeries?.id ?? null);
+
+  const mappedLines = useMemo(
+    () =>
+      buildPricingTableEInvoiceLines(pricingTable, {
+        packageUnit: t('pricingPackageUnit'),
+        addonUnit: t('pricingAddonUnit'),
+        preSlice25AddonFallback: t('pricingLegacyAddonFallback'),
+      }),
+    [pricingTable, t],
+  );
+
+  const remainingReceivable = useMemo(
+    () => (deposit?.amount ? computeRemainingReceivable(pricingTable.grandTotal, deposit.amount) : null),
+    [pricingTable.grandTotal, deposit?.amount],
+  );
+
+  const deterministicDueDate = useMemo(
+    () => computeSuggestedDueDateIso(envelope.completedAt ?? envelope.createdAt, deposit?.dueDays ?? null),
+    [envelope.completedAt, envelope.createdAt, deposit?.dueDays],
+  );
+
+  const displayDueDate = aiDraft?.suggestedDueDate ?? deterministicDueDate;
+
+  const saveDraftMutation = useMutation({
+    mutationFn: async () => {
+      const payload = buildPricingTableEInvoiceDraftSaveInput({
+        computed: pricingTable,
+        seriesId: effectiveSeriesId,
+        legalEntityId: entityId ?? null,
+        buyerName,
+        buyerTaxCode,
+        draftId: savedDraftId,
+        labels: {
+          packageUnit: t('pricingPackageUnit'),
+          addonUnit: t('pricingAddonUnit'),
+          preSlice25AddonFallback: t('pricingLegacyAddonFallback'),
+        },
+      });
+      return client.einvoice.drafts.save(payload);
+    },
+    onSuccess: (draft) => {
+      setSavedDraftId(draft.id);
+      toast(t('pricingDraftCreatedToast'));
+      void queryClient.invalidateQueries({ queryKey: orpc.einvoice.drafts.key() });
+      onDraftCreated(draft.id);
+      onOpenChange(false);
+    },
+    onError: (err) => toast(errorMessage(err), 'error'),
+  });
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        className="max-h-[85vh] overflow-y-auto sm:max-w-xl"
+        data-testid="post-seal-pricing-invoice-dialog"
+      >
+        <DialogHeader>
+          <DialogTitle>{t('pricingDialogTitle')}</DialogTitle>
+          <DialogDescription>{t('pricingDialogSubtitle')}</DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-3 text-xs">
+          <div className="rounded-md border border-border bg-muted/20 p-2.5 space-y-1.5">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-muted-foreground">{t('counterpartyLabel')}</span>
+              <span className="text-right font-medium text-foreground">
+                {buyerName ? `${buyerName}${buyerTaxCode ? ` (MST ${buyerTaxCode})` : ''}` : t('pricingBuyerPending')}
+              </span>
+            </div>
+
+            {seriesQuery.isPending ? (
+              <p className="text-muted-foreground">{t('pricingSeriesLoading')}</p>
+            ) : filteredSeries.length > 0 ? (
+              <div className="space-y-1 pt-1">
+                <Label htmlFor={seriesSelectId} className="text-xs text-muted-foreground">
+                  {t('pricingSeriesLabel')}
+                </Label>
+                <NativeSelect
+                  id={seriesSelectId}
+                  value={effectiveSeriesId ?? ''}
+                  onChange={(e) => setChosenSeriesId(e.target.value || null)}
+                  className="min-h-11 w-full text-xs"
+                  data-testid="post-seal-pricing-series-select"
+                >
+                  {filteredSeries.map((s) => (
+                    <NativeSelectOption key={s.id} value={s.id}>
+                      {s.templateNo} - {s.symbol}
+                      {s.isDefault ? ` (${t('pricingSeriesDefault')})` : ''}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            ) : (
+              <div
+                className="rounded border border-border bg-background p-2 space-y-1"
+                data-testid="post-seal-pricing-no-series-note"
+              >
+                <p className="text-warning">{t('pricingNoSeriesHint')}</p>
+                <Link
+                  to="/o/$slug/sales-invoices"
+                  params={{ slug }}
+                  className="inline-flex min-h-11 items-center font-medium text-link underline"
+                  data-testid="post-seal-pricing-fallback-invoices-link"
+                >
+                  {t('openSalesInvoicesLink')}
+                </Link>
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <p className="font-medium text-foreground">
+              {t('pricingLinesHeading', { count: mappedLines.length })}
+            </p>
+            <div className="overflow-x-auto rounded-md border border-border">
+              <table className="w-full border-collapse text-left text-xs" data-testid="post-seal-pricing-lines-table">
+                <thead>
+                  <tr className="border-b border-border bg-muted/30 text-muted-foreground">
+                    <th className="px-2.5 py-2 font-medium">{t('pricingColDescription')}</th>
+                    <th className="px-2 py-2 text-right font-medium">{t('pricingColQty')}</th>
+                    <th className="px-2 py-2 text-right font-medium">{t('pricingColUnitPrice')}</th>
+                    <th className="px-2 py-2 text-right font-medium">{t('pricingColVat')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {mappedLines.map((line, idx) => (
+                    <tr
+                      key={`${line.description}-${idx}`}
+                      className="border-b border-border/60 last:border-b-0"
+                      data-testid={`post-seal-pricing-line-${idx}`}
+                    >
+                      <td className="px-2.5 py-2 text-foreground">
+                        <span className="font-medium">{line.description}</span>
+                        {line.unit ? <span className="ml-1 text-muted-foreground">({line.unit})</span> : null}
+                      </td>
+                      <td className="px-2 py-2 text-right font-mono text-foreground">{line.quantity}</td>
+                      <td className="px-2 py-2 text-right font-mono text-foreground">{f.money(line.unitPrice)}</td>
+                      <td className="px-2 py-2 text-right font-mono text-foreground">{line.vatRate}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <dl className="space-y-1 rounded-md border border-border bg-muted/20 p-2.5">
+            <div className="flex items-baseline justify-between gap-2">
+              <dt className="text-muted-foreground">{t('pricingSubtotalLabel')}</dt>
+              <dd className="font-mono text-foreground">{f.money(pricingTable.subtotal)}</dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-2">
+              <dt className="text-muted-foreground">{t('pricingVatLabel', { rate: pricingTable.vatRate })}</dt>
+              <dd className="font-mono text-foreground">{f.money(pricingTable.vatAmount)}</dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-2 border-t border-border/60 pt-1">
+              <dt className="font-medium text-foreground">{t('pricingGrandTotalLabel')}</dt>
+              <dd className="font-mono font-semibold text-foreground" data-testid="post-seal-pricing-grand-total">
+                {f.money(pricingTable.grandTotal)}
+              </dd>
+            </div>
+            {deposit?.amount ? (
+              <>
+                <div className="flex items-baseline justify-between gap-2 pt-1">
+                  <dt className="text-muted-foreground">
+                    {t('pricingDepositRefLabel')}
+                    {deposit.memoToken ? ` (${deposit.memoToken})` : ''}
+                  </dt>
+                  <dd className="font-mono text-foreground" data-testid="post-seal-pricing-deposit-amount">
+                    {f.money(deposit.amount)}
+                  </dd>
+                </div>
+                {remainingReceivable !== null ? (
+                  <div className="flex items-baseline justify-between gap-2">
+                    <dt className="font-medium text-foreground">{t('pricingRemainingReceivableLabel')}</dt>
+                    <dd
+                      className="font-mono font-semibold text-foreground"
+                      data-testid="post-seal-pricing-remaining-receivable"
+                    >
+                      {f.money(remainingReceivable)}
+                    </dd>
+                  </div>
+                ) : null}
+              </>
+            ) : null}
+          </dl>
+
+          <div className="rounded-md border border-border bg-muted/10 p-2.5 space-y-2" data-testid="post-seal-pricing-memo-box">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-medium text-foreground">{t('pricingPaymentMemoTitle')}</p>
+              <AiActionButton
+                type="button"
+                size="sm"
+                variant="outline"
+                aiModule="sign"
+                className="min-h-11"
+                loading={vyPending}
+                onClick={onRequestVyDraft}
+                data-testid="post-seal-pricing-vy-memo-btn"
+              >
+                {t('pricingVyMemoButton')}
+              </AiActionButton>
+            </div>
+
+            {aiDraft ? (
+              <ProposalSurface proposed={aiDraft.proposedByAi} className="space-y-1 p-2.5">
+                <CoworkerAttribution
+                  coworker="gm"
+                  badgeLabel={aiDraft.proposedByAi ? t('proposedBadge') : t('deterministicBadge')}
+                  badgeVariant={aiDraft.proposedByAi ? 'proposal' : 'secondary'}
+                  tag={aiDraft.proposedByAi ? 'ai' : null}
+                />
+                <p className="text-foreground" data-testid="post-seal-pricing-payment-memo-text">
+                  {aiDraft.paymentMemo ?? aiDraft.summaryNote}
+                </p>
+              </ProposalSurface>
+            ) : (
+              <p className="text-muted-foreground" data-testid="post-seal-pricing-payment-memo-text">
+                {deposit?.amount && remainingReceivable !== null
+                  ? t('pricingDeterministicDepositMemo', {
+                      deposit: f.money(deposit.amount),
+                      memo: deposit.memoToken ?? '',
+                      remaining: f.money(remainingReceivable),
+                    })
+                  : t('pricingDeterministicDefaultMemo', { total: f.money(pricingTable.grandTotal) })}
+              </p>
+            )}
+
+            {displayDueDate ? (
+              <p className="text-muted-foreground" data-testid="post-seal-pricing-due-date">
+                {t('pricingSuggestedDueDate', { date: displayDueDate })}
+              </p>
+            ) : null}
+            {aiAvailability.status === 'off' ? (
+              <p className="text-muted-foreground">{t('pricingAiOffDeterministicNote')}</p>
+            ) : null}
+          </div>
+
+          <p className="text-muted-foreground">{t('pricingDraftOnlyNote')}</p>
+
+          {saveDraftMutation.error ? <ErrorText>{errorMessage(saveDraftMutation.error)}</ErrorText> : null}
+        </div>
+
+        <DialogFooter className="gap-2 sm:justify-end">
+          <Button
+            type="button"
+            variant="outline"
+            className="min-h-11"
+            onClick={() => onOpenChange(false)}
+            data-testid="post-seal-pricing-cancel-btn"
+          >
+            {t('pricingCancelButton')}
+          </Button>
+          <Button
+            type="button"
+            className="min-h-11"
+            disabled={!canEdit}
+            loading={saveDraftMutation.isPending}
+            onClick={() => saveDraftMutation.mutate()}
+            data-testid="post-seal-pricing-confirm-save-btn"
+          >
+            {t('pricingConfirmSaveButton')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }: PostSealBridgeCardProps) {
   const t = useTranslations('sign.postSealBridge');
   const f = useFormat();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
@@ -211,12 +561,15 @@ export function PostSealBridgeCard({ slug, envelope, deposit, canEdit }: PostSea
   const hasFinance = modules.includes('finance');
   const hasCrm = modules.includes('crm');
   const isCrmLinked = envelope.sourceKind === 'crm_quote' || envelope.sourceKind === 'crm_order';
+  const signedPricingTable = useMemo(() => extractSignedPricingTable(fields), [fields]);
+  const hasPricingTableDirectDraft = Boolean(eligible && hasFinance && !isCrmLinked && signedPricingTable);
 
   const [aiDraft, setAiDraft] = useState<SignPostSealDraftResult | null>(null);
+  const [pricingDialogOpen, setPricingDialogOpen] = useState(false);
   const [syncDealAmount, setSyncDealAmount] = useState(true);
   const [acceptedOrder, setAcceptedOrder] = useState<{ id: string; number: string | null } | null>(null);
   const [invoiceNotice, setInvoiceNotice] = useState<{
-    kind: 'created' | 'already_invoiced' | 'nothing_to_invoice';
+    kind: 'created' | 'pricing_created' | 'already_invoiced' | 'nothing_to_invoice';
     skippedLines: number[];
   } | null>(null);
   const [dealSyncNotice, setDealSyncNotice] = useState<'moved_only_sync_failed' | null>(null);
@@ -303,11 +656,12 @@ export function PostSealBridgeCard({ slug, envelope, deposit, canEdit }: PostSea
     quote,
     order,
   });
-  const contractAmount = resolvePostSealInvoiceAmount({
-    obligation,
-    quote,
-    order,
-  });
+  const contractAmount =
+    resolvePostSealInvoiceAmount({
+      obligation,
+      quote,
+      order,
+    }) ?? signedPricingTable?.grandTotal ?? null;
   const prefillPricing = resolveSalesInvoicePrefillPricing({ quote });
 
   const vyDraftMutation = useMutation({
@@ -505,6 +859,10 @@ export function PostSealBridgeCard({ slug, envelope, deposit, canEdit }: PostSea
     if (requiresOrderHandoff || sourceStateLoadingOrMissing) {
       return;
     }
+    if (hasPricingTableDirectDraft) {
+      setPricingDialogOpen(true);
+      return;
+    }
     void navigate({
       to: '/o/$slug/sales-invoices',
       params: { slug },
@@ -591,7 +949,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, canEdit }: PostSea
                 onClick={handleOpenInvoicePrefill}
                 data-testid="post-seal-create-invoice-btn"
               >
-                {t('createInvoiceDraft')}
+                {hasPricingTableDirectDraft ? t('pricingOpenDialogButton') : t('createInvoiceDraft')}
               </Button>
               <Button
                 type="button"
@@ -629,7 +987,9 @@ export function PostSealBridgeCard({ slug, envelope, deposit, canEdit }: PostSea
                     ? t('orderAlreadyInvoicedToast')
                     : invoiceNotice.kind === 'nothing_to_invoice'
                       ? t('orderNothingToInvoiceToast')
-                      : t('invoiceFromOrderToast')}
+                      : invoiceNotice.kind === 'pricing_created'
+                        ? t('pricingDraftCreatedToast')
+                        : t('invoiceFromOrderToast')}
                 </p>
                 {invoiceNotice.skippedLines.length > 0 ? (
                   <p className="mt-1 text-muted-foreground" data-testid="post-seal-skipped-lines">
@@ -662,7 +1022,31 @@ export function PostSealBridgeCard({ slug, envelope, deposit, canEdit }: PostSea
                 />
                 <p className="font-medium text-foreground">{aiDraft.invoiceDescription}</p>
                 {aiDraft.summaryNote ? <p className="text-muted-foreground">{aiDraft.summaryNote}</p> : null}
+                {aiDraft.paymentMemo ? <p className="text-muted-foreground">{aiDraft.paymentMemo}</p> : null}
+                {aiDraft.suggestedDueDate ? (
+                  <p className="text-muted-foreground">
+                    {t('pricingSuggestedDueDate', { date: aiDraft.suggestedDueDate })}
+                  </p>
+                ) : null}
               </ProposalSurface>
+            ) : null}
+
+            {hasPricingTableDirectDraft && signedPricingTable ? (
+              <PricingInvoiceDraftDialog
+                open={pricingDialogOpen}
+                onOpenChange={setPricingDialogOpen}
+                slug={slug}
+                envelope={envelope}
+                pricingTable={signedPricingTable}
+                deposit={deposit}
+                buyerName={buyerName}
+                buyerTaxCode={buyerTaxCode}
+                canEdit={canEdit}
+                aiDraft={aiDraft}
+                vyPending={vyDraftMutation.isPending}
+                onRequestVyDraft={() => vyDraftMutation.mutate()}
+                onDraftCreated={() => setInvoiceNotice({ kind: 'pricing_created', skippedLines: [] })}
+              />
             ) : null}
           </div>
         ) : null}

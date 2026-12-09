@@ -2843,6 +2843,8 @@ export async function draftEnvelopePostSealSummary(
     currency: source.currency,
     depositAmount: source.depositAmount,
     depositMemoToken: source.depositMemoToken,
+    depositDueDays: source.depositDueDays,
+    pricingTable: source.pricingTable,
     parties: source.parties,
   };
   const fallback = buildDeterministicPostSealDraft(request);
@@ -2896,6 +2898,8 @@ export async function draftEnvelopePostSealSummary(
       ai: 'used',
       invoiceDescription: aiRes.invoiceDescription ?? fallback.invoiceDescription,
       summaryNote: aiRes.summaryNote ?? fallback.summaryNote,
+      paymentMemo: aiRes.paymentMemo ?? fallback.paymentMemo,
+      suggestedDueDate: aiRes.suggestedDueDate ?? fallback.suggestedDueDate,
       proposedByAi: true,
     };
   } catch (error: unknown) {

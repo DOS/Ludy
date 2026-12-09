@@ -1835,6 +1835,8 @@ export const zSignPostSealDraftResult = z.strictObject({
   ai: zSignAiOutcomeState,
   invoiceDescription: z.string(),
   summaryNote: z.string(),
+  paymentMemo: z.string().nullable().optional(),
+  suggestedDueDate: z.string().nullable().optional(),
   proposedByAi: z.boolean(),
 });
 export type SignPostSealDraftResult = z.infer<typeof zSignPostSealDraftResult>;
