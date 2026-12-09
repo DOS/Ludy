@@ -3332,7 +3332,7 @@ function ReviewPanel({
       </div>
       {!comment.trim() && waiting.length > 0 && <p className="text-xs text-subtle-foreground">{t('changesNeedComment')}</p>}
       {/* Suggested edits (#1236): the words to change are chosen in the text itself. */}
-      <HintPopover text={t('suggest.reviewHint')} />
+      <p className="text-xs text-subtle-foreground">{t('suggest.reviewHint')}</p>
       <ReviewKeysHint />
     </Card>
   );

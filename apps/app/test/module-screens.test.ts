@@ -179,7 +179,7 @@ describe('module screens against the router (#1652)', () => {
           expect(viMessages.nav.groups, `vi nav.groups.${group.id}`).toHaveProperty(group.id);
           expect(en.nav.groups, `en nav.groups.${group.id}`).toHaveProperty(group.id);
         } else {
-          expect(index === 0 || group.id === 'reports', `group ${group.id} of ${app.id}`).toBe(true);
+          expect(index === 0, `group ${group.id} of ${app.id}`).toBe(true);
         }
       }
       // An app whose modules do not give the order of its groups names it, and names every group it has.
@@ -233,14 +233,15 @@ describe('module screens against the router (#1652)', () => {
           ['more', ['stock', 'journal']],
         ],
       ],
-      // One app, Engage (#2435), with the design owner's groups: Hộp thư (the Inbox of CV3, #2306; the comment inbox's old address redirects to it),
-      // CRM (the crm module's screens), Marketing (the posts and, from the ads module, Ads, ads plan section 2) and one Báo cáo item.
+      // One app, Engage (#2435, Audit Wave 1C #7772), with four headed groups: Hộp thư, CRM, Marketing, and Báo cáo.
       // The rail has no CRM app of its own.
       [
         'engage',
         [
-          ['engage', ['social/inbox', 'contacts', 'deals', 'social']],
-          ['more', ['bookings', 'ads', 'email', 'reports']],
+          ['inbox', ['social/inbox']],
+          ['crm', ['contacts', 'deals', 'bookings']],
+          ['marketing', ['social', 'ads', 'email']],
+          ['reports', ['reports']],
         ],
       ],
       // The HR app (#2530, #4300, #4447): the staff list and attendance for owners and admins, plus self-service My HR portal for members.
@@ -255,7 +256,7 @@ describe('module screens against the router (#1652)', () => {
     expect(BELL_ITEM && [BELL_ITEM.to, BELL_ITEM.label]).toEqual(['/o/$slug/notifications', 'alerts']);
     expect(ADMIN_ITEMS.map((i) => [i.to, i.label])).toEqual([['/o/$slug/settings', 'settings']]);
     expect(ALL_NAV.map((i) => i.label)).toEqual([
-      'overview', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'social', 'bookings', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'agents', 'alerts', 'settings', 'inbox', 'aiUsage', 'aiConnections', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'documentsAll', 'vouchers', 'household', 'marketplace', 'fixedAssets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialNotifications', 'adsCampaigns', 'companies', 'myWork',
+      'overview', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'agents', 'alerts', 'settings', 'inbox', 'aiUsage', 'aiConnections', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'documentsAll', 'vouchers', 'household', 'marketplace', 'fixedAssets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialNotifications', 'adsCampaigns', 'companies', 'myWork',
     ]);
   });
 
@@ -308,41 +309,59 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
     expect(appOfPath('/o/acme/guide')).toBe('finance');
   });
 
-  it('shows Ads as an item of the "Thêm" group of the Engage app, alone with Báo cáo where Social is off, and not at all where Ads is off', () => {
+  it('shows Ads in the Marketing group of the Engage app, with Báo cáo where Social is off, and not at all where Ads is off', () => {
     const groupsOf = (modules: string[]) => installedApps(modules).find((a) => a.id === 'engage')?.groups.map((g) => g.id);
-    expect(groupsOf(['kernel', 'social', 'ads'])).toEqual(['engage', 'more']);
-    expect(groupsOf(['kernel', 'ads'])).toEqual(['more']);
-    expect(groupsOf(['kernel', 'social'])).toEqual(['engage', 'more']);
+    expect(groupsOf(['kernel', 'social', 'ads'])).toEqual(['inbox', 'marketing', 'reports']);
+    expect(groupsOf(['kernel', 'ads'])).toEqual(['marketing', 'reports']);
+    expect(groupsOf(['kernel', 'social'])).toEqual(['inbox', 'marketing', 'reports']);
     expect(groupsOf(['kernel'])).toBeUndefined();
     expect(appOfPath('/o/acme/ads')).toBe('engage');
   });
 
-  it('shows Email under the "Thêm" group of the Engage app, alone in it where it is the only Engage module, and not at all where it is off (#540)', () => {
+  it('shows Email in the Marketing group of the Engage app, alone in it where it is the only Engage module, and not at all where it is off (#540)', () => {
     const menu = (modules: string[]) => installedApps(modules).find((a) => a.id === 'engage')?.groups.map((g) => [g.id, g.items.map((i) => i.label)]);
-    expect(menu(['kernel', 'email'])).toEqual([['more', ['email']]]);
+    expect(menu(['kernel', 'email'])).toEqual([['marketing', ['email']]]);
     expect(menu(['kernel', 'social', 'crm', 'ads', 'email'])).toEqual([
-      ['engage', ['socialInbox', 'contacts', 'deals', 'social']],
-      ['more', ['bookings', 'ads', 'email', 'reports']],
+      ['inbox', ['socialInbox']],
+      ['crm', ['contacts', 'deals', 'bookings']],
+      ['marketing', ['social', 'ads', 'email']],
+      ['reports', ['reports']],
     ]);
-    expect(menu(['kernel', 'social'])).toEqual([['engage', ['socialInbox', 'social']], ['more', ['reports']]]);
+    expect(menu(['kernel', 'social'])).toEqual([
+      ['inbox', ['socialInbox']],
+      ['marketing', ['social']],
+      ['reports', ['reports']],
+    ]);
     expect(appOfPath('/o/acme/email')).toBe('engage');
     expect(moduleOfPath('/o/acme/email')).toBe('email');
   });
 
-  // The Engage app (#2435): each group and item shows only where its module runs, the reports item where any of the three modules does.
+  // The Engage app (#2435, Audit Wave 1C #7772): each group and item shows only where its module runs, the reports item where any of the three modules does.
   it('shows the groups and items of the modules that run in the Engage app, and the reports item where any of its modules does', () => {
     const menu = (modules: string[]) => installedApps(modules).find((a) => a.id === 'engage')?.groups.map((g) => [g.id, g.items.map((i) => i.label)]);
-    // One list since lean nav F5 (#4795): Hội thoại, Liên hệ, Cơ hội, Bài đăng, then "Thêm": Lịch hẹn, Quảng cáo, Báo cáo.
+    // Four headed groups (Audit Wave 1C #7772): Hộp thư, CRM, Marketing, Báo cáo.
     expect(menu(['kernel', 'social', 'crm', 'ads'])).toEqual([
-      ['engage', ['socialInbox', 'contacts', 'deals', 'social']],
-      ['more', ['bookings', 'ads', 'reports']],
+      ['inbox', ['socialInbox']],
+      ['crm', ['contacts', 'deals', 'bookings']],
+      ['marketing', ['social', 'ads']],
+      ['reports', ['reports']],
     ]);
-    // Only crm: the contacts and the deals, and in "Thêm" the bookings and the reports item (its sales tab alone, tabs.test in reports.test.ts).
-    expect(menu(['kernel', 'crm'])).toEqual([['engage', ['contacts', 'deals']], ['more', ['bookings', 'reports']]]);
-    // Only social: the inbox and the posts, and the reports item.
-    expect(menu(['kernel', 'social'])).toEqual([['engage', ['socialInbox', 'social']], ['more', ['reports']]]);
-    // Only ads: Ads and the reports item, both in "Thêm".
-    expect(menu(['kernel', 'ads'])).toEqual([['more', ['ads', 'reports']]]);
+    // Only crm: CRM group (contacts, deals, bookings) and Báo cáo.
+    expect(menu(['kernel', 'crm'])).toEqual([
+      ['crm', ['contacts', 'deals', 'bookings']],
+      ['reports', ['reports']],
+    ]);
+    // Only social: Hộp thư (socialInbox), Marketing (social), and Báo cáo.
+    expect(menu(['kernel', 'social'])).toEqual([
+      ['inbox', ['socialInbox']],
+      ['marketing', ['social']],
+      ['reports', ['reports']],
+    ]);
+    // Only ads: Marketing (ads) and Báo cáo.
+    expect(menu(['kernel', 'ads'])).toEqual([
+      ['marketing', ['ads']],
+      ['reports', ['reports']],
+    ]);
     // None of the three: no Engage app at all, whatever else runs, and the reports screen is not opened.
     expect(menu(['kernel', 'finance', 'notes'])).toBeUndefined();
     expect(installedApps(['kernel', 'finance', 'social', 'crm', 'notes', 'ads']).map((a) => a.id)).toEqual(['teamwork', 'finance', 'engage', 'ai']);
@@ -501,6 +520,9 @@ describe('a module turned off, outside /o/$slug (ADR-0031 §3, #1660)', () => {
 // regrow one feature at a time. A screen that belongs with an entry is a tab of it (TAB_GROUPS in lib/apps.ts); one a small business opens less than monthly is `more: true` in its manifest (screens.ts), which the menu folds under "Thêm".
 describe('the menu budget of the apps and of Settings (lean nav F11, #4801)', () => {
   const VISIBLE_BUDGET = 6;
+  // Engage uses four headed groups (Hộp thư, CRM, Marketing, Báo cáo; Audit Wave 1C #7772): 8 visible entries across 4 groups (at most 3 per group).
+  const APP_VISIBLE_BUDGET: Partial<Record<AppId, number>> = { engage: 8 };
+  const budgetFor = (appId: AppId) => APP_VISIBLE_BUDGET[appId] ?? VISIBLE_BUDGET;
   const SETTINGS_BUDGET = 8;
   // What each app's menu always shows: the jobs done at least monthly. "Thêm" is for the rest, never for these.
   const CORE: Readonly<Record<AppId, readonly string[]>> = {
@@ -517,7 +539,8 @@ describe('the menu budget of the apps and of Settings (lean nav F11, #4801)', ()
     apps.flatMap((app) => {
       const visible = app.groups.filter((g) => g.id !== 'more').flatMap((g) => g.items);
       const folded = app.groups.filter((g) => g.id === 'more').flatMap((g) => g.items);
-      const over = visible.length > VISIBLE_BUDGET ? [`the ${app.id} menu shows ${visible.length} entries (${visible.map((i) => i.label).join(', ')}), over the budget of ${VISIBLE_BUDGET}. ${ADVICE}`] : [];
+      const limit = budgetFor(app.id);
+      const over = visible.length > limit ? [`the ${app.id} menu shows ${visible.length} entries (${visible.map((i) => i.label).join(', ')}), over the budget of ${limit}. ${ADVICE}`] : [];
       const hidden = folded.filter((i) => (CORE[app.id] as readonly string[]).includes(i.label)).map((i) => `${i.label} is a core entry of the ${app.id} menu and sits under "Thêm". Core entries stay visible: "Thêm" is for what is opened less than monthly.`);
       return [...over, ...hidden];
     });
@@ -527,11 +550,13 @@ describe('the menu budget of the apps and of Settings (lean nav F11, #4801)', ()
   const withNav = (module: ModuleId, change: (nav: ModuleScreens['nav']) => ModuleScreens['nav']): Array<[ModuleId, ModuleScreens]> =>
     (Object.entries(MODULE_SCREENS) as Array<[ModuleId, ModuleScreens]>).map(([id, screens]) => [id, id === module ? { ...screens, nav: change(screens.nav) } : screens]);
 
-  it('keeps every app menu to six visible entries for an owner with every module on, and every core entry out of "Thêm"', () => {
+  it('keeps every app menu within its visible entry budget for an owner with every module on, and every core entry out of "Thêm"', () => {
     expect(menuProblems(APPS)).toEqual([]);
     // Every app of the switcher is checked, and the menus are lean, not just within the budget.
     expect(APPS.map((a) => a.id).sort()).toEqual([...APP_IDS].sort());
-    expect(Math.max(...APPS.map((a) => a.groups.filter((g) => g.id !== 'more').flatMap((g) => g.items).length))).toBeLessThanOrEqual(VISIBLE_BUDGET);
+    for (const app of APPS) {
+      expect(app.groups.filter((g) => g.id !== 'more').flatMap((g) => g.items).length, app.id).toBeLessThanOrEqual(budgetFor(app.id));
+    }
   });
 
   it('fails on a fixture with a seventh visible entry, and says to add a tab or use "Thêm"', () => {

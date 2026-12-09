@@ -1252,29 +1252,29 @@ export function EmailPage() {
         <div className="border-b border-border">
           <TabsList variant="line" aria-label={t('title')} className="flex-wrap justify-start gap-y-2 group-data-horizontal/tabs:h-auto">
             {EMAIL_TAB_KEYS.map((key) => (
-              <TabsTrigger key={key} id={`email-tab-${key}`} value={key} className="shrink-0">
+              <TabsTrigger key={key} value={key} className="shrink-0">
                 {t(`tabs.${key}`)}
               </TabsTrigger>
             ))}
           </TabsList>
         </div>
 
-        <TabsContent value="contacts" id="email-panel-contacts">
+        <TabsContent value="contacts">
           <ContactsTab topics={topics} />
         </TabsContent>
-        <TabsContent value="audiences" id="email-panel-audiences">
+        <TabsContent value="audiences">
           <EmailAudiencesPanel topics={topics} />
         </TabsContent>
-        <TabsContent value="campaigns" id="email-panel-campaigns">
+        <TabsContent value="campaigns">
           <EmailCampaignsPanel topics={topics} role={role === 'owner' || role === 'admin' ? role : 'member'} />
         </TabsContent>
-        <TabsContent value="topics" id="email-panel-topics">
+        <TabsContent value="topics">
           <TopicsFormsTab canManage={canManage} topics={topics} forms={forms} />
         </TabsContent>
-        <TabsContent value="import" id="email-panel-import">
+        <TabsContent value="import">
           <CsvImportTab topics={topics} />
         </TabsContent>
-        <TabsContent value="templates" id="email-panel-templates">
+        <TabsContent value="templates">
           {!canManage ? (
             <p className="text-sm text-muted-foreground" role="status">
               {t('managersOnly')}
@@ -1283,7 +1283,7 @@ export function EmailPage() {
             <EmailTemplatesPanel />
           )}
         </TabsContent>
-        <TabsContent value="messages" id="email-panel-messages">
+        <TabsContent value="messages">
           {!canManage ? (
             <p className="text-sm text-muted-foreground" role="status">
               {t('managersOnly')}
@@ -1292,7 +1292,7 @@ export function EmailPage() {
             <EmailMessagesPanel />
           )}
         </TabsContent>
-        <TabsContent value="domains" id="email-panel-domains">
+        <TabsContent value="domains">
           {!canManage ? (
             <p className="text-sm text-muted-foreground" role="status">
               {t('managersOnly')}

@@ -250,8 +250,8 @@ describe('the Tài chính menu: Tổng quan, Chứng từ, Bán hàng, Mua hàng
     expect(html).not.toMatch(/<p id="[^"]*-(sell|buy|ledger)"/);
     expect(html).not.toContain('Sổ sách &amp; Thuế');
     for (const gone of ['customers', 'ledger', 'fixed-assets', 'payment-reminders', 'vouchers']) expect(html, gone).not.toContain(`href="/o/acme/${gone}"`);
-    expect(Object.keys(viMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more']);
-    expect(Object.keys(enMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more']);
+    expect(Object.keys(viMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more', 'reports']);
+    expect(Object.keys(enMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more', 'reports']);
   });
 
   it('names them in English too', () => {
@@ -372,7 +372,7 @@ describe('the Engage menu: Hộp thư, CRM, Marketing, and Báo cáo groups', ()
     for (const group of ['inbox', 'crm', 'marketing', 'reports']) {
       expect(html, group).toMatch(new RegExp(`<p id="[^"]*-${group}"`));
     }
-    expect(moreButton(html)).toBeUndefined();
+    expect(moreButton(html)).toBe('');
     expect(html).toContain('href="/o/acme/companies"');
     expect(html).not.toContain('href="/o/acme/social/notifications"');
     expect(Object.keys(viMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more', 'reports']);
@@ -384,7 +384,7 @@ describe('the Engage menu: Hộp thư, CRM, Marketing, and Báo cáo groups', ()
     expect(currentMenuItem('/o/acme/social/inbox')).toBe('/o/$slug/social/inbox');
     expect(TAB_GROUPS.find((g) => g.menu === 'contacts')?.tabs.map((tab) => tab.path)).toEqual(['contacts', 'companies']);
     expect(TAB_GROUPS.find((g) => g.menu === 'social')?.tabs.map((tab) => tab.path)).toEqual(['social', 'social/notifications']);
-    for (const path of ['/o/acme/bookings', '/o/acme/ads', '/o/acme/ads/campaigns', '/o/acme/reports']) expect(moreButton(shell(path)), path).toBeUndefined();
+    for (const path of ['/o/acme/bookings', '/o/acme/ads', '/o/acme/ads/campaigns', '/o/acme/reports']) expect(moreButton(shell(path)), path).toBe('');
     expect(appOfPath('/o/acme/companies')).toBe('engage');
     expect(appOfPath('/o/acme/social/notifications')).toBe('engage');
   });

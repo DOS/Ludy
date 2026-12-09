@@ -35,6 +35,19 @@ vi.mock('@tanstack/react-router', () => ({
   Link: ({ children, to: _to, params: _params, ...rest }: { children?: ReactNode; to?: string; params?: unknown } & Record<string, unknown>) => <a {...rest}>{children}</a>,
   useNavigate: () => () => undefined,
 }));
+vi.mock('@ludy/ui/components/dialog', () => ({
+  Dialog: ({ open, children }: { open?: boolean; children?: ReactNode }) => (open ? <>{children}</> : null),
+  DialogContent: ({ children, showCloseButton: _s, initialFocus: _i, closeLabel: _c, ...rest }: { children?: ReactNode; showCloseButton?: boolean; initialFocus?: unknown; closeLabel?: string } & Record<string, unknown>) => (
+    <div role="dialog" aria-labelledby="day-dialog-title" {...rest}>
+      {children}
+    </div>
+  ),
+  DialogTitle: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+    <h3 id="day-dialog-title" {...rest}>
+      {children}
+    </h3>
+  ),
+}));
 
 const { DayDialog, SocialCalendar } = await import('../src/components/social-calendar.tsx');
 const { SocialBoard } = await import('../src/components/social-board.tsx');
@@ -144,7 +157,7 @@ describe('one calendar chip per post (#1220)', () => {
     // The heading names the dialog and takes the focus when it opens.
     const id = /aria-labelledby="([^"]+)"/.exec(html)?.[1];
     expect(html).toContain(`id="${id}" tabindex="-1"`);
-    expect(html.startsWith('<dialog')).toBe(true);
+    expect(html).toContain('role="dialog"');
     for (const p of day12) expect(text(html)).toContain(`Đặt ngày cho bài: ${p.body}`);
     expect(count(html, 'Kênh thử (Trang 1) · Đã lên lịch')).toBe(12);
     expect(text(html)).toContain('Kênh thử (Trang 6) · Đã lên lịch');

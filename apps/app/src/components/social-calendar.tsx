@@ -585,6 +585,7 @@ export function DayDialog({
     >
       <DialogContent
         showCloseButton={false}
+        initialFocus={heading}
         className="w-[min(40rem,calc(100vw-2rem))] max-w-none gap-0 p-0 sm:max-w-[40rem]"
       >
         <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b bg-popover px-4 py-3">
