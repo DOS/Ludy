@@ -14,8 +14,8 @@ describe('the module and the agent package agree on a transcript chunk', () => {
 
   it('weighs a line as the module does (the figure the status prices is the figure the run cuts by)', () => {
     // The module's own weight is private; the batch it picks is whole chunks of the same rule, which the database test of the run pins (every chunk one call, exactly). Here the rule's
-    // constants: a line is its JSON string in UTF-8 bytes plus 14 for the numbering around it.
-    expect(lineWeight('abc')).toBe(new TextEncoder().encode('"abc"').length + 14);
+    // constants: a line is its JSON string in UTF-8 bytes plus 24 for the numbering and the echo number around it.
+    expect(lineWeight('abc')).toBe(new TextEncoder().encode('"abc"').length + 24);
     expect(planTranscriptChunks([{ text: 'a' }]).length).toBe(1);
   });
 });

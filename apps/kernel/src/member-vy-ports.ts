@@ -3174,8 +3174,8 @@ export async function transcriptTranslationStatusOf(
   if (!deps.hasModel && status.enabled) return { ...status, enabled: false, reason: 'off', estimate: null };
   if (!status.enabled || status.remaining === 0) return status;
   const calls = Math.max(1, status.chunksTotal - status.chunksDone);
-  // The same figure a chunk is admitted on before its call, for as many chunks as are left (each is a call of its own, with the fixed instruction around it).
-  const perChunk = chunkExpectedUsage(Math.ceil(bytes / calls), status.to);
+  // The same figure a chunk is admitted on before its call, for as many chunks as are left (each is a call of its own, with the fixed instruction around it, and each line's echo in the answer, #7168).
+  const perChunk = chunkExpectedUsage(Math.ceil(bytes / calls), status.to, Math.ceil(status.remaining / calls));
   const inputTokens = perChunk.inputTokens * calls;
   const outputTokens = perChunk.outputTokens * calls;
   const priced = deps.price !== undefined && (isPositivePrice(deps.price.inputPerMTok) || isPositivePrice(deps.price.outputPerMTok));

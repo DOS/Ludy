@@ -85,9 +85,10 @@ suite('the member\'s Vy translating the summary (E1, #3184)', () => {
       modelCalls += 1;
       lastPrompt = prompt.user;
       const data = /<subject-[0-9a-f]+>\n([\s\S]*?)\n<\/subject-[0-9a-f]+>/.exec(prompt.user)?.[1] ?? '[]';
-      const segments = (JSON.parse(data) as Array<{ n: number; text: string }>).flatMap((s) => {
+      // Each entry answers with the echo it is asked for: the first `echo` characters of its own source text (#7168).
+      const segments = (JSON.parse(data) as Array<{ n: number; text: string; echo: number }>).flatMap((s) => {
         const text = transform(s.text, s.n);
-        return text === null ? [] : [{ n: s.n, text }];
+        return text === null ? [] : [{ n: s.n, echo: Array.from(s.text.normalize('NFC').trimStart()).slice(0, s.echo).join(''), text }];
       });
       return { text: JSON.stringify({ segments }), usage: { inputTokens: 100, outputTokens: 60 } };
     },
