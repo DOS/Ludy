@@ -690,6 +690,8 @@ export type PublicSignViewState =
       sharedSummary?: SignSharedSummary | null;
       commentsEnabled?: boolean;
       comments?: readonly SignPublicCommentItem[];
+      installments?: readonly SignPublicInstallmentItem[];
+      installmentBank?: SignPublicInstallmentBank | null;
     }
   | {
       state: 'delegated';
@@ -720,6 +722,8 @@ export type PublicSignViewState =
       signerRole?: SignSignerRole;
       inPerson?: boolean;
       deposit?: SignPublicDepositSummary | null;
+      installments?: readonly SignPublicInstallmentItem[];
+      installmentBank?: SignPublicInstallmentBank | null;
     }
   | {
       state: 'preparing' | 'prepare_failed';
@@ -2608,6 +2612,12 @@ export const publicSignApi = {
         ...(Array.isArray(raw.comments)
           ? { comments: raw.comments as SignPublicCommentItem[] }
           : {}),
+        ...(Array.isArray(raw.installments)
+          ? { installments: raw.installments as SignPublicInstallmentItem[] }
+          : {}),
+        ...(raw.installmentBank && typeof raw.installmentBank === 'object'
+          ? { installmentBank: raw.installmentBank as SignPublicInstallmentBank }
+          : {}),
       };
     }
     if (raw.state === 'already_completed') {
@@ -2620,6 +2630,12 @@ export const publicSignApi = {
         ...(raw.signerRole === 'approver' || raw.signerRole === 'signer' ? { signerRole: raw.signerRole } : {}),
         ...(raw.inPerson === true ? { inPerson: true } : {}),
         deposit: normalizePublicDepositSummary(raw.deposit),
+        ...(Array.isArray(raw.installments)
+          ? { installments: raw.installments as SignPublicInstallmentItem[] }
+          : {}),
+        ...(raw.installmentBank && typeof raw.installmentBank === 'object'
+          ? { installmentBank: raw.installmentBank as SignPublicInstallmentBank }
+          : {}),
       };
     }
     if (raw.branding !== undefined) {
@@ -2668,6 +2684,8 @@ export const publicSignApi = {
       signedAt: string;
       inPerson?: boolean;
       deposit?: SignPublicDepositSummary | null;
+      installments?: readonly SignPublicInstallmentItem[];
+      installmentBank?: SignPublicInstallmentBank | null;
     }>('/api/sign/submit', input),
 
   depositQr: async (token: string): Promise<Blob> => {

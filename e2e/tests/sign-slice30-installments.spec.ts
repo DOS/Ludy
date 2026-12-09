@@ -43,6 +43,8 @@ test('eSign Slice 30: applies 50/50 preset, shows VietQR, and marks milestone pa
   await page.getByTestId('sign-create-submit-btn').click();
   await page.waitForURL(new RegExp(`/o/${slug}/sign/envelopes/[0-9a-f-]+`));
 
+  await page.getByTestId('sign-detail-tab-actions').click();
+
   const card = page.getByTestId('sign-installments-card');
   await expect(card).toBeVisible();
 

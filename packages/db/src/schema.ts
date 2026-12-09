@@ -3082,6 +3082,7 @@ export type SignInstallmentStatus = (typeof SIGN_INSTALLMENT_STATUSES)[number];
 export type SignEnvelopeInstallmentTable = Refine<
   G.SignEnvelopeInstallmentTable,
   {
+    currency: Generated<SignDepositCurrency>;
     status: Generated<SignInstallmentStatus>;
   }
 >;

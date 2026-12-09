@@ -785,6 +785,7 @@ const UNIONS = unions({
   'ludy_sign.envelope_approval_step.status': SIGN_APPROVAL_STEP_STATUSES,
   'ludy_sign.template.approval_mode': SIGN_APPROVAL_MODES,
   'ludy_sign.clause_snippet.category': SIGN_CLAUSE_SNIPPET_CATEGORIES,
+  'ludy_sign.envelope_installment.currency': SIGN_DEPOSIT_CURRENCIES,
   'ludy_sign.envelope_installment.status': SIGN_INSTALLMENT_STATUSES,
   'ludy_sign.folder.color': SIGN_FOLDER_COLORS,
   'ludy_kernel.activity.actor_origin': ACTOR_ORIGINS,
