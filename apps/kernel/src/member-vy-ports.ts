@@ -842,7 +842,7 @@ export async function runMeetingTitle(deps: MeetingSummaryDeps, orgId: string, a
       if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failed('AI_STOPPED');
       return await fail(titleCodeOf(error));
     }
-    // The kernel re-checked the switches and the budget at the store and may have stopped the run: its answer is the state, and nothing of the model's text is shown for a stopped run.
+    // The kernel re-checked the kill switches at the store and may have stopped the run: its answer is the state, and nothing of the model's text is shown for a stopped run.
     if (stored.status === 'failed') {
       console.error('[meetings-title] run failed: AI_STOPPED');
       return failed('AI_STOPPED');
@@ -959,7 +959,7 @@ export async function runMeetingLabelSuggest(deps: MeetingSummaryDeps, orgId: st
       if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failed('AI_STOPPED');
       return await fail(labelSuggestCodeOf(error));
     }
-    // The kernel re-checked the switches and the budget at the store and may have stopped the run: its answer is the state, and nothing of the model's text is shown for a stopped run.
+    // The kernel re-checked the kill switches at the store and may have stopped the run: its answer is the state, and nothing of the model's text is shown for a stopped run.
     if (stored.status === 'failed') {
       console.error('[meetings-label-suggest] run failed: AI_STOPPED');
       return failed('AI_STOPPED');
@@ -1076,7 +1076,7 @@ export async function runMeetingCommitments(deps: MeetingSummaryDeps, orgId: str
       if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failed('AI_STOPPED');
       return await fail(commitmentsCodeOf(error));
     }
-    // The kernel re-checked the switches and the budget at the store and may have stopped the run: its answer is the state, and nothing of the model's text is shown for a stopped run.
+    // The kernel re-checked the kill switches at the store and may have stopped the run: its answer is the state, and nothing of the model's text is shown for a stopped run.
     if (stored.status === 'failed') {
       console.error('[meetings-commitments] run failed: AI_STOPPED');
       return failed('AI_STOPPED');
@@ -1171,7 +1171,7 @@ export async function runMeetingTemplateSuggest(deps: MeetingSummaryDeps, orgId:
       if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failed('AI_STOPPED');
       return await fail(templateSuggestCodeOf(error));
     }
-    // The kernel re-checked the switches and the budget at the store and may have stopped the run: its answer is the state, and nothing of the model's text is shown for a stopped run.
+    // The kernel re-checked the kill switches at the store and may have stopped the run: its answer is the state, and nothing of the model's text is shown for a stopped run.
     if (stored.status === 'failed') {
       console.error('[meetings-template-suggest] run failed: AI_STOPPED');
       return failed('AI_STOPPED');
@@ -1441,7 +1441,7 @@ export async function runMeetingOpenPoints(deps: MeetingSummaryDeps, orgId: stri
       if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failed('AI_STOPPED');
       return await fail(openPointsCodeOf(error));
     }
-    // The kernel re-checked the switches and the budget at the store and may have stopped the run: its answer is the state, and nothing of the model's text is shown for a stopped run.
+    // The kernel re-checked the kill switches at the store and may have stopped the run: its answer is the state, and nothing of the model's text is shown for a stopped run.
     if (stored.status === 'failed') {
       console.error('[meetings-open-points] run failed: AI_STOPPED');
       return failed('AI_STOPPED');
@@ -1542,7 +1542,7 @@ export async function runMeetingDecisionConflict(deps: MeetingSummaryDeps, orgId
       if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failed('AI_STOPPED');
       return await fail(decisionConflictCodeOf(error));
     }
-    // The kernel re-checked the switches and the budget at the store and may have stopped the run: its answer is the state, and nothing of the model's text is shown for a stopped run.
+    // The kernel re-checked the kill switches at the store and may have stopped the run: its answer is the state, and nothing of the model's text is shown for a stopped run.
     if (stored.status === 'failed') {
       console.error('[meetings-decision-conflict] run failed: AI_STOPPED');
       return failed('AI_STOPPED');
@@ -1807,7 +1807,7 @@ export async function runMeetingProcedure(deps: MeetingSummaryDeps, orgId: strin
       if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failed('AI_STOPPED');
       return await fail(procedureCodeOf(error));
     }
-    // The kernel re-checked the switches and the budget at the store and may have stopped the run: its answer is the state, and nothing of the model's text is shown for a stopped run.
+    // The kernel re-checked the kill switches at the store and may have stopped the run: its answer is the state, and nothing of the model's text is shown for a stopped run.
     if (stored.status === 'failed') {
       console.error('[meetings-procedure] run failed: AI_STOPPED');
       return failed('AI_STOPPED');
@@ -2643,7 +2643,7 @@ async function runGroundedAsk<TLine>(
       if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return { state: 'failed', errorCode: 'AI_STOPPED', sentences: [], sources: [], hits, dropped: 0 };
       return await fail(askCodeOf(error));
     }
-    // The kernel re-checked the switches and the budget at the store and may have stopped the run: its answer is the state, and nothing of the model's text is shown for a stopped run.
+    // The kernel re-checked the kill switches at the store and may have stopped the run: its answer is the state, and nothing of the model's text is shown for a stopped run.
     if (stored.status === 'failed') {
       console.error(`[${logTag}] run failed: AI_STOPPED`);
       return { state: 'failed', errorCode: 'AI_STOPPED', sentences: [], sources: [], hits, dropped: 0 };
@@ -2789,7 +2789,7 @@ export async function runMeetingBrief(deps: MeetingBriefDeps, orgId: string, act
       if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failed('AI_STOPPED');
       return await fail(briefCodeOf(error));
     }
-    // The kernel re-checked the switches and the budget at the store and may have stopped the run: its answer is the state, and nothing of the model's text is shown for a stopped run.
+    // The kernel re-checked the kill switches at the store and may have stopped the run: its answer is the state, and nothing of the model's text is shown for a stopped run.
     if (stored.status === 'failed') {
       console.error('[meetings-brief] run failed: AI_STOPPED');
       return failed('AI_STOPPED');
@@ -2922,7 +2922,7 @@ export async function runMeetingAssignee(deps: MeetingBriefDeps, orgId: string, 
       if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failed('AI_STOPPED');
       return await fail(assigneeCodeOf(error));
     }
-    // The kernel re-checked the switches and the budget at the store and may have stopped the run: nothing of the model's answer is shown for a stopped run.
+    // The kernel re-checked the kill switches at the store and may have stopped the run: nothing of the model's answer is shown for a stopped run.
     if (stored.status === 'failed') {
       console.error('[meetings-assignee] run failed: AI_STOPPED');
       return failed('AI_STOPPED');
@@ -3035,7 +3035,7 @@ export async function runMeetingDigest(deps: MeetingBriefDeps, orgId: string, ac
       if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failed('AI_STOPPED');
       return await fail(digestCodeOf(error));
     }
-    // The kernel re-checked the switches and the budget at the store and may have stopped the run: nothing of the model's text is shown for a stopped run.
+    // The kernel re-checked the kill switches at the store and may have stopped the run: nothing of the model's text is shown for a stopped run.
     if (stored.status === 'failed') {
       console.error('[meetings-digest] run failed: AI_STOPPED');
       return failed('AI_STOPPED');
@@ -3142,7 +3142,7 @@ export async function runMeetingAdherence(deps: MeetingBriefDeps, orgId: string,
       if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failed('AI_STOPPED');
       return await fail(adherenceCodeOf(error));
     }
-    // The kernel re-checked the switches and the budget at the store and may have stopped the run: nothing of the model's answer is shown for a stopped run.
+    // The kernel re-checked the kill switches at the store and may have stopped the run: nothing of the model's answer is shown for a stopped run.
     if (stored.status === 'failed') {
       console.error('[meetings-adherence] run failed: AI_STOPPED');
       return failed('AI_STOPPED');
