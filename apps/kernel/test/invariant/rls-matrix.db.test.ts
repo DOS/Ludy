@@ -149,6 +149,8 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
+  // #6735 (Ads slice D, step 0 of 2): platform-issued monthly billing invoices per ad account (e.g. Google Ads ListInvoices). Lands before its table.
+  'ludy_ads.ad_invoice',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -166,10 +168,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_finance.stock_period_layer',
   // #7041 (Inter-warehouse transfers, Build 14c; Refs #2525): ludy_finance.stock_transfer and ludy_finance.stock_transfer_line graduated to active RLS checks in Step 1.
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
-  // Stage 16 HR (#7405, #7406, Step 0): CTV/freelancer contractor directory, 08/CK-TNCN commitments, and payouts.
-  'ludy_hr.contractor',
-  'ludy_hr.contractor_commitment',
-  'ludy_hr.contractor_payout',
+  // Stage 16 HR (#7405, #7406): contractor, contractor_commitment, and contractor_payout are graduated to active RLS checks.
   // Stage 15 HR (#7123, #7126): chat_channel, chat_channel_target, chat_delivery, and member_chat_link are graduated to active RLS checks.
   // Stage 13 HR (#6740, #6741, #6742): all three Stage 13 features (BHXH C12 reconcile #6741, PIT finalization #6742, and 3-step SME performance appraisal #6740) are graduated to active RLS checks.
   // Stage 12 HR (#6670, #6671, #6672, #6673 promoted): #6671 (approval_delegation) landed in 20270504110000 alongside 12A/12C/12D and is covered by active RLS checks.
@@ -188,12 +187,8 @@ const PENDING_TABLES = new Set<string>([
   // #6617 / #6618 Step 0 (Projects Pro Wave 13, ADR-0066): Slice 1 (#6619) landed project_goal and project_goal_link;
   // Slice 2 (#6620) landed project_custom_field and project_task_field_value;
   // Slice 3 (#6621) graduated project_automation_proposal, project_automation_rule, and project_automation_run.
-  // #7715 / #7716 Step 0 (Projects Comms Wave 15G): Slice 1 (#7717) adds project_comms_channel, project_comms_message,
+  // #7715 / #7716 Step 0 (Projects Comms Wave 15G): Slice 1 (#7717) graduated project_comms_channel, project_comms_message,
   // project_comms_read, and project_comms_thread under #2604 project_visibility and briefing_sealed_closed.
-  'ludy_projects.project_comms_channel',
-  'ludy_projects.project_comms_message',
-  'ludy_projects.project_comms_read',
-  'ludy_projects.project_comms_thread',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -1603,6 +1598,31 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     update: { set: 'pace_min_days = pace_min_days' },
     noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command (ads.db.test.ts tests it)',
     make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
+  },
+  // A platform-issued monthly billing invoice of an ad account (Ads slice D, #6735, step 0): the entity is the account's
+  // (b_legal_entity, and the composite foreign key). Tenant roles update the invoice fields and stored file link only
+  // (a column grant), never the keys, so the update probes assign amount to itself.
+  'ludy_ads.ad_invoice': {
+    update: { set: 'amount = amount' },
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
+      const account = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          ad_account_id: account,
+          external_invoice_id: `inv-${tag()}`,
+          month: '2026-10',
+          amount: '1000000',
+          currency: 'VND',
+        },
+      };
+    },
   },
   // The launch ledger (W2-2, #2296): the row an approved plan of an ad account leaves behind, with the commitment it holds against the spend caps. The
   // entity is the account's (b_legal_entity, the composite foreign key). Tenant roles update its state columns only (a column grant; the guard holds the

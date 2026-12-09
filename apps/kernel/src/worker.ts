@@ -3083,7 +3083,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         if ((rows[0]?.n ?? 0) > 0) console.log(`[ads-launch] ${rows[0]?.n} waiting launch(es) queued again`);
         return;
       }
-      const done = await runAdsLaunch({ runtime: deps.runtime, broker: adsBroker, writers: adWriters }, job.data);
+      const done = await runAdsLaunch({ runtime: deps.runtime, broker: adsBroker, writers: adWriters, store: deps.store }, job.data);
       console.log(`[ads-launch] ${job.data.launchId}: ${done.steps} call(s), ${done.ended}`);
     });
     await boss.schedule(QUEUES.adsLaunch, ADS_LAUNCH_SWEEP_CRON, { sweep: true }, { tz: RETENTION_TZ, missed: 'once', retryLimit: 0 });

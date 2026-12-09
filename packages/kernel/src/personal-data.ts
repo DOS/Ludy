@@ -908,6 +908,15 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.record_minutes.consent_subject_name': { kind: 'name', handling: 'erase', reason: 'Data subject name recorded on an HR minutes-copy consent record (#5914, ADR-0063): redacted on candidate or employee erasure' },
   'ludy_hr.chat_delivery.recipient_user_id': { kind: 'other', handling: 'not_personal', reason: 'Optional tenant user UUID receiving a link-only HR chat notification (#7126 Stage 15); holds an internal org member UUID only, never an email, phone, or external chat ID' },
   'ludy_hr.member_chat_link.external_chat_id': { kind: 'other', handling: 'erase', reason: "Employee's self-service Telegram chat ID linked with explicit PDPL consent (#7126 Stage 15); hr.payroll.employee.erase revokes the active link once the retention after the last day of work has passed" },
+  'ludy_hr.contractor.display_name': { kind: 'name', handling: 'erase', reason: "A CTV/freelancer contractor's name (#7406 Stage 16a); hr.contractor.erase replaces it with a placeholder once the 10-year retention after end and latest payout has passed" },
+  'ludy_hr.contractor.email': { kind: 'email', handling: 'erase', reason: "A CTV/freelancer contractor's email (#7406 Stage 16a); hr.contractor.erase clears it once the 10-year retention has passed" },
+  'ludy_hr.contractor.phone': { kind: 'phone', handling: 'erase', reason: "A CTV/freelancer contractor's phone number (#7406 Stage 16a); hr.contractor.erase clears it once the 10-year retention has passed" },
+  'ludy_hr.contractor.bank_code': { kind: 'other', handling: 'erase', reason: "The code of the bank a CTV/freelancer contractor is paid at (#7406 Stage 16a); hr.contractor.erase clears it once the 10-year retention has passed" },
+  'ludy_hr.contractor.has_tax_code': { kind: 'other', handling: 'not_personal', reason: 'Boolean presence indicator for whether a contractor has a sealed personal tax code (#7406 Stage 16a); stores no tax code digits and hr.contractor.erase resets it to false' },
+  'ludy_hr.contractor.notes': { kind: 'free_text', handling: 'erase', reason: "Optional free-text notes on a CTV/freelancer contractor record (#7406 Stage 16a); hr.contractor.erase clears it once the 10-year retention has passed" },
+  'ludy_hr.contractor_commitment.notes': { kind: 'free_text', handling: 'erase', reason: "Optional free-text notes on a contractor 08/CK-TNCN commitment (#7406 Stage 16a); hr.contractor.erase clears it once the 10-year retention has passed" },
+  'ludy_hr.contractor_payout.description': { kind: 'free_text', handling: 'keep_legal', reason: "Accounting service voucher description on a contractor payout (#7406 Stage 16a); kept for 10 years under Accounting Law 88/2015 Art. 41 without tying to the erased contractor's identity" },
+  'ludy_hr.contractor_payout.notes': { kind: 'free_text', handling: 'erase', reason: "Optional free-text notes on a contractor payout (#7406 Stage 16a); hr.contractor.erase clears it once the 10-year retention has passed" },
   'ludy_projects.project.name': { kind: 'free_text', handling: 'erase', reason: "A project's title, which may name a person: mentions are replaced with a redaction marker" },
   'ludy_projects.project.description': { kind: 'free_text', handling: 'erase', reason: "A project's description, which may name a person: mentions are replaced with a redaction marker" },
   'ludy_projects.project.template_tasks': {
@@ -949,6 +958,26 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: "A project board column's name, which may name a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_comms_channel.name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project comms channel's name, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_comms_channel.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project comms channel's description, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_comms_thread.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project comms thread's title, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_comms_message.body': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project comms message's body text, which may mention a person: mentions are replaced with a redaction marker",
   },
   'ludy_projects.project_custom_field.name': {
     kind: 'free_text',
@@ -1604,6 +1633,18 @@ export const SEALED_COLUMNS: Readonly<Record<string, { handling: 'shred'; reason
   'ludy_hr.payroll_employee.work_permit_number_sealed': {
     handling: 'shred',
     reason: "A foreign employee's work permit number, sealed under the subject key employee:<id>; hr.payroll.employee.erase deletes the key, so the text that stays in the row can never be opened again",
+  },
+  'ludy_hr.contractor.national_id_sealed': {
+    handling: 'shred',
+    reason: "A contractor's identity number, sealed under the subject key contractor:<id>; hr.contractor.erase deletes the key, so the text that stays in the row can never be opened again",
+  },
+  'ludy_hr.contractor.tax_code_sealed': {
+    handling: 'shred',
+    reason: "A contractor's personal tax code, sealed under the subject key contractor:<id>; hr.contractor.erase deletes the key, so the text that stays in the row can never be opened again",
+  },
+  'ludy_hr.contractor.bank_account_sealed': {
+    handling: 'shred',
+    reason: "A contractor's bank account number, sealed under the subject key contractor:<id>; hr.contractor.erase deletes the key, so the text that stays in the row can never be opened again",
   },
   'ludy_hr.dependent_request.national_id_sealed': {
     handling: 'shred',
@@ -2959,6 +3000,10 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_automation_proposal.decision_note',
   'ludy_projects.project_saved_view.name',
   'ludy_projects.project_saved_view.filters',
+  'ludy_projects.project_comms_channel.name',
+  'ludy_projects.project_comms_channel.description',
+  'ludy_projects.project_comms_thread.title',
+  'ludy_projects.project_comms_message.body',
   'ludy_projects.project_custom_field.name',
   'ludy_projects.project_custom_field.options',
   'ludy_projects.project_task_field_value.text_value',
@@ -5045,6 +5090,69 @@ export const personalDataErase = defineCommand({
            AND ${customFieldValueMatch}
          RETURNING ptfv.id`.execute(ctx.trx);
       add('ludy_projects.project_task_field_value.text_value', customFieldValues.length);
+
+      const commsChannelNameMatch = freeTextMatch(probe, sql.ref('pcc.name'));
+      const commsChannelDescMatch = freeTextMatch(probe, sql.ref('pcc.description'));
+      const { rows: commsChannels } = await sql<{ name: boolean; description: boolean }>`
+        WITH matched AS (
+          SELECT pcc.org_id,
+                 pcc.id,
+                 ${commsChannelNameMatch} AS name_matched,
+                 (pcc.description <> '' AND coalesce(${commsChannelDescMatch}, false)) AS desc_matched,
+                 CASE
+                   WHEN ${commsChannelNameMatch}
+                     THEN COALESCE(
+                       NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pcc.name'), REDACTED_MARK)}, 80)), ''),
+                       ${REDACTED_MARK}
+                     )
+                   ELSE pcc.name
+                 END AS next_name,
+                 CASE
+                   WHEN pcc.description <> '' AND coalesce(${commsChannelDescMatch}, false)
+                     THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pcc.description'), REDACTED_MARK)}, 500)
+                   ELSE pcc.description
+                 END AS next_desc
+            FROM ludy_projects.project_comms_channel pcc
+           WHERE pcc.org_id = ${ctx.orgId}::uuid
+             AND (${commsChannelNameMatch} OR (pcc.description <> '' AND coalesce(${commsChannelDescMatch}, false)))
+        )
+        UPDATE ludy_projects.project_comms_channel pcc
+           SET name = m.next_name,
+               description = m.next_desc,
+               updated_at = ${ctx.now}
+          FROM matched m
+         WHERE pcc.org_id = m.org_id
+           AND pcc.id = m.id
+         RETURNING m.name_matched AS name, m.desc_matched AS description`.execute(ctx.trx);
+      add('ludy_projects.project_comms_channel.name', commsChannels.filter((c) => c.name).length);
+      add('ludy_projects.project_comms_channel.description', commsChannels.filter((c) => c.description).length);
+
+      const commsThreadTitleMatch = freeTextMatch(probe, sql.ref('pct.title'));
+      const { rows: commsThreads } = await sql<{ id: string }>`
+        UPDATE ludy_projects.project_comms_thread pct
+           SET title = COALESCE(
+                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pct.title'), REDACTED_MARK)}, 200)), ''),
+                 ${REDACTED_MARK}
+               ),
+               updated_at = ${ctx.now}
+         WHERE pct.org_id = ${ctx.orgId}::uuid
+           AND ${commsThreadTitleMatch}
+         RETURNING pct.id`.execute(ctx.trx);
+      add('ludy_projects.project_comms_thread.title', commsThreads.length);
+
+      const commsMessageBodyMatch = freeTextMatch(probe, sql.ref('pcm.body'));
+      const { rows: commsMessages } = await sql<{ id: string }>`
+        UPDATE ludy_projects.project_comms_message pcm
+           SET body = COALESCE(
+                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pcm.body'), REDACTED_MARK)}, 10000)), ''),
+                 ${REDACTED_MARK}
+               ),
+               updated_at = ${ctx.now}
+         WHERE pcm.org_id = ${ctx.orgId}::uuid
+           AND pcm.body <> ''
+           AND ${commsMessageBodyMatch}
+         RETURNING pcm.id`.execute(ctx.trx);
+      add('ludy_projects.project_comms_message.body', commsMessages.length);
 
       const ruleNameMatch = freeTextMatch(probe, sql.ref('par.name'));
       const ruleDescriptionMatch = freeTextMatch(probe, sql.ref('par.description'));

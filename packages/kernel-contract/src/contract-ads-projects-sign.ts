@@ -5,6 +5,34 @@ import {
   zId,
 } from './schemas.ts';
 import {
+  zProjectCommsChannelCreateInput,
+  zProjectCommsChannelListInput,
+  zProjectCommsChannelListResult,
+  zProjectCommsChannelMutateResult,
+  zProjectCommsChannelUpdateInput,
+  zProjectCommsInboxListInput,
+  zProjectCommsInboxListResult,
+  zProjectCommsMessageConvertToTaskInput,
+  zProjectCommsMessageConvertToTaskResult,
+  zProjectCommsMessageCreateInput,
+  zProjectCommsMessageCreateResult,
+  zProjectCommsMessageMutateResult,
+  zProjectCommsMessageReactInput,
+  zProjectCommsMessageUpdateInput,
+  zProjectCommsThreadCreateInput,
+  zProjectCommsThreadCreateResult,
+  zProjectCommsThreadDigestInput,
+  zProjectCommsThreadDigestResult,
+  zProjectCommsThreadGetInput,
+  zProjectCommsThreadGetResult,
+  zProjectCommsThreadListInput,
+  zProjectCommsThreadListResult,
+  zProjectCommsThreadMarkReadInput,
+  zProjectCommsThreadMarkReadResult,
+  zProjectCommsThreadMutateResult,
+  zProjectCommsThreadUpdateInput,
+} from './projects-comms.ts';
+import {
   zNoteWritten,
 } from './notes.ts';
 import {
@@ -1092,6 +1120,30 @@ export const projectsContract = {
       )
       .output(zProjectLabelMutateResult),
     delete: oc.input(zProjectLabelDeleteInput.extend({ idempotencyKey: zId })).output(zProjectLabelDeleteResult),
+  },
+  comms: {
+    channels: {
+      list: oc.input(zProjectCommsChannelListInput).output(zProjectCommsChannelListResult),
+      create: oc.input(zProjectCommsChannelCreateInput.extend({ idempotencyKey: zId })).output(zProjectCommsChannelMutateResult),
+      update: oc.input(zProjectCommsChannelUpdateInput.extend({ idempotencyKey: zId })).output(zProjectCommsChannelMutateResult),
+    },
+    threads: {
+      list: oc.input(zProjectCommsThreadListInput).output(zProjectCommsThreadListResult),
+      get: oc.input(zProjectCommsThreadGetInput).output(zProjectCommsThreadGetResult),
+      create: oc.input(zProjectCommsThreadCreateInput.extend({ idempotencyKey: zId })).output(zProjectCommsThreadCreateResult),
+      update: oc.input(zProjectCommsThreadUpdateInput.extend({ idempotencyKey: zId })).output(zProjectCommsThreadMutateResult),
+      markRead: oc.input(zProjectCommsThreadMarkReadInput.extend({ idempotencyKey: zId })).output(zProjectCommsThreadMarkReadResult),
+      digest: oc.input(zProjectCommsThreadDigestInput).output(zProjectCommsThreadDigestResult),
+    },
+    messages: {
+      create: oc.input(zProjectCommsMessageCreateInput.extend({ idempotencyKey: zId })).output(zProjectCommsMessageCreateResult),
+      update: oc.input(zProjectCommsMessageUpdateInput.extend({ idempotencyKey: zId })).output(zProjectCommsMessageMutateResult),
+      react: oc.input(zProjectCommsMessageReactInput.extend({ idempotencyKey: zId })).output(zProjectCommsMessageMutateResult),
+      convertToTask: oc.input(zProjectCommsMessageConvertToTaskInput.extend({ idempotencyKey: zId })).output(zProjectCommsMessageConvertToTaskResult),
+    },
+    inbox: {
+      list: oc.input(zProjectCommsInboxListInput).output(zProjectCommsInboxListResult),
+    },
   },
   savedView: {
     list: oc.input(zProjectSavedViewListInput).output(zProjectSavedViewListResult),

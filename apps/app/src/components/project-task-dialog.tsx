@@ -87,6 +87,7 @@ import {
 import { taskTitleHidden, taskTitleText } from '../lib/task-title.ts';
 import { toast } from '../lib/toast.ts';
 import { ProjectIssueTriageCard, type ProjectIssueTriageApplySelection } from './project-issue-triage-card.tsx';
+import { ProjectTaskLinkedThreadsSection } from './projects/project-comms-workspace.tsx';
 
 export const refreshProjectQueries = async () => {
   await Promise.all([
@@ -964,6 +965,12 @@ export function EditProjectTaskPanel({
             githubEnabled={githubEnabled}
             canWrite={canWrite && !task.checkedOut}
             onChanged={refreshProjectQueries}
+          />
+          <ProjectTaskLinkedThreadsSection
+            slug={slug}
+            projectId={projectId}
+            taskId={task.id}
+            onNavigateThread={() => onOpenChange(false)}
           />
         </div>
       }

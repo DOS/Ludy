@@ -94,7 +94,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectCommsAiDigestSource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -274,6 +274,7 @@ import {
   prepareProjectCustomFieldSchemaSuggestions,
   projectCustomFieldsAi,
 } from './project-custom-fields-ai.ts';
+import { prepareProjectCommsThreadDigest, projectCommsAi } from './project-comms-ai.ts';
 import { prepareProjectCycleSummary, projectCycleSummaryAi } from './project-cycle-summary-ai.ts';
 import { preparePortalStatusDraft, projectPortalAi } from './project-portal-ai.ts';
 import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSignalMatch, projectRoadmapAi } from './project-roadmap-ai.ts';
@@ -1237,6 +1238,12 @@ export function createRpcHandler(
             ? { projectCustomFieldFillSuggest: conversationReader.projectCustomFieldFillSuggest.bind(conversationReader) }
             : {}),
         }
+      : null,
+    suggestionBudget(),
+  );
+  const projectCommsCoworker = projectCommsAi(
+    conversationReader?.projectCommsThreadDigest
+      ? { projectCommsThreadDigest: conversationReader.projectCommsThreadDigest.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -3124,6 +3131,16 @@ export function createRpcHandler(
         ),
         remindersPreview: os.hr.chat.remindersPreview.handler(hrQuery('hr.chat.reminders_preview')),
         remindersRun: os.hr.chat.remindersRun.handler(hrCommand('hr.chat.reminders_run')),
+      },
+      contractors: {
+        list: os.hr.contractors.list.handler(hrQuery('hr.contractor.list')),
+        detail: os.hr.contractors.detail.handler(hrQuery('hr.contractor.detail')),
+        create: os.hr.contractors.create.handler(hrCommand('hr.contractor.create')),
+        update: os.hr.contractors.update.handler(hrCommand('hr.contractor.update')),
+        end: os.hr.contractors.end.handler(hrCommand('hr.contractor.end')),
+        erase: os.hr.contractors.erase.handler(hrCommand('hr.contractor.erase')),
+        commitmentSave: os.hr.contractors.commitmentSave.handler(hrCommand('hr.contractor.commitment.save')),
+        commitmentRevoke: os.hr.contractors.commitmentRevoke.handler(hrCommand('hr.contractor.commitment.revoke')),
       },
     },
     notes: {
@@ -8121,6 +8138,47 @@ export function createRpcHandler(
         create: os.projects.labels.create.handler(projectsCommand('projects.label.create')),
         update: os.projects.labels.update.handler(projectsCommand('projects.label.update')),
         delete: os.projects.labels.delete.handler(projectsCommand('projects.label.delete')),
+      },
+      comms: {
+        channels: {
+          list: os.projects.comms.channels.list.handler(projectsQuery('projects.comms.channel.list')),
+          create: os.projects.comms.channels.create.handler(projectsCommand('projects.comms.channel.create')),
+          update: os.projects.comms.channels.update.handler(projectsCommand('projects.comms.channel.update')),
+        },
+        threads: {
+          list: os.projects.comms.threads.list.handler(projectsQuery('projects.comms.thread.list')),
+          get: os.projects.comms.threads.get.handler(projectsQuery('projects.comms.thread.get')),
+          create: os.projects.comms.threads.create.handler(projectsCommand('projects.comms.thread.create')),
+          update: os.projects.comms.threads.update.handler(projectsCommand('projects.comms.thread.update')),
+          markRead: os.projects.comms.threads.markRead.handler(projectsCommand('projects.comms.thread.mark_read')),
+          digest: os.projects.comms.threads.digest.handler(({ context, input }) =>
+            inProjects(context, async (orgId, actor) => {
+              const source = await runtime.query<ProjectCommsAiDigestSource>(
+                'projects.comms.ai_digest_source',
+                { projectId: input.projectId, threadId: input.threadId },
+                { actor, orgId },
+              );
+              return prepareProjectCommsThreadDigest(
+                projectCommsCoworker,
+                orgId,
+                actor.userId,
+                source,
+                input.locale ?? 'vi',
+              );
+            }),
+          ),
+        },
+        messages: {
+          create: os.projects.comms.messages.create.handler(projectsCommand('projects.comms.message.create')),
+          update: os.projects.comms.messages.update.handler(projectsCommand('projects.comms.message.update')),
+          react: os.projects.comms.messages.react.handler(projectsCommand('projects.comms.message.react')),
+          convertToTask: os.projects.comms.messages.convertToTask.handler(
+            projectsCommand('projects.comms.message.convert_to_task'),
+          ),
+        },
+        inbox: {
+          list: os.projects.comms.inbox.list.handler(projectsQuery('projects.comms.inbox.list')),
+        },
       },
       savedView: {
         list: os.projects.savedView.list.handler(projectsQuery('projects.saved_view.list')),

@@ -90,6 +90,7 @@ const IN_MENU_LABEL: Partial<Record<NavLabel, NavMessage>> = { ...MENU_JOB_NAME 
 export interface SidebarProjectItem {
   id: string;
   name: string;
+  unreadCommsCount?: number | undefined;
 }
 
 export interface SidebarTodoListItem {
@@ -245,10 +246,11 @@ export function ShellNav({
   const accordionTabs: ReadonlyArray<{
     key: ProjectViewMode;
     label: string;
-    icon: 'board' | 'filters' | 'file' | 'clock' | 'trendingUp' | 'link' | 'repeat';
+    icon: 'board' | 'comms' | 'filters' | 'file' | 'clock' | 'trendingUp' | 'link' | 'repeat';
     isActive: (v: string | null) => boolean;
   }> = [
     { key: 'board', label: t('projectTabs.workItems'), icon: 'board', isActive: (v) => !v || v === 'board' || v === 'list' || v === 'timeline' },
+    { key: 'comms', label: t('projectTabs.comms'), icon: 'comms', isActive: (v) => v === 'comms' },
     { key: 'triage', label: t('projectTabs.triage'), icon: 'filters', isActive: (v) => v === 'triage' },
     ...(notesEnabled ? [{ key: 'notes' as const, label: t('projectTabs.notes'), icon: 'file' as const, isActive: (v: string | null) => v === 'notes' }] : []),
     { key: 'time', label: t('projectTabs.time'), icon: 'clock', isActive: (v) => v === 'time' },
@@ -813,6 +815,14 @@ export function ShellNav({
                         <span className="min-w-0 flex-1 truncate" title={proj.name}>
                           {proj.name}
                         </span>
+                        {(proj.unreadCommsCount ?? 0) > 0 && (
+                          <span
+                            data-testid={`sidebar-project-unread-${proj.id}`}
+                            className="shrink-0 rounded-full bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary tabular-nums"
+                          >
+                            {proj.unreadCommsCount}
+                          </span>
+                        )}
                       </Link>
                       {projectNavMode === 'accordion' && (
                         <button
@@ -869,8 +879,20 @@ export function ShellNav({
                                   tabActive ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground',
                                 )}
                               >
-                                <ProjectIcon name={tab.icon} className="size-3.5 shrink-0" />
-                                <span className="truncate">{tab.label}</span>
+                                {tab.icon === 'comms' ? (
+                                  <NavIcon name="comments" className="size-3.5 shrink-0" />
+                                ) : (
+                                  <ProjectIcon name={tab.icon} className="size-3.5 shrink-0" />
+                                )}
+                                <span className="min-w-0 flex-1 truncate">{tab.label}</span>
+                                {tab.key === 'comms' && (proj.unreadCommsCount ?? 0) > 0 && (
+                                  <span
+                                    data-testid={`sidebar-project-tab-unread-${proj.id}-comms`}
+                                    className="shrink-0 rounded-full bg-primary/15 px-1.5 text-[10px] font-medium text-primary tabular-nums"
+                                  >
+                                    {proj.unreadCommsCount}
+                                  </span>
+                                )}
                               </a>
                             </li>
                           );

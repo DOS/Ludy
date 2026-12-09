@@ -184,6 +184,9 @@ describe('personal-data registry: payroll people (#2530)', () => {
     expect(Object.keys(SEALED_COLUMNS).sort()).toEqual([
       'ludy_finance.supplier_bank_account.account_holder_sealed',
       'ludy_finance.supplier_bank_account.number_sealed',
+      'ludy_hr.contractor.bank_account_sealed',
+      'ludy_hr.contractor.national_id_sealed',
+      'ludy_hr.contractor.tax_code_sealed',
       'ludy_hr.dependent_request.national_id_sealed',
       'ludy_hr.dependent_request.tax_code_sealed',
       'ludy_hr.employee_profile_change_request.proposed_bank_account_sealed',
@@ -217,7 +220,7 @@ describe('personal-data registry: projects (#2591)', () => {
   });
 
   it('registers every personal-data column of ludy_projects for erasure', () => {
-    expect(personal.length).toBe(58);
+    expect(personal.length).toBe(62);
     expect(personal).toEqual(
       expect.arrayContaining([
         'ludy_projects.portal_feedback.author_name',
@@ -240,6 +243,10 @@ describe('personal-data registry: projects (#2591)', () => {
         'ludy_projects.project_automation_proposal.payload',
         'ludy_projects.project_automation_proposal.decision_note',
         'ludy_projects.project_column.name',
+        'ludy_projects.project_comms_channel.name',
+        'ludy_projects.project_comms_channel.description',
+        'ludy_projects.project_comms_thread.title',
+        'ludy_projects.project_comms_message.body',
         'ludy_projects.project_custom_field.name',
         'ludy_projects.project_custom_field.options',
         'ludy_projects.project_cycle.name',

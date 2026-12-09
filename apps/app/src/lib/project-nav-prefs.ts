@@ -170,6 +170,8 @@ export const PROJECT_VIEW_SELECT_EVENT = 'ludy:projects:view-select';
 export interface ProjectViewSelectDetail {
   projectId: string;
   view: string;
+  channelId?: string | undefined;
+  threadId?: string | undefined;
 }
 
 let pendingProjectView: { projectId: string; view: string } | null = null;
@@ -188,11 +190,20 @@ export function clearPendingProjectView(projectId: string): void {
   }
 }
 
-export function notifyProjectViewSelect(projectId: string, view: string): void {
+export function notifyProjectViewSelect(
+  projectId: string,
+  view: string,
+  extra?: { channelId?: string | undefined; threadId?: string | undefined },
+): void {
   if (typeof window === 'undefined') return;
   window.dispatchEvent(
     new CustomEvent<ProjectViewSelectDetail>(PROJECT_VIEW_SELECT_EVENT, {
-      detail: { projectId, view },
+      detail: {
+        projectId,
+        view,
+        ...(extra?.channelId !== undefined ? { channelId: extra.channelId } : {}),
+        ...(extra?.threadId !== undefined ? { threadId: extra.threadId } : {}),
+      },
     }),
   );
 }

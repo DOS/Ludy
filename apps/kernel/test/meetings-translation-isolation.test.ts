@@ -304,6 +304,10 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_ai_step.sql',
       // #7731 (eSign Slice 20 Clause Snippets Library): org_purge restates the full table list with ludy_sign.clause_snippet added alongside ludy_sign.folder.
       'ludy_kernel_org_purge_sign_clause_snippets.sql',
+      // #7717 (Wave 15G Slice 1): org_purge restates the full table list with project_comms_read, project_comms_message, project_comms_thread, and project_comms_channel before ludy_projects.project.
+      'ludy_projects_comms_channels_threads.sql',
+      // #7406 (HR Stage 16A contractor directory): org_purge restates the full table list adding ludy_hr.contractor_payout, ludy_hr.contractor_commitment, and ludy_hr.contractor ahead of ludy_hr.payroll_employee and ludy_hr.department.
+      'ludy_kernel_org_purge_hr_stage16.sql',
     ]);
   });
 });

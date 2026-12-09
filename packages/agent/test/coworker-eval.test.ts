@@ -398,6 +398,23 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectCommsThreadDigest: async () => ({
+      output: {
+        summary: 'Nhom da thong nhat lich ban giao trang chu va con mot cau hoi ve tai lieu huong dan.',
+        decisions: ['Thong nhat ban giao giao dien trang chu vao thu Sau.'],
+        openQuestions: ['Ai phu trach kiem thu tren dien thoai?'],
+        suggestedTasks: [
+          {
+            title: 'Hoan thien tai lieu huong dan ban giao',
+            description: 'Chuan bi tai lieu huong dan su dung truoc khi gui cho khach hang.',
+            sourceMessageId: '01900000-0000-7000-8000-000000000911',
+            priority: 'high',
+            rationale: 'Trich xuat tu de xuat trong chu de thao luan.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectCycleSummary: async () => ({
       output: {
         sentences: [
