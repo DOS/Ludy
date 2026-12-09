@@ -565,7 +565,7 @@ export function githubIssueMatchPrompt(facts: ProjectGithubIssueMatchFacts): str
       : shown
           .map((c) => {
             const candProvider = gitProviderLabel(resolveGitProvider(c.provider ?? facts.provider));
-            return `- candidateId=${c.candidateId} | provider=${candProvider} | repo="${fenced(oneLine(c.repoFullName, REPO_PROMPT_CHARS))}" | issue=#${c.externalNumber} | title="<<<${fenced(oneLine(c.externalTitle, TITLE_PROMPT_CHARS))}>>>"`;
+            return `- candidateId=${c.candidateId} | repo="${fenced(oneLine(c.repoFullName, REPO_PROMPT_CHARS))}" | issue=#${c.externalNumber} | provider=${candProvider} | title="<<<${fenced(oneLine(c.externalTitle, TITLE_PROMPT_CHARS))}>>>"`;
           })
           .join('\n');
 

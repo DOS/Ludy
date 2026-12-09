@@ -407,8 +407,8 @@ describe('projects GitHub Vy AI helpers (#5159)', () => {
 
     const prompt = githubIssueMatchPrompt(gitlabMatchFacts);
     expect(prompt).toContain('(Git provider: GitLab)');
-    expect(prompt).toContain('provider=GitLab | repo="acme/platform/web" | issue=#19');
-    expect(prompt).toContain('provider=Bitbucket | repo="acme-ws/api" | issue=#8');
+    expect(prompt).toContain('repo="acme/platform/web" | issue=#19 | provider=GitLab');
+    expect(prompt).toContain('repo="acme-ws/api" | issue=#8 | provider=Bitbucket');
 
     expect(
       checkGithubIssueMatch(gitlabMatchFacts, {
