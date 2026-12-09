@@ -1041,7 +1041,7 @@ async function ingestEvents(
         FROM pg_catalog.unnest(${batchContactIds}::text[]) AS t(u)`.execute(ctx.trx);
       for (const row of hashedBatch.rows) tombstoneKeyByContact.set(row.u, row.h);
     }
-    await lockCustomerKeys(ctx, connection.provider, accountScope, [...batchContactIds, ...tombstoneKeyByContact.values(), ...extraK1Locks]);
+    await lockCustomerKeys(ctx, connection.provider, [...batchContactIds, ...tombstoneKeyByContact.values(), ...extraK1Locks]);
     // Pre-lock existing batch conversations only for new (not yet stored) messages in deterministic id order in a single batch query.
     const directKeys = new Set<string>();
     const directKinds: string[] = [];
@@ -1399,10 +1399,11 @@ async function addAttachments(ctx: CommandContext, messageId: string, connection
 }
 
 // Acquires customer advisory locks in deterministic lexicographical order in a single round-trip so batch ingest and erasure never deadlock.
-async function lockCustomerKeys(ctx: CommandContext, provider: string, accountScope: string, keys: readonly string[]): Promise<void> {
+// Scoped to (orgId, provider, key) without account_scope so erasing a legacy unscoped ('') identity still serializes with scoped ingests.
+async function lockCustomerKeys(ctx: CommandContext, provider: string, keys: readonly string[]): Promise<void> {
   const sorted = [...new Set(keys)].sort();
   if (sorted.length === 0) return;
-  const prefix = `crove.conversation.customer:${ctx.orgId}:${provider}:${accountScope}:`;
+  const prefix = `crove.conversation.customer:${ctx.orgId}:${provider}:`;
   await sql`
     SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${prefix} || s.k, 0))
     FROM (
@@ -5473,7 +5474,7 @@ export const conversationEraseContact = defineCommand({
           .executeTakeFirst();
         if (k1Peek) identityLockIds.push(k1Peek.id);
       }
-      await lockCustomerKeys(ctx, subjectRowPeek.provider, subjectRowPeek.account_scope, lockKeys);
+      await lockCustomerKeys(ctx, subjectRowPeek.provider, lockKeys);
     }
     if (identityLockIds.length > 0) await lockIdentityIds(ctx, identityLockIds);
     // Lock matching identity rows via primary key or conversation_identity_external_scope_uq (O(1)) before locking any conversation rows.
