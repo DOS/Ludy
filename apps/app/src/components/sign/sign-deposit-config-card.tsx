@@ -79,7 +79,10 @@ export function SignDepositConfigCard({
   const formulaFieldOptions = (() => {
     const optionMap = new Map<string, { fieldKey: string; label?: string | null | undefined; fieldType: string }>();
     for (const field of fields ?? []) {
-      if (field.fieldKey && (field.fieldType === 'number' || field.fieldType === 'formula')) {
+      if (
+        field.fieldKey &&
+        (field.fieldType === 'number' || field.fieldType === 'formula' || field.fieldType === 'pricing_table')
+      ) {
         optionMap.set(field.fieldKey, { fieldKey: field.fieldKey, label: field.label, fieldType: field.fieldType });
       }
     }

@@ -23,7 +23,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { cn } from '@ludy/ui/lib/utils';
 import { FieldOptionsAndAttachmentEditor } from '../components/sign/field-options-editor.tsx';
 import { FieldLogicEditor } from '../components/sign/field-logic-editor.tsx';
-import { FieldOverlayLayer } from '../components/sign/field-placer.tsx';
+import { FieldOverlayLayer, PricingTableConfigEditor } from '../components/sign/field-placer.tsx';
 import type { SignAiSuggestLogicResult, SignIntakeCheckResult } from '@ludy/kernel-contract';
 import {
   DocxWarningsAlert,
@@ -104,8 +104,10 @@ import {
   autoFieldKeyFromLabel,
   checkSendReadiness,
   clampFieldBox,
+  createDefaultPricingTableConfig,
   createPlacedFieldBox,
   isChoiceFieldType,
+  isPricingTableFieldType,
   normalizeChoiceOptions,
   nudgeFieldBox,
   planDetectedTagsForSigners,
@@ -302,7 +304,7 @@ function toDraftPlacements(fields: readonly SignFieldRecord[]): DraftFieldPlacem
     required: f.required,
     proposedByAi: f.proposedByAi,
     fontSizePt: f.fontSizePt,
-    options: f.options ? [...f.options] : null,
+    options: Array.isArray(f.options) ? [...f.options] : (f.options ?? null),
     fieldKey: f.fieldKey ?? null,
     condition: f.condition ?? null,
     formula: f.formula ?? null,
@@ -1223,7 +1225,16 @@ export function SignEnvelopeDetailPage() {
           required: fItem.required,
           proposedByAi: fItem.proposedByAi,
           ...(fItem.fontSizePt ? { fontSizePt: fItem.fontSizePt } : {}),
-          ...(isChoiceFieldType(fItem.fieldType) ? { options: normalizeChoiceOptions(fItem.options) } : {}),
+          ...(isChoiceFieldType(fItem.fieldType)
+            ? { options: normalizeChoiceOptions(Array.isArray(fItem.options) ? fItem.options : null) }
+            : isPricingTableFieldType(fItem.fieldType)
+              ? {
+                  options:
+                    fItem.options && !Array.isArray(fItem.options)
+                      ? fItem.options
+                      : createDefaultPricingTableConfig(),
+                }
+              : {}),
           ...(fItem.fieldKey?.trim() ? { fieldKey: fItem.fieldKey.trim() } : {}),
           ...(fItem.condition ? { condition: fItem.condition } : { condition: null }),
           ...(fItem.fieldType === 'formula'
@@ -1794,7 +1805,11 @@ export function SignEnvelopeDetailPage() {
           label,
           required: fieldType === 'formula' ? false : true,
           proposedByAi: false,
-          options: isChoiceFieldType(fieldType) ? defaultChoiceOptions() : null,
+          options: isChoiceFieldType(fieldType)
+            ? defaultChoiceOptions()
+            : isPricingTableFieldType(fieldType)
+              ? createDefaultPricingTableConfig()
+              : null,
           fieldKey,
           condition: null,
           formula: fieldType === 'formula' ? { expression: '0', decimals: 0, currency: 'VND' } : null,
@@ -3156,6 +3171,19 @@ export function SignEnvelopeDetailPage() {
                     );
                   }}
                 />
+
+                {isPricingTableFieldType(selectedField.fieldType) ? (
+                  <PricingTableConfigEditor
+                    value={selectedField.options}
+                    onChange={(nextConfig) => {
+                      updateDraftFields((prev) =>
+                        prev.map((item) =>
+                          item.localId === selectedField.localId ? { ...item, options: nextConfig } : item,
+                        ),
+                      );
+                    }}
+                  />
+                ) : null}
 
                 <FieldLogicEditor
                   field={{

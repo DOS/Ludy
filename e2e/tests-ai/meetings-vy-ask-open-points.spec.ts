@@ -42,7 +42,7 @@ test('ask this meeting: one click makes one run, the answer keeps the cited sent
     await expect(sentences).toHaveCount(1);
     await expect(sentences.first()).toContainText('Trong cuộc họp có nói: Chúng ta chốt giá cũ cho khách A.');
     const answer = page.getByTestId('ask-this-answer');
-    await expect(answer).toContainText('Đã bỏ 3 câu vì không có dòng bản ghi nào xác nhận.');
+    await expect(answer).toContainText('Đã bỏ 3 câu vì không được dòng bản ghi xác nhận, trùng hoặc vượt giới hạn.');
     await expect(answer).not.toContainText('999.000.000');
     await expect(answer).not.toContainText('example.com');
     await expect(answer).toContainText('Chỉ mình bạn thấy câu trả lời này và nó không được lưu.');
