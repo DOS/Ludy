@@ -3300,13 +3300,13 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                               >
                                 <p className="truncate font-medium text-foreground">{currentAttachment.filename}</p>
                                 {currentAttachment.sha256 ? (
-                                  <p className="truncate font-mono text-[11px] text-muted-foreground">
+                                  <p className="truncate font-mono text-xs text-muted-foreground">
                                     SHA-256: {currentAttachment.sha256.slice(0, 16)}...
                                   </p>
                                 ) : null}
                               </div>
                             ) : (
-                              <p className="text-[11px] text-muted-foreground">{t('attachmentAcceptHint')}</p>
+                              <p className="text-xs text-muted-foreground">{t('attachmentAcceptHint')}</p>
                             )}
                             {fieldAttachmentError ? <ErrorText>{fieldAttachmentError}</ErrorText> : null}
                           </>

@@ -8,6 +8,7 @@ import { COWORKER_ROSTER } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { CopyField } from '@ludy/ui/components/copy-field';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
 import {
   DropdownMenu,
@@ -89,7 +90,7 @@ import type { SignFollowupRelationshipKind } from '../lib/sign-api.ts';
 import { buildInPersonSigningUrl, buildSigningUrl, copyTextToClipboard } from '../lib/sign-hash.ts';
 import { buildSignZaloRemindDraft, isConfidentialSignSourceKind } from '../lib/sign-zalo-handoff.ts';
 import { toast } from '../lib/toast.ts';
-import { DataTable, Empty, ErrorText, PageHeader, PeekSheet, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, PageCanvas, PageHeader, PeekSheet, TableSkeleton } from '../components/ui.tsx';
 
 export type RadarFilterKind = 'all' | 'expiring' | 'obligations' | 'deposits';
 
@@ -766,7 +767,6 @@ function renderRecipientInitialsCell(
   return (
     <div
       className="flex items-center gap-2"
-      title={fullLabel || undefined}
       aria-label={fullLabel || undefined}
     >
       {visible.length > 0 ? (
@@ -774,10 +774,10 @@ function renderRecipientInitialsCell(
           {visible.map((r, idx) => (
             <span
               key={`${r.displayName}-${idx}`}
-              title={formatRecipientAvatarTitle(r, formatViewedTooltip)}
+              aria-label={formatRecipientAvatarTitle(r, formatViewedTooltip)}
               data-status={r.status}
               className={cn(
-                'relative inline-flex size-7 items-center justify-center rounded-full border-2 border-card text-[11px] font-medium',
+                'relative inline-flex size-7 items-center justify-center rounded-full border-2 border-card text-xs font-medium',
                 recipientAvatarToneClass(r.status),
               )}
             >
@@ -792,7 +792,7 @@ function renderRecipientInitialsCell(
             </span>
           ))}
           {overflow > 0 ? (
-            <span className="inline-flex size-7 items-center justify-center rounded-full border-2 border-card bg-muted text-[11px] font-medium text-muted-foreground tabular-nums">
+            <span className="inline-flex size-7 items-center justify-center rounded-full border-2 border-card bg-muted text-xs font-medium text-muted-foreground tabular-nums">
               +{overflow}
             </span>
           ) : null}
@@ -2910,7 +2910,7 @@ export function SignEnvelopesPage() {
   };
 
   return (
-    <div className="space-y-4">
+    <PageCanvas>
       <PageHeader
         title={t('title')}
         actions={
@@ -3391,7 +3391,7 @@ export function SignEnvelopesPage() {
                           {renderEnvelopeTitleControl(item)}
                           {showFolderChip ? (
                             <span
-                              className="inline-flex items-center gap-1 rounded-md bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground"
+                              className="inline-flex items-center gap-1 rounded-md bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"
                               data-testid={`sign-row-folder-chip-${item.id}`}
                             >
                               <FolderIcon className="size-3 shrink-0" />
@@ -3866,13 +3866,11 @@ export function SignEnvelopesPage() {
               {inPersonModal.session ? (
                 <>
                   <div className="space-y-1.5">
-                    <Label htmlFor="sign-peek-in-person-url">{t('inPersonDialog.urlLabel')}</Label>
-                    <Input
-                      id="sign-peek-in-person-url"
-                      readOnly
+                    <CopyField
                       value={inPersonModal.session.url}
-                      className="font-mono text-xs"
-                      onFocus={(e) => e.currentTarget.select()}
+                      label={t('inPersonDialog.urlLabel')}
+                      copyLabel={t('inPersonDialog.copyIncognitoButton')}
+                      onCopied={() => toast(t('inPersonDialog.copiedIncognitoToast'))}
                     />
                     <p className="text-xs text-muted-foreground tabular-nums">
                       {t('inPersonDialog.expiresAtHint', { time: f.dateTime(inPersonModal.session.expiresAt) })}
@@ -3887,22 +3885,6 @@ export function SignEnvelopesPage() {
                     >
                       {t('inPersonDialog.openIsolatedTabButton')}
                     </a>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={async () => {
-                        if (inPersonModal.session && (await copyTextToClipboard(inPersonModal.session.url))) {
-                          toast(t('inPersonDialog.copiedIncognitoToast'));
-                        } else if (typeof document !== 'undefined') {
-                          const inputEl = document.getElementById('sign-peek-in-person-url') as HTMLInputElement | null;
-                          inputEl?.focus();
-                          inputEl?.select();
-                        }
-                      }}
-                    >
-                      {t('inPersonDialog.copyIncognitoButton')}
-                    </Button>
                   </div>
                 </>
               ) : (
@@ -3930,18 +3912,12 @@ export function SignEnvelopesPage() {
               )}
             </div>
           ) : sharedLinkDialog ? (
-            <div className="space-y-1.5">
-              <Label htmlFor="shared-sign-link-url" className="sr-only">
-                {sharedLinkDialog.title}
-              </Label>
-              <Input
-                id="shared-sign-link-url"
-                readOnly
-                value={sharedLinkDialog.url}
-                className="font-mono text-xs"
-                onFocus={(e) => e.currentTarget.select()}
-              />
-            </div>
+            <CopyField
+              value={sharedLinkDialog.url}
+              label={sharedLinkDialog.title}
+              copyLabel={t('actions.copyZaloLink')}
+              onCopied={() => toast(t('actions.linkCopiedToast'))}
+            />
           ) : null}
           <DialogFooter>
             <Button
@@ -4044,6 +4020,6 @@ export function SignEnvelopesPage() {
           onVoided={refreshFoldersAndEnvelopes}
         />
       ) : null}
-    </div>
+    </PageCanvas>
   );
 }

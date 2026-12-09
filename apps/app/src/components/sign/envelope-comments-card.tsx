@@ -332,7 +332,7 @@ export function EnvelopeCommentsCard(props: EnvelopeCommentsCardProps) {
                     )}
 
                     {aiNotice ? (
-                      <p className="text-[11px] text-muted-foreground" data-testid={`envelope-comment-ai-notice-${root.id}`}>
+                      <p className="text-xs text-muted-foreground" data-testid={`envelope-comment-ai-notice-${root.id}`}>
                         {aiNotice}
                       </p>
                     ) : null}

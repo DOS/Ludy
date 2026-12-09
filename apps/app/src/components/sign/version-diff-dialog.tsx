@@ -135,7 +135,7 @@ function renderSideBySideBlock(hunk: SignDiffHunk, beforeLabel: string, afterLab
   return (
     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" data-testid={`diff-sbs-hunk-${hunk.index}`}>
       <div className="min-w-0 rounded bg-destructive/10 px-2.5 py-1.5 leading-relaxed text-foreground break-words">
-        <p className="mb-1 text-[11px] font-medium text-destructive">{beforeLabel}</p>
+        <p className="mb-1 text-xs font-medium text-destructive">{beforeLabel}</p>
         {hasSegments ? (
           <div>
             {segments!
@@ -164,7 +164,7 @@ function renderSideBySideBlock(hunk: SignDiffHunk, beforeLabel: string, afterLab
       </div>
 
       <div className="min-w-0 rounded bg-success/10 px-2.5 py-1.5 leading-relaxed text-foreground break-words">
-        <p className="mb-1 text-[11px] font-medium text-success">{afterLabel}</p>
+        <p className="mb-1 text-xs font-medium text-success">{afterLabel}</p>
         {hasSegments ? (
           <div>
             {segments!

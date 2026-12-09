@@ -11,6 +11,8 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { CopyField } from '@ludy/ui/components/copy-field';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -24,7 +26,7 @@ import { SignReminderSettingsCard } from '../components/sign/sign-reminder-setti
 import { SignaturePadModal } from '../components/sign/signature-pad-modal.tsx';
 import { SignWebhooksSection } from '../components/sign/sign-webhooks-card.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
-import { Empty, ErrorText, ListSkeleton, PageHeader } from '../components/ui.tsx';
+import { Empty, ErrorText, ListSkeleton, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
@@ -1427,19 +1429,12 @@ export function SignApiKeysView({
     });
   };
 
-  const handleCopy = async (secret: string) => {
+  const handleCopied = (secret: string) => {
     if (onCopySecret) {
       onCopySecret(secret);
       return;
     }
-    try {
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(secret);
-        toast(t('copiedSecretToast'));
-      }
-    } catch (err) {
-      toast(errorMessage(err), 'error');
-    }
+    toast(t('copiedSecretToast'));
   };
 
   return (
@@ -1462,37 +1457,24 @@ export function SignApiKeysView({
                 <CardDescription>{t('createdBannerHint')}</CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
-                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                  <Label htmlFor="sign-api-key-secret-input" className="sr-only">
-                    {t('createdBannerTitle')}
-                  </Label>
-                  <Input
-                    id="sign-api-key-secret-input"
-                    readOnly
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                  <CopyField
                     value={createdSecret}
-                    className="min-h-11 font-mono text-xs"
-                    data-testid="sign-api-key-secret-input"
+                    label={t('createdBannerTitle')}
+                    copyLabel={t('copySecretButton')}
+                    copiedLabel={t('copiedSecretToast')}
+                    onCopied={handleCopied}
+                    className="flex-1"
                   />
-                  <div className="flex shrink-0 flex-wrap gap-2">
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      className="min-h-11"
-                      onClick={() => void handleCopy(createdSecret)}
-                      data-testid="sign-api-key-copy-btn"
-                    >
-                      {t('copySecretButton')}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      className="min-h-11"
-                      onClick={onDismissSecret}
-                      data-testid="sign-api-key-dismiss-btn"
-                    >
-                      {t('dismissSecretButton')}
-                    </Button>
-                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11 shrink-0"
+                    onClick={onDismissSecret}
+                    data-testid="sign-api-key-dismiss-btn"
+                  >
+                    {t('dismissSecretButton')}
+                  </Button>
                 </div>
               </CardContent>
             </Card>
@@ -1524,12 +1506,11 @@ export function SignApiKeysView({
                       htmlFor="sign-api-key-scope-read"
                       className="flex min-h-11 cursor-pointer items-start gap-3 rounded-md border border-field-border p-3"
                     >
-                      <input
+                      <Checkbox
                         id="sign-api-key-scope-read"
-                        type="checkbox"
                         checked={scopeRead}
-                        onChange={(e) => setScopeRead(e.target.checked)}
-                        className="mt-1 h-4 w-4 shrink-0"
+                        onCheckedChange={(checked) => setScopeRead(Boolean(checked))}
+                        className="mt-1 shrink-0"
                         data-testid="sign-api-key-scope-read"
                       />
                       <span className="space-y-0.5 text-sm">
@@ -1541,12 +1522,11 @@ export function SignApiKeysView({
                       htmlFor="sign-api-key-scope-draft"
                       className="flex min-h-11 cursor-pointer items-start gap-3 rounded-md border border-field-border p-3"
                     >
-                      <input
+                      <Checkbox
                         id="sign-api-key-scope-draft"
-                        type="checkbox"
                         checked={scopeDraft}
-                        onChange={(e) => setScopeDraft(e.target.checked)}
-                        className="mt-1 h-4 w-4 shrink-0"
+                        onCheckedChange={(checked) => setScopeDraft(Boolean(checked))}
+                        className="mt-1 shrink-0"
                         data-testid="sign-api-key-scope-draft"
                       />
                       <span className="space-y-0.5 text-sm">
@@ -1765,26 +1745,11 @@ function SettingsCollapsibleSection({
 }) {
   return (
     <section id={id} className="scroll-mt-20">
-      <details open className="group rounded-xl border border-border bg-card">
-        <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-xl px-4 py-3 text-sm font-semibold text-foreground select-none hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 [&::-webkit-details-marker]:hidden">
-          <span className="min-w-0 truncate">{title}</span>
-          <svg
-            viewBox="0 0 20 20"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={1.75}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-            className="size-4 shrink-0 text-muted-foreground transition-transform duration-150 group-open:rotate-180"
-          >
-            <path d="M5 7.5 10 12.5 15 7.5" />
-          </svg>
-        </summary>
-        <div className="border-t border-border/60 [&_[data-slot=card]]:border-0 [&_[data-slot=card]]:bg-transparent [&_[data-slot=card]]:py-3 [&_[data-slot=card]]:shadow-none [&_[data-slot=card]]:ring-0 [&_[data-slot=card-title]]:hidden">
+      <DisclosureCard title={title} defaultOpen>
+        <div className="[&_[data-slot=card]]:border-0 [&_[data-slot=card]]:bg-transparent [&_[data-slot=card]]:py-2 [&_[data-slot=card]]:shadow-none [&_[data-slot=card]]:ring-0 [&_[data-slot=card-title]]:hidden">
           {children}
         </div>
-      </details>
+      </DisclosureCard>
     </section>
   );
 }
@@ -1962,94 +1927,110 @@ export function SignSettingsPage() {
       : []),
   ];
 
+  const defaultTabId = navItems[0]?.id ?? 'settings-playbook';
+
   return (
-    <div className="mx-auto w-full max-w-5xl space-y-6">
+    <PageCanvas>
       <PageHeader title={tSettings('pageTitle')} subtitle={tSettings('pageSubtitle')} />
 
-      <nav
-        aria-label={tSettings('navLabel')}
-        data-testid="sign-settings-nav"
-        className="flex flex-wrap items-center gap-1.5 border-b border-border/60 pb-3"
-      >
-        {navItems.map((item) => (
-          <a
-            key={item.id}
-            href={`#${item.id}`}
-            className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
-          >
-            <SettingsNavIcon kind={item.kind} />
-            <span>{item.label}</span>
-          </a>
-        ))}
-      </nav>
+      <Tabs defaultValue={defaultTabId} className="space-y-6">
+        <TabsList
+          aria-label={tSettings('navLabel')}
+          data-testid="sign-settings-nav"
+          className="flex max-w-full flex-wrap gap-1 group-data-horizontal/tabs:h-auto"
+        >
+          {navItems.map((item) => (
+            <TabsTrigger key={item.id} value={item.id} className="flex-none px-3 py-1.5">
+              <SettingsNavIcon kind={item.kind} />
+              <span>{item.label}</span>
+            </TabsTrigger>
+          ))}
+        </TabsList>
 
-      {!orgQuery.isPending ? (
-        <>
-          <SettingsCollapsibleSection id="settings-branding" title={tBranding('title')}>
-            <SignBrandingCard slug={slug} role={orgQuery.data?.role} orgName={orgName} />
+        {!orgQuery.isPending ? (
+          <>
+            <TabsContent value="settings-branding" keepMounted>
+              <SettingsCollapsibleSection id="settings-branding" title={tBranding('title')}>
+                <SignBrandingCard slug={slug} role={orgQuery.data?.role} orgName={orgName} />
+              </SettingsCollapsibleSection>
+            </TabsContent>
+            <TabsContent value="settings-reminders" keepMounted>
+              <SettingsCollapsibleSection id="settings-reminders" title={tReminders('title')}>
+                <SignReminderSettingsCard slug={slug} role={orgQuery.data?.role} />
+              </SettingsCollapsibleSection>
+            </TabsContent>
+          </>
+        ) : null}
+
+        {canRenderProfilesSection ? (
+          <TabsContent value="settings-profiles" keepMounted>
+            <section id="settings-profiles" className="scroll-mt-20">
+              <SignMemberSignaturesAndStampsSection slug={slug} />
+            </section>
+          </TabsContent>
+        ) : null}
+
+        {canRenderProfilesSection ? (
+          <TabsContent value="settings-deposit" keepMounted>
+            <SettingsCollapsibleSection id="settings-deposit" title={tDeposit('title')}>
+              <SignDepositProfileSettingsCard slug={slug} />
+            </SettingsCollapsibleSection>
+          </TabsContent>
+        ) : null}
+
+        <TabsContent value="settings-playbook" keepMounted>
+          <SettingsCollapsibleSection id="settings-playbook" title={tPlaybook('settingsTitle')}>
+            <PlaybookRulesCard slug={slug} role={orgQuery.data?.role} />
           </SettingsCollapsibleSection>
-          <SettingsCollapsibleSection id="settings-reminders" title={tReminders('title')}>
-            <SignReminderSettingsCard slug={slug} role={orgQuery.data?.role} />
-          </SettingsCollapsibleSection>
-        </>
-      ) : null}
+        </TabsContent>
 
-      {canRenderProfilesSection ? (
-        <section id="settings-profiles" className="scroll-mt-20">
-          <SignMemberSignaturesAndStampsSection slug={slug} />
-        </section>
-      ) : null}
+        <TabsContent value="settings-api-keys" keepMounted>
+          <section id="settings-api-keys" className="scroll-mt-20">
+            <SignApiKeysSection slug={slug} role={orgQuery.data?.role} />
+          </section>
+        </TabsContent>
 
-      {canRenderProfilesSection ? (
-        <SettingsCollapsibleSection id="settings-deposit" title={tDeposit('title')}>
-          <SignDepositProfileSettingsCard slug={slug} />
-        </SettingsCollapsibleSection>
-      ) : null}
+        <TabsContent value="settings-ca" keepMounted>
+          <section id="settings-ca" className="scroll-mt-20">
+            {orgQuery.isPending || settingsQuery.isPending ? (
+              <ListSkeleton />
+            ) : settingsQuery.error ? (
+              <ErrorText>{errorMessage(settingsQuery.error)}</ErrorText>
+            ) : (
+              <SignSettingsView
+                role={orgQuery.data?.role}
+                settings={settingsQuery.data}
+                busyProvider={busyProvider}
+                onSaveSandbox={({ label, certRef }) =>
+                  saveMutation.mutate({ provider: 'sandbox', label, certRef })
+                }
+                onSaveLiveProvider={(provider, { label, certRef, credentials }) =>
+                  saveMutation.mutate({
+                    provider,
+                    label,
+                    certRef,
+                    credentials,
+                  })
+                }
+                onTestConnection={(connectionId, provider) =>
+                  testMutation.mutate({ connectionId, provider })
+                }
+                onDisableConnection={(connectionId, provider) =>
+                  disableMutation.mutate({ connectionId, provider })
+                }
+              />
+            )}
+          </section>
+        </TabsContent>
 
-      <SettingsCollapsibleSection id="settings-playbook" title={tPlaybook('settingsTitle')}>
-        <PlaybookRulesCard slug={slug} role={orgQuery.data?.role} />
-      </SettingsCollapsibleSection>
-
-      <section id="settings-api-keys" className="scroll-mt-20">
-        <SignApiKeysSection slug={slug} role={orgQuery.data?.role} />
-      </section>
-
-      <section id="settings-ca" className="scroll-mt-20">
-        {orgQuery.isPending || settingsQuery.isPending ? (
-          <ListSkeleton />
-        ) : settingsQuery.error ? (
-          <ErrorText>{errorMessage(settingsQuery.error)}</ErrorText>
-        ) : (
-          <SignSettingsView
-            role={orgQuery.data?.role}
-            settings={settingsQuery.data}
-            busyProvider={busyProvider}
-            onSaveSandbox={({ label, certRef }) =>
-              saveMutation.mutate({ provider: 'sandbox', label, certRef })
-            }
-            onSaveLiveProvider={(provider, { label, certRef, credentials }) =>
-              saveMutation.mutate({
-                provider,
-                label,
-                certRef,
-                credentials,
-              })
-            }
-            onTestConnection={(connectionId, provider) =>
-              testMutation.mutate({ connectionId, provider })
-            }
-            onDisableConnection={(connectionId, provider) =>
-              disableMutation.mutate({ connectionId, provider })
-            }
-          />
-        )}
-      </section>
-
-      {!orgQuery.isPending ? (
-        <section id="settings-webhooks" className="scroll-mt-20">
-          <SignWebhooksSection role={orgQuery.data?.role} />
-        </section>
-      ) : null}
-    </div>
+        {!orgQuery.isPending ? (
+          <TabsContent value="settings-webhooks" keepMounted>
+            <section id="settings-webhooks" className="scroll-mt-20">
+              <SignWebhooksSection role={orgQuery.data?.role} />
+            </section>
+          </TabsContent>
+        ) : null}
+      </Tabs>
+    </PageCanvas>
   );
 }

@@ -12,6 +12,7 @@ import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { cn } from '@ludy/ui/lib/utils';
 import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { CopyField } from '@ludy/ui/components/copy-field';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -50,7 +51,7 @@ import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { SignTemplatePacketManager } from '../components/sign/sign-template-packet-manager.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import { TemplateApproversCard } from '../components/sign/template-approvers-card.tsx';
-import { Empty, ErrorText, ListSkeleton, PageHeader } from '../components/ui.tsx';
+import { Empty, ErrorText, ListSkeleton, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import {
   SIGN_UPLOAD_ACCEPT,
@@ -834,39 +835,23 @@ export function DirectLinkCard({
                 ) : null}
 
                 {listedOnPublicHub && publicHubUrl ? (
-                  <div className="space-y-1.5" data-testid="sign-tpl-public-hub-url-box">
-                    <Label htmlFor="sign-tpl-public-hub-url">{t('publicHubUrlLabel')}</Label>
-                    <div className="flex flex-col gap-2 sm:flex-row">
-                      <Input
-                        id="sign-tpl-public-hub-url"
-                        readOnly
-                        value={publicHubUrl}
-                        className="font-mono text-xs"
-                        data-testid="sign-tpl-public-hub-url-input"
-                      />
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="max-sm:min-h-11"
-                        onClick={() => onCopyUrl(publicHubUrl)}
-                      >
-                        {t('copyButton')}
-                      </Button>
-                    </div>
+                  <div data-testid="sign-tpl-public-hub-url-box">
+                    <CopyField
+                      value={publicHubUrl}
+                      label={t('publicHubUrlLabel')}
+                      copyLabel={t('copyButton')}
+                      onCopied={() => onCopyUrl(publicHubUrl)}
+                    />
                   </div>
                 ) : null}
 
                 {freshDirectUrl ? (
-                  <div className="space-y-1.5">
-                    <Label htmlFor="sign-tpl-direct-url">{t('directLinkUrlLabel')}</Label>
-                    <div className="flex flex-col gap-2 sm:flex-row">
-                      <Input id="sign-tpl-direct-url" readOnly value={freshDirectUrl} className="font-mono text-xs" />
-                      <Button type="button" variant="outline" size="sm" className="max-sm:min-h-11" onClick={() => onCopyUrl(freshDirectUrl)}>
-                        {t('copyButton')}
-                      </Button>
-                    </div>
-                  </div>
+                  <CopyField
+                    value={freshDirectUrl}
+                    label={t('directLinkUrlLabel')}
+                    copyLabel={t('copyButton')}
+                    onCopied={() => onCopyUrl(freshDirectUrl)}
+                  />
                 ) : (
                   <p className="text-xs text-muted-foreground">{t('directLinkActiveNoSecret')}</p>
                 )}
@@ -2735,7 +2720,7 @@ export function SignTemplatesPage() {
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 px-3 py-4 sm:px-6">
+    <PageCanvas>
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
@@ -4078,6 +4063,6 @@ export function SignTemplatesPage() {
           }}
         />
       ) : null}
-    </div>
+    </PageCanvas>
   );
 }

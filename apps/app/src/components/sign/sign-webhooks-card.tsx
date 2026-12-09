@@ -8,8 +8,11 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { CopyField } from '@ludy/ui/components/copy-field';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { ConfirmDialog } from '../confirm-dialog.tsx';
 import { Empty, ErrorText, ListSkeleton } from '../ui.tsx';
 import { useFormat } from '../../i18n/provider.tsx';
@@ -130,15 +133,6 @@ export function SignWebhooksView({
     setEditEnabled(wh.enabled);
   };
 
-  const handleCopySecret = async (secret: string) => {
-    try {
-      await navigator.clipboard.writeText(secret);
-      toast(t('secretCopiedToast'));
-    } catch {
-      toast(t('secretCopyFailedToast'), 'error');
-    }
-  };
-
   const nowMs = Date.now();
 
   return (
@@ -156,7 +150,12 @@ export function SignWebhooksView({
 
         <CardContent className="space-y-5">
           <Alert data-testid="sign-webhooks-privacy-banner">
-            <AlertDescription>{t('privacyExclusionNotice')}</AlertDescription>
+            <AlertDescription className="flex items-center justify-between gap-2">
+              <span>{t('privacyExclusionNotice')}</span>
+              <InfoPopover label={t('title')} side="bottom" align="end">
+                {t('privacyExclusionInfo')}
+              </InfoPopover>
+            </AlertDescription>
           </Alert>
 
           {!brokerAvailable ? (
@@ -172,26 +171,20 @@ export function SignWebhooksView({
                   {t('secretRevealTitle', { url: revealedSecret.webhookUrl, hint: revealedSecret.hint })}
                 </p>
                 <p className="text-xs text-muted-foreground">{t('secretRevealHint')}</p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <code
-                    className="rounded-md border border-border bg-muted px-2.5 py-1.5 font-mono text-xs break-all text-foreground"
-                    data-testid="sign-webhooks-secret-value"
-                  >
-                    {revealedSecret.secret}
-                  </code>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => void handleCopySecret(revealedSecret.secret)}
-                    data-testid="sign-webhooks-secret-copy"
-                  >
-                    {t('copySecretButton')}
-                  </Button>
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                  <CopyField
+                    value={revealedSecret.secret}
+                    label={t('copySecretButton')}
+                    copyLabel={t('copySecretButton')}
+                    copiedLabel={t('secretCopiedToast')}
+                    onCopied={() => toast(t('secretCopiedToast'))}
+                    className="flex-1"
+                  />
                   <Button
                     type="button"
                     size="sm"
                     variant="ghost"
+                    className="min-h-11 shrink-0"
                     onClick={() => onDismissSecret?.()}
                     data-testid="sign-webhooks-secret-dismiss"
                   >
@@ -502,28 +495,27 @@ export function SignWebhooksView({
           {!deliveriesError && deliveries.length === 0 ? (
             <Empty title={t('deliveriesEmptyTitle')} hint={t('deliveriesEmptyHint')} />
           ) : deliveries.length > 0 ? (
-            <div className="overflow-x-auto" data-testid="sign-webhook-deliveries-list">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-border text-muted-foreground">
-                    <th className="py-2 pr-3 font-medium">{t('deliveryColEvent')}</th>
-                    <th className="py-2 pr-3 font-medium">{t('deliveryColStatus')}</th>
-                    <th className="py-2 pr-3 font-medium">{t('deliveryColCode')}</th>
-                    <th className="py-2 pr-3 font-medium">{t('deliveryColAttempts')}</th>
-                    <th className="py-2 font-medium">{t('deliveryColTime')}</th>
-                  </tr>
-                </thead>
-                <tbody>
+            <div data-testid="sign-webhook-deliveries-list">
+              <Table className="text-xs">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('deliveryColEvent')}</TableHead>
+                    <TableHead>{t('deliveryColStatus')}</TableHead>
+                    <TableHead>{t('deliveryColCode')}</TableHead>
+                    <TableHead>{t('deliveryColAttempts')}</TableHead>
+                    <TableHead>{t('deliveryColTime')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {deliveries.map((d) => (
-                    <tr
+                    <TableRow
                       key={d.id}
-                      className="border-b border-border/60 last:border-b-0"
                       data-testid={`sign-webhook-delivery-row-${d.id}`}
                     >
-                      <td className="py-2.5 pr-3 font-mono text-foreground">
+                      <TableCell className="py-2.5 font-mono text-xs text-foreground">
                         {d.eventType === 'ping' ? t('pingEventLabel') : t(`events.${EVENT_I18N_KEY[d.eventType]}`)}
-                      </td>
-                      <td className="py-2.5 pr-3">
+                      </TableCell>
+                      <TableCell className="py-2.5">
                         <Badge
                           variant={
                             d.status === 'sent'
@@ -537,18 +529,18 @@ export function SignWebhooksView({
                         >
                           {t(`deliveryStatuses.${d.status}`)}
                         </Badge>
-                      </td>
-                      <td className="py-2.5 pr-3 font-mono text-muted-foreground">
+                      </TableCell>
+                      <TableCell className="py-2.5 font-mono text-xs text-muted-foreground">
                         {d.lastCode !== null ? String(d.lastCode) : '-'}
-                      </td>
-                      <td className="py-2.5 pr-3 text-muted-foreground">{d.attempts}</td>
-                      <td className="py-2.5 text-muted-foreground">
+                      </TableCell>
+                      <TableCell className="py-2.5 text-xs text-muted-foreground tabular-nums">{d.attempts}</TableCell>
+                      <TableCell className="py-2.5 text-xs text-muted-foreground">
                         {f.dateTime(d.sentAt ?? d.createdAt)}
-                      </td>
-                    </tr>
+                      </TableCell>
+                    </TableRow>
                   ))}
-                </tbody>
-              </table>
+                </TableBody>
+              </Table>
             </div>
           ) : null}
         </CardContent>

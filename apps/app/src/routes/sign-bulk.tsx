@@ -8,12 +8,13 @@ import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
-import { Input } from '@ludy/ui/components/input';
+import { CopyField } from '@ludy/ui/components/copy-field';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { SignBulkWizard } from '../components/sign/sign-bulk-wizard.tsx';
-import { DataTable, Empty, ListSkeleton, LoadError, PageHeader } from '../components/ui.tsx';
+import { DataTable, Empty, ListSkeleton, LoadError, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import {
@@ -135,7 +136,7 @@ export function SignBulkPage() {
   const batches = batchesQuery.data?.items ?? [];
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 px-3 py-4 sm:px-6">
+    <PageCanvas>
       <PageHeader
         title={t('pageTitle')}
         subtitle={t('pageSubtitle')}
@@ -267,7 +268,7 @@ export function SignBulkPage() {
           ) : null}
         </CardContent>
       </Card>
-    </div>
+    </PageCanvas>
   );
 }
 
@@ -280,7 +281,6 @@ export function SignBulkBatchDetailPage() {
   const [cancelOpen, setCancelOpen] = useState(false);
   const [mintingRecipientId, setMintingRecipientId] = useState<string | null>(null);
   const mintReqSeqRef = useRef(0);
-  const mintedLinkInputRef = useRef<HTMLInputElement | null>(null);
   const [latestMintedLink, setLatestMintedLink] = useState<{
     recipientId: string;
     recipientName: string;
@@ -369,10 +369,6 @@ export function SignBulkBatchDetailPage() {
       toast(t('mintedLinkCopiedToast'));
       return;
     }
-    requestAnimationFrame(() => {
-      mintedLinkInputRef.current?.focus();
-      mintedLinkInputRef.current?.select();
-    });
     toast(t('copyFailedToast'), 'error');
   };
 
@@ -412,7 +408,7 @@ export function SignBulkBatchDetailPage() {
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 px-3 py-4 sm:px-6">
+    <PageCanvas>
       <PageHeader
         title={batch ? t('batchDetailTitle', { title: batch.title }) : t('pageTitle')}
         subtitle={
@@ -527,31 +523,15 @@ export function SignBulkBatchDetailPage() {
 
               {latestMintedLink ? (
                 <div
-                  className="space-y-2 rounded-lg border border-border bg-muted/30 p-3"
+                  className="rounded-lg border border-border bg-muted/30 p-3"
                   data-testid="sign-bulk-minted-link-box"
                 >
-                  <p id="sign-bulk-minted-link-title" className="text-xs font-semibold text-foreground">
-                    {t('mintedLinkBoxTitle', { name: latestMintedLink.recipientName })}
-                  </p>
-                  <div className="flex flex-col gap-2 sm:flex-row">
-                    <Input
-                      ref={mintedLinkInputRef}
-                      readOnly
-                      aria-labelledby="sign-bulk-minted-link-title"
-                      value={latestMintedLink.url}
-                      className="min-h-11 font-mono text-xs"
-                      data-testid="sign-bulk-minted-link-input"
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      className="min-h-11 shrink-0"
-                      onClick={() => void copyMintedLinkWithFeedback(latestMintedLink.url)}
-                      data-testid="sign-bulk-copy-minted-link-btn"
-                    >
-                      {t('copyLinkButton')}
-                    </Button>
-                  </div>
+                  <CopyField
+                    value={latestMintedLink.url}
+                    label={t('mintedLinkBoxTitle', { name: latestMintedLink.recipientName })}
+                    copyLabel={t('copyLinkButton')}
+                    onCopied={() => toast(t('mintedLinkCopiedToast'))}
+                  />
                 </div>
               ) : null}
             </CardContent>
@@ -559,33 +539,24 @@ export function SignBulkBatchDetailPage() {
 
           <Card>
             <CardHeader className="space-y-3 pb-3">
-              <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label={t('filterStatusLabel')}>
-                <Button
-                  type="button"
-                  role="tab"
-                  aria-selected={statusFilter === 'all'}
-                  variant={statusFilter === 'all' ? 'default' : 'outline'}
-                  className="min-h-11"
-                  onClick={() => setStatusFilter('all')}
-                  data-testid="sign-bulk-filter-all"
+              <Tabs
+                value={statusFilter}
+                onValueChange={(value) => setStatusFilter(value as SignBulkRecipientStatus | 'all')}
+              >
+                <TabsList
+                  className="flex max-w-full flex-wrap group-data-horizontal/tabs:h-auto"
+                  aria-label={t('filterStatusLabel')}
                 >
-                  {t('filterAll', { count: String(recipients.length) })}
-                </Button>
-                {SIGN_BULK_RECIPIENT_STATUSES.map((st) => (
-                  <Button
-                    key={st}
-                    type="button"
-                    role="tab"
-                    aria-selected={statusFilter === st}
-                    variant={statusFilter === st ? 'default' : 'outline'}
-                    className="min-h-11"
-                    onClick={() => setStatusFilter(st)}
-                    data-testid={`sign-bulk-filter-${st}`}
-                  >
-                    {t(`recipientStatuses.${st}`)}
-                  </Button>
-                ))}
-              </div>
+                  <TabsTrigger value="all" data-testid="sign-bulk-filter-all">
+                    {t('filterAll', { count: String(recipients.length) })}
+                  </TabsTrigger>
+                  {SIGN_BULK_RECIPIENT_STATUSES.map((st) => (
+                    <TabsTrigger key={st} value={st} data-testid={`sign-bulk-filter-${st}`}>
+                      {t(`recipientStatuses.${st}`)}
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
+              </Tabs>
             </CardHeader>
 
             <CardContent>
@@ -663,6 +634,6 @@ export function SignBulkBatchDetailPage() {
           />
         </>
       ) : null}
-    </div>
+    </PageCanvas>
   );
 }
