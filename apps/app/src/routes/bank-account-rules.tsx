@@ -88,7 +88,7 @@ export function BankAccountRulesCard({ canManage, embedded = false }: { canManag
     </DisclosureCard>
   );
   return (
-    <section role="region" aria-labelledby={headingId} data-testid="bank-account-rules-card">
+    <section aria-labelledby={headingId} data-testid="bank-account-rules-card">
       {content}
     </section>
   );

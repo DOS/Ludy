@@ -2017,11 +2017,15 @@ export function HouseholdPage({ initialEntityId }: { initialEntityId?: string | 
             <StatStrip columns={3}>
               <StatCard
                 label={t('taxGroup')}
-                value={profile.taxGroup >= 1 && profile.taxGroup <= 3 ? t(`groups.group${profile.taxGroup as 1 | 2 | 3}`) : String(profile.taxGroup)}
+                value={
+                  <span className="text-base font-medium leading-snug">
+                    {profile.taxGroup >= 1 && profile.taxGroup <= 3 ? t(`groups.group${profile.taxGroup as 1 | 2 | 3}`) : String(profile.taxGroup)}
+                  </span>
+                }
               />
               <StatCard
                 label={t('pitMethod')}
-                value={profile.pitMethod ? t(`methods.${profile.pitMethod}`) : '—'}
+                value={<span className="text-base font-medium leading-snug">{profile.pitMethod ? t(`methods.${profile.pitMethod}`) : '-'}</span>}
               />
               <StatCard
                 label={t('booksTitle')}
@@ -2030,11 +2034,19 @@ export function HouseholdPage({ initialEntityId }: { initialEntityId?: string | 
             </StatStrip>
           )}
           <Tabs defaultValue="books">
-            <TabsList variant="line" className="w-full justify-start border-b border-border">
-              <TabsTrigger value="books">{t('tabs.books')}</TabsTrigger>
-              <TabsTrigger value="returns">{t('tabs.returns')}</TabsTrigger>
-              <TabsTrigger value="profile">{t('tabs.profile')}</TabsTrigger>
-            </TabsList>
+            <div className="-mb-1 overflow-x-auto pb-1">
+              <TabsList variant="line" className="w-max min-w-full justify-start border-b border-border">
+                <TabsTrigger value="books" className="flex-none px-3">
+                  {t('tabs.books')}
+                </TabsTrigger>
+                <TabsTrigger value="returns" className="flex-none px-3">
+                  {t('tabs.returns')}
+                </TabsTrigger>
+                <TabsTrigger value="profile" className="flex-none px-3">
+                  {t('tabs.profile')}
+                </TabsTrigger>
+              </TabsList>
+            </div>
             <TabsContent value="books" keepMounted className="pt-4">
               {hasS1a && <S1aBook key={entity.id} entityId={entity.id} />}
               {hasS2a && <S2aBook key={entity.id} entityId={entity.id} />}

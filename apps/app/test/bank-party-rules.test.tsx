@@ -230,6 +230,7 @@ describe('BankPartyRulesCard in Settings', () => {
   });
 
   it('renders masked account on new account rules and falls back for legacy null-mask and text rules (#6432)', () => {
+    state.hash = '#bank-party-rules';
     const accountWithMask: BankPartyRule = {
       ...RULE,
       id: '00000000-0000-4000-8000-0000000000a2',

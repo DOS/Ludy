@@ -79,7 +79,7 @@ function Verdict({ status, current, stuck }: { status: MarketplaceColumnsStatus;
           <TableHeader>
             <TableRow>
               {(['rowNo', 'orderNo', 'lineKey', 'sku', 'itemName', 'quantity', 'amount', 'status'] as const).map((key) => (
-                <TableHead key={key} scope="col">
+                <TableHead key={key} scope="col" className={key === 'quantity' || key === 'amount' ? 'text-right' : undefined}>
                   {t(`previewColumns.${key}`)}
                 </TableHead>
               ))}

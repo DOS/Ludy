@@ -138,27 +138,29 @@ function ResultsChart({ months }: { months: FinanceOverview['months'] }) {
                 </div>
               ))}
             </div>
-            <Table container={{ className: 'sr-only' }}>
-              <caption>{t('results.title')}</caption>
-              <TableHeader>
-                <TableRow>
-                  <TableHead scope="col">{t('results.monthHead')}</TableHead>
-                  <TableHead scope="col">{t('results.revenue')}</TableHead>
-                  <TableHead scope="col">{t('results.costs')}</TableHead>
-                  <TableHead scope="col">{t('results.profit')}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {months.map((m) => (
-                  <TableRow key={m.month}>
-                    <TableHead scope="row">{t('results.month', { month: String(monthNumber(m.month)) })}</TableHead>
-                    <TableCell>{f.money(m.revenue)}</TableCell>
-                    <TableCell>{f.money(m.costs)}</TableCell>
-                    <TableCell>{f.money(m.profit)}</TableCell>
+            <div className="sr-only">
+              <Table>
+                <caption>{t('results.title')}</caption>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead scope="col">{t('results.monthHead')}</TableHead>
+                    <TableHead scope="col">{t('results.revenue')}</TableHead>
+                    <TableHead scope="col">{t('results.costs')}</TableHead>
+                    <TableHead scope="col">{t('results.profit')}</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                </TableHeader>
+                <TableBody>
+                  {months.map((m) => (
+                    <TableRow key={m.month}>
+                      <TableHead scope="row">{t('results.month', { month: String(monthNumber(m.month)) })}</TableHead>
+                      <TableCell>{f.money(m.revenue)}</TableCell>
+                      <TableCell>{f.money(m.costs)}</TableCell>
+                      <TableCell>{f.money(m.profit)}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
           </>
         ) : (
           <p className="text-sm text-muted-foreground">{t('results.none')}</p>
@@ -298,10 +300,16 @@ export function AccountingOverviewPage() {
             </div>
           ) : (
             <Tabs defaultValue="overview" className="mt-2">
-              <TabsList variant="line" className="w-full justify-start border-b border-border">
-                <TabsTrigger value="overview">{t('tabs.overview')}</TabsTrigger>
-                <TabsTrigger value="books">{t('tabs.books')}</TabsTrigger>
-              </TabsList>
+              <div className="-mb-1 overflow-x-auto pb-1">
+                <TabsList variant="line" className="w-max min-w-full justify-start border-b border-border">
+                  <TabsTrigger value="overview" className="flex-none px-3">
+                    {t('tabs.overview')}
+                  </TabsTrigger>
+                  <TabsTrigger value="books" className="flex-none px-3">
+                    {t('tabs.books')}
+                  </TabsTrigger>
+                </TabsList>
+              </div>
               <TabsContent value="overview" className="pt-2">
                 <Explanation input={input} ready={entity.ready} version={overview.dataUpdatedAt} />
                 <AskBooksPanel slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />

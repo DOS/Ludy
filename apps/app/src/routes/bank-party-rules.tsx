@@ -93,7 +93,7 @@ export function BankPartyRulesCard({ canManage, embedded = false }: { canManage:
     </DisclosureCard>
   );
   return (
-    <section role="region" aria-labelledby={headingId} data-testid="bank-party-rules-card">
+    <section aria-labelledby={headingId} data-testid="bank-party-rules-card">
       {content}
     </section>
   );

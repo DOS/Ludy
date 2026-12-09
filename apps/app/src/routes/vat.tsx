@@ -939,11 +939,19 @@ export function VatPage() {
             action={xmlButton}
           />
           <Tabs defaultValue="return">
-            <TabsList variant="line" className="w-full justify-start border-b border-border">
-              <TabsTrigger value="return">{t('tabs.return')}</TabsTrigger>
-              <TabsTrigger value="invoices">{t('tabs.invoices')}</TabsTrigger>
-              <TabsTrigger value="rules">{t('tabs.rules')}</TabsTrigger>
-            </TabsList>
+            <div className="-mb-1 overflow-x-auto pb-1">
+              <TabsList variant="line" className="w-max min-w-full justify-start border-b border-border">
+                <TabsTrigger value="return" className="flex-none px-3">
+                  {t('tabs.return')}
+                </TabsTrigger>
+                <TabsTrigger value="invoices" className="flex-none px-3">
+                  {t('tabs.invoices')}
+                </TabsTrigger>
+                <TabsTrigger value="rules" className="flex-none px-3">
+                  {t('tabs.rules')}
+                </TabsTrigger>
+              </TabsList>
+            </div>
 
             <TabsContent value="return" className="space-y-8 pt-4">
               <WorkingNote period={period} legalEntityId={entity.legalEntityId} ready={entity.ready} version={report.dataUpdatedAt} deduct={deduct} carryEdited={carried !== null && carried !== data.carryForward.amount} />

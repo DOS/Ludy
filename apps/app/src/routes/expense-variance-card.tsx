@@ -75,7 +75,7 @@ function LineRow({ line, note }: { line: ExpenseVarianceLine; note: string | und
             {t(`direction.${kind}`)}
           </span>
           {line.contributors.length > 0 && (
-            <DisclosureCard title={t('contributors.title')} className="mt-2 font-normal">
+            <DisclosureCard title={t('contributors.title')} defaultOpen className="mt-2 font-normal">
               <ul className="space-y-2">
                 {line.contributors.map((c) => (
                   <Contributor key={`${c.partyId ?? ''}${c.entryId ?? ''}`} contributor={c} />

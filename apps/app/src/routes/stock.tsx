@@ -763,12 +763,22 @@ export function StockPage() {
       )}
 
       <Tabs defaultValue="inventory">
-        <TabsList variant="line" className="w-full justify-start border-b border-border">
-          <TabsTrigger value="inventory">{t('tabs.inventory')}</TabsTrigger>
-          <TabsTrigger value="movements">{t('tabs.movements')}</TabsTrigger>
-          <TabsTrigger value="warehouses">{t('tabs.warehouses')}</TabsTrigger>
-          <TabsTrigger value="settings">{t('tabs.settings')}</TabsTrigger>
-        </TabsList>
+        <div className="-mb-1 overflow-x-auto pb-1">
+          <TabsList variant="line" className="w-max min-w-full justify-start border-b border-border">
+            <TabsTrigger value="inventory" className="flex-none px-3">
+              {t('tabs.inventory')}
+            </TabsTrigger>
+            <TabsTrigger value="movements" className="flex-none px-3">
+              {t('tabs.movements')}
+            </TabsTrigger>
+            <TabsTrigger value="warehouses" className="flex-none px-3">
+              {t('tabs.warehouses')}
+            </TabsTrigger>
+            <TabsTrigger value="settings" className="flex-none px-3">
+              {t('tabs.settings')}
+            </TabsTrigger>
+          </TabsList>
+        </div>
 
         <TabsContent value="inventory" className="pt-4">
           {/* The delivery time the running-low list uses, changed by owners and admins (#7283); it stays reachable when no item is low. */}
