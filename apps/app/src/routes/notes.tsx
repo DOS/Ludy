@@ -355,8 +355,15 @@ function Editor({
       return null;
     }
     const res = sourceMeetingResultsQuery.data;
+    const publishedChapters = (sourceMeetingChaptersQuery.data?.published ?? []).map((ch) => ({
+      title: ch.title,
+      startMs: typeof ch.startSeconds === 'number' ? ch.startSeconds * 1000 : null,
+    }));
     const published =
-      res.published && (res.published.summary.trim() !== '' || res.published.decisions.some((d) => d.trim() !== ''))
+      res.published &&
+      (res.published.summary.trim() !== '' ||
+        res.published.decisions.some((d) => d.trim() !== '') ||
+        publishedChapters.length > 0)
         ? res.published
         : null;
     if (!published) return null;
@@ -367,29 +374,29 @@ function Editor({
         dueOn: item.whenDate,
         ownerName: item.who.trim() || null,
       }));
-    const publishedChapters = (sourceMeetingChaptersQuery.data?.published ?? []).map((ch) => ({
-      title: ch.title,
-      startMs: ch.startSeconds * 1000,
-    }));
-    const withHeldAt = formatMeetingSummaryNote({
-      meetingTitle: sourceMeetingQuery.data.title,
-      summary: published.summary,
-      decisions: published.decisions,
-      heldAt: sourceMeetingQuery.data.startedAt ?? sourceMeetingQuery.data.createdAt,
-      actionItems: eligibleItems,
-      ...(publishedChapters.length > 0 ? { chapters: publishedChapters } : {}),
-    });
-    const withoutHeldAt = formatMeetingSummaryNote({
-      meetingTitle: sourceMeetingQuery.data.title,
-      summary: published.summary,
-      decisions: published.decisions,
-      actionItems: eligibleItems,
-      ...(publishedChapters.length > 0 ? { chapters: publishedChapters } : {}),
-    });
-    return {
-      withHeldAt: withHeldAt?.body ?? '',
-      withoutHeldAt: withoutHeldAt?.body ?? '',
-    };
+    const candidates: string[] = [];
+    for (const lang of ['vi', 'en'] as const) {
+      const withHeldAt = formatMeetingSummaryNote({
+        meetingTitle: sourceMeetingQuery.data.title,
+        summary: published.summary,
+        decisions: published.decisions,
+        heldAt: sourceMeetingQuery.data.startedAt ?? sourceMeetingQuery.data.createdAt,
+        actionItems: eligibleItems,
+        locale: lang,
+        ...(publishedChapters.length > 0 ? { chapters: publishedChapters } : {}),
+      });
+      const withoutHeldAt = formatMeetingSummaryNote({
+        meetingTitle: sourceMeetingQuery.data.title,
+        summary: published.summary,
+        decisions: published.decisions,
+        actionItems: eligibleItems,
+        locale: lang,
+        ...(publishedChapters.length > 0 ? { chapters: publishedChapters } : {}),
+      });
+      if (withHeldAt?.body) candidates.push(withHeldAt.body);
+      if (withoutHeldAt?.body) candidates.push(withoutHeldAt.body);
+    }
+    return candidates;
   }, [
     note.sourceKind,
     sourceMeetingQuery.data,
@@ -398,12 +405,9 @@ function Editor({
     sourceMeetingChaptersQuery.isPending,
   ]);
   const meetingNoteStale = useMemo(() => {
-    if (!expectedMeetingBodies || expectedMeetingBodies.withHeldAt === '') return false;
+    if (!expectedMeetingBodies || expectedMeetingBodies.length === 0) return false;
     const currentBody = editable ? values.body : note.body;
-    return (
-      isMeetingNoteStale(currentBody, expectedMeetingBodies.withHeldAt) &&
-      isMeetingNoteStale(currentBody, expectedMeetingBodies.withoutHeldAt)
-    );
+    return expectedMeetingBodies.every((candidate) => isMeetingNoteStale(currentBody, candidate));
   }, [expectedMeetingBodies, editable, values.body, note.body]);
   const linkedTodosByTitle = useMemo(() => {
     const map = new Map<string, { id: string; status: 'open' | 'done' }>();

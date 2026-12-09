@@ -44,12 +44,12 @@ const AGENDA_EVENT_ID = '44444444-4444-4444-8444-444444444444';
 const state = vi.hoisted(() => ({
   client: null as unknown as QueryClient,
   search: {} as NotesSearch,
-  modules: Object.keys(MODULE_SCREENS) as string[],
+  modules: null as string[] | null,
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({
   getConfig: () => ({
-    modules: state.modules,
+    modules: state.modules ?? Object.keys(MODULE_SCREENS),
     mcpEnabled: true,
     supportUrl: 'mailto:support@example.com',
     statusPage: true,

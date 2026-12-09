@@ -59,13 +59,13 @@ async function resolveFormattedMeetingSummary(
     published !== null ? item.stage === 'published' : item.stage === 'published' || (results.isRecorder && !item.tainted),
   );
 
-  let chapters: Array<{ title: string; startMs: number }> = [];
+  let chapters: Array<{ title: string; startMs: number | null }> = [];
   if (published !== null) {
     try {
       const chaptersRes = await runtime.query<Chapters>('meetings.chapters.get', { meetingId }, as);
       chapters = chaptersRes.published.map((chapter) => ({
         title: chapter.title,
-        startMs: chapter.startSeconds * 1000,
+        startMs: typeof chapter.startSeconds === 'number' ? chapter.startSeconds * 1000 : null,
       }));
     } catch {
       // Chapters are optional; omit gracefully when unavailable.
