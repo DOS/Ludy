@@ -381,11 +381,11 @@ suite('eSign Slice 15a normalized Folders, Starred & recipient initials on Postg
     expect(mainItem?.folderName).toBe('Contracts Q4');
     expect(mainItem?.starred).toBe(true);
     expect(mainItem?.recipients).toEqual([
-      { displayName: 'Nguyễn Văn An', initials: 'NA', status: 'waiting', signerRole: 'signer' },
-      { displayName: 'Đặng Thị Bích', initials: 'ĐB', status: 'waiting', signerRole: 'approver' },
+      { displayName: 'Nguyễn Văn An', initials: 'NA', status: 'waiting', signerRole: 'signer', viewedAt: null, signedAt: null },
+      { displayName: 'Đặng Thị Bích', initials: 'ĐB', status: 'waiting', signerRole: 'approver', viewedAt: null, signedAt: null },
     ]);
     for (const r of mainItem?.recipients ?? []) {
-      expect(Object.keys(r).sort()).toEqual(['displayName', 'initials', 'signerRole', 'status']);
+      expect(Object.keys(r).sort()).toEqual(['displayName', 'initials', 'signedAt', 'signerRole', 'status', 'viewedAt']);
     }
 
     // Member A sees only envMain in salesFolder, starred: false

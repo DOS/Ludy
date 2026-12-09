@@ -102,6 +102,7 @@ import {
   type SignDrafterRenderPdfResult,
   type SignEnvelopeCommentRecord,
   type SignEnvelopeCreateRevisionResult,
+  type SignEnvelopeDuplicateResult,
   type SignEnvelopeDepositRecordContract,
   type SignEnvelopeDepositSetInput,
   type SignEnvelopeDocumentSummary,
@@ -147,6 +148,8 @@ import {
   type SignReminderSettingsSaveResult,
   type SignSharedKeyTerm,
   type SignSharedSummary,
+  type SignSignerDirectoryItem,
+  type SignSignerDirectoryResult,
   type SignStarterCatalogItem,
   type SignStarterCatalogResult,
   type SignStarterTemplateKind,
@@ -267,6 +270,9 @@ export type {
   SignEnvelopeDepositSetInput,
   SignEnvelopeDocumentSummary,
   SignEnvelopeRecipientSummary,
+  SignEnvelopeDuplicateResult,
+  SignSignerDirectoryItem,
+  SignSignerDirectoryResult,
   SignClauseSnippetCategory,
   SignClauseSnippetListResult,
   SignClauseSnippetRecord,
@@ -1178,6 +1184,8 @@ export const signApi = {
     client.sign.signer.reorder({ envelopeId, orders, idempotencyKey: crypto.randomUUID() }),
   createSignerLink: (envelopeId: string, signerId: string, expiresInHours?: number) =>
     client.sign.signer.create_link({ envelopeId, signerId, ...(expiresInHours ? { expiresInHours } : {}) }),
+  listSignerDirectory: (input: { search?: string; limit?: number } = {}): Promise<SignSignerDirectoryResult> =>
+    client.sign.signer.directory(input),
   correctSignerRecipient: (input: {
     envelopeId: string;
     signerId: string;
@@ -1268,6 +1276,11 @@ export const signApi = {
     expiresAt?: string | null | undefined;
   }): Promise<SignEnvelopeCreateRevisionResult> =>
     client.sign.envelope.create_revision({ ...input, idempotencyKey: crypto.randomUUID() }),
+  duplicateEnvelope: (input: {
+    envelopeId: string;
+    title?: string | undefined;
+  }): Promise<SignEnvelopeDuplicateResult> =>
+    client.sign.envelope.duplicate({ ...input, idempotencyKey: crypto.randomUUID() }),
   listEnvelopeComments: (envelopeId: string): Promise<{ comments: readonly SignEnvelopeCommentRecord[] }> =>
     client.sign.comment.list({ envelopeId }),
   replyEnvelopeComment: (input: {
