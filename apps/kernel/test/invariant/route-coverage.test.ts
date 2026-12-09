@@ -159,6 +159,12 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/hr/preboarding/view':
+    'public pre-boarding portal welcome view (#7793 Step 0 / #7795 Stage 17B): zero CAPTCHA (#203), SHA-256-hashed capability token in POST JSON body (never URL query strings), checks org_app_on + entitlement + active non-expired invite with opaque 404, no-store/no-referrer headers, and zero PII returned',
+  '/api/hr/preboarding/submit':
+    'public pre-boarding portal submission (#7793 Step 0 / #7795 Stage 17B): zero CAPTCHA (#203), SHA-256-hashed capability token in POST JSON body, checks org_app_on + entitlement with opaque 404, mandatory PDPL consent, SubjectVault ludy:s1: sealing, and human HR approval required before employee creation',
+  '/api/hr/preboarding/ocr-id':
+    'public pre-boarding optional 0-LLM ID/BHXH OCR draft (#7793 Step 0 / #7795 Stage 17B): zero CAPTCHA (#203), active token in POST body, checks org_app_on + entitlement with opaque 404, per-IP rate limit, size/mime cap, sandboxed ludy-extract only, and never stores raw ID images',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
