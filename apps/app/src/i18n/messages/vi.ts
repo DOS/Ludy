@@ -2890,7 +2890,7 @@ export const vi = {
         postingSubmittedNotice: 'Đã gửi đề xuất hạch toán {count} khoản chi trả CTV vào Hộp thư duyệt.',
         postingTitle: 'Hạch toán chi trả CTV (Thông tư 133 / Thông tư 99)',
         postingHint: 'Gom các khoản chi trả đã duyệt hoặc đã chi trong tháng thành một đề xuất phiếu kế toán tổng hợp để Kế toán/Chủ doanh nghiệp duyệt tại Hộp thư.',
-        postingRegulatoryNote: 'Lưu ý tham chiếu (#2535): tài khoản chi phí TT133 (6422/6421/154) và TT99 (6427/6417/622/6277) là gợi ý tham khảo, cần người duyệt xác nhận tại Hộp thư trước khi ghi sổ cái.',
+        postingRegulatoryNote: 'Lưu ý tham chiếu: tài khoản chi phí TT133 (6422/6421/154) và TT99 (6427/6417/622/6277) là gợi ý tham khảo, cần người duyệt xác nhận tại Hộp thư trước khi ghi sổ cái.',
         postingMonthLabel: 'Tháng hạch toán',
         payableAccountLabel: 'Tài khoản thanh toán / phải trả',
         postingSubmitButton: 'Lập đề xuất hạch toán',

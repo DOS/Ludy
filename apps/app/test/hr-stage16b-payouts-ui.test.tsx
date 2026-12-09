@@ -338,7 +338,8 @@ describe('HR Stage 16B contractor payouts, VietQR & ledger posting UI (#7407)', 
     expect(populatedVi).toContain('CTV202603');
     expect(populatedVi).toContain('hr-ctv-posting-result');
     expect(populatedVi).toContain('TT99');
-    expect(populatedVi).toContain('#2535');
+    expect(populatedVi).toContain('Lưu ý tham chiếu');
+    expect(populatedVi).not.toContain('#2535');
 
     const previewLoadingHtml = renderWithLocale(
       'vi',

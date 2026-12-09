@@ -2889,7 +2889,7 @@ export const en = {
         postingSubmittedNotice: 'Submitted general journal proposal for {count} contractor payout(s) to Inbox.',
         postingTitle: 'Ledger Posting Proposal (Circular 133 / Circular 99)',
         postingHint: 'Combine approved or paid contractor payouts for a month into one balanced journal voucher proposal for human approval in Inbox.',
-        postingRegulatoryNote: 'Regulatory reference note (#2535): TT133 (6422/6421/154) and TT99 (6427/6417/622/6277) expense accounts are non-authoritative pending formal review and require human approval in Inbox.',
+        postingRegulatoryNote: 'Regulatory reference note: TT133 (6422/6421/154) and TT99 (6427/6417/622/6277) expense accounts are non-authoritative pending formal review and require human approval in Inbox.',
         postingMonthLabel: 'Posting month',
         payableAccountLabel: 'Payable / settlement account',
         postingSubmitButton: 'Submit ledger proposal',
