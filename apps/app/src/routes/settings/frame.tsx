@@ -6,6 +6,7 @@ import { useTranslations } from 'use-intl';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { LoadError, PageHeader, PageSkeleton } from '../../components/ui.tsx';
 import { orpc } from '../../lib/api.ts';
+import { currentMenuItem, SETTINGS_ITEMS } from '../../lib/apps.ts';
 import { installedModules, useModulesVersion } from '../../lib/org-modules.ts';
 
 const useOrg = () => useQuery(orpc.org.get.queryOptions());
@@ -25,13 +26,16 @@ export interface SettingsContext {
 // menu is rendered by the shell in the left sidebar (#4499). "Cài đặt lịch hẹn" and "Tạo loại lịch hẹn" on Lịch hẹn, the quote and sales-process links and the like point at a card of a
 // Settings page by its #fragment (#3643). The cards come in as the reads answer (the org, the member, then the cards grow with their own lists), so the jump waits for the card, keeps it at
 // the top while the page settles, and lets go at the first touch, wheel or key of the person, or after five seconds.
-export function SettingsFrame({ children }: { children: (context: SettingsContext) => ReactNode }) {
+export function SettingsFrame({ title, children }: { title?: string; children: (context: SettingsContext) => ReactNode }) {
   // Re-renders when the org's apps change, so the cards of an app that was switched off or on come and go (the shell does not remount this screen: its switches keep their focus).
   useModulesVersion();
   const t = useTranslations('settings');
+  const tNav = useTranslations('nav');
   const org = useOrg();
   const me = useMe();
-  const { hash } = useLocation();
+  const { pathname, hash } = useLocation();
+  const activeSettingsItem = pathname ? SETTINGS_ITEMS.find((item) => item.to === currentMenuItem(pathname)) : undefined;
+  const pageTitle = title ?? (activeSettingsItem ? tNav(activeSettingsItem.label) : t('title'));
   const ready = org.data !== undefined && me.data !== undefined;
   useEffect(() => {
     const id = decodeURIComponent(hash.replace(/^#/, ''));
@@ -59,7 +63,7 @@ export function SettingsFrame({ children }: { children: (context: SettingsContex
   const canManage = org.data.role === 'owner' || org.data.role === 'admin';
   return (
     <>
-      <PageHeader title={t('title')} subtitle={org.data.name} />
+      <PageHeader title={pageTitle} subtitle={org.data.name} />
       {/* Sibling cards keyed by the org carry a key of their own: with one key shared, React loses a card when a slot before it renders nothing, and the old one stays in the page next to its new copy. */}
       <div className="grid max-w-4xl gap-6">{children({ org: org.data, me: me.data, canManage, isOwner: org.data.role === 'owner', modules: installedModules() })}</div>
     </>

@@ -2522,10 +2522,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {savedKitSignature ? (
-                <div
-                  className="flex h-10 w-20 items-center justify-center rounded border border-field-border bg-image-surface p-1"
-                  title={t('savedSignatureLabel')}
-                >
+                <div className="flex h-10 w-20 items-center justify-center rounded border border-field-border bg-image-surface p-1">
                   <img
                     src={rawBase64ToPngDataUrl(savedKitSignature.signaturePngBase64)}
                     alt={t('savedSignatureLabel')}
@@ -2534,10 +2531,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                 </div>
               ) : null}
               {savedKitInitials ? (
-                <div
-                  className="flex h-10 w-16 items-center justify-center rounded border border-field-border bg-image-surface p-1"
-                  title={t('savedInitialsLabel')}
-                >
+                <div className="flex h-10 w-16 items-center justify-center rounded border border-field-border bg-image-surface p-1">
                   <img
                     src={rawBase64ToPngDataUrl(savedKitInitials.signaturePngBase64)}
                     alt={t('savedInitialsLabel')}
@@ -2548,10 +2542,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
               {hasVisibleStampField && activeSavedStamps.length > 0 ? (
                 <div className="flex items-center gap-2">
                   {selectedKitStamp ? (
-                    <div
-                      className="flex h-10 w-14 items-center justify-center rounded border border-field-border bg-image-surface p-1"
-                      title={selectedKitStamp.name}
-                    >
+                    <div className="flex h-10 w-14 items-center justify-center rounded border border-field-border bg-image-surface p-1">
                       <img
                         src={rawBase64ToPngDataUrl(selectedKitStamp.stampPngBase64)}
                         alt={selectedKitStamp.name}
