@@ -26763,7 +26763,7 @@ export const vi = {
       MEDIA_ALREADY_RECORDED: 'Cuộc họp này đã có bản ghi rồi; bản ghi đến trước được giữ và bản đến sau bị từ chối.',
       MEDIA_JOINED_IN_USE: 'Bản ghép từ các đoạn trực tiếp đã được dùng để chép lời hoặc tóm tắt, nên bản ghi đầy đủ đến muộn không thay được nó và bị từ chối.',
       IMPORT_NOT_CLAIMED: 'Bản chép lời này không còn chờ nhập nữa (đã nhập xong, hoặc lượt nhập đã bị hủy). Hãy thử nhập lại từ danh sách bản ghi.',
-      IMPORT_ONLY: 'Cuộc họp này chỉ chứa bản ghi nhập từ nền tảng họp của nó; không thêm âm thanh khác vào được.',
+      IMPORT_ONLY: 'Cuộc họp này chỉ chứa bản ghi nhập từ nền tảng họp của nó; không thêm âm thanh hay văn bản khác vào được.',
       MEETING_PLATFORM_BUSY: 'Còn bản ghi đang được nhập từ nền tảng này. Hãy chờ nhập xong hoặc báo lỗi rồi hãy ngắt kết nối.',
       MEETING_PLATFORM_NOT_ACTIVE: 'Kết nối với nền tảng họp này đã hết hiệu lực. Hãy kết nối lại.',
       MEETING_PLATFORM_NOT_FOUND: 'Không tìm thấy bản ghi hoặc kết nối nền tảng họp này.',
