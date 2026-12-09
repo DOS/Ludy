@@ -2342,8 +2342,11 @@ export function SignEnvelopesPage() {
     }
   };
 
-  const getDueSigners = (signers: readonly { id: string; signerRole: string; status: string; deliveryMode: string; email: string | null }[]) =>
-    signers.filter((s) => s.signerRole !== 'cc' && (s.status === 'pending' || s.status === 'viewed'));
+  const getDueSigners = <
+    T extends { id: string; signerRole: string; status: string; deliveryMode: string; email: string | null },
+  >(
+    signers: readonly T[],
+  ): T[] => signers.filter((s) => s.signerRole !== 'cc' && (s.status === 'pending' || s.status === 'viewed'));
 
   const copyOrShowSignerLink = async (
     item: Pick<SignEnvelopeSummary, 'id' | 'title'>,
@@ -2387,15 +2390,25 @@ export function SignEnvelopesPage() {
     }
   };
 
+  const isEnvelopeNotExpired = (item: Pick<SignEnvelopeSummary, 'expiresAt'>): boolean => {
+    if (!item.expiresAt) return true;
+    const expiresMs = Date.parse(item.expiresAt);
+    return !Number.isFinite(expiresMs) || expiresMs > Date.now();
+  };
+
   const handleCopyZaloReminder = async (item: SignEnvelopeSummary) => {
-    if (!canManageEnvelope(item) || isConfidentialSignSourceKind(item.sourceKind)) return;
+    if (!canManageEnvelope(item) || isConfidentialSignSourceKind(item.sourceKind) || !isEnvelopeNotExpired(item)) {
+      return;
+    }
     const reqId = rowActionReqRef.current + 1;
     rowActionReqRef.current = reqId;
     setPendingRowAction({ id: item.id, kind: 'zaloRemind' });
     try {
       const detail = await signApi.getEnvelope(item.id);
       if (rowActionReqRef.current !== reqId) return;
-      const activeSigners = getDueSigners(detail.signers);
+      const activeSigners = getDueSigners(detail.signers).filter(
+        (s) => !(s.userId && s.userId !== currentUserId),
+      );
       const dueSigner =
         activeSigners.find((s) => s.deliveryMode === 'link') ?? activeSigners[0];
       if (!dueSigner) {
@@ -3387,6 +3400,7 @@ export function SignEnvelopesPage() {
                               ) : null}
                               {isActive &&
                               canManageEnvelope(item) &&
+                              isEnvelopeNotExpired(item) &&
                               !isConfidentialSignSourceKind(item.sourceKind) ? (
                                 <DropdownMenuItem
                                   disabled={pendingRowAction !== null}
@@ -3527,6 +3541,7 @@ export function SignEnvelopesPage() {
               ) : null}
               {activeEnvelopeIsActive &&
               canManageEnvelope(activeEnvelope) &&
+              isEnvelopeNotExpired(activeEnvelope) &&
               !isConfidentialSignSourceKind(activeEnvelope.sourceKind) ? (
                 <Button
                   type="button"

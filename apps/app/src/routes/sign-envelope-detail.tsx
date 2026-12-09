@@ -931,21 +931,36 @@ export function SignEnvelopeDetailPage() {
         zaloRemindEnabled,
       }),
   );
+  const hasWriterRole = meQuery.data
+    ? Boolean(roleHere && roleHere !== 'viewer')
+    : orgQuery.data
+      ? canWriteSign
+      : false;
+  const isEnvelopeExpired = Boolean(
+    envelope?.expiresAt &&
+      Number.isFinite(Date.parse(envelope.expiresAt)) &&
+      Date.parse(envelope.expiresAt) <= Date.now(),
+  );
+  const eligibleZaloReminderSigners = useMemo(
+    () => getEligibleSignZaloSigners(signers).filter((s) => !(s.userId && s.userId !== currentUserId)),
+    [signers, currentUserId],
+  );
   const canCopyZaloReminder = Boolean(
     envelope &&
       canManageLinks &&
+      !isEnvelopeExpired &&
       !isConfidentialSignSourceKind(envelope.sourceKind) &&
       (envelope.status === 'sent' || envelope.status === 'in_progress') &&
-      getEligibleSignZaloSigners(signers).length > 0,
+      eligibleZaloReminderSigners.length > 0,
   );
   const canDuplicateEnvelope = Boolean(
-    envelope && canWriteSign && !isConfidentialSignSourceKind(envelope.sourceKind),
+    envelope && hasWriterRole && !isConfidentialSignSourceKind(envelope.sourceKind),
   );
 
   const signerDirectoryQuery = useQuery({
     queryKey: ['sign', 'signer-directory', slug],
     queryFn: () => signApi.listSignerDirectory({ limit: 30 }),
-    enabled: Boolean(slug && isDraft && canEditDraft),
+    enabled: Boolean(slug && isDraft && canEditDraft && hasWriterRole),
     staleTime: 60_000,
   });
 
@@ -957,7 +972,7 @@ export function SignEnvelopeDetailPage() {
     hasCrmContactsOrpc
       ? {
           ...orpc.crm.contacts.list.queryOptions({ input: { limit: 30 } }),
-          enabled: Boolean(slug && crmOn && isDraft && canEditDraft),
+          enabled: Boolean(slug && crmOn && isDraft && canEditDraft && hasWriterRole),
           staleTime: 60_000,
         }
       : {
@@ -968,11 +983,13 @@ export function SignEnvelopeDetailPage() {
   );
   const directoryOptions = useMemo(
     () =>
-      mergeSignerDirectoryOptions(
-        signerDirectoryQuery.data?.items ?? [],
-        (crmContactsForDirectoryQuery.data?.items ?? []) as readonly SignerCrmContactLike[],
-      ),
-    [signerDirectoryQuery.data, crmContactsForDirectoryQuery.data],
+      hasWriterRole
+        ? mergeSignerDirectoryOptions(
+            signerDirectoryQuery.data?.items ?? [],
+            (crmContactsForDirectoryQuery.data?.items ?? []) as readonly SignerCrmContactLike[],
+          )
+        : [],
+    [hasWriterRole, signerDirectoryQuery.data, crmContactsForDirectoryQuery.data],
   );
 
   const duplicateEnvelopeMutation = useMutation({
@@ -2115,11 +2132,10 @@ export function SignEnvelopeDetailPage() {
 
   const handleCopyZaloReminder = async (input: { signerId?: string | undefined; customNote?: string | null | undefined }) => {
     if (!envelope || !canCopyZaloReminder) return;
-    const dueSigners = getEligibleSignZaloSigners(signers);
     const targetSigner =
-      (input.signerId ? dueSigners.find((s) => s.id === input.signerId) : undefined) ??
-      dueSigners.find((s) => s.deliveryMode === 'link') ??
-      dueSigners[0];
+      (input.signerId ? eligibleZaloReminderSigners.find((s) => s.id === input.signerId) : undefined) ??
+      eligibleZaloReminderSigners.find((s) => s.deliveryMode === 'link') ??
+      eligibleZaloReminderSigners[0];
     if (!targetSigner) {
       toast(t('actions.noActiveSignerToast'));
       return;
@@ -2712,7 +2728,7 @@ export function SignEnvelopeDetailPage() {
 
           <SignerPanel
             envelopeStatus={envelope.status}
-            canEditDraft={canEditDraft}
+            canEditDraft={canEditDraft && hasWriterRole}
             routingMode={envelope.routingMode}
             autoRemindCadenceEnabled={envelope.autoRemindCadenceEnabled}
             reminderMaxCount={envelope.reminderMaxCount}

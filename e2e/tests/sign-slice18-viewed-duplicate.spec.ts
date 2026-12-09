@@ -71,8 +71,8 @@ test('eSign Slice 18: 1-click duplicate, saved signer directory pick, and standa
 
   await expect(page.getByTestId('add-signer-form')).toBeVisible({ timeout: 20_000 });
   await page.locator('#signer-name').fill('Nguyễn Minh Khôi');
-  await page.locator('#signer-email').fill('khoi@slice18.vn');
-  await page.locator('#signer-phone').fill('0909123456');
+  await page.locator('#signer-email').fill('khoi@example.com');
+  await page.locator('#signer-phone').fill('0900000001');
   await page.locator('#signer-delivery').selectOption('link');
   await page.getByRole('button', { name: 'Thêm người nhận' }).click();
   await expect(page.getByTestId('signer-list')).toContainText('Nguyễn Minh Khôi', { timeout: 15_000 });
@@ -91,8 +91,8 @@ test('eSign Slice 18: 1-click duplicate, saved signer directory pick, and standa
   await expect(page.getByTestId('signer-directory-panel')).toBeVisible();
   await page.getByTestId('signer-directory-option-0').click();
   await expect(page.locator('#signer-name')).toHaveValue('Nguyễn Minh Khôi');
-  await expect(page.locator('#signer-email')).toHaveValue('khoi@slice18.vn');
-  await expect(page.locator('#signer-phone')).toHaveValue('0909123456');
+  await expect(page.locator('#signer-email')).toHaveValue('khoi@example.com');
+  await expect(page.locator('#signer-phone')).toHaveValue('0900000001');
 
   // 4. Wait for PDF inspection, place signature field, send (without Social enabled), and verify standalone Zalo reminder copy + Chưa mở status
   await expect

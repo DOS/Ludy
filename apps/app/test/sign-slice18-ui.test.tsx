@@ -100,8 +100,8 @@ function makeSigner(overrides: Partial<SignSignerRecord> = {}): SignSignerRecord
     signerRole: 'signer',
     roleLabel: null,
     name: 'Nguyen Van An',
-    email: 'an@partner.vn',
-    phone: '0909123456',
+    email: 'an@example.com',
+    phone: '0900000001',
     deliveryMode: 'link',
     requireEmailOtp: false,
     status: 'viewed',
@@ -144,12 +144,12 @@ describe('eSign Slice 18 UI helpers & SSR (#7722)', () => {
   it('merges and deduplicates past signers with CRM contacts (preferring past signer)', () => {
     const merged = mergeSignerDirectoryOptions(
       [
-        { name: 'Nguyen Van An', email: 'an@partner.vn', phone: '0909123456' },
-        { name: 'Tran Thi Bich', email: null, phone: '0988000111' },
+        { name: 'Nguyen Van An', email: 'an@example.com', phone: '0900000001' },
+        { name: 'Tran Thi Bich', email: null, phone: '0912345678' },
       ],
       [
-        { name: '  nguyen van an ', email: 'AN@PARTNER.VN', phone: '0909123456' },
-        { name: 'Le Minh Tuan', email: 'tuan@crm.vn', phone: '0911222333' },
+        { name: '  nguyen van an ', email: 'AN@EXAMPLE.COM', phone: '0900000001' },
+        { name: 'Le Minh Tuan', email: 'tuan@example.org', phone: '0999888777' },
       ],
     );
     expect(merged).toHaveLength(3);
@@ -203,7 +203,7 @@ describe('eSign Slice 18 UI helpers & SSR (#7722)', () => {
         signers={[]}
         activeSignerId={null}
         directoryOptions={[
-          { key: 'past:1', name: 'Nguyen Van An', email: 'an@partner.vn', phone: '0909123456', source: 'past' },
+          { key: 'past:1', name: 'Nguyen Van An', email: 'an@example.com', phone: '0900000001', source: 'past' },
         ]}
         orgSlug="acme"
         onSelectSigner={() => {}}

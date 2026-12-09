@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { z } from 'zod';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import {
@@ -18,9 +19,11 @@ import {
 } from '@ludy/kernel';
 import type {
   SignEnvelopeDuplicateResult,
-  SignEnvelopeListResult,
   SignSignerDirectoryResult,
+  zSignEnvelopeListResult,
 } from '@ludy/kernel-contract';
+
+type SignEnvelopeListResult = z.infer<typeof zSignEnvelopeListResult>;
 import { Runtime, contentGeneration, fileKey, sha256Hex } from '@ludy/kernel-runtime';
 import { signCommands, signManifest, signQueries } from '../src/index.ts';
 
@@ -133,10 +136,10 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
       .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
       .register({ commands: signCommands, queries: signQueries });
 
-    ownerA = await upsertIdentity(appDb, { issuer: 's18', subject: 'ownerA', email: 'ownera@s18.test', name: 'Owner A' });
-    memberA = await upsertIdentity(appDb, { issuer: 's18', subject: 'memberA', email: 'membera@s18.test', name: 'Member A' });
-    viewerA = await upsertIdentity(appDb, { issuer: 's18', subject: 'viewerA', email: 'viewera@s18.test', name: 'Viewer A' });
-    ownerB = await upsertIdentity(appDb, { issuer: 's18', subject: 'ownerB', email: 'ownerb@s18.test', name: 'Owner B' });
+    ownerA = await upsertIdentity(appDb, { issuer: 's18', subject: 'ownerA', email: 'ownera@example.com', name: 'Owner A' });
+    memberA = await upsertIdentity(appDb, { issuer: 's18', subject: 'memberA', email: 'membera@example.com', name: 'Member A' });
+    viewerA = await upsertIdentity(appDb, { issuer: 's18', subject: 'viewerA', email: 'viewera@example.com', name: 'Viewer A' });
+    ownerB = await upsertIdentity(appDb, { issuer: 's18', subject: 'ownerB', email: 'ownerb@example.com', name: 'Owner B' });
 
     orgA = (await createOrg(runtime, asUser(ownerA), 'Org Sign S18 A')).orgId;
     orgB = (await createOrg(runtime, asUser(ownerB), 'Org Sign S18 B')).orgId;
@@ -166,7 +169,7 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
       {
         envelopeId,
         name: 'Tran Thi Hoa',
-        email: 'hoa@partner.vn',
+        email: 'hoa@example.com',
         signerRole: 'signer',
         deliveryMode: 'link',
       },
@@ -177,7 +180,7 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
       {
         envelopeId,
         name: 'Le Van Binh',
-        email: 'binh@partner.vn',
+        email: 'binh@example.com',
         signerRole: 'approver',
         deliveryMode: 'email',
       },
@@ -233,8 +236,8 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
       {
         envelopeId: env1.envelopeId,
         name: 'Nguyen Van An',
-        email: 'An@Company.VN',
-        phone: '0909111222',
+        email: 'An@Example.COM',
+        phone: '0900000001',
         signerRole: 'signer',
         deliveryMode: 'link',
       },
@@ -245,8 +248,8 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
       {
         envelopeId: env2.envelopeId,
         name: '  nguyen van an ',
-        email: 'an@company.vn',
-        phone: '0909111222',
+        email: 'an@example.com',
+        phone: '0900000001',
         signerRole: 'approver',
         deliveryMode: 'email',
       },
@@ -258,7 +261,7 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
       {
         envelopeId: env2.envelopeId,
         name: 'CC Observer Only',
-        email: 'cc@company.vn',
+        email: 'cc@example.com',
         signerRole: 'cc',
         deliveryMode: 'email',
       },
@@ -270,7 +273,7 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
       {
         envelopeId: envHr.envelopeId,
         name: 'Secret HR Employee',
-        email: 'hr-secret@company.vn',
+        email: 'hr-secret@example.com',
         signerRole: 'signer',
         deliveryMode: 'email',
       },
@@ -293,7 +296,7 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
     await adminReplica(
       `INSERT INTO ludy_sign.signer (
          org_id, envelope_id, routing_order, signer_role, name, email, delivery_mode, status
-       ) VALUES ($1::uuid, $2::uuid, 1, 'signer', 'Minutes Attendee', 'minutes@company.vn', 'link', 'waiting')`,
+       ) VALUES ($1::uuid, $2::uuid, 1, 'signer', 'Minutes Attendee', 'minutes@example.com', 'link', 'waiting')`,
       [orgA, minutesEnvId],
     );
     // Org B signer -> isolated from Org A
@@ -302,7 +305,7 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
       {
         envelopeId: envOrgB.envelopeId,
         name: 'Org B Signer',
-        email: 'orgb@other.vn',
+        email: 'orgb@example.org',
         signerRole: 'signer',
         deliveryMode: 'link',
       },
@@ -321,20 +324,20 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
       { actor: asUser(memberA), orgId: orgA },
     );
     const emails = dir.items.map((item) => item.email?.toLowerCase());
-    expect(emails.filter((e) => e === 'an@company.vn')).toHaveLength(1);
-    expect(emails).not.toContain('cc@company.vn');
-    expect(emails).not.toContain('hr-secret@company.vn');
-    expect(emails).not.toContain('minutes@company.vn');
-    expect(emails).not.toContain('orgb@other.vn');
+    expect(emails.filter((e) => e === 'an@example.com')).toHaveLength(1);
+    expect(emails).not.toContain('cc@example.com');
+    expect(emails).not.toContain('hr-secret@example.com');
+    expect(emails).not.toContain('minutes@example.com');
+    expect(emails).not.toContain('orgb@example.org');
 
     // Search filters by phone/email/name
     const searchRes = await runtime.query<SignSignerDirectoryResult>(
       'sign.signer.directory',
-      { search: '0909111222' },
+      { search: '0900000001' },
       { actor: asUser(ownerA), orgId: orgA },
     );
     expect(searchRes.items).toHaveLength(1);
-    expect(searchRes.items[0]!.phone).toBe('0909111222');
+    expect(searchRes.items[0]!.phone).toBe('0900000001');
   });
 
   it('duplicates standalone envelopes with documents, signers, and fields (preserving logic, clearing values) and rejects hr_contract and meeting_minutes with 422', async () => {
@@ -359,7 +362,7 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
       {
         envelopeId,
         name: 'Pham Quoc Bao',
-        email: 'bao@client.vn',
+        email: 'bao@example.com',
         phone: '0912345678',
         signerRole: 'signer',
         deliveryMode: 'email',
@@ -457,7 +460,7 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
     expect(duplicated.envelopeId).not.toBe(envelopeId);
     expect(duplicated.title).toBe('HD Dich Vu 2026 (Bản sao)');
     expect(duplicated.status).toBe('draft');
-    expect(duplicated.inspectStatus).toBe('passed');
+    expect(duplicated.inspectStatus).toBe('pending');
 
     const detail = await runtime.query<{
       envelope: { sourceKind: string; sourceId: string | null; sourceFileId: string | null; pageCount: number | null };
@@ -486,7 +489,7 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
     expect(detail.envelope.sourceKind).toBe('standalone');
     expect(detail.envelope.sourceId).toBeNull();
     expect(detail.envelope.sourceFileId).toBe(fileId);
-    expect(detail.envelope.pageCount).toBe(2);
+    expect(detail.envelope.pageCount).toBeNull();
     expect(detail.documents).toHaveLength(1);
     expect(detail.documents[0]!.fileId).toBe(fileId);
 
@@ -495,7 +498,7 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
     expect(clonedSigner.id).not.toBe(signerId);
     expect(clonedSigner).toMatchObject({
       name: 'Pham Quoc Bao',
-      email: 'bao@client.vn',
+      email: 'bao@example.com',
       phone: '0912345678',
       status: 'waiting',
       requireEmailOtp: true,

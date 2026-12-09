@@ -2880,8 +2880,6 @@ export const envelopeDuplicate = defineCommand({
       'source_generation',
       'source_sha256',
       'inspect_status',
-      'page_count',
-      'page_dimensions_json',
       'auto_remind_before_expiry',
       'created_by',
       'created_at',
@@ -2897,8 +2895,6 @@ export const envelopeDuplicate = defineCommand({
       'generation',
       'source_sha256',
       'inspect_status',
-      'page_count',
-      'page_dimensions_json',
       'created_at',
       'updated_at',
     ]),
@@ -2944,7 +2940,7 @@ export const envelopeDuplicate = defineCommand({
     SIGNING_EVENT_WRITE,
   ],
   handler: async (ctx, input): Promise<SignEnvelopeDuplicateResult> => {
-    const userId = userIdOf(ctx);
+    const userId = userOf(ctx);
     const source = await ctx.trx
       .selectFrom('ludy_sign.envelope')
       .selectAll()
@@ -2993,8 +2989,51 @@ export const envelopeDuplicate = defineCommand({
       throw new DomainError('SIGN_INVALID_SOURCE', 422, 'Source envelope has no document to duplicate');
     }
 
+    await assertSignSourceFileConfidentiality(ctx, {
+      fileId: primaryFile.id,
+      storageKey: primaryFile.storage_key,
+      sourceKind: 'standalone',
+      sourceId: null,
+      envelopeCreatedAt: ctx.now,
+      allowTemplate: true,
+    });
+    for (const extraDoc of sourceDocs.slice(1)) {
+      await assertSignSourceFileConfidentiality(ctx, {
+        fileId: extraDoc.file_id,
+        storageKey: extraDoc.storage_key,
+        sourceKind: 'standalone',
+        sourceId: null,
+        envelopeCreatedAt: ctx.now,
+        allowTemplate: true,
+      });
+    }
+
+    const packetFileIds = [primaryFile.id, ...sourceDocs.slice(1).map((d) => d.file_id)];
+    const uniquePacketFileIds = [...new Set(packetFileIds)];
+    const packetFileRows = await ctx.trx
+      .selectFrom('ludy_kernel.file')
+      .select(['id', 'size_bytes'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', uniquePacketFileIds)
+      .execute();
+    const sizeByFileId = new Map(packetFileRows.map((row) => [row.id, Number(row.size_bytes)]));
+    let totalPacketBytes = 0;
+    for (const fileId of packetFileIds) {
+      const sizeBytes = sizeByFileId.get(fileId);
+      if (sizeBytes === undefined || !Number.isFinite(sizeBytes)) {
+        throw new DomainError('SIGN_FILE_NOT_FOUND', 404, 'Packet source file not found');
+      }
+      totalPacketBytes += sizeBytes;
+    }
+    if (totalPacketBytes > EXTRACT_LIMITS.maxFileBytes) {
+      throw new DomainError(
+        'SIGN_PACKET_SIZE_LIMIT',
+        422,
+        'Total PDF size across packet documents exceeds 25 MiB limit',
+      );
+    }
+
     const copyTitle = buildDuplicateEnvelopeTitle(source.title, input.title);
-    const sourceInspected = source.inspect_status === 'passed';
 
     const duplicated = await ctx.trx
       .insertInto('ludy_sign.envelope')
@@ -3012,12 +3051,7 @@ export const envelopeDuplicate = defineCommand({
         source_storage_key: primaryFile.storage_key,
         source_generation: primaryFile.generation,
         source_sha256: primaryFile.sha256,
-        inspect_status: sourceInspected ? 'passed' : 'pending',
-        page_count: sourceInspected ? source.page_count : null,
-        page_dimensions_json:
-          sourceInspected && source.page_dimensions_json != null
-            ? JSON.stringify(source.page_dimensions_json)
-            : null,
+        inspect_status: 'pending',
         auto_remind_before_expiry: source.auto_remind_before_expiry,
         created_by: userId,
         created_at: ctx.now,
@@ -3036,12 +3070,6 @@ export const envelopeDuplicate = defineCommand({
             storageKey: d.storage_key,
             generation: d.generation,
             sourceSha256: d.source_sha256,
-            inspectStatus: d.inspect_status === 'passed' ? ('passed' as const) : ('pending' as const),
-            pageCount: d.inspect_status === 'passed' ? d.page_count : null,
-            pageDimensionsJson:
-              d.inspect_status === 'passed' && d.page_dimensions_json != null
-                ? JSON.stringify(d.page_dimensions_json)
-                : null,
           }))
         : [
             {
@@ -3052,12 +3080,6 @@ export const envelopeDuplicate = defineCommand({
               storageKey: primaryFile.storage_key,
               generation: primaryFile.generation,
               sourceSha256: primaryFile.sha256,
-              inspectStatus: sourceInspected ? ('passed' as const) : ('pending' as const),
-              pageCount: sourceInspected ? source.page_count : null,
-              pageDimensionsJson:
-                sourceInspected && source.page_dimensions_json != null
-                  ? JSON.stringify(source.page_dimensions_json)
-                  : null,
             },
           ];
 
@@ -3073,9 +3095,7 @@ export const envelopeDuplicate = defineCommand({
           storage_key: d.storageKey,
           generation: d.generation,
           source_sha256: d.sourceSha256,
-          inspect_status: d.inspectStatus,
-          page_count: d.pageCount,
-          page_dimensions_json: d.pageDimensionsJson,
+          inspect_status: 'pending' as const,
           created_at: ctx.now,
           updated_at: ctx.now,
         })),
@@ -3228,6 +3248,13 @@ export const envelopeDuplicate = defineCommand({
       },
       occurredAt: ctx.now,
     });
+
+    for (const doc of insertedDocs) {
+      await ctx.emit('sign.envelope.document_inspect_queued', {
+        envelopeId: duplicated.id,
+        documentId: doc.id,
+      });
+    }
 
     ctx.audit({
       envelopeId: duplicated.id,

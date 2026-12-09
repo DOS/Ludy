@@ -2256,6 +2256,7 @@ export const signerDirectory = defineQuery({
           AND e.org_id = ${ctx.orgId}
           AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
           AND s.signer_role != 'cc'
+          AND s.name <> 'Erased signer'
           ${searchClause}
         ORDER BY
           pg_catalog.lower(pg_catalog.btrim(COALESCE(s.email, ''))),

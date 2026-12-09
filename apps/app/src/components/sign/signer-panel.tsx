@@ -594,10 +594,12 @@ export function SignerPanel({
                 ) : (
                   <ul className="max-h-44 space-y-1 overflow-y-auto" role="listbox" aria-label={t('signer.directoryPickLabel')}>
                     {filteredDirectoryOptions.map((option, optIdx) => (
-                      <li key={option.key}>
+                      <li key={option.key} role="none">
                         <button
                           type="button"
-                          className="flex w-full items-start justify-between gap-2 rounded px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          role="option"
+                          aria-selected={false}
+                          className="flex w-full items-start justify-between gap-2 rounded px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
                           onClick={() => {
                             setName(option.name);
                             setEmail(option.email ?? '');
