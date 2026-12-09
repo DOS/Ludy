@@ -27,7 +27,7 @@ import type {
   SignObligationRenewalsListResult,
   TodayItem,
 } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import { Runtime, contentGeneration, fileKey, sha256Hex } from '@ludy/kernel-runtime';
 import {
   buildInstallmentPresetItems,
   signCommands,
@@ -157,23 +157,69 @@ suite('eSign Slice 30 multi-installment schedules & VietQR on PostgreSQL 17 (#78
       [orgA, ownerA],
     );
 
-    const fileId = randomUUID();
-    const hrFileId = randomUUID();
-    const sha = createHash('sha256').update('synthetic-pdf').digest('hex');
-    await adminPool.query(
-      `INSERT INTO ludy_kernel.file (org_id, id, storage_key, filename, generation, sha256, content_type, size_bytes, source, created_by)
-       VALUES ($1, $2, $3, 'syn.pdf', '1', $4, 'application/pdf', 1024, 'sign_document', $5),
-              ($1, $6, $7, 'hr.pdf', '1', $4, 'application/pdf', 1024, 'sign_document', $5)`,
-      [orgA, fileId, `org/${orgA}/syn.pdf`, sha, ownerA, hrFileId, `org/${orgA}/hr.pdf`],
+    const synBytes = Uint8Array.from(
+      Buffer.from('%PDF-1.4\n% synthetic-installment\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<<>>\n%%EOF\n', 'utf8'),
+    );
+    const hrBytes = Uint8Array.from(
+      Buffer.from('%PDF-1.4\n% synthetic-hr\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<<>>\n%%EOF\n', 'utf8'),
+    );
+    const synSha = sha256Hex(synBytes);
+    const hrSha = sha256Hex(hrBytes);
+    const { fileId } = await runtime.execute<{ fileId: string }>(
+      'kernel.file.ingest',
+      {
+        filename: 'syn.pdf',
+        contentType: 'application/pdf',
+        sizeBytes: synBytes.byteLength,
+        sha256: synSha,
+        storageKey: fileKey(orgA, synSha),
+        generation: contentGeneration(synSha),
+        source: 'sign_document',
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const { fileId: hrFileId } = await runtime.execute<{ fileId: string }>(
+      'kernel.file.ingest',
+      {
+        filename: 'hr.pdf',
+        contentType: 'application/pdf',
+        sizeBytes: hrBytes.byteLength,
+        sha256: hrSha,
+        storageKey: fileKey(orgA, hrSha),
+        generation: contentGeneration(hrSha),
+        source: 'sign_document',
+      },
+      { actor: asUser(ownerA), orgId: orgA },
     );
 
-    envelopeA = randomUUID();
-    hrEnvelopeA = randomUUID();
-    await adminPool.query(
-      `INSERT INTO ludy_sign.envelope (org_id, id, title, status, source_kind, source_file_id, source_storage_key, source_generation, source_sha256, inspect_status, page_count, sent_at, created_by)
-       VALUES ($1, $2, 'Hop dong Dich vu Synthetic', 'sent', 'standalone', $3, $4, '1', $5, 'passed', 1, now(), $6),
-              ($1, $7, 'Hop dong Lao dong Synthetic', 'draft', 'hr_contract', $8, $9, '1', $5, 'passed', 1, null, $6)`,
-      [orgA, envelopeA, fileId, `org/${orgA}/syn.pdf`, sha, ownerA, hrEnvelopeA, hrFileId, `org/${orgA}/hr.pdf`],
+    envelopeA = (
+      await runtime.execute<{ envelopeId: string }>(
+        'sign.envelope.create',
+        {
+          title: 'Hop dong Dich vu Synthetic',
+          routingMode: 'sequential',
+          sourceKind: 'standalone',
+          sourceFileId: fileId,
+        },
+        { actor: asUser(ownerA), orgId: orgA },
+      )
+    ).envelopeId;
+    hrEnvelopeA = (
+      await runtime.execute<{ envelopeId: string }>(
+        'sign.envelope.create',
+        {
+          title: 'Hop dong Lao dong Synthetic',
+          routingMode: 'sequential',
+          sourceKind: 'hr_contract',
+          sourceFileId: hrFileId,
+        },
+        { actor: asUser(ownerA), orgId: orgA },
+      )
+    ).envelopeId;
+
+    await adminReplica(
+      `UPDATE ludy_sign.envelope SET status = 'sent', inspect_status = 'passed', page_count = 1, sent_at = now() WHERE org_id = $1::uuid AND id = $2::uuid`,
+      [orgA, envelopeA],
     );
 
     const signerId = randomUUID();
