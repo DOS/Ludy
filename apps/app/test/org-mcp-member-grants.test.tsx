@@ -51,7 +51,8 @@ describe('OrgMcpGrants by role', () => {
     const html = render('owner');
     expect(html).toContain('org-mcp-member-grants');
     expect(html).toContain(en.orgMcpGrants.memberSwitch);
-    expect(html).not.toMatch(/checked=""/);
+    expect(html).toContain('aria-checked="false"');
+    expect(html).not.toContain('aria-checked="true"');
   });
 
   it('shows an admin the org\'s connections and its wake-up panel, without the switch', () => {
