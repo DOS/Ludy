@@ -45,7 +45,7 @@ vi.mock('../src/lib/api.ts', async () => {
         return node([...path, prop]);
       },
     });
-  return { orpc: node([]), queryClient: client.current, errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)), uploadMeetingMedia: vi.fn() };
+  return { orpc: node([]), queryClient: client.current, errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)), uploadMeetingMedia: vi.fn(), extractMeetingTranscriptDocx: vi.fn() };
 });
 vi.mock('../src/lib/auth.ts', () => ({ getConfig: () => ({ modules: ['kernel', 'crm', 'meetings'] }) }));
 vi.mock('../src/i18n/provider.tsx', () => ({

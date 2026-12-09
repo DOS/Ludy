@@ -4,13 +4,14 @@ import { createTanstackQueryUtils } from '@orpc/tanstack-query';
 import { MutationCache, QueryCache, QueryClient } from '@tanstack/react-query';
 import type { RecordingStopReason } from '@ludy/meeting-recorder';
 import { mediaUploadQuery, needsAudioExtraction } from './meeting-upload.ts';
-import { DIRECT_UPLOAD_MAX_BYTES, ENEX_MAX_FILE_BYTES, HR_CV_MAX_BYTES, MAX_IMPORT_BYTES, MAX_MEETING_AUDIO_BYTES, MAX_MEETING_VIDEO_BYTES, MAX_SOCIAL_VIDEO_BYTES, MAX_UPLOAD_BYTES, NOTE_ATTACHMENT_MAX_BYTES, TODOIST_CSV_MAX_BYTES, type EmailPreviewTicketInput, type EnexImportResult, type HrCvExtractDraft, type HrCvExtractResponse, type NoteAttachment, type TodoistImportResult, type UploadPurpose } from '@ludy/kernel-contract';
+import { DIRECT_UPLOAD_MAX_BYTES, ENEX_MAX_FILE_BYTES, HR_CV_MAX_BYTES, MAX_IMPORT_BYTES, MAX_MEETING_AUDIO_BYTES, MAX_MEETING_VIDEO_BYTES, MAX_SOCIAL_VIDEO_BYTES, MAX_UPLOAD_BYTES, NOTE_ATTACHMENT_MAX_BYTES, TODOIST_CSV_MAX_BYTES, TRANSCRIPT_EXTRACT_MAX_BYTES, type EmailPreviewTicketInput, type EnexImportResult, type HrCvExtractDraft, type HrCvExtractResponse, type NoteAttachment, type TodoistImportResult, type TranscriptExtractReady, type TranscriptExtractResponse, type UploadPurpose } from '@ludy/kernel-contract';
 import { activeLocale, translator } from '../i18n/runtime.ts';
 import { apiUrl, serverOrigin } from './api-base.ts';
 import { postAttachmentFile } from './attachments.ts';
 import { isAllowedEmailPreviewOriginUrl } from './email-preview-url.ts';
 import { accessToken, afterMfaRefusal, auth, getConfig, secondFactorStillOwed } from './auth.ts';
 import {
+  ApiError,
   ClientError,
   apiErrorFromResponse,
   describeError,
@@ -570,4 +571,76 @@ export async function extractRecruitingCv(
   }
 
   throw new ClientError('hrRecruiting.cvExtract.timedOut', (t) => t('hrRecruiting.cvExtract.timedOut'));
+}
+
+const TRANSCRIPT_EXTRACT_POLL_INTERVAL_MS = 800;
+const TRANSCRIPT_EXTRACT_POLL_TIMEOUT_MS = 45_000;
+
+export async function extractMeetingTranscriptDocx(
+  file: File,
+  options: { orgSlug?: string | null; signal?: AbortSignal } = {},
+): Promise<TranscriptExtractReady> {
+  if (file.size === 0) {
+    throw new ApiError('TRANSCRIPT_EXTRACT_NO_FILE', 400, null);
+  }
+  if (file.size > TRANSCRIPT_EXTRACT_MAX_BYTES) {
+    throw new ApiError('TRANSCRIPT_EXTRACT_TOO_LARGE', 413, null);
+  }
+  const form = new FormData();
+  form.append('file', file, file.name || 'transcript.docx');
+
+  const orgOpt = { orgSlug: options.orgSlug === undefined ? getCurrentOrg() : options.orgSlug };
+  const initialRes = await retryWhileBusy(() =>
+    apiFetch('/api/meetings/transcript-extract', {
+      method: 'POST',
+      body: form,
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...orgOpt,
+    }),
+  );
+  let payload = (await initialRes.json()) as TranscriptExtractResponse;
+  if (payload.status === 'ready') return payload;
+
+  const pollPath = `/api/meetings/transcript-extract/${encodeURIComponent(payload.jobId)}`;
+  const deadline = Date.now() + TRANSCRIPT_EXTRACT_POLL_TIMEOUT_MS;
+  let lastTransientError: unknown = null;
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await waitForPollDelay(Math.min(TRANSCRIPT_EXTRACT_POLL_INTERVAL_MS, remaining), options.signal);
+    const attemptRemaining = deadline - Date.now();
+    if (attemptRemaining <= 0) break;
+    const timeoutController = new AbortController();
+    const timeoutTimer = setTimeout(() => {
+      timeoutController.abort(new DOMException('Transcript extract poll timed out', 'TimeoutError'));
+    }, attemptRemaining);
+    const pollSignal = options.signal
+      ? AbortSignal.any([options.signal, timeoutController.signal])
+      : timeoutController.signal;
+    try {
+      const pollRes = await apiFetch(pollPath, { ...orgOpt, signal: pollSignal });
+      lastTransientError = null;
+      payload = (await pollRes.json()) as TranscriptExtractResponse;
+      if (payload.status === 'ready') return payload;
+    } catch (error) {
+      if (options.signal?.aborted) {
+        throw error;
+      }
+      if (timeoutController.signal.aborted) {
+        break;
+      }
+      if (!isRetryableCvPollError(error)) {
+        throw error;
+      }
+      lastTransientError = error;
+    } finally {
+      clearTimeout(timeoutTimer);
+    }
+  }
+
+  if (lastTransientError !== null) {
+    throw lastTransientError;
+  }
+
+  throw new ApiError('TRANSCRIPT_EXTRACT_TIMEOUT', 408, null);
 }
