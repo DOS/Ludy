@@ -1726,6 +1726,9 @@ export interface SignPostSealSource {
   depositAmount: string | null;
   depositMemoToken: string | null;
   depositDueDays: number | null;
+  effectiveDate: string | null;
+  expiryDate: string | null;
+  obligations: Array<{ title: string; dueDate: string | null; status: 'pending' | 'completed' }>;
   pricingTable: {
     packageName: string;
     packagePrice: string;
@@ -1790,7 +1793,7 @@ export const aiPostSealSource = defineQuery({
         .execute(),
       ctx.trx
         .selectFrom('ludy_sign.envelope_obligation')
-        .select(['counterparty_name', 'contract_value', 'currency'])
+        .select(['status', 'counterparty_name', 'contract_value', 'currency', 'effective_date', 'expiry_date', 'obligations_json'])
         .where('org_id', '=', ctx.orgId)
         .where('envelope_id', '=', env.id)
         .executeTakeFirst(),
@@ -1837,6 +1840,42 @@ export const aiPostSealSource = defineQuery({
       }
     }
 
+    const normalizeIsoDateOnly = (value: unknown): string | null => {
+      if (!value) return null;
+      if (value instanceof Date) {
+        return Number.isNaN(value.getTime()) ? null : value.toISOString().slice(0, 10);
+      }
+      if (typeof value === 'string') {
+        const trimmed = value.trim();
+        if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) return trimmed.slice(0, 10);
+      }
+      return null;
+    };
+
+    const obligations: SignPostSealSource['obligations'] = [];
+    if (obligation?.status === 'confirmed' && obligation.obligations_json) {
+      let rawItems: unknown = obligation.obligations_json;
+      if (typeof rawItems === 'string') {
+        try {
+          rawItems = JSON.parse(rawItems) as unknown;
+        } catch {
+          rawItems = [];
+        }
+      }
+      if (Array.isArray(rawItems)) {
+        for (const item of rawItems) {
+          if (obligations.length >= 15) break;
+          if (!item || typeof item !== 'object') continue;
+          const rec = item as Record<string, unknown>;
+          const title = typeof rec.title === 'string' ? cleanLine(rec.title, 200) : '';
+          if (!title) continue;
+          const status = rec.status === 'completed' ? 'completed' : 'pending';
+          const dueDate = normalizeIsoDateOnly(rec.dueDate);
+          obligations.push({ title, dueDate, status });
+        }
+      }
+    }
+
     return {
       envelopeId: env.id,
       title: cleanLine(env.title, 300),
@@ -1852,6 +1891,9 @@ export const aiPostSealSource = defineQuery({
       depositAmount: deposit?.amount ? String(deposit.amount) : null,
       depositMemoToken: deposit?.memo_token ?? null,
       depositDueDays: deposit?.due_days ?? null,
+      effectiveDate: normalizeIsoDateOnly(obligation?.effective_date),
+      expiryDate: normalizeIsoDateOnly(obligation?.expiry_date),
+      obligations,
       pricingTable,
       aiStopped,
       parties: signers.map((s) => ({ name: s.name, roleLabel: s.role_label })),
