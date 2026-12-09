@@ -298,7 +298,7 @@ test('Wave 15I GitLab & Bitbucket parity: settings tabs, MR/PR badges, Vy AI-off
          FROM ludy_projects.project_task pt
         WHERE pt.org_id = :'orgId'::uuid
           AND pt.project_id = :'projectId'::uuid
-        ORDER BY pt.added_at DESC
+        ORDER BY pt.created_at DESC
         LIMIT 1`,
       { orgId, projectId: gitlabProject.id },
     );
@@ -407,7 +407,7 @@ test('Wave 15I GitLab & Bitbucket parity: settings tabs, MR/PR badges, Vy AI-off
          FROM ludy_projects.project_task pt
         WHERE pt.org_id = :'orgId'::uuid
           AND pt.project_id = :'projectId'::uuid
-        ORDER BY pt.added_at DESC
+        ORDER BY pt.created_at DESC
         LIMIT 1`,
       { orgId, projectId: bitbucketProject.id },
     );
