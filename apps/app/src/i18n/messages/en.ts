@@ -11487,7 +11487,6 @@ export const en = {
       doneTasks: '{count, plural, one {# task made from a redacted action item keeps the title it had: edit it in the task.} other {# tasks made from redacted action items keep the titles they had: edit them in the tasks.}}',
       doneTaskLink: 'Open task {n} (opens in a new tab)',
       doneTasksMore: 'and {count, plural, one {# more task you can open} other {# more tasks you can open}}: look for them in your tasks.',
-      doneTasksHidden: '{count, plural, one {# more task is not shown here because you cannot open it: ask whoever can to edit its title.} other {# more tasks are not shown here because you cannot open them: ask whoever can to edit their titles.}}',
       doneExport: 'If the organization already made a data export, that export still holds the meeting\'s published content from before the redaction until it expires (35 to 90 days after the export).',
       dialogTitle: 'Review sensitive details in draft',
       dialogDesc: 'Choose each item you want to replace with a fixed mark before sharing with attendees. Nothing changes until you confirm.',

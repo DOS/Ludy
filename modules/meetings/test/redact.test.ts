@@ -134,8 +134,9 @@ describe('meetings redaction contracts and definitions (#4001 Slice 2)', () => {
     expect(zTranscriptRedacted.safeParse(full).success).toBe(true);
     const { droppedOwnNotes: _n, ...noNotes } = full;
     expect(zTranscriptRedacted.safeParse(noNotes).success).toBe(false);
-    // The count of copies cleared in other modules is not part of the answer (it would tell the recorder that copies in private projects exist): a strict object refuses it.
+    // The count of copies cleared in other modules and the count of hidden kept-title tasks are not part of the answer (#7693, #7725): a strict object refuses both.
     expect(zTranscriptRedacted.safeParse({ ...full, clearedCopies: 2 }).success).toBe(false);
+    expect(zTranscriptRedacted.safeParse({ ...full, tasksKeepTitleHidden: 1 }).success).toBe(false);
     expect(zTranscriptRedacted.safeParse({ ...full, droppedOwnNotes: -1 }).success).toBe(false);
   });
 

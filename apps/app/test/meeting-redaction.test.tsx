@@ -426,7 +426,7 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
     expect(html({ ...base, tasksKeepTitle: 2 }, 'vi')).toContain('giữ tiêu đề như cũ');
   });
 
-  it('links the tasks the recorder may open, one by one, says how many more it can open, and only then how many it cannot (#6090)', () => {
+  it('links the tasks the recorder may open, says how many more they can open, and never renders a hidden-task count (#6090, #7725)', () => {
     const base: TranscriptRedacted = {
       meetingId: UUID_MEETING,
       redactedCount: 1,
@@ -436,7 +436,7 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       droppedTranslations: 0,
       droppedQueuedMails: 0,
       droppedOwnNotes: 0,
-      tasksKeepTitle: 3,
+      tasksKeepTitle: 2,
       taskIds: [UUID_MEETING, '11111111-1111-4111-8111-111111111111'],
       tasksOpenable: 2,
     };
@@ -447,25 +447,29 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       expect(html).toContain(`href="/o/cty-a/tasks/${UUID_MEETING}"`);
       expect(html).toContain('href="/o/cty-a/tasks/11111111-1111-4111-8111-111111111111"');
       expect(html).toContain('rel="noopener noreferrer"');
-      // One task is not listed because the recorder cannot open it: a number, never a link or a title; nothing is said of "more".
-      expect(html).toContain('data-testid="redaction-tasks-hidden"');
+      expect(html).not.toContain('redaction-tasks-hidden');
       expect(html).not.toContain('redaction-tasks-more');
+
+      // Even if a payload carried tasksKeepTitle > tasksOpenable, the UI never renders a hidden-task count (#7725).
+      const mismatched = show({ ...base, tasksKeepTitle: 3, tasksOpenable: 2 }, locale);
+      expect(mismatched).toContain('data-testid="redaction-task-links"');
+      expect(mismatched).not.toContain('redaction-tasks-hidden');
+      expect(mismatched).not.toContain('redaction-tasks-more');
+
+      // More than the list shows (> 20 openable tasks): "and N more you can open", and never a hidden-task count.
+      const overflow = show({ ...base, tasksKeepTitle: 25, tasksOpenable: 25 }, locale);
+      expect(overflow).toContain('data-testid="redaction-task-links"');
+      expect(overflow).toContain('data-testid="redaction-tasks-more"');
+      expect(overflow).toContain(locale === 'en' ? '23 more tasks you can open' : '23 việc nữa');
+      expect(overflow).not.toContain('redaction-tasks-hidden');
+
+      const overflowMismatched = show({ ...base, tasksKeepTitle: 27, tasksOpenable: 25 }, locale);
+      expect(overflowMismatched).toContain('data-testid="redaction-tasks-more"');
+      expect(overflowMismatched).not.toContain('redaction-tasks-hidden');
     }
-    // More than the list shows, all openable: "and N more you can open", and nothing about tasks they cannot open.
-    const overflow = show({ ...base, tasksKeepTitle: 25, tasksOpenable: 25 }, 'en');
-    expect(overflow).toContain('data-testid="redaction-tasks-more"');
-    expect(overflow).toContain('23 more tasks you can open');
-    expect(overflow).not.toContain('redaction-tasks-hidden');
-    // Both at once.
-    const both = show({ ...base, tasksKeepTitle: 27, tasksOpenable: 25 }, 'en');
-    expect(both).toContain('redaction-tasks-more');
-    expect(both).toContain('redaction-tasks-hidden');
-    // All of them listed: no "more" and no "cannot" line. None: nothing.
-    const all = show({ ...base, tasksKeepTitle: 2 }, 'en');
-    expect(all).not.toContain('redaction-tasks-hidden');
-    expect(all).not.toContain('redaction-tasks-more');
     const none = show({ ...base, tasksKeepTitle: 0, taskIds: [], tasksOpenable: 0 }, 'en');
     expect(none).not.toContain('redaction-task-links');
+    expect(none).not.toContain('redaction-tasks-more');
     expect(none).not.toContain('redaction-tasks-hidden');
   });
 
