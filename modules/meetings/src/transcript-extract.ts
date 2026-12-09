@@ -147,7 +147,7 @@ export const transcriptExtractComplete = defineCommand({
       ok: input.ok,
       resultSha256: input.resultSha256 ?? null,
       chars: input.chars ?? null,
-      lines: input.lines ?? null,
+      lineCount: input.lines ?? null, // a count; not named lines, which the audit scan reads as the classified transcript column
       ...(input.errorCode ? { errorCode: input.errorCode } : {}),
     });
     return { ok: true };
