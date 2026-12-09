@@ -3913,12 +3913,14 @@ export function SignEnvelopesPage() {
               )}
             </div>
           ) : sharedLinkDialog ? (
-            <CopyField
-              value={sharedLinkDialog.url}
-              label={sharedLinkDialog.title}
-              copyLabel={t('actions.copyZalo')}
-              onCopied={() => toast(t('actions.linkCopiedToast'))}
-            />
+            <div id="shared-sign-link-url">
+              <CopyField
+                value={sharedLinkDialog.url}
+                label={sharedLinkDialog.title}
+                copyLabel={t('actions.copyZalo')}
+                onCopied={() => toast(t('actions.linkCopiedToast'))}
+              />
+            </div>
           ) : null}
           <DialogFooter>
             <Button
