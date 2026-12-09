@@ -256,8 +256,8 @@ suite('eSign Slice 24 conversion pulse & stuck >48h filter on PostgreSQL 17 (#77
       [orgA, depositSigner, hoursAgo(50)],
     );
     await adminReplica(
-      `INSERT INTO ludy_sign.envelope_deposit (org_id, envelope_id, amount, currency, memo_token, snapshot_bank_code, snapshot_bank_name, snapshot_account_number, snapshot_account_holder, created_by)
-       VALUES ($1, $2, '10000000.00', 'VND', 'CK-S24001', '970436', 'Vietcombank', '0123456789', 'CONG TY LUDY', $3)`,
+      `INSERT INTO ludy_sign.envelope_deposit (org_id, envelope_id, amount, currency, memo_token, created_by)
+       VALUES ($1, $2, '10000000.00', 'VND', 'CK-S24001', $3)`,
       [orgA, depositDeal.envelopeId, ownerA],
     );
 

@@ -2524,7 +2524,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
               {savedKitSignature ? (
                 <div
                   className="flex h-10 w-20 items-center justify-center rounded border border-field-border bg-image-surface p-1"
-                  title={t('savedSignatureLabel')}
+                  aria-label={t('savedSignatureLabel')}
                 >
                   <img
                     src={rawBase64ToPngDataUrl(savedKitSignature.signaturePngBase64)}
@@ -2536,7 +2536,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
               {savedKitInitials ? (
                 <div
                   className="flex h-10 w-16 items-center justify-center rounded border border-field-border bg-image-surface p-1"
-                  title={t('savedInitialsLabel')}
+                  aria-label={t('savedInitialsLabel')}
                 >
                   <img
                     src={rawBase64ToPngDataUrl(savedKitInitials.signaturePngBase64)}
@@ -2550,7 +2550,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                   {selectedKitStamp ? (
                     <div
                       className="flex h-10 w-14 items-center justify-center rounded border border-field-border bg-image-surface p-1"
-                      title={selectedKitStamp.name}
+                      aria-label={selectedKitStamp.name}
                     >
                       <img
                         src={rawBase64ToPngDataUrl(selectedKitStamp.stampPngBase64)}
