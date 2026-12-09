@@ -8,6 +8,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useLocale, useTranslations } from 'use-intl';
 import { TAX_OBLIGATIONS, type CashForecast, type TaxObligation } from '@ludy/kernel-contract';
 import { Card } from '@ludy/ui/components/card';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { CashForecastItems } from './cash-forecast-items.tsx';
 import { CashForecastLine } from './cash-forecast-line.tsx';
 import { ErrorText } from './ui.tsx';
@@ -70,39 +71,37 @@ export function CashForecastView({
           </p>
         )}
         <CashForecastLine data={data} />
-        <div className="mt-4 overflow-x-auto">
-          <table className="w-full text-sm">
+        <div className="mt-4">
+          <Table>
             <caption className="sr-only">{t('table.caption')}</caption>
-            <thead>
-              <tr className="text-left text-xs text-muted-foreground">
-                <th scope="col" className="py-1 pr-3 font-medium">
-                  {t('table.after')}
-                </th>
-                <th scope="col" className="py-1 pr-3 text-right font-medium">
+            <TableHeader>
+              <TableRow>
+                <TableHead scope="col">{t('table.after')}</TableHead>
+                <TableHead scope="col" className="text-right">
                   {t('table.balance')}
-                </th>
-                <th scope="col" className="py-1 pr-3 text-right font-medium">
+                </TableHead>
+                <TableHead scope="col" className="text-right">
                   {t('table.in')}
-                </th>
-                <th scope="col" className="py-1 text-right font-medium">
+                </TableHead>
+                <TableHead scope="col" className="text-right">
                   {t('table.out')}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {data.checkpoints.map((c) => (
-                <tr key={c.days} className="border-t">
-                  <th scope="row" className="py-1.5 pr-3 text-left font-normal">
+                <TableRow key={c.days}>
+                  <TableHead scope="row" className="font-normal">
                     {t('table.days', { days: c.days })}
                     <span className="block text-xs text-subtle-foreground">{f.date(c.date)}</span>
-                  </th>
-                  <td className={isNegative(c.balance) ? 'py-1.5 pr-3 text-right font-medium tabular-nums text-destructive' : 'py-1.5 pr-3 text-right font-medium tabular-nums'}>{f.money(c.balance)}</td>
-                  <td className="py-1.5 pr-3 text-right tabular-nums">{f.money(c.receipts)}</td>
-                  <td className="py-1.5 text-right tabular-nums">{f.money(c.payments)}</td>
-                </tr>
+                  </TableHead>
+                  <TableCell className={isNegative(c.balance) ? 'text-right font-medium tabular-nums text-destructive' : 'text-right font-medium tabular-nums'}>{f.money(c.balance)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{f.money(c.receipts)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{f.money(c.payments)}</TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         </div>
         <Explanation legalEntityId={data.legalEntityId} version={version} includeTaxEstimates={includeTaxEstimates} />
         {showTaxSection && (

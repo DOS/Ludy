@@ -13,7 +13,7 @@ import { AmountInput } from '../components/amount-input.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { DuplicateHint, FormPanel } from '../components/form-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
-import { DataTable, Empty, ErrorText, FieldError, fieldControl, fieldErrorId, focusFirstInvalid, LoadError, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, FieldError, fieldControl, fieldErrorId, focusFirstInvalid, LoadError, PageCanvas, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { groupAmount } from '../lib/amount-input.ts';
 import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
@@ -613,10 +613,11 @@ export function FixedAssetsPage() {
   });
 
   return (
-    <>
+    <PageCanvas>
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
+        info={t('subtitleInfo')}
         actions={
           <div className="flex flex-wrap gap-2">
             {canEnter && (
@@ -700,6 +701,6 @@ export function FixedAssetsPage() {
           ))}
         </DataTable>
       )}
-    </>
+    </PageCanvas>
   );
 }

@@ -7,7 +7,9 @@ import { useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { vietnamToday, type ExpenseVarianceCompare, type ExpenseVarianceContributor, type ExpenseVarianceLine, type FinanceExpenseVariance } from '@ludy/kernel-contract';
 import { Card } from '@ludy/ui/components/card';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
@@ -65,26 +67,25 @@ function LineRow({ line, note }: { line: ExpenseVarianceLine; note: string | und
   const kind = line.isNew ? 'new' : line.direction;
   return (
     <>
-      <tr className="border-b align-top" data-testid={`variance-line-${line.code}`}>
-        <th scope="row" className="py-3 pr-3 text-left text-sm font-medium">
+      <TableRow className="align-top" data-testid={`variance-line-${line.code}`}>
+        <TableHead scope="row" className="py-3 whitespace-normal text-sm font-medium">
           <span className="block text-foreground">{line.name ? `${line.code} ${line.name}` : line.code}</span>
           <span className={cn('mt-0.5 block text-xs font-normal', line.direction === 'up' ? 'text-destructive' : 'text-success')}>
             <span aria-hidden="true">{ARROW[line.direction]} </span>
             {t(`direction.${kind}`)}
           </span>
           {line.contributors.length > 0 && (
-            <details className="mt-1 font-normal">
-              <summary className="flex min-h-11 cursor-pointer items-center text-xs text-link md:min-h-8">{t('contributors.title')}</summary>
-              <ul className="space-y-2 pb-2">
+            <DisclosureCard title={t('contributors.title')} className="mt-2 font-normal">
+              <ul className="space-y-2">
                 {line.contributors.map((c) => (
                   <Contributor key={`${c.partyId ?? ''}${c.entryId ?? ''}`} contributor={c} />
                 ))}
               </ul>
-            </details>
+            </DisclosureCard>
           )}
-        </th>
-        <td className="px-2 py-3 text-right font-mono text-sm tabular-nums">{f.money(line.amount)}</td>
-        <td className="px-2 py-3 text-right text-sm tabular-nums">
+        </TableHead>
+        <TableCell className="py-3 text-right font-mono text-sm tabular-nums">{f.money(line.amount)}</TableCell>
+        <TableCell className="py-3 text-right text-sm tabular-nums">
           {line.previous.basis === null ? (
             <span className="text-xs text-subtle-foreground">{t('change.none')}</span>
           ) : (
@@ -95,8 +96,8 @@ function LineRow({ line, note }: { line: ExpenseVarianceLine; note: string | und
               </div>
             </>
           )}
-        </td>
-        <td className="px-2 py-3 text-right text-sm tabular-nums">
+        </TableCell>
+        <TableCell className="py-3 text-right text-sm tabular-nums">
           {line.average.basis === null ? (
             <span className="text-xs text-subtle-foreground">{t('change.none')}</span>
           ) : (
@@ -107,16 +108,16 @@ function LineRow({ line, note }: { line: ExpenseVarianceLine; note: string | und
               </div>
             </>
           )}
-        </td>
-      </tr>
+        </TableCell>
+      </TableRow>
       {note && (
-        <tr className="border-b" data-testid={`variance-note-${line.code}`}>
-          <td colSpan={4} className="pb-3 pt-1 text-sm">
+        <TableRow data-testid={`variance-note-${line.code}`}>
+          <TableCell colSpan={4} className="whitespace-normal pb-3 pt-1 text-sm">
             <p className="text-xs font-medium text-muted-foreground">{t('note.by')}</p>
             <p className="mt-0.5 text-foreground">{note}</p>
             <p className="mt-0.5 text-xs text-subtle-foreground">{t('note.caution')}</p>
-          </td>
-        </tr>
+          </TableCell>
+        </TableRow>
       )}
     </>
   );
@@ -138,32 +139,28 @@ export function VarianceTable({ data, notes }: { data: FinanceExpenseVariance; n
       ) : data.lines.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t('none')}</p>
       ) : (
-        <div className="w-full overflow-x-auto">
-          <table className="w-full min-w-[34rem] text-sm">
-            <caption className="sr-only">{t('title')}</caption>
-            <thead>
-              <tr className="border-b text-xs text-muted-foreground">
-                <th scope="col" className="py-2 pr-3 text-left font-medium">
-                  {t('columns.line')}
-                </th>
-                <th scope="col" className="px-2 py-2 text-right font-medium">
-                  {t('columns.amount')}
-                </th>
-                <th scope="col" className="px-2 py-2 text-right font-medium">
-                  {t('columns.previous')}
-                </th>
-                <th scope="col" className="px-2 py-2 text-right font-medium">
-                  {t('columns.average')}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.lines.map((line) => (
-                <LineRow key={line.code} line={line} note={noteOf(line.code)} />
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <Table className="min-w-[34rem]">
+          <caption className="sr-only">{t('title')}</caption>
+          <TableHeader>
+            <TableRow>
+              <TableHead scope="col">{t('columns.line')}</TableHead>
+              <TableHead scope="col" className="text-right">
+                {t('columns.amount')}
+              </TableHead>
+              <TableHead scope="col" className="text-right">
+                {t('columns.previous')}
+              </TableHead>
+              <TableHead scope="col" className="text-right">
+                {t('columns.average')}
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {data.lines.map((line) => (
+              <LineRow key={line.code} line={line} note={noteOf(line.code)} />
+            ))}
+          </TableBody>
+        </Table>
       )}
       {data.moreFlagged > 0 && <p className="mt-2 text-xs text-subtle-foreground">{t('more', { count: data.moreFlagged })}</p>}
       <p className="mt-3 text-xs text-subtle-foreground">{t('threshold', { amount: f.money(data.thresholds.amount), percent: f.decimal(data.thresholds.percent, 0) })}</p>

@@ -16,7 +16,7 @@ import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { PartyBalanceConfirmationDialog } from '../components/party-balance-confirmation-dialog.tsx';
 import { PeriodLockPanel } from '../components/period-lock.tsx';
 import { YearArchivePanel } from '../components/year-archive.tsx';
-import { DataTable, Empty, ErrorText, LoadError, Notice, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, Notice, PageCanvas, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc } from '../lib/api.ts';
 import { effectiveFiscalYearEndMonth, exportQuery } from '../lib/legal-entity-choice.ts';
@@ -796,10 +796,11 @@ export function LedgerPage() {
   const indexes = choice.kind === 'month' ? Array.from({ length: 12 }, (_, i) => i + 1) : [1, 2, 3, 4];
 
   return (
-    <>
+    <PageCanvas>
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
+        info={t('subtitleInfo')}
         actions={
           <Button loading={exportXlsx.isPending} size="lg" onClick={() => exportXlsx.mutate()} disabled={exportXlsx.isPending || !data}>
             {t('export')}
@@ -1004,6 +1005,6 @@ export function LedgerPage() {
           </section>
         </TabsContent>
       </Tabs>
-    </>
+    </PageCanvas>
   );
 }

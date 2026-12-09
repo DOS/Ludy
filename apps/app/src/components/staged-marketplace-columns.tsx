@@ -17,6 +17,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { FIELD_ORDER, checkIsStuck, fieldsChosenTwice, isFieldChoice, isPlatform, mappingFrom, selectionFrom, verdictIsCurrent, type ColumnPlatform, type Selection } from '../lib/marketplace-columns.ts';
 import { toast } from '../lib/toast.ts';
@@ -72,35 +73,35 @@ function Verdict({ status, current, stuck }: { status: MarketplaceColumnsStatus;
     <div className="mt-3" data-testid="staged-columns-preview">
       <h4 className="text-xs font-semibold text-foreground">{t('previewTitle', { shown: preview.lines.length, total: preview.total })}</h4>
       {preview.skipped > 0 && <p className="mt-1 text-xs text-subtle-foreground">{t('previewSkipped', { count: preview.skipped })}</p>}
-      <div className="mt-2 overflow-x-auto">
-        <table className="w-full min-w-[40rem] text-left text-xs tabular-nums">
+      <div className="mt-2">
+        <Table className="min-w-[40rem] text-xs tabular-nums">
           <caption className="sr-only">{t('previewTitle', { shown: preview.lines.length, total: preview.total })}</caption>
-          <thead className="text-subtle-foreground">
-            <tr>
+          <TableHeader>
+            <TableRow>
               {(['rowNo', 'orderNo', 'lineKey', 'sku', 'itemName', 'quantity', 'amount', 'status'] as const).map((key) => (
-                <th key={key} scope="col" className="py-1 pr-3 font-medium">
+                <TableHead key={key} scope="col">
                   {t(`previewColumns.${key}`)}
-                </th>
+                </TableHead>
               ))}
-            </tr>
-          </thead>
-          <tbody>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {preview.lines.map((line) => (
-              <tr key={line.rowNo} className="border-t border-border" data-testid="staged-columns-line">
-                <td className="py-1 pr-3">{line.rowNo}</td>
-                <td className="py-1 pr-3 break-all">{line.orderNo}</td>
-                <td className="py-1 pr-3 break-all" data-testid="staged-columns-line-key">
+              <TableRow key={line.rowNo} data-testid="staged-columns-line">
+                <TableCell className="text-xs">{line.rowNo}</TableCell>
+                <TableCell className="break-all text-xs">{line.orderNo}</TableCell>
+                <TableCell className="break-all text-xs" data-testid="staged-columns-line-key">
                   {line.lineKey}
-                </td>
-                <td className="py-1 pr-3 break-all">{line.sku ?? ''}</td>
-                <td className="py-1 pr-3 break-words">{line.itemName ?? ''}</td>
-                <td className="py-1 pr-3">{line.quantity}</td>
-                <td className="py-1 pr-3">{line.amount ?? ''}</td>
-                <td className="py-1 pr-3">{line.status ?? ''}</td>
-              </tr>
+                </TableCell>
+                <TableCell className="break-all text-xs">{line.sku ?? ''}</TableCell>
+                <TableCell className="whitespace-normal break-words text-xs">{line.itemName ?? ''}</TableCell>
+                <TableCell className="text-right text-xs tabular-nums">{line.quantity}</TableCell>
+                <TableCell className="text-right text-xs tabular-nums">{line.amount ?? ''}</TableCell>
+                <TableCell className="text-xs">{line.status ?? ''}</TableCell>
+              </TableRow>
             ))}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
       </div>
       <p className="mt-2 text-xs text-subtle-foreground">{t('notSaved')}</p>
       <p className="mt-1 text-xs text-subtle-foreground">{t('retention')}</p>

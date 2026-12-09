@@ -1052,7 +1052,9 @@ export const en = {
   // The Tổng quan of the Kế toán app (#2631): the first screen of the app.
   financeOverview: {
     title: 'Finance overview',
-    subtitle: 'Cash, profit, receivables and payables of the chosen legal entity, against the period of the same kind before.',
+    subtitle: 'Cash, profit, receivables and payables for the chosen entity.',
+    subtitleInfo: 'Cash, profit, receivables and payables of the chosen legal entity, against the period of the same kind before.',
+    tabs: { overview: 'Overview', books: 'Books & Period' },
     retry: 'Try again',
     period: 'This period: {from} to {to}. Compared with: {previousFrom} to {previousTo}.',
     before: '{label}: {amount}',
@@ -7481,7 +7483,9 @@ export const en = {
   stock: {
     marketplaceLink: 'See each marketplace platform\'s money in the books',
     title: 'Stock',
-    subtitle: 'Items, what is on hand and the invoice lines not yet assigned to an item. Stock only mirrors what the books already hold: it changes no entry.',
+    subtitle: 'Items on hand and unassigned invoice lines.',
+    subtitleInfo: 'Items, what is on hand and the invoice lines not yet assigned to an item. Stock only mirrors what the books already hold: it changes no entry.',
+    tabs: { inventory: 'Inventory', movements: 'Movements', warehouses: 'Counts & Warehouses', settings: 'Settings' },
     items: 'Items',
     code: 'Code',
     name: 'Name',
@@ -8110,7 +8114,8 @@ export const en = {
       noCancel: 'An issued invoice cannot be cancelled, only adjusted or replaced.',
       cashRegisterReplaceOnly: 'Cash-register e-invoice (Circular 91 Art. 10(1)(c)): errors can only be corrected with a replacement invoice, never an adjustment invoice.',
     },
-    subtitle: 'Draft and check the e-invoices of your sales. Nothing is issued at this step.',
+    subtitle: 'Draft and check sales e-invoices before issue.',
+    subtitleInfo: 'Draft and check the e-invoices of your sales. Nothing is issued at this step.',
     new: 'New draft',
     quickRetail: 'Quick retail (cash register)',
     quickRetailNoCashSeries: 'This legal entity has no cash-register series (M) configured yet. You can still draft with the selected series or sync an M series in Settings -> Integrations.',
@@ -13454,7 +13459,10 @@ export const en = {
   },
   household: {
     title: 'Household business books',
-    subtitle: 'The profile of a household business and the books of Circular 152/2025/TT-BTC its method asks for, built from the ledger. You are never asked to pick an account or a book.',
+    subtitle: 'Profile and Circular 152 books built from the ledger.',
+    subtitleInfo: 'The profile of a household business and the books of Circular 152/2025/TT-BTC its method asks for, built from the ledger. You are never asked to pick an account or a book.',
+    tabs: { books: 'Books', returns: 'Tax Returns', profile: 'Profile & Calendar' },
+    stats: { booksCount: '{count} books' },
     noHousehold: 'No household business yet',
     noHouseholdHint: 'Add a legal entity of kind "Household or individual business" in Settings, under Legal entities, to keep these books.',
     entity: 'Household business',
@@ -16035,7 +16043,8 @@ export const en = {
   },
   fixedAssets: {
     title: 'Assets and prepaid costs',
-    subtitle: 'The register of fixed assets (211, 213) and prepaid costs (242): cost, months of use, what was depreciated or allocated and what is left. Straight line, by month.',
+    subtitle: 'Fixed assets and prepaid costs with monthly depreciation.',
+    subtitleInfo: 'The register of fixed assets (211, 213) and prepaid costs (242): cost, months of use, what was depreciated or allocated and what is left. Straight line, by month.',
     new: 'Add asset',
     newTitle: 'Add a fixed asset or prepaid cost',
     moreDetails: 'Add details',
@@ -16227,8 +16236,10 @@ export const en = {
   },
   vat: {
     title: 'VAT return',
-    subtitle:
+    subtitle: 'Sales, purchase invoices and 01/GTGT return by period.',
+    subtitleInfo:
       'Sales and purchase invoices of a month or a quarter, totals by VAT rate and the indicators of form 01/GTGT. Your accountant checks them before filing.',
+    tabs: { return: 'Return & Indicators', invoices: 'Invoices & Checks', rules: 'Rules & Basis' },
     export: 'Export to Excel',
     exportFile: '{brandSlug}-vat-{period}-{org}.xlsx',
     exportXml: 'Export XML for HTKK',
@@ -16801,7 +16812,8 @@ export const en = {
   bank: {
     title: 'Bank statements',
     accountNumbersLink: 'Bank account numbers',
-    subtitle: "Import your bank's Excel or CSV statements into each bank account. Lines already there are not imported again; unclear lines are flagged for a check.",
+    subtitle: 'Import bank statements and reconcile each line.',
+    subtitleInfo: "Import your bank's Excel or CSV statements into each bank account. Lines already there are not imported again; unclear lines are flagged for a check.",
     account: 'Bank account',
     month: 'Month',
     inactive: 'no longer used',
@@ -16925,7 +16937,8 @@ export const en = {
     },
     matched: {
       title: 'Matched bank lines',
-      subtitle: 'The lines that have a voucher: who approved it and how it matched. Undoing asks for a reversing entry through a proposal; a posted voucher is never edited.',
+      subtitle: 'Bank lines matched to vouchers and their approval history.',
+      subtitleInfo: 'The lines that have a voucher: who approved it and how it matched. Undoing asks for a reversing entry through a proposal; a posted voucher is never edited.',
       back: 'Back to the statement',
       account: 'Bank account',
       allAccounts: 'All accounts',
@@ -17026,7 +17039,8 @@ export const en = {
   ledger: {
     closingTitle: 'Closing and archiving',
     title: 'Ledgers',
-    subtitle:
+    subtitle: 'Trial balance, general ledger and party balances by period.',
+    subtitleInfo:
       'The trial balance, the general ledger of each account and receivables and payables per party for a month, a quarter or a year, from posted entries.',
     export: 'Export to Excel',
     exportFile: '{brandSlug}-ledgers-{period}-{org}.xlsx',

@@ -17,7 +17,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useMatchText } from '../components/bank-match-text.ts';
 import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
-import { DataTable, Empty, ErrorText, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 
@@ -105,10 +105,11 @@ export function BankMatchedPage() {
   const items = matched.data?.items ?? [];
 
   return (
-    <>
+    <PageCanvas>
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
+        info={t('subtitleInfo')}
         actions={
           <Link to="/o/$slug/bank" params={{ slug }} className="text-sm text-link hover:underline">
             {t('back')}
@@ -183,6 +184,6 @@ export function BankMatchedPage() {
           )}
         </>
       )}
-    </>
+    </PageCanvas>
   );
 }

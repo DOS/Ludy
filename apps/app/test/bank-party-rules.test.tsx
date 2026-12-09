@@ -144,27 +144,34 @@ describe('BankPartyRulesCard in Settings', () => {
     return container;
   }
 
-  it('renders a collapsed 44px summary and empty message in both locales', () => {
+  it('renders a collapsed 44px summary in both locales', () => {
     const viHtml = renderSsr([], 'vi', true);
     expect(viHtml).toContain('data-testid="bank-party-rules-card"');
     expect(viHtml).toContain('min-h-11');
     expect(viHtml).toContain('Quy tắc khớp dòng sao kê đã học');
-    expect(viHtml).toContain('Chưa có quy tắc');
-    expect(viHtml).not.toContain('<details open');
+    expect(viHtml).toContain('aria-expanded="false"');
+    expect(viHtml).not.toContain('data-open=""');
 
     state.qc.clear();
     const enHtml = renderSsr([], 'en', false);
     expect(enHtml).toContain('Learned bank line rules');
+    expect(enHtml).toContain('aria-expanded="false"');
+  });
+
+  it('opens automatically when navigated to via #bank-party-rules and shows empty message', () => {
+    state.hash = '#bank-party-rules';
+    const viHtml = renderSsr([], 'vi', true);
+    expect(viHtml).toContain('data-open=""');
+    expect(viHtml).toContain('aria-expanded="true"');
+    expect(viHtml).toContain('Chưa có quy tắc');
+
+    state.qc.clear();
+    const enHtml = renderSsr([], 'en', false);
     expect(enHtml).toContain('No rule yet');
   });
 
-  it('opens automatically when navigated to via #bank-party-rules', () => {
-    state.hash = '#bank-party-rules';
-    const html = renderSsr([], 'vi', true);
-    expect(html).toContain('open=""');
-  });
-
   it('renders manager-only remove controls with pointer-coarse:min-h-11 in SSR', () => {
+    state.hash = '#bank-party-rules';
     const managerHtml = renderSsr([RULE], 'en', true);
     expect(managerHtml).toContain('Công ty ABC');
     expect(managerHtml).toContain('BN00001');
