@@ -253,7 +253,7 @@ export function VyClausePanel({
         <p className="text-muted-foreground">{t('noRisks')}</p>
       ) : null}
 
-      <p className="border-t pt-2 text-[11px] text-muted-foreground">{t('humanGateNote')}</p>
+      <p className="border-t pt-2 text-xs text-muted-foreground">{t('humanGateNote')}</p>
     </div>
   );
 

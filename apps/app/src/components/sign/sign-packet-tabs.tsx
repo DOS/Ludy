@@ -95,7 +95,7 @@ export function SignPacketTabs({
               {t('docTabLabel', { index: String(item.docIndex), title: item.title })}
             </span>
             {item.pageCount !== null ? (
-              <span className="shrink-0 text-[11px] text-muted-foreground">
+              <span className="shrink-0 text-xs text-muted-foreground">
                 {t('pagesCount', { count: String(item.pageCount) })}
               </span>
             ) : null}

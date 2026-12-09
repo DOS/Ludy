@@ -125,7 +125,7 @@ function assertPairedLabels(html: string): void {
   const labelForMatches = new Set(Array.from(html.matchAll(/<label[^>]+for="([^"]+)"/g), (m) => m[1]!));
   for (const tagMatch of html.matchAll(/<(input|select|textarea)\b[^>]*>/g)) {
     const tag = tagMatch[0];
-    if (tag.includes('type="hidden"')) continue;
+    if (tag.includes('type="hidden"') || tag.includes('aria-hidden="true"')) continue;
     const idMatch = tag.match(/\bid="([^"]+)"/);
     expect(idMatch, `control missing id: ${tag}`).not.toBeNull();
     expect(labelForMatches.has(idMatch![1]!), `control missing paired <label for="${idMatch![1]}">`).toBe(true);
@@ -206,7 +206,7 @@ describe('SignApiKeysView (/o/$slug/sign/settings, #4441)', () => {
       expect(html).toContain('data-testid="sign-api-keys-section"');
       expect(html).toContain('data-testid="sign-api-key-secret-banner"');
       expect(html).toContain(secret);
-      expect(html).toContain('data-testid="sign-api-key-copy-btn"');
+      expect(html).toContain('data-slot="copy-field"');
       expect(html).toContain('data-testid="sign-api-key-dismiss-btn"');
       expect(html).toContain('data-testid="sign-api-key-create-form"');
       expect(html).toContain('data-testid="sign-api-key-scope-read"');

@@ -1,6 +1,6 @@
 // Zalo OA against recorded answers (shapes from Zalo's OA API docs); no live call.
 import { describe, expect, it } from 'vitest';
-import { newOAuthAttempt, ZaloOaConnector, ZaloOaPublisher, ZaloOaRefresher, type EditInput, type Fetch, type PublishInput, type RemoveInput } from '../src/index.ts';
+import { newOAuthAttempt, sendZaloOaCsText, ZaloError, ZaloOaConnector, ZaloOaPublisher, ZaloOaRefresher, type EditInput, type Fetch, type PublishInput, type RemoveInput } from '../src/index.ts';
 
 const APP = { appId: '4318000000000000001', appSecret: 'test-zalo-secret-not-real' };
 const REDIRECT = 'https://ludy.example/channels/oauth/zalo_oa/callback';
@@ -629,5 +629,49 @@ describe('ZaloOaPublisher remove and edit', () => {
     const { mediaUrl: _unused, ...withoutUrls } = editInput();
     expect(await publisher.edit(withoutUrls)).toMatchObject({ code: 'MEDIA_URL_UNAVAILABLE' });
     expect(calls).toEqual([]);
+  });
+});
+
+describe('sendZaloOaCsText', () => {
+  it('posts v3.0/oa/message/cs with access_token header and safe text payload', async () => {
+    const { fetchImpl, calls } = zalo({
+      'POST openapi.zalo.me/v3.0/oa/message/cs': [
+        { body: { error: 0, message: 'Success', data: { message_id: 'cs-msg-1' } } },
+      ],
+    });
+    const res = await sendZaloOaCsText(
+      { oaAccessToken: 'zalo-oa-token-12345', recipientId: '1234567890123456789', oaId: '579745863508352884' },
+      'Ludy HR: Co cap nhat moi\nhttps://app.ludy.test/o/demo/hr/my',
+      fetchImpl,
+    );
+    expect(res).toEqual({ messageId: 'cs-msg-1' });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.route).toBe('POST openapi.zalo.me/v3.0/oa/message/cs');
+    expect(calls[0]?.headers.get('access_token')).toBe('zalo-oa-token-12345');
+    expect(calls[0]?.json).toEqual({
+      recipient: { user_id: '1234567890123456789' },
+      message: { text: 'Ludy HR: Co cap nhat moi\nhttps://app.ludy.test/o/demo/hr/my' },
+    });
+  });
+
+  it('throws ZaloError on negative Zalo error codes (-220 token expired, -32 rate limit) and validates inputs locally', async () => {
+    const { fetchImpl } = zalo({
+      'POST openapi.zalo.me/v3.0/oa/message/cs': [
+        { body: { error: -220, message: 'access_token is expired' } },
+        { body: { error: -32, message: 'rate limit exceeded' } },
+      ],
+    });
+    await expect(
+      sendZaloOaCsText({ oaAccessToken: 'zalo-oa-token-12345', recipientId: '1234567890' }, 'hello', fetchImpl),
+    ).rejects.toMatchObject({ name: 'ZaloError', code: -220 });
+    await expect(
+      sendZaloOaCsText({ oaAccessToken: 'zalo-oa-token-12345', recipientId: '1234567890' }, 'hello', fetchImpl),
+    ).rejects.toMatchObject({ name: 'ZaloError', code: -32 });
+    await expect(
+      sendZaloOaCsText({ oaAccessToken: 'short', recipientId: '1234567890' }, 'hello', fetchImpl),
+    ).rejects.toBeInstanceOf(ZaloError);
+    await expect(
+      sendZaloOaCsText({ oaAccessToken: 'zalo-oa-token-12345', recipientId: 'bad id!' }, 'hello', fetchImpl),
+    ).rejects.toBeInstanceOf(ZaloError);
   });
 });

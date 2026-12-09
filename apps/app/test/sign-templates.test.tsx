@@ -694,7 +694,7 @@ describe('eSign templates UI components (#3526)', () => {
       expect(rotateBusy).toContain(expectedRotate);
       expect(rotateBusy).toContain('data-loading=""');
       expect(rotateBusy).toContain('aria-busy="true"');
-      expect(rotateBusy).toMatch(/<button[^>]*max-sm:min-h-11[^>]*>/);
+      expect(rotateBusy).toMatch(/<button[^>]*max-(?:sm|md):min-h-11[^>]*>/);
 
       const instMerge = renderToStaticMarkup(
         <QueryClientProvider client={new QueryClient()}>

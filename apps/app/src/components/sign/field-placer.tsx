@@ -193,12 +193,12 @@ export function FieldOverlayLayer({
             )}
           >
             <div className="flex items-center justify-between gap-1 overflow-hidden">
-              <Badge variant="proposal" className="truncate px-1 py-0 text-[10px]">
+              <Badge variant="proposal" className="truncate px-1 py-0 text-xs">
                 {t('vy.proposalBadge')}
               </Badge>
             </div>
             <div className="flex items-center justify-between gap-1">
-              <span className="truncate text-[10px] font-medium">
+              <span className="truncate text-xs font-medium">
                 {t(`fields.types.${proposal.fieldType}`)}
                 {signerName ? ` - ${signerName}` : ''}
               </span>
@@ -208,7 +208,7 @@ export function FieldOverlayLayer({
                     type="button"
                     size="sm"
                     variant="secondary"
-                    className="h-5 px-1.5 text-[10px]"
+                    className="h-5 px-1.5 text-xs"
                     onClick={() => onApplyProposal(proposal)}
                   >
                     {t('vy.applyProposal')}
@@ -217,7 +217,7 @@ export function FieldOverlayLayer({
                     type="button"
                     size="sm"
                     variant="ghost"
-                    className="h-5 px-1.5 text-[10px]"
+                    className="h-5 px-1.5 text-xs"
                     onClick={() => onDismissProposal(proposal.proposalId)}
                   >
                     {t('vy.dismissProposal')}
@@ -268,13 +268,13 @@ export function FieldOverlayLayer({
             <div className="flex items-center justify-between gap-1 overflow-hidden">
               <span className="truncate font-semibold">{field.label?.trim() || t(`fields.types.${field.fieldType}`)}</span>
               {field.proposedByAi ? (
-                <Badge variant="proposal" className="shrink-0 px-1 py-0 text-[10px]">
+                <Badge variant="proposal" className="shrink-0 px-1 py-0 text-xs">
                   {t('fields.proposedBadge')}
                 </Badge>
               ) : null}
             </div>
             <div className="flex items-center justify-between gap-1 overflow-hidden">
-              <span className="truncate text-[10px] opacity-90">{signerName}</span>
+              <span className="truncate text-xs opacity-90">{signerName}</span>
               {editable ? (
                 <span
                   data-resize-handle="true"

@@ -233,7 +233,7 @@ export function SignStarterGallery({
                     <CardTitle className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">
                       {label}
                     </CardTitle>
-                    <Badge variant="outline" className="shrink-0 text-[11px]">
+                    <Badge variant="outline" className="shrink-0 text-xs">
                       {t('estimatedMinutesBadge', { minutes: String(item.estimatedMinutes) })}
                     </Badge>
                   </div>

@@ -9,6 +9,7 @@ import {
   type SignPricingTablePackage,
 } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { createDefaultPricingTableConfig } from '../../lib/sign-fields.ts';
@@ -135,7 +136,7 @@ export function PricingTableConfigEditor({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-medium text-foreground">{t('editorHeading')}</span>
         <div className="flex items-center gap-1" role="group" aria-label={t('vatRateLabel')}>
-          <span className="text-[11px] text-muted-foreground">{t('vatRateShort')}</span>
+          <span className="text-xs text-muted-foreground">{t('vatRateShort')}</span>
           {VAT_PRESETS.map((rate) => (
             <Button
               key={rate}
@@ -143,7 +144,7 @@ export function PricingTableConfigEditor({
               size="sm"
               variant={config.vatRate === rate ? 'default' : 'outline'}
               disabled={disabled}
-              className="h-6 px-2 text-[11px] tabular-nums max-md:min-h-11"
+              className="h-6 px-2 text-xs tabular-nums max-md:min-h-11"
               onClick={() => onChange({ ...config, vatRate: rate })}
               data-testid={`pricing-vat-preset-${rate}`}
             >
@@ -155,7 +156,7 @@ export function PricingTableConfigEditor({
 
       <div className="space-y-1.5">
         <div className="flex items-center justify-between gap-2">
-          <Label className="text-[11px] font-medium text-muted-foreground">{t('packagesHeading')}</Label>
+          <Label className="text-xs font-medium text-muted-foreground">{t('packagesHeading')}</Label>
           <Button
             type="button"
             variant="outline"
@@ -216,7 +217,7 @@ export function PricingTableConfigEditor({
 
       <div className="space-y-1.5">
         <div className="flex items-center justify-between gap-2">
-          <Label className="text-[11px] font-medium text-muted-foreground">{t('addonsHeading')}</Label>
+          <Label className="text-xs font-medium text-muted-foreground">{t('addonsHeading')}</Label>
           <Button
             type="button"
             variant="outline"
@@ -230,7 +231,7 @@ export function PricingTableConfigEditor({
           </Button>
         </div>
         {config.addons.length === 0 ? (
-          <p className="text-[11px] text-muted-foreground">{t('addonsEmptyHint')}</p>
+          <p className="text-xs text-muted-foreground">{t('addonsEmptyHint')}</p>
         ) : (
           config.addons.map((addon, idx) => (
             <div
@@ -272,13 +273,12 @@ export function PricingTableConfigEditor({
                   ×
                 </Button>
               </div>
-              <label className="flex items-center gap-2 text-[11px] text-muted-foreground">
-                <input
-                  type="checkbox"
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Checkbox
                   checked={addon.allowQuantity === true}
                   disabled={disabled}
-                  onChange={(e) => {
-                    const allow = e.target.checked;
+                  onCheckedChange={(checked) => {
+                    const allow = Boolean(checked);
                     updateAddon(idx, {
                       allowQuantity: allow,
                       minQty: 0,

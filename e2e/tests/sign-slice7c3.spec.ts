@@ -280,7 +280,7 @@ async function createAndActivateTwoWayDocxTemplate(
   await directToggle.click();
   expect((await enablePromise).status()).toBe(200);
 
-  const directUrl = await page.locator('#sign-tpl-direct-url').inputValue();
+  const directUrl = await page.getByTestId('sign-tpl-direct-url-box').locator('input').inputValue();
   expect(directUrl).toContain('/-/sign/d#');
 
   if (opts.listPublicHub) {
@@ -293,7 +293,7 @@ async function createAndActivateTwoWayDocxTemplate(
     expect((await hubPromise).status()).toBe(200);
   }
 
-  const publicHubUrl = opts.listPublicHub ? await page.getByTestId('sign-tpl-public-hub-url-input').inputValue() : '';
+  const publicHubUrl = opts.listPublicHub ? await page.getByTestId('sign-tpl-public-hub-url-box').locator('input').inputValue() : '';
   return { templateId, directUrl, publicHubUrl };
 }
 
@@ -395,6 +395,7 @@ test.describe('eSign Slice 7c-3 E2E (#6092)', () => {
     // Return to envelope detail and verify sealed PDF download & SHA-256 certificate match.
     await page.goto(`/o/${slug}/sign/envelopes/${guestEnvelopeId}`);
     await expect(page.getByText('Đã niêm phong SHA-256', { exact: true }).first()).toBeVisible({ timeout: 60_000 });
+    await page.getByTestId('sign-detail-tab-audit').click();
     const evidenceCard = page.getByTestId('sign-evidence-card');
     await expect(evidenceCard).toBeVisible();
     const downloadPromise = page.waitForEvent('download');

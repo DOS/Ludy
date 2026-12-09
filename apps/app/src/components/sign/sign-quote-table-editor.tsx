@@ -307,7 +307,7 @@ export function SignQuoteTableEditor({
             {preview.grandTotalDisplay} {normalizedCurrency}
           </span>
         </div>
-        <p className="pt-1 text-[11px] text-muted-foreground">{t('serverAuthoritativeNote')}</p>
+        <p className="pt-1 text-xs text-muted-foreground">{t('serverAuthoritativeNote')}</p>
       </div>
     </div>
   );

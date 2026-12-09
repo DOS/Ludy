@@ -228,24 +228,24 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
             <span className="font-medium text-foreground">
               {slot.fieldLabel || t(`kyc.docKind.${docKind}`)}
             </span>
-            <Badge variant="outline" className="text-[10px]">
+            <Badge variant="outline" className="text-xs">
               {slot.contentType === 'application/pdf'
                 ? 'PDF'
                 : slot.contentType === 'image/png'
                   ? 'PNG'
                   : 'JPEG'}
             </Badge>
-            <span className="text-[11px] text-muted-foreground">({f.fileSize(slot.sizeBytes)})</span>
+            <span className="text-xs text-muted-foreground">({f.fileSize(slot.sizeBytes)})</span>
           </div>
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             {t('kyc.signerLabel', { name: slot.signerName, role: slot.signerRoleLabel })}
           </p>
-          <p className="truncate font-mono text-[11px] text-muted-foreground">{slot.filename}</p>
+          <p className="truncate font-mono text-xs text-muted-foreground">{slot.filename}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
           {check ? (
-            <Badge variant="secondary" className="text-[10px]">
+            <Badge variant="secondary" className="text-xs">
               {t(`kyc.mode.${check.mode}`)}
             </Badge>
           ) : null}
@@ -258,13 +258,13 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
         </div>
       </div>
 
-      <div className="flex items-center justify-between gap-2 rounded bg-muted/50 px-2 py-1 font-mono text-[11px]">
+      <div className="flex items-center justify-between gap-2 rounded bg-muted/50 px-2 py-1 font-mono text-xs">
         <span className="truncate">{slot.fileSha256}</span>
         <Button
           type="button"
           size="sm"
           variant="ghost"
-          className="h-7 shrink-0 px-2 text-[11px] max-md:min-h-11"
+          className="h-7 shrink-0 px-2 text-xs max-md:min-h-11"
           onClick={async () => {
             if (await copyTextToClipboard(slot.fileSha256)) {
               toast(t('evidence.copiedToast'));
@@ -278,7 +278,7 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
       {canWrite ? (
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <div className="space-y-1">
-            <Label htmlFor={entityInputId} className="text-[11px]">
+            <Label htmlFor={entityInputId} className="text-xs">
               {t('kyc.expectedEntityLabel')}
             </Label>
             <Input
@@ -293,7 +293,7 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
             />
           </div>
           <div className="space-y-1">
-            <Label htmlFor={mstInputId} className="text-[11px]">
+            <Label htmlFor={mstInputId} className="text-xs">
               {t('kyc.expectedTaxCodeLabel')}
             </Label>
             <Input
@@ -308,7 +308,7 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
             />
           </div>
           <div className="space-y-1 sm:col-span-2">
-            <Label htmlFor={idQrInputId} className="text-[11px]">
+            <Label htmlFor={idQrInputId} className="text-xs">
               {t('kyc.idQrOrTextLabel')}
             </Label>
             <Input
@@ -356,7 +356,7 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
                     ? t('kyc.analyzeVyImageButton')
                     : t('kyc.analyzeVyButton')}
               </span>
-              <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+              <Badge variant="outline" className="px-1.5 py-0 text-xs">
                 {t('kyc.proposalBadge')}
               </Badge>
             </AiActionButton>
@@ -424,7 +424,7 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
                 />
               ) : null
             ) : findings?.extractedTextPreview ? (
-              <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded border bg-card p-2 font-mono text-[11px] text-foreground">
+              <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded border bg-card p-2 font-mono text-xs text-foreground">
                 {findings.extractedTextPreview}
               </pre>
             ) : (
@@ -436,7 +436,7 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
 
       {findings?.maskedIdNumber || findings?.extractedSignerName ? (
         <div
-          className="flex flex-wrap items-center gap-2 rounded border border-border bg-muted/40 px-2.5 py-1.5 text-[11px]"
+          className="flex flex-wrap items-center gap-2 rounded border border-border bg-muted/40 px-2.5 py-1.5 text-xs"
           data-testid={`sign-kyc-id-summary-${slot.fieldId}`}
         >
           {findings.extractedSignerName ? (
@@ -447,7 +447,7 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
           {findings.maskedIdNumber ? (
             <Badge
               variant="secondary"
-              className="font-mono text-[11px]"
+              className="font-mono text-xs"
               data-testid={`sign-kyc-masked-id-${slot.fieldId}`}
             >
               {t('kyc.maskedIdLabel', { masked: findings.maskedIdNumber })}
@@ -460,7 +460,7 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
         <div className="space-y-1.5 border-t pt-2" data-testid={`sign-kyc-deterministic-list-${slot.fieldId}`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="font-medium text-foreground">{t('kyc.deterministicHeading')}</p>
-            <div className="flex flex-wrap gap-1.5 font-mono text-[11px] text-muted-foreground">
+            <div className="flex flex-wrap gap-1.5 font-mono text-xs text-muted-foreground">
               {findings.extractedTaxCodes.length > 0 ? (
                 <span>{t('kyc.extractedMstLabel', { codes: findings.extractedTaxCodes.join(', ') })}</span>
               ) : null}
@@ -477,13 +477,13 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
               >
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <span className="font-medium text-foreground">{t(`kyc.category.${item.category}`)}</span>
-                  <Badge variant={statusBadgeVariant(item.status)} className="text-[10px]">
+                  <Badge variant={statusBadgeVariant(item.status)} className="text-xs">
                     {t(`kyc.status.${item.status}`)}
                   </Badge>
                 </div>
-                <p className="text-[11px] text-muted-foreground">{item.detail}</p>
+                <p className="text-xs text-muted-foreground">{item.detail}</p>
                 {item.extractedValue || item.expectedValue ? (
-                  <p className="font-mono text-[11px] text-foreground">
+                  <p className="font-mono text-xs text-foreground">
                     {item.extractedValue ?? '-'}
                     {item.expectedValue ? ` / ${item.expectedValue}` : ''}
                   </p>
@@ -502,15 +502,15 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
           <div className="flex flex-wrap items-center justify-between gap-1.5">
             <div className="flex items-center gap-1.5">
               <span className="font-medium text-foreground">{t('kyc.vyProposalHeading')}</span>
-              <Badge variant="outline" className="text-[10px]">
+              <Badge variant="outline" className="text-xs">
                 {t('kyc.proposalBadge')}
               </Badge>
             </div>
-            <Badge variant={statusBadgeVariant(findings.aiProposal.suggestedStatus)} className="text-[10px]">
+            <Badge variant={statusBadgeVariant(findings.aiProposal.suggestedStatus)} className="text-xs">
               {t(`kyc.status.${findings.aiProposal.suggestedStatus}`)}
             </Badge>
           </div>
-          <p className="text-[11px] text-muted-foreground">{t('kyc.vyProposalHint')}</p>
+          <p className="text-xs text-muted-foreground">{t('kyc.vyProposalHint')}</p>
           {findings.aiProposal.summaryNote ? (
             <p className="text-foreground">{findings.aiProposal.summaryNote}</p>
           ) : null}
@@ -527,13 +527,13 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
                           ? 'destructive'
                           : 'outline'
                     }
-                    className="text-[10px]"
+                    className="text-xs"
                   >
                     {t(`kyc.assessment.${item.assessment}`)}
                   </Badge>
                 </div>
                 <p className="text-foreground">{item.explanation}</p>
-                <p className="rounded bg-muted/50 px-1.5 py-1 font-mono text-[11px] text-muted-foreground">
+                <p className="rounded bg-muted/50 px-1.5 py-1 font-mono text-xs text-muted-foreground">
                   {t('kyc.pageQuoteLabel', { page: String(item.pageNumber), quote: item.quoteExcerpt })}
                 </p>
               </li>
@@ -545,7 +545,7 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
       {canWrite ? (
         <div className="space-y-2 border-t pt-2">
           <div className="space-y-1">
-            <Label htmlFor={noteInputId} className="text-[11px]">
+            <Label htmlFor={noteInputId} className="text-xs">
               {t('kyc.manualNoteLabel')}
             </Label>
             <Input
@@ -584,11 +584,11 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
           </div>
         </div>
       ) : (
-        <p className="border-t pt-2 text-[11px] text-muted-foreground">{t('kyc.viewerReadOnly')}</p>
+        <p className="border-t pt-2 text-xs text-muted-foreground">{t('kyc.viewerReadOnly')}</p>
       )}
 
       {check?.checkedAt ? (
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           {t('kyc.confirmedAtHint', { time: f.dateTime(check.checkedAt) })}
         </p>
       ) : null}

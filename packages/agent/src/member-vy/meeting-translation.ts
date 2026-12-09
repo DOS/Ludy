@@ -385,21 +385,26 @@ export interface MeetingTranslationResult {
   usage: { inputTokens: number; outputTokens: number };
 }
 
+const utf8 = new TextEncoder();
+
 /** One run of the member's Vy over the summary: the model is asked once, the checks above decide what shows. */
 export async function translateSummary(input: MeetingTranslationInput, ports: BoundPorts): Promise<MeetingTranslationResult> {
   if (input.segments.length === 0 || input.segments.every((s) => s.text.trim() === '')) throw new TranslationError('TRANSLATE_NOTHING');
   if (input.from === input.to) throw new TranslationError('TRANSLATE_NOTHING');
   const data = JSON.stringify(input.segments.map((s, index) => ({ n: index + 1, text: s.text })));
+  const bytes = utf8.encode(data).length;
   // Refused before any call, never cut: half a summary would read as the whole.
-  if (new TextEncoder().encode(data).length > TRANSLATION_LIMITS.sourceBytes) throw new TranslationError('TRANSLATE_TOO_LONG');
+  if (bytes > TRANSLATION_LIMITS.sourceBytes) throw new TranslationError('TRANSLATE_TOO_LONG');
   const glossary = glossaryTerms(input.glossary);
   const block = glossaryData(glossary);
+  const blockBytes = utf8.encode(block).length;
   const out = await runFeature(
     {
       instruction: INSTRUCTION(input.from, input.to, glossary),
       subject: privateText(block === '' ? data : `${block}SEGMENTS:\n${data}`),
       maxSubjectChars: TRANSLATION_LIMITS.sourceBytes + block.length + (block === '' ? 0 : 'SEGMENTS:\n'.length),
       feature: 'meetings.translate',
+      expected: chunkExpectedUsage(bytes + blockBytes, input.to),
     },
     ports,
   );
@@ -415,7 +420,6 @@ export async function translateSummary(input: MeetingTranslationInput, ports: Bo
 /** The size of a chunk the run sends, in UTF-8 bytes of numbered JSON (the contract's TRANSCRIPT_TRANSLATE_CHUNK_BYTES, which a test ties to this): about twenty for a one-hour Vietnamese transcript. */
 export const TRANSCRIPT_CHUNK_BYTES = 4500;
 
-const utf8 = new TextEncoder();
 /** What one line weighs in a chunk: its JSON string in UTF-8 bytes plus the numbering around it. */
 export function lineWeight(text: string): number {
   return utf8.encode(JSON.stringify(text)).length + 14;
@@ -504,13 +508,14 @@ export async function translateTranscriptChunk(input: TranscriptChunkInput, port
   if (bytes > TRANSLATION_LIMITS.sourceBytes) throw new TranslationError('TRANSLATE_TOO_LONG');
   const glossary = glossaryTerms(input.glossary);
   const block = glossaryData(glossary);
+  const blockBytes = utf8.encode(block).length;
   const out = await runFeature(
     {
       instruction: TRANSCRIPT_INSTRUCTION(input.from, input.to, glossary),
       subject: privateText(block === '' ? data : `${block}LINES:\n${data}`),
       maxSubjectChars: TRANSLATION_LIMITS.sourceBytes + block.length + (block === '' ? 0 : 'LINES:\n'.length),
       feature: 'meetings.translate',
-      expected: chunkExpectedUsage(bytes + block.length, input.to),
+      expected: chunkExpectedUsage(bytes + blockBytes, input.to),
     },
     ports,
   );
