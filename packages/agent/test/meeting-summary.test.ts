@@ -375,8 +375,9 @@ describe('enhanced notes', () => {
     expect(run(['Nam gửi báo giá trước thứ sáu.', 'Nam gửi báo giá trong hai ngày.', 'Nam gửi báo giá ngày mai.'])).toEqual(['Nam gửi báo giá trước thứ sáu.']);
     // The recorder's own notes count as a source, as they do for digits.
     expect(run(['Nam gửi báo giá trong hai ngày.', 'Nam gửi báo giá ngày mai.'], ['Nam gửi trong hai ngày', 'chốt ngày mai'])).toEqual(['Nam gửi báo giá trong hai ngày.', 'Nam gửi báo giá ngày mai.']);
-    // Another figure in words than the one the notes say is still dropped.
-    expect(run(['Nam gửi báo giá trong ba ngày.'], ['Nam gửi trong hai ngày'])).toEqual([]);
+    // Another figure in words than the one the notes say is still dropped (a line the transcript does say stays; with nothing added at all the whole run is empty).
+    expect(run(['Nam gửi báo giá trong ba ngày.', 'Nam gửi báo giá trước thứ sáu.'], ['Nam gửi trong hai ngày'])).toEqual(['Nam gửi báo giá trước thứ sáu.']);
+    expect(() => run(['Nam gửi báo giá trong ba ngày.'], ['Nam gửi trong hai ngày'])).toThrow('SUMMARY_EMPTY');
   });
 
   it('never rewords a note line: a line the model writes out instead of naming is an added line that needs a second, and the original is appended where it belongs', () => {
