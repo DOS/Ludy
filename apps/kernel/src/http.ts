@@ -7,6 +7,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { bodyLimit } from 'hono/body-limit';
 import { secureHeaders } from 'hono/secure-headers';
 import type pg from 'pg';
+import type { ExtractClient } from '@ludy/extract-contract';
 import { schemaMissing } from '@ludy/db/migrate';
 import {
   brandSlug,
@@ -501,7 +502,7 @@ export interface HttpDeps {
   runtime: Runtime;
   store: BlobStore;
   broker?: CredentialBroker;
-  extract?: import('@ludy/extract-contract').ExtractClient;
+  extract?: ExtractClient;
   // Measures the length of meeting media in crove-media (#2985). Unset: made from config.MEDIA_URL (none when that is unset too).
   mediaMeasurer?: MediaMeasurer;
   // Takes the audio out of a video uploaded as a meeting's audio (#3337); none without MEDIA_URL.

@@ -98,8 +98,9 @@ describe('HR Stage 17B pre-boarding UI & i18n (#7795)', () => {
       'HR_PREBOARDING_NOT_FOUND',
       'HR_PREBOARDING_STATE_CONFLICT',
       'HR_PREBOARDING_SUBJECT_KEY_CONFLICT',
-      'HR_PREBOARDING_ALREADY_SUBMITTED',
       'HR_PREBOARDING_LIMIT',
+      'HR_JOB_OFFER_NOT_FOUND',
+      'HR_JOB_OFFER_FINAL',
       'HR_PDPL_CONSENT_REQUIRED',
     ] as const) {
       expect(KERNEL_ERROR_CODES).toContain(code);

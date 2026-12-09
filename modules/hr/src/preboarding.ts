@@ -277,20 +277,6 @@ export const preboardingInviteCreate = defineCommand({
           'Nhân viên này đã có dữ liệu định danh được niêm phong; vui lòng cập nhật qua cổng nhân viên',
         );
       }
-      const existingSubjectKey = await ctx.trx
-        .selectFrom('ludy_kernel.subject_key')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('ref', '=', subjectOf(emp.id))
-        .limit(1)
-        .executeTakeFirst();
-      if (existingSubjectKey) {
-        throw new DomainError(
-          'HR_PREBOARDING_SUBJECT_KEY_CONFLICT',
-          409,
-          'Hồ sơ nhân viên đã có khóa bảo mật dữ liệu; vui lòng cập nhật qua cổng nhân viên',
-        );
-      }
       legalEntityId = emp.legal_entity_id;
       displayName = displayName ?? emp.display_name;
       phone = phone ?? emp.phone;
@@ -384,7 +370,7 @@ export const preboardingInviteList = defineQuery({
       .leftJoin('ludy_hr.job_opening as op', (join) =>
         join
           .onRef('op.org_id', '=', 'pi.org_id')
-          .onRef('op.id', '=', sql<string>`COALESCE(jo.opening_id, c.opening_id)`),
+          .on('op.id', '=', sql<string>`COALESCE(jo.opening_id, c.opening_id)`),
       )
       .select([
         'pi.id',
@@ -487,12 +473,18 @@ export const preboardingInviteGet = defineQuery({
 
     const jobTitle = await resolveOfferJobTitle(ctx, row.job_offer_id, row.candidate_id);
     const subjectRef = subjectOf(row.employee_id ?? row.id);
-    const opened = await ctx.openMany(subjectRef, [
-      { place: IDENTITY_PLACE, sealed: row.national_id_sealed },
-      { place: TAX_CODE_PLACE, sealed: row.tax_code_sealed },
-      { place: INSURANCE_PLACE, sealed: row.insurance_number_sealed },
-      { place: ACCOUNT_PLACE, sealed: row.bank_account_sealed },
-    ]);
+    const items: { sealed: string; place: string; ref: string }[] = [];
+    if (row.national_id_sealed !== null) items.push({ sealed: row.national_id_sealed, place: IDENTITY_PLACE, ref: subjectRef });
+    if (row.tax_code_sealed !== null) items.push({ sealed: row.tax_code_sealed, place: TAX_CODE_PLACE, ref: subjectRef });
+    if (row.insurance_number_sealed !== null) items.push({ sealed: row.insurance_number_sealed, place: INSURANCE_PLACE, ref: subjectRef });
+    if (row.bank_account_sealed !== null) items.push({ sealed: row.bank_account_sealed, place: ACCOUNT_PLACE, ref: subjectRef });
+    const opened = items.length === 0 ? [] : await ctx.openMany(items);
+    let next = 0;
+    const take = (present: boolean): string | null => {
+      if (!present) return null;
+      const val = opened[next++];
+      return typeof val === 'string' ? val : null;
+    };
     const dependents = parseDependentsJson(row.dependents_json);
 
     return {
@@ -522,10 +514,10 @@ export const preboardingInviteGet = defineQuery({
       createdAt: toIsoTimestamp(row.created_at) ?? '',
       address: row.address,
       birthDate: toIsoDate(row.birth_date),
-      nationalId: opened[0] ?? null,
-      taxCode: opened[1] ?? null,
-      insuranceNumber: opened[2] ?? null,
-      bankAccount: opened[3] ?? null,
+      nationalId: take(row.national_id_sealed !== null),
+      taxCode: take(row.tax_code_sealed !== null),
+      insuranceNumber: take(row.insurance_number_sealed !== null),
+      bankAccount: take(row.bank_account_sealed !== null),
       dependents,
     };
   },
@@ -740,11 +732,6 @@ export const preboardingInviteApprove = defineCommand({
       employeeId,
       legalEntityId: existing.legal_entity_id,
       createdEmployee,
-      hasNationalId: existing.national_id_sealed !== null,
-      hasTaxCode: existing.tax_code_sealed !== null,
-      hasInsuranceNumber: existing.insurance_number_sealed !== null,
-      hasBankAccount: existing.bank_account_sealed !== null,
-      dependentsCount: parseDependentsJson(existing.dependents_json).length,
     });
 
     return {
