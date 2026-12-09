@@ -243,6 +243,9 @@ CREATE TABLE IF NOT EXISTS ludy_projects.project_comms_message (
     FOREIGN KEY (org_id, linked_task_id) REFERENCES ludy_kernel.task (org_id, id) ON DELETE SET NULL (linked_task_id)
 );
 
+CREATE INDEX IF NOT EXISTS project_comms_message_thread_fk_idx
+  ON ludy_projects.project_comms_message (org_id, project_id, thread_id, created_at ASC, id ASC);
+
 CREATE INDEX IF NOT EXISTS project_comms_message_thread_idx
   ON ludy_projects.project_comms_message (org_id, thread_id, created_at ASC, id ASC);
 

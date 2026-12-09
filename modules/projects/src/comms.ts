@@ -682,8 +682,17 @@ export const projectCommsChannelCreate = defineCommand({
   sideEffect: 'internal',
   access: WRITERS,
   writes: [
-    tableWrite(TABLES.project_comms_channel, 'insert'),
-    tableWrite(TABLES.project_comms_channel, 'update'),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_channel', [
+      'org_id',
+      'project_id',
+      'slug',
+      'name',
+      'description',
+      'is_default',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
   ],
   target: (input) => ({ type: 'projects.project', id: input.projectId }),
   handler: async (ctx, input): Promise<ProjectCommsChannelMutateResult> => {
@@ -748,7 +757,9 @@ export const projectCommsChannelUpdate = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
-  writes: [tableWrite(TABLES.project_comms_channel, 'update')],
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_channel', ['name', 'description', 'archived_at', 'updated_at']),
+  ],
   target: (input) => ({ type: 'projects.project_comms_channel', id: input.channelId }),
   handler: async (ctx, input): Promise<ProjectCommsChannelMutateResult> => {
     userOf(ctx.actor);
@@ -793,12 +804,54 @@ export const projectCommsThreadCreate = defineCommand({
   sideEffect: 'internal',
   access: WRITERS,
   writes: [
-    tableWrite(TABLES.project_comms_channel, 'insert'),
-    tableWrite(TABLES.project_comms_channel, 'update'),
-    tableWrite(TABLES.project_comms_thread, 'insert'),
-    tableWrite(TABLES.project_comms_message, 'insert'),
-    tableWrite(TABLES.project_comms_read, 'insert'),
-    tableWrite(TABLES.project_comms_read, 'update'),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_channel', [
+      'org_id',
+      'project_id',
+      'slug',
+      'name',
+      'description',
+      'is_default',
+      'archived_at',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_thread', [
+      'org_id',
+      'project_id',
+      'channel_id',
+      'title',
+      'status',
+      'pinned',
+      'linked_task_id',
+      'created_by',
+      'last_message_at',
+      'message_count',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_message', [
+      'org_id',
+      'project_id',
+      'thread_id',
+      'author_user_id',
+      'body',
+      'mentions',
+      'linked_task_id',
+      'reactions',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_read', [
+      'org_id',
+      'project_id',
+      'thread_id',
+      'user_id',
+      'last_read_at',
+      'muted',
+      'created_at',
+      'updated_at',
+    ]),
   ],
   target: (input) => ({ type: 'projects.project', id: input.projectId }),
   handler: async (ctx, input): Promise<ProjectCommsThreadCreateResult> => {
@@ -897,7 +950,16 @@ export const projectCommsThreadUpdate = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
-  writes: [tableWrite(TABLES.project_comms_thread, 'update')],
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_thread', [
+      'title',
+      'status',
+      'pinned',
+      'linked_task_id',
+      'archived_at',
+      'updated_at',
+    ]),
+  ],
   target: (input) => ({ type: 'projects.project_comms_thread', id: input.threadId }),
   handler: async (ctx, input): Promise<ProjectCommsThreadMutateResult> => {
     const me = userOf(ctx.actor);
@@ -945,10 +1007,29 @@ export const projectCommsMessageCreate = defineCommand({
   sideEffect: 'internal',
   access: WRITERS,
   writes: [
-    tableWrite(TABLES.project_comms_message, 'insert'),
-    tableWrite(TABLES.project_comms_thread, 'update'),
-    tableWrite(TABLES.project_comms_read, 'insert'),
-    tableWrite(TABLES.project_comms_read, 'update'),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_message', [
+      'org_id',
+      'project_id',
+      'thread_id',
+      'author_user_id',
+      'body',
+      'mentions',
+      'linked_task_id',
+      'reactions',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_thread', ['message_count', 'last_message_at', 'updated_at']),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_read', [
+      'org_id',
+      'project_id',
+      'thread_id',
+      'user_id',
+      'last_read_at',
+      'muted',
+      'created_at',
+      'updated_at',
+    ]),
   ],
   target: (input) => ({ type: 'projects.project_comms_thread', id: input.threadId }),
   handler: async (ctx, input): Promise<ProjectCommsMessageCreateResult> => {
@@ -1059,7 +1140,16 @@ export const projectCommsMessageUpdate = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
-  writes: [tableWrite(TABLES.project_comms_message, 'update')],
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_message', [
+      'body',
+      'mentions',
+      'edited_at',
+      'deleted_at',
+      'reactions',
+      'updated_at',
+    ]),
+  ],
   target: (input) => ({ type: 'projects.project_comms_message', id: input.messageId }),
   handler: async (ctx, input): Promise<ProjectCommsMessageMutateResult> => {
     const me = userOf(ctx.actor);
@@ -1127,7 +1217,16 @@ export const projectCommsMessageReact = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
-  writes: [tableWrite(TABLES.project_comms_message, 'update')],
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_message', [
+      'body',
+      'mentions',
+      'edited_at',
+      'deleted_at',
+      'reactions',
+      'updated_at',
+    ]),
+  ],
   target: (input) => ({ type: 'projects.project_comms_message', id: input.messageId }),
   handler: async (ctx, input): Promise<ProjectCommsMessageMutateResult> => {
     const me = userOf(ctx.actor);
@@ -1301,7 +1400,18 @@ export const projectCommsThreadMarkRead = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: READERS,
-  writes: [tableWrite(TABLES.project_comms_read, 'insert'), tableWrite(TABLES.project_comms_read, 'update')],
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_read', [
+      'org_id',
+      'project_id',
+      'thread_id',
+      'user_id',
+      'last_read_at',
+      'muted',
+      'created_at',
+      'updated_at',
+    ]),
+  ],
   target: (input) => ({ type: 'projects.project_comms_thread', id: input.threadId }),
   handler: async (ctx, input): Promise<ProjectCommsThreadMarkReadResult> => {
     const me = userOf(ctx.actor);
