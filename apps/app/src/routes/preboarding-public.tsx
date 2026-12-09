@@ -22,6 +22,7 @@ import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -586,21 +587,20 @@ function PreboardingPublicSession({ token }: { token: string }) {
           </div>
 
           <div className="rounded-lg border border-primary/25 bg-primary/5 p-3">
-            <label
+            <Label
               htmlFor={`${formIdPrefix}-pdpl`}
-              className="flex min-h-11 cursor-pointer items-start gap-2.5 text-sm text-foreground"
+              className="flex min-h-11 cursor-pointer items-start gap-2.5 text-sm font-normal text-foreground"
             >
-              <input
+              <Checkbox
                 id={`${formIdPrefix}-pdpl`}
-                type="checkbox"
                 checked={pdplConsentAccepted}
-                onChange={(e) => setPdplConsentAccepted(e.target.checked)}
+                onCheckedChange={(checked) => setPdplConsentAccepted(checked === true)}
                 disabled={submitMutation.isPending}
-                className="mt-1 size-5 shrink-0 accent-primary"
+                className="mt-1 shrink-0"
                 data-testid="preboarding-pdpl-consent"
               />
               <span>{t('pdplConsentLabel', { orgName: data.orgName })}</span>
-            </label>
+            </Label>
           </div>
 
           {formError && <ErrorText message={formError} />}
