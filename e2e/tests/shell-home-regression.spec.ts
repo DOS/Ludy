@@ -69,7 +69,7 @@ function shellRoutes(slug: string): RouteTarget[] {
       path: `/o/${slug}/settings`,
       hasSecondaryNav: true,
       ready: async (page) => {
-        await expect(page.getByRole('heading', { name: 'Cài đặt', exact: true })).toBeVisible();
+        await expect(page.getByRole('heading', { name: 'Tổ chức', exact: true })).toBeVisible();
         await expect(page.getByText(slug, { exact: true })).toBeVisible();
       },
     },
@@ -360,7 +360,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
           const desktopSidebar = page.getByTestId('desktop-sidebar');
           const sidebarBox = await desktopSidebar.boundingBox();
           expect(Math.round(sidebarBox?.width ?? 0), `${viewport.width}x${viewport.height} ${route.name} sidebar width`).toBe(
-            route.hasSecondaryNav ? 288 : 80,
+            route.hasSecondaryNav ? 288 : 64,
           );
 
           if (viewport.width === 768 && route.name === 'notifications') {
@@ -380,7 +380,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
             await page.keyboard.press('[');
             await expect
               .poll(() => desktopSidebar.boundingBox().then((b) => Math.round(b?.width ?? 0)))
-              .toBe(80);
+              .toBe(64);
             expect(await measurePrimaryRailY(page), '1280x800 ledger collapsed rail 0px shift').toEqual(baselineRailY);
             await page.keyboard.press('[');
             await expect

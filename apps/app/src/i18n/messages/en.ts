@@ -262,6 +262,8 @@ export const en = {
     adsCampaigns: 'Campaigns',
     email: 'Email',
     // The tabs of a menu item and the screens Ctrl K finds that are no item (#3225).
+    aiCoworkersMenu: 'AI coworkers',
+    aiBudgetMenu: 'Budgets',
     aiUsage: 'AI budgets',
     aiConnections: 'AI connections',
     documentsAll: 'All documents',
@@ -296,6 +298,10 @@ export const en = {
       marketing: 'Marketing',
       reports: 'Reports',
       more: 'More',
+    },
+    settingsGroups: {
+      personal: 'Personal',
+      organization: 'Organization',
     },
     notMember: 'You are not a member of this organization.',
     support: 'Feedback / Support',

@@ -1,10 +1,11 @@
 // The command palette (#439) with what the org's search found (#673), rendered on the server: found entries appear
 // under their own groups after the screens, and the status line says while the search runs or when it failed, in
 // place of "nothing matches".
+import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it } from 'vitest';
-import { CommandPalette, type PaletteEntry } from '../src/components/command-palette.tsx';
+import { CommandPalettePanel, type PaletteEntry } from '../src/components/command-palette.tsx';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -17,10 +18,20 @@ const found: PaletteEntry[] = [
   { id: 'party:1', group: 'parties', label: 'Công ty Điện lực Hà Nội', detail: 'MST 0101234564', run: none },
 ];
 
-const render = (props: Partial<Parameters<typeof CommandPalette>[0]>, locale: 'vi' | 'en' = 'vi') =>
+const render = (props: Partial<Parameters<typeof CommandPalettePanel>[0]>, locale: 'vi' | 'en' = 'vi') =>
   renderToStaticMarkup(
     <IntlProvider locale={locale} messages={catalog(locale)}>
-      <CommandPalette entries={entries} open={false} onOpenChange={none} {...props} />
+      <CommandPalettePanel
+        entries={entries}
+        query=""
+        onQueryChange={none}
+        active={0}
+        onActiveChange={none}
+        activeSubmenu={null}
+        onExitSubmenu={none}
+        onRun={none}
+        {...props}
+      />
     </IntlProvider>,
   );
 
@@ -83,5 +94,11 @@ describe('CommandPalette with search results', () => {
     const enHtml = render({ entries: enEntries }, 'en');
     expect(enHtml).toContain(`role="group" aria-label="${enMessages.palette.groups.recent}"`);
     expect(enHtml).toContain(enMessages.palette.newTask);
+  });
+
+  it('uses @ludy/ui Dialog rather than raw <dialog> (#7771)', () => {
+    const src = readFileSync(new URL('../src/components/command-palette.tsx', import.meta.url), 'utf8');
+    expect(src).toContain("from '@ludy/ui/components/dialog'");
+    expect(src).not.toContain('<dialog');
   });
 });
