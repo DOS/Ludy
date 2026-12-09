@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The recorder's Vy drafting a personal-note follow-up email (#4292, ADR-0049 stage A) on PostgreSQL 17 with a fake model:
-// recorder-only access, switch off / missing model / budget exhaustion before any call, kill switch or budget mid-call
+// recorder-only access, switch off / missing model / budget exhaustion before any call, kill switch mid-call
 // discarding the draft, prompt-injection fencing and rejection, unpublished draft stage support, counts-only result row,
 // and zero sensitive prose in logs.
 import { randomUUID } from 'node:crypto';
@@ -225,13 +225,13 @@ suite('the recorder\'s Vy personal-note follow-up route (#4292)', () => {
       await sqlAdmin(`DELETE FROM ludy_kernel.budget_policy WHERE org_id = $1 AND scope = 'org' AND target = '*'`, [orgId]);
     }
 
-    // Mid-call budget/kill stop discards the generated text as AI_STOPPED.
+    // Mid-call kill switch discards the generated text as AI_STOPPED.
     try {
       const stopped = await runMeetingFollowupNote(
         deps({
           model: fakeModel(async () => {
             await sqlAdmin(
-              `INSERT INTO ludy_kernel.budget_policy (org_id, scope, target, monthly_limit, warn_percent, hard_stop, updated_by) VALUES ($1, 'org', '*', 0, 80, true, $2)`,
+              `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'module', 'meetings', $2)`,
               [orgId, users.owner],
             );
             return okJson;
@@ -244,7 +244,7 @@ suite('the recorder\'s Vy personal-note follow-up route (#4292)', () => {
       expect(stopped).toEqual({ ai: 'failed', errorCode: 'AI_STOPPED', note: null, dropped: 0 });
       expect(await runs(meetingId)).toMatchObject([{ status: 'failed', error_code: 'AI_STOPPED', feature: 'meetings.followup_note' }]);
     } finally {
-      await sqlAdmin(`DELETE FROM ludy_kernel.budget_policy WHERE org_id = $1 AND scope = 'org' AND target = '*'`, [orgId]);
+      await sqlAdmin(`DELETE FROM ludy_kernel.kill_switch WHERE org_id = $1 AND scope = 'module' AND target = 'meetings'`, [orgId]);
     }
   });
 
