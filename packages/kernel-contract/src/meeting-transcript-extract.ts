@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Reading a transcript that is a Word file (Meetings #7688, slice 1: .docx; the .pdf comes in slice 2). The browser cannot read the bytes of such a file as text, and the API process never parses an untrusted
+// Reading a transcript that is a Word or PDF file (Meetings #7688, slice 1: .docx, slice 2: .pdf). The browser cannot read the bytes of such a file as text, and the API process never parses an untrusted
 // document (gate T12), so the file goes through the relay the eSign .docx and the HR CV routes use: the API stages the bytes, a worker job reads them in the crove-extract sandbox, and the screen gets the
 // plain text back. The text then goes where the text of a .txt file goes (format `txt`): parseTranscriptFile and its limits apply to it unchanged, in the browser and in the import command.
 //
@@ -9,12 +9,15 @@
 import { z } from 'zod';
 import { zId } from './schemas.ts';
 
-// The kinds of file the route reads. Slice 2 adds 'pdf'.
-export const TRANSCRIPT_EXTRACT_KINDS = ['docx'] as const;
+// The kinds of file the route reads.
+export const TRANSCRIPT_EXTRACT_KINDS = ['docx', 'pdf'] as const;
 export type TranscriptExtractKind = (typeof TRANSCRIPT_EXTRACT_KINDS)[number];
 
 // The biggest file the route takes: refused before the body is read whole.
 export const TRANSCRIPT_EXTRACT_MAX_BYTES = 10 * 1024 * 1024;
+
+// The most pages a PDF transcript may have: a longer PDF is refused explicitly.
+export const TRANSCRIPT_EXTRACT_MAX_PDF_PAGES = 300;
 
 // The most characters of text the crove-extract sandbox returns for a document (EXTRACT_LIMITS.maxTextChars of @ludy/extract-contract, which this package does not import; a test holds the two equal).
 export const TRANSCRIPT_EXTRACT_TEXT_MAX = 200_000;
@@ -34,9 +37,15 @@ export const TRANSCRIPT_EXTRACT_ERROR_CODES = [
   'TRANSCRIPT_EXTRACT_UNSUPPORTED',
   // A macro-enabled Word file (.docm, .dotm) or the old binary .doc format.
   'TRANSCRIPT_EXTRACT_MACRO_OR_OLD',
-  // A PDF: not read yet (slice 2).
+  // Kept for compatibility with earlier slice 1 records.
   'TRANSCRIPT_EXTRACT_PDF_UNSUPPORTED',
-  // The sandbox could not read it as a .docx: not a valid archive, too many parts or too big when opened, an unsafe XML declaration, or a password.
+  // A PDF with more than TRANSCRIPT_EXTRACT_MAX_PDF_PAGES pages.
+  'TRANSCRIPT_EXTRACT_PDF_TOO_MANY_PAGES',
+  // A password-protected or encrypted PDF.
+  'TRANSCRIPT_EXTRACT_PDF_PASSWORD',
+  // A scanned or image-only PDF with no selectable text layer.
+  'TRANSCRIPT_EXTRACT_PDF_NO_TEXT',
+  // The sandbox could not read it as a .docx or .pdf: not a valid archive/PDF, too many parts or too big when opened, an unsafe XML declaration, or a password.
   'TRANSCRIPT_EXTRACT_INVALID',
   // The text is as long as the extractor's cap, so it may have been cut.
   'TRANSCRIPT_EXTRACT_TEXT_TOO_LONG',
@@ -57,6 +66,7 @@ export const zTranscriptExtractReady = z.strictObject({
   text: z.string().min(1).max(TRANSCRIPT_EXTRACT_TEXT_MAX),
   chars: z.number().int().min(1).max(TRANSCRIPT_EXTRACT_TEXT_MAX),
   lines: z.number().int().min(1).max(TRANSCRIPT_EXTRACT_TEXT_MAX),
+  pages: z.number().int().min(1).max(TRANSCRIPT_EXTRACT_MAX_PDF_PAGES).optional(),
 });
 export type TranscriptExtractReady = z.infer<typeof zTranscriptExtractReady>;
 
@@ -75,6 +85,7 @@ export const zTranscriptExtractStoredResult = z.strictObject({
   text: z.string().min(1).max(TRANSCRIPT_EXTRACT_TEXT_MAX),
   chars: z.number().int().min(1).max(TRANSCRIPT_EXTRACT_TEXT_MAX),
   lines: z.number().int().min(1).max(TRANSCRIPT_EXTRACT_TEXT_MAX),
+  pages: z.number().int().min(1).max(TRANSCRIPT_EXTRACT_MAX_PDF_PAGES).optional(),
 });
 export type TranscriptExtractStoredResult = z.infer<typeof zTranscriptExtractStoredResult>;
 
@@ -97,6 +108,7 @@ export const zTranscriptExtractCompleteInput = z.strictObject({
   resultSha256: zSha256.nullable().optional(),
   chars: z.number().int().min(0).max(TRANSCRIPT_EXTRACT_TEXT_MAX).optional(),
   lineCount: z.number().int().min(0).max(TRANSCRIPT_EXTRACT_TEXT_MAX).optional(),
+  pages: z.number().int().min(1).max(TRANSCRIPT_EXTRACT_MAX_PDF_PAGES).optional(),
   errorCode: zTranscriptExtractErrorCode.optional(),
 });
 export type TranscriptExtractCompleteInput = z.infer<typeof zTranscriptExtractCompleteInput>;

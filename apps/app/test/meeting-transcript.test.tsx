@@ -65,7 +65,7 @@ vi.mock('../src/lib/api.ts', async () => {
         return node([...path, prop]);
       },
     });
-  return { orpc: node([]), queryClient: client.current, errorMessage: String };
+  return { orpc: node([]), queryClient: client.current, errorMessage: String, extractMeetingTranscriptDocx: vi.fn() };
 });
 
 const bootstrapDom = createScopedDomHarness();
@@ -185,13 +185,16 @@ describe('MeetingTranscript', () => {
     // The recorder of a meeting with no line is offered the file they may already have (#7678), in words, with the file input; no reader and no meeting with lines is.
     expect(html).toContain('data-testid="transcript-attach"');
     expect(html).toContain('Add a transcript file');
-    expect(html).toContain('Choose a transcript file (.vtt, .srt, .txt)');
-    expect(html).toContain('accept=".vtt,.srt,.txt,text/vtt,text/plain"');
+    expect(html).toContain('Choose a transcript file (.vtt, .srt, .txt, .docx, .pdf)');
+    expect(html).toContain(
+      'accept=".vtt,.srt,.txt,.docx,.pdf,text/vtt,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf"',
+    );
     expect(html).toContain('Add to this meeting');
     expect(render({ meetingId: 'm1', isRecorder: false, stage: 'none', segments: [] })).not.toContain('transcript-attach');
     expect(render(draft)).not.toContain('transcript-attach');
     const vi = render({ meetingId: 'm1', isRecorder: true, stage: 'none', segments: [] }, 'vi');
     expect(vi).toContain('Thêm tệp chép lời');
+    expect(vi).toContain('Chọn tệp chép lời (.vtt, .srt, .txt, .docx, .pdf)');
     expect(vi).toContain('Thêm vào cuộc họp này');
     expect(vi).not.toMatch(/[–—]/);
   });

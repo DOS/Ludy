@@ -96,7 +96,7 @@ export async function lockContractorErasure(
   await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
 }
 
-async function loadContractorForWrite(ctx: CommandContext, contractorId: string) {
+export async function loadContractorForWrite(ctx: CommandContext, contractorId: string) {
   const row = await ctx.trx
     .selectFrom('ludy_hr.contractor')
     .select([

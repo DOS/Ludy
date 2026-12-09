@@ -894,7 +894,7 @@ test('turns an idea on the board into a draft, which moves it to Drafted (#701)'
   await createOrg(page, 'Công ty Ý Tưởng');
   await connectSandbox(page, 'Trang Ý Tưởng');
   await page.getByRole('link', { name: 'Về Bài đăng' }).click();
-  await openTool(page, 'Ý tưởng');
+  await page.getByRole('navigation').getByRole('link', { name: 'Ý tưởng', exact: true }).click();
   await page.getByRole('button', { name: 'Thêm ý tưởng' }).click();
   await page.getByLabel('Ý tưởng', { exact: true }).fill('Món mới mùa thu');
   await page.getByLabel('Ghi chú (không bắt buộc)').fill('Chụp ở quầy, ánh sáng buổi sáng');
@@ -1271,7 +1271,7 @@ test('draws a post on six channels as one chip, and "+9" opens every post of the
   const sixRow = dialog.getByTestId('day-post').filter({ hasText: 'Bài sáu kênh' });
   for (const name of channels) await expect(sixRow.getByText(`Kênh thử (${name}) · Nháp`)).toBeVisible();
   // Tab walks the rows inside the dialog down to the last post's link, never leaving it.
-  const focused = () => page.evaluate(() => ({ inDialog: document.activeElement?.closest('dialog') !== null, text: document.activeElement?.textContent ?? '' }));
+  const focused = () => page.evaluate(() => ({ inDialog: document.activeElement?.closest('dialog, [role="dialog"]') !== null, text: document.activeElement?.textContent ?? '' }));
   let reached = false;
   for (let i = 0; i < 60 && !reached; i++) {
     await page.keyboard.press('Tab');

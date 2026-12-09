@@ -16,9 +16,11 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AiActionButton } from './ai-action-button.tsx';
 import { ConfirmDialog } from './confirm-dialog.tsx';
@@ -534,12 +536,11 @@ export function EmailCampaignsPanel({
             <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border pt-3 text-sm">
               <div className="flex flex-wrap items-center gap-4">
                 <label className="flex min-h-[44px] items-center gap-2 text-foreground cursor-pointer">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={setting.qcLabelEnabled}
-                    onChange={(e) =>
+                    onCheckedChange={(checked) =>
                       updateSettingMutation.mutate({
-                        qcLabelEnabled: e.target.checked,
+                        qcLabelEnabled: checked === true,
                         idempotencyKey: crypto.randomUUID(),
                       })
                     }
@@ -547,12 +548,11 @@ export function EmailCampaignsPanel({
                   <span>{t('qcToggleLabel')}</span>
                 </label>
                 <label className="flex min-h-[44px] items-center gap-2 text-foreground cursor-pointer">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={setting.fourEyesEnabled}
-                    onChange={(e) =>
+                    onCheckedChange={(checked) =>
                       updateSettingMutation.mutate({
-                        fourEyesEnabled: e.target.checked,
+                        fourEyesEnabled: checked === true,
                         idempotencyKey: crypto.randomUUID(),
                       })
                     }
@@ -560,12 +560,11 @@ export function EmailCampaignsPanel({
                   <span>{t('fourEyesToggleLabel')}</span>
                 </label>
                 <label className="flex min-h-[44px] items-center gap-2 text-foreground cursor-pointer">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={setting.clickTrackingEnabled}
-                    onChange={(e) =>
+                    onCheckedChange={(checked) =>
                       updateSettingMutation.mutate({
-                        clickTrackingEnabled: e.target.checked,
+                        clickTrackingEnabled: checked === true,
                         idempotencyKey: crypto.randomUUID(),
                       })
                     }
@@ -1450,10 +1449,9 @@ export function EmailCampaignsPanel({
                     <div className="flex flex-wrap gap-3">
                       {orgMembers.map((m) => (
                         <label key={m.userId} className="flex min-h-[44px] items-center gap-2 text-sm text-foreground cursor-pointer">
-                          <input
-                            type="checkbox"
+                          <Checkbox
                             checked={testMemberIds.includes(m.userId)}
-                            onChange={() =>
+                            onCheckedChange={() =>
                               setTestMemberIds((prev) =>
                                 prev.includes(m.userId) ? prev.filter((x) => x !== m.userId) : [...prev, m.userId],
                               )
@@ -1537,31 +1535,29 @@ export function EmailCampaignsPanel({
                   </div>
 
                   {detail.analytics.links.length > 0 && (
-                    <div className="max-h-52 overflow-y-auto">
-                      <table className="w-full text-left text-xs">
-                        <caption className="sr-only">{t('analyticsLinksCaption')}</caption>
-                        <thead>
-                          <tr className="border-b border-border text-muted-foreground">
-                            <th scope="col" className="py-1.5 pe-2 font-medium">{t('colLinkUrl')}</th>
-                            <th scope="col" className="py-1.5 pe-2 font-medium">{t('colLinkRevision')}</th>
-                            <th scope="col" className="py-1.5 pe-2 font-medium">{t('colLinkClicks')}</th>
-                            <th scope="col" className="py-1.5 font-medium">{t('colLinkLastClicked')}</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {detail.analytics.links.map((link) => (
-                            <tr key={link.id} className="border-t border-border">
-                              <td className="max-w-xs truncate py-1.5 pe-2 font-mono">{link.targetUrl}</td>
-                              <td className="py-1.5 pe-2">v{link.revision}</td>
-                              <td className="py-1.5 pe-2 font-medium">{link.clickCount}</td>
-                              <td className="py-1.5 text-muted-foreground">
-                                {link.lastClickedAt ? dateTime(link.lastClickedAt) : '-'}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                    <Table container={{ className: 'max-h-52 overflow-y-auto' }} className="text-xs">
+                      <TableCaption className="sr-only">{t('analyticsLinksCaption')}</TableCaption>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead scope="col">{t('colLinkUrl')}</TableHead>
+                          <TableHead scope="col">{t('colLinkRevision')}</TableHead>
+                          <TableHead scope="col">{t('colLinkClicks')}</TableHead>
+                          <TableHead scope="col">{t('colLinkLastClicked')}</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {detail.analytics.links.map((link) => (
+                          <TableRow key={link.id}>
+                            <TableCell className="max-w-xs truncate font-mono text-xs">{link.targetUrl}</TableCell>
+                            <TableCell className="text-xs">v{link.revision}</TableCell>
+                            <TableCell className="text-xs font-medium">{link.clickCount}</TableCell>
+                            <TableCell className="text-xs text-muted-foreground">
+                              {link.lastClickedAt ? dateTime(link.lastClickedAt) : '-'}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
                   )}
                 </div>
 
@@ -1579,27 +1575,25 @@ export function EmailCampaignsPanel({
                         ambiguous: String(detail.counts.ambiguous),
                       })}
                     </p>
-                    <div className="max-h-60 overflow-y-auto">
-                      <table className="w-full text-left text-xs">
-                        <caption className="sr-only">{t('recipientsTitle')}</caption>
-                        <thead>
-                          <tr className="border-b border-border text-muted-foreground">
-                            <th scope="col" className="py-1.5 pe-2 font-medium">{t('colRecipient')}</th>
-                            <th scope="col" className="py-1.5 pe-2 font-medium">{t('colStatus')}</th>
-                            <th scope="col" className="py-1.5 font-medium">{t('colSkipReason')}</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {detail.recipients.map((rec) => (
-                            <tr key={rec.id} className="border-t border-border">
-                              <td className="py-1.5 pe-2 font-mono">{rec.email ?? '-'}</td>
-                              <td className="py-1.5 pe-2">{t(`recipientStatuses.${rec.status}`)}</td>
-                              <td className="py-1.5">{rec.skipReason ? t(`skipReasons.${rec.skipReason}`) : '-'}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                    <Table container={{ className: 'max-h-60 overflow-y-auto' }} className="text-xs">
+                      <TableCaption className="sr-only">{t('recipientsTitle')}</TableCaption>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead scope="col">{t('colRecipient')}</TableHead>
+                          <TableHead scope="col">{t('colStatus')}</TableHead>
+                          <TableHead scope="col">{t('colSkipReason')}</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {detail.recipients.map((rec) => (
+                          <TableRow key={rec.id}>
+                            <TableCell className="font-mono text-xs">{rec.email ?? '-'}</TableCell>
+                            <TableCell className="text-xs">{t(`recipientStatuses.${rec.status}`)}</TableCell>
+                            <TableCell className="text-xs">{rec.skipReason ? t(`skipReasons.${rec.skipReason}`) : '-'}</TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
                   </div>
                 )}
               </SheetBody>

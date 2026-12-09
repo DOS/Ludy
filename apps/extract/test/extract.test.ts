@@ -89,6 +89,41 @@ describe('crove-extract HTTP service', () => {
     expect(result).toEqual({ ok: true, kind: 'pdf_text', text: 'Hoa don GTGT so 1234', pages: 1 });
   }, 15_000);
 
+  it('returns empty text for a scanned/image-only PDF and a fixed message for a password-protected PDF (#7688)', async () => {
+    const buildRawPdf = (objects: string[], trailerExtra = ''): Uint8Array<ArrayBuffer> => {
+      let out = '%PDF-1.4\n';
+      const offsets: number[] = [];
+      objects.forEach((body, i) => {
+        offsets.push(out.length);
+        out += `${i + 1} 0 obj\n${body}\nendobj\n`;
+      });
+      const xref = out.length;
+      out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`;
+      out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R ${trailerExtra}>>\nstartxref\n${xref}\n%%EOF\n`;
+      return encode(out);
+    };
+
+    const emptyPagePdf = buildRawPdf([
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>',
+    ]);
+    const emptyResult = await answer(await post(createExtractApp(), 'pdf_text', emptyPagePdf));
+    expect(emptyResult).toEqual({ ok: true, kind: 'pdf_text', text: '', pages: 1 });
+
+    const encryptedPdf = buildRawPdf(
+      [
+        '<< /Type /Catalog /Pages 2 0 R >>',
+        '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>',
+        `<< /Filter /Standard /V 1 /R 2 /Length 40 /O <${'00'.repeat(32)}> /U <${'00'.repeat(32)}> /P -4 >>`,
+      ],
+      '/Encrypt 4 0 R /ID [<0123456789abcdef0123456789abcdef> <0123456789abcdef0123456789abcdef>] ',
+    );
+    const passwordResult = await answer(await post(createExtractApp(), 'pdf_text', encryptedPdf));
+    expect(passwordResult).toEqual({ ok: false, code: 'invalid', message: 'Tệp PDF có mật khẩu bảo vệ' });
+  }, 15_000);
+
   it('extracts normalized per-page text for pdf_pages_text (#6023)', async () => {
     const result = await answer(await post(createExtractApp(), 'pdf_pages_text', pdf('Dieu khoan bao lanh 2027')));
     expect(result).toEqual({

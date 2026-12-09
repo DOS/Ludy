@@ -18,11 +18,8 @@ type AppNavDecl = Extract<NavDecl, { app: string }>;
 
 export type AppId = AppNavDecl['app'];
 // `more` is the foot group of "Thêm" (#4790): the items a manifest flags `more: true`, never a group a manifest names.
-export type AppGroupId = AppNavDecl['group'] | 'more' | 'engage';
+export type AppGroupId = AppNavDecl['group'] | 'more';
 export const MORE_GROUP = 'more' satisfies AppGroupId;
-// The apps whose menu is one list, whatever areas their manifests name (Engage since lean nav F5, #4795), and the id of that list.
-export const ONE_LIST_APPS: readonly AppId[] = ['engage'];
-export const ONE_LIST_GROUP = 'engage' satisfies AppGroupId;
 export type NavLabel = NavDecl['label'];
 export interface NavItem {
   to: `/o/$slug/${NavDecl['path']}`;
@@ -53,13 +50,15 @@ export const APP_ORDER: readonly AppId[] = APP_IDS satisfies readonly ContractAp
 // The groups of an app whose modules do not give the order: the Engage app's four groups come from three modules (#2435), so by
 // the order their items first appear Marketing would come before CRM. Tài chính has one group since lean nav F2 (#4792), so it names none. Every other app keeps the order
 // its items first appear in the manifests. module-screens.test.ts holds each group of such an app to this list.
-export const GROUP_ORDER: Partial<Record<AppId, readonly AppGroupId[]>> = {};
+export const GROUP_ORDER: Partial<Record<AppId, readonly AppGroupId[]>> = {
+  engage: ['inbox', 'crm', 'marketing', 'reports'],
+};
 
 // The items of an app in the order its menu shows them, by path, when the modules do not give it (Cộng tác: the tasks, then the projects, notes and meetings; Tài chính: the overview and
 // the documents first, then the money jobs: Bán hàng, Mua hàng, Ngân hàng, Thuế; the items of "Thêm" follow the same list). An item not listed comes after the listed ones, in the order of the manifests.
 export const ITEM_ORDER: Partial<Record<AppId, readonly string[]>> = {
   teamwork: ['tasks', 'projects', 'notes', 'meetings'],
-  engage: ['social/inbox', 'contacts', 'deals', 'social', 'bookings', 'ads', 'email', 'reports'],
+  engage: ['social/inbox', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports'],
   finance: ['accounting', 'inbox', 'sales-invoices', 'vendors', 'bank', 'vat', 'stock', 'journal'],
   sign: ['sign/envelopes', 'sign/templates', 'sign/verify', 'sign/settings'],
 };
@@ -77,8 +76,7 @@ export function buildApps(modules: ReadonlyArray<[ModuleId, ModuleScreens]>): Ap
         app.more.push(item(module, screens, nav));
         continue;
       }
-      // The apps in ONE_LIST_APPS draw one list: the manifests keep naming the areas of their items (Hộp thư, CRM, Marketing, Báo cáo), the menu has no heading for them.
-      const groupId = ONE_LIST_APPS.includes(nav.app as AppId) ? ONE_LIST_GROUP : (nav.group as AppGroupId);
+      const groupId = nav.group as AppGroupId;
       let group = app.groups.find((g) => g.id === groupId);
       if (!group) app.groups.push((group = { id: groupId, items: [] }));
       group.items.push(item(module, screens, nav));
@@ -235,11 +233,11 @@ const FIND_ITEMS: readonly NavItem[] = MODULES.flatMap(([module, screens]) =>
   screens.routes.flatMap((route) => ('find' in route && typeof route.find === 'string' ? [item(module, screens, { path: route.path, label: route.find })] : [])),
 );
 
-// The groups that carry a heading in the menu: only the "Thêm" group (`more`, #4790), whose heading is the button that opens it. The first group of an app is named by the app itself; Tài chính (lean nav F2, #4792) and
-// Engage (F5, #4795) have one list, so their Bán hàng / Mua hàng / Sổ sách & Thuế and Hộp thư / CRM / Marketing headings are retired.
-export type HeadedGroupId = 'more';
+// The groups that carry a heading in the menu: Engage's four grouped sections (Hộp thư, CRM, Marketing, Báo cáo; Audit Wave 1C, #7772)
+// and the foot "Thêm" group (`more`, #4790), whose heading is the button that opens it.
+export type HeadedGroupId = 'inbox' | 'crm' | 'marketing' | 'reports' | 'more';
 export function isHeadedGroup(id: AppGroupId): id is HeadedGroupId {
-  return id === MORE_GROUP;
+  return id === 'inbox' || id === 'crm' || id === 'marketing' || id === 'reports' || id === MORE_GROUP;
 }
 
 // The job a Tài chính menu item is named by (lean nav F2, #4792), and so how Ctrl K lists it: "Bán hàng: Hóa đơn bán ra" starts with what the menu says and still holds the screen's own name, so typing

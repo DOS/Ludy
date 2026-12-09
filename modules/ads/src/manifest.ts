@@ -41,6 +41,10 @@ export const adsManifest = defineModule({
       ad_campaign_request: columns(['org_id', 'id', 'ad_account_id', 'legal_entity_id', 'objective', 'brief', 'source_post_id', 'state', 'code', 'draft_id', 'requested_by', 'requested_at', 'settled_at']),
       // The org's thresholds of the spend flags (#2378): org-wide, no legal entity; a NULL threshold is the default.
       ad_flag_setting: columns(['org_id', 'id', 'pace_min_days', 'day_factor', 'cpr_factor', 'cpr_min_results', 'cpr_min_history_days', 'set_by', 'updated_at']),
+      // Platform-issued monthly billing invoices per ad account (Ads slice D, #6735): ids, billing month, dates, amount, currency, optional PDF URL and stored file link.
+      ad_invoice: columns([
+        'org_id', 'id', 'ad_account_id', 'legal_entity_id', 'external_invoice_id', 'month', 'issue_date', 'due_date', 'amount', 'currency', 'invoice_type', 'pdf_url', 'file_id', 'fetched_at',
+      ]),
       // The launch ledger (W2-2, #2296): an approved plan's commitment against the caps and where its launch stands. Ids, amounts, dates and codes only,
       // never the plan's text (that stays in the draft and the proposal); in the account's legal entity.
       ad_launch: columns([

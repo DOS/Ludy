@@ -160,16 +160,18 @@ function ConnectionRow({
               <span className="font-medium text-foreground">{t('externalReadEvents')}</span>
             </label>
             <div className="ml-6">
+              <p className="text-xs text-muted-foreground">{microsoft ? t('externalReadEventsHintMicrosoft') : t('externalReadEventsHint')}</p>
               <More>
-                <p>{microsoft ? t('externalReadEventsHintMicrosoft') : t('externalReadEventsHint')}</p>
+                <p>{microsoft ? t('externalReadEventsDetailMicrosoft') : t('externalReadEventsDetail')}</p>
               </More>
             </div>
           </div>
         ) : (
           <div className="mt-1 text-xs text-muted-foreground">
             <p className="font-medium text-foreground">{t('externalReadEvents')}</p>
+            <p>{microsoft ? t('externalReadEventsHintMicrosoft') : t('externalReadEventsHint')}</p>
             <More>
-              <p>{microsoft ? t('externalReadEventsHintMicrosoft') : t('externalReadEventsHint')}</p>
+              <p>{microsoft ? t('externalReadEventsDetailMicrosoft') : t('externalReadEventsDetail')}</p>
             </More>
             <Button type="button" variant="outline" size="sm" className="mt-1 max-md:min-h-11" onClick={onAllowReadEvents} data-testid="calendar-allow-read-events">
               {t('externalAllowReadEvents')}

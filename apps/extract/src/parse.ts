@@ -36,6 +36,15 @@ function cap(value: string | null | undefined): string | null {
   return value.slice(0, EXTRACT_LIMITS.maxStringChars);
 }
 
+const PDF_PASSWORD_MESSAGE = 'Tệp PDF có mật khẩu bảo vệ';
+
+function isPdfPasswordError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const err = error as { name?: unknown; message?: unknown };
+  if (err.name === 'PasswordException') return true;
+  return typeof err.message === 'string' && /password|encrypted/i.test(err.message);
+}
+
 async function pdfText(bytes: Uint8Array): Promise<ExtractSuccess> {
   const { extractText, getDocumentProxy } = await import('unpdf');
   // Never let pdf.js evaluate code from the document; the process also refuses code generation from strings.
@@ -288,6 +297,9 @@ export async function parse(kind: ExtractKind, bytes: Uint8Array): Promise<Extra
       error instanceof HrReceiptOcrError
     ) {
       return failure('invalid', error.message);
+    }
+    if (kind === 'pdf_text' && isPdfPasswordError(error)) {
+      return failure('invalid', PDF_PASSWORD_MESSAGE);
     }
     // A stack overflow (deeply nested input) or an impossible allocation: the input is beyond what we read.
     if (error instanceof RangeError) return failure('invalid', `${UNREADABLE[kind]}: tệp vượt giới hạn xử lý`);

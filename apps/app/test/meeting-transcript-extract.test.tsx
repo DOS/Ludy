@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Tests for Meetings .docx transcript extraction client API, parser helpers, i18n coverage, and form rendering (#7688 Slice 1 Part B).
+// Tests for Meetings .docx and .pdf transcript extraction client API, parser helpers, i18n coverage, and form rendering (#7688).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ORG_HEADER,
@@ -11,6 +11,7 @@ import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import {
   checkDocxTranscriptSize,
   isDocxTranscriptFile,
+  needsServerTranscriptExtract,
   parseExtractedTranscriptText,
   titleFromFileName,
   transcriptExtractProblemOf,
@@ -141,6 +142,9 @@ describe('extractMeetingTranscriptDocx API upload and poll (#7688)', () => {
       { status: 422, code: 'TRANSCRIPT_EXTRACT_MACRO_OR_OLD', message: 'Macro unsupported' },
       { status: 422, code: 'TRANSCRIPT_EXTRACT_TEXT_TOO_LONG', message: 'Too long' },
       { status: 422, code: 'TRANSCRIPT_EXTRACT_NO_TEXT', message: 'No text' },
+      { status: 422, code: 'TRANSCRIPT_EXTRACT_PDF_TOO_MANY_PAGES', message: 'Too many pages' },
+      { status: 422, code: 'TRANSCRIPT_EXTRACT_PDF_PASSWORD', message: 'Password PDF' },
+      { status: 422, code: 'TRANSCRIPT_EXTRACT_PDF_NO_TEXT', message: 'Scanned PDF' },
       { status: 429, code: 'RATE_LIMITED', message: 'Rate limited' },
     ]) {
       let calls = 0;
@@ -187,16 +191,22 @@ describe('extractMeetingTranscriptDocx API upload and poll (#7688)', () => {
   });
 });
 
-describe('transcript-file .docx helpers and EN/VI i18n coverage (#7688)', () => {
-  it('classifies .docx, .docm/.dotm/.doc, and .pdf extensions cleanly', () => {
+describe('transcript-file .docx and .pdf helpers and EN/VI i18n coverage (#7688)', () => {
+  it('classifies .docx, .pdf, and .docm/.dotm/.doc extensions cleanly', () => {
     expect(isDocxTranscriptFile('hop.docx')).toBe(true);
     expect(isDocxTranscriptFile('HOP.DOCX')).toBe(true);
     expect(isDocxTranscriptFile('hop.txt')).toBe(false);
 
+    expect(needsServerTranscriptExtract('hop.docx')).toBe(true);
+    expect(needsServerTranscriptExtract('hop.pdf')).toBe(true);
+    expect(needsServerTranscriptExtract('HOP.PDF')).toBe(true);
+    expect(needsServerTranscriptExtract('hop.txt')).toBe(false);
+    expect(titleFromFileName('bien_ban_hop.pdf')).toBe('bien ban hop');
+
     expect(unsupportedDocumentProblem('macro.docm')).toBe('TRANSCRIPT_EXTRACT_MACRO_OR_OLD');
     expect(unsupportedDocumentProblem('template.dotm')).toBe('TRANSCRIPT_EXTRACT_MACRO_OR_OLD');
     expect(unsupportedDocumentProblem('legacy.doc')).toBe('TRANSCRIPT_EXTRACT_MACRO_OR_OLD');
-    expect(unsupportedDocumentProblem('notes.pdf')).toBe('TRANSCRIPT_EXTRACT_PDF_UNSUPPORTED');
+    expect(unsupportedDocumentProblem('notes.pdf')).toBeNull();
     expect(unsupportedDocumentProblem('notes.docx')).toBeNull();
 
     expect(checkDocxTranscriptSize(new File([], 'empty.docx'))).toBe('TRANSCRIPT_EXTRACT_NO_FILE');

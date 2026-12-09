@@ -438,8 +438,12 @@ import {
   zAdsFlagSettingCall,
   zAdsFlagSettings,
   zAdsProposalView,
+  zAdInvoiceView,
+  zAdsInvoicesListInput,
   zAdsSummary,
   zAdsSummaryInput,
+  zAdsManagedSpendInput,
+  zAdsManagedSpendSummary,
   zAdsSyncRunView,
   zAdsWeeklyNote,
   zAdsWriteState,
@@ -956,7 +960,9 @@ export const adsContract = {
   disableAccountWrite: oc.input(z.object({ adAccountId: zId, idempotencyKey: zId })).output(z.object({ adAccountId: zId, writeEnabled: z.literal(false), connectionsClosed: z.number() })),
   pauseAll: oc.input(z.object({ idempotencyKey: zId })).output(z.object({ launchesBlocked: z.literal(true), paused: z.number() })),
   summary: oc.input(zAdsSummaryInput).output(zAdsSummary),
+  managedSpend: oc.input(zAdsManagedSpendInput).output(zAdsManagedSpendSummary),
   syncRuns: oc.input(z.object({ adAccountId: zId })).output(z.array(zAdsSyncRunView)),
+  invoices: oc.input(zAdsInvoicesListInput).output(z.array(zAdInvoiceView)),
 };
 
   // Projects and a task board on kernel tasks (#2591, ADR-0048). Off-switchable via LUDY_MODULES.

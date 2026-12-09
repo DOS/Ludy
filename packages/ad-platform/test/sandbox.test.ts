@@ -117,4 +117,30 @@ describe('the sandbox ad platform', () => {
     expect(error.retryAt?.toISOString()).toBe('2026-11-20T09:00:00.000Z');
     expect(error.message).toBe('ad platform error: rate_limited 80000');
   });
+
+  it('lists deterministic monthly billing invoices for completed months before today', async () => {
+    const platform = sandboxAdPlatform(at('2026-11-20T08:00:00Z'));
+    const { secret, externalAccountId } = platform.connect({ displayName: 'a', currency: 'VND' });
+    const first = await platform.listInvoices!(secret, externalAccountId, { fromMonth: '2026-09', toMonth: '2026-11' });
+    const second = await platform.listInvoices!(secret, externalAccountId, { fromMonth: '2026-09', toMonth: '2026-11' });
+    expect(first).toEqual(second);
+    expect(first.map((i) => i.month)).toEqual(['2026-09', '2026-10']);
+    expect(first[0]).toMatchObject({
+      externalInvoiceId: 'sbx-inv-2026-09',
+      month: '2026-09',
+      issueDate: '2026-10-01',
+      dueDate: '2026-10-15',
+      currency: 'VND',
+      invoiceType: 'invoice',
+      pdfUrl: null,
+    });
+    expect(first[0]?.amount).toMatch(/^\d+$/);
+    await expect(platform.listInvoices!(secret, externalAccountId, { fromMonth: '2026-11', toMonth: '2026-09' })).rejects.toThrow('invalid month range');
+
+    // A >14-month span clamps to the trailing 14 completed months (2025-09 .. 2026-10), never dropping the newest months.
+    const longSpan = await platform.listInvoices!(secret, externalAccountId, { fromMonth: '2025-01', toMonth: '2026-11' });
+    expect(longSpan).toHaveLength(14);
+    expect(longSpan[0]?.month).toBe('2025-09');
+    expect(longSpan[longSpan.length - 1]?.month).toBe('2026-10');
+  });
 });

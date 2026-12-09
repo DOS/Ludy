@@ -12,11 +12,14 @@ export async function openMenu(page: Page, name: string): Promise<void> {
 }
 
 // A menu item of the "Thêm" group: unfolds the group when it is folded (it is open on one of its own screens), then opens the item.
+// If the current app has no "Thêm" fold (e.g. Engage grouped sections), opens the link directly.
 export async function openMoreItem(page: Page, name: string): Promise<void> {
   const nav = page.getByRole('navigation');
   const toggle = nav.getByRole('button', { name: 'Thêm', exact: true });
-  if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
-  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  if ((await toggle.count()) > 0) {
+    if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  }
   await nav.getByRole('link', { name, exact: true }).click();
 }
 

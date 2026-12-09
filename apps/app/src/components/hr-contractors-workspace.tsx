@@ -7,9 +7,13 @@ import { useTranslations } from 'use-intl';
 import {
   HR_CONTRACTOR_RESIDENCY_STATUSES,
   vietnamToday,
+  type HrContractorAiCheckResult,
   type HrContractorDetail,
+  type HrContractorPayoutSummary,
+  type HrContractorPostingResult,
   type HrContractorResidencyStatus,
   type HrContractorSummary,
+  type HrContractorVietQrResult,
   type LegalEntity,
 } from '@ludy/kernel-contract';
 import { bankByCode } from '@ludy/l10n-vn';
@@ -21,6 +25,8 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { BankSelect } from './bank-select.tsx';
+import { HrContractorAiPanel } from './hr-contractor-ai-panel.tsx';
+import { HrContractorPayoutsPanel } from './hr-contractor-payouts-panel.tsx';
 import { StepUpPrompt } from './two-factor.tsx';
 import { DataTable, Empty, ErrorText, Notice, TableSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -723,12 +729,21 @@ function ContractorDetailPanel({
 
 export function HrContractorsWorkspace({
   initialDetailOverride,
+  initialPayoutsOverride,
+  initialVietQrOverride,
+  initialPostingOverride,
+  initialAiOverride,
 }: {
   initialDetailOverride?: HrContractorDetail | null | undefined;
+  initialPayoutsOverride?: readonly HrContractorPayoutSummary[] | undefined;
+  initialVietQrOverride?: HrContractorVietQrResult | null | undefined;
+  initialPostingOverride?: HrContractorPostingResult | null | undefined;
+  initialAiOverride?: HrContractorAiCheckResult | null | undefined;
 } = {}) {
   const t = useTranslations('hrPayroll.contractors');
   const common = useTranslations('common');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('active');
+  const [entityFilter, setEntityFilter] = useState<string>('');
   const [selectedId, setSelectedId] = useState<string | null>(initialDetailOverride?.id ?? null);
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<HrContractorSummary | null>(null);
@@ -741,12 +756,19 @@ export function HrContractorsWorkspace({
   const defaultEntityId = entities.find((e) => e.isDefault)?.id ?? entities[0]?.id ?? '';
 
   const listQ = useQuery({
-    ...orpc.hr.contractors.list.queryOptions({ input: { status: statusFilter, limit: 100 } }),
+    ...orpc.hr.contractors.list.queryOptions({
+      input: {
+        ...(entityFilter ? { legalEntityId: entityFilter } : {}),
+        status: statusFilter,
+        limit: 100,
+      },
+    }),
     ...ONCE,
   });
 
   const rows = listQ.data ?? [];
   const selected = rows.find((r) => r.id === selectedId) ?? null;
+  const aiLegalEntityId = entityFilter || selected?.legalEntityId || defaultEntityId || undefined;
 
   const refreshContractors = async () => {
     await queryClient.invalidateQueries({ queryKey: orpc.hr.contractors.key() });
@@ -760,6 +782,27 @@ export function HrContractorsWorkspace({
           <p className="mt-1 text-sm text-muted-foreground">{t('subtitle')}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {entities.length > 1 && (
+            <>
+              <Label htmlFor="hr-contractor-entity-filter" className="sr-only">
+                {t('legalEntity')}
+              </Label>
+              <NativeSelect
+                id="hr-contractor-entity-filter"
+                className={PHONE_SELECT_TARGET}
+                value={entityFilter}
+                onChange={(e) => setEntityFilter(e.target.value)}
+                data-testid="hr-contractor-entity-filter"
+              >
+                <NativeSelectOption value="">{t('statusAll')}</NativeSelectOption>
+                {entities.map((ent) => (
+                  <NativeSelectOption key={ent.id} value={ent.id}>
+                    {ent.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </>
+          )}
           <Label htmlFor="hr-contractor-status-filter" className="sr-only">
             {t('filterStatus')}
           </Label>
@@ -889,6 +932,20 @@ export function HrContractorsWorkspace({
           ))}
         </DataTable>
       )}
+      <HrContractorPayoutsPanel
+        contractors={rows}
+        entities={entities}
+        defaultEntityId={defaultEntityId}
+        selectedContractorId={selectedId}
+        initialPayoutsOverride={initialPayoutsOverride}
+        initialVietQrOverride={initialVietQrOverride}
+        initialPostingOverride={initialPostingOverride}
+      />
+
+      <HrContractorAiPanel
+        {...(aiLegalEntityId ? { legalEntityId: aiLegalEntityId } : {})}
+        initialResultOverride={initialAiOverride}
+      />
     </div>
   );
 }

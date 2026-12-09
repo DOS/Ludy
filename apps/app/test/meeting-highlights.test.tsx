@@ -22,7 +22,7 @@ vi.mock('../src/lib/api.ts', async () => {
         return node([...path, prop]);
       },
     });
-  return { orpc: node([]), queryClient: client.current, errorMessage: String };
+  return { orpc: node([]), queryClient: client.current, errorMessage: String, extractMeetingTranscriptDocx: vi.fn() };
 });
 
 const { MeetingHighlights } = await import('../src/components/meeting-highlights.tsx');

@@ -43,6 +43,7 @@ vi.mock('../src/lib/api.ts', async () => {
     orpc: node([]),
     queryClient: client.current,
     errorMessage: (error: unknown) => describeErr(error, translator(), activeLocale()),
+    extractMeetingTranscriptDocx: vi.fn(),
   };
 });
 
