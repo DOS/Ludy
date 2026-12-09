@@ -83,6 +83,21 @@ suite('eSign Slice 30 multi-installment schedules & VietQR on PostgreSQL 17 (#78
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
+  async function adminReplica(queryText: string, params: unknown[]) {
+    const client = await adminPool!.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SET LOCAL session_replication_role = replica');
+      await client.query(queryText, params);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   beforeAll(async () => {
     const rootPool = createPool({ connectionString: ADMIN as string, max: 1 });
     await rootPool.query(`CREATE DATABASE ${dbName}`);
@@ -134,11 +149,6 @@ suite('eSign Slice 30 multi-installment schedules & VietQR on PostgreSQL 17 (#78
       `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'viewer')`,
       [orgA, viewerA],
     );
-    await adminPool.query(
-      `INSERT INTO ludy_kernel.org_app (org_id, app, enabled) VALUES ($1, 'sign', true), ($2, 'sign', true)
-       ON CONFLICT (org_id, app) DO UPDATE SET enabled = true`,
-      [orgA, orgB],
-    );
 
     // Seed orgA default deposit profile (VCB has a verified NAPAS BIN).
     await adminPool.query(
@@ -151,9 +161,9 @@ suite('eSign Slice 30 multi-installment schedules & VietQR on PostgreSQL 17 (#78
     const hrFileId = randomUUID();
     const sha = createHash('sha256').update('synthetic-pdf').digest('hex');
     await adminPool.query(
-      `INSERT INTO ludy_kernel.file (org_id, id, storage_key, generation, sha256, content_type, size_bytes, source, created_by)
-       VALUES ($1, $2, $3, '1', $4, 'application/pdf', 1024, 'sign_document', $5),
-              ($1, $6, $7, '1', $4, 'application/pdf', 1024, 'sign_document', $5)`,
+      `INSERT INTO ludy_kernel.file (org_id, id, storage_key, filename, generation, sha256, content_type, size_bytes, source, created_by)
+       VALUES ($1, $2, $3, 'syn.pdf', '1', $4, 'application/pdf', 1024, 'sign_document', $5),
+              ($1, $6, $7, 'hr.pdf', '1', $4, 'application/pdf', 1024, 'sign_document', $5)`,
       [orgA, fileId, `org/${orgA}/syn.pdf`, sha, ownerA, hrFileId, `org/${orgA}/hr.pdf`],
     );
 
@@ -161,7 +171,7 @@ suite('eSign Slice 30 multi-installment schedules & VietQR on PostgreSQL 17 (#78
     hrEnvelopeA = randomUUID();
     await adminPool.query(
       `INSERT INTO ludy_sign.envelope (org_id, id, title, status, source_kind, source_file_id, source_storage_key, source_generation, source_sha256, inspect_status, page_count, sent_at, created_by)
-       VALUES ($1, $2, 'Hop dong Dich vu Synthetic', 'sent', 'upload', $3, $4, '1', $5, 'passed', 1, now(), $6),
+       VALUES ($1, $2, 'Hop dong Dich vu Synthetic', 'sent', 'standalone', $3, $4, '1', $5, 'passed', 1, now(), $6),
               ($1, $7, 'Hop dong Lao dong Synthetic', 'draft', 'hr_contract', $8, $9, '1', $5, 'passed', 1, null, $6)`,
       [orgA, envelopeA, fileId, `org/${orgA}/syn.pdf`, sha, ownerA, hrEnvelopeA, hrFileId, `org/${orgA}/hr.pdf`],
     );
@@ -314,22 +324,27 @@ suite('eSign Slice 30 multi-installment schedules & VietQR on PostgreSQL 17 (#78
     expect(waived.status).toBe('waived');
 
     // org_purge deletes ludy_sign.envelope_installment rows
+    await adminReplica(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1::uuid`, [orgA]);
     await adminPool!.query(
-      `UPDATE ludy_kernel.tenant SET status = 'closing', closing_since = now() - interval '40 days' WHERE org_id = $1`,
-      [orgA],
+      `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+       VALUES
+         ($1::uuid, now() - interval '45 days', 'user', $2::uuid, 'kernel.org.offboard', $3::uuid, 'ok', $5, '{}'::jsonb),
+         ($1::uuid, now() - interval '40 days', 'system', NULL, 'kernel.org.export.record', $4::uuid, 'ok', $5, '{"format":"crove.org-export.v2"}'::jsonb)`,
+      [orgA, ownerA, randomUUID(), randomUUID(), '0'.repeat(64)],
     );
     const client = await adminPool!.connect();
     try {
       await client.query('BEGIN');
-      await client.query(`SET LOCAL ROLE ludy_worker`);
-      await client.query(`SELECT set_config('ludy.ctx', $1, true)`, [orgA]);
-      await client.query(`SELECT set_config('ludy.actor_type', 'system', true)`);
+      await client.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgA]);
       const purgeRes = await client.query<{ outcome: string; counts: { deleted: Record<string, number> } }>(
         `SELECT outcome, counts FROM ludy_kernel.org_purge(30)`,
       );
       await client.query('COMMIT');
       expect(purgeRes.rows[0]?.outcome).toBe('ok');
       expect(purgeRes.rows[0]?.counts.deleted['ludy_sign.envelope_installment']).toBe(2);
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
     } finally {
       client.release();
     }
