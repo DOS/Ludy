@@ -779,6 +779,7 @@ export const SIGN_SOURCE_KINDS = [
   'hr_contract',
   'project_acceptance',
   'meeting_minutes',
+  'external_archived',
 ] as const;
 export const SIGN_FOLLOWUP_RELATIONSHIP_KINDS = ['renewal', 'addendum', 'termination'] as const;
 export type SignFollowupRelationshipKind = (typeof SIGN_FOLLOWUP_RELATIONSHIP_KINDS)[number];
@@ -1537,6 +1538,27 @@ export const zSignEnvelopeCreateResult = z.strictObject({
   inspectStatus: zSignInspectStatus,
   version: z.number().int(),
 });
+
+export const zSignEnvelopeArchiveExternalInput = z.strictObject({
+  title: z.string().trim().min(1).max(300),
+  sourceFileId: zId,
+  signedAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  folderId: zId.nullable().optional(),
+  notes: z.string().trim().max(5000).nullable().optional(),
+  idempotencyKey: zId.optional(),
+});
+export type SignEnvelopeArchiveExternalInput = z.infer<typeof zSignEnvelopeArchiveExternalInput>;
+
+export const zSignEnvelopeArchiveExternalResult = z.strictObject({
+  envelopeId: zId,
+  status: zSignEnvelopeStatus,
+  sourceKind: zSignSourceKind,
+  inspectStatus: zSignInspectStatus,
+  completedAt: z.string(),
+  folderId: zId.nullable(),
+  version: z.number().int(),
+});
+export type SignEnvelopeArchiveExternalResult = z.infer<typeof zSignEnvelopeArchiveExternalResult>;
 
 export const zSignEnvelopeCreateFollowupInput = z.strictObject({
   parentEnvelopeId: zId,

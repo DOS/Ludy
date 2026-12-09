@@ -271,6 +271,13 @@ export const envelopeCreate = defineCommand({
   handler: async (ctx, input) => {
     const userId = userOf(ctx);
     const sourceId = input.sourceId ?? null;
+    if (input.sourceKind === 'external_archived') {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'Use sign.envelope.archive_external to archive externally signed PDFs',
+      );
+    }
     if (input.sourceKind === 'standalone' && sourceId !== null) {
       throw new DomainError('SIGN_INVALID_SOURCE', 422, 'Standalone envelopes cannot specify sourceId');
     }
@@ -353,6 +360,155 @@ export const envelopeCreate = defineCommand({
       envelopeId: row.id,
       status: row.status,
       inspectStatus: row.inspect_status,
+      version: row.version,
+    };
+  },
+});
+
+const zEnvelopeArchiveExternal = z.strictObject({
+  title: z.string().trim().min(1).max(300).refine(notErasedMinutesTitle, 'This title is reserved'),
+  sourceFileId: zId,
+  signedAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  folderId: zId.nullable().optional(),
+  notes: z.string().trim().max(5000).nullable().optional(),
+});
+
+export const envelopeArchiveExternal = defineCommand({
+  name: 'sign.envelope.archive_external',
+  input: zEnvelopeArchiveExternal,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope', [
+      'org_id',
+      'title',
+      'message',
+      'status',
+      'routing_mode',
+      'allow_delegation',
+      'source_kind',
+      'source_id',
+      'source_file_id',
+      'source_storage_key',
+      'source_generation',
+      'source_sha256',
+      'inspect_status',
+      'seal_status',
+      'completed_at',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope_folder', [
+      'org_id',
+      'envelope_id',
+      'folder_id',
+      'assigned_by',
+      'created_at',
+    ]),
+    SIGNING_EVENT_WRITE,
+  ],
+  handler: async (ctx, input) => {
+    const userId = userOf(ctx);
+    const completedAt = input.signedAt ? new Date(input.signedAt) : ctx.now;
+    if (Number.isNaN(completedAt.getTime())) {
+      throw new DomainError('SIGN_INVALID_SIGNED_AT', 422, 'signedAt must be a valid ISO timestamp');
+    }
+
+    const folderId = input.folderId ?? null;
+    if (folderId !== null) {
+      const folder = await ctx.trx
+        .selectFrom('ludy_sign.folder')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', folderId)
+        .forShare()
+        .executeTakeFirst();
+      if (!folder) {
+        throw new DomainError('SIGN_FOLDER_NOT_FOUND', 404, 'Folder not found');
+      }
+    }
+
+    const file = await requireSignSourceFile(ctx, input.sourceFileId);
+    await assertSignSourceFileConfidentiality(ctx, {
+      fileId: file.id,
+      storageKey: file.storage_key,
+      sourceKind: 'external_archived',
+      sourceId: null,
+      envelopeCreatedAt: ctx.now,
+      allowTemplate: false,
+    });
+
+    const row = await ctx.trx
+      .insertInto('ludy_sign.envelope')
+      .values({
+        org_id: ctx.orgId,
+        title: input.title,
+        message: input.notes ?? null,
+        status: 'completed',
+        routing_mode: 'parallel',
+        allow_delegation: false,
+        source_kind: 'external_archived',
+        source_id: null,
+        source_file_id: file.id,
+        source_storage_key: file.storage_key,
+        source_generation: file.generation,
+        source_sha256: file.sha256,
+        inspect_status: 'pending',
+        seal_status: null,
+        completed_at: completedAt,
+        created_by: userId,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning(['id', 'status', 'source_kind', 'inspect_status', 'completed_at', 'version'])
+      .executeTakeFirstOrThrow();
+
+    if (folderId !== null) {
+      await ctx.trx
+        .insertInto('ludy_sign.envelope_folder')
+        .values({
+          org_id: ctx.orgId,
+          envelope_id: row.id,
+          folder_id: folderId,
+          assigned_by: userId,
+          created_at: ctx.now,
+        })
+        .execute();
+    }
+
+    await appendSigningEvent(ctx.trx, {
+      orgId: ctx.orgId,
+      envelopeId: row.id,
+      eventType: 'envelope_created',
+      actorType: 'user',
+      actorId: userId,
+      actorLabel: actorLabelOf(ctx),
+      documentSha256: file.sha256,
+      payloadJson: {
+        sourceKind: 'external_archived',
+        completedAt: completedAt.toISOString(),
+        ...(folderId !== null ? { folderId } : {}),
+      },
+      occurredAt: ctx.now,
+    });
+
+    await ctx.emit('sign.envelope.inspect_queued', { envelopeId: row.id });
+    ctx.audit({
+      envelopeId: row.id,
+      sourceFileId: file.id,
+      sourceKind: 'external_archived',
+      completedAt: completedAt.toISOString(),
+      ...(folderId !== null ? { folderId } : {}),
+    });
+    return {
+      envelopeId: row.id,
+      status: row.status,
+      sourceKind: row.source_kind,
+      inspectStatus: row.inspect_status,
+      completedAt: (row.completed_at ?? completedAt).toISOString(),
+      folderId,
       version: row.version,
     };
   },
@@ -741,7 +897,9 @@ export const envelopeInspectComplete = defineCommand({
         });
         return { envelopeId: row.id, inspectStatus: row.inspect_status, pageCount: row.page_count };
       }
-      if (row.status !== 'draft' || doc.inspect_status !== 'pending') {
+      const inspectableDocStatus =
+        row.status === 'draft' || (row.status === 'completed' && row.source_kind === 'external_archived');
+      if (!inspectableDocStatus || doc.inspect_status !== 'pending') {
         ctx.audit({
           envelopeId: row.id,
           documentId: doc.id,
@@ -863,7 +1021,9 @@ export const envelopeInspectComplete = defineCommand({
       ctx.audit({ envelopeId: row.id, documentId: doc.id, inspectStatus: 'failed' });
       return { envelopeId: row.id, inspectStatus: synced.inspect_status, pageCount: synced.page_count };
     }
-    if (row.status !== 'draft' || row.inspect_status !== 'pending') {
+    const inspectableEnvelopeStatus =
+      row.status === 'draft' || (row.status === 'completed' && row.source_kind === 'external_archived');
+    if (!inspectableEnvelopeStatus || row.inspect_status !== 'pending') {
       ctx.audit({
         envelopeId: row.id,
         status: row.status,
@@ -2419,6 +2579,13 @@ export const envelopeSealComplete = defineCommand({
     if (row.status !== 'completed') {
       throw new DomainError('SIGN_ENVELOPE_NOT_COMPLETED', 409, 'Only completed envelopes can be sealed');
     }
+    if (row.source_kind === 'external_archived') {
+      throw new DomainError(
+        'SIGN_ENVELOPE_EXTERNAL_ARCHIVED',
+        409,
+        'Externally archived paper PDFs cannot be sealed by Ludy',
+      );
+    }
     if (row.seal_status === 'sealed') {
       ctx.audit({
         envelopeId: row.id,
@@ -3294,6 +3461,7 @@ export const envelopeDuplicate = defineCommand({
 
 export const signCommands = [
   envelopeCreate,
+  envelopeArchiveExternal,
   envelopeCreateFollowup,
   envelopeDuplicate,
   envelopeInspectComplete,

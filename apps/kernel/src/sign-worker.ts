@@ -340,7 +340,10 @@ export async function runSignPdfInspectJob(
       { envelopeId: job.envelopeId, documentId: job.documentId },
       options,
     );
-    if (!docData || docData.status !== 'draft' || docData.inspectStatus !== 'pending') {
+    const validDocStatus =
+      docData?.status === 'draft' ||
+      (docData?.status === 'completed' && docData?.sourceKind === 'external_archived');
+    if (!docData || !validDocStatus || docData.inspectStatus !== 'pending') {
       return { status: 'skipped_not_pending' };
     }
     return inspectPdfTarget(
@@ -357,7 +360,10 @@ export async function runSignPdfInspectJob(
   const queryName = isTemplate ? 'sign.template.inspect_job_data' : 'sign.envelope.inspect_job_data';
   const completeCommand = isTemplate ? 'sign.template.inspect_complete' : 'sign.envelope.inspect_complete';
   const data = await deps.runtime.query<SignInspectJobData | null>(queryName, targetField, options);
-  const validStatus = isTemplate ? data?.status === 'draft' || data?.status === 'active' : data?.status === 'draft';
+  const validStatus = isTemplate
+    ? data?.status === 'draft' || data?.status === 'active'
+    : data?.status === 'draft' ||
+      (data?.status === 'completed' && data?.sourceKind === 'external_archived');
   if (!data || !validStatus) {
     return { status: 'skipped_not_pending' };
   }

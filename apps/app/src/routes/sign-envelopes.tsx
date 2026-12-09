@@ -90,6 +90,7 @@ import type { SignFollowupRelationshipKind } from '../lib/sign-api.ts';
 import { buildInPersonSigningUrl, buildSigningUrl, copyTextToClipboard } from '../lib/sign-hash.ts';
 import { buildSignZaloRemindDraft, isConfidentialSignSourceKind } from '../lib/sign-zalo-handoff.ts';
 import { toast } from '../lib/toast.ts';
+import { ArchiveExternalDialog } from '../components/sign/archive-external-dialog.tsx';
 import { DataTable, Empty, ErrorText, PageCanvas, PageHeader, PeekSheet, TableSkeleton } from '../components/ui.tsx';
 
 export type RadarFilterKind = 'all' | 'expiring' | 'obligations' | 'deposits';
@@ -2017,6 +2018,7 @@ export function SignEnvelopesPage() {
   const [voidTarget, setVoidTarget] = useState<SignEnvelopeSummary | null>(null);
   const [starPendingId, setStarPendingId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const [archiveExternalOpen, setArchiveExternalOpen] = useState(false);
   const [droppedFile, setDroppedFile] = useState<File | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [pendingDocxNotices, setPendingDocxNotices] = useState<CreatedDocxListNotice[]>(() =>
@@ -2953,16 +2955,27 @@ export function SignEnvelopesPage() {
               </DropdownMenuContent>
             </DropdownMenu>
             {canWriteSign ? (
-              <Button
-                type="button"
-                onClick={() => {
-                  setDroppedFile(null);
-                  setCreateOpen(true);
-                }}
-                data-testid="sign-new-envelope-btn"
-              >
-                {t('createButton')}
-              </Button>
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11 sm:min-h-9"
+                  onClick={() => setArchiveExternalOpen(true)}
+                  data-testid="sign-archive-external-btn"
+                >
+                  {t('externalArchive.openButton')}
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => {
+                    setDroppedFile(null);
+                    setCreateOpen(true);
+                  }}
+                  data-testid="sign-new-envelope-btn"
+                >
+                  {t('createButton')}
+                </Button>
+              </>
             ) : null}
           </div>
         }
@@ -3765,6 +3778,24 @@ export function SignEnvelopesPage() {
             onStartInPerson={(signerId) => handleStartInPerson(activeEnvelope, signerId)}
           />
         </PeekSheet>
+      ) : null}
+
+      {archiveExternalOpen ? (
+        <ArchiveExternalDialog
+          key={`archive-${slug}`}
+          orgSlug={slug || undefined}
+          folders={folders}
+          onClose={() => setArchiveExternalOpen(false)}
+          onArchived={async (envelopeId) => {
+            setArchiveExternalOpen(false);
+            toast.success(t('externalArchive.successToast'));
+            await Promise.all([
+              qc.invalidateQueries({ queryKey: ['sign', 'envelopes'] }),
+              qc.invalidateQueries({ queryKey: ['sign', 'folders'] }),
+            ]);
+            await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+          }}
+        />
       ) : null}
 
       {createOpen ? (
