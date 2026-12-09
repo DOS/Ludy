@@ -354,43 +354,39 @@ export function MeetingDetailPage() {
   const showLinks = activeTab === 'summary' || activeTab === 'settings';
 
   return (
-    <PageCanvas variant="wide" className="space-y-0">
+    <PageCanvas variant="wide" className="min-w-0 space-y-0">
       <ScreenTitle name={meeting.title} />
-      <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as MeetingDetailTab)} className="gap-0">
+      <div className="mb-3">
+        <Link to="/o/$slug/meetings" params={{ slug }} className={`inline-flex items-center gap-1 text-sm text-link underline ${PHONE_TARGET}`}>
+          <span aria-hidden="true">&larr;</span> {t('detail.back')}
+        </Link>
+      </div>
+      <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as MeetingDetailTab)} className="min-w-0 gap-0">
         <EntityHeaderBar
-          className="static z-auto mb-6 rounded-xl border border-border px-4 md:px-6"
-          back={
-            <Link to="/o/$slug/meetings" params={{ slug }} className={`inline-flex items-center gap-1 text-sm text-link underline ${PHONE_TARGET}`}>
-              <span aria-hidden="true">&larr;</span> {t('detail.back')}
-            </Link>
-          }
+          className="static z-auto mb-6 max-w-full rounded-xl border border-border px-4 py-2.5 md:px-6"
           title={meeting.title}
-          badge={
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Badge variant={STATUS_VARIANTS[meeting.status] ?? 'outline'}>{t(`status.${meeting.status}`)}</Badge>
-              <Badge variant="outline">
-                {meeting.visibility === 'org' ? t('badgeOrg') : t('badgeAttendees')}
-              </Badge>
-            </div>
-          }
           tabs={
             <TabsList variant="line" className="h-auto w-full max-w-full flex-wrap justify-start" aria-label={t('detail.tabs.label')}>
-              <TabsTrigger value="summary" data-testid="meeting-detail-tab-summary" className="max-sm:whitespace-normal">
+              <TabsTrigger value="summary" data-testid="meeting-detail-tab-summary" className="flex-none max-sm:whitespace-normal">
                 {t('detail.tabs.summary')}
               </TabsTrigger>
-              <TabsTrigger value="transcript" data-testid="meeting-detail-tab-transcript" className="max-sm:whitespace-normal">
+              <TabsTrigger value="transcript" data-testid="meeting-detail-tab-transcript" className="flex-none max-sm:whitespace-normal">
                 {t('detail.tabs.transcript')}
               </TabsTrigger>
-              <TabsTrigger value="followup" data-testid="meeting-detail-tab-followup" className="max-sm:whitespace-normal">
+              <TabsTrigger value="followup" data-testid="meeting-detail-tab-followup" className="flex-none max-sm:whitespace-normal">
                 {t('detail.tabs.followup')}
               </TabsTrigger>
-              <TabsTrigger value="settings" data-testid="meeting-detail-tab-settings" className="max-sm:whitespace-normal">
+              <TabsTrigger value="settings" data-testid="meeting-detail-tab-settings" className="flex-none max-sm:whitespace-normal">
                 {t('detail.tabs.settings')}
               </TabsTrigger>
             </TabsList>
           }
           actions={
             <>
+              <Badge variant={STATUS_VARIANTS[meeting.status] ?? 'outline'}>{t(`status.${meeting.status}`)}</Badge>
+              <Badge variant="outline">
+                {meeting.visibility === 'org' ? t('badgeOrg') : t('badgeAttendees')}
+              </Badge>
               {orgQuery.data?.role && orgQuery.data.role !== 'viewer' && installedModules().includes('projects') && (
                 <Button
                   type="button"
