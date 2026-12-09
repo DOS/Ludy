@@ -4,7 +4,6 @@
 // before explicitly confirming project & task creation via client.projects.create / createTask.
 import { useMutation } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { Plus, Trash2 } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
@@ -323,7 +322,19 @@ export function PostSealProjectKickoffDialog({
                 onClick={addCustomTask}
                 data-testid="post-seal-project-add-task-btn"
               >
-                <Plus className="mr-1 h-4 w-4" aria-hidden="true" />
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.75"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  className="mr-1 size-4 shrink-0"
+                >
+                  <path d="M12 5v14" />
+                  <path d="M5 12h14" />
+                </svg>
                 {t('projectAddTaskButton')}
               </Button>
             </div>
@@ -368,7 +379,22 @@ export function PostSealProjectKickoffDialog({
                         onClick={() => removeTask(task.id)}
                         data-testid={`post-seal-project-task-remove-${idx}`}
                       >
-                        <Trash2 className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+                        <svg
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.75"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                          className="size-4 shrink-0 text-muted-foreground"
+                        >
+                          <path d="M3 6h18" />
+                          <path d="M8 6V4h8v2" />
+                          <path d="M19 6l-1 14H6L5 6" />
+                          <path d="M10 11v6" />
+                          <path d="M14 11v6" />
+                        </svg>
                       </Button>
                     </div>
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 pl-0 sm:pl-11">
