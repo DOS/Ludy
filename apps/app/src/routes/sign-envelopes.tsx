@@ -3788,10 +3788,10 @@ export function SignEnvelopesPage() {
           onClose={() => setArchiveExternalOpen(false)}
           onArchived={async (envelopeId) => {
             setArchiveExternalOpen(false);
-            toast.success(t('externalArchive.successToast'));
+            toast(t('externalArchive.successToast'));
             await Promise.all([
-              qc.invalidateQueries({ queryKey: ['sign', 'envelopes'] }),
-              qc.invalidateQueries({ queryKey: ['sign', 'folders'] }),
+              queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] }),
+              queryClient.invalidateQueries({ queryKey: ['sign', 'folders'] }),
             ]);
             await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
           }}

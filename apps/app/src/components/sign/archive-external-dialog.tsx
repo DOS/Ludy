@@ -22,8 +22,8 @@ function isPdfFile(file: File): boolean {
 }
 
 export interface ArchiveExternalDialogProps {
-  orgSlug?: string;
-  folders?: readonly SignFolderSummary[];
+  orgSlug?: string | undefined;
+  folders?: readonly SignFolderSummary[] | undefined;
   onClose: () => void;
   onArchived: (envelopeId: string) => void | Promise<void>;
 }
