@@ -4391,13 +4391,13 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 const transcribeJob: MeetingsTranscribeJob = { orgId: row.org_id, meetingId: String(row.payload.meetingId), runId: String(row.payload.runId), agentId: String(row.payload.agentId) };
                 await boss.send(QUEUES.meetingsTranscribe, transcribeJob, { singletonKey: jobKey(row.org_id, QUEUES.meetingsTranscribe, transcribeJob.runId), retryLimit: 0, expireInSeconds: 4 * 3600 });
               }
-              // A member uploaded a .docx transcript (#7688): ids, the kind and the size in the job, never the file or its name. Like every meetings event it is dropped, not parked, while Meetings is off.
+              // A member uploaded a .docx or .pdf transcript (#7688): ids, the kind and the size in the job, never the file or its name. Like every meetings event it is dropped, not parked, while Meetings is off.
               if (deps.runtime.installed('meetings') && row.type === 'meetings.transcript_extract.queued') {
                 const extractJob: MeetingsTranscriptExtractJob = {
                   orgId: row.org_id,
                   jobId: String(row.payload.jobId),
                   storageKey: String(row.payload.storageKey),
-                  kind: 'docx',
+                  kind: row.payload.kind === 'pdf' ? 'pdf' : 'docx',
                   sha256: String(row.payload.sha256),
                   sizeBytes: Number(row.payload.sizeBytes),
                 };
