@@ -18,6 +18,7 @@ import {
   SIGN_SIGNATURE_PNG_MAX_BYTES,
   evaluateSignFieldLogic,
   parseSignPricingTableComputed,
+  serializeSignPricingTableComputed,
   zSignPublicCommentInput,
   zSignPublicDeclineInput,
   zSignPublicDelegateInput,
@@ -728,7 +729,7 @@ export async function runSignSubmit(
       const serializedPricingTables: Record<string, string> = {};
       computedPricingTotals = {};
       for (const [fieldId, computed] of Object.entries(evalRes.computedPricingTables)) {
-        serializedPricingTables[fieldId] = JSON.stringify(computed);
+        serializedPricingTables[fieldId] = serializeSignPricingTableComputed(computed);
         computedPricingTotals[fieldId] = computed.grandTotal;
       }
       serverEval = {

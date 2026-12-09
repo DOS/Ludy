@@ -7,6 +7,7 @@ import {
   evaluateSignFieldLogic,
   evaluateSignPricingTable,
   parseSignPricingTableComputed,
+  serializeSignPricingTableComputed,
   zSignPricingTableConfig,
   type SignPricingTableConfig,
 } from '../src/sign-field-logic.ts';
@@ -168,7 +169,41 @@ describe('sign pricing table config & Decimal evaluation (#7723)', () => {
     expect(evalRes.computedFormulas['f-deposit']).toBe('3630000');
     expect(evalRes.visibleByFieldId['f-high-value-note']).toBe(true);
 
-    const parsed = parseSignPricingTableComputed(JSON.stringify(evalRes.computedPricingTables['f-pricing']));
+    const parsed = parseSignPricingTableComputed(
+      serializeSignPricingTableComputed(evalRes.computedPricingTables['f-pricing']!),
+    );
     expect(parsed?.grandTotal).toBe('12100000');
+  });
+
+  it('bounds serialized value_text strictly <= 1200 chars even with 15 max-length add-ons', () => {
+    const heavyConfig: SignPricingTableConfig = {
+      currency: 'VND',
+      vatRate: '10',
+      packages: [{ id: 'pkg_max', name: 'P'.repeat(120), unitPrice: '10000000' }],
+      addons: Array.from({ length: 15 }, (_, idx) => ({
+        id: `addon_${idx + 1}`,
+        name: `Addon_${idx + 1}_${'A'.repeat(110)}`,
+        unitPrice: '500000',
+        allowQuantity: true,
+        minQty: 0,
+        maxQty: 10,
+      })),
+    };
+    const addonsSelection: Record<string, number> = {};
+    for (let i = 1; i <= 15; i += 1) {
+      addonsSelection[`addon_${i}`] = 2;
+    }
+    const evaluated = evaluateSignPricingTable(
+      heavyConfig,
+      { packageId: 'pkg_max', addons: addonsSelection },
+      Decimal,
+    );
+    expect(evaluated.ok).toBe(true);
+    if (!evaluated.ok) return;
+    const serialized = serializeSignPricingTableComputed(evaluated.result);
+    expect(serialized.length).toBeLessThanOrEqual(1200);
+    const parsed = parseSignPricingTableComputed(serialized);
+    expect(parsed?.grandTotal).toBe('27500000');
+    expect(parsed?.summaryText.length).toBeGreaterThan(0);
   });
 });

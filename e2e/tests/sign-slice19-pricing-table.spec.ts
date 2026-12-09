@@ -147,8 +147,9 @@ test('Slice 19: sender places pricing_table linked to dynamic VietQR deposit and
     const saveFieldsPromise = page.waitForResponse(
       (res) => res.url().includes('/api/rpc/sign/field/set') && res.request().method() === 'POST',
     );
-    await page.getByTestId('save-fields-btn').click();
+    await page.getByTestId('sign-save-fields-btn').click();
     await saveFieldsPromise;
+    await expect(page.getByTestId('sign-save-fields-btn')).toBeDisabled();
 
     // Bind 30% dynamic VietQR deposit to bang_gia
     await page.getByTestId('sign-deposit-enable-btn').click();
@@ -162,9 +163,17 @@ test('Slice 19: sender places pricing_table linked to dynamic VietQR deposit and
     await page.getByTestId('sign-deposit-save-btn').click();
     await saveDepPromise;
 
-    // Send envelope and capture signing URL
-    await page.getByTestId('send-envelope-btn').click();
-    const linkInput = page.locator('[data-testid^="issued-link-url-"]').first();
+    // Send envelope via confirmation dialog and capture signing URL
+    const sendPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/rpc/sign/envelope/send') && res.request().method() === 'POST',
+    );
+    await page.getByTestId('sign-send-open-btn').click();
+    const confirmDialog = page.getByRole('dialog', { name: 'Xác nhận gửi yêu cầu ký' });
+    await expect(confirmDialog).toBeVisible();
+    await confirmDialog.getByRole('button', { name: 'Gửi yêu cầu ký' }).click();
+    expect((await sendPromise).status()).toBe(200);
+
+    const linkInput = page.locator('[data-testid^="zalo-link-input-"]').first();
     await expect(linkInput).toBeVisible({ timeout: 20_000 });
     signingUrl = await linkInput.inputValue();
     expect(signingUrl).toContain('/-/sign#');

@@ -1844,7 +1844,7 @@ export interface SignIntakeCheckSource {
   title: string;
   mergeVariables: string[];
   roles: Array<{ roleKey: string; roleLabel: string; signerRole: string }>;
-  submittedValues: Array<{ key: string; label: string | null; value: string }>;
+  submittedValues: Array<{ key: string; label: string | null; value: string; isPricingTable?: boolean }>;
 }
 
 function parseJsonStringArray(raw: unknown): string[] {
@@ -1986,7 +1986,7 @@ export const signAiIntakeCheckSource = defineQuery({
         .execute(),
     ]);
 
-    const submittedValues: Array<{ key: string; label: string | null; value: string }> = [];
+    const submittedValues: Array<{ key: string; label: string | null; value: string; isPricingTable?: boolean }> = [];
     for (const pair of parseJsonStringRecord(envelope.pending_merge_values_json)) {
       submittedValues.push({ key: pair.key, label: null, value: pair.value });
     }
@@ -1999,7 +1999,8 @@ export const signAiIntakeCheckSource = defineQuery({
           submittedValues.push({
             key: field.field_key?.trim() || 'pricing_table',
             label: field.label?.trim() || 'Pricing table',
-            value: `PRICING_TABLE: ${computed.summaryText}`,
+            value: computed.summaryText,
+            isPricingTable: true,
           });
           continue;
         }

@@ -110,7 +110,6 @@ import {
   isPricingTableFieldType,
   normalizeChoiceOptions,
   nudgeFieldBox,
-  parsePricingTableConfigOption,
   planDetectedTagsForSigners,
   planInitialAllPrecedingPages,
   resizeFieldBox,
@@ -1229,7 +1228,12 @@ export function SignEnvelopeDetailPage() {
           ...(isChoiceFieldType(fItem.fieldType)
             ? { options: normalizeChoiceOptions(Array.isArray(fItem.options) ? fItem.options : null) }
             : isPricingTableFieldType(fItem.fieldType)
-              ? { options: parsePricingTableConfigOption(fItem.options) ?? createDefaultPricingTableConfig() }
+              ? {
+                  options:
+                    fItem.options && !Array.isArray(fItem.options)
+                      ? fItem.options
+                      : createDefaultPricingTableConfig(),
+                }
               : {}),
           ...(fItem.fieldKey?.trim() ? { fieldKey: fItem.fieldKey.trim() } : {}),
           ...(fItem.condition ? { condition: fItem.condition } : { condition: null }),

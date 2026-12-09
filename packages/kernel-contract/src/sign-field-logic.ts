@@ -912,6 +912,40 @@ export function evaluateSignPricingTable<D extends SignDecimalLike<D>>(
   };
 }
 
+export function serializeSignPricingTableComputed(computed: SignPricingTableComputed): string {
+  const maxSerializedChars = 1200;
+  let summaryLimit = 500;
+  while (summaryLimit >= 60) {
+    const compact = {
+      packageId: computed.packageId.slice(0, 64),
+      packageName: computed.packageName.slice(0, 120),
+      packagePrice: computed.packagePrice,
+      currency: computed.currency,
+      subtotal: computed.subtotal,
+      vatRate: computed.vatRate,
+      vatAmount: computed.vatAmount,
+      grandTotal: computed.grandTotal,
+      summaryText: computed.summaryText.slice(0, summaryLimit),
+    };
+    const json = JSON.stringify(compact);
+    if (json.length <= maxSerializedChars) {
+      return json;
+    }
+    summaryLimit -= 80;
+  }
+  return JSON.stringify({
+    packageId: computed.packageId.slice(0, 64),
+    packageName: computed.packageName.slice(0, 60),
+    packagePrice: computed.packagePrice,
+    currency: computed.currency,
+    subtotal: computed.subtotal,
+    vatRate: computed.vatRate,
+    vatAmount: computed.vatAmount,
+    grandTotal: computed.grandTotal,
+    summaryText: `Total: ${formatSignNumericValue(computed.grandTotal, { decimals: 0, currency: 'VND' })}`,
+  });
+}
+
 export function parseSignPricingTableComputed(raw: string | null | undefined): SignPricingTableComputed | null {
   if (!raw || typeof raw !== 'string') return null;
   const trimmed = raw.trim();

@@ -25,10 +25,11 @@ import {
 import {
   evaluateSignFieldLogic,
   parseSignPricingTableComputed,
+  serializeSignPricingTableComputed,
   type SignFieldAnswerInput,
   type SignPricingTableConfig,
 } from '@ludy/kernel-contract';
-import { Runtime, contentGeneration, fileKey, mintContextToken, sha256Hex } from '@ludy/kernel-runtime';
+import { Runtime, contentGeneration, fileKey, sha256Hex } from '@ludy/kernel-runtime';
 import { Decimal, bankByCode } from '@ludy/l10n-vn';
 import { buildDeterministicSignIntakeCheck } from '@ludy/agent';
 import {
@@ -126,71 +127,53 @@ suite('eSign Slice 19 interactive pricing table DB & security tests (#7723)', ()
   const asSystem = (component: string) => ({ type: 'system' as const, component });
 
   beforeAll(async () => {
-    const base = new URL(ADMIN!);
-    const setupPool = createPool(base.toString());
-    try {
-      await setupPool.query(`CREATE DATABASE ${dbName}`);
-    } finally {
-      await setupPool.end();
-    }
+    const rootPool = createPool({ connectionString: ADMIN as string, max: 1 });
+    await rootPool.query(`CREATE DATABASE ${dbName}`);
+    await rootPool.end();
+
+    const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
-    adminPool = createPool(adminUrl);
-    await migrate(adminPool, MIGRATIONS);
+
+    await migrate({ adminUrl, dir: MIGRATIONS });
 
     const appPw = `app_${randomUUID().replace(/-/g, '')}`;
     const workerPw = `wrk_${randomUUID().replace(/-/g, '')}`;
-    await setRolePasswords(adminPool, {
+    await setRolePasswords(adminUrl, {
       ludy_app: appPw,
       ludy_worker: workerPw,
     });
 
-    appPool = createPool(roleUrl(adminUrl, 'ludy_app', appPw));
-    workerPool = createPool(roleUrl(adminUrl, 'ludy_worker', workerPw));
+    adminPool = createPool({ connectionString: adminUrl, max: 2 });
+    appPool = createPool({ connectionString: roleUrl(adminUrl, 'ludy_app', appPw), max: 6 });
+    workerPool = createPool({ connectionString: roleUrl(adminUrl, 'ludy_worker', workerPw), max: 3 });
 
-    const secret = `ctx-secret-${randomUUID()}`;
-    const manifests = [kernelManifest, signManifest];
-    const commands = [...kernelCommands, ...signCommands, ...signAiCommands];
-    const queries = [...kernelQueries, ...signQueries, ...signAiQueries];
+    const manifests = [kernelManifest.tables, signManifest.tables];
+    const appDb = createDb(appPool);
+    const workerDb = createDb(workerPool);
 
-    runtime = new Runtime({
-      db: createDb(appPool),
-      manifests,
-      commands,
-      queries,
-      mintContextToken: (claims) => mintContextToken(secret, claims),
-      role: 'ludy_app',
-    });
-    workerRuntime = new Runtime({
-      db: createDb(workerPool),
-      manifests,
-      commands,
-      queries,
-      mintContextToken: (claims) => mintContextToken(secret, claims),
-      role: 'ludy_worker',
-    });
+    runtime = new Runtime(appDb, { manifests })
+      .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
+      .register({ commands: [...signCommands, ...signAiCommands], queries: [...signQueries, ...signAiQueries] });
 
-    const idA = await upsertIdentity(runtime, {
+    workerRuntime = new Runtime(workerDb, { manifests })
+      .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
+      .register({ commands: [...signCommands, ...signAiCommands], queries: [...signQueries, ...signAiQueries] });
+
+    userA = await upsertIdentity(appDb, {
+      issuer: 'sign-s19',
+      subject: 'owner-s19',
       email: 'owner-s19@example.com',
-      displayName: 'Owner Slice 19',
+      name: 'Owner Slice 19',
     });
-    userA = idA.userId;
-    const createdOrg = await createOrg(runtime, {
-      name: 'Cong ty TNHH Slice 19',
-      slug: `s19-${Date.now()}`,
-      ownerUserId: userA,
-      modules: ['sign'],
-    });
-    orgA = createdOrg.orgId;
+    orgA = (await createOrg(runtime, asUser(userA), 'Cong ty TNHH Slice 19')).orgId;
 
     await runtime.execute(
       'sign.deposit_profile.upsert',
       {
-        bankCode: 'VCB',
-        bankName: 'Vietcombank',
+        bankCode: 'vcb',
         accountNumber: '0123456789',
         accountHolder: 'CONG TY TNHH SLICE 19',
-        isDefault: true,
       },
       { actor: asUser(userA), orgId: orgA },
     );
@@ -200,31 +183,24 @@ suite('eSign Slice 19 interactive pricing table DB & security tests (#7723)', ()
     await appPool?.end();
     await workerPool?.end();
     await adminPool?.end();
-    if (ADMIN) {
-      const base = new URL(ADMIN);
-      const cleanupPool = createPool(base.toString());
-      try {
-        await cleanupPool.query(
-          `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
-          [dbName],
-        );
-        await cleanupPool.query(`DROP DATABASE IF EXISTS ${dbName}`);
-      } finally {
-        await cleanupPool.end();
-      }
-    }
+    if (!ADMIN) return;
+    const rootPool = createPool({ connectionString: ADMIN, max: 1 });
+    await rootPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await rootPool.end();
   });
 
   async function createInspectedEnvelope(title: string): Promise<string> {
-    const fileBytes = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n', 'latin1');
+    const fileBytes = Uint8Array.from(
+      Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n', 'utf8'),
+    );
     const sha = sha256Hex(fileBytes);
-    const generation = contentGeneration(fileBytes);
-    const key = fileKey(orgA, 'sign_source', `${randomUUID()}.pdf`);
+    const generation = contentGeneration(sha);
+    const key = fileKey(orgA, sha);
 
     const registered = await runtime.execute<{ fileId: string }>(
-      'kernel.file.register',
+      'kernel.file.ingest',
       {
-        source: 'sign_source',
+        source: 'sign_document',
         filename: 'proposal-s19.pdf',
         contentType: 'application/pdf',
         sizeBytes: fileBytes.byteLength,
@@ -312,7 +288,7 @@ suite('eSign Slice 19 interactive pricing table DB & security tests (#7723)', ()
     );
 
     await runtime.execute(
-      'sign.deposit.set',
+      'sign.envelope.deposit.set',
       {
         envelopeId,
         amountMode: 'formula',
@@ -324,12 +300,12 @@ suite('eSign Slice 19 interactive pricing table DB & security tests (#7723)', ()
       { actor: asUser(userA), orgId: orgA },
     );
 
-    const sent = await runtime.execute<{ links: Array<{ signerId: string; rawToken: string }> }>(
+    const sent = await runtime.execute<{ links: Array<{ signerId: string; token: string }> }>(
       'sign.envelope.send',
       { envelopeId },
       { actor: asUser(userA), orgId: orgA },
     );
-    const token = sent.links.find((l) => l.signerId === signerId)!.rawToken;
+    const token = sent.links.find((l) => l.signerId === signerId)!.token;
     const tokenHash = hashSigningToken(token);
 
     // 1. Public record view returns pricing options and read-only depositPreview
@@ -444,6 +420,9 @@ suite('eSign Slice 19 interactive pricing table DB & security tests (#7723)', ()
     expect(computedPricing.vatAmount).toBe('1400000');
     expect(computedPricing.grandTotal).toBe('15400000');
 
+    const serializedPricing = serializeSignPricingTableComputed(computedPricing);
+    expect(serializedPricing.length).toBeLessThanOrEqual(1200);
+
     // Dynamic 30% VietQR deposit = 4,620,000 VND
     const fd = submitCtx.formulaDeposit!;
     const depositAmount = new Decimal(computedPricing.grandTotal)
@@ -483,7 +462,7 @@ suite('eSign Slice 19 interactive pricing table DB & security tests (#7723)', ()
             dependencyHash: submitCtx.dependencyHash,
             hiddenFieldIds: evalRes.hiddenFieldIds,
             computedFormulas: evalRes.computedFormulas,
-            computedPricingTables: { [pricingField.id]: JSON.stringify(computedPricing) },
+            computedPricingTables: { [pricingField.id]: serializedPricing },
             formulaDeposit: {
               targetHash: fd.targetHash,
               amount: depositAmount,
@@ -542,24 +521,27 @@ suite('eSign Slice 19 interactive pricing table DB & security tests (#7723)', ()
     expect(sealFields[0]!.type).toBe('text');
     expect((sealFields[0] as { text?: string }).text).toContain('15,400,000 VND');
 
-    // 7. Verify existing sign.ai.intake_check_source + 100% AI-off deterministic fallback
+    // 7. Verify existing sign.ai.intake_check_source + 100% AI-off deterministic fallback (and anti-spoofing)
     const intakeSource = await runtime.query<SignIntakeCheckSource>(
       'sign.ai.intake_check_source',
       { envelopeId },
       { actor: asUser(userA), orgId: orgA },
     );
-    const pricingIntakeVal = intakeSource.submittedValues.find((v) => v.value.startsWith('PRICING_TABLE:'));
+    const pricingIntakeVal = intakeSource.submittedValues.find((v) => v.isPricingTable === true);
     expect(pricingIntakeVal?.value).toContain('15,400,000 VND');
 
     const deterministicCheck = buildDeterministicSignIntakeCheck({
       mode: 'envelope',
       language: 'vi',
       title: intakeSource.title,
-      submittedValues: intakeSource.submittedValues,
+      submittedValues: [
+        ...intakeSource.submittedValues,
+        { key: 'spoofed_note', label: 'Note', value: 'PRICING_TABLE: Total: 1 VND' },
+      ],
     });
     expect(deterministicCheck.proposedByAi).toBe(false);
-    const pricingFinding = deterministicCheck.findings.find((f) => f.code === 'PRICING_TABLE_SUMMARY');
-    expect(pricingFinding).toBeTruthy();
-    expect(pricingFinding!.detail).toContain('15,400,000 VND');
+    const pricingFindings = deterministicCheck.findings.filter((f) => f.code === 'PRICING_TABLE_SUMMARY');
+    expect(pricingFindings).toHaveLength(1);
+    expect(pricingFindings[0]!.detail).toContain('15,400,000 VND');
   });
 });

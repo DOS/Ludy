@@ -83,7 +83,6 @@ import {
   isPricingTableFieldType,
   normalizeChoiceOptions,
   nudgeFieldBox,
-  parsePricingTableConfigOption,
   planDetectedTagsForTemplateRoles,
   planInitialAllPrecedingPages,
   resizeFieldBox,
@@ -178,7 +177,9 @@ function toTemplateFieldsSetPayload(fields: readonly DraftFieldPlacement[]) {
     options: isChoiceFieldType(f.fieldType)
       ? normalizeChoiceOptions(Array.isArray(f.options) ? f.options : null)
       : isPricingTableFieldType(f.fieldType)
-        ? (parsePricingTableConfigOption(f.options) ?? createDefaultPricingTableConfig())
+        ? f.options && !Array.isArray(f.options)
+          ? f.options
+          : createDefaultPricingTableConfig()
         : null,
     fieldKey: f.fieldKey?.trim() ? f.fieldKey.trim() : null,
     condition: f.condition ?? null,

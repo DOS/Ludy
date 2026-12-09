@@ -11,7 +11,7 @@ import {
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
-import { createDefaultPricingTableConfig, parsePricingTableConfigOption } from '../../lib/sign-fields.ts';
+import { createDefaultPricingTableConfig } from '../../lib/sign-fields.ts';
 
 export interface PricingTableConfigEditorProps {
   value: SignPricingTableConfig | string[] | null | undefined;
@@ -37,13 +37,27 @@ function makeUniqueItemId(prefix: string, existingIds: readonly string[]): strin
   return `${prefix}_${idx}`;
 }
 
+function readDraftPricingTableConfig(
+  value: SignPricingTableConfig | string[] | null | undefined,
+): SignPricingTableConfig {
+  if (value && !Array.isArray(value) && typeof value === 'object' && Array.isArray(value.packages)) {
+    return {
+      currency: 'VND',
+      vatRate: typeof value.vatRate === 'string' ? value.vatRate : '10',
+      packages: value.packages.length > 0 ? value.packages : createDefaultPricingTableConfig().packages,
+      addons: Array.isArray(value.addons) ? value.addons : [],
+    };
+  }
+  return createDefaultPricingTableConfig();
+}
+
 export function PricingTableConfigEditor({
   value,
   disabled = false,
   onChange,
 }: PricingTableConfigEditorProps) {
   const t = useTranslations('sign.pricingTable');
-  const config: SignPricingTableConfig = parsePricingTableConfigOption(value) ?? createDefaultPricingTableConfig();
+  const config: SignPricingTableConfig = readDraftPricingTableConfig(value);
 
   const updatePackage = (index: number, patch: Partial<SignPricingTablePackage>) => {
     const nextPackages = config.packages.map((pkg, idx) => (idx === index ? { ...pkg, ...patch } : pkg));
