@@ -137,4 +137,34 @@ suite('the notice of the Engage reads (#4069)', () => {
     const owner = await person('owner');
     await expect(h.runtime.execute('kernel.mcp.engage_reads_notify', { userId: owner }, { actor: h.person(owner, true), orgId: h.orgId })).rejects.toMatchObject({ status: 403 });
   });
+
+  it('races cleanly under two concurrent claims for the same person (#4232)', async () => {
+    // Two simultaneous kernel.mcp.engage_reads_notify calls over separate connections from workerPool:
+    // one caller claims all due grants atomically and writes the single notice, the other observes { sent: 0 }.
+    const racer = await person('admin');
+    const companyGrant = await grant(racer, OLD, 'company', ['ludy.read']);
+    const memberGrant = await grant(racer, OLD, 'member', ['ludy.read']);
+    const [first, second] = await Promise.all([
+      h.system<{ sent: number }>('kernel.mcp.engage_reads_notify', 'kernel.mcp.engage_reads_notify', { userId: racer }),
+      h.system<{ sent: number }>('kernel.mcp.engage_reads_notify', 'kernel.mcp.engage_reads_notify', { userId: racer }),
+    ]);
+    expect([first.sent, second.sent].sort((a, b) => a - b)).toEqual([0, 1]);
+    const got = await notices(racer);
+    expect(got).toHaveLength(1);
+    expect(got[0]?.detail).toEqual({ grants: 'both' });
+    expect(got[0]?.dedupe_key).toBe('mcp_engage_reads');
+    expect(await stamp(companyGrant)).not.toBeNull();
+    expect(await stamp(memberGrant)).not.toBeNull();
+
+    // Two concurrent worker sweep passes for the same person also settle cleanly with one notice and stamped grant.
+    const swept = await person('owner');
+    const sweptGrant = await grant(swept, OLD, 'company', ['ludy.read']);
+    const [passA, passB] = await Promise.all([pass(), pass()]);
+    expect(passA + passB).toBeGreaterThanOrEqual(1);
+    const sweptNotices = await notices(swept);
+    expect(sweptNotices).toHaveLength(1);
+    expect(sweptNotices[0]?.detail).toEqual({ grants: 'company' });
+    expect(sweptNotices[0]?.dedupe_key).toBe('mcp_engage_reads');
+    expect(await stamp(sweptGrant)).not.toBeNull();
+  });
 });
