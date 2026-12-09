@@ -342,6 +342,11 @@ export function NoteVyPanel({
     },
   });
 
+  const uncheckedItems = useMemo(
+    () => (note.deletedAt === null ? extractUncheckedChecklistItems(note.body) : []),
+    [note.body, note.deletedAt],
+  );
+
   if (note.deletedAt !== null) return null;
 
   const hasContent = note.body.trim().length > 0 || note.title.trim().length > 0;
@@ -368,7 +373,6 @@ export function NoteVyPanel({
   const summaryStale = visibleSummary ? visibleSummary.stale || visibleSummary.noteRevision !== note.revision : false;
   const todosStale = visibleTodos ? visibleTodos.stale || visibleTodos.noteRevision !== note.revision : false;
   const isMeetingNote = typeof note.sourceMeetingId === 'string' && note.sourceMeetingId !== '';
-  const uncheckedItems = useMemo(() => extractUncheckedChecklistItems(note.body), [note.body]);
   const showMeetingFollowUp = isMeetingNote || uncheckedItems.length > 0;
 
   return (
@@ -522,14 +526,26 @@ function NoteMeetingFollowUpSection({
       const timeZone = browserTimeZone();
       let created = 0;
       const doneKeys: string[] = [];
-      for (const title of items) {
-        await api.notes.todos.create({
-          title,
-          timeZone,
-          sourceNoteId: note.id,
-        });
-        created += 1;
-        doneKeys.push(title.toLowerCase());
+      try {
+        for (const title of items) {
+          await api.notes.todos.create({
+            title,
+            timeZone,
+            sourceNoteId: note.id,
+          });
+          created += 1;
+          doneKeys.push(title.toLowerCase());
+        }
+      } catch (err) {
+        if (doneKeys.length > 0) {
+          setDeselected((prev) => {
+            const next = new Set(prev);
+            for (const key of doneKeys) next.add(key);
+            return next;
+          });
+          void queryClient.invalidateQueries({ queryKey: orpc.notes.todos.key() });
+        }
+        throw err;
       }
       return { created, doneKeys };
     },
@@ -548,10 +564,12 @@ function NoteMeetingFollowUpSection({
   });
 
   const handleCopyRecap = async () => {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      toast(t('meetingFollowup.copyRecapError'), 'error');
+      return;
+    }
     try {
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(recapValue);
-      }
+      await navigator.clipboard.writeText(recapValue);
       setCopiedRecap(true);
       toast(t('meetingFollowup.copiedRecapToast'), 'success');
     } catch {

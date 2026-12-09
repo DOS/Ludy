@@ -346,7 +346,14 @@ function Editor({
     return (openLinkedTodos.data ?? []).filter((item) => item.sourceMeetingId === note.sourceMeetingId).length;
   }, [openLinkedTodos.data, note.sourceMeetingId]);
   const expectedMeetingBodies = useMemo(() => {
-    if (note.sourceKind !== 'summary' || !sourceMeetingQuery.data || !sourceMeetingResultsQuery.data) return null;
+    if (
+      note.sourceKind !== 'summary' ||
+      !sourceMeetingQuery.data ||
+      !sourceMeetingResultsQuery.data ||
+      sourceMeetingChaptersQuery.isPending
+    ) {
+      return null;
+    }
     const res = sourceMeetingResultsQuery.data;
     const published =
       res.published && (res.published.summary.trim() !== '' || res.published.decisions.some((d) => d.trim() !== ''))
@@ -383,7 +390,13 @@ function Editor({
       withHeldAt: withHeldAt?.body ?? '',
       withoutHeldAt: withoutHeldAt?.body ?? '',
     };
-  }, [note.sourceKind, sourceMeetingQuery.data, sourceMeetingResultsQuery.data, sourceMeetingChaptersQuery.data]);
+  }, [
+    note.sourceKind,
+    sourceMeetingQuery.data,
+    sourceMeetingResultsQuery.data,
+    sourceMeetingChaptersQuery.data,
+    sourceMeetingChaptersQuery.isPending,
+  ]);
   const meetingNoteStale = useMemo(() => {
     if (!expectedMeetingBodies || expectedMeetingBodies.withHeldAt === '') return false;
     const currentBody = editable ? values.body : note.body;
