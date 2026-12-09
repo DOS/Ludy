@@ -4,11 +4,12 @@
 // Liquidation Minutes, Freelancer Contract), offline A4 PDF generation when AI is off, Vy 1-sentence brief pre-fill
 // with deterministic org/CRM fallback, and optional metered Vy clause proposals shown under tainted 'De xuat' badges.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   SIGN_CONTRACT_CURRENCIES,
   SIGN_STARTER_TEMPLATE_KINDS,
+  type SignClauseSnippetRecord,
   type SignContractCurrency,
   type SignContractDraftVariables,
   type SignDrafterPrefillFromBriefResult,
@@ -23,7 +24,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AiMeter } from '../ai-meter.tsx';
 import { ErrorText } from '../ui.tsx';
-import { errorMessage, orpc } from '../../lib/api.ts';
+import { errorMessage, getCurrentOrg, orpc, queryClient } from '../../lib/api.ts';
 import { AiActionButton } from '../ai-action-button.tsx';
 import { signApi, uploadSignPdf } from '../../lib/sign-api.ts';
 import {
@@ -52,6 +53,8 @@ export interface ContractDrafterDialogProps {
   onOpenChange: (open: boolean) => void;
   initialKind?: SignStarterTemplateKind | undefined;
   defaultPartyAName?: string | undefined;
+  orgSlug?: string | undefined;
+  hasWriterRole?: boolean | undefined;
   crmContacts?: readonly ContractDrafterCrmContactOption[] | undefined;
   onEnvelopeCreated?: ((envelopeId: string) => void) | undefined;
   onTemplateCreated?: ((templateId: string) => void) | undefined;
@@ -85,11 +88,14 @@ export function ContractDrafterDialog({
   onOpenChange,
   initialKind,
   defaultPartyAName = '',
+  orgSlug,
+  hasWriterRole = true,
   crmContacts: crmContactsProp,
   onEnvelopeCreated,
   onTemplateCreated,
 }: ContractDrafterDialogProps) {
   const t = useTranslations('sign.drafter');
+  const tClause = useTranslations('sign.clauseLibrary');
   const common = useTranslations('common');
   const locale = useLocale();
 
@@ -178,6 +184,77 @@ export function ContractDrafterDialog({
   );
   const crmContacts: readonly ContractDrafterCrmContactOption[] =
     crmContactsProp ?? (crmContactsQuery.data?.items ?? []);
+
+  const effectiveOrgSlug = orgSlug ?? getCurrentOrg() ?? '';
+  const clauseSnippetsQuery = useQuery({
+    queryKey: ['sign', 'clause-snippets', 'drafter-picker', effectiveOrgSlug],
+    queryFn: () => signApi.listClauseSnippets({}),
+    enabled: open,
+    staleTime: 30_000,
+  });
+
+  const canWriteClauseLibrary = hasWriterRole && (clauseSnippetsQuery.data?.canManage ?? true);
+  const sortedClauseSnippets = useMemo(() => {
+    const items = clauseSnippetsQuery.data?.items ?? [];
+    return [...items].sort((a, b) => {
+      const aMatch = a.templateKinds.includes(templateKind) ? 1 : 0;
+      const bMatch = b.templateKinds.includes(templateKind) ? 1 : 0;
+      return bMatch - aMatch;
+    });
+  }, [clauseSnippetsQuery.data?.items, templateKind]);
+
+  const seedClauseLibraryMutation = useMutation({
+    mutationFn: () => signApi.seedDefaultClauseSnippets(),
+    onSuccess: async (res) => {
+      await queryClient.invalidateQueries({ queryKey: ['sign', 'clause-snippets'] });
+      if (res.insertedCount > 0) {
+        toast(tClause('seededToast', { count: String(res.insertedCount) }));
+      } else {
+        toast(tClause('seededAlreadyToast'));
+      }
+    },
+    onError: (err) => setFormError(errorMessage(err)),
+  });
+
+  const [savingClauseLocalId, setSavingClauseLocalId] = useState<string | null>(null);
+  const saveClauseToLibraryMutation = useMutation({
+    mutationFn: async (clause: EditableClauseDraft) => {
+      setSavingClauseLocalId(clause.localId);
+      return signApi.upsertClauseSnippet({
+        title: clause.heading.trim(),
+        category: 'custom',
+        body: clause.body.trim(),
+        templateKinds: [templateKind],
+      });
+    },
+    onSuccess: async () => {
+      setSavingClauseLocalId(null);
+      await queryClient.invalidateQueries({ queryKey: ['sign', 'clause-snippets'] });
+      toast(tClause('savedToLibraryToast'));
+    },
+    onError: (err) => {
+      setSavingClauseLocalId(null);
+      setFormError(errorMessage(err));
+    },
+  });
+
+  const insertClauseFromLibrary = (snippet: SignClauseSnippetRecord) => {
+    if (customClauses.length >= 15) {
+      setFormError(tClause('pickerMaxClausesReached'));
+      return;
+    }
+    setFormError(null);
+    setCustomClauses((prev) => [
+      ...prev,
+      {
+        localId: `library-clause-${snippet.id}-${Date.now()}`,
+        heading: snippet.title,
+        body: snippet.body,
+        proposedByAi: false,
+      },
+    ]);
+    toast(tClause('pickerInsertedToast'));
+  };
 
   const clearSuggestedKey = (key: string) => {
     setAiSuggestedKeys((prev) => {
@@ -753,6 +830,50 @@ export function ContractDrafterDialog({
             ) : null}
           </div>
 
+          <div
+            className="space-y-2 rounded-md border bg-muted/20 p-3"
+            data-testid="drafter-clause-library-picker"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-foreground">{tClause('pickerTitle')}</span>
+              {sortedClauseSnippets.length === 0 && canWriteClauseLibrary ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  loading={seedClauseLibraryMutation.isPending}
+                  onClick={() => seedClauseLibraryMutation.mutate()}
+                  data-testid="drafter-clause-library-seed-btn"
+                >
+                  {seedClauseLibraryMutation.isPending
+                    ? tClause('seedingDefaultsButton')
+                    : tClause('seedDefaultsButton')}
+                </Button>
+              ) : null}
+            </div>
+            {sortedClauseSnippets.length === 0 ? (
+              <p className="text-muted-foreground">{tClause('pickerEmpty')}</p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {sortedClauseSnippets.slice(0, 12).map((snippet) => (
+                  <Button
+                    key={snippet.id}
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="max-md:min-h-11 h-auto py-1 text-left"
+                    disabled={customClauses.length >= 15}
+                    onClick={() => insertClauseFromLibrary(snippet)}
+                    data-testid={`drafter-clause-library-insert-${snippet.id}`}
+                  >
+                    + {snippet.title}
+                  </Button>
+                ))}
+              </div>
+            )}
+          </div>
+
           <div className="space-y-2 border-t pt-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold text-foreground">{t('customClausesHeading')}</span>
@@ -780,20 +901,36 @@ export function ContractDrafterDialog({
                 className="space-y-2 rounded-md border bg-card p-2.5"
                 data-testid={`drafter-clause-item-${idx}`}
               >
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <span className="font-medium text-foreground">#{idx + 1}</span>
                     {clause.proposedByAi ? <Badge variant="secondary">{t('proposalBadge')}</Badge> : null}
                   </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="min-h-11 text-destructive"
-                    onClick={() => setCustomClauses((prev) => prev.filter((it) => it.localId !== clause.localId))}
-                  >
-                    {t('removeClauseButton')}
-                  </Button>
+                  <div className="flex items-center gap-1.5">
+                    {canWriteClauseLibrary ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="max-md:min-h-11"
+                        disabled={!clause.heading.trim() || !clause.body.trim() || saveClauseToLibraryMutation.isPending}
+                        loading={saveClauseToLibraryMutation.isPending && savingClauseLocalId === clause.localId}
+                        onClick={() => saveClauseToLibraryMutation.mutate(clause)}
+                        data-testid={`drafter-save-clause-to-library-${idx}`}
+                      >
+                        {tClause('saveToLibraryButton')}
+                      </Button>
+                    ) : null}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="min-h-11 text-destructive"
+                      onClick={() => setCustomClauses((prev) => prev.filter((it) => it.localId !== clause.localId))}
+                    >
+                      {t('removeClauseButton')}
+                    </Button>
+                  </div>
                 </div>
                 <div className="space-y-1">
                   <Label htmlFor={`drafter-clause-heading-${idx}`}>{t('clauseHeadingLabel')}</Label>

@@ -409,6 +409,17 @@ export {
   signFolderRename,
 } from './folders.ts';
 export {
+  DEFAULT_VIETNAM_SME_CLAUSE_SNIPPETS,
+  normalizeClauseSnippetBody,
+  normalizeClauseSnippetTitle,
+  signClauseSnippetCommands,
+  signClauseSnippetDelete,
+  signClauseSnippetList,
+  signClauseSnippetQueries,
+  signClauseSnippetSeedDefaults,
+  signClauseSnippetUpsert,
+} from './clause-snippets.ts';
+export {
   DEFAULT_SIGN_REMINDER_SETTINGS,
   envelopeCadenceColumnsOf,
   envelopeExtendExpiry,

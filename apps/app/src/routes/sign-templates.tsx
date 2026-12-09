@@ -20,6 +20,7 @@ import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { AiActionButton } from '../components/ai-action-button.tsx';
+import { ClauseLibraryPanel } from '../components/sign/clause-library-panel.tsx';
 import { ContractDrafterDialog } from '../components/sign/contract-drafter-dialog.tsx';
 import {
   SignQuoteTableEditor,
@@ -1615,6 +1616,8 @@ export function SignTemplatesPage() {
     setInstOpen(false);
     setInstCompleted(null);
     setInstError(null);
+    setDrafterOpen(false);
+    setDrafterInitialKind(undefined);
   }, [slug, draftTracker]);
 
   const listQuery = useQuery({
@@ -3810,6 +3813,8 @@ export function SignTemplatesPage() {
         </div>
       ) : null}
 
+      <ClauseLibraryPanel orgSlug={slug} canWrite={canWriteSign} />
+
       <Dialog
         open={createOpen}
         onOpenChange={(next) => {
@@ -3979,6 +3984,8 @@ export function SignTemplatesPage() {
           }}
           initialKind={drafterInitialKind}
           defaultPartyAName={defaultPartyAName}
+          orgSlug={slug}
+          hasWriterRole={canWriteSign}
           onEnvelopeCreated={async (envelopeId) => {
             await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
             if (slug) {
