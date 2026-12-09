@@ -776,8 +776,18 @@ suite('conversation retention security guards on PostgreSQL (#2355)', () => {
         legacyPrefixedId,
       ]),
     );
+    const hasAccountScope =
+      (
+        await withAdmin((c) =>
+          c.query<{ ok: boolean }>(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = 'ludy_kernel.conversation_identity'::regclass AND attname = 'account_scope' AND NOT attisdropped) AS ok",
+          ),
+        )
+      ).rows[0]?.ok === true;
     await runAsSystem(
-      "INSERT INTO ludy_kernel.conversation_identity (org_id, provider, external_user_id, display_name) VALUES ($1, 'sandbox', 'erased:legacy-contact', 'Khách cũ mới') ON CONFLICT (org_id, provider, external_user_id) DO UPDATE SET display_name = excluded.display_name",
+      hasAccountScope
+        ? "INSERT INTO ludy_kernel.conversation_identity (org_id, provider, account_scope, external_user_id, display_name) VALUES ($1, 'sandbox', '', 'erased:legacy-contact', 'Khách cũ mới') ON CONFLICT (org_id, provider, account_scope, external_user_id) DO UPDATE SET display_name = excluded.display_name"
+        : "INSERT INTO ludy_kernel.conversation_identity (org_id, provider, external_user_id, display_name) VALUES ($1, 'sandbox', 'erased:legacy-contact', 'Khách cũ mới') ON CONFLICT (org_id, provider, external_user_id) DO UPDATE SET display_name = excluded.display_name",
       [o.orgId],
     );
     const legacyHash = (
