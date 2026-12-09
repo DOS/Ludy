@@ -44,10 +44,13 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
 import { bankByCode, checkLaborContractTerms, deriveFixedTermEndDateIso, type LaborContractFinding } from '@ludy/l10n-vn';
 import { BankSelect } from '../components/bank-select.tsx';
@@ -86,7 +89,7 @@ import { HrTeamDirectoryWorkspace, HrTeammateOverlapAlert } from '../components/
 import { signEnvelopePollMs, useSignAppEnabled } from '../components/quote-sign-handoff.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { DateInput, datesBlockSave, hasInvalidDate } from '../components/date-input.tsx';
-import { DataTable, Empty, ErrorText, fieldControl, FieldError, focusFirstInvalid, LoadError, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, fieldControl, FieldError, focusFirstInvalid, LoadError, PageCanvas, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { useListPeekNav } from '../lib/list-peek-nav.ts';
@@ -781,11 +784,10 @@ export function DepartmentsSection({
           <p className="text-xs text-subtle-foreground">{t('departments.subtitle')}</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <label className="flex items-center gap-1 text-xs text-subtle-foreground max-md:min-h-11">
-            <input
-              type="checkbox"
+          <label className="flex min-h-11 cursor-pointer items-center gap-1.5 text-xs text-subtle-foreground">
+            <Checkbox
               checked={showArchived}
-              onChange={(e) => onShowArchivedChange(e.target.checked)}
+              onCheckedChange={(checked) => onShowArchivedChange(Boolean(checked))}
               data-testid="hr-departments-show-archived"
             />
             {t('departments.showArchived')}
@@ -1195,8 +1197,8 @@ function ClearStoredCheckbox({
   testId?: string;
 }) {
   return (
-    <label className="flex items-center gap-1.5 text-xs text-subtle-foreground max-md:min-h-11">
-      <input type="checkbox" checked={checked} onChange={(ev) => onChange(ev.target.checked)} data-testid={testId} />
+    <label className="flex min-h-11 cursor-pointer items-center gap-1.5 text-xs text-subtle-foreground">
+      <Checkbox checked={checked} onCheckedChange={(v) => onChange(Boolean(v))} data-testid={testId} />
       {label}
     </label>
   );
@@ -1762,12 +1764,11 @@ export function AddForm({
             />
             <FieldError id={`${id}-insurance`}>{fields.of('insuranceNumber')}</FieldError>
           </div>
-          <label className="flex items-center gap-2 text-sm max-md:min-h-11 sm:col-span-2">
-            <input
-              type="checkbox"
+          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm sm:col-span-2">
+            <Checkbox
               checked={isForeign}
-              onChange={(e) => {
-                const next = e.target.checked;
+              onCheckedChange={(checked) => {
+                const next = Boolean(checked);
                 setIsForeign(next);
                 if (!next) fields.edit('workPermitNumber');
               }}
@@ -1777,12 +1778,11 @@ export function AddForm({
           </label>
           {isForeign && (
             <div className="grid gap-3 rounded-md border p-3 sm:col-span-2 sm:grid-cols-2" data-testid="hr-add-foreign-section">
-              <label className="flex items-center gap-2 text-sm max-md:min-h-11 sm:col-span-2">
-                <input
-                  type="checkbox"
+              <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm sm:col-span-2">
+                <Checkbox
                   checked={workPermitExempt}
-                  onChange={(e) => {
-                    setWorkPermitExempt(e.target.checked);
+                  onCheckedChange={(checked) => {
+                    setWorkPermitExempt(Boolean(checked));
                     fields.edit('workPermitNumber');
                   }}
                   data-testid="hr-add-work-permit-exempt"
@@ -2117,8 +2117,8 @@ export function Detail({
       )}
 
       {active && (
-        <label className="mt-3 flex items-center gap-2 text-sm max-md:min-h-11" data-testid="hr-employee-authorized">
-          <input type="checkbox" checked={e.finalizationAuthorizedYears.includes(year)} disabled={authorize.isPending} onChange={(ev) => authorize.mutate(ev.target.checked)} />
+        <label className="mt-3 flex min-h-11 cursor-pointer items-center gap-2 text-sm" data-testid="hr-employee-authorized">
+          <Checkbox checked={e.finalizationAuthorizedYears.includes(year)} disabled={authorize.isPending} onCheckedChange={(checked) => authorize.mutate(Boolean(checked))} />
           {t('authorizedYear', { year: String(year) })}
         </label>
       )}
@@ -2935,10 +2935,13 @@ function matchesFocusFilter(row: HrEmployeeSummary, focus: HrEmployeesFocus): bo
   );
 }
 
-export function HrEmployeesPage() {
+export type HrEmployeesTab = 'directory' | 'records' | 'approvals' | 'settings';
+
+export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrEmployeesTab } = {}) {
   const t = useTranslations('hrEmployees');
   const f = useFormat();
   const signEnabled = useSignAppEnabled();
+  const [activeTab, setActiveTab] = useState<HrEmployeesTab>(initialTab);
   const org = useQuery(orpc.org.get.queryOptions());
   const owner = org.data?.role === 'owner';
   const manager = owner || org.data?.role === 'admin';
@@ -2977,17 +2980,34 @@ export function HrEmployeesPage() {
   const openRenewal = (employeeId: string, mode?: HrContractRenewalMode) => {
     setRenewalTarget(mode ? { employeeId, mode } : { employeeId });
   };
+  const activeEmployeeCount = allRows.filter((r) => r.status === 'active').length;
   return (
-    <>
+    <PageCanvas>
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
+        info={t('subtitleInfo')}
         actions={
           <div className="flex flex-wrap gap-2">
-            <Button variant="outline" disabled={bulkOpen} onClick={() => setBulkOpen(true)} data-testid="hr-employee-bulk">
+            <Button
+              variant="outline"
+              disabled={bulkOpen}
+              onClick={() => {
+                setActiveTab('directory');
+                setBulkOpen(true);
+              }}
+              data-testid="hr-employee-bulk"
+            >
               {t('bulkButton')}
             </Button>
-            <Button disabled={adding} onClick={() => setAdding(true)} data-testid="hr-employee-new">
+            <Button
+              disabled={adding}
+              onClick={() => {
+                setActiveTab('directory');
+                setAdding(true);
+              }}
+              data-testid="hr-employee-new"
+            >
               {t('new')}
             </Button>
           </div>
@@ -2997,176 +3017,247 @@ export function HrEmployeesPage() {
       {manager && (entitiesQuery.isError || entitiesQuery.error) && (
         <LoadError error={entitiesQuery.error} refetch={entitiesQuery.refetch} isFetching={entitiesQuery.isFetching} />
       )}
-      {bulkOpen && (
-        <HrEmployeeBulkModal
-          entities={entities}
-          onClose={() => setBulkOpen(false)}
-          onImported={() => refresh()}
-        />
-      )}
-      {manager && (
-        <HrActionFeedPanel
-          entities={entities}
-          onFocusSelect={(focus) => setFocusFilter(focus)}
-        />
-      )}
-      <DepartmentsSection
-        departments={departments}
-        entities={entities}
-        members={members}
-        showArchived={showArchivedDepartments}
-        onShowArchivedChange={(next) => {
-          setShowArchivedDepartments(next);
-          if (!next && departmentFilter !== '' && !activeDepartments.some((d) => d.id === departmentFilter)) {
-            setDepartmentFilter('');
-          }
-        }}
-        loading={deptList.isPending}
-        error={deptList.error}
-      />
-      {adding && <AddForm departments={activeDepartments} entities={entities} onClose={() => setAdding(false)} />}
-      {open && (
-        <Detail
-          key={open}
-          employeeId={open}
-          owner={owner}
-          departments={activeDepartments}
-          entities={entities}
-          members={members}
-          orgName={org.data?.name ?? null}
-          orgTaxCode={org.data?.taxCode ?? null}
-          orgAddress={org.data?.address ?? null}
-          onOpenRenewal={openRenewal}
-          onClose={() => setOpen(null)}
-        />
-      )}
-      {(focusFilter !== '' || lifecycleCount > 0) && (
-        <div
-          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 px-3 py-2 text-xs"
-          data-testid="hr-employees-focus-banner"
-        >
-          <span className="text-foreground">
-            {focusFilter === 'probation'
-              ? t('renewal.focusProbationActive')
-              : focusFilter === 'expiring'
-                ? t('renewal.focusExpiringActive')
-                : t('renewal.lifecycleAlertBanner', { count: String(lifecycleCount) })}
-          </span>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              size="xs"
-              variant={focusFilter === 'probation' ? 'default' : 'outline'}
-              className="max-md:min-h-11"
-              onClick={() => setFocusFilter((cur) => (cur === 'probation' ? '' : 'probation'))}
-              data-testid="hr-employees-filter-probation"
+
+      <StatStrip columns={4} data-testid="hr-employees-stat-strip">
+        <StatCard label={t('title')} value={f.number(activeEmployeeCount)} />
+        <StatCard label={t('departments.title')} value={f.number(activeDepartments.length)} />
+        <StatCard label={t('renewal.filterExpiringBtn')} value={f.number(lifecycleCount)} />
+        <StatCard label={t('tabs.directory')} value={f.number(rows.length)} />
+      </StatStrip>
+
+      <Tabs
+        value={activeTab}
+        onValueChange={(next) => setActiveTab(next as HrEmployeesTab)}
+        className="space-y-6"
+        data-testid="hr-employees-tabs"
+      >
+        <TabsList variant="line" className="w-full justify-start overflow-x-auto border-b border-border pb-1 print:hidden" aria-label={t('tabs.label')}>
+          <TabsTrigger value="directory" className="flex-none px-3" data-testid="hr-employees-tab-directory">
+            {t('tabs.directory')}
+          </TabsTrigger>
+          {manager && (
+            <TabsTrigger value="records" className="flex-none px-3" data-testid="hr-employees-tab-records">
+              {t('tabs.records')}
+            </TabsTrigger>
+          )}
+          {manager && (
+            <TabsTrigger value="approvals" className="flex-none px-3" data-testid="hr-employees-tab-approvals">
+              {t('tabs.approvals')}
+            </TabsTrigger>
+          )}
+          <TabsTrigger value="settings" className="flex-none px-3" data-testid="hr-employees-tab-settings">
+            {t('tabs.settings')}
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="directory" className="space-y-6">
+          {bulkOpen && (
+            <HrEmployeeBulkModal
+              entities={entities}
+              onClose={() => setBulkOpen(false)}
+              onImported={() => refresh()}
+            />
+          )}
+          {manager && (
+            <HrActionFeedPanel
+              entities={entities}
+              onFocusSelect={(focus) => setFocusFilter(focus)}
+            />
+          )}
+          {adding && <AddForm departments={activeDepartments} entities={entities} onClose={() => setAdding(false)} />}
+          {open && (
+            <Detail
+              key={open}
+              employeeId={open}
+              owner={owner}
+              departments={activeDepartments}
+              entities={entities}
+              members={members}
+              orgName={org.data?.name ?? null}
+              orgTaxCode={org.data?.taxCode ?? null}
+              orgAddress={org.data?.address ?? null}
+              onOpenRenewal={openRenewal}
+              onClose={() => setOpen(null)}
+            />
+          )}
+          {(focusFilter !== '' || lifecycleCount > 0) && (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 px-3 py-2 text-xs"
+              data-testid="hr-employees-focus-banner"
             >
-              {t('renewal.filterProbationBtn')}
-            </Button>
-            <Button
-              type="button"
-              size="xs"
-              variant={focusFilter === 'expiring' ? 'default' : 'outline'}
-              className="max-md:min-h-11"
-              onClick={() => setFocusFilter((cur) => (cur === 'expiring' ? '' : 'expiring'))}
-              data-testid="hr-employees-filter-expiring"
-            >
-              {t('renewal.filterExpiringBtn')}
-            </Button>
-            {focusFilter !== '' && (
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                className="max-md:min-h-11"
-                onClick={() => setFocusFilter('')}
-                data-testid="hr-employees-filter-clear"
+              <span className="text-foreground">
+                {focusFilter === 'probation'
+                  ? t('renewal.focusProbationActive')
+                  : focusFilter === 'expiring'
+                    ? t('renewal.focusExpiringActive')
+                    : t('renewal.lifecycleAlertBanner', { count: String(lifecycleCount) })}
+              </span>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={focusFilter === 'probation' ? 'default' : 'outline'}
+                  className="max-md:min-h-11"
+                  onClick={() => setFocusFilter((cur) => (cur === 'probation' ? '' : 'probation'))}
+                  data-testid="hr-employees-filter-probation"
+                >
+                  {t('renewal.filterProbationBtn')}
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={focusFilter === 'expiring' ? 'default' : 'outline'}
+                  className="max-md:min-h-11"
+                  onClick={() => setFocusFilter((cur) => (cur === 'expiring' ? '' : 'expiring'))}
+                  data-testid="hr-employees-filter-expiring"
+                >
+                  {t('renewal.filterExpiringBtn')}
+                </Button>
+                {focusFilter !== '' && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    className="max-md:min-h-11"
+                    onClick={() => setFocusFilter('')}
+                    data-testid="hr-employees-filter-clear"
+                  >
+                    {t('renewal.filterClearBtn')}
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Label htmlFor="hr-emp-dept-filter" className="text-xs text-subtle-foreground">
+                {t('departments.filterLabel')}
+              </Label>
+              <NativeSelect
+                id="hr-emp-dept-filter"
+                value={visibleDepartmentFilter}
+                onChange={(e) => setDepartmentFilter(e.target.value)}
+                data-testid="hr-employee-dept-filter"
               >
-                {t('renewal.filterClearBtn')}
-              </Button>
-            )}
+                <NativeSelectOption value="">{t('departments.allDepartments')}</NativeSelectOption>
+                {departments.map((d) => (
+                  <NativeSelectOption key={d.id} value={d.id}>
+                    {formatDepartmentFilterOptionLabel(d, entities, t('departments.archivedBadge'))}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+            <label className="flex min-h-11 cursor-pointer items-center gap-1.5 text-xs text-subtle-foreground">
+              <Checkbox checked={showEnded} onCheckedChange={(checked) => setShowEnded(Boolean(checked))} />
+              {t('showEnded')}
+            </label>
           </div>
-        </div>
-      )}
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Label htmlFor="hr-emp-dept-filter" className="text-xs text-subtle-foreground">
-            {t('departments.filterLabel')}
-          </Label>
-          <NativeSelect
-            id="hr-emp-dept-filter"
-            value={visibleDepartmentFilter}
-            onChange={(e) => setDepartmentFilter(e.target.value)}
-            data-testid="hr-employee-dept-filter"
-          >
-            <NativeSelectOption value="">{t('departments.allDepartments')}</NativeSelectOption>
-            {departments.map((d) => (
-              <NativeSelectOption key={d.id} value={d.id}>
-                {formatDepartmentFilterOptionLabel(d, entities, t('departments.archivedBadge'))}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-        </div>
-        <label className="flex items-center gap-1 text-xs text-subtle-foreground max-md:min-h-11">
-          <input type="checkbox" checked={showEnded} onChange={(e) => setShowEnded(e.target.checked)} />
-          {t('showEnded')}
-        </label>
-      </div>
-      {list.isPending ? (
-        <TableSkeleton columns={6} />
-      ) : list.error ? (
-        <LoadError error={list.error} refetch={list.refetch} isFetching={list.isFetching} />
-      ) : rows.length === 0 ? (
-        <Empty title={t('empty')} hint={t('emptyHint')} />
-      ) : (
-        <DataTable stacked head={[t('name'), t('departmentAndTitle'), t('contractType'), t('region'), t('baseWage'), '']} numeric={[4]}>
-          {rows.map((r) => {
-            const deptLabel = [r.departmentName, r.jobTitle].filter(Boolean).join(' - ');
-            const showQuickRenew = hasRenewalAlert(r);
-            const quickMode: HrContractRenewalMode = r.contractAlerts.some((a) => a.code === 'probation_ending_soon')
-              ? 'probation_conversion'
-              : 'contract_renewal';
-            return (
-              <TableRow key={r.id} data-testid="hr-employee-row">
-                <TableCell data-label={t('name')}>
-                  {r.displayName}
-                  {r.status === 'ended' && (
-                    <Badge className="ml-2" variant="secondary">
-                      {t('ended')}
-                    </Badge>
-                  )}
-                  <ContractAlertBadges alerts={r.contractAlerts} />
-                </TableCell>
-                <TableCell data-label={t('departmentAndTitle')} data-testid="hr-employee-dept-cell">
-                  {deptLabel || '-'}
-                </TableCell>
-                <TableCell data-label={t('contractType')}>{r.current ? t(`contracts.${r.current.contractType}`) : '-'}</TableCell>
-                <TableCell data-label={t('region')}>{r.current ? t('regionOption', { region: r.current.region }) : '-'}</TableCell>
-                <TableCell data-label={t('baseWage')} className={NUM}>{r.current ? formatPaySummary(t, f, r.current) : '-'}</TableCell>
-                <TableCell className="text-right">
-                  <div className="inline-flex flex-wrap items-center justify-end gap-1">
-                    {showQuickRenew && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="max-md:min-h-11"
-                        onClick={() => openRenewal(r.id, quickMode)}
-                        data-testid="hr-employee-quick-renew"
-                      >
-                        {t('renewal.quickBtn')}
-                      </Button>
-                    )}
-                    <Button variant="ghost" size="sm" onClick={() => setOpen(r.id)} data-testid="hr-employee-open">
-                      {t('open')}
-                    </Button>
-                  </div>
-                </TableCell>
-              </TableRow>
-            );
-          })}
-        </DataTable>
-      )}
+          {list.isPending ? (
+            <TableSkeleton columns={6} />
+          ) : list.error ? (
+            <LoadError error={list.error} refetch={list.refetch} isFetching={list.isFetching} />
+          ) : rows.length === 0 ? (
+            <Empty title={t('empty')} hint={t('emptyHint')} />
+          ) : (
+            <DataTable stacked head={[t('name'), t('departmentAndTitle'), t('contractType'), t('region'), t('baseWage'), '']} numeric={[4]}>
+              {rows.map((r) => {
+                const deptLabel = [r.departmentName, r.jobTitle].filter(Boolean).join(' - ');
+                const showQuickRenew = hasRenewalAlert(r);
+                const quickMode: HrContractRenewalMode = r.contractAlerts.some((a) => a.code === 'probation_ending_soon')
+                  ? 'probation_conversion'
+                  : 'contract_renewal';
+                return (
+                  <TableRow key={r.id} data-testid="hr-employee-row">
+                    <TableCell data-label={t('name')}>
+                      {r.displayName}
+                      {r.status === 'ended' && (
+                        <Badge className="ml-2" variant="secondary">
+                          {t('ended')}
+                        </Badge>
+                      )}
+                      <ContractAlertBadges alerts={r.contractAlerts} />
+                    </TableCell>
+                    <TableCell data-label={t('departmentAndTitle')} data-testid="hr-employee-dept-cell">
+                      {deptLabel || '-'}
+                    </TableCell>
+                    <TableCell data-label={t('contractType')}>{r.current ? t(`contracts.${r.current.contractType}`) : '-'}</TableCell>
+                    <TableCell data-label={t('region')}>{r.current ? t('regionOption', { region: r.current.region }) : '-'}</TableCell>
+                    <TableCell data-label={t('baseWage')} className={NUM}>{r.current ? formatPaySummary(t, f, r.current) : '-'}</TableCell>
+                    <TableCell className="text-right">
+                      <div className="inline-flex flex-wrap items-center justify-end gap-1">
+                        {showQuickRenew && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="max-md:min-h-11"
+                            onClick={() => openRenewal(r.id, quickMode)}
+                            data-testid="hr-employee-quick-renew"
+                          >
+                            {t('renewal.quickBtn')}
+                          </Button>
+                        )}
+                        <Button variant="ghost" size="sm" onClick={() => setOpen(r.id)} data-testid="hr-employee-open">
+                          {t('open')}
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </DataTable>
+          )}
+          {manager && <HrTeamDirectoryWorkspace mode="manager" entities={entities} />}
+        </TabsContent>
+
+        {manager && (
+          <TabsContent value="records" className="space-y-6">
+            <HrEmployeeDocumentsWorkspace employees={allRows} entities={entities} />
+            <HrCertificatesWorkspace employees={allRows} entities={entities} />
+            <HrAssetsLedgerPanel
+              onOpenEmployee={(id) => {
+                setOpen(id);
+                setActiveTab('directory');
+              }}
+            />
+            <HrRecognitionDisciplineWorkspace employees={allRows} entities={entities} />
+            <HrAppraisalCyclesPanel entities={entities} />
+            <HrOkrPanel mode="manager" />
+            <HrOneOnOnePanel mode="manager" />
+          </TabsContent>
+        )}
+
+        {manager && (
+          <TabsContent value="approvals" className="space-y-6">
+            <LeaveApprovalQueue />
+            <DependentRequestQueue />
+            <HrOnboardingReviewQueue />
+            <HrOvertimeReviewQueue />
+            <HrStage6bApprovalQueues entities={entities} />
+            <HrStage11cAdminQueues signEnabled={signEnabled} entities={entities} orgName={org.data?.name ?? null} />
+          </TabsContent>
+        )}
+
+        <TabsContent value="settings" className="space-y-6">
+          <DepartmentsSection
+            departments={departments}
+            entities={entities}
+            members={members}
+            showArchived={showArchivedDepartments}
+            onShowArchivedChange={(next) => {
+              setShowArchivedDepartments(next);
+              if (!next && departmentFilter !== '' && !activeDepartments.some((d) => d.id === departmentFilter)) {
+                setDepartmentFilter('');
+              }
+            }}
+            loading={deptList.isPending}
+            error={deptList.error}
+          />
+          {manager && <HrPulseAdminPanel departments={activeDepartments} />}
+          {manager && <HrChatSettingsPanel canManage={true} />}
+        </TabsContent>
+      </Tabs>
+
       {renewalTarget !== null && (
         <HrContractRenewalDrawer
           open={true}
@@ -3180,26 +3271,6 @@ export function HrEmployeesPage() {
           onClose={() => setRenewalTarget(null)}
         />
       )}
-      {manager && (
-        <>
-          <HrAssetsLedgerPanel onOpenEmployee={(id) => setOpen(id)} />
-          <HrCertificatesWorkspace employees={allRows} entities={entities} />
-          <HrEmployeeDocumentsWorkspace employees={allRows} entities={entities} />
-          <HrRecognitionDisciplineWorkspace employees={allRows} entities={entities} />
-          <HrAppraisalCyclesPanel entities={entities} />
-          <HrTeamDirectoryWorkspace mode="manager" entities={entities} />
-          <HrOkrPanel mode="manager" />
-          <HrOneOnOnePanel mode="manager" />
-          <HrPulseAdminPanel departments={activeDepartments} />
-          <LeaveApprovalQueue />
-          <DependentRequestQueue />
-          <HrOnboardingReviewQueue />
-          <HrOvertimeReviewQueue />
-          <HrStage6bApprovalQueues entities={entities} />
-          <HrStage11cAdminQueues signEnabled={signEnabled} entities={entities} orgName={org.data?.name ?? null} />
-          <HrChatSettingsPanel canManage={true} />
-        </>
-      )}
-    </>
+    </PageCanvas>
   );
 }

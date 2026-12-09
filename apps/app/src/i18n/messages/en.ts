@@ -2511,7 +2511,8 @@ export const en = {
   // The HR app's declaration lists (#2533): to print, save as a PDF or download as xlsx. Ludy files and signs nothing.
   hrDeclarations: {
     title: 'Declaration lists',
-    subtitle: 'Lists for you to declare from, to the social insurance agency and the tax authority yourself. Ludy does not file or sign for you. Only owners and admins see them; every time one is opened it is logged.',
+    subtitle: 'Export BHXH and PIT lists for self-filing.',
+    subtitleInfo: 'Lists for you to declare from, to the social insurance agency and the tax authority yourself. Ludy does not file or sign for you. Only owners and admins see them; every time one is opened it is logged.',
     kind: 'List',
     kinds: {
       d02lt: 'D02-LT: social insurance increases, decreases and changes (monthly)',
@@ -2752,7 +2753,8 @@ export const en = {
   },
   hrPayroll: {
     title: 'Payroll',
-    subtitle: 'The pay run of each month. Only owners and admins see it; every time this data is opened it is logged.',
+    subtitle: 'Run monthly pay, BHXH, PIT, and approvals.',
+    subtitleInfo: 'The pay run of each month. Only owners and admins see it; every time this data is opened it is logged.',
     tabs: {
       label: 'Payroll sections',
       payroll: 'Monthly payroll',
@@ -3639,7 +3641,8 @@ export const en = {
   // The HR app's staff list (#2530): the people payroll is run for. Short copy; the identity number and the account number are sealed under the person's own key.
   hrBankTemplates: {
     title: 'Salary file templates',
-    subtitle: 'Each bank has its own column layout. Save it once here and pick it the next time you export the salary file. Ludy only writes a file and never moves money.',
+    subtitle: 'Save each bank column layout once for salary exports.',
+    subtitleInfo: 'Each bank has its own column layout. Save it once here and pick it the next time you export the salary file. Ludy only writes a file and never moves money.',
     new: 'Add template',
     formTitle: 'Salary file template',
     newTitle: 'New template',
@@ -3699,7 +3702,8 @@ export const en = {
   },
   hrRecruiting: {
     title: 'Recruiting',
-    subtitle: 'Manage open roles, candidate stages, calendar interview slots without candidate PII in calendar titles, and 1-click hire into Employees.',
+    subtitle: 'Manage openings, candidates, interviews, and 1-click hires.',
+    subtitleInfo: 'Manage open roles, candidate stages, calendar interview slots without candidate PII in calendar titles, and 1-click hire into Employees.',
     newOpening: 'New opening',
     newCandidate: 'Add candidate',
     openingsTitle: 'Job openings',
@@ -4265,7 +4269,15 @@ export const en = {
   },
   hrEmployees: {
     title: 'Employees',
-    subtitle: 'The people you pay. Only owners and admins can see this, and every time it is opened is recorded.',
+    subtitle: 'Manage employee profiles, contracts, leave, and approvals.',
+    subtitleInfo: 'The people you pay. Only owners and admins can see this, and every time it is opened is recorded.',
+    tabs: {
+      label: 'People sections',
+      directory: 'Directory',
+      records: 'Records & Contracts',
+      approvals: 'Approvals',
+      settings: 'Settings & Policies',
+    },
     new: 'Add employee',
     newTitle: 'New employee',
     empty: 'No employees yet',
@@ -4277,7 +4289,7 @@ export const en = {
     save: 'Save',
     cancel: 'Cancel',
     edit: 'Edit details',
-    editHint: 'Fill in only what needs to change. The tax code and the insurance number are 10 or 12 digits. For a former employee only the birth date, the tax code and the insurance number can still be added.',
+    editHint: 'Fill in only what changes (tax code and BHXH are 10 or 12 digits). Former staff can only add birth date, tax code, and BHXH.',
     clearStored: 'Remove the stored value',
     birthDate: 'Date of birth',
     taxCode: 'Personal tax code',
@@ -5941,7 +5953,15 @@ export const en = {
   },
   hrMy: {
     title: 'My HR portal',
-    subtitle: 'Your employee profile, annual leave balance, leave requests, and approved payslips.',
+    subtitle: 'Your profile, attendance, annual leave, and payslips.',
+    subtitleInfo: 'Your employee profile, annual leave balance, leave requests, and approved payslips.',
+    tabs: {
+      label: 'Self-service sections',
+      overview: 'Overview',
+      attendance: 'Attendance & Leave',
+      pay: 'Pay & Tax',
+      profile: 'Profile & Requests',
+    },
     unlinkedTitle: 'Account not linked to an employee record',
     unlinkedHint: 'Ask an organization owner or admin to link your account in Employees before viewing annual leave and payslips.',
     profile: {
@@ -6832,7 +6852,8 @@ export const en = {
   },
   hrAttendance: {
     title: 'Attendance & monthly rollup',
-    subtitle: 'Manage the office QR stamp, review attendance anomalies, and roll monthly worked days/hours into a draft payroll run.',
+    subtitle: 'Office QR check-in, anomaly review, and payroll rollup.',
+    subtitleInfo: 'Manage the office QR stamp, review attendance anomalies, and roll monthly worked days/hours into a draft payroll run.',
     forbidden: 'Only organization owners and admins can access the HR attendance admin screen.',
     entityLabel: 'Legal entity',
     monthLabel: 'Month',

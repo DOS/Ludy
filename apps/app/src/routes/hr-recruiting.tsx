@@ -37,9 +37,11 @@ import { Alert } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { CvIntakePanel, EngageInvitePanel, FunnelAnalyticsSection } from '../components/hr-recruiting-stage5d.tsx';
@@ -74,7 +76,7 @@ export {
   ReturningApplicantHistoryPanel,
 };
 import { DateInput, datesBlockSave } from '../components/date-input.tsx';
-import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 
@@ -406,12 +408,10 @@ export function OpeningForm({
             htmlFor="hr-open-public-enabled"
             className="flex min-h-11 cursor-pointer items-center gap-2 text-xs font-medium text-foreground"
           >
-            <input
+            <Checkbox
               id="hr-open-public-enabled"
-              type="checkbox"
-              className="size-4 accent-primary"
               checked={publicEnabled}
-              onChange={(e) => setPublicEnabled(e.target.checked)}
+              onCheckedChange={(checked) => setPublicEnabled(Boolean(checked))}
               data-testid="hr-opening-public-enabled"
             />
             <span>{t('stage7f.publicEnabledLabel', { slug: orgSlug || 'doanh-nghiep' })}</span>
@@ -848,11 +848,10 @@ export function RecruitingBriefPanel({
           {t('ly.run')}
         </Button>
       </div>
-      <label className="mt-2 flex cursor-pointer items-center gap-2 text-xs text-subtle-foreground max-md:min-h-11" data-testid="hr-recruiting-ly-include-notes-label">
-        <input
-          type="checkbox"
+      <label className="mt-2 flex min-h-11 cursor-pointer items-center gap-2 text-xs text-subtle-foreground" data-testid="hr-recruiting-ly-include-notes-label">
+        <Checkbox
           checked={includeNotes}
-          onChange={(e) => setIncludeNotes(e.target.checked)}
+          onCheckedChange={(checked) => setIncludeNotes(Boolean(checked))}
           data-testid="hr-recruiting-ly-include-notes"
         />
         <span>{t('ly.includeNotes')}</span>
@@ -1417,8 +1416,11 @@ export function HireCandidatePanel({
         </p>
       )}
       {needsOverride && (
-        <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-subtle-foreground max-md:min-h-11">
-          <input type="checkbox" checked={draft.allowDirectHire} onChange={(e) => updateField('allowDirectHire', e.target.checked)} />
+        <label className="mt-3 flex min-h-11 cursor-pointer items-center gap-2 text-xs text-subtle-foreground">
+          <Checkbox
+            checked={draft.allowDirectHire}
+            onCheckedChange={(checked) => updateField('allowDirectHire', Boolean(checked))}
+          />
           {t('hire.allowDirect')}
         </label>
       )}
@@ -1733,11 +1735,16 @@ export function HrRecruitingContent() {
     (trustworthyTotal !== undefined && trustworthyTotal > CANDIDATE_PAGE_SIZE) ||
     (candidatesQuery.data?.pages.length ?? 0) > 1;
 
+  const openPositionsCount = openings.filter((o) => o.status === 'open').length;
+  const interviewCount = candidates.filter((c) => c.stage === 'interview').length;
+  const offerCount = candidates.filter((c) => c.stage === 'offer').length;
+
   return (
-    <>
+    <PageCanvas>
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
+        info={t('subtitleInfo')}
         actions={
           <>
             <Button variant="outline" className="max-md:min-h-11" disabled={addingOpening} onClick={() => setAddingOpening(true)} data-testid="hr-opening-new">
@@ -1819,6 +1826,13 @@ export function HrRecruitingContent() {
         <CandidateDetailPanel key={selectedCandidate.id} candidate={selectedCandidate} openings={openings} departments={departments} owner={owner} onClose={() => setOpenCandidateId(null)} />
       )}
 
+      <StatStrip columns={4} data-testid="hr-recruiting-stat-strip">
+        <StatCard label={t('openingsTitle')} value={f.number(openPositionsCount)} />
+        <StatCard label={t('candidatesTitle')} value={f.number(trustworthyTotal ?? candidates.length)} />
+        <StatCard label={t('stages.interview')} value={f.number(interviewCount)} />
+        <StatCard label={t('stages.offer')} value={f.number(offerCount)} />
+      </StatStrip>
+
       {isManager && <FunnelAnalyticsSection {...(selectedOpeningId ? { selectedOpeningId } : {})} />}
 
       {openings.some((o) => o.status === 'open' && o.publicEnabled) && (
@@ -1828,8 +1842,8 @@ export function HrRecruitingContent() {
       <section className="mb-6 min-w-0">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-medium text-foreground">{t('openingsTitle')}</h2>
-          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-subtle-foreground max-md:min-h-11">
-            <input type="checkbox" checked={showClosed} onChange={(e) => setShowClosed(e.target.checked)} />
+          <label className="flex min-h-11 cursor-pointer items-center gap-1.5 text-xs text-subtle-foreground">
+            <Checkbox checked={showClosed} onCheckedChange={(checked) => setShowClosed(Boolean(checked))} />
             {t('showClosedOpenings')}
           </label>
         </div>
@@ -2013,7 +2027,7 @@ export function HrRecruitingContent() {
           </>
         )}
       </section>
-    </>
+    </PageCanvas>
   );
 }
 

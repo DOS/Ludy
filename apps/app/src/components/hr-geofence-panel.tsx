@@ -8,6 +8,7 @@ import type { HrGeofenceEnforcementMode, HrWorkplaceGeofenceView } from '@ludy/k
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -318,20 +319,18 @@ export function HrGeofencePanel({
           </div>
 
           <div className="flex flex-wrap gap-4 pt-1">
-            <label className={`inline-flex items-center gap-2 text-xs cursor-pointer ${PHONE_TARGET}`}>
-              <input
-                type="checkbox"
+            <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-xs">
+              <Checkbox
                 checked={enabled}
-                onChange={(e) => setEnabled(e.target.checked)}
+                onCheckedChange={(checked) => setEnabled(Boolean(checked))}
                 data-testid="hr-attendance-geofence-enabled"
               />
               <span>{t('enabledLabel')}</span>
             </label>
-            <label className={`inline-flex items-center gap-2 text-xs cursor-pointer ${PHONE_TARGET}`}>
-              <input
-                type="checkbox"
+            <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-xs">
+              <Checkbox
                 checked={requireOnCheckout}
-                onChange={(e) => setRequireOnCheckout(e.target.checked)}
+                onCheckedChange={(checked) => setRequireOnCheckout(Boolean(checked))}
                 data-testid="hr-attendance-geofence-checkout"
               />
               <span>{t('requireCheckoutLabel')}</span>

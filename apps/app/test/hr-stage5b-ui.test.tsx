@@ -216,14 +216,14 @@ describe('HR Stage 5B UI & i18n (#4448)', () => {
 
     const obHtml = wrap(<HrSelfOnboardingCard />, 'vi');
     expect(obHtml).toContain('data-testid="hr-my-onboarding"');
-    expect(obHtml).toContain('<th scope="col"');
-    expect(obHtml).toContain('min-h-[44px]');
+    expect(obHtml).toMatch(/<th[^>]*scope="col"/);
+    expect(obHtml).toContain('min-h-11');
     expect(obHtml).toContain('data-testid="hr-my-onboarding-cancel"');
     expect(obHtml).toContain('data-testid="hr-my-ob-pending-notice"');
 
     const otHtml = wrap(<HrSelfOvertimeCard />, 'vi');
     expect(otHtml).toContain('data-testid="hr-my-overtime"');
-    expect(otHtml).toContain('<th scope="col"');
+    expect(otHtml).toMatch(/<th[^>]*scope="col"/);
     expect(otHtml).toContain('150%');
     expect(otHtml).toContain('data-testid="hr-my-ot-monthly-badge"');
     expect(otHtml).toContain('data-testid="hr-my-ot-daily-badge"');
@@ -554,7 +554,7 @@ describe('HR Stage 5B UI & i18n (#4448)', () => {
     const onHtml = wrap(<HrProbationPanel employeeId={EMP_ID} />, 'vi');
     expect(onHtml).toContain('data-testid="hr-probation-panel"');
     expect(onHtml).toContain(viMessages.hrEmployees.probation.projectsBadge);
-    expect(onHtml).toContain('<th scope="col"');
+    expect(onHtml).toMatch(/<th[^>]*scope="col"/);
     expect(onHtml).toContain('Xây dựng API chấm công');
     expect(onHtml).toContain('data-testid="hr-probation-draft-ai"');
     expect(onHtml).toContain('min-h-11');

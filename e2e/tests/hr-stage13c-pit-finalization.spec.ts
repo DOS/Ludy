@@ -93,6 +93,7 @@ test('Stage 13C: self-attestation on /hr/my, 08/UQ-QTT-TNCN PDF, checklist sync,
 
   await test.step('employee submits single-income attestation and downloads 08/UQ-QTT-TNCN PDF on /hr/my', async () => {
     await page.goto(`/o/${slug}/hr/my`);
+    await page.getByTestId('hr-my-tab-pay').click();
     const selfCard = page.getByTestId('hr-my-pit-authorization-card');
     await expect(selfCard).toBeVisible();
 

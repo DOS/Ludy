@@ -120,6 +120,7 @@ test('Stage 13A (#6740) 3-step SME appraisal flow completes end-to-end with AI o
 
     // 1. Owner creates and opens an appraisal cycle on /hr/employees.
     await page.goto(`/o/${slug}/hr/employees`);
+    await page.getByTestId('hr-employees-tab-records').click();
     const cyclesPanel = page.getByTestId('hr-appraisal-cycles-panel');
     await expect(cyclesPanel).toBeVisible();
     await page.getByTestId('hr-appraisal-cycle-new-btn').click();
@@ -156,6 +157,7 @@ test('Stage 13A (#6740) 3-step SME appraisal flow completes end-to-end with AI o
 
     // 3. Owner checks Ly AI-off gating & deterministic RPC fallback, submits Step 2, and finalizes Step 3.
     await page.reload();
+    await page.getByTestId('hr-employees-tab-records').click();
     await page.getByTestId(`hr-appraisal-manager-open-${participantId}`).click();
     const lyDraftBtn = page.getByTestId(`hr-appraisal-ly-draft-${participantId}`);
     await expect(lyDraftBtn).toHaveAttribute('aria-disabled', 'true');

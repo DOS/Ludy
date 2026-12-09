@@ -17,6 +17,7 @@ import { AiActionButton } from './ai-action-button.tsx';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText, TableSkeleton } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
@@ -328,32 +329,24 @@ export function HrProbationPanel({
               {t('completedTasksEmpty')}
             </p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[460px] border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b text-subtle-foreground">
-                    <th scope="col" className="py-2 pr-3 font-medium">
-                      {t('colTask')}
-                    </th>
-                    <th scope="col" className="py-2 pr-3 font-medium">
-                      {t('colProject')}
-                    </th>
-                    <th scope="col" className="py-2 font-medium">
-                      {t('colCompletedAt')}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {preview.completedTasks.map((task) => (
-                    <tr key={task.taskId} className="border-b last:border-b-0" data-testid="hr-probation-task-row">
-                      <td className="py-2 pr-3 font-medium text-foreground">{task.title}</td>
-                      <td className="py-2 pr-3 text-subtle-foreground">{task.projectName ?? '-'}</td>
-                      <td className="py-2 text-subtle-foreground">{f.dateTime(task.completedAt)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <Table className="min-w-[460px] text-xs">
+              <TableHeader>
+                <TableRow>
+                  <TableHead scope="col">{t('colTask')}</TableHead>
+                  <TableHead scope="col">{t('colProject')}</TableHead>
+                  <TableHead scope="col">{t('colCompletedAt')}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {preview.completedTasks.map((task) => (
+                  <TableRow key={task.taskId} data-testid="hr-probation-task-row">
+                    <TableCell className="whitespace-normal font-medium text-foreground">{task.title}</TableCell>
+                    <TableCell className="text-subtle-foreground">{task.projectName ?? '-'}</TableCell>
+                    <TableCell className="text-subtle-foreground tabular-nums">{f.dateTime(task.completedAt)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
           )}
 
           <div className="space-y-1 rounded-md border bg-muted/20 p-3 text-sm" data-testid="hr-probation-attendance">

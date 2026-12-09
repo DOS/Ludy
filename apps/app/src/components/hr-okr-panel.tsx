@@ -19,6 +19,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { AiActionButton } from './ai-action-button.tsx';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -785,12 +786,11 @@ export function HrOkrPanel({ mode }: { mode: 'manager' | 'self' }) {
                       ) : (
                         <div className="mt-1 max-h-40 space-y-1 overflow-y-auto rounded border border-border bg-background p-2">
                           {(projectTasksQ.data?.tasks ?? []).map((task) => (
-                            <label key={task.id} className="flex items-center gap-2 text-xs max-md:flex max-md:min-h-11">
-                              <input
-                                type="checkbox"
+                            <label key={task.id} className="flex cursor-pointer items-center gap-2 text-xs max-md:flex max-md:min-h-11">
+                              <Checkbox
                                 checked={krTaskIds.includes(task.id)}
                                 disabled={!krTaskIds.includes(task.id) && krTaskIds.length >= 50}
-                                onChange={() => toggleTaskSelection(task.id)}
+                                onCheckedChange={() => toggleTaskSelection(task.id)}
                               />
                               <span className={task.completed ? 'line-through text-muted-foreground' : 'text-foreground'}>
                                 {task.title}
@@ -905,11 +905,10 @@ export function HrOkrPanel({ mode }: { mode: 'manager' | 'self' }) {
                         >
                           <div className="text-xs font-medium text-foreground">{t('checkinTitle')}</div>
                           {kr.linkedProjectAccessible && (
-                            <label className="flex items-center gap-2 text-xs text-foreground max-md:flex max-md:min-h-11">
-                              <input
-                                type="checkbox"
+                            <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground max-md:flex max-md:min-h-11">
+                              <Checkbox
                                 checked={checkinSyncProjects}
-                                onChange={(e) => setCheckinSyncProjects(e.target.checked)}
+                                onCheckedChange={(checked) => setCheckinSyncProjects(Boolean(checked))}
                               />
                               <span>{t('syncCheckbox')}</span>
                             </label>

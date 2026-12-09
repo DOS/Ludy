@@ -9,6 +9,7 @@ import type { HrPayrollVietQrItem, HrPayrollVietQrList, HrPayrollVietQrStatus } 
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { StepUpPrompt } from './two-factor.tsx';
@@ -356,11 +357,10 @@ export function HrPayrollVietQrPanel({
                       )}
                     </div>
 
-                    <label className={`flex cursor-pointer items-center gap-2 border-t border-border pt-2.5 text-xs text-foreground ${PHONE_TARGET}`}>
-                      <input
-                        type="checkbox"
+                    <label className="flex min-h-11 cursor-pointer items-center gap-2 border-t border-border pt-2.5 text-xs text-foreground">
+                      <Checkbox
                         checked={paid}
-                        onChange={() => togglePaid(item.employeeId)}
+                        onCheckedChange={() => togglePaid(item.employeeId)}
                         data-testid={`hr-vietqr-paid-${item.employeeId}`}
                       />
                       <span>{t('markPaid')}</span>

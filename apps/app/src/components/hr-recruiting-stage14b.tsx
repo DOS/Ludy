@@ -10,6 +10,7 @@ import { Alert } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { ErrorText } from './ui.tsx';
 import { client, errorMessage } from '../lib/api.ts';
 
@@ -95,13 +96,11 @@ export function CandidateScreenPanel({
       </div>
 
       <label className="mt-2 flex min-h-11 cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-        <input
-          type="checkbox"
-          className="h-4 w-4"
+        <Checkbox
           checked={includeNotes}
-          onChange={(e) => {
+          onCheckedChange={(checked) => {
             requestSeqRef.current += 1;
-            setIncludeNotes(e.target.checked);
+            setIncludeNotes(Boolean(checked));
           }}
           data-testid="hr-candidate-screen-include-notes"
         />
