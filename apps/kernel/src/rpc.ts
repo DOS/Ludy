@@ -8122,6 +8122,31 @@ export function createRpcHandler(
         update: os.projects.labels.update.handler(projectsCommand('projects.label.update')),
         delete: os.projects.labels.delete.handler(projectsCommand('projects.label.delete')),
       },
+      comms: {
+        channels: {
+          list: os.projects.comms.channels.list.handler(projectsQuery('projects.comms.channel.list')),
+          create: os.projects.comms.channels.create.handler(projectsCommand('projects.comms.channel.create')),
+          update: os.projects.comms.channels.update.handler(projectsCommand('projects.comms.channel.update')),
+        },
+        threads: {
+          list: os.projects.comms.threads.list.handler(projectsQuery('projects.comms.thread.list')),
+          get: os.projects.comms.threads.get.handler(projectsQuery('projects.comms.thread.get')),
+          create: os.projects.comms.threads.create.handler(projectsCommand('projects.comms.thread.create')),
+          update: os.projects.comms.threads.update.handler(projectsCommand('projects.comms.thread.update')),
+          markRead: os.projects.comms.threads.markRead.handler(projectsCommand('projects.comms.thread.mark_read')),
+        },
+        messages: {
+          create: os.projects.comms.messages.create.handler(projectsCommand('projects.comms.message.create')),
+          update: os.projects.comms.messages.update.handler(projectsCommand('projects.comms.message.update')),
+          react: os.projects.comms.messages.react.handler(projectsCommand('projects.comms.message.react')),
+          convertToTask: os.projects.comms.messages.convertToTask.handler(
+            projectsCommand('projects.comms.message.convert_to_task'),
+          ),
+        },
+        inbox: {
+          list: os.projects.comms.inbox.list.handler(projectsQuery('projects.comms.inbox.list')),
+        },
+      },
       savedView: {
         list: os.projects.savedView.list.handler(projectsQuery('projects.saved_view.list')),
         save: os.projects.savedView.save.handler(projectsCommand('projects.saved_view.save')),

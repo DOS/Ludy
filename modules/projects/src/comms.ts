@@ -1,0 +1,1467 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Wave 15G Slice 1 (#7717, Refs #7715; docs/plan/projects-comms-wave15g.md):
+// Async Project Comms (Channels, Threads, Messages, Read Cursors & Cross-Project Inbox).
+import { sql } from 'kysely';
+import {
+  PROJECT_COMMS_CHANNELS_MAX,
+  PROJECT_COMMS_DEFAULT_CHANNEL_NAME,
+  PROJECT_COMMS_DEFAULT_CHANNEL_SLUG,
+  PROJECT_COMMS_REACTION_EMOJIS_MAX,
+  PROJECT_COMMS_THREAD_TITLE_MAX,
+  normalizeCommsChannelSlug,
+  tableWrite,
+  zProjectCommsChannelCreateInput,
+  zProjectCommsChannelListInput,
+  zProjectCommsChannelUpdateInput,
+  zProjectCommsInboxListInput,
+  zProjectCommsMessageConvertToTaskInput,
+  zProjectCommsMessageCreateInput,
+  zProjectCommsMessageReactInput,
+  zProjectCommsMessageUpdateInput,
+  zProjectCommsThreadCreateInput,
+  zProjectCommsThreadGetInput,
+  zProjectCommsThreadListInput,
+  zProjectCommsThreadMarkReadInput,
+  zProjectCommsThreadUpdateInput,
+  type ProjectCommsChannelItem,
+  type ProjectCommsChannelListResult,
+  type ProjectCommsChannelMutateResult,
+  type ProjectCommsInboxItem,
+  type ProjectCommsInboxListResult,
+  type ProjectCommsMessageConvertToTaskResult,
+  type ProjectCommsMessageCreateResult,
+  type ProjectCommsMessageItem,
+  type ProjectCommsMessageMutateResult,
+  type ProjectCommsThreadCreateResult,
+  type ProjectCommsThreadGetResult,
+  type ProjectCommsThreadItem,
+  type ProjectCommsThreadListResult,
+  type ProjectCommsThreadMarkReadResult,
+  type ProjectCommsThreadMutateResult,
+  type ProjectCommsThreadStatus,
+} from '@ludy/kernel-contract';
+import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
+import { loadProjectColumns, resolveTaskColumnId } from './columns.ts';
+import { allocateProjectTaskNumber } from './github.ts';
+import { projectsManifest } from './manifest.ts';
+import { READERS, WRITERS, assertNotArchived, loadProject, userOf, type Trx } from './shared.ts';
+
+const TABLES = projectsManifest.tables;
+const CHANNEL_LIST_MAX = 100;
+const PARTICIPANTS_NOTIFY_MAX = 100;
+
+interface ChannelRow {
+  id: string;
+  project_id: string;
+  slug: string;
+  name: string;
+  description: string;
+  is_default: boolean;
+  archived_at: Date | string | null;
+  created_by: string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+  thread_count?: number | string;
+  unread_count?: number | string;
+}
+
+interface ThreadRow {
+  id: string;
+  project_id: string;
+  channel_id: string;
+  channel_slug: string;
+  channel_name: string;
+  title: string;
+  status: ProjectCommsThreadStatus;
+  pinned: boolean;
+  linked_task_id: string | null;
+  created_by: string | null;
+  last_message_at: Date | string;
+  message_count: number;
+  unread_count: number | string;
+  muted: boolean;
+  archived_at: Date | string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+interface MessageRow {
+  id: string;
+  project_id: string;
+  thread_id: string;
+  author_user_id: string | null;
+  body: string;
+  mentions: unknown;
+  linked_task_id: string | null;
+  reactions: unknown;
+  edited_at: Date | string | null;
+  deleted_at: Date | string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+function iso(value: Date | string): string {
+  return new Date(value).toISOString();
+}
+
+function isoOrNull(value: Date | string | null | undefined): string | null {
+  return value === null || value === undefined ? null : new Date(value).toISOString();
+}
+
+function parseMentions(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((v): v is string => typeof v === 'string');
+}
+
+function parseReactions(raw: unknown): Record<string, string[]> {
+  const out = Object.create(null) as Record<string, string[]>;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return out;
+  for (const [emoji, users] of Object.entries(raw as Record<string, unknown>)) {
+    if (!Array.isArray(users)) continue;
+    const cleaned = users.filter((u): u is string => typeof u === 'string');
+    if (cleaned.length > 0) out[emoji] = cleaned;
+  }
+  return out;
+}
+
+function toChannelItem(row: ChannelRow): ProjectCommsChannelItem {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    slug: row.slug,
+    name: row.name,
+    description: row.description,
+    isDefault: row.is_default,
+    archivedAt: isoOrNull(row.archived_at),
+    threadCount: Number(row.thread_count ?? 0),
+    unreadCount: Number(row.unread_count ?? 0),
+    createdBy: row.created_by,
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  };
+}
+
+function toThreadItem(row: ThreadRow): ProjectCommsThreadItem {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    channelId: row.channel_id,
+    channelSlug: row.channel_slug,
+    channelName: row.channel_name,
+    title: row.title,
+    status: row.status,
+    pinned: row.pinned,
+    linkedTaskId: row.linked_task_id,
+    createdBy: row.created_by,
+    lastMessageAt: iso(row.last_message_at),
+    messageCount: Number(row.message_count ?? 0),
+    unreadCount: Number(row.unread_count ?? 0),
+    muted: Boolean(row.muted),
+    archivedAt: isoOrNull(row.archived_at),
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  };
+}
+
+function toMessageItem(row: MessageRow): ProjectCommsMessageItem {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    threadId: row.thread_id,
+    authorUserId: row.author_user_id,
+    body: row.deleted_at ? '' : row.body,
+    mentions: row.deleted_at ? [] : parseMentions(row.mentions),
+    linkedTaskId: row.linked_task_id,
+    reactions: parseReactions(row.reactions),
+    editedAt: isoOrNull(row.edited_at),
+    deletedAt: isoOrNull(row.deleted_at),
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  };
+}
+
+function channelNotFound(): DomainError {
+  return new DomainError('COMMS_CHANNEL_NOT_FOUND', 404, 'Không tìm thấy kênh thảo luận');
+}
+
+function threadNotFound(): DomainError {
+  return new DomainError('COMMS_THREAD_NOT_FOUND', 404, 'Không tìm thấy chủ đề thảo luận');
+}
+
+function messageNotFound(): DomainError {
+  return new DomainError('COMMS_MESSAGE_NOT_FOUND', 404, 'Không tìm thấy tin nhắn');
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { code?: string }).code === '23505';
+}
+
+async function lockChannelScope(trx: Trx, orgId: string, projectId: string): Promise<void> {
+  const key = `ludy_projects.project_comms_channel:${orgId}:${projectId}`;
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
+}
+
+async function ensureDefaultChannel(
+  ctx: CommandContext,
+  projectId: string,
+  userId: string,
+): Promise<ChannelRow> {
+  const existing = await ctx.trx
+    .selectFrom('ludy_projects.project_comms_channel')
+    .selectAll()
+    .where('org_id', '=', ctx.orgId)
+    .where('project_id', '=', projectId)
+    .where('is_default', '=', true)
+    .where('archived_at', 'is', null)
+    .executeTakeFirst();
+  if (existing) return existing;
+
+  await lockChannelScope(ctx.trx, ctx.orgId, projectId);
+  const afterLock = await ctx.trx
+    .selectFrom('ludy_projects.project_comms_channel')
+    .selectAll()
+    .where('org_id', '=', ctx.orgId)
+    .where('project_id', '=', projectId)
+    .where('is_default', '=', true)
+    .where('archived_at', 'is', null)
+    .executeTakeFirst();
+  if (afterLock) return afterLock;
+
+  const bySlug = await ctx.trx
+    .selectFrom('ludy_projects.project_comms_channel')
+    .selectAll()
+    .where('org_id', '=', ctx.orgId)
+    .where('project_id', '=', projectId)
+    .where('slug', '=', PROJECT_COMMS_DEFAULT_CHANNEL_SLUG)
+    .executeTakeFirst();
+  if (bySlug) {
+    const promoted = await ctx.trx
+      .updateTable('ludy_projects.project_comms_channel')
+      .set({ is_default: true, archived_at: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', bySlug.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    return promoted;
+  }
+
+  return await ctx.trx
+    .insertInto('ludy_projects.project_comms_channel')
+    .values({
+      org_id: ctx.orgId,
+      project_id: projectId,
+      slug: PROJECT_COMMS_DEFAULT_CHANNEL_SLUG,
+      name: PROJECT_COMMS_DEFAULT_CHANNEL_NAME,
+      description: '',
+      is_default: true,
+      archived_at: null,
+      created_by: userId,
+      created_at: ctx.now,
+      updated_at: ctx.now,
+    })
+    .returningAll()
+    .executeTakeFirstOrThrow();
+}
+
+async function resolveValidMentions(
+  trx: Trx,
+  orgId: string,
+  mentionIds: readonly string[] | undefined,
+): Promise<string[]> {
+  if (!mentionIds || mentionIds.length === 0) return [];
+  const unique = [...new Set(mentionIds)];
+  const rows = await trx
+    .selectFrom('ludy_kernel.tenant_member')
+    .select('user_id')
+    .where('org_id', '=', orgId)
+    .where('user_id', 'in', unique)
+    .execute();
+  const valid = new Set(rows.map((r) => r.user_id));
+  return unique.filter((id) => valid.has(id));
+}
+
+async function assertLinkedTaskInProject(
+  trx: Trx,
+  orgId: string,
+  projectId: string,
+  taskId: string,
+): Promise<void> {
+  const row = await trx
+    .selectFrom('ludy_projects.project_task as pt')
+    .innerJoin('ludy_kernel.task as t', (join) =>
+      join.onRef('t.org_id', '=', 'pt.org_id').onRef('t.id', '=', 'pt.task_id'),
+    )
+    .select('pt.task_id')
+    .where('pt.org_id', '=', orgId)
+    .where('pt.project_id', '=', projectId)
+    .where('pt.task_id', '=', taskId)
+    .executeTakeFirst();
+  if (!row) {
+    throw new DomainError('COMMS_TASK_NOT_IN_PROJECT', 422, 'Công việc liên kết không thuộc dự án này');
+  }
+}
+
+async function upsertReadCursor(
+  ctx: CommandContext,
+  projectId: string,
+  threadId: string,
+  userId: string,
+  muted?: boolean,
+): Promise<{ lastReadAt: string; muted: boolean }> {
+  const existing = await ctx.trx
+    .selectFrom('ludy_projects.project_comms_read')
+    .select(['id', 'muted'])
+    .where('org_id', '=', ctx.orgId)
+    .where('thread_id', '=', threadId)
+    .where('user_id', '=', userId)
+    .executeTakeFirst();
+
+  if (existing) {
+    const nextMuted = muted !== undefined ? muted : existing.muted;
+    const updated = await ctx.trx
+      .updateTable('ludy_projects.project_comms_read')
+      .set({
+        last_read_at: ctx.now,
+        muted: nextMuted,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returning(['last_read_at', 'muted'])
+      .executeTakeFirstOrThrow();
+    return { lastReadAt: iso(updated.last_read_at), muted: updated.muted };
+  }
+
+  const inserted = await ctx.trx
+    .insertInto('ludy_projects.project_comms_read')
+    .values({
+      org_id: ctx.orgId,
+      project_id: projectId,
+      thread_id: threadId,
+      user_id: userId,
+      last_read_at: ctx.now,
+      muted: muted ?? false,
+      created_at: ctx.now,
+      updated_at: ctx.now,
+    })
+    .onConflict((oc) =>
+      oc.columns(['org_id', 'thread_id', 'user_id']).doUpdateSet({
+        last_read_at: ctx.now,
+        ...(muted !== undefined ? { muted } : {}),
+        updated_at: ctx.now,
+      }),
+    )
+    .returning(['last_read_at', 'muted'])
+    .executeTakeFirstOrThrow();
+  return { lastReadAt: iso(inserted.last_read_at), muted: inserted.muted };
+}
+
+async function loadThreadItem(
+  trx: Trx,
+  orgId: string,
+  projectId: string,
+  threadId: string,
+  viewerUserId: string,
+): Promise<ThreadRow | undefined> {
+  const { rows } = await sql<ThreadRow>`
+    SELECT t.id,
+           t.project_id,
+           t.channel_id,
+           c.slug AS channel_slug,
+           c.name AS channel_name,
+           t.title,
+           t.status,
+           t.pinned,
+           t.linked_task_id,
+           t.created_by,
+           t.last_message_at,
+           t.message_count,
+           COALESCE(r.muted, false) AS muted,
+           t.archived_at,
+           t.created_at,
+           t.updated_at,
+           (
+             SELECT pg_catalog.count(*)::int
+               FROM ludy_projects.project_comms_message m
+              WHERE m.org_id = t.org_id
+                AND m.thread_id = t.id
+                AND m.deleted_at IS NULL
+                AND m.author_user_id IS DISTINCT FROM ${viewerUserId}::uuid
+                AND (r.last_read_at IS NULL OR m.created_at > r.last_read_at)
+           ) AS unread_count
+      FROM ludy_projects.project_comms_thread t
+      JOIN ludy_projects.project_comms_channel c
+        ON c.org_id = t.org_id
+       AND c.id = t.channel_id
+      LEFT JOIN ludy_projects.project_comms_read r
+        ON r.org_id = t.org_id
+       AND r.thread_id = t.id
+       AND r.user_id = ${viewerUserId}::uuid
+     WHERE t.org_id = ${orgId}::uuid
+       AND t.project_id = ${projectId}::uuid
+       AND t.id = ${threadId}::uuid`.execute(trx);
+  return rows[0];
+}
+
+// ---------------------------------------------------------------------------
+// Queries
+// ---------------------------------------------------------------------------
+export const projectCommsChannelList = defineQuery({
+  name: 'projects.comms.channel.list',
+  input: zProjectCommsChannelListInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectCommsChannelListResult> => {
+    const me = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const includeArchived = input.includeArchived === true;
+
+    const { rows } = await sql<ChannelRow>`
+      SELECT c.id,
+             c.project_id,
+             c.slug,
+             c.name,
+             c.description,
+             c.is_default,
+             c.archived_at,
+             c.created_by,
+             c.created_at,
+             c.updated_at,
+             (
+               SELECT pg_catalog.count(*)::int
+                 FROM ludy_projects.project_comms_thread t
+                WHERE t.org_id = c.org_id
+                  AND t.channel_id = c.id
+                  AND t.archived_at IS NULL
+             ) AS thread_count,
+             (
+               SELECT pg_catalog.count(*)::int
+                 FROM ludy_projects.project_comms_message m
+                 JOIN ludy_projects.project_comms_thread t
+                   ON t.org_id = m.org_id
+                  AND t.id = m.thread_id
+                 LEFT JOIN ludy_projects.project_comms_read r
+                   ON r.org_id = t.org_id
+                  AND r.thread_id = t.id
+                  AND r.user_id = ${me}::uuid
+                WHERE m.org_id = c.org_id
+                  AND t.channel_id = c.id
+                  AND t.archived_at IS NULL
+                  AND m.deleted_at IS NULL
+                  AND m.author_user_id IS DISTINCT FROM ${me}::uuid
+                  AND COALESCE(r.muted, false) = false
+                  AND (r.last_read_at IS NULL OR m.created_at > r.last_read_at)
+             ) AS unread_count
+        FROM ludy_projects.project_comms_channel c
+       WHERE c.org_id = ${ctx.orgId}::uuid
+         AND c.project_id = ${project.id}::uuid
+         ${includeArchived ? sql`` : sql`AND c.archived_at IS NULL`}
+       ORDER BY c.is_default DESC, c.created_at ASC, c.id ASC
+       LIMIT ${CHANNEL_LIST_MAX}`.execute(ctx.trx);
+
+    const channels = rows.map(toChannelItem);
+    const unreadTotal = channels.reduce((sum, ch) => sum + ch.unreadCount, 0);
+    return { projectId: project.id, channels, unreadTotal };
+  },
+});
+
+export const projectCommsThreadList = defineQuery({
+  name: 'projects.comms.thread.list',
+  input: zProjectCommsThreadListInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectCommsThreadListResult> => {
+    const me = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const statusFilter = input.status ?? 'all';
+    const includeArchived = input.includeArchived === true;
+    const limit = input.limit ?? 50;
+
+    const { rows } = await sql<ThreadRow>`
+      SELECT t.id,
+             t.project_id,
+             t.channel_id,
+             c.slug AS channel_slug,
+             c.name AS channel_name,
+             t.title,
+             t.status,
+             t.pinned,
+             t.linked_task_id,
+             t.created_by,
+             t.last_message_at,
+             t.message_count,
+             COALESCE(r.muted, false) AS muted,
+             t.archived_at,
+             t.created_at,
+             t.updated_at,
+             (
+               SELECT pg_catalog.count(*)::int
+                 FROM ludy_projects.project_comms_message m
+                WHERE m.org_id = t.org_id
+                  AND m.thread_id = t.id
+                  AND m.deleted_at IS NULL
+                  AND m.author_user_id IS DISTINCT FROM ${me}::uuid
+                  AND (r.last_read_at IS NULL OR m.created_at > r.last_read_at)
+             ) AS unread_count
+        FROM ludy_projects.project_comms_thread t
+        JOIN ludy_projects.project_comms_channel c
+          ON c.org_id = t.org_id
+         AND c.id = t.channel_id
+        LEFT JOIN ludy_projects.project_comms_read r
+          ON r.org_id = t.org_id
+         AND r.thread_id = t.id
+         AND r.user_id = ${me}::uuid
+       WHERE t.org_id = ${ctx.orgId}::uuid
+         AND t.project_id = ${project.id}::uuid
+         ${input.channelId ? sql`AND t.channel_id = ${input.channelId}::uuid` : sql``}
+         ${statusFilter === 'all' ? sql`` : sql`AND t.status = ${statusFilter}`}
+         ${includeArchived ? sql`` : sql`AND t.archived_at IS NULL AND c.archived_at IS NULL`}
+       ORDER BY t.pinned DESC, t.last_message_at DESC, t.id DESC
+       LIMIT ${limit}`.execute(ctx.trx);
+
+    return { projectId: project.id, threads: rows.map(toThreadItem) };
+  },
+});
+
+export const projectCommsThreadGet = defineQuery({
+  name: 'projects.comms.thread.get',
+  input: zProjectCommsThreadGetInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectCommsThreadGetResult> => {
+    const me = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const threadRow = await loadThreadItem(ctx.trx, ctx.orgId, project.id, input.threadId, me);
+    if (!threadRow) throw threadNotFound();
+
+    const limit = input.limit ?? 100;
+    const [messages, readRow] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_projects.project_comms_message')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('thread_id', '=', threadRow.id)
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .limit(limit)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_projects.project_comms_read')
+        .select(['last_read_at', 'muted'])
+        .where('org_id', '=', ctx.orgId)
+        .where('thread_id', '=', threadRow.id)
+        .where('user_id', '=', me)
+        .executeTakeFirst(),
+    ]);
+
+    return {
+      thread: toThreadItem(threadRow),
+      messages: messages.map(toMessageItem),
+      readCursor: {
+        lastReadAt: isoOrNull(readRow?.last_read_at),
+        muted: Boolean(readRow?.muted),
+      },
+    };
+  },
+});
+
+export const projectCommsInboxList = defineQuery({
+  name: 'projects.comms.inbox.list',
+  input: zProjectCommsInboxListInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectCommsInboxListResult> => {
+    const me = userOf(ctx.actor);
+    const filter = input.filter ?? 'unread';
+    const limit = input.limit ?? 50;
+    const mentionJson = JSON.stringify([me]);
+
+    interface InboxRow {
+      thread_id: string;
+      project_id: string;
+      project_name: string;
+      channel_id: string;
+      channel_slug: string;
+      channel_name: string;
+      title: string;
+      status: ProjectCommsThreadStatus;
+      pinned: boolean;
+      last_message_at: Date | string;
+      message_count: number;
+      unread_count: number | string;
+      mentioned: boolean;
+      muted: boolean;
+    }
+
+    const { rows } = await sql<InboxRow>`
+      WITH candidate AS (
+        SELECT t.id AS thread_id,
+               t.project_id,
+               p.name AS project_name,
+               t.channel_id,
+               c.slug AS channel_slug,
+               c.name AS channel_name,
+               t.title,
+               t.status,
+               t.pinned,
+               t.last_message_at,
+               t.message_count,
+               COALESCE(r.muted, false) AS muted,
+               (
+                 SELECT pg_catalog.count(*)::int
+                   FROM ludy_projects.project_comms_message m
+                  WHERE m.org_id = t.org_id
+                    AND m.thread_id = t.id
+                    AND m.deleted_at IS NULL
+                    AND m.author_user_id IS DISTINCT FROM ${me}::uuid
+                    AND (r.last_read_at IS NULL OR m.created_at > r.last_read_at)
+               ) AS unread_count,
+               EXISTS (
+                 SELECT 1
+                   FROM ludy_projects.project_comms_message m
+                  WHERE m.org_id = t.org_id
+                    AND m.thread_id = t.id
+                    AND m.deleted_at IS NULL
+                    AND m.mentions @> ${mentionJson}::jsonb
+               ) AS mentioned
+          FROM ludy_projects.project_comms_thread t
+          JOIN ludy_projects.project p
+            ON p.org_id = t.org_id
+           AND p.id = t.project_id
+          JOIN ludy_projects.project_comms_channel c
+            ON c.org_id = t.org_id
+           AND c.id = t.channel_id
+          LEFT JOIN ludy_projects.project_comms_read r
+            ON r.org_id = t.org_id
+           AND r.thread_id = t.id
+           AND r.user_id = ${me}::uuid
+         WHERE t.org_id = ${ctx.orgId}::uuid
+           AND t.archived_at IS NULL
+           AND c.archived_at IS NULL
+           AND p.status <> 'archived'
+           AND p.is_template = false
+           ${input.projectId ? sql`AND t.project_id = ${input.projectId}::uuid` : sql``}
+      )
+      SELECT *
+        FROM candidate
+       WHERE ${
+         filter === 'unread'
+           ? sql`unread_count > 0 AND muted = false`
+           : filter === 'mentioned'
+             ? sql`mentioned = true`
+             : sql`true`
+       }
+       ORDER BY last_message_at DESC, thread_id DESC
+       LIMIT ${limit}`.execute(ctx.trx);
+
+    const items: ProjectCommsInboxItem[] = rows.map((row) => ({
+      threadId: row.thread_id,
+      projectId: row.project_id,
+      projectName: row.project_name,
+      channelId: row.channel_id,
+      channelSlug: row.channel_slug,
+      channelName: row.channel_name,
+      title: row.title,
+      status: row.status,
+      pinned: row.pinned,
+      lastMessageAt: iso(row.last_message_at),
+      messageCount: Number(row.message_count ?? 0),
+      unreadCount: Number(row.unread_count ?? 0),
+      mentioned: Boolean(row.mentioned),
+      muted: Boolean(row.muted),
+    }));
+
+    const unreadTotal = items.reduce((sum, item) => sum + (item.muted ? 0 : item.unreadCount), 0);
+    return { items, unreadTotal };
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+export const projectCommsChannelCreate = defineCommand({
+  name: 'projects.comms.channel.create',
+  input: zProjectCommsChannelCreateInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_channel', [
+      'org_id',
+      'project_id',
+      'slug',
+      'name',
+      'description',
+      'is_default',
+      'archived_at',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
+  ],
+  target: (input) => ({ type: 'projects.project', id: input.projectId }),
+  handler: async (ctx, input): Promise<ProjectCommsChannelMutateResult> => {
+    const me = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+    await lockChannelScope(ctx.trx, ctx.orgId, project.id);
+
+    const countRow = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_channel')
+      .select(({ fn }) => fn.countAll<string>().as('n'))
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('archived_at', 'is', null)
+      .executeTakeFirst();
+    const activeCount = Number(countRow?.n ?? 0);
+    if (activeCount >= PROJECT_COMMS_CHANNELS_MAX) {
+      throw new DomainError('COMMS_CHANNEL_LIMIT', 422, 'Dự án đã đạt giới hạn tối đa 50 kênh thảo luận');
+    }
+
+    const slug = input.slug ?? normalizeCommsChannelSlug(input.name);
+    const isDefault = input.isDefault === true;
+    if (isDefault) {
+      await ctx.trx
+        .updateTable('ludy_projects.project_comms_channel')
+        .set({ is_default: false, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('is_default', '=', true)
+        .execute();
+    }
+
+    try {
+      const inserted = await ctx.trx
+        .insertInto('ludy_projects.project_comms_channel')
+        .values({
+          org_id: ctx.orgId,
+          project_id: project.id,
+          slug,
+          name: input.name,
+          description: input.description ?? '',
+          is_default: isDefault,
+          archived_at: null,
+          created_by: me,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      return { channel: toChannelItem({ ...inserted, thread_count: 0, unread_count: 0 }) };
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new DomainError('COMMS_CHANNEL_SLUG_TAKEN', 409, 'Đã có kênh thảo luận dùng mã này', { slug });
+      }
+      throw error;
+    }
+  },
+});
+
+export const projectCommsChannelUpdate = defineCommand({
+  name: 'projects.comms.channel.update',
+  input: zProjectCommsChannelUpdateInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_channel', ['name', 'description', 'archived_at', 'updated_at']),
+  ],
+  target: (input) => ({ type: 'projects.project_comms_channel', id: input.channelId }),
+  handler: async (ctx, input): Promise<ProjectCommsChannelMutateResult> => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_channel')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.channelId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) throw channelNotFound();
+
+    if (input.archived === true && existing.is_default) {
+      throw new DomainError('COMMS_DEFAULT_CHANNEL_PROTECTED', 409, 'Không thể lưu trữ kênh thảo luận mặc định của dự án');
+    }
+
+    const updated = await ctx.trx
+      .updateTable('ludy_projects.project_comms_channel')
+      .set({
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(input.archived !== undefined ? { archived_at: input.archived ? ctx.now : null } : {}),
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    return { channel: toChannelItem(updated) };
+  },
+});
+
+export const projectCommsThreadCreate = defineCommand({
+  name: 'projects.comms.thread.create',
+  input: zProjectCommsThreadCreateInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_channel', [
+      'org_id',
+      'project_id',
+      'slug',
+      'name',
+      'description',
+      'is_default',
+      'archived_at',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_thread', [
+      'org_id',
+      'project_id',
+      'channel_id',
+      'title',
+      'status',
+      'pinned',
+      'linked_task_id',
+      'created_by',
+      'last_message_at',
+      'message_count',
+      'archived_at',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_message', [
+      'org_id',
+      'project_id',
+      'thread_id',
+      'author_user_id',
+      'body',
+      'mentions',
+      'linked_task_id',
+      'reactions',
+      'edited_at',
+      'deleted_at',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_read', [
+      'org_id',
+      'project_id',
+      'thread_id',
+      'user_id',
+      'last_read_at',
+      'muted',
+      'created_at',
+      'updated_at',
+    ]),
+  ],
+  target: (input) => ({ type: 'projects.project', id: input.projectId }),
+  handler: async (ctx, input): Promise<ProjectCommsThreadCreateResult> => {
+    const me = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+
+    let channel: ChannelRow;
+    if (input.channelId !== undefined) {
+      const found = await ctx.trx
+        .selectFrom('ludy_projects.project_comms_channel')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('id', '=', input.channelId)
+        .executeTakeFirst();
+      if (!found) throw channelNotFound();
+      if (found.archived_at !== null) {
+        throw new DomainError('COMMS_CHANNEL_ARCHIVED', 409, 'Kênh thảo luận đã được lưu trữ');
+      }
+      channel = found;
+    } else {
+      channel = await ensureDefaultChannel(ctx, project.id, me);
+    }
+
+    if (input.linkedTaskId !== undefined) {
+      await assertLinkedTaskInProject(ctx.trx, ctx.orgId, project.id, input.linkedTaskId);
+    }
+    const validMentions = await resolveValidMentions(ctx.trx, ctx.orgId, input.mentions);
+
+    const thread = await ctx.trx
+      .insertInto('ludy_projects.project_comms_thread')
+      .values({
+        org_id: ctx.orgId,
+        project_id: project.id,
+        channel_id: channel.id,
+        title: input.title,
+        status: 'open',
+        pinned: false,
+        linked_task_id: input.linkedTaskId ?? null,
+        created_by: me,
+        last_message_at: ctx.now,
+        message_count: 1,
+        archived_at: null,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    const message = await ctx.trx
+      .insertInto('ludy_projects.project_comms_message')
+      .values({
+        org_id: ctx.orgId,
+        project_id: project.id,
+        thread_id: thread.id,
+        author_user_id: me,
+        body: input.body,
+        mentions: JSON.stringify(validMentions),
+        linked_task_id: input.linkedTaskId ?? null,
+        reactions: '{}',
+        edited_at: null,
+        deleted_at: null,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    await upsertReadCursor(ctx, project.id, thread.id, me);
+
+    if (validMentions.length > 0) {
+      await ctx.emit('projects.comms.message.posted', {
+        projectId: project.id,
+        channelId: channel.id,
+        threadId: thread.id,
+        messageId: message.id,
+        mentionUserIds: validMentions,
+        participantUserIds: [],
+      });
+    }
+
+    return {
+      thread: toThreadItem({
+        ...thread,
+        channel_slug: channel.slug,
+        channel_name: channel.name,
+        unread_count: 0,
+        muted: false,
+      }),
+      message: toMessageItem(message),
+    };
+  },
+});
+
+export const projectCommsThreadUpdate = defineCommand({
+  name: 'projects.comms.thread.update',
+  input: zProjectCommsThreadUpdateInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_thread', [
+      'title',
+      'status',
+      'pinned',
+      'linked_task_id',
+      'archived_at',
+      'updated_at',
+    ]),
+  ],
+  target: (input) => ({ type: 'projects.project_comms_thread', id: input.threadId }),
+  handler: async (ctx, input): Promise<ProjectCommsThreadMutateResult> => {
+    const me = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_thread')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.threadId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) throw threadNotFound();
+
+    if (input.linkedTaskId !== undefined && input.linkedTaskId !== null) {
+      await assertLinkedTaskInProject(ctx.trx, ctx.orgId, project.id, input.linkedTaskId);
+    }
+
+    await ctx.trx
+      .updateTable('ludy_projects.project_comms_thread')
+      .set({
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.status !== undefined ? { status: input.status } : {}),
+        ...(input.pinned !== undefined ? { pinned: input.pinned } : {}),
+        ...(input.linkedTaskId !== undefined ? { linked_task_id: input.linkedTaskId } : {}),
+        ...(input.archived !== undefined ? { archived_at: input.archived ? ctx.now : null } : {}),
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .execute();
+
+    const updated = await loadThreadItem(ctx.trx, ctx.orgId, project.id, existing.id, me);
+    if (!updated) throw threadNotFound();
+    return { thread: toThreadItem(updated) };
+  },
+});
+
+export const projectCommsMessageCreate = defineCommand({
+  name: 'projects.comms.message.create',
+  input: zProjectCommsMessageCreateInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_message', [
+      'org_id',
+      'project_id',
+      'thread_id',
+      'author_user_id',
+      'body',
+      'mentions',
+      'linked_task_id',
+      'reactions',
+      'edited_at',
+      'deleted_at',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_thread', ['message_count', 'last_message_at', 'updated_at']),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_read', [
+      'org_id',
+      'project_id',
+      'thread_id',
+      'user_id',
+      'last_read_at',
+      'muted',
+      'created_at',
+      'updated_at',
+    ]),
+  ],
+  target: (input) => ({ type: 'projects.project_comms_thread', id: input.threadId }),
+  handler: async (ctx, input): Promise<ProjectCommsMessageCreateResult> => {
+    const me = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+
+    const thread = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_thread')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.threadId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!thread) throw threadNotFound();
+    if (thread.archived_at !== null) {
+      throw new DomainError('COMMS_THREAD_ARCHIVED', 409, 'Chủ đề thảo luận đã được lưu trữ');
+    }
+
+    const channel = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_channel')
+      .select(['id', 'archived_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', thread.channel_id)
+      .executeTakeFirst();
+    if (!channel || channel.archived_at !== null) {
+      throw new DomainError('COMMS_CHANNEL_ARCHIVED', 409, 'Kênh thảo luận đã được lưu trữ');
+    }
+
+    if (input.linkedTaskId !== undefined) {
+      await assertLinkedTaskInProject(ctx.trx, ctx.orgId, project.id, input.linkedTaskId);
+    }
+    const validMentions = await resolveValidMentions(ctx.trx, ctx.orgId, input.mentions);
+
+    const priorParticipants = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_message')
+      .select('author_user_id')
+      .distinct()
+      .where('org_id', '=', ctx.orgId)
+      .where('thread_id', '=', thread.id)
+      .where('deleted_at', 'is', null)
+      .where('author_user_id', 'is not', null)
+      .limit(PARTICIPANTS_NOTIFY_MAX)
+      .execute();
+
+    const participantSet = new Set<string>();
+    if (thread.created_by && thread.created_by !== me) participantSet.add(thread.created_by);
+    for (const row of priorParticipants) {
+      if (row.author_user_id && row.author_user_id !== me) participantSet.add(row.author_user_id);
+    }
+
+    const message = await ctx.trx
+      .insertInto('ludy_projects.project_comms_message')
+      .values({
+        org_id: ctx.orgId,
+        project_id: project.id,
+        thread_id: thread.id,
+        author_user_id: me,
+        body: input.body,
+        mentions: JSON.stringify(validMentions),
+        linked_task_id: input.linkedTaskId ?? null,
+        reactions: '{}',
+        edited_at: null,
+        deleted_at: null,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    await ctx.trx
+      .updateTable('ludy_projects.project_comms_thread')
+      .set({
+        message_count: sql<number>`message_count + 1`,
+        last_message_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', thread.id)
+      .execute();
+
+    await upsertReadCursor(ctx, project.id, thread.id, me);
+
+    const participantUserIds = [...participantSet];
+    if (validMentions.length > 0 || participantUserIds.length > 0) {
+      await ctx.emit('projects.comms.message.posted', {
+        projectId: project.id,
+        channelId: thread.channel_id,
+        threadId: thread.id,
+        messageId: message.id,
+        mentionUserIds: validMentions,
+        participantUserIds,
+      });
+    }
+
+    const updatedThread = await loadThreadItem(ctx.trx, ctx.orgId, project.id, thread.id, me);
+    if (!updatedThread) throw threadNotFound();
+
+    return {
+      message: toMessageItem(message),
+      thread: toThreadItem(updatedThread),
+    };
+  },
+});
+
+export const projectCommsMessageUpdate = defineCommand({
+  name: 'projects.comms.message.update',
+  input: zProjectCommsMessageUpdateInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_message', [
+      'body',
+      'mentions',
+      'edited_at',
+      'deleted_at',
+      'reactions',
+      'updated_at',
+    ]),
+  ],
+  target: (input) => ({ type: 'projects.project_comms_message', id: input.messageId }),
+  handler: async (ctx, input): Promise<ProjectCommsMessageMutateResult> => {
+    const me = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_message')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('thread_id', '=', input.threadId)
+      .where('id', '=', input.messageId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) throw messageNotFound();
+
+    const isAdmin = ctx.role === 'owner' || ctx.role === 'admin';
+    if (existing.author_user_id !== me && !isAdmin) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tác giả hoặc quản trị viên mới sửa hoặc xóa được tin nhắn này');
+    }
+
+    if (input.delete === true) {
+      const deleted = await ctx.trx
+        .updateTable('ludy_projects.project_comms_message')
+        .set({
+          body: '',
+          mentions: '[]',
+          deleted_at: existing.deleted_at ?? ctx.now,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      return { message: toMessageItem(deleted) };
+    }
+
+    if (existing.deleted_at !== null) {
+      throw new DomainError('COMMS_MESSAGE_DELETED', 409, 'Không thể chỉnh sửa tin nhắn đã bị xóa');
+    }
+    if (input.body === undefined) {
+      throw new DomainError('COMMS_MESSAGE_BODY_REQUIRED', 422, 'Nội dung tin nhắn không được để trống');
+    }
+
+    const updated = await ctx.trx
+      .updateTable('ludy_projects.project_comms_message')
+      .set({
+        body: input.body,
+        edited_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    return { message: toMessageItem(updated) };
+  },
+});
+
+export const projectCommsMessageReact = defineCommand({
+  name: 'projects.comms.message.react',
+  input: zProjectCommsMessageReactInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_message', [
+      'body',
+      'mentions',
+      'edited_at',
+      'deleted_at',
+      'reactions',
+      'updated_at',
+    ]),
+  ],
+  target: (input) => ({ type: 'projects.project_comms_message', id: input.messageId }),
+  handler: async (ctx, input): Promise<ProjectCommsMessageMutateResult> => {
+    const me = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_message')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('thread_id', '=', input.threadId)
+      .where('id', '=', input.messageId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) throw messageNotFound();
+    if (existing.deleted_at !== null) {
+      throw new DomainError('COMMS_MESSAGE_DELETED', 409, 'Không thể thả biểu cảm cho tin nhắn đã xóa');
+    }
+
+    const reactions = parseReactions(existing.reactions);
+    const current = Object.hasOwn(reactions, input.emoji) ? (reactions[input.emoji] ?? []) : [];
+    if (current.includes(me)) {
+      const next = current.filter((u) => u !== me);
+      if (next.length === 0) {
+        delete reactions[input.emoji];
+      } else {
+        reactions[input.emoji] = next;
+      }
+    } else {
+      if (!Object.hasOwn(reactions, input.emoji) && Object.keys(reactions).length >= PROJECT_COMMS_REACTION_EMOJIS_MAX) {
+        throw new DomainError('COMMS_REACTION_LIMIT', 422, 'Tin nhắn đã đạt tối đa 20 loại biểu cảm');
+      }
+      reactions[input.emoji] = [...current, me];
+    }
+
+    const updated = await ctx.trx
+      .updateTable('ludy_projects.project_comms_message')
+      .set({
+        reactions: JSON.stringify(reactions),
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    return { message: toMessageItem(updated) };
+  },
+});
+
+export const projectCommsMessageConvertToTask = defineCommand({
+  name: 'projects.comms.message.convert_to_task',
+  input: zProjectCommsMessageConvertToTaskInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  target: (input) => ({ type: 'projects.project_comms_message', id: input.messageId }),
+  handler: async (ctx, input): Promise<ProjectCommsMessageConvertToTaskResult> => {
+    const me = userOf(ctx.actor);
+
+    const previewProject = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    assertNotArchived(previewProject);
+
+    const previewMsg = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_message')
+      .select(['id', 'body', 'deleted_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', previewProject.id)
+      .where('thread_id', '=', input.threadId)
+      .where('id', '=', input.messageId)
+      .executeTakeFirst();
+    if (!previewMsg) throw messageNotFound();
+    if (previewMsg.deleted_at !== null) {
+      throw new DomainError('COMMS_MESSAGE_DELETED', 409, 'Không thể tạo công việc từ tin nhắn đã xóa');
+    }
+
+    const rawTitle = input.title ?? previewMsg.body.split('\n')[0]?.trim() ?? '';
+    const taskTitle = (rawTitle || 'Công việc từ thảo luận').slice(0, PROJECT_COMMS_THREAD_TITLE_MAX);
+    const { taskId } = await ctx.run<{ taskId: string }>('kernel.task.create', {
+      title: taskTitle,
+      description: previewMsg.body,
+      assigneePositionId: null,
+    });
+
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+
+    const thread = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_thread')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.threadId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!thread) throw threadNotFound();
+
+    const message = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_message')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('thread_id', '=', thread.id)
+      .where('id', '=', input.messageId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!message) throw messageNotFound();
+    if (message.deleted_at !== null) {
+      throw new DomainError('COMMS_MESSAGE_DELETED', 409, 'Không thể tạo công việc từ tin nhắn đã xóa');
+    }
+
+    const columns = await loadProjectColumns(ctx.trx, ctx.orgId, project.id, false);
+    const columnId = columns.length > 0 ? resolveTaskColumnId(columns, null, 'todo') : null;
+    const taskNumber = await allocateProjectTaskNumber(ctx.trx, ctx.orgId, project.id, ctx.now);
+
+    const insertedPt = await ctx.trx
+      .insertInto('ludy_projects.project_task')
+      .values({
+        org_id: ctx.orgId,
+        project_id: project.id,
+        task_id: taskId,
+        task_number: taskNumber,
+        column_id: columnId,
+        priority: 'none',
+        issue_type: 'task',
+        added_by: me,
+        created_at: ctx.now,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+
+    const updatedMsg = await ctx.trx
+      .updateTable('ludy_projects.project_comms_message')
+      .set({
+        linked_task_id: taskId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', message.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    if (input.linkThread !== false && thread.linked_task_id === null) {
+      await ctx.trx
+        .updateTable('ludy_projects.project_comms_thread')
+        .set({
+          linked_task_id: taskId,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', thread.id)
+        .execute();
+    }
+
+    const updatedThread = await loadThreadItem(ctx.trx, ctx.orgId, project.id, thread.id, me);
+    if (!updatedThread) throw threadNotFound();
+
+    return {
+      taskId,
+      projectTaskId: insertedPt.id,
+      message: toMessageItem(updatedMsg),
+      thread: toThreadItem(updatedThread),
+    };
+  },
+});
+
+export const projectCommsThreadMarkRead = defineCommand({
+  name: 'projects.comms.thread.mark_read',
+  input: zProjectCommsThreadMarkReadInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: READERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_read', [
+      'org_id',
+      'project_id',
+      'thread_id',
+      'user_id',
+      'last_read_at',
+      'muted',
+      'created_at',
+      'updated_at',
+    ]),
+  ],
+  target: (input) => ({ type: 'projects.project_comms_thread', id: input.threadId }),
+  handler: async (ctx, input): Promise<ProjectCommsThreadMarkReadResult> => {
+    const me = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const thread = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_thread')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.threadId)
+      .executeTakeFirst();
+    if (!thread) throw threadNotFound();
+
+    const cursor = await upsertReadCursor(ctx, project.id, thread.id, me, input.muted);
+    return {
+      threadId: thread.id,
+      lastReadAt: cursor.lastReadAt,
+      muted: cursor.muted,
+    };
+  },
+});
+
+export const projectCommsCommands = [
+  projectCommsChannelCreate,
+  projectCommsChannelUpdate,
+  projectCommsThreadCreate,
+  projectCommsThreadUpdate,
+  projectCommsThreadMarkRead,
+  projectCommsMessageCreate,
+  projectCommsMessageUpdate,
+  projectCommsMessageReact,
+  projectCommsMessageConvertToTask,
+];
+
+export const projectCommsQueries = [
+  projectCommsChannelList,
+  projectCommsThreadList,
+  projectCommsThreadGet,
+  projectCommsInboxList,
+];
