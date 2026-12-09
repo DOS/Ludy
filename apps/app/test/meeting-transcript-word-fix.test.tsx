@@ -328,6 +328,12 @@ describe('WordFixOffer capped continuation (#7698)', () => {
     await domHarness.teardownScopedDom();
   });
 
+  const flushAsync = () =>
+    act(async () => {
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    });
+
   async function mountOffer() {
     setActiveLocale('en');
     const body = domHarness.installScopedDom();
@@ -344,9 +350,7 @@ describe('WordFixOffer capped continuation (#7698)', () => {
         </QueryClientProvider>,
       );
     });
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await flushAsync();
     return container;
   }
 
@@ -367,9 +371,8 @@ describe('WordFixOffer capped continuation (#7698)', () => {
     await act(async () => {
       applyBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await flushAsync();
+    await flushAsync();
 
     expect(mockApi.replaceWordCalls).toHaveLength(1);
     expect(mockApi.replaceWordCalls[0]?.segments).toEqual([{ segmentId: 's1', version: 'v1' }]);
@@ -384,9 +387,7 @@ describe('WordFixOffer capped continuation (#7698)', () => {
     await act(async () => {
       nextApplyBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await flushAsync();
 
     expect(mockApi.replaceWordCalls).toHaveLength(2);
     expect(mockApi.replaceWordCalls[1]?.segments).toEqual([{ segmentId: 's2', version: 'v2' }]);
@@ -407,9 +408,7 @@ describe('WordFixOffer capped continuation (#7698)', () => {
     await act(async () => {
       applyBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await flushAsync();
 
     expect(mockApi.replaceWordCalls).toHaveLength(1);
     expect(mockApi.wordMatchesCalls).toBe(1);
