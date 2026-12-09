@@ -188,12 +188,8 @@ const PENDING_TABLES = new Set<string>([
   // #6617 / #6618 Step 0 (Projects Pro Wave 13, ADR-0066): Slice 1 (#6619) landed project_goal and project_goal_link;
   // Slice 2 (#6620) landed project_custom_field and project_task_field_value;
   // Slice 3 (#6621) graduated project_automation_proposal, project_automation_rule, and project_automation_run.
-  // #7715 / #7716 Step 0 (Projects Comms Wave 15G): Slice 1 (#7717) adds project_comms_channel, project_comms_message,
+  // #7715 / #7716 Step 0 (Projects Comms Wave 15G): Slice 1 (#7717) graduated project_comms_channel, project_comms_message,
   // project_comms_read, and project_comms_thread under #2604 project_visibility and briefing_sealed_closed.
-  'ludy_projects.project_comms_channel',
-  'ludy_projects.project_comms_message',
-  'ludy_projects.project_comms_read',
-  'ludy_projects.project_comms_thread',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',

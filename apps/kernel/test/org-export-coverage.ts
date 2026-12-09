@@ -128,6 +128,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_kernel.calendar_event_link': 'the sync state between a calendar event and its external copy (hash, attempts): recomputed by the next sync',
   'ludy_kernel.conversation_composing': 'who is typing in a conversation: expires in seconds',
   'ludy_kernel.conversation_read': 'read marks are per-member state (the conversation core comment says so)',
+  'ludy_projects.project_comms_read': 'per-member thread read cursors and mute state (#7717), purged on org close and member removal',
   'ludy_kernel.external_call': 'the ledger of calls to outside platforms (idempotency of outbound calls): runtime machinery, no personal data',
   'ludy_kernel.file_upload': 'an upload in flight (staging key, expiry): runtime machinery',
   'ludy_kernel.idempotency_key': 'idempotency keys and their stored responses: machinery',

@@ -302,6 +302,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_finance_marketplace_stock_writeback.sql',
       // #7279 (the per-call AI ledger): org_purge restates the full table list with ludy_kernel.ai_step added.
       'ludy_kernel_ai_step.sql',
+      // #7717 (Wave 15G Slice 1): org_purge restates the full table list with project_comms_read, project_comms_message, project_comms_thread, and project_comms_channel before ludy_projects.project.
+      'ludy_projects_comms_channels_threads.sql',
     ]);
   });
 });
