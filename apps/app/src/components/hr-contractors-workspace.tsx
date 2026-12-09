@@ -4,13 +4,18 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
+import type {
+  HrContractorDetail,
+  HrContractorPayoutSummary,
+  HrContractorPostingResult,
+  HrContractorResidencyStatus,
+  HrContractorSummary,
+  HrContractorVietQrResult,
+  LegalEntity,
+} from '@ludy/kernel-contract';
 import {
   HR_CONTRACTOR_RESIDENCY_STATUSES,
   vietnamToday,
-  type HrContractorDetail,
-  type HrContractorResidencyStatus,
-  type HrContractorSummary,
-  type LegalEntity,
 } from '@ludy/kernel-contract';
 import { bankByCode } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
@@ -21,6 +26,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { BankSelect } from './bank-select.tsx';
+import { HrContractorPayoutsPanel } from './hr-contractor-payouts-panel.tsx';
 import { StepUpPrompt } from './two-factor.tsx';
 import { DataTable, Empty, ErrorText, Notice, TableSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -723,8 +729,14 @@ function ContractorDetailPanel({
 
 export function HrContractorsWorkspace({
   initialDetailOverride,
+  initialPayoutsOverride,
+  initialVietQrOverride,
+  initialPostingOverride,
 }: {
   initialDetailOverride?: HrContractorDetail | null | undefined;
+  initialPayoutsOverride?: readonly HrContractorPayoutSummary[] | undefined;
+  initialVietQrOverride?: HrContractorVietQrResult | null | undefined;
+  initialPostingOverride?: HrContractorPostingResult | null | undefined;
 } = {}) {
   const t = useTranslations('hrPayroll.contractors');
   const common = useTranslations('common');
@@ -889,6 +901,15 @@ export function HrContractorsWorkspace({
           ))}
         </DataTable>
       )}
+      <HrContractorPayoutsPanel
+        contractors={rows}
+        entities={entities}
+        defaultEntityId={defaultEntityId}
+        selectedContractorId={selectedId}
+        initialPayoutsOverride={initialPayoutsOverride}
+        initialVietQrOverride={initialVietQrOverride}
+        initialPostingOverride={initialPostingOverride}
+      />
     </div>
   );
 }
