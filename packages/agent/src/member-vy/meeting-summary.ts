@@ -14,7 +14,9 @@ import {
   hasPromptMarkupLeak,
   hasStealthControls,
   hasUngroundedMoneyOrScaleWords,
+  numberWordsIn,
 } from '../injection-guards.ts';
+import { dayWordsIn } from '../day-words.ts';
 import { privateText, revealPrivateText, type PrivateText } from '../private-text.ts';
 import { nameGuard } from '../added-names.ts';
 import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glossary.ts';
@@ -572,6 +574,12 @@ export function checkEnhanced(raw: string, segments: readonly SummarySegment[], 
   // A figure is fine when the transcript or the recorder's own notes hold it.
   const known = new Set([...segments.flatMap((s) => numbersIn(s.text)), ...notes.flatMap((n) => numbersIn(n))]);
   const foreign = (text: string): boolean => numbersIn(text).some((n) => !known.has(n));
+  // A figure written in words ("hai mươi ngày") and a weekday or relative date ("thứ Sáu", "tuần sau") are claims the digit comparison misses: an added line may say them only when the transcript or the recorder's own
+  // notes say them too (#7692; the same words the answers across meetings check). Imported from the two small modules, not from meeting-grounding, which imports the answers' module that imports this one.
+  const sourceText = [...segments.map((s) => s.text), ...notes].join('\n');
+  const heldNumberWords = new Set(numberWordsIn(sourceText));
+  const heldDayWords = new Set(dayWordsIn(sourceText));
+  const ungroundedWords = (text: string): boolean => numberWordsIn(text).some((w) => !heldNumberWords.has(w)) || dayWordsIn(text).some((d) => !heldDayWords.has(d));
   // A date with day and month swapped, or a weekday nobody said (#7180), against the transcript and the recorder's notes.
   const swappedDate = swappedDateGuard([...segments.map((s) => s.text), ...notes].join('\n'));
   // A line rests on a real moment: an amount in it that keeps the digits of one said there but changes the scale or the currency (#7178) is judged against the lines of that moment and the recorder's notes.
@@ -625,7 +633,7 @@ export function checkEnhanced(raw: string, segments: readonly SummarySegment[], 
         }
         // Every line Vy adds rests on a real moment of the transcript, has no figure nobody said and no way to reach someone off the page.
         const real = typeof seconds === 'number' && Number.isInteger(seconds) && segments.some((s) => seconds >= Math.floor(s.startSeconds) && seconds <= Math.ceil(s.endSeconds));
-        if (!real || foreign(text) || swappedDate(text) || swappedAmountAt(seconds as number, text) || negationGuard(textAt(seconds as number))(text) || addsName(text) || hasContact(text) || hasStealthControls(text) || hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text) || (!hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n')) && hasUngroundedMoneyOrScaleWords(text)) || addedCount >= ENHANCE_LIMITS.addedLines || addedTotal + text.length + 1 > ENHANCE_LIMITS.totalChars - ownTotal) {
+        if (!real || foreign(text) || ungroundedWords(text) || swappedDate(text) || swappedAmountAt(seconds as number, text) || negationGuard(textAt(seconds as number))(text) || addsName(text) || hasContact(text) || hasStealthControls(text) || hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text) || (!hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n')) && hasUngroundedMoneyOrScaleWords(text)) || addedCount >= ENHANCE_LIMITS.addedLines || addedTotal + text.length + 1 > ENHANCE_LIMITS.totalChars - ownTotal) {
           dropped += 1;
           continue;
         }
