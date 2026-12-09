@@ -3,8 +3,8 @@ import { useQuery } from '@tanstack/react-query';
 import { useLocation } from '@tanstack/react-router';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
-import { NavIcon } from '@ludy/ui/components/nav-icon';
-import { LoadError, PageHeader, PageSkeleton } from '../../components/ui.tsx';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
+import { LoadError, PageCanvas, PageHeader, PageSkeleton } from '../../components/ui.tsx';
 import { orpc } from '../../lib/api.ts';
 import { currentMenuItem, SETTINGS_ITEMS } from '../../lib/apps.ts';
 import { installedModules, useModulesVersion } from '../../lib/org-modules.ts';
@@ -62,11 +62,11 @@ export function SettingsFrame({ title, children }: { title?: string; children: (
   if (!org.data) return null;
   const canManage = org.data.role === 'owner' || org.data.role === 'admin';
   return (
-    <>
+    <PageCanvas className="max-w-4xl">
       <PageHeader title={pageTitle} subtitle={org.data.name} />
       {/* Sibling cards keyed by the org carry a key of their own: with one key shared, React loses a card when a slot before it renders nothing, and the old one stays in the page next to its new copy. */}
-      <div className="grid max-w-4xl gap-6">{children({ org: org.data, me: me.data, canManage, isOwner: org.data.role === 'owner', modules: installedModules() })}</div>
-    </>
+      <div className="grid gap-6">{children({ org: org.data, me: me.data, canManage, isOwner: org.data.role === 'owner', modules: installedModules() })}</div>
+    </PageCanvas>
   );
 }
 
@@ -101,17 +101,14 @@ export function SettingsSection({ id, title, cards, defaultOpen = false, childre
     return () => cancelAnimationFrame(frame);
   }, [holdsTarget, target]);
   return (
-    <details
+    <DisclosureCard
+      title={title}
       open={open}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-      className="group scroll-mt-20 rounded-xl border bg-card"
+      onOpenChange={setOpen}
+      className="scroll-mt-20"
       data-testid={`settings-section-${id}`}
     >
-      <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-xl px-4 py-2 text-sm font-medium focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none [&::-webkit-details-marker]:hidden">
-        <span>{title}</span>
-        <NavIcon name="expand" className="shrink-0 transition-transform group-open:rotate-180 motion-reduce:transition-none" />
-      </summary>
-      <div className="grid gap-6 border-t p-4">{built ? children : null}</div>
-    </details>
+      <div className="grid gap-6">{built ? children : null}</div>
+    </DisclosureCard>
   );
 }

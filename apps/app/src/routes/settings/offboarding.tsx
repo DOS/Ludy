@@ -55,7 +55,7 @@ export function Offboarding({ name, slug }: { name: string; slug: string }) {
     },
   });
 
-  if (state.isLoading) return <CardSkeleton className="lg:col-span-2" />;
+  if (state.isLoading) return <CardSkeleton />;
   if (state.error) return <ErrorText>{errorMessage(state.error)}</ErrorText>;
   const data = state.data;
   if (!data) return null;
@@ -63,8 +63,8 @@ export function Offboarding({ name, slug }: { name: string; slug: string }) {
   const exported = data.export;
 
   return (
-    <Card className="block p-4 lg:col-span-2">
-      <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
+    <Card className="block p-4">
+      <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
       <p className="mt-3 text-sm text-muted-foreground">{t('intro')}</p>
       {data.status === 'offboarding' && (
         <p className="mt-3 text-sm text-warning" role="status">

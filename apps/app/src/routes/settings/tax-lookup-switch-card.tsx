@@ -5,6 +5,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useId } from 'react';
 import { useTranslations } from 'use-intl';
 import { Card } from '@ludy/ui/components/card';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Switch } from '@ludy/ui/components/switch';
 import { isPartyTaxLookupDeployed } from '../../components/tax-lookup-card.tsx';
 import { ErrorText, LoadError } from '../../components/ui.tsx';
@@ -29,15 +30,19 @@ export function TaxLookupSwitchCard({ canManage }: { canManage: boolean }) {
   const checked = set.isPending && set.variables ? set.variables.enabled : (current.data?.enabled ?? false);
   return (
     <Card className="block p-4" data-testid="tax-lookup-switch-card">
-      <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
+      <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
       <div className="mt-3 flex items-start justify-between gap-3 text-sm">
         <div className="min-w-0">
-          <label htmlFor={id} className="font-medium text-foreground">
-            {t('label')}
-          </label>
-          <p className="mt-1 text-subtle-foreground">{t('hint')}</p>
-          <p className="mt-1 text-xs text-subtle-foreground" id={`${id}-disclosure`}>
-            {t('disclosure')}
+          <div className="flex items-center gap-1">
+            <label htmlFor={id} className="font-medium text-foreground">
+              {t('label')}
+            </label>
+            <InfoPopover label={t('infoLabel')} side="top" align="start">
+              <p>{t('disclosure')}</p>
+            </InfoPopover>
+          </div>
+          <p className="mt-1 text-subtle-foreground" id={`${id}-disclosure`}>
+            {t('hint')}
           </p>
         </div>
         <Switch

@@ -8,6 +8,9 @@ import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { ErrorText, ScreenTitle, Spinner } from '../components/ui.tsx';
 import { apiFetch, errorMessage } from '../lib/api.ts';
 import { forgetInteraction, safeResume, type ConsentDetails } from '../lib/oauth-consent.ts';
@@ -97,13 +100,15 @@ export function OauthConsentPage({ uid }: { uid: string }) {
               <fieldset className="space-y-2" data-testid="oauth-consent-writes">
                 <legend className="text-sm font-medium text-foreground">{t('chooseWrites')}</legend>
                 {offeredWrites.map((option) => (
-                  <label key={option.scope} className="flex cursor-pointer items-start gap-2 rounded-lg border p-3 text-sm text-foreground" data-testid={option.testId}>
-                    <input type="checkbox" className="mt-1" checked={ticked.includes(option.scope)} onChange={(event) => toggle(option.scope, event.target.checked)} />
-                    <span>
-                      <span className="block font-medium">{t(option.option)}</span>
-                      <span className="block text-muted-foreground">{t(option.detail)}</span>
-                    </span>
-                  </label>
+                  <div key={option.scope} className="flex items-start justify-between gap-2 rounded-lg border p-3 text-sm text-foreground" data-testid={option.testId}>
+                    <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
+                      <Checkbox className="mt-0.5" checked={ticked.includes(option.scope)} onCheckedChange={(checked) => toggle(option.scope, checked === true)} />
+                      <span className="font-medium leading-snug">{t(option.option)}</span>
+                    </label>
+                    <InfoPopover label={t('scopeDetailsLabel')} side="top" align="end">
+                      <p className="text-xs">{t(option.detail)}</p>
+                    </InfoPopover>
+                  </div>
                 ))}
               </fieldset>
             )}
@@ -118,17 +123,27 @@ export function OauthConsentPage({ uid }: { uid: string }) {
                 {t('memberOnly', { org: org.name })}
               </p>
             )}
-            <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">
-              <li>{t(writesOn.length > 0 ? 'scope.readWriteOn' : 'scope.read')}</li>
+            <ul className="list-disc space-y-1.5 pl-5 text-sm text-muted-foreground">
+              <li>{t(writesOn.length > 0 ? 'scopeBullets.readWriteOn' : 'scopeBullets.read')}</li>
               {writesOn.map((option) => (
-                <li key={option.scope}>{t(option.detail)}</li>
+                <li key={option.scope}>{t(option.option)}</li>
               ))}
-              {kind === 'company' && <li data-testid="oauth-consent-meetings">{t('scope.meetings')}</li>}
-              <li data-testid="oauth-consent-engage-reads">{kind === 'company' ? t('scope.engageReads') : t('scope.engageReadsMember', { org: org?.name ?? '' })}</li>
+              {kind === 'company' && <li data-testid="oauth-consent-meetings">{t('scopeBullets.meetings')}</li>}
+              <li data-testid="oauth-consent-engage-reads">{kind === 'company' ? t('scopeBullets.engageReads') : t('scopeBullets.engageReadsMember', { org: org?.name ?? '' })}</li>
               <li>{t(writesOn.length > 0 ? 'limitsWrite' : 'limits')}</li>
-              <li>{t('actsAs')}</li>
               <li>{t('revokeHint', { days: details.data.expiresInDays })}</li>
             </ul>
+            <DisclosureCard title={t('scopeDetailsTitle')} data-testid="oauth-consent-full-disclosure">
+              <ul className="list-disc space-y-2 pl-5 text-xs text-muted-foreground">
+                <li>{t(writesOn.length > 0 ? 'scope.readWriteOn' : 'scope.read')}</li>
+                {writesOn.map((option) => (
+                  <li key={option.scope}>{t(option.detail)}</li>
+                ))}
+                {kind === 'company' && <li>{t('scope.meetings')}</li>}
+                <li>{kind === 'company' ? t('scope.engageReads') : t('scope.engageReadsMember', { org: org?.name ?? '' })}</li>
+                <li>{t('actsAs')}</li>
+              </ul>
+            </DisclosureCard>
             {answer.error && <ErrorText>{errorMessage(answer.error)}</ErrorText>}
             <div className="flex flex-wrap gap-2">
               <Button size="lg" loading={answer.isPending && answer.variables === 'approve'} disabled={!org || answer.isPending} onClick={() => answer.mutate('approve')}>
