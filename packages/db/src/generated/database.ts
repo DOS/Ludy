@@ -6858,6 +6858,20 @@ export interface SignCaSigningRequestTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_sign.clause_snippet */
+export interface SignClauseSnippetTable {
+  org_id: string;
+  id: Generated<string>;
+  title: string;
+  category: string;
+  body: string;
+  template_kinds: Generated<string[]>;
+  created_by: string;
+  updated_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_sign.deposit_profile */
 export interface SignDepositProfileTable {
   org_id: string;
@@ -7141,20 +7155,6 @@ export interface SignFieldTable {
   field_key: string | null;
   condition_json: ColumnType<unknown, string | null | undefined, string | null>;
   formula_json: ColumnType<unknown, string | null | undefined, string | null>;
-}
-
-/** ludy_sign.clause_snippet */
-export interface SignClauseSnippetTable {
-  org_id: string;
-  id: Generated<string>;
-  title: string;
-  category: string;
-  body: string;
-  template_kinds: ColumnType<string[], string[] | undefined, string[]>;
-  created_by: string;
-  updated_by: string;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_sign.folder */
