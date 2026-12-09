@@ -233,7 +233,7 @@ test('eSign Slice 10b: custom branding settings, branded public ceremony/direct/
     const directToggle = page.getByRole('checkbox', { name: 'Bật liên kết ký trực tiếp' });
     await directToggle.click();
     await expect(directToggle).toHaveAttribute('aria-checked', 'true');
-    directUrl = await page.locator('#sign-tpl-direct-url').inputValue();
+    directUrl = await page.getByTestId('sign-tpl-direct-url-box').locator('input').inputValue();
     expect(directUrl).toContain('/-/sign/d#');
 
     const publicHubToggle = page.getByRole('checkbox', { name: 'Hiển thị trên cổng biểu mẫu công khai' });

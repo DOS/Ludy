@@ -846,12 +846,14 @@ export function DirectLinkCard({
                 ) : null}
 
                 {freshDirectUrl ? (
-                  <CopyField
-                    value={freshDirectUrl}
-                    label={t('directLinkUrlLabel')}
-                    copyLabel={t('copyButton')}
-                    onCopied={() => onCopyUrl(freshDirectUrl)}
-                  />
+                  <div data-testid="sign-tpl-direct-url-box">
+                    <CopyField
+                      value={freshDirectUrl}
+                      label={t('directLinkUrlLabel')}
+                      copyLabel={t('copyButton')}
+                      onCopied={() => onCopyUrl(freshDirectUrl)}
+                    />
+                  </div>
                 ) : (
                   <p className="text-xs text-muted-foreground">{t('directLinkActiveNoSecret')}</p>
                 )}

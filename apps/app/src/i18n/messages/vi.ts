@@ -32572,7 +32572,7 @@ export const vi = {
     },
     detailTabs: {
       documents: 'Tài liệu & Người ký',
-      actions: 'Hành động & Nhắc ký',
+      actions: 'Hành động & Lịch nhắc',
       audit: 'Kiểm toán & Bảo mật',
       obligations: 'Nghĩa vụ & Gia hạn',
     },

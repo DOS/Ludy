@@ -300,7 +300,7 @@ test('eSign workflow: upload, manual field placement, mobile 375px sequential si
     });
     const shaBox = page.getByTestId('verify-computed-sha256');
     await expect(shaBox).toBeVisible();
-    const digestText = (await shaBox.textContent()) ?? '';
+    const digestText = await shaBox.locator('input').inputValue();
     const shaMatch = digestText.match(/[a-f0-9]{64}/);
     expect(shaMatch?.[0]).toMatch(/^[a-f0-9]{64}$/);
 

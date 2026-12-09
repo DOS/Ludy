@@ -280,7 +280,7 @@ async function createAndActivateTwoWayDocxTemplate(
   await directToggle.click();
   expect((await enablePromise).status()).toBe(200);
 
-  const directUrl = await page.locator('#sign-tpl-direct-url').inputValue();
+  const directUrl = await page.getByTestId('sign-tpl-direct-url-box').locator('input').inputValue();
   expect(directUrl).toContain('/-/sign/d#');
 
   if (opts.listPublicHub) {

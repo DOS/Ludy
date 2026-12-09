@@ -149,7 +149,7 @@ test.describe('eSign Slices 2-5 E2E', () => {
     expect((await enableDirectResp).status()).toBe(200);
     await expect(directToggle).toHaveAttribute('aria-checked', 'true');
 
-    const directUrlInput = page.locator('#sign-tpl-direct-url');
+    const directUrlInput = page.getByTestId('sign-tpl-direct-url-box').locator('input');
     await expect(directUrlInput).toBeVisible();
     const directUrl = await directUrlInput.inputValue();
     expect(directUrl).toContain('/-/sign/d#');

@@ -2281,7 +2281,7 @@ export function SignEnvelopeDetailPage() {
     >
       <ScreenTitle name={envelope.title} />
       <EntityHeaderBar
-        className="-mx-4 -mt-4 sm:-mx-6 sm:-mt-6"
+        className="rounded-xl border border-border px-4 sm:px-6"
         back={
           <Link to="/o/$slug/sign/envelopes" params={{ slug }} className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
             {t('actions.backToList')}
