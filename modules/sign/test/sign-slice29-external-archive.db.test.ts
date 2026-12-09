@@ -174,13 +174,6 @@ suite('eSign Slice 29 archive externally signed paper PDFs on PostgreSQL 17 (#78
       `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'viewer')`,
       [orgA, viewerA],
     );
-    for (const orgId of [orgA, orgB]) {
-      await adminPool.query(
-        `INSERT INTO ludy_kernel.org_app (org_id, app_id, enabled) VALUES ($1, 'sign', true)
-         ON CONFLICT (org_id, app_id) DO UPDATE SET enabled = true`,
-        [orgId],
-      );
-    }
   }, 120_000);
 
   afterAll(async () => {
