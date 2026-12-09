@@ -1198,7 +1198,7 @@ test('draws a post on six channels as one chip, and "+9" opens every post of the
   const six = postIdOf(page);
   await page.goto(`/o/${slug}/social/new`);
   await page.getByLabel('Nội dung chung').fill('Bài số 2');
-  const pick = page.getByRole('button', { name: 'Kênh 1' });
+  const pick = page.locator('button[aria-pressed]').filter({ hasText: 'Kênh 1' });
   await pick.click();
   await expect(pick).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'Lưu nháp' }).click();
