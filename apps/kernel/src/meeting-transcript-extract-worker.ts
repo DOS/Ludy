@@ -145,7 +145,7 @@ export async function runMeetingsTranscriptExtractJob(
 
     await deps.runtime.execute(
       'meetings.transcript_extract.complete',
-      { jobId: job.jobId, ok: true, resultSha256, chars: stored.chars, lines: stored.lines },
+      { jobId: job.jobId, ok: true, resultSha256, chars: stored.chars, lineCount: stored.lines },
       { actor: SYSTEM, orgId: job.orgId, idempotencyKey: `meetings-transcript-extract-complete:${job.jobId}` },
     );
     return { status: 'completed', resultSha256, chars: stored.chars, lines: stored.lines };

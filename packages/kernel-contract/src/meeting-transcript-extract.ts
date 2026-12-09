@@ -96,7 +96,7 @@ export const zTranscriptExtractCompleteInput = z.strictObject({
   ok: z.boolean(),
   resultSha256: zSha256.nullable().optional(),
   chars: z.number().int().min(0).max(TRANSCRIPT_EXTRACT_TEXT_MAX).optional(),
-  lines: z.number().int().min(0).max(TRANSCRIPT_EXTRACT_TEXT_MAX).optional(),
+  lineCount: z.number().int().min(0).max(TRANSCRIPT_EXTRACT_TEXT_MAX).optional(),
   errorCode: zTranscriptExtractErrorCode.optional(),
 });
 export type TranscriptExtractCompleteInput = z.infer<typeof zTranscriptExtractCompleteInput>;

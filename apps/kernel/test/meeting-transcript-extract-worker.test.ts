@@ -96,7 +96,7 @@ describe('runMeetingsTranscriptExtractJob (#7688)', () => {
 
     // The end of the job names the result by hash and carries counts; never the text, a name or a word of the file.
     const [, input, opts] = completion(execute);
-    expect(input).toEqual({ jobId: job.jobId, ok: true, resultSha256: done.resultSha256, chars: TEXT.length, lines: 2 });
+    expect(input).toEqual({ jobId: job.jobId, ok: true, resultSha256: done.resultSha256, chars: TEXT.length, lineCount: 2 });
     expect(JSON.stringify(input)).not.toContain('Xin chào');
     expect(opts).toMatchObject({ orgId: ORG_ID, actor: { type: 'system', component: 'meetings.transcript_extract' }, idempotencyKey: `meetings-transcript-extract-complete:${job.jobId}` });
   });
