@@ -2021,7 +2021,7 @@ suite('meetings module database integration tests (#2576)', () => {
           `SELECT p.prosecdef, p.proconfig,
                   pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS pub,
                   COALESCE(
-                    (SELECT array_agg(r.rolname ORDER BY r.rolname)
+                    (SELECT array_agg(r.rolname::text ORDER BY r.rolname)
                      FROM pg_catalog.pg_roles r
                      WHERE (r.rolname LIKE 'ludy\\_%' OR r.rolname LIKE 'crove\\_%')
                        AND NOT r.rolsuper
