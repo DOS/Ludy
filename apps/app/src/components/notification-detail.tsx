@@ -185,6 +185,10 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         const triggerKey = projectAutomationTriggerKey(n.detail.triggerEvent);
         return t(`text.projects_automation_alert_${triggerKey}`);
       }
+      case 'projects.comms_mention':
+        return t('text.projects_comms_mention');
+      case 'projects.comms_reply':
+        return t('text.projects_comms_reply');
       case 'meetings.series_open_items':
         return t('text.series_open_items', { count: Number(n.detail.count ?? 0) });
       case 'meetings.summary_ready':
@@ -305,6 +309,10 @@ export function useNotificationTitle() {
         return titles('projects_weekly_status');
       case 'projects.automation_alert':
         return titles('projects_automation_alert');
+      case 'projects.comms_mention':
+        return titles('projects_comms_mention');
+      case 'projects.comms_reply':
+        return titles('projects_comms_reply');
       case 'meetings.series_open_items':
         return titles('meetings_series_open_items');
       case 'meetings.summary_ready':
@@ -430,6 +438,23 @@ export function NotificationTargetLink({
     case 'project':
       return (
         <Link to="/o/$slug/projects/$id" params={{ slug, id: target.id }} {...shared}>
+          {children}
+        </Link>
+      );
+    case 'projectComms':
+      return (
+        <Link
+          to="/o/$slug/projects/$id"
+          params={{ slug, id: target.projectId }}
+          search={
+            {
+              view: 'comms',
+              ...(target.channelId ? { channelId: target.channelId } : {}),
+              ...(target.threadId ? { threadId: target.threadId } : {}),
+            } as never
+          }
+          {...shared}
+        >
           {children}
         </Link>
       );

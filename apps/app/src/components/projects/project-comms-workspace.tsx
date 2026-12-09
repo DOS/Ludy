@@ -1,0 +1,1895 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Wave 15G Slice 2 (#7718, Refs #7715; docs/plan/projects-comms-wave15g.md):
+// Async Project Comms UI: 3-pane workspace (Channels, Threads, Messages), Cross-Project Comms Inbox,
+// 1-click message-to-task conversion, and task detail linked threads section.
+import { useMutation, useQuery } from '@tanstack/react-query';
+import {
+  PROJECT_COMMS_CHANNEL_DESCRIPTION_MAX,
+  PROJECT_COMMS_CHANNEL_NAME_MAX,
+  PROJECT_COMMS_DEFAULT_CHANNEL_NAME,
+  PROJECT_COMMS_DEFAULT_CHANNEL_SLUG,
+  PROJECT_COMMS_MESSAGE_BODY_MAX,
+  PROJECT_COMMS_THREAD_TITLE_MAX,
+  type ProjectCommsChannelItem,
+  type ProjectCommsInboxFilter,
+  type ProjectCommsMessageItem,
+  type ProjectCommsThreadItem,
+  type ProjectMemberView,
+  type ProjectTaskCard,
+} from '@ludy/kernel-contract';
+import { Link } from '@tanstack/react-router';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslations } from 'use-intl';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Card } from '@ludy/ui/components/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@ludy/ui/components/dialog';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@ludy/ui/components/dropdown-menu';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import { Textarea } from '@ludy/ui/components/textarea';
+import { cn } from '@ludy/ui/lib/utils';
+import { useFormat } from '../../i18n/provider.tsx';
+import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { notifyProjectViewSelect } from '../../lib/project-nav-prefs.ts';
+import { toast } from '../../lib/toast.ts';
+import { memberLabel, refreshProjectQueries } from '../project-task-dialog.tsx';
+import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
+
+export const COMMS_QUICK_REACTIONS = ['👍', '✅', '🎉', '❤️', '👀'] as const;
+
+export type CommsThreadStatusFilter = 'open' | 'resolved' | 'all';
+
+export interface CommsTextSegment {
+  text: string;
+  isMention: boolean;
+}
+
+export function buildProjectCommsHref(
+  slug: string,
+  projectId: string,
+  opts?: { channelId?: string | null | undefined; threadId?: string | null | undefined },
+): string {
+  const params = new URLSearchParams();
+  params.set('view', 'comms');
+  if (opts?.channelId) params.set('channelId', opts.channelId);
+  if (opts?.threadId) params.set('threadId', opts.threadId);
+  return `/o/${encodeURIComponent(slug)}/projects/${encodeURIComponent(projectId)}?${params.toString()}`;
+}
+
+function isMentionTokenChar(ch: string): boolean {
+  return /[\p{L}\p{N}._-]/u.test(ch);
+}
+
+export function splitCommsMentions(
+  body: string,
+  mentionedNames: readonly string[],
+): CommsTextSegment[] {
+  if (!body) return [];
+  const sortedNames = mentionedNames
+    .map((name) => name.trim())
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+
+  const segments: CommsTextSegment[] = [];
+  let cursor = 0;
+  let i = 0;
+
+  while (i < body.length) {
+    if (body[i] !== '@') {
+      i += 1;
+      continue;
+    }
+
+    let matchLen = 0;
+    for (const name of sortedNames) {
+      if (body.startsWith(name, i + 1)) {
+        matchLen = 1 + name.length;
+        break;
+      }
+    }
+    if (matchLen === 0) {
+      let j = i + 1;
+      while (j < body.length && isMentionTokenChar(body[j]!)) {
+        j += 1;
+      }
+      if (j > i + 1) {
+        matchLen = j - i;
+      }
+    }
+
+    if (matchLen > 0) {
+      if (i > cursor) {
+        segments.push({ text: body.slice(cursor, i), isMention: false });
+      }
+      segments.push({ text: body.slice(i, i + matchLen), isMention: true });
+      i += matchLen;
+      cursor = i;
+    } else {
+      i += 1;
+    }
+  }
+
+  if (cursor < body.length) {
+    segments.push({ text: body.slice(cursor), isMention: false });
+  }
+  return segments;
+}
+
+function memberInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
+  return `${parts[0]![0] ?? ''}${parts[parts.length - 1]![0] ?? ''}`.toUpperCase();
+}
+
+function invalidateCommsQueries(): Promise<void> {
+  return queryClient.invalidateQueries({ queryKey: orpc.projects.comms.key() });
+}
+
+function MentionPickerBar({
+  members,
+  selectedIds,
+  onToggle,
+  label,
+  emptyLabel,
+  idPrefix,
+}: {
+  members: readonly ProjectMemberView[];
+  selectedIds: readonly string[];
+  onToggle: (member: ProjectMemberView) => void;
+  label: string;
+  emptyLabel: string;
+  idPrefix: string;
+}) {
+  if (members.length === 0) {
+    return <p className="text-xs text-muted-foreground">{emptyLabel}</p>;
+  }
+  return (
+    <div className="space-y-1.5" data-testid={`${idPrefix}-mention-picker`}>
+      <span className="block text-xs font-medium text-muted-foreground">{label}</span>
+      <div className="flex flex-wrap gap-1.5">
+        {members.map((member) => {
+          const active = selectedIds.includes(member.userId);
+          const display = memberLabel(member);
+          return (
+            <button
+              key={member.userId}
+              type="button"
+              aria-pressed={active}
+              onClick={() => onToggle(member)}
+              data-testid={`${idPrefix}-mention-${member.userId}`}
+              className={cn(
+                'inline-flex min-h-11 items-center gap-1 rounded-full border px-2.5 text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                active
+                  ? 'border-primary/40 bg-primary/15 font-medium text-primary'
+                  : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground',
+              )}
+            >
+              <span>@{display}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+export function ProjectCommsWorkspace({
+  slug,
+  projectId,
+  projectName,
+  projectArchived,
+  canWrite,
+  isOrgAdmin,
+  currentUserId,
+  members,
+  tasks,
+  initialChannelId = null,
+  initialThreadId = null,
+  onSelectionChange,
+  onOpenTask,
+}: {
+  slug: string;
+  projectId: string;
+  projectName: string;
+  projectArchived: boolean;
+  canWrite: boolean;
+  isOrgAdmin: boolean;
+  currentUserId: string | null;
+  members: readonly ProjectMemberView[];
+  tasks: readonly ProjectTaskCard[];
+  initialChannelId?: string | null | undefined;
+  initialThreadId?: string | null | undefined;
+  onSelectionChange?: (selection: { channelId: string | null; threadId: string | null }) => void;
+  onOpenTask?: (taskId: string) => void;
+}) {
+  const t = useTranslations('projects');
+  const tc = useTranslations('common');
+  const f = useFormat();
+
+  const [selectedChannelId, setSelectedChannelId] = useState<string | null>(initialChannelId ?? null);
+  const [selectedThreadId, setSelectedThreadId] = useState<string | null>(initialThreadId ?? null);
+  const [statusFilter, setStatusFilter] = useState<CommsThreadStatusFilter>('open');
+  const [unreadOnly, setUnreadOnly] = useState(false);
+
+  // Create channel dialog state
+  const [createChannelOpen, setCreateChannelOpen] = useState(false);
+  const [newChannelName, setNewChannelName] = useState('');
+  const [newChannelDesc, setNewChannelDesc] = useState('');
+
+  // Edit channel dialog state
+  const [editingChannel, setEditingChannel] = useState<ProjectCommsChannelItem | null>(null);
+  const [editChannelName, setEditChannelName] = useState('');
+  const [editChannelDesc, setEditChannelDesc] = useState('');
+
+  // Create thread dialog state
+  const [createThreadOpen, setCreateThreadOpen] = useState(false);
+  const [newThreadChannelId, setNewThreadChannelId] = useState('');
+  const [newThreadTitle, setNewThreadTitle] = useState('');
+  const [newThreadBody, setNewThreadBody] = useState('');
+  const [newThreadMentions, setNewThreadMentions] = useState<string[]>([]);
+  const [newThreadLinkedTaskId, setNewThreadLinkedTaskId] = useState('');
+
+  // Reply composer state
+  const [replyBody, setReplyBody] = useState('');
+  const [replyMentions, setReplyMentions] = useState<string[]>([]);
+  const [replyMentionPickerOpen, setReplyMentionPickerOpen] = useState(false);
+
+  // Message inline edit/delete/reaction picker state
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const [editingMessageBody, setEditingMessageBody] = useState('');
+  const [confirmDeleteMessageId, setConfirmDeleteMessageId] = useState<string | null>(null);
+  const [reactionPickerMessageId, setReactionPickerMessageId] = useState<string | null>(null);
+
+  const markedReadKeyRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (initialChannelId !== undefined && initialChannelId !== null) {
+      setSelectedChannelId(initialChannelId);
+    }
+  }, [initialChannelId]);
+
+  useEffect(() => {
+    if (initialThreadId !== undefined && initialThreadId !== null) {
+      setSelectedThreadId(initialThreadId);
+    }
+  }, [initialThreadId]);
+
+  const effectiveCanWrite = canWrite && !projectArchived;
+
+  const memberById = useMemo(
+    () => new Map(members.map((member) => [member.userId, member])),
+    [members],
+  );
+  const mentionableMembers = useMemo(
+    () => members.filter((member) => member.userId !== currentUserId),
+    [members, currentUserId],
+  );
+  const taskById = useMemo(
+    () => new Map(tasks.map((task) => [task.id, task])),
+    [tasks],
+  );
+
+  const channelsQuery = useQuery(
+    orpc.projects.comms.channels.list.queryOptions({
+      input: { projectId },
+    }),
+  );
+  const channels = channelsQuery.data?.channels ?? [];
+  const unreadTotal = channelsQuery.data?.unreadTotal ?? 0;
+
+  const threadsQuery = useQuery(
+    orpc.projects.comms.threads.list.queryOptions({
+      input: {
+        projectId,
+        ...(selectedChannelId ? { channelId: selectedChannelId } : {}),
+        status: statusFilter,
+        limit: 100,
+      },
+    }),
+  );
+  const allFetchedThreads = threadsQuery.data?.threads ?? [];
+  const visibleThreads = useMemo(
+    () => (unreadOnly ? allFetchedThreads.filter((th) => th.unreadCount > 0 && !th.muted) : allFetchedThreads),
+    [allFetchedThreads, unreadOnly],
+  );
+
+  const threadDetailQuery = useQuery({
+    ...orpc.projects.comms.threads.get.queryOptions({
+      input: {
+        projectId,
+        threadId: selectedThreadId ?? '00000000-0000-4000-8000-000000000000',
+        limit: 200,
+      },
+    }),
+    enabled: Boolean(selectedThreadId),
+  });
+
+  const activeThread = threadDetailQuery.data?.thread ?? null;
+  const activeMessages = threadDetailQuery.data?.messages ?? [];
+  const activeReadCursor = threadDetailQuery.data?.readCursor ?? null;
+
+  const createChannelMutation = useMutation(
+    orpc.projects.comms.channels.create.mutationOptions({
+      onSuccess: async (res) => {
+        setCreateChannelOpen(false);
+        setNewChannelName('');
+        setNewChannelDesc('');
+        setSelectedChannelId(res.channel.id);
+        setSelectedThreadId(null);
+        onSelectionChange?.({ channelId: res.channel.id, threadId: null });
+        await invalidateCommsQueries();
+        toast(t('comms.channelCreatedToast', { name: res.channel.name }), 'success');
+      },
+    }),
+  );
+
+  const updateChannelMutation = useMutation(
+    orpc.projects.comms.channels.update.mutationOptions({
+      onSuccess: async (res) => {
+        setEditingChannel(null);
+        if (res.channel.archivedAt && selectedChannelId === res.channel.id) {
+          setSelectedChannelId(null);
+          setSelectedThreadId(null);
+          onSelectionChange?.({ channelId: null, threadId: null });
+        }
+        await invalidateCommsQueries();
+        toast(
+          res.channel.archivedAt
+            ? t('comms.channelArchivedToast', { name: res.channel.name })
+            : t('comms.channelUpdatedToast', { name: res.channel.name }),
+          'success',
+        );
+      },
+    }),
+  );
+
+  const createThreadMutation = useMutation(
+    orpc.projects.comms.threads.create.mutationOptions({
+      onSuccess: async (res) => {
+        setCreateThreadOpen(false);
+        setNewThreadTitle('');
+        setNewThreadBody('');
+        setNewThreadMentions([]);
+        setNewThreadLinkedTaskId('');
+        setSelectedChannelId(res.thread.channelId);
+        setSelectedThreadId(res.thread.id);
+        setStatusFilter('open');
+        setUnreadOnly(false);
+        onSelectionChange?.({ channelId: res.thread.channelId, threadId: res.thread.id });
+        await invalidateCommsQueries();
+        toast(t('comms.threadCreatedToast'), 'success');
+      },
+    }),
+  );
+
+  const updateThreadMutation = useMutation(
+    orpc.projects.comms.threads.update.mutationOptions({
+      onSuccess: async () => {
+        await invalidateCommsQueries();
+      },
+    }),
+  );
+
+  const markReadMutation = useMutation(
+    orpc.projects.comms.threads.markRead.mutationOptions({
+      onSuccess: async () => {
+        await invalidateCommsQueries();
+      },
+    }),
+  );
+
+  const createMessageMutation = useMutation(
+    orpc.projects.comms.messages.create.mutationOptions({
+      onSuccess: async () => {
+        setReplyBody('');
+        setReplyMentions([]);
+        setReplyMentionPickerOpen(false);
+        await invalidateCommsQueries();
+      },
+    }),
+  );
+
+  const updateMessageMutation = useMutation(
+    orpc.projects.comms.messages.update.mutationOptions({
+      onSuccess: async () => {
+        setEditingMessageId(null);
+        setEditingMessageBody('');
+        setConfirmDeleteMessageId(null);
+        await invalidateCommsQueries();
+      },
+    }),
+  );
+
+  const reactMessageMutation = useMutation(
+    orpc.projects.comms.messages.react.mutationOptions({
+      onSuccess: async () => {
+        setReactionPickerMessageId(null);
+        await invalidateCommsQueries();
+      },
+    }),
+  );
+
+  const convertToTaskMutation = useMutation(
+    orpc.projects.comms.messages.convertToTask.mutationOptions({
+      onSuccess: async () => {
+        await Promise.all([invalidateCommsQueries(), refreshProjectQueries()]);
+        toast(t('comms.convertedToTaskToast'), 'success');
+      },
+    }),
+  );
+
+  const markReadMutate = markReadMutation.mutate;
+  const activeThreadId = activeThread?.id ?? null;
+  const activeThreadLastMessageAt = activeThread?.lastMessageAt ?? null;
+  const activeThreadUnreadCount = activeThread?.unreadCount ?? 0;
+
+  // Auto-mark thread read when opened with unread messages.
+  useEffect(() => {
+    if (!activeThreadId || !activeThreadLastMessageAt || activeThreadUnreadCount <= 0) return;
+    const key = `${activeThreadId}:${activeThreadLastMessageAt}`;
+    if (markedReadKeyRef.current.has(key)) return;
+    markedReadKeyRef.current.add(key);
+    markReadMutate({
+      projectId,
+      threadId: activeThreadId,
+      idempotencyKey: crypto.randomUUID(),
+    });
+  }, [activeThreadId, activeThreadLastMessageAt, activeThreadUnreadCount, projectId, markReadMutate]);
+
+  const handleSelectChannel = (nextChannelId: string | null) => {
+    setSelectedChannelId(nextChannelId);
+    setSelectedThreadId(null);
+    onSelectionChange?.({ channelId: nextChannelId, threadId: null });
+  };
+
+  const handleSelectThread = (thread: ProjectCommsThreadItem) => {
+    setSelectedThreadId(thread.id);
+    setEditingMessageId(null);
+    setConfirmDeleteMessageId(null);
+    setReactionPickerMessageId(null);
+    onSelectionChange?.({ channelId: selectedChannelId ?? thread.channelId, threadId: thread.id });
+  };
+
+  const handleOpenCreateThread = () => {
+    const defaultChannel = channels.find((c) => c.isDefault) ?? channels[0];
+    setNewThreadChannelId(selectedChannelId ?? defaultChannel?.id ?? '');
+    setNewThreadTitle('');
+    setNewThreadBody('');
+    setNewThreadMentions([]);
+    setNewThreadLinkedTaskId('');
+    createThreadMutation.reset();
+    setCreateThreadOpen(true);
+  };
+
+  const handleToggleThreadMention = (member: ProjectMemberView) => {
+    const display = memberLabel(member);
+    setNewThreadMentions((prev) => {
+      if (prev.includes(member.userId)) return prev.filter((id) => id !== member.userId);
+      const token = `@${display}`;
+      setNewThreadBody((body) => (body.includes(token) ? body : `${body}${body && !body.endsWith(' ') ? ' ' : ''}${token} `));
+      return [...prev, member.userId];
+    });
+  };
+
+  const handleToggleReplyMention = (member: ProjectMemberView) => {
+    const display = memberLabel(member);
+    setReplyMentions((prev) => {
+      if (prev.includes(member.userId)) return prev.filter((id) => id !== member.userId);
+      const token = `@${display}`;
+      setReplyBody((body) => (body.includes(token) ? body : `${body}${body && !body.endsWith(' ') ? ' ' : ''}${token} `));
+      return [...prev, member.userId];
+    });
+  };
+
+  const handleSendReply = () => {
+    if (!activeThread || !effectiveCanWrite || createMessageMutation.isPending) return;
+    const trimmed = replyBody.trim();
+    if (!trimmed) return;
+    createMessageMutation.mutate({
+      projectId,
+      threadId: activeThread.id,
+      body: trimmed,
+      ...(replyMentions.length > 0 ? { mentions: replyMentions } : {}),
+      idempotencyKey: crypto.randomUUID(),
+    });
+  };
+
+  const activeChannelObj = selectedChannelId
+    ? channels.find((ch) => ch.id === selectedChannelId) ?? null
+    : null;
+
+  const renderLinkedTaskChip = (taskId: string, testId: string) => {
+    const task = taskById.get(taskId);
+    const label = task ? task.title : t('comms.linkedTaskFallback');
+    if (onOpenTask && task) {
+      return (
+        <button
+          type="button"
+          onClick={() => onOpenTask(task.id)}
+          data-testid={testId}
+          className="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-full border border-primary/35 bg-primary/10 px-2.5 text-xs font-medium text-primary hover:bg-primary/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
+        >
+          <ProjectIcon name="checklist" className="size-3 shrink-0" />
+          <span className="truncate">{label}</span>
+        </button>
+      );
+    }
+    return (
+      <Link
+        to="/o/$slug/tasks/$id"
+        params={{ slug, id: taskId }}
+        data-testid={testId}
+        className="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-full border border-primary/35 bg-primary/10 px-2.5 text-xs font-medium text-primary hover:bg-primary/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
+      >
+        <ProjectIcon name="checklist" className="size-3 shrink-0" />
+        <span className="truncate">{label}</span>
+      </Link>
+    );
+  };
+
+  const activeError =
+    createChannelMutation.error ??
+    updateChannelMutation.error ??
+    createThreadMutation.error ??
+    updateThreadMutation.error ??
+    markReadMutation.error ??
+    createMessageMutation.error ??
+    updateMessageMutation.error ??
+    reactMessageMutation.error ??
+    convertToTaskMutation.error;
+
+  return (
+    <section
+      aria-label={t('comms.workspaceLabel', { project: projectName })}
+      data-testid="project-comms-workspace"
+      className="space-y-3"
+    >
+      {activeError && <ErrorText>{errorMessage(activeError)}</ErrorText>}
+
+      <div className="grid min-h-[32rem] grid-cols-1 overflow-hidden rounded-xl border border-border bg-card lg:grid-cols-[220px_310px_minmax(0,1fr)]">
+        {/* Pane 1: Channels sidebar */}
+        <aside
+          aria-label={t('comms.channelsHeading')}
+          data-testid="comms-channels-pane"
+          className={cn(
+            'flex flex-col border-b border-border bg-muted/20 lg:border-r lg:border-b-0',
+            selectedThreadId ? 'hidden lg:flex' : 'flex',
+          )}
+        >
+          <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2.5">
+            <h2 className="text-xs font-semibold tracking-wide text-foreground">{t('comms.channelsHeading')}</h2>
+            {effectiveCanWrite && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  createChannelMutation.reset();
+                  setNewChannelName('');
+                  setNewChannelDesc('');
+                  setCreateChannelOpen(true);
+                }}
+                data-testid="comms-new-channel-button"
+                className="min-h-11 gap-1 px-2 text-xs md:min-h-7"
+              >
+                <ProjectIcon name="plus" className="size-3.5" />
+                <span>{t('comms.newChannelShort')}</span>
+              </Button>
+            )}
+          </div>
+
+          <nav aria-label={t('comms.channelsNavLabel')} className="flex-1 space-y-0.5 overflow-y-auto p-2">
+            <button
+              type="button"
+              onClick={() => handleSelectChannel(null)}
+              data-testid="comms-channel-all"
+              aria-current={selectedChannelId === null ? 'true' : undefined}
+              className={cn(
+                'flex min-h-11 w-full items-center justify-between gap-2 rounded-md px-2.5 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8',
+                selectedChannelId === null
+                  ? 'bg-primary/15 font-medium text-primary'
+                  : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+              )}
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                <NavIcon name="comments" className="size-3.5 shrink-0" />
+                <span className="truncate">{t('comms.allChannels')}</span>
+              </span>
+              {unreadTotal > 0 && (
+                <Badge variant="secondary" className="h-4.5 px-1.5 text-[11px] tabular-nums" data-testid="comms-all-unread-badge">
+                  {String(unreadTotal)}
+                </Badge>
+              )}
+            </button>
+
+            {channelsQuery.isPending ? (
+              <div className="p-2">
+                <ListSkeleton rows={2} />
+              </div>
+            ) : channelsQuery.error ? (
+              <div className="p-2">
+                <LoadError
+                  error={channelsQuery.error}
+                  refetch={channelsQuery.refetch}
+                  isFetching={channelsQuery.isFetching}
+                />
+              </div>
+            ) : channels.length === 0 ? (
+              <div
+                data-testid="comms-channel-default-virtual"
+                className="mt-1 rounded-md border border-dashed border-border bg-background/60 px-2.5 py-2 text-xs"
+              >
+                <div className="font-medium text-foreground">
+                  #{PROJECT_COMMS_DEFAULT_CHANNEL_SLUG} · {PROJECT_COMMS_DEFAULT_CHANNEL_NAME}
+                </div>
+                <p className="mt-0.5 text-[11px] text-muted-foreground">{t('comms.defaultChannelAutoHint')}</p>
+              </div>
+            ) : (
+              channels.map((ch) => {
+                const isSelected = selectedChannelId === ch.id;
+                return (
+                  <div
+                    key={ch.id}
+                    className={cn(
+                      'group flex items-center gap-1 rounded-md',
+                      isSelected ? 'bg-primary/15' : 'hover:bg-muted',
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSelectChannel(ch.id)}
+                      data-testid={`comms-channel-${ch.id}`}
+                      aria-current={isSelected ? 'true' : undefined}
+                      className={cn(
+                        'flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-2.5 text-left text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8',
+                        isSelected ? 'font-medium text-primary' : 'text-foreground',
+                      )}
+                    >
+                      <span className="min-w-0 truncate" title={ch.description || ch.name}>
+                        <span className="text-muted-foreground">#</span>
+                        {ch.name}
+                      </span>
+                      {ch.unreadCount > 0 ? (
+                        <Badge
+                          variant="brand"
+                          className="h-4.5 px-1.5 text-[11px] tabular-nums"
+                          data-testid={`comms-channel-unread-${ch.id}`}
+                        >
+                          {String(ch.unreadCount)}
+                        </Badge>
+                      ) : ch.threadCount > 0 ? (
+                        <span className="text-[11px] text-muted-foreground tabular-nums">{ch.threadCount}</span>
+                      ) : null}
+                    </button>
+                    {effectiveCanWrite && (
+                      <DropdownMenu>
+                        <DropdownMenuTrigger
+                          aria-label={t('comms.channelMenuLabel', { name: ch.name })}
+                          data-testid={`comms-channel-menu-${ch.id}`}
+                          className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
+                        >
+                          <ProjectIcon name="edit" className="size-3" />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem
+                            onClick={() => {
+                              updateChannelMutation.reset();
+                              setEditingChannel(ch);
+                              setEditChannelName(ch.name);
+                              setEditChannelDesc(ch.description);
+                            }}
+                            data-testid={`comms-channel-rename-${ch.id}`}
+                          >
+                            {t('comms.renameChannel')}
+                          </DropdownMenuItem>
+                          {!ch.isDefault && (
+                            <DropdownMenuItem
+                              onClick={() => {
+                                updateChannelMutation.mutate({
+                                  projectId,
+                                  channelId: ch.id,
+                                  archived: true,
+                                  idempotencyKey: crypto.randomUUID(),
+                                });
+                              }}
+                              data-testid={`comms-channel-archive-${ch.id}`}
+                            >
+                              {t('comms.archiveChannel')}
+                            </DropdownMenuItem>
+                          )}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </nav>
+        </aside>
+
+        {/* Pane 2: Topic Threads list */}
+        <section
+          aria-label={t('comms.threadsHeading')}
+          data-testid="comms-threads-pane"
+          className={cn(
+            'flex flex-col border-b border-border lg:border-r lg:border-b-0',
+            selectedThreadId ? 'hidden lg:flex' : 'flex',
+          )}
+        >
+          <div className="space-y-2 border-b border-border px-3 py-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="min-w-0 truncate text-sm font-semibold text-foreground">
+                {activeChannelObj ? `#${activeChannelObj.name}` : t('comms.allChannels')}
+              </h2>
+              {effectiveCanWrite && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={handleOpenCreateThread}
+                  data-testid="comms-new-thread-button"
+                  className="min-h-11 shrink-0 gap-1 px-2.5 text-xs md:min-h-7"
+                >
+                  <ProjectIcon name="plus" className="size-3.5" />
+                  <span>{t('comms.newThread')}</span>
+                </Button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('comms.threadFiltersLabel')}>
+              {(['open', 'resolved', 'all'] as const).map((status) => (
+                <button
+                  key={status}
+                  type="button"
+                  aria-pressed={statusFilter === status}
+                  onClick={() => setStatusFilter(status)}
+                  data-testid={`comms-filter-${status}`}
+                  className={cn(
+                    'inline-flex min-h-11 items-center rounded-md px-2 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                    statusFilter === status
+                      ? 'bg-primary/15 text-primary'
+                      : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                  )}
+                >
+                  {t(`comms.filters.${status}`)}
+                </button>
+              ))}
+              <button
+                type="button"
+                aria-pressed={unreadOnly}
+                onClick={() => setUnreadOnly((prev) => !prev)}
+                data-testid="comms-filter-unread"
+                className={cn(
+                  'inline-flex min-h-11 items-center rounded-md border px-2 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                  unreadOnly
+                    ? 'border-primary/40 bg-primary/15 text-primary'
+                    : 'border-border text-muted-foreground hover:bg-muted hover:text-foreground',
+                )}
+              >
+                {t('comms.filters.unread')}
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto">
+            {threadsQuery.isPending ? (
+              <div className="p-3">
+                <ListSkeleton rows={4} />
+              </div>
+            ) : threadsQuery.error ? (
+              <div className="p-3">
+                <LoadError
+                  error={threadsQuery.error}
+                  refetch={threadsQuery.refetch}
+                  isFetching={threadsQuery.isFetching}
+                />
+              </div>
+            ) : visibleThreads.length === 0 ? (
+              <div className="p-4">
+                <Empty
+                  compact
+                  title={unreadOnly ? t('comms.emptyUnreadThreads') : t('comms.emptyThreads')}
+                  hint={unreadOnly ? t('comms.emptyUnreadThreadsHint') : t('comms.emptyThreadsHint')}
+                  action={
+                    effectiveCanWrite && !unreadOnly ? (
+                      <Button type="button" size="sm" onClick={handleOpenCreateThread} className="min-h-11 md:min-h-8">
+                        <ProjectIcon name="plus" className="size-3.5" />
+                        {t('comms.newThread')}
+                      </Button>
+                    ) : undefined
+                  }
+                />
+              </div>
+            ) : (
+              <ul className="divide-y divide-border" data-testid="comms-thread-list">
+                {visibleThreads.map((thread) => {
+                  const isSelected = selectedThreadId === thread.id;
+                  const isUnread = thread.unreadCount > 0 && !thread.muted;
+                  const linkedTask = thread.linkedTaskId ? taskById.get(thread.linkedTaskId) : undefined;
+                  return (
+                    <li key={thread.id}>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectThread(thread)}
+                        data-testid={`comms-thread-item-${thread.id}`}
+                        aria-current={isSelected ? 'true' : undefined}
+                        className={cn(
+                          'flex min-h-11 w-full flex-col gap-1.5 px-3 py-3 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                          isSelected ? 'bg-primary/10' : 'hover:bg-muted/40',
+                        )}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            {isUnread && (
+                              <span
+                                aria-label={t('comms.unreadDotLabel')}
+                                className="size-2 shrink-0 rounded-full bg-primary"
+                                data-testid={`comms-thread-unread-dot-${thread.id}`}
+                              />
+                            )}
+                            <span
+                              className={cn(
+                                'truncate text-sm',
+                                isUnread ? 'font-semibold text-foreground' : 'font-medium text-foreground',
+                              )}
+                            >
+                              {thread.title}
+                            </span>
+                          </span>
+                          {thread.unreadCount > 0 && !thread.muted && (
+                            <Badge variant="brand" className="h-4.5 shrink-0 px-1.5 text-[11px] tabular-nums">
+                              {String(thread.unreadCount)}
+                            </Badge>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <span>#{thread.channelSlug}</span>
+                          {thread.pinned && (
+                            <Badge variant="outline" className="h-4 px-1 text-[10px]">
+                              {t('comms.pinnedBadge')}
+                            </Badge>
+                          )}
+                          {thread.status === 'resolved' && (
+                            <Badge variant="secondary" className="h-4 px-1 text-[10px]">
+                              {t('comms.resolvedBadge')}
+                            </Badge>
+                          )}
+                          {thread.muted && (
+                            <Badge variant="outline" className="h-4 px-1 text-[10px]">
+                              {t('comms.mutedBadge')}
+                            </Badge>
+                          )}
+                          <span aria-hidden="true">·</span>
+                          <span className="tabular-nums">
+                            {t('comms.messageCount', { count: String(thread.messageCount) })}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <time dateTime={thread.lastMessageAt} className="tabular-nums">
+                            {f.dateTime(thread.lastMessageAt)}
+                          </time>
+                        </div>
+
+                        {thread.linkedTaskId && (
+                          <div className="flex items-center gap-1 text-[11px] text-primary">
+                            <ProjectIcon name="checklist" className="size-3 shrink-0" />
+                            <span className="truncate">{linkedTask?.title ?? t('comms.linkedTaskFallback')}</span>
+                          </div>
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </section>
+
+        {/* Pane 3: Thread detail & messages */}
+        <section
+          aria-label={t('comms.threadDetailHeading')}
+          data-testid="comms-detail-pane"
+          className={cn(
+            'flex min-w-0 flex-col bg-background',
+            selectedThreadId ? 'flex' : 'hidden lg:flex',
+          )}
+        >
+          {!selectedThreadId ? (
+            <div className="flex flex-1 items-center justify-center p-6">
+              <Empty
+                compact
+                title={t('comms.selectThreadPrompt')}
+                hint={t('comms.selectThreadHint')}
+                action={
+                  effectiveCanWrite ? (
+                    <Button type="button" size="sm" onClick={handleOpenCreateThread} className="min-h-11 md:min-h-8">
+                      <ProjectIcon name="plus" className="size-3.5" />
+                      {t('comms.newThread')}
+                    </Button>
+                  ) : undefined
+                }
+              />
+            </div>
+          ) : threadDetailQuery.isPending ? (
+            <div className="p-4">
+              <ListSkeleton rows={4} />
+            </div>
+          ) : threadDetailQuery.error || !activeThread ? (
+            <div className="p-4">
+              <LoadError
+                error={threadDetailQuery.error ?? new Error(t('comms.threadNotFound'))}
+                refetch={threadDetailQuery.refetch}
+                isFetching={threadDetailQuery.isFetching}
+              />
+            </div>
+          ) : (
+            <>
+              {/* Thread header */}
+              <header className="space-y-2 border-b border-border px-4 py-3" data-testid="comms-thread-header">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          setSelectedThreadId(null);
+                          onSelectionChange?.({ channelId: selectedChannelId, threadId: null });
+                        }}
+                        data-testid="comms-mobile-back"
+                        className="min-h-11 gap-1 px-2 text-xs lg:hidden"
+                      >
+                        <ProjectIcon name="back" className="size-3.5" />
+                        <span>{t('comms.backToThreads')}</span>
+                      </Button>
+                      <span className="text-xs font-medium text-muted-foreground">#{activeThread.channelName}</span>
+                      <Badge variant={activeThread.status === 'resolved' ? 'secondary' : 'brand'}>
+                        {activeThread.status === 'resolved' ? t('comms.resolvedBadge') : t('comms.openBadge')}
+                      </Badge>
+                      {activeThread.pinned && (
+                        <Badge variant="outline">{t('comms.pinnedBadge')}</Badge>
+                      )}
+                    </div>
+                    <h2 className="break-words text-base font-semibold text-foreground" data-testid="comms-thread-title">
+                      {activeThread.title}
+                    </h2>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {effectiveCanWrite && (
+                      <>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={updateThreadMutation.isPending}
+                          onClick={() =>
+                            updateThreadMutation.mutate({
+                              projectId,
+                              threadId: activeThread.id,
+                              status: activeThread.status === 'resolved' ? 'open' : 'resolved',
+                              idempotencyKey: crypto.randomUUID(),
+                            })
+                          }
+                          data-testid="comms-thread-toggle-status"
+                          className="min-h-11 text-xs md:min-h-7"
+                        >
+                          {activeThread.status === 'resolved' ? t('comms.reopenThread') : t('comms.resolveThread')}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={updateThreadMutation.isPending}
+                          onClick={() =>
+                            updateThreadMutation.mutate({
+                              projectId,
+                              threadId: activeThread.id,
+                              pinned: !activeThread.pinned,
+                              idempotencyKey: crypto.randomUUID(),
+                            })
+                          }
+                          data-testid="comms-thread-toggle-pin"
+                          className="min-h-11 text-xs md:min-h-7"
+                        >
+                          {activeThread.pinned ? t('comms.unpinThread') : t('comms.pinThread')}
+                        </Button>
+                      </>
+                    )}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={markReadMutation.isPending}
+                      onClick={() => {
+                        const currentlyMuted = activeReadCursor?.muted ?? activeThread.muted;
+                        markReadMutation.mutate({
+                          projectId,
+                          threadId: activeThread.id,
+                          muted: !currentlyMuted,
+                          idempotencyKey: crypto.randomUUID(),
+                        });
+                      }}
+                      data-testid="comms-thread-toggle-mute"
+                      className="min-h-11 text-xs md:min-h-7"
+                    >
+                      {(activeReadCursor?.muted ?? activeThread.muted)
+                        ? t('comms.unmuteThread')
+                        : t('comms.muteThread')}
+                    </Button>
+                  </div>
+                </div>
+
+                {activeThread.linkedTaskId && (
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <span className="text-xs text-muted-foreground">{t('comms.linkedTaskLabel')}:</span>
+                    {renderLinkedTaskChip(activeThread.linkedTaskId, 'comms-thread-linked-task')}
+                  </div>
+                )}
+              </header>
+
+              {/* Chronological messages */}
+              <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4" data-testid="comms-messages-list">
+                {activeMessages.map((msg: ProjectCommsMessageItem) => {
+                  const author = msg.authorUserId ? memberById.get(msg.authorUserId) : undefined;
+                  const authorName = author ? memberLabel(author) : t('comms.unknownAuthor');
+                  const canModify =
+                    effectiveCanWrite &&
+                    msg.deletedAt === null &&
+                    (msg.authorUserId === currentUserId || isOrgAdmin);
+                  const isEditing = editingMessageId === msg.id;
+                  const reactionEntries = Object.entries(msg.reactions);
+                  const mentionedNames = msg.mentions
+                    .map((uid) => {
+                      const m = memberById.get(uid);
+                      return m ? memberLabel(m) : '';
+                    })
+                    .filter(Boolean);
+
+                  return (
+                    <article
+                      key={msg.id}
+                      data-testid={`comms-message-${msg.id}`}
+                      className="rounded-lg border border-border bg-card p-3"
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <div
+                          aria-hidden="true"
+                          className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/15 text-xs font-semibold text-primary"
+                        >
+                          {memberInitials(authorName)}
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                              <span className="font-semibold text-foreground">{authorName}</span>
+                              <time dateTime={msg.createdAt} className="text-muted-foreground tabular-nums">
+                                {f.dateTime(msg.createdAt)}
+                              </time>
+                              {msg.editedAt && !msg.deletedAt && (
+                                <span className="text-muted-foreground">({t('comms.editedLabel')})</span>
+                              )}
+                            </div>
+
+                            {canModify && !isEditing && (
+                              <div className="flex items-center gap-1">
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => {
+                                    setEditingMessageId(msg.id);
+                                    setEditingMessageBody(msg.body);
+                                    setConfirmDeleteMessageId(null);
+                                  }}
+                                  data-testid={`comms-message-edit-${msg.id}`}
+                                  className="min-h-11 px-2 text-xs md:min-h-7"
+                                >
+                                  {t('comms.editMessage')}
+                                </Button>
+                                {confirmDeleteMessageId === msg.id ? (
+                                  <div className="flex items-center gap-1">
+                                    <Button
+                                      type="button"
+                                      variant="destructive"
+                                      size="sm"
+                                      disabled={updateMessageMutation.isPending}
+                                      onClick={() =>
+                                        updateMessageMutation.mutate({
+                                          projectId,
+                                          threadId: activeThread.id,
+                                          messageId: msg.id,
+                                          delete: true,
+                                          idempotencyKey: crypto.randomUUID(),
+                                        })
+                                      }
+                                      data-testid={`comms-message-confirm-delete-${msg.id}`}
+                                      className="min-h-11 px-2 text-xs md:min-h-7"
+                                    >
+                                      {t('comms.confirmDeleteMessage')}
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="sm"
+                                      onClick={() => setConfirmDeleteMessageId(null)}
+                                      className="min-h-11 px-2 text-xs md:min-h-7"
+                                    >
+                                      {tc('cancel')}
+                                    </Button>
+                                  </div>
+                                ) : (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => setConfirmDeleteMessageId(msg.id)}
+                                    data-testid={`comms-message-delete-${msg.id}`}
+                                    className="min-h-11 px-2 text-xs text-muted-foreground hover:text-destructive md:min-h-7"
+                                  >
+                                    {t('comms.deleteMessage')}
+                                  </Button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+
+                          {msg.deletedAt ? (
+                            <p
+                              data-testid={`comms-message-deleted-${msg.id}`}
+                              className="text-sm italic text-muted-foreground"
+                            >
+                              {t('comms.deletedMessagePlaceholder')}
+                            </p>
+                          ) : isEditing ? (
+                            <form
+                              className="space-y-2"
+                              onSubmit={(event) => {
+                                event.preventDefault();
+                                const trimmed = editingMessageBody.trim();
+                                if (!trimmed || updateMessageMutation.isPending) return;
+                                updateMessageMutation.mutate({
+                                  projectId,
+                                  threadId: activeThread.id,
+                                  messageId: msg.id,
+                                  body: trimmed,
+                                  idempotencyKey: crypto.randomUUID(),
+                                });
+                              }}
+                            >
+                              <Label htmlFor={`comms-edit-body-${msg.id}`} className="sr-only">
+                                {t('comms.editMessageLabel')}
+                              </Label>
+                              <Textarea
+                                id={`comms-edit-body-${msg.id}`}
+                                rows={3}
+                                maxLength={PROJECT_COMMS_MESSAGE_BODY_MAX}
+                                value={editingMessageBody}
+                                onChange={(e) => setEditingMessageBody(e.target.value)}
+                                data-testid={`comms-message-edit-input-${msg.id}`}
+                              />
+                              <div className="flex items-center gap-2">
+                                <Button
+                                  type="submit"
+                                  size="sm"
+                                  loading={updateMessageMutation.isPending}
+                                  disabled={!editingMessageBody.trim()}
+                                  data-testid={`comms-message-edit-save-${msg.id}`}
+                                  className="min-h-11 md:min-h-7"
+                                >
+                                  {tc('save')}
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => {
+                                    setEditingMessageId(null);
+                                    setEditingMessageBody('');
+                                  }}
+                                  className="min-h-11 md:min-h-7"
+                                >
+                                  {tc('cancel')}
+                                </Button>
+                              </div>
+                            </form>
+                          ) : (
+                            <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground">
+                              {splitCommsMentions(msg.body, mentionedNames).map((seg, idx) =>
+                                seg.isMention ? (
+                                  <span
+                                    key={`${msg.id}-seg-${idx}`}
+                                    className="rounded bg-primary/15 px-1 font-medium text-primary"
+                                  >
+                                    {seg.text}
+                                  </span>
+                                ) : (
+                                  <span key={`${msg.id}-seg-${idx}`}>{seg.text}</span>
+                                ),
+                              )}
+                            </p>
+                          )}
+
+                          {msg.deletedAt === null && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                              {reactionEntries.map(([emoji, users]) => {
+                                const reacted = currentUserId !== null && users.includes(currentUserId);
+                                return (
+                                  <button
+                                    key={emoji}
+                                    type="button"
+                                    disabled={!effectiveCanWrite || reactMessageMutation.isPending}
+                                    aria-pressed={reacted}
+                                    onClick={() =>
+                                      reactMessageMutation.mutate({
+                                        projectId,
+                                        threadId: activeThread.id,
+                                        messageId: msg.id,
+                                        emoji,
+                                        idempotencyKey: crypto.randomUUID(),
+                                      })
+                                    }
+                                    data-testid={`comms-reaction-${msg.id}-${emoji}`}
+                                    className={cn(
+                                      'inline-flex min-h-11 items-center gap-1 rounded-full border px-2 text-xs tabular-nums transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                                      reacted
+                                        ? 'border-primary/40 bg-primary/15 font-medium text-primary'
+                                        : 'border-border bg-muted/30 text-foreground hover:bg-muted',
+                                    )}
+                                  >
+                                    <span>{emoji}</span>
+                                    <span>{users.length}</span>
+                                  </button>
+                                );
+                              })}
+
+                              {effectiveCanWrite && (
+                                <div className="inline-flex flex-wrap items-center gap-1">
+                                  <button
+                                    type="button"
+                                    aria-expanded={reactionPickerMessageId === msg.id}
+                                    onClick={() =>
+                                      setReactionPickerMessageId((prev) => (prev === msg.id ? null : msg.id))
+                                    }
+                                    data-testid={`comms-react-toggle-${msg.id}`}
+                                    className="inline-flex min-h-11 items-center rounded-full border border-border px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7"
+                                  >
+                                    {t('comms.addReaction')}
+                                  </button>
+                                  {reactionPickerMessageId === msg.id && (
+                                    <div
+                                      role="group"
+                                      aria-label={t('comms.quickReactionsLabel')}
+                                      className="inline-flex items-center gap-0.5 rounded-full border border-border bg-background px-1"
+                                    >
+                                      {COMMS_QUICK_REACTIONS.map((emoji) => (
+                                        <button
+                                          key={emoji}
+                                          type="button"
+                                          disabled={reactMessageMutation.isPending}
+                                          onClick={() =>
+                                            reactMessageMutation.mutate({
+                                              projectId,
+                                              threadId: activeThread.id,
+                                              messageId: msg.id,
+                                              emoji,
+                                              idempotencyKey: crypto.randomUUID(),
+                                            })
+                                          }
+                                          data-testid={`comms-quick-react-${msg.id}-${emoji}`}
+                                          className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-sm hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
+                                        >
+                                          {emoji}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
+                              {msg.linkedTaskId ? (
+                                renderLinkedTaskChip(msg.linkedTaskId, `comms-message-linked-task-${msg.id}`)
+                              ) : effectiveCanWrite ? (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  disabled={convertToTaskMutation.isPending}
+                                  onClick={() =>
+                                    convertToTaskMutation.mutate({
+                                      projectId,
+                                      threadId: activeThread.id,
+                                      messageId: msg.id,
+                                      linkThread: true,
+                                      idempotencyKey: crypto.randomUUID(),
+                                    })
+                                  }
+                                  data-testid={`comms-convert-task-${msg.id}`}
+                                  className="min-h-11 gap-1 px-2 text-xs md:min-h-7"
+                                >
+                                  <ProjectIcon name="checklist" className="size-3.5" />
+                                  <span>{t('comms.convertToTask')}</span>
+                                </Button>
+                              ) : null}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+
+              {/* Reply composer */}
+              <div className="border-t border-border bg-muted/15 p-3" data-testid="comms-reply-composer">
+                {effectiveCanWrite ? (
+                  <form
+                    className="space-y-2"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      handleSendReply();
+                    }}
+                  >
+                    {replyMentionPickerOpen && (
+                      <MentionPickerBar
+                        members={mentionableMembers}
+                        selectedIds={replyMentions}
+                        onToggle={handleToggleReplyMention}
+                        label={t('comms.mentionMembersLabel')}
+                        emptyLabel={t('comms.noOtherMembers')}
+                        idPrefix="comms-reply"
+                      />
+                    )}
+                    <div className="space-y-1">
+                      <Label htmlFor={`comms-reply-input-${activeThread.id}`} className="sr-only">
+                        {t('comms.replyLabel')}
+                      </Label>
+                      <Textarea
+                        id={`comms-reply-input-${activeThread.id}`}
+                        rows={2}
+                        maxLength={PROJECT_COMMS_MESSAGE_BODY_MAX}
+                        placeholder={t('comms.replyPlaceholder')}
+                        value={replyBody}
+                        onChange={(e) => setReplyBody(e.target.value)}
+                        onKeyDown={(e) => {
+                          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                            e.preventDefault();
+                            handleSendReply();
+                          }
+                        }}
+                        data-testid="comms-reply-input"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          aria-expanded={replyMentionPickerOpen}
+                          onClick={() => setReplyMentionPickerOpen((prev) => !prev)}
+                          data-testid="comms-reply-mention-toggle"
+                          className="min-h-11 text-xs md:min-h-7"
+                        >
+                          {t('comms.mentionButton')}
+                          {replyMentions.length > 0 ? ` (${replyMentions.length})` : ''}
+                        </Button>
+                        <span className="text-xs text-muted-foreground">{t('comms.replyShortcutHint')}</span>
+                      </div>
+                      <Button
+                        type="submit"
+                        size="sm"
+                        loading={createMessageMutation.isPending}
+                        disabled={!replyBody.trim()}
+                        data-testid="comms-reply-submit"
+                        className="min-h-11 px-4 text-xs md:min-h-8"
+                      >
+                        {t('comms.sendReply')}
+                      </Button>
+                    </div>
+                  </form>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    {projectArchived ? t('comms.archivedReadOnlyHint') : t('comms.readOnlyHint')}
+                  </p>
+                )}
+              </div>
+            </>
+          )}
+        </section>
+      </div>
+
+      {/* Create Channel Dialog */}
+      <Dialog open={createChannelOpen} onOpenChange={setCreateChannelOpen}>
+        <DialogContent className="sm:max-w-md" closeLabel={tc('close')} data-testid="comms-create-channel-dialog">
+          <DialogHeader>
+            <DialogTitle>{t('comms.createChannelTitle')}</DialogTitle>
+            <DialogDescription>{t('comms.createChannelDesc')}</DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const trimmed = newChannelName.trim();
+              if (!trimmed || createChannelMutation.isPending) return;
+              createChannelMutation.mutate({
+                projectId,
+                name: trimmed,
+                ...(newChannelDesc.trim() ? { description: newChannelDesc.trim() } : {}),
+                idempotencyKey: crypto.randomUUID(),
+              });
+            }}
+          >
+            <div className="space-y-1.5">
+              <Label htmlFor="comms-new-channel-name">{t('comms.channelNameLabel')}</Label>
+              <Input
+                id="comms-new-channel-name"
+                value={newChannelName}
+                onChange={(e) => setNewChannelName(e.target.value)}
+                maxLength={PROJECT_COMMS_CHANNEL_NAME_MAX}
+                placeholder={t('comms.channelNamePlaceholder')}
+                required
+                data-testid="comms-new-channel-name"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="comms-new-channel-desc">{t('comms.channelDescLabel')}</Label>
+              <Input
+                id="comms-new-channel-desc"
+                value={newChannelDesc}
+                onChange={(e) => setNewChannelDesc(e.target.value)}
+                maxLength={PROJECT_COMMS_CHANNEL_DESCRIPTION_MAX}
+                placeholder={t('comms.channelDescPlaceholder')}
+              />
+            </div>
+            {createChannelMutation.error && <ErrorText>{errorMessage(createChannelMutation.error)}</ErrorText>}
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setCreateChannelOpen(false)}
+                className="max-md:min-h-11"
+              >
+                {tc('cancel')}
+              </Button>
+              <Button
+                type="submit"
+                loading={createChannelMutation.isPending}
+                disabled={!newChannelName.trim()}
+                data-testid="comms-create-channel-submit"
+                className="max-md:min-h-11"
+              >
+                {t('comms.createChannelSubmit')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Rename Channel Dialog */}
+      <Dialog open={editingChannel !== null} onOpenChange={(next) => { if (!next) setEditingChannel(null); }}>
+        <DialogContent className="sm:max-w-md" closeLabel={tc('close')} data-testid="comms-rename-channel-dialog">
+          <DialogHeader>
+            <DialogTitle>{t('comms.renameChannelTitle')}</DialogTitle>
+            <DialogDescription>{t('comms.renameChannelDesc')}</DialogDescription>
+          </DialogHeader>
+          {editingChannel && (
+            <form
+              className="space-y-3"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const trimmed = editChannelName.trim();
+                if (!trimmed || updateChannelMutation.isPending) return;
+                updateChannelMutation.mutate({
+                  projectId,
+                  channelId: editingChannel.id,
+                  name: trimmed,
+                  description: editChannelDesc.trim(),
+                  idempotencyKey: crypto.randomUUID(),
+                });
+              }}
+            >
+              <div className="space-y-1.5">
+                <Label htmlFor="comms-edit-channel-name">{t('comms.channelNameLabel')}</Label>
+                <Input
+                  id="comms-edit-channel-name"
+                  value={editChannelName}
+                  onChange={(e) => setEditChannelName(e.target.value)}
+                  maxLength={PROJECT_COMMS_CHANNEL_NAME_MAX}
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="comms-edit-channel-desc">{t('comms.channelDescLabel')}</Label>
+                <Input
+                  id="comms-edit-channel-desc"
+                  value={editChannelDesc}
+                  onChange={(e) => setEditChannelDesc(e.target.value)}
+                  maxLength={PROJECT_COMMS_CHANNEL_DESCRIPTION_MAX}
+                />
+              </div>
+              {updateChannelMutation.error && <ErrorText>{errorMessage(updateChannelMutation.error)}</ErrorText>}
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setEditingChannel(null)}
+                  className="max-md:min-h-11"
+                >
+                  {tc('cancel')}
+                </Button>
+                <Button
+                  type="submit"
+                  loading={updateChannelMutation.isPending}
+                  disabled={!editChannelName.trim()}
+                  className="max-md:min-h-11"
+                >
+                  {tc('save')}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Create Thread Dialog */}
+      <Dialog open={createThreadOpen} onOpenChange={setCreateThreadOpen}>
+        <DialogContent
+          className="max-h-[90vh] overflow-y-auto sm:max-w-lg"
+          closeLabel={tc('close')}
+          data-testid="comms-new-thread-dialog"
+        >
+          <DialogHeader>
+            <DialogTitle>{t('comms.createThreadTitle')}</DialogTitle>
+            <DialogDescription>{t('comms.createThreadDesc')}</DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const title = newThreadTitle.trim();
+              const body = newThreadBody.trim();
+              if (!title || !body || createThreadMutation.isPending) return;
+              createThreadMutation.mutate({
+                projectId,
+                ...(newThreadChannelId ? { channelId: newThreadChannelId } : {}),
+                title,
+                body,
+                ...(newThreadMentions.length > 0 ? { mentions: newThreadMentions } : {}),
+                ...(newThreadLinkedTaskId ? { linkedTaskId: newThreadLinkedTaskId } : {}),
+                idempotencyKey: crypto.randomUUID(),
+              });
+            }}
+          >
+            {channels.length > 0 ? (
+              <div className="space-y-1.5">
+                <Label htmlFor="comms-new-thread-channel">{t('comms.threadChannelLabel')}</Label>
+                <NativeSelect
+                  id="comms-new-thread-channel"
+                  value={newThreadChannelId}
+                  onChange={(e) => setNewThreadChannelId(e.target.value)}
+                  className="w-full max-md:[&>select]:min-h-11"
+                >
+                  {channels.map((ch) => (
+                    <NativeSelectOption key={ch.id} value={ch.id}>
+                      #{ch.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            ) : (
+              <p className="rounded-md bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                {t('comms.createThreadDefaultChannelNotice', {
+                  slug: PROJECT_COMMS_DEFAULT_CHANNEL_SLUG,
+                  name: PROJECT_COMMS_DEFAULT_CHANNEL_NAME,
+                })}
+              </p>
+            )}
+
+            <div className="space-y-1.5">
+              <Label htmlFor="comms-new-thread-title">{t('comms.threadTitleLabel')}</Label>
+              <Input
+                id="comms-new-thread-title"
+                value={newThreadTitle}
+                onChange={(e) => setNewThreadTitle(e.target.value)}
+                maxLength={PROJECT_COMMS_THREAD_TITLE_MAX}
+                placeholder={t('comms.threadTitlePlaceholder')}
+                required
+                data-testid="comms-new-thread-title"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="comms-new-thread-body">{t('comms.threadBodyLabel')}</Label>
+              <Textarea
+                id="comms-new-thread-body"
+                rows={4}
+                value={newThreadBody}
+                onChange={(e) => setNewThreadBody(e.target.value)}
+                maxLength={PROJECT_COMMS_MESSAGE_BODY_MAX}
+                placeholder={t('comms.threadBodyPlaceholder')}
+                required
+                data-testid="comms-new-thread-body"
+              />
+            </div>
+
+            <MentionPickerBar
+              members={mentionableMembers}
+              selectedIds={newThreadMentions}
+              onToggle={handleToggleThreadMention}
+              label={t('comms.mentionMembersLabel')}
+              emptyLabel={t('comms.noOtherMembers')}
+              idPrefix="comms-new-thread"
+            />
+
+            {tasks.length > 0 && (
+              <div className="space-y-1.5">
+                <Label htmlFor="comms-new-thread-task">{t('comms.linkedTaskSelectLabel')}</Label>
+                <NativeSelect
+                  id="comms-new-thread-task"
+                  value={newThreadLinkedTaskId}
+                  onChange={(e) => setNewThreadLinkedTaskId(e.target.value)}
+                  className="w-full max-md:[&>select]:min-h-11"
+                >
+                  <NativeSelectOption value="">{t('comms.linkedTaskNone')}</NativeSelectOption>
+                  {tasks.map((task) => (
+                    <NativeSelectOption key={task.id} value={task.id}>
+                      {task.title}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            )}
+
+            {createThreadMutation.error && <ErrorText>{errorMessage(createThreadMutation.error)}</ErrorText>}
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setCreateThreadOpen(false)}
+                className="max-md:min-h-11"
+              >
+                {tc('cancel')}
+              </Button>
+              <Button
+                type="submit"
+                loading={createThreadMutation.isPending}
+                disabled={!newThreadTitle.trim() || !newThreadBody.trim()}
+                data-testid="comms-create-thread-submit"
+                className="max-md:min-h-11"
+              >
+                {t('comms.createThreadSubmit')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </section>
+  );
+}
+
+export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
+  const t = useTranslations('projects');
+  const f = useFormat();
+  const [filter, setFilter] = useState<ProjectCommsInboxFilter>('unread');
+
+  const inboxQuery = useQuery(
+    orpc.projects.comms.inbox.list.queryOptions({
+      input: { filter, limit: 50 },
+    }),
+  );
+
+  const items = inboxQuery.data?.items ?? [];
+
+  return (
+    <section aria-label={t('comms.inboxHeading')} data-testid="projects-comms-inbox-panel" className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div role="group" aria-label={t('comms.inboxFiltersLabel')} className="flex flex-wrap items-center gap-1.5">
+          {(['unread', 'mentioned', 'all'] as const).map((option) => (
+            <button
+              key={option}
+              type="button"
+              aria-pressed={filter === option}
+              onClick={() => setFilter(option)}
+              data-testid={`comms-inbox-filter-${option}`}
+              className={cn(
+                'inline-flex min-h-11 items-center rounded-md border px-3 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8',
+                filter === option
+                  ? 'border-primary/40 bg-primary/15 text-primary'
+                  : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground',
+              )}
+            >
+              {t(`comms.inboxFilters.${option}`)}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {inboxQuery.isPending ? (
+        <ListSkeleton rows={4} />
+      ) : inboxQuery.error ? (
+        <LoadError
+          error={inboxQuery.error}
+          refetch={inboxQuery.refetch}
+          isFetching={inboxQuery.isFetching}
+        />
+      ) : items.length === 0 ? (
+        <Empty
+          title={t(`comms.inboxEmpty.${filter}`)}
+          hint={t(`comms.inboxEmptyHint.${filter}`)}
+        />
+      ) : (
+        <ul className="space-y-2" data-testid="comms-inbox-list">
+          {items.map((item) => {
+            const hasUnread = item.unreadCount > 0 && !item.muted;
+            return (
+              <li key={item.threadId}>
+                <Link
+                  to="/o/$slug/projects/$id"
+                  params={{ slug: orgSlug, id: item.projectId }}
+                  search={
+                    {
+                      view: 'comms',
+                      channelId: item.channelId,
+                      threadId: item.threadId,
+                    } as never
+                  }
+                  data-testid={`comms-inbox-item-${item.threadId}`}
+                  className="block rounded-xl focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  <Card className="flex flex-col gap-2 p-4 transition-colors hover:bg-muted/35 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                        <Badge variant="outline">{item.projectName}</Badge>
+                        <span>#{item.channelSlug}</span>
+                        {item.mentioned && (
+                          <Badge variant="brand">{t('comms.mentionedBadge')}</Badge>
+                        )}
+                        {item.status === 'resolved' && (
+                          <Badge variant="secondary">{t('comms.resolvedBadge')}</Badge>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {hasUnread && (
+                          <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-primary" />
+                        )}
+                        <p className={cn('truncate text-sm', hasUnread ? 'font-semibold text-foreground' : 'font-medium text-foreground')}>
+                          {item.title}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground tabular-nums">
+                      {hasUnread && (
+                        <Badge variant="brand" data-testid={`comms-inbox-unread-${item.threadId}`}>
+                          {t('comms.unreadCountBadge', { count: String(item.unreadCount) })}
+                        </Badge>
+                      )}
+                      <span>{t('comms.messageCount', { count: String(item.messageCount) })}</span>
+                      <span aria-hidden="true">·</span>
+                      <time dateTime={item.lastMessageAt}>{f.dateTime(item.lastMessageAt)}</time>
+                    </div>
+                  </Card>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+export function ProjectTaskLinkedThreadsSection({
+  slug,
+  projectId,
+  taskId,
+  onNavigateThread,
+}: {
+  slug: string;
+  projectId: string;
+  taskId: string;
+  onNavigateThread?: () => void;
+}) {
+  const t = useTranslations('projects');
+  const threadsQuery = useQuery(
+    orpc.projects.comms.threads.list.queryOptions({
+      input: { projectId, status: 'all', limit: 100 },
+    }),
+  );
+
+  const linkedThreads = (threadsQuery.data?.threads ?? []).filter((th) => th.linkedTaskId === taskId);
+
+  if (threadsQuery.isPending || threadsQuery.error || linkedThreads.length === 0) {
+    return null;
+  }
+
+  return (
+    <section
+      aria-label={t('comms.taskLinkedThreadsTitle')}
+      data-testid="task-linked-comms-threads"
+      className="space-y-2"
+    >
+      <div className="flex items-center gap-1.5">
+        <NavIcon name="comments" className="size-4 text-muted-foreground" />
+        <h3 className="text-xs font-semibold text-foreground">
+          {t('comms.taskLinkedThreadsTitle')} ({linkedThreads.length})
+        </h3>
+      </div>
+      <ul className="space-y-1.5">
+        {linkedThreads.map((thread) => {
+          const href = buildProjectCommsHref(slug, projectId, {
+            channelId: thread.channelId,
+            threadId: thread.id,
+          });
+          return (
+            <li key={thread.id}>
+              <a
+                href={href}
+                onClick={(event) => {
+                  if (
+                    event.defaultPrevented ||
+                    event.button !== 0 ||
+                    event.metaKey ||
+                    event.altKey ||
+                    event.ctrlKey ||
+                    event.shiftKey
+                  ) {
+                    return;
+                  }
+                  if (
+                    typeof window !== 'undefined' &&
+                    window.location.pathname.replace(/\/+$/, '') ===
+                      `/o/${encodeURIComponent(slug)}/projects/${encodeURIComponent(projectId)}`
+                  ) {
+                    event.preventDefault();
+                    window.history.pushState(window.history.state, '', href);
+                    notifyProjectViewSelect(projectId, 'comms', {
+                      channelId: thread.channelId,
+                      threadId: thread.id,
+                    });
+                    onNavigateThread?.();
+                  }
+                }}
+                data-testid={`task-linked-thread-${thread.id}`}
+                className="flex min-h-11 items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2 text-xs transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-9"
+              >
+                <span className="min-w-0 flex-1 space-y-0.5">
+                  <span className="block truncate font-medium text-foreground">{thread.title}</span>
+                  <span className="block text-[11px] text-muted-foreground">#{thread.channelSlug}</span>
+                </span>
+                <span className="flex shrink-0 items-center gap-1.5">
+                  {thread.unreadCount > 0 && !thread.muted && (
+                    <Badge variant="brand" className="h-4.5 px-1.5 text-[11px] tabular-nums">
+                      {String(thread.unreadCount)}
+                    </Badge>
+                  )}
+                  <Badge variant={thread.status === 'resolved' ? 'secondary' : 'outline'}>
+                    {thread.status === 'resolved' ? t('comms.resolvedBadge') : t('comms.openBadge')}
+                  </Badge>
+                </span>
+              </a>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}

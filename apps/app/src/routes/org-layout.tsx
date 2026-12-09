@@ -184,14 +184,27 @@ export function OrgLayout() {
     staleTime: 30_000,
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
-  const sidebarProjects: readonly SidebarProjectItem[] = useMemo(
-    () =>
-      (sidebarProjectsQuery.data?.projects ?? []).slice(0, 20).map((project) => ({
+  const sidebarCommsInboxQuery = useQuery({
+    ...orpc.projects.comms.inbox.list.queryOptions({ input: { filter: 'unread', limit: 100 } }),
+    enabled: projectsOn && Boolean(org) && (screenApp === 'teamwork' || menuOpen),
+    staleTime: 30_000,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
+  const sidebarProjects: readonly SidebarProjectItem[] = useMemo(() => {
+    const unreadByProject = new Map<string, number>();
+    for (const item of sidebarCommsInboxQuery.data?.items ?? []) {
+      if (item.muted || item.unreadCount <= 0) continue;
+      unreadByProject.set(item.projectId, (unreadByProject.get(item.projectId) ?? 0) + item.unreadCount);
+    }
+    return (sidebarProjectsQuery.data?.projects ?? []).slice(0, 20).map((project) => {
+      const unreadCommsCount = unreadByProject.get(project.id) ?? 0;
+      return {
         id: project.id,
         name: project.name,
-      })),
-    [sidebarProjectsQuery.data?.projects],
-  );
+        ...(unreadCommsCount > 0 ? { unreadCommsCount } : {}),
+      };
+    });
+  }, [sidebarProjectsQuery.data?.projects, sidebarCommsInboxQuery.data?.items]);
   const sidebarTodoListsQuery = useQuery({
     ...orpc.notes.todos.lists.list.queryOptions({ input: {} }),
     enabled: notesOn && Boolean(org) && (screenApp === 'teamwork' || menuOpen),
