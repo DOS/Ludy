@@ -572,12 +572,15 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
     await link2(raced.update.id, randomUUID());
     expect(await refuses(publish('member', raced.update.id))).toBe('PORTAL_UPDATE_SOURCE_GONE');
     expect(await status(raced.update.id)).toBe('draft');
-    // Saving it again with the same text changes nothing (it is still refused); once the person rewrites the text it is theirs, unlinked, and it publishes.
+    // Saving it again, with the same text or a rewritten one, keeps its link and it is still refused (#7593: a rewrite no longer unlinks, only a cleared draft does).
+    const racedLinked = (await sqlAdmin<{ source_meeting_id: string | null }>(`SELECT source_meeting_id FROM ludy_projects.portal_update WHERE org_id = $1 AND id = $2`, [orgId, raced.update.id])).rows[0]?.source_meeting_id;
+    expect(racedLinked).not.toBeNull();
     await save({ updateId: raced.update.id });
     expect(await refuses(publish('member', raced.update.id))).toBe('PORTAL_UPDATE_SOURCE_GONE');
     await save({ updateId: raced.update.id, bodyMd: 'Nội dung CANARY-XUAT-BAN viết lại.' });
-    expect((await sqlAdmin<{ source_meeting_id: string | null }>(`SELECT source_meeting_id FROM ludy_projects.portal_update WHERE org_id = $1 AND id = $2`, [orgId, raced.update.id])).rows[0]?.source_meeting_id).toBeNull();
-    expect((await publish('member', raced.update.id)).update.status).toBe('published');
+    expect((await sqlAdmin<{ source_meeting_id: string | null }>(`SELECT source_meeting_id FROM ludy_projects.portal_update WHERE org_id = $1 AND id = $2`, [orgId, raced.update.id])).rows[0]?.source_meeting_id).toBe(racedLinked);
+    expect(await refuses(publish('member', raced.update.id))).toBe('PORTAL_UPDATE_SOURCE_GONE');
+    expect(await status(raced.update.id)).toBe('draft');
 
     // The recorder deletes the meeting through the command after the save: the clear marks the draft, and the publish is refused as before.
     const doomed = await seedMeeting({ title: 'Họp sẽ bị xóa sau khi lưu' });
@@ -600,6 +603,69 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
     expect((await publish('member', fromLive.update.id)).update.status).toBe('published');
   });
 
+  // #7593 (option B, approved by the Meetings PO standing in for the Projects PO): a rewrite never unlinks a draft made from a meeting, so the draft still goes with the meeting when the recorder deletes it, whoever rewrote it.
+  it('a rewrite of a draft made from a private meeting keeps its link: the writer who cannot read the meeting cannot publish it, the recorder can, and the meeting\'s delete still clears its text; the Meetings app being off keeps the link too; clearing still unlinks (#7593)', async () => {
+    const MARK = '[đã xóa]';
+    const proj = await exec<{ projectId: string }>('member', 'projects.project.create', { name: 'Dự án Giữ Liên Kết', visibility: 'org' });
+    const link = await createPortalLink('member', proj.projectId, 'Cổng giữ liên kết');
+    const linkOf = async (updateId: string) =>
+      (await sqlAdmin<{ source_meeting_id: string | null; title: string; body_md: string; status: string }>(`SELECT source_meeting_id, title, body_md, status FROM ludy_projects.portal_update WHERE org_id = $1 AND id = $2`, [orgId, updateId])).rows[0]!;
+    // The recorder (the owner) writes a draft from their own attendees-only meeting; the link's creator ('member') cannot read that meeting.
+    const draftFromPrivate = async (title: string) => {
+      const meetingId = await seedMeeting({ title, recorder: 'owner', visibility: 'attendees' });
+      const made = await exec<ProjectPortalUpdateMutateResult>('owner', 'projects.portal.update.save_draft', {
+        portalLinkId: link.link.id,
+        title: 'Cập nhật CANARY-GIU-LIEN-KET',
+        bodyMd: 'Nội dung CANARY-GIU-LIEN-KET từ họp riêng.',
+        aiAssisted: false,
+        sourceMeetingId: meetingId,
+      });
+      return { meetingId, updateId: made.update.id };
+    };
+    const rewrite = (who: string, updateId: string, extra: Record<string, unknown> = {}) =>
+      exec<ProjectPortalUpdateMutateResult>(who, 'projects.portal.update.save_draft', {
+        portalLinkId: link.link.id,
+        updateId,
+        title: 'Tiêu đề do người viết sửa',
+        bodyMd: 'Nội dung CANARY-GIU-LIEN-KET.',
+        aiAssisted: false,
+        ...extra,
+      });
+    const publish = (who: string, updateId: string) => exec<ProjectPortalUpdateMutateResult>(who, 'projects.portal.update.publish', { updateId });
+
+    // 1. A writer who cannot read the meeting rewrites the title: the link stays; their publish is refused as it is today; the recorder's publish succeeds.
+    const one = await draftFromPrivate('Họp riêng một');
+    await rewrite('member', one.updateId);
+    expect((await linkOf(one.updateId)).source_meeting_id).toBe(one.meetingId);
+    expect(await refuses(publish('member', one.updateId))).toBe('PORTAL_UPDATE_SOURCE_GONE');
+    expect((await linkOf(one.updateId)).status).toBe('draft');
+    expect((await publish('owner', one.updateId)).update.status).toBe('published');
+
+    // 2. The recorder deletes the meeting after that rewrite: the draft's text is cleared, the erasure guarantee holds.
+    const two = await draftFromPrivate('Họp riêng hai');
+    await rewrite('member', two.updateId);
+    await exec('owner', 'meetings.meeting.delete', { meetingId: two.meetingId });
+    expect(await linkOf(two.updateId)).toMatchObject({ title: MARK, body_md: MARK, status: 'draft' });
+
+    // 3. Rewriting while the Meetings app is off keeps the link too (the meeting's answer is not_installed); publish refuses as today.
+    const three = await draftFromPrivate('Họp riêng ba');
+    await exec('owner', 'kernel.org.set_app', { module: 'meetings', enabled: false });
+    try {
+      await rewrite('member', three.updateId);
+      expect((await linkOf(three.updateId)).source_meeting_id).toBe(three.meetingId);
+      expect(await refuses(publish('member', three.updateId))).toBe('PORTAL_UPDATE_SOURCE_GONE');
+    } finally {
+      await exec('owner', 'kernel.org.set_app', { module: 'meetings', enabled: true });
+    }
+
+    // 4. Clearing the draft still unlinks it: a cleared draft (the mark in title and body) that is saved again is the saver's own.
+    const four = await draftFromPrivate('Họp riêng bốn');
+    await exec('owner', 'meetings.meeting.delete', { meetingId: four.meetingId });
+    expect(await linkOf(four.updateId)).toMatchObject({ title: MARK, body_md: MARK });
+    await rewrite('member', four.updateId, { title: 'Viết lại hoàn toàn', bodyMd: 'Nội dung mới của người viết.' });
+    expect((await linkOf(four.updateId)).source_meeting_id).toBeNull();
+    expect((await publish('member', four.updateId)).update.status).toBe('published');
+  });
   it('clears meeting-linked portal drafts on owner delete, transcript redaction, text retention shred, and shred replay (#7598)', async () => {
     const MARK = '[đã xóa]';
     const proj = await exec<{ projectId: string }>('member', 'projects.project.create', {
