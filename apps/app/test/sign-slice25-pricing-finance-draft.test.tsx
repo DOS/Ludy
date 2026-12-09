@@ -397,8 +397,8 @@ describe('PostSealBridgeCard Slice 25 SSR & i18n (#7787)', () => {
   });
 
   it('has matching VI/EN postSealBridge Slice 25 keys with zero em/en dashes', () => {
-    const viSign = (catalog('vi').sign as Record<string, Record<string, string>>).postSealBridge!;
-    const enSign = (catalog('en').sign as Record<string, Record<string, string>>).postSealBridge!;
+    const viSign = (catalog('vi').sign as unknown as Record<string, Record<string, string>>).postSealBridge!;
+    const enSign = (catalog('en').sign as unknown as Record<string, Record<string, string>>).postSealBridge!;
     const keys = [
       'pricingOpenDialogButton',
       'pricingDialogTitle',
