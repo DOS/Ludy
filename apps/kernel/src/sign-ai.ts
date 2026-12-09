@@ -2858,6 +2858,9 @@ export async function draftEnvelopePostSealSummary(
     depositAmount: source.depositAmount,
     depositMemoToken: source.depositMemoToken,
     depositDueDays: source.depositDueDays,
+    effectiveDate: source.effectiveDate,
+    expiryDate: source.expiryDate,
+    obligations: source.obligations,
     pricingTable: source.pricingTable,
     parties: source.parties,
   };
@@ -2914,6 +2917,7 @@ export async function draftEnvelopePostSealSummary(
       summaryNote: aiRes.summaryNote ?? fallback.summaryNote,
       paymentMemo: aiRes.paymentMemo ?? fallback.paymentMemo,
       suggestedDueDate: aiRes.suggestedDueDate ?? fallback.suggestedDueDate,
+      projectKickoff: aiRes.projectKickoff ?? fallback.projectKickoff,
       proposedByAi: true,
     };
   } catch (error: unknown) {
