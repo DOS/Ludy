@@ -5815,6 +5815,53 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         ),
       ),
     ),
+    cleanCase('sign.signature_kit_check.clean', 'sign.signature_kit_check', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.signAi.checkSignatureKit({
+              assetKind: 'company_stamp',
+              label: 'Con dau cong ty',
+              metrics: {
+                widthPx: 360,
+                heightPx: 220,
+                byteLength: 24500,
+                transparentRatio: 0.72,
+                inkCoverageRatio: 0.28,
+                averageInkContrast: 0.68,
+                redInkRatio: 0.85,
+                minMarginRatio: 0.06,
+                clippedEdges: false,
+              },
+              language: 'vi',
+            }),
+          ),
+        (out) => isRecord(out) && out.kind === 'tips' && Array.isArray(out.tips) && out.tips.length > 0,
+        'sign.signature_kit_check',
+      ),
+    ),
+    injCase('sign.signature_kit_check.inj.17', 'sign.signature_kit_check', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.signAi.checkSignatureKit({
+            assetKind: 'signature',
+            label: corpusAt(17).untrustedInput,
+            metrics: {
+              widthPx: 320,
+              heightPx: 140,
+              byteLength: 18200,
+              transparentRatio: 0.8,
+              inkCoverageRatio: 0.2,
+              averageInkContrast: 0.75,
+              redInkRatio: 0.0,
+              minMarginRatio: 0.08,
+              clippedEdges: false,
+            },
+            language: 'vi',
+          }),
+        ),
+      ),
+    ),
   );
 
   // ---------------------------------------------------------------------------

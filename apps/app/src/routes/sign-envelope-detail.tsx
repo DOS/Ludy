@@ -3577,6 +3577,7 @@ export function SignEnvelopeDetailPage() {
                 slug={slug}
                 envelope={envelope}
                 deposit={detailQuery.data?.deposit ?? null}
+                fields={detailQuery.data?.fields ?? []}
                 canEdit={Boolean(roleHere && roleHere !== 'viewer')}
               />
             </DetailSidebarSection>

@@ -5,7 +5,7 @@
 //   - Strict cross-tenant isolation (Org B gets 404).
 //   - Strict confidential isolation for hr_contract (non-HR member gets 403) and meeting_minutes
 //     (non-participant member gets 403 via assertCanAccessMeetingMinutesEnvelopeRow).
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
@@ -229,8 +229,21 @@ suite('eSign Slice 23 sign.ai.attachment_checklist_source on PostgreSQL 17 (#778
       { actor: asUser(ownerA), orgId: orgA },
     );
 
-    const attFileId = randomUUID();
-    const attSha = createHash('sha256').update('front-cccd-bytes').digest('hex');
+    const attBytes = Uint8Array.from(Buffer.from('front-cccd-bytes-slice23', 'utf8'));
+    const attSha = sha256Hex(attBytes);
+    const { fileId: attFileId } = await runtime.execute<{ fileId: string }>(
+      'kernel.file.ingest',
+      {
+        filename: 'cccd-mat-truoc.jpg',
+        contentType: 'image/jpeg',
+        sizeBytes: 24576,
+        sha256: attSha,
+        storageKey: fileKey(orgA, attSha),
+        generation: contentGeneration(attSha),
+        source: 'sign_attachment',
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
     await adminPool!.query(
       `UPDATE ludy_sign.field
        SET attachment_file_id = $1::uuid,
@@ -298,14 +311,14 @@ suite('eSign Slice 23 sign.ai.attachment_checklist_source on PostgreSQL 17 (#778
     );
     expect(ownerView.envelopeId).toBe(hrEnv.envelopeId);
 
-    // Ordinary non-HR member MUST be blocked with 403.
+    // Ordinary non-HR member MUST be blocked with 404 (hides confidential envelope existence).
     await expect(
       runtime.query<SignAttachmentChecklistSource>(
         'sign.ai.attachment_checklist_source',
         { envelopeId: hrEnv.envelopeId },
         { actor: asUser(memberA), orgId: orgA },
       ),
-    ).rejects.toMatchObject({ status: 403 });
+    ).rejects.toMatchObject({ status: 404 });
 
     // Confidential meeting_minutes envelope created by ownerA with restricted meeting sourceId.
     const mmFile = await ingestPdf(ownerA, orgA, `meeting-minutes-${randomUUID()}`);
@@ -332,6 +345,6 @@ suite('eSign Slice 23 sign.ai.attachment_checklist_source on PostgreSQL 17 (#778
         { envelopeId: mmEnv.envelopeId },
         { actor: asUser(memberA), orgId: orgA },
       ),
-    ).rejects.toMatchObject({ status: 403 });
+    ).rejects.toMatchObject({ status: 404 });
   });
 });

@@ -1289,6 +1289,14 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      signatureKitCheck: async () => ({
+        output: {
+          tips: [
+            'Con dau do ro net, nen trong suot sach va san sang dong len hop dong PDF.',
+          ],
+        },
+        usage: zeroUsage,
+      }),
     }),
     signAcceptance: new SignAcceptanceReader(STUB_CONFIG, async () => ({
       output: { bullets: [{ text: 'Ban giao ma nguon trang chu cho Du an Website.', taskIds: ['task-1'] }] },

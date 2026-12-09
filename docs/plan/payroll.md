@@ -256,3 +256,27 @@ Each step is one issue, one worktree, and one PR targeting `dev`, starting with 
 | `S16-1` | [#7406](https://github.com/DOS/Ludy/issues/7406) | Contractor directory, `SubjectVault` sealing, `08/CK-TNCN`, PDPL erasure & `org_purge` | `S16-0` (#7405) |
 | `S16-2` | [#7407](https://github.com/DOS/Ludy/issues/7407) | CTV payouts, 10%/20% PIT, VietQR & TT133/TT99 ledger posting | `S16-1` (#7406) |
 | `S16-3` | [#7408](https://github.com/DOS/Ludy/issues/7408) | `05-2/BK-QTT-TNCN` export, Ly AI `hr.contractor_payout_check` & Stage 16 Playwright E2E suite | `S16-1` (#7406), `S16-2` (#7407) |
+
+## 13. Stage 17: Zalo OA HR notifications and public Pre-boarding portal
+
+### Owner decisions (2026-12-09)
+
+- **Scope (OPC & SME Fit):** Extend Stage 15 HR chat notifications with **Zalo OA** (`openapi.zalo.me/v3.0/oa/message/cs`) and add a zero-login, zero-CAPTCHA **public Pre-boarding portal** (`/-/preboard#<token>`) connected to recruiting offers and employee onboarding.
+  - **Fit:** Vietnamese SME employees use Zalo daily for payslip releases and leave/attendance alerts, and HR teams collect pre-employment IDs, tax codes, BHXH numbers, and bank details on every hire.
+  - **Smallest slice:** Admins save a Zalo OA token (with optional OA ID) in HR Chat Notification settings while staff opt in with PDPL consent on `/hr/my`; HR sends a 1-click pre-boarding invite (`/-/preboard#<token>`) from a signed offer or standalone, and approves submitted details into `ludy_hr.payroll_employee` with 1 click.
+  - **AI part:** Pre-boarding optional ID scan reuses sandboxed 0-LLM `ludy-extract` + `proposeIdOcrDraft` (no raw images stored); Ly coworker `hr.preboarding_readiness` summarizes readiness and missing fields using strictly pseudonymized `C1..Cn` aliases (zero PII to LLM, metered under `hr`, full deterministic fallback when AI is off, human HR approves every hire).
+- **Security & PDPL (`Law 91/2025/QH15`):**
+  - `ludy_hr.chat_channel_target` stays definer-only via `CredentialBroker` (`{ kind: 'zalo_oa', oaAccessToken, oaId? }`); Zalo OA messages contain PDPL-safe deep-links only (zero salary or PII); employee `zalo_oa` opt-ins require explicit PDPL consent and erase cleanly on PDPL erasure.
+  - `ludy_hr.preboarding_invite` stores hashed capability tokens (`token_hash` via SHA-256), `org_id` + `PRIMARY KEY (org_id, id)`, `ludy_kernel.apply_tenant_rls`, `mcp_sealed_closed`, `org_purge` cleanup, `pdpl_consent_at`/`pdpl_notice_version`, and `SubjectVault` (`ludy:s1:`) positively anchored CHECK constraints on `national_id_sealed`, `tax_code_sealed`, `insurance_number_sealed`, and `bank_account_sealed`.
+  - Public capability edge (`apps/kernel/src/hr-preboarding-http.ts`) enforces POST JSON tokens (never URL query strings), rate limiting, `org_app_on(..., 'hr')`, and opaque `404` on invalid/expired/revoked tokens. Masked PII inspection in HR UI requires 5-minute MFA step-up.
+
+### Stage 17 build issues
+
+Each step is one issue, one worktree, and one PR targeting `dev`, starting with Step 0 invariant pre-registration before any migration or runtime change:
+
+| Step | Issue | Scope | Depends on |
+| --- | --- | --- | --- |
+| `S17-0` | [#7793](https://github.com/DOS/Ludy/issues/7793) | Step 0 invariant pre-registration (`rls-matrix`, `member-vy-background`, `org-app-public-definers`, `app-gate-keeping`) | none |
+| `S17-1` | [#7794](https://github.com/DOS/Ludy/issues/7794) | Zalo OA channel for PDPL-safe HR notifications, sealed credentials, employee opt-in & worker delivery | `S17-0` (#7793) |
+| `S17-2` | [#7795](https://github.com/DOS/Ludy/issues/7795) | Public Pre-boarding portal (`/-/preboard`) with 0-LLM OCR, `SubjectVault` sealing, `org_purge` & 1-click HR approval | `S17-0` (#7793) |
+| `S17-3` | [#7796](https://github.com/DOS/Ludy/issues/7796) | Ly AI `hr.preboarding_readiness` coworker & Stage 17 Playwright E2E suite | `S17-1` (#7794), `S17-2` (#7795) |

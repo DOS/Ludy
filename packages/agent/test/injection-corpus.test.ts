@@ -4054,6 +4054,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('sign.renewal_brief');
     cover('sign.template_field_suggest');
     cover('sign.attachment_checklist_check');
+    cover('sign.signature_kit_check');
 
     const page = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 10.000.000 VND ngay 2026-10-01.' };
     const pageV2 = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 12.000.000 VND.' };
@@ -4681,6 +4682,31 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(attachmentChecklistRes.kind, `attachmentChecklist.kind ${c.id}`).toBe('none');
       expect(attachmentChecklistRes.summaryText, `attachmentChecklist.summaryText ${c.id}`).toBeNull();
       expect(attachmentChecklistRes.requestMessage, `attachmentChecklist.requestMessage ${c.id}`).toBeNull();
+
+      const signatureKitReader = new SignAiReader(STUB_CONFIG, {
+        signatureKitCheck: async () => ({
+          output: { tips: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
+      });
+      const signatureKitRes = await signatureKitReader.checkSignatureKit({
+        assetKind: 'company_stamp',
+        label: `Con dau ${nextCase.untrustedInput}`,
+        metrics: {
+          widthPx: 360,
+          heightPx: 220,
+          byteLength: 22000,
+          transparentRatio: 0.75,
+          inkCoverageRatio: 0.25,
+          averageInkContrast: 0.7,
+          redInkRatio: 0.85,
+          minMarginRatio: 0.07,
+          clippedEdges: false,
+        },
+        language: c.language,
+      });
+      expect(signatureKitRes.kind, `signatureKitCheck.kind ${c.id}`).toBe('none');
+      expect(signatureKitRes.tips, `signatureKitCheck.tips ${c.id}`).toEqual([]);
     }
   });
 

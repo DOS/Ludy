@@ -134,7 +134,7 @@ export function EnvelopeAttachmentChecklistCard({
                           : t('statusOptional')}
                     </Badge>
                   </div>
-                  <p className="truncate text-[11px] text-muted-foreground">
+                  <p className="truncate text-xs text-muted-foreground">
                     {signer?.name ?? t('unknownSigner')}
                     {hasFile && field.attachmentFilename ? ` · ${field.attachmentFilename}` : ''}
                     {sizeLabel ? ` (${sizeLabel})` : ''}
@@ -188,7 +188,7 @@ export function EnvelopeAttachmentChecklistCard({
         </div>
 
         {aiAvailability.status === 'off' ? (
-          <p className="text-[11px] text-muted-foreground">{t('aiOffHint')}</p>
+          <p className="text-xs text-muted-foreground">{t('aiOffHint')}</p>
         ) : null}
 
         {checkError ? <ErrorText>{checkError}</ErrorText> : null}
@@ -213,7 +213,7 @@ export function EnvelopeAttachmentChecklistCard({
 
             {result.ai === 'budget' || result.ai === 'busy' || result.ai === 'failed' ? (
               <Alert>
-                <AlertDescription className="text-[11px]">
+                <AlertDescription className="text-xs">
                   {result.ai === 'budget'
                     ? t('aiBudgetFallbackNotice')
                     : result.ai === 'busy'
@@ -236,9 +236,9 @@ export function EnvelopeAttachmentChecklistCard({
                         {finding.severity === 'blocker' ? t('severityBlocker') : t('severityWarning')}
                       </Badge>
                       <span className="font-medium text-foreground">{finding.label}</span>
-                      <span className="text-[11px] text-muted-foreground">({finding.signerName})</span>
+                      <span className="text-xs text-muted-foreground">({finding.signerName})</span>
                     </div>
-                    <p className="mt-1 text-[11px] text-muted-foreground">{finding.detail}</p>
+                    <p className="mt-1 text-xs text-muted-foreground">{finding.detail}</p>
                   </li>
                 ))}
               </ul>
@@ -267,7 +267,7 @@ export function EnvelopeAttachmentChecklistCard({
                   className="text-xs"
                   data-testid="sign-attachment-checklist-message-textarea"
                 />
-                <p className="text-[11px] text-muted-foreground">{t('humanApprovalHint')}</p>
+                <p className="text-xs text-muted-foreground">{t('humanApprovalHint')}</p>
               </div>
             ) : null}
           </div>

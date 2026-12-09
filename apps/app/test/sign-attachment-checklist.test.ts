@@ -73,25 +73,10 @@ describe('Slice 23 VI/EN i18n catalog parity (#7785)', () => {
     const en = catalog('en');
 
     for (const localeObj of [vi, en]) {
-      const agentsFeatures = (localeObj as { agents: { features: Record<string, string> } }).agents.features;
-      expect(agentsFeatures.sign_attachment_checklist_check).toBeTruthy();
-      expect(agentsFeatures.sign_attachment_checklist_check).not.toMatch(/[\u2013\u2014]/);
+      expect(localeObj.aiMeter.features.sign_attachment_checklist_check).toBeTruthy();
+      expect(localeObj.aiMeter.features.sign_attachment_checklist_check).not.toMatch(/[\u2013\u2014]/);
 
-      const sign = (
-        localeObj as {
-          sign: {
-            detailSections: Record<string, string>;
-            fields: {
-              attachmentPresets: Record<string, string>;
-              attachmentPacks: Record<string, string>;
-              attachmentPackHeading: string;
-              attachmentPackAddedToast: string;
-            };
-            ceremony: Record<string, string>;
-            attachmentChecklist: Record<string, string>;
-          };
-        }
-      ).sign;
+      const sign = localeObj.sign;
 
       expect(sign.detailSections.attachmentChecklist).toBeTruthy();
       for (const presetKey of SIGN_ATTACHMENT_PRESET_KEYS) {
@@ -99,7 +84,9 @@ describe('Slice 23 VI/EN i18n catalog parity (#7785)', () => {
         expect(val).toBeTruthy();
         expect(val).not.toMatch(/[\u2013\u2014]/);
       }
-      for (const packKey of Object.keys(SIGN_ATTACHMENT_CHECKLIST_PACKS)) {
+      for (const packKey of Object.keys(SIGN_ATTACHMENT_CHECKLIST_PACKS) as Array<
+        keyof typeof SIGN_ATTACHMENT_CHECKLIST_PACKS
+      >) {
         const val = sign.fields.attachmentPacks[packKey];
         expect(val).toBeTruthy();
         expect(val).not.toMatch(/[\u2013\u2014]/);

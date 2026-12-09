@@ -9,7 +9,7 @@ import {
   type SignAiAnalysisStatus,
   type SignFieldType,
 } from '@ludy/db';
-import { tableWrite } from '@ludy/kernel-contract';
+import { parseSignPricingTableComputed, tableWrite } from '@ludy/kernel-contract';
 import {
   defineCommand,
   defineQuery,
@@ -1725,6 +1725,17 @@ export interface SignPostSealSource {
   currency: string;
   depositAmount: string | null;
   depositMemoToken: string | null;
+  depositDueDays: number | null;
+  pricingTable: {
+    packageName: string;
+    packagePrice: string;
+    addons: Array<{ name: string; qty: number; unitPrice: string; lineTotal: string }>;
+    subtotal: string;
+    vatRate: string;
+    vatAmount: string;
+    grandTotal: string;
+    currency: 'VND';
+  } | null;
   aiStopped: boolean;
   parties: Array<{ name: string; roleLabel: string | null }>;
 }
@@ -1765,7 +1776,7 @@ export const aiPostSealSource = defineQuery({
       );
     }
 
-    const [signers, obligation, deposit, aiStopped] = await Promise.all([
+    const [signers, obligation, deposit, pricingFields, aiStopped] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_sign.signer')
         .select(['name', 'role_label'])
@@ -1785,12 +1796,46 @@ export const aiPostSealSource = defineQuery({
         .executeTakeFirst(),
       ctx.trx
         .selectFrom('ludy_sign.envelope_deposit')
-        .select(['amount', 'memo_token'])
+        .select(['amount', 'memo_token', 'due_days'])
         .where('org_id', '=', ctx.orgId)
         .where('envelope_id', '=', env.id)
         .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_sign.field')
+        .select(['value_text'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', env.id)
+        .where('field_type', '=', 'pricing_table')
+        .where('value_text', 'is not', null)
+        .orderBy('page_number', 'asc')
+        .orderBy('id', 'asc')
+        .limit(5)
+        .execute(),
       isSignAiStoppedOnTrx(ctx.trx, ctx.orgId),
     ]);
+
+    let pricingTable: SignPostSealSource['pricingTable'] = null;
+    for (const row of pricingFields) {
+      const parsed = parseSignPricingTableComputed(row.value_text);
+      if (parsed) {
+        pricingTable = {
+          packageName: cleanLine(parsed.packageName, 120),
+          packagePrice: parsed.packagePrice,
+          addons: parsed.addons.slice(0, 15).map((a) => ({
+            name: cleanLine(a.name, 120),
+            qty: a.qty,
+            unitPrice: a.unitPrice,
+            lineTotal: a.lineTotal,
+          })),
+          subtotal: parsed.subtotal,
+          vatRate: parsed.vatRate,
+          vatAmount: parsed.vatAmount,
+          grandTotal: parsed.grandTotal,
+          currency: parsed.currency,
+        };
+        break;
+      }
+    }
 
     return {
       envelopeId: env.id,
@@ -1802,10 +1847,12 @@ export const aiPostSealSource = defineQuery({
       certificateCode: env.certificate_code,
       completedAt: env.completed_at ? new Date(env.completed_at).toISOString() : null,
       counterpartyName: obligation?.counterparty_name ?? null,
-      contractValue: obligation?.contract_value ? String(obligation.contract_value) : null,
-      currency: obligation?.currency ?? 'VND',
+      contractValue: obligation?.contract_value ? String(obligation.contract_value) : (pricingTable?.grandTotal ?? null),
+      currency: obligation?.currency ?? pricingTable?.currency ?? 'VND',
       depositAmount: deposit?.amount ? String(deposit.amount) : null,
       depositMemoToken: deposit?.memo_token ?? null,
+      depositDueDays: deposit?.due_days ?? null,
+      pricingTable,
       aiStopped,
       parties: signers.map((s) => ({ name: s.name, roleLabel: s.role_label })),
     };

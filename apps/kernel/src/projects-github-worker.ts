@@ -48,6 +48,12 @@ const WEBHOOK_CLAIM_BATCH = 50;
 const WEBHOOK_LEASE_SECONDS = 120;
 const SYSTEM = { type: 'system' as const, component: 'projects.github' };
 
+function gitProviderLabel(provider: 'github' | 'gitlab' | 'bitbucket' | null | undefined): string {
+  if (provider === 'gitlab') return 'GitLab';
+  if (provider === 'bitbucket') return 'Bitbucket';
+  return 'GitHub';
+}
+
 interface SealedChannelCredential {
   provider: string;
   externalAccountId: string;
@@ -429,7 +435,9 @@ async function applyParsedEventToBinding(
         'projects.github.apply_inbound_event',
         {
           projectId: binding.project_id,
-          githubRepoId: String(parsed.githubRepoId),
+          provider: eventProvider,
+          ...(eventGithubRepoId ? { githubRepoId: eventGithubRepoId } : {}),
+          ...(eventExternalRepoId ? { externalRepoId: eventExternalRepoId } : {}),
           repoFullName: parsed.repoFullName,
           eventKind: 'pull_request_review',
           action: parsed.action,
@@ -444,11 +452,14 @@ async function applyParsedEventToBinding(
         { actor: SYSTEM, orgId: binding.org_id },
       );
     } else if (parsed.eventType === 'check_suite') {
+      const latestCommitSha = 'latestCommitSha' in parsed ? parsed.latestCommitSha : undefined;
       result = await deps.runtime.execute<GithubApplyInboundEventResult>(
         'projects.github.apply_inbound_event',
         {
           projectId: binding.project_id,
-          githubRepoId: String(parsed.githubRepoId),
+          provider: eventProvider,
+          ...(eventGithubRepoId ? { githubRepoId: eventGithubRepoId } : {}),
+          ...(eventExternalRepoId ? { externalRepoId: eventExternalRepoId } : {}),
           repoFullName: parsed.repoFullName,
           eventKind: 'check_suite',
           action: parsed.action,
@@ -457,6 +468,7 @@ async function applyParsedEventToBinding(
           checkAt: parsed.updatedAt,
           pullRequestNumbers: [...parsed.pullRequestNumbers],
           headBranch: parsed.headBranch,
+          ...(latestCommitSha !== undefined ? { latestCommitSha } : {}),
           matches: [],
         },
         { actor: SYSTEM, orgId: binding.org_id },
@@ -494,8 +506,8 @@ async function applyParsedEventToBinding(
       result.transitionedTaskIds[0] ?? result.deferredTaskIds[0] ?? result.linkedTaskIds[0] ?? null;
     const itemLabel =
       parsed.eventType === 'check_suite'
-        ? `${parsed.repoFullName} check_suite`
-        : `${parsed.repoFullName}#${parsed.number}`;
+        ? `${parsed.repoFullName} ${eventProvider === 'gitlab' ? 'pipeline' : eventProvider === 'bitbucket' ? 'commit_status' : 'check_suite'}`
+        : `${parsed.repoFullName}${eventProvider === 'gitlab' && (parsed.eventType === 'pull_request' || parsed.eventType === 'pull_request_review') ? '!' : '#'}${parsed.number}`;
     const summary =
       result.status === 'skipped'
         ? `No linked task for ${itemLabel}`
@@ -1162,6 +1174,8 @@ async function runGithubCreateIssueJob(
     return 'skipped';
   }
 
+  const providerLabel = gitProviderLabel(outCtx.binding.gitProvider);
+
   try {
     const auth = await resolveGithubBindingAuth(deps, job.orgId, outCtx.binding.channelConnectionId);
     if (!auth) {
@@ -1172,7 +1186,7 @@ async function runGithubCreateIssueJob(
           'failed',
           ${job.taskId}::uuid,
           'CREDENTIALS_UNAVAILABLE',
-          'GitHub credentials could not be opened for issue creation'
+          ${`${providerLabel} credentials could not be opened for issue creation`}
         )`.execute(deps.workerDb);
       return 'failed';
     }
@@ -1266,7 +1280,7 @@ async function runGithubCreateIssueJob(
           'failed',
           ${job.taskId}::uuid,
           ${code.slice(0, 64)},
-          'Outbound GitHub issue creation failed'
+          ${`Outbound ${providerLabel} issue creation failed`}
         )`.execute(deps.workerDb).catch(() => {});
       if (isPermanentGithub) return 'failed';
     } else {
@@ -1308,6 +1322,8 @@ export async function runGithubOutboundJob(
   if (!claimed) {
     return 'skipped';
   }
+
+  let providerLabel = 'Git';
 
   try {
     const targetState =
@@ -1357,6 +1373,8 @@ export async function runGithubOutboundJob(
       return 'skipped';
     }
 
+    providerLabel = gitProviderLabel(outCtx.binding.gitProvider);
+
     const taskMatchesTarget =
       (targetState === 'closed' && outCtx.taskStatus === 'done') ||
       (targetState === 'open' && outCtx.taskStatus !== null && outCtx.taskStatus !== 'done' && outCtx.taskStatus !== 'cancelled');
@@ -1396,12 +1414,12 @@ export async function runGithubOutboundJob(
         'failed',
         claimed.task_id,
         'CREDENTIALS_UNAVAILABLE',
-        'GitHub credentials could not be opened for outbound sync',
+        `${providerLabel} credentials could not be opened for outbound sync`,
       );
       return finalized === 'skipped' ? 'skipped' : 'failed';
     }
 
-    // Abort cleanly without patching GitHub if a newer task transition already superseded this delivery before PATCH.
+    // Abort cleanly without patching the remote provider if a newer task transition already superseded this delivery before PATCH.
     if (!(await isOutboundDeliveryActive(deps.workerDb, job.orgId, claimed.id))) {
       await finishOutboundDelivery(
         deps.workerDb,
@@ -1410,7 +1428,7 @@ export async function runGithubOutboundJob(
         'skipped',
         claimed.task_id,
         null,
-        'Superseded before GitHub update',
+        `Superseded before ${providerLabel} update`,
       );
       return 'skipped';
     }
@@ -1500,7 +1518,7 @@ export async function runGithubOutboundJob(
         'failed',
         claimed.task_id,
         code.slice(0, 64),
-        'Outbound GitHub issue state sync failed',
+        `Outbound ${providerLabel} issue state sync failed`,
       ).catch(() => 'failed' as const);
       if (finalized === 'skipped') return 'skipped';
       if (isPermanentGithub) return 'failed';

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Mobile-friendly signature pad dialog with Draw canvas, Be Vietnam Pro typed signature tabs, and 1-click saved profile (#3325, #3817).
+// Mobile-friendly signature pad dialog with Draw canvas, Be Vietnam Pro typed signature, Photo upload cleanup, and 1-click saved profile (#3325, #3817, #7784).
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
+import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
@@ -9,13 +10,16 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import {
+  SIGNATURE_CANVAS_HEIGHT,
+  SIGNATURE_CANVAS_WIDTH,
+  SIGNATURE_PHOTO_ACCEPT,
+  cleanupSignatureOrStampImageFile,
   hasSubstantiveSignatureStrokes,
   rawBase64ToPngDataUrl,
   renderStrokesToCanvas,
-  SIGNATURE_CANVAS_HEIGHT,
-  SIGNATURE_CANVAS_WIDTH,
   strokesToPngDataUrl,
   typedTextToPngDataUrl,
+  type CleanedSignatureUploadResult,
   type SignaturePoint,
   type SignatureStroke,
 } from '../../lib/sign-signature.ts';
@@ -55,9 +59,14 @@ export function SignaturePadModal({
 }: SignaturePadModalProps) {
   const t = useTranslations('sign.ceremony');
   const common = useTranslations('common');
-  const [tab, setTab] = useState<'draw' | 'type'>('draw');
+  const [tab, setTab] = useState<'draw' | 'type' | 'upload'>('draw');
   const [strokes, setStrokes] = useState<SignatureStroke[]>([]);
   const [typedName, setTypedName] = useState(defaultName);
+  const [uploadedFile, setUploadedFile] = useState<File | null>(null);
+  const [removeBackground, setRemoveBackground] = useState(true);
+  const [uploadedResult, setUploadedResult] = useState<CleanedSignatureUploadResult | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [processingUpload, setProcessingUpload] = useState(false);
   const [saveForNextTime, setSaveForNextTime] = useState(false);
   const [applyToAllInitials, setApplyToAllInitials] = useState(true);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -67,10 +76,40 @@ export function SignaturePadModal({
     if (!open) return;
     drawingStrokeRef.current = null;
     setStrokes([]);
+    setUploadedFile(null);
+    setRemoveBackground(true);
+    setUploadedResult(null);
+    setUploadError(null);
+    setProcessingUpload(false);
     setSaveForNextTime(false);
     setApplyToAllInitials(true);
     setTypedName(mode === 'initials' ? '' : defaultName);
   }, [open, mode, defaultName]);
+
+  useEffect(() => {
+    if (!open || !uploadedFile) return;
+    let cancelled = false;
+    setProcessingUpload(true);
+    setUploadError(null);
+    void cleanupSignatureOrStampImageFile(uploadedFile, {
+      mode: 'signature',
+      removeBackground,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        setUploadedResult(res);
+        setProcessingUpload(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setUploadedResult(null);
+        setUploadError(t('uploadPhotoInvalid'));
+        setProcessingUpload(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, uploadedFile, removeBackground, t]);
 
   useEffect(() => {
     if (!open || tab !== 'draw' || !canvasRef.current) return;
@@ -110,7 +149,19 @@ export function SignaturePadModal({
     drawingStrokeRef.current = null;
   };
 
-  const canConfirm = tab === 'draw' ? hasSubstantiveSignatureStrokes(strokes) : typedName.trim().length > 0;
+  const handlePhotoFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0] ?? null;
+    event.target.value = '';
+    if (!file) return;
+    setUploadedFile(file);
+  };
+
+  const canConfirm =
+    tab === 'draw'
+      ? hasSubstantiveSignatureStrokes(strokes)
+      : tab === 'type'
+        ? typedName.trim().length > 0
+        : Boolean(uploadedResult && !processingUpload);
 
   const handleUseSaved = () => {
     if (!savedSignature) return;
@@ -131,6 +182,18 @@ export function SignaturePadModal({
       if (!pngDataUrl) return;
       onConfirm({
         pngDataUrl,
+        kind: 'drawn',
+        ...(canSaveProfile && saveForNextTime ? { saveForNextTime: true } : {}),
+        ...(showApplyAllInitials ? { applyToAllInitials } : {}),
+      });
+      onOpenChange(false);
+      return;
+    }
+    if (tab === 'upload') {
+      if (!uploadedResult) return;
+      // Save uploaded cleaned photo via existing signatureKind: 'draw' (0-migration DB constraint).
+      onConfirm({
+        pngDataUrl: uploadedResult.pngDataUrl,
         kind: 'drawn',
         ...(canSaveProfile && saveForNextTime ? { saveForNextTime: true } : {}),
         ...(showApplyAllInitials ? { applyToAllInitials } : {}),
@@ -190,13 +253,16 @@ export function SignaturePadModal({
           </div>
         ) : null}
 
-        <Tabs value={tab} onValueChange={(next) => setTab(next as 'draw' | 'type')}>
-          <TabsList className="grid h-auto w-full grid-cols-2">
-            <TabsTrigger value="draw" className="min-h-11">
+        <Tabs value={tab} onValueChange={(next) => setTab(next as 'draw' | 'type' | 'upload')}>
+          <TabsList className="grid h-auto w-full grid-cols-3">
+            <TabsTrigger value="draw" className="min-h-11" data-testid="signature-pad-tab-draw">
               {t('tabDraw')}
             </TabsTrigger>
-            <TabsTrigger value="type" className="min-h-11">
+            <TabsTrigger value="type" className="min-h-11" data-testid="signature-pad-tab-type">
               {t('tabType')}
+            </TabsTrigger>
+            <TabsTrigger value="upload" className="min-h-11" data-testid="signature-pad-tab-upload">
+              {t('tabUpload')}
             </TabsTrigger>
           </TabsList>
 
@@ -239,6 +305,65 @@ export function SignaturePadModal({
                 {typedName.trim() || t('typePlaceholder')}
               </span>
             </div>
+          </TabsContent>
+
+          <TabsContent value="upload" className="mt-3 space-y-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="signature-photo-upload-input">{t('uploadPhotoLabel')}</Label>
+              <Input
+                id="signature-photo-upload-input"
+                type="file"
+                accept={SIGNATURE_PHOTO_ACCEPT}
+                className="min-h-11"
+                onChange={handlePhotoFileChange}
+                data-testid="signature-pad-upload-input"
+              />
+              <p className="text-xs text-muted-foreground">{t('uploadPhotoHint')}</p>
+            </div>
+
+            <label
+              htmlFor="signature-pad-remove-bg"
+              className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-foreground"
+            >
+              <Checkbox
+                id="signature-pad-remove-bg"
+                checked={removeBackground}
+                onCheckedChange={(checked) => setRemoveBackground(Boolean(checked))}
+                data-testid="signature-pad-remove-bg"
+              />
+              <span>{t('removeBackgroundToggle')}</span>
+            </label>
+
+            {uploadError ? (
+              <p className="text-xs font-medium text-destructive" role="alert" data-testid="signature-pad-upload-error">
+                {uploadError}
+              </p>
+            ) : null}
+
+            {uploadedResult ? (
+              <div className="space-y-2" data-testid="signature-pad-upload-preview">
+                <div className="flex h-32 items-center justify-center rounded-lg border border-field-border bg-image-surface p-2">
+                  <img
+                    src={uploadedResult.pngDataUrl}
+                    alt={mode === 'initials' ? t('initialsPadTitle') : t('padTitle')}
+                    className="max-h-full max-w-full object-contain"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <Badge variant="outline">
+                    {uploadedResult.widthPx}x{uploadedResult.heightPx} px
+                  </Badge>
+                  <Badge variant="outline">
+                    {Math.max(1, Math.round(uploadedResult.byteLength / 1024))} KB
+                  </Badge>
+                  <Badge variant={uploadedResult.metrics.transparentRatio >= 0.25 ? 'success' : 'warning'}>
+                    {t('transparentBgPercent', {
+                      percent: String(Math.round(uploadedResult.metrics.transparentRatio * 100)),
+                    })}
+                  </Badge>
+                </div>
+              </div>
+            ) : null}
           </TabsContent>
         </Tabs>
 
