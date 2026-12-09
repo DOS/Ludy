@@ -36,11 +36,12 @@ import {
 } from '../components/sign/docx-conversion-notice.tsx';
 import { FieldOptionsAndAttachmentEditor } from '../components/sign/field-options-editor.tsx';
 import { FieldLogicEditor } from '../components/sign/field-logic-editor.tsx';
-import { FieldOverlayLayer } from '../components/sign/field-placer.tsx';
+import { FieldOverlayLayer, PricingTableConfigEditor } from '../components/sign/field-placer.tsx';
 import type {
   SignFieldCondition,
   SignFieldFormula,
   SignIntakeCheckResult,
+  SignPricingTableConfig,
   SignQuoteTableRowInput,
 } from '@ludy/kernel-contract';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
@@ -78,8 +79,10 @@ import {
   SIGN_SIGNER_ROLES,
   autoFieldKeyFromLabel,
   clampFieldBox,
+  createDefaultPricingTableConfig,
   createPlacedFieldBox,
   isChoiceFieldType,
+  isPricingTableFieldType,
   normalizeChoiceOptions,
   nudgeFieldBox,
   planDetectedTagsForTemplateRoles,
@@ -153,7 +156,7 @@ function toDraftFields(fields: readonly SignTemplateFieldRecord[]): DraftFieldPl
     required: f.required,
     proposedByAi: false,
     fontSizePt: f.fontSizePt,
-    options: f.options ? [...f.options] : null,
+    options: Array.isArray(f.options) ? [...f.options] : (f.options ?? null),
     fieldKey: f.fieldKey ?? null,
     condition: f.condition ?? null,
     formula: f.formula ?? null,
@@ -173,7 +176,13 @@ function toTemplateFieldsSetPayload(fields: readonly DraftFieldPlacement[]) {
     label: f.label,
     required: f.required,
     fontSizePt: f.fontSizePt ?? null,
-    options: isChoiceFieldType(f.fieldType) ? normalizeChoiceOptions(f.options) : null,
+    options: isChoiceFieldType(f.fieldType)
+      ? normalizeChoiceOptions(Array.isArray(f.options) ? f.options : null)
+      : isPricingTableFieldType(f.fieldType)
+        ? f.options && !Array.isArray(f.options)
+          ? f.options
+          : createDefaultPricingTableConfig()
+        : null,
     fieldKey: f.fieldKey?.trim() ? f.fieldKey.trim() : null,
     condition: f.condition ?? null,
     formula: f.fieldType === 'formula' ? (f.formula ?? { expression: '0', decimals: 0, currency: 'VND' }) : null,
@@ -225,7 +234,13 @@ export function canAutoSendTemplate(detail: SignTemplateDetail): boolean {
   }
   const nonCc = roles.filter((r) => r.signerRole !== 'cc');
   if (nonCc.length === 0) return false;
-  if (fields.some((f) => isChoiceFieldType(f.fieldType) && normalizeChoiceOptions(f.options).length === 0)) {
+  if (
+    fields.some(
+      (f) =>
+        isChoiceFieldType(f.fieldType) &&
+        normalizeChoiceOptions(Array.isArray(f.options) ? f.options : null).length === 0,
+    )
+  ) {
     return false;
   }
   const sigRoles = new Set(
@@ -2011,7 +2026,7 @@ export function SignTemplatesPage() {
         label: string | null;
         required: boolean;
         fontSizePt: number | null;
-        options?: string[] | null;
+        options?: string[] | SignPricingTableConfig | null;
         fieldKey?: string | null;
         condition?: SignFieldCondition | null;
         formula?: SignFieldFormula | null;
@@ -2342,7 +2357,11 @@ export function SignTemplatesPage() {
         required: fieldType === 'formula' ? false : true,
         proposedByAi: false,
         fontSizePt: null,
-        options: isChoiceFieldType(fieldType) ? defaultTplChoiceOptions() : null,
+        options: isChoiceFieldType(fieldType)
+          ? defaultTplChoiceOptions()
+          : isPricingTableFieldType(fieldType)
+            ? createDefaultPricingTableConfig()
+            : null,
         fieldKey,
         condition: null,
         formula: fieldType === 'formula' ? { expression: '0', decimals: 0, currency: 'VND' } : null,
@@ -3288,6 +3307,19 @@ export function SignTemplatesPage() {
                             )
                           }
                         />
+                        {isPricingTableFieldType(selectedField.fieldType) ? (
+                          <PricingTableConfigEditor
+                            value={selectedField.options}
+                            disabled={!fieldsEditable}
+                            onChange={(nextConfig) =>
+                              updateFieldsDraft((prev) =>
+                                prev.map((f) =>
+                                  f.localId === selectedField.localId ? { ...f, options: nextConfig } : f,
+                                ),
+                              )
+                            }
+                          />
+                        ) : null}
                         {fieldsEditable ? (
                           <FieldLogicEditor
                             field={{

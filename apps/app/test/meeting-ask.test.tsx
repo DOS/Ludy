@@ -124,8 +124,8 @@ describe('AskResult', () => {
 
   it('says how many sentences code left out', () => {
     const text = textOf(render(<AskResult slug="acme" answer={{ ...answered, dropped: 2 }} typed="" />));
-    expect(text).toContain('Left out 2 sentence(s) that no transcript line backs.');
-    expect(textOf(render(<AskResult slug="acme" answer={{ ...answered, dropped: 2 }} typed="" />, 'vi'))).toContain('Đã bỏ 2 câu vì không có dòng bản ghi nào xác nhận.');
+    expect(text).toContain('Left out 2 sentence(s) that were not backed by a transcript line, duplicate, or past the limit.');
+    expect(textOf(render(<AskResult slug="acme" answer={{ ...answered, dropped: 2 }} typed="" />, 'vi'))).toContain('Đã bỏ 2 câu vì không được dòng bản ghi xác nhận, trùng hoặc vượt giới hạn.');
   });
 
   it('shows a sentence as text only: markup and an address in it are escaped, never a link', () => {

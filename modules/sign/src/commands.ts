@@ -23,13 +23,15 @@ import {
   SIGN_REMIND_SUBJECT_MAX,
   SIGN_SHA256_HEX_PATTERN,
   SIGN_UNCONDITIONAL_FIELD_TYPES,
+  parseSignPricingTableComputed,
   tableWrite,
   validateSignFieldLogicGraph,
   zId,
   zSignFieldCondition,
   zSignFieldFormula,
   zSignFieldKey,
-  zSignFieldOptions,
+  zSignFieldOptionsValue,
+  zSignPricingTableConfig,
   zSignSharedSummary,
   zSignSignerCorrectRecipientInput,
 } from '@ludy/kernel-contract';
@@ -1346,18 +1348,30 @@ const zFieldItem = z
     required: z.boolean().default(true),
     proposedByAi: z.boolean().default(false),
     fontSizePt: z.number().int().min(6).max(36).nullable().optional(),
-    options: zSignFieldOptions.nullable().optional(),
+    options: zSignFieldOptionsValue.nullable().optional(),
     condition: zSignFieldCondition.nullable().optional(),
     formula: zSignFieldFormula.nullable().optional(),
   })
   .superRefine((item, issueCtx) => {
     const isChoice = item.fieldType === 'dropdown' || item.fieldType === 'radio';
     if (isChoice) {
-      if (!item.options || item.options.length === 0) {
+      if (!Array.isArray(item.options) || item.options.length === 0) {
         issueCtx.addIssue({ code: 'custom', path: ['options'], message: 'dropdown and radio fields require at least one option' });
       }
+    } else if (item.fieldType === 'pricing_table') {
+      if (!item.options || Array.isArray(item.options) || !zSignPricingTableConfig.safeParse(item.options).success) {
+        issueCtx.addIssue({
+          code: 'custom',
+          path: ['options'],
+          message: 'pricing_table fields require a valid pricing table configuration',
+        });
+      }
     } else if (item.options !== undefined && item.options !== null) {
-      issueCtx.addIssue({ code: 'custom', path: ['options'], message: 'options are only valid on dropdown and radio fields' });
+      issueCtx.addIssue({
+        code: 'custom',
+        path: ['options'],
+        message: 'options are only valid on dropdown, radio, and pricing_table fields',
+      });
     }
     if (item.condition !== undefined && item.condition !== null && SIGN_UNCONDITIONAL_FIELD_TYPES.has(item.fieldType)) {
       issueCtx.addIssue({
@@ -2521,7 +2535,7 @@ export const envelopeSealComplete = defineCommand({
           .select(['field_key', 'field_type', 'label', 'formula_json', 'value_text', 'filled_at'])
           .where('org_id', '=', ctx.orgId)
           .where('envelope_id', '=', row.id)
-          .where('field_type', 'in', ['formula', 'number'])
+          .where('field_type', 'in', ['formula', 'number', 'pricing_table'])
           .orderBy('page_number', 'asc')
           .orderBy('created_at', 'asc')
           .orderBy('id', 'asc')
@@ -2529,14 +2543,18 @@ export const envelopeSealComplete = defineCommand({
       ]);
 
       const proposedValue = resolveSealedContractValueFromFields(
-        numericFields.map((f) => ({
-          fieldKey: f.field_key ?? null,
-          fieldType: f.field_type,
-          label: f.label ?? null,
-          formulaCurrency: parseFieldFormula(f.formula_json)?.currency ?? null,
-          valueText: f.value_text ?? null,
-          filledAt: f.filled_at ?? null,
-        })),
+        numericFields.map((f) => {
+          const isPricing = f.field_type === 'pricing_table';
+          const pricingComputed = isPricing ? parseSignPricingTableComputed(f.value_text) : null;
+          return {
+            fieldKey: f.field_key ?? null,
+            fieldType: isPricing ? 'formula' : f.field_type,
+            label: f.label ?? null,
+            formulaCurrency: isPricing ? 'VND' : (parseFieldFormula(f.formula_json)?.currency ?? null),
+            valueText: isPricing ? (pricingComputed?.grandTotal ?? null) : (f.value_text ?? null),
+            filledAt: f.filled_at ?? null,
+          };
+        }),
         depositHint?.formula_field_key ?? null,
       );
 
