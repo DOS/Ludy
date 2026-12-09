@@ -184,10 +184,11 @@ export const contractorAiCheckSource = defineQuery({
         monthlySmallPayouts: new Map(),
       };
 
-      if (p.status === 'draft') {
-        s.draftPayoutCount += 1;
-      } else {
+      const isSettled = p.status === 'approved' || p.status === 'paid';
+      if (isSettled) {
         s.payoutCount += 1;
+      } else {
+        s.draftPayoutCount += 1;
       }
       if (p.split_payment_warning) s.hasSplitFlag = true;
 
@@ -196,13 +197,13 @@ export const contractorAiCheckSource = defineQuery({
       const pitRate = money(p.pit_rate);
 
       if (residency === 'non_resident') {
-        if (gross.gt(0) && (pit.isZero() || pitRate.lt('0.2'))) {
+        if (isSettled && gross.gt(0) && (pit.isZero() || pitRate.lt('0.2'))) {
           s.nonResidentZeroPitCount += 1;
         }
       } else {
         const hasValidCommitment =
           p.exemption_commitment_id !== null && activeCommitmentIds.has(p.exemption_commitment_id);
-        if (gross.gte(THRESHOLD_2M) && pit.isZero() && !hasValidCommitment) {
+        if (isSettled && gross.gte(THRESHOLD_2M) && pit.isZero() && !hasValidCommitment) {
           s.over2MTaxableWithoutExemptionCount += 1;
         }
         if (gross.gt(0) && gross.lt(THRESHOLD_2M)) {

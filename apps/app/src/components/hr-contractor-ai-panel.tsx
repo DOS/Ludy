@@ -67,7 +67,7 @@ export function HrContractorAiPanel({
               maxLength={4}
               className={`w-24 ${PHONE_INPUT_TARGET}`}
               value={taxYear}
-              onChange={(e) => setTaxYear(e.target.value)}
+              onChange={(e) => setTaxYear(e.target.value.replaceAll(/\D/g, '').slice(0, 4))}
               data-testid="hr-contractor-ai-year"
             />
           </div>

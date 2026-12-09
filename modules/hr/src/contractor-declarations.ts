@@ -344,7 +344,8 @@ export async function loadQtt052Document(
   slots.forEach((slot, i) => {
     const val = opened[i];
     if (typeof val === 'string') {
-      clearMap.set(slot.contractorId, { ...clearMap.get(slot.contractorId), [slot.field]: val });
+      const prev = clearMap.get(slot.contractorId) ?? {};
+      clearMap.set(slot.contractorId, { ...prev, [slot.field]: val });
     }
   });
 

@@ -398,6 +398,23 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectCommsThreadDigest: async () => ({
+      output: {
+        summary: 'Nhom da thong nhat lich ban giao trang chu va con mot cau hoi ve tai lieu huong dan.',
+        decisions: ['Thong nhat ban giao giao dien trang chu vao thu Sau.'],
+        openQuestions: ['Ai phu trach kiem thu tren dien thoai?'],
+        suggestedTasks: [
+          {
+            title: 'Hoan thien tai lieu huong dan ban giao',
+            description: 'Chuan bi tai lieu huong dan su dung truoc khi gui cho khach hang.',
+            sourceMessageId: '01900000-0000-7000-8000-000000000911',
+            priority: 'high',
+            rationale: 'Trich xuat tu de xuat trong chu de thao luan.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectCycleSummary: async () => ({
       output: {
         sentences: [
@@ -885,6 +902,13 @@ function createStubRuntime() {
       output: {
         summary: 'Năm tính thuế 2026 (2026-12-15): 1/2 nhân sự đã ủy quyền 08/UQ-QTT-TNCN, 1 nhân sự tự quyết toán chưa cấp 03/TNCN.',
         highlights: ['E2: tự quyết toán (ineligible_mid_year), cần đánh dấu cấp chứng từ 03/TNCN.'],
+      },
+      usage: zeroUsage,
+    }),
+    hrContractorPayoutCheck: async () => ({
+      output: {
+        summary: 'Năm tính thuế 2026 (2026-12-09): 2 CTV, trong đó 1 thiếu MST và 1 lượt không cư trú thiếu khấu trừ 20%.',
+        highlights: ['C2: không cư trú, thiếu MST và thiếu khấu trừ 20%.'],
       },
       usage: zeroUsage,
     }),

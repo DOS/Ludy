@@ -400,7 +400,9 @@ suite('HR Stage 16C 05-2/BK-QTT-TNCN export & Ly contractor AI check (#7408 S16-
     expect(source.counts.totalContractors).toBe(3);
     expect(source.counts.missingTaxCodeCount).toBe(2); // C2 and C3
     expect(source.counts.missingNationalIdCount).toBe(1); // C2
-    expect(source.counts.over2MTaxableWithoutExemptionCount).toBe(1); // C2's 4M draft w/o 08/CK-TNCN
+    expect(source.counts.draftPayoutCount).toBe(2); // C1's 2.5M draft + C2's 4M draft
+    expect(source.counts.over2MTaxableWithoutExemptionCount).toBe(0); // draft 4M payout is NOT flagged as a withholding gap
+    expect(source.counts.nonResidentZeroPitCount).toBe(0);
     expect(source.counts.monthlySplitWarningCount).toBe(1); // C2's May split
     expect(source.forbiddenNames).toContain('Nguyễn Thị CTV Một');
     expect(source.forbiddenNames).toContain('3000000');

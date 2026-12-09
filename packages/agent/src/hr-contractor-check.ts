@@ -427,7 +427,9 @@ export async function summarizeContractorCompliance(
     '05',
     '08',
     '10',
+    '10%',
     '20',
+    '20%',
     ...sanitizedItems.flatMap((i) => [
       i.alias,
       String(i.payoutCount),

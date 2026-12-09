@@ -152,16 +152,15 @@ export async function checkHrContractorsWithLy(
     return finish('busy', null, null);
   }
 
-  const baseMeter =
-    meter === 'runtime' ? memberMeter(runtime as Runtime, actor, meterOptions ?? {}) : meter;
-  const guardedMeter = guardAiMeter(baseMeter, {
-    isStopped: () => ports.isAiStopped(),
-    stoppedError: () => new HrContractorAiStoppedError(),
-    checkStoppedAfterAdmit: true,
-    onAdmitRejected: () => ticket.refund?.(),
-  });
-
   try {
+    const baseMeter =
+      meter === 'runtime' ? memberMeter(runtime as Runtime, actor, meterOptions ?? {}) : meter;
+    const guardedMeter = guardAiMeter(baseMeter, {
+      isStopped: () => ports.isAiStopped(),
+      stoppedError: () => new HrContractorAiStoppedError(),
+      checkStoppedAfterAdmit: true,
+      onAdmitRejected: () => ticket.refund?.(),
+    });
     const out = await withAiScope({ orgId, meter: guardedMeter }, () =>
       ask.call(
         reader,
