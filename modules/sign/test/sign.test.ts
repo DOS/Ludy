@@ -373,6 +373,7 @@ describe('sign sealing payloads and certificate artifacts', () => {
       'bulk_send_recipient',
       'ca_connection',
       'ca_signing_request',
+      'clause_snippet',
       'deposit_profile',
       'envelope',
       'envelope_approval_step',
