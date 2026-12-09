@@ -8,6 +8,7 @@
 // - TT133 (zero-setup default & direct settlement) & TT99 balanced kernel.proposal.request + double-posting guard
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
@@ -24,7 +25,8 @@ import type {
 import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKey } from '@ludy/kernel-runtime';
 import { crc16Ccitt } from '@ludy/l10n-vn';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
-import { hrCommands, hrQueries } from '@ludy/mod-hr';
+import { contractorVietQrGet, hrCommands, hrQueries } from '@ludy/mod-hr';
+import { createSessionStatusSource } from '../src/sessions.ts';
 import { enterUser } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -163,7 +165,7 @@ suite('HR Stage 16B contractor payouts, 10%/20% PIT, VietQR & TT133/TT99 ledger 
 
     rt = new Runtime(createDb(appPool), {
       manifests: TEST_MANIFESTS,
-      sessions: { mode: 'off', check: async () => true },
+      sessions: createSessionStatusSource('off'),
       subjectVault,
       readAuditKey: randomBytes(32),
       stepUp: 'required',
@@ -455,7 +457,7 @@ suite('HR Stage 16B contractor payouts, 10%/20% PIT, VietQR & TT133/TT99 ledger 
       o2.query(o2.owner, 'hr.contractor.vietqr.get', { payoutId: pNonResident.payoutId }, asMfa(o2.owner)),
     ).rejects.toMatchObject({ code: 'HR_CONTRACTOR_PAYOUT_NOT_FOUND' });
 
-    // Legal entity scope isolation
+    // Legal entity scope isolation (RLS + defense-in-depth ctx_le_scope check) and SQL DELETE refusal (42501)
     const extraEntityRes = await adminPool.query<{ id: string }>(
       `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
        VALUES ($1, 'Chi nhanh Mien Bac', 'branch', $2)
@@ -463,27 +465,68 @@ suite('HR Stage 16B contractor payouts, 10%/20% PIT, VietQR & TT133/TT99 ledger 
       [o1.orgId, o1.owner],
     );
     const branchEntityId = extraEntityRes.rows[0]!.id;
-    const defaultEntityId = (
-      await adminPool.query<{ id: string }>(
-        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default`,
-        [o1.orgId],
-      )
-    ).rows[0]!.id;
+    const adminDb = createDb(adminPool);
+    const makeScopedCtx = (trx: Parameters<typeof contractorVietQrGet.handler>[0]['trx']) => ({
+      trx,
+      orgId: o1.orgId,
+      actor: asMfa(o1.admin),
+      role: 'admin' as const,
+      query: async () => ({ status: 'not_installed' as const, module: 'hr' }),
+      installed: () => true,
+      command: () => null,
+      open: async () => ({ erased: true as const }),
+      openMany: async () => [],
+    });
 
-    await enterUser(appPool, o1.orgId, o1.admin, [branchEntityId]);
-    const scopedAdminRt = rt;
-    await expect(
-      scopedAdminRt.query(
-        'hr.contractor.vietqr.get',
-        { payoutId: pNonResident.payoutId },
-        {
-          actor: { ...asMfa(o1.admin), orgId: o1.orgId, legalEntityScope: [branchEntityId] } as never,
-          orgId: o1.orgId,
-        },
-      ),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    // Restore full scope via DB query helper for subsequent calls if needed
-    expect(defaultEntityId).toBeTruthy();
+    await adminDb.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+        'v', 1,
+        'org', ${o1.orgId}::uuid,
+        'actor', 'user',
+        'user', ${o1.admin}::uuid,
+        'role', 'admin',
+        'le_scope', jsonb_build_array(${branchEntityId}::text),
+        'flags', '[]'::jsonb
+      ))`.execute(trx);
+      await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+
+      await expect(
+        contractorVietQrGet.handler(makeScopedCtx(trx), { payoutId: pNonResident.payoutId }),
+      ).rejects.toMatchObject({ code: 'HR_CONTRACTOR_PAYOUT_NOT_FOUND', status: 404 });
+    });
+
+    await adminDb.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+        'v', 1,
+        'org', ${o1.orgId}::uuid,
+        'actor', 'user',
+        'user', ${o1.admin}::uuid,
+        'role', 'admin',
+        'le_scope', jsonb_build_array(${branchEntityId}::text),
+        'flags', '[]'::jsonb
+      ))`.execute(trx);
+
+      await expect(
+        contractorVietQrGet.handler(makeScopedCtx(trx), { payoutId: pNonResident.payoutId }),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    });
+
+    const appClient = await appPool.connect();
+    try {
+      await appClient.query('BEGIN');
+      await enterUser(appClient, o1.owner, o1.orgId);
+      await appClient.query('SAVEPOINT sp_del_payout');
+      await expect(
+        appClient.query(`DELETE FROM ludy_hr.contractor_payout WHERE org_id = $1 AND id = $2`, [
+          o1.orgId,
+          pNonResident.payoutId,
+        ]),
+      ).rejects.toMatchObject({ code: '42501' });
+      await appClient.query('ROLLBACK TO SAVEPOINT sp_del_payout');
+      await appClient.query('ROLLBACK');
+    } finally {
+      appClient.release();
+    }
 
     // 6. TT133 balanced proposal (zero-setup default Cr 3388, Dr 6422/6421/154, Cr 3335) & human approval
     const posting133 = await o1.exec<HrContractorPostingResult>(o1.admin, 'hr.contractor.posting.submit', {
@@ -556,7 +599,7 @@ suite('HR Stage 16B contractor payouts, 10%/20% PIT, VietQR & TT133/TT99 ledger 
       displayName: 'Pham Minh Tuan',
       residencyStatus: 'resident',
       bankCode: 'VCB',
-      bankAccount: '1112223334',
+      bankAccount: '1112223339',
     });
 
     const pAdmin = await o99.exec<HrContractorPayoutWriteResult>(o99.admin, 'hr.contractor.payout.create', {

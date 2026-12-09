@@ -2845,7 +2845,7 @@ export const en = {
         voidButton: 'Void',
         approveStepUp: 'Verify two-factor authentication to approve this contractor payout',
         vietqrTitle: 'Contractor VietQR Payout',
-        vietqrHint: 'Standard non-custodial NAPAS 247 VietQR payload. Uses zero-PII memo CTV<YYYYMM> without contractor names or tax IDs.',
+        vietqrHint: 'Standard non-custodial NAPAS 247 VietQR payload. Uses zero-PII memo CTV[YYYYMM] without contractor names or tax IDs.',
         vietqrStepUp: 'Verify two-factor authentication to unseal bank account and generate VietQR',
         vietqrMemoLabel: 'Transfer memo',
         showAccount: 'Show account number',

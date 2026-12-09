@@ -313,9 +313,10 @@ describe('HR Stage 16B contractor payouts, VietQR & ledger posting UI (#7407)', 
         initialPostingOverride={SAMPLE_POSTING}
       />,
     );
-    expect(populatedEn.replaceAll('&amp;', '&')).toContain(en.hrPayroll.contractors.payouts.title);
-    expect(populatedEn).toContain(formatDate('2026-03-15', 'en'));
-    expect(populatedEn).toContain(en.hrPayroll.contractors.payouts.splitWarningBadge);
-    expect(populatedEn).toContain('hr-ctv-vietqr-svg');
+    const populatedEnNormalized = populatedEn.replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+    expect(populatedEnNormalized).toContain(en.hrPayroll.contractors.payouts.title);
+    expect(populatedEnNormalized).toContain(formatDate('2026-03-15', 'en'));
+    expect(populatedEnNormalized).toContain(en.hrPayroll.contractors.payouts.splitWarningBadge);
+    expect(populatedEnNormalized).toContain('hr-ctv-vietqr-svg');
   });
 });

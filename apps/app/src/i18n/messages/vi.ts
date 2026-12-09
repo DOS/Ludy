@@ -2846,7 +2846,7 @@ export const vi = {
         voidButton: 'Hủy',
         approveStepUp: 'Xác thực hai lớp để duyệt khoản chi trả cộng tác viên',
         vietqrTitle: 'Mã VietQR chi trả cộng tác viên',
-        vietqrHint: 'Mã chuẩn NAPAS 247 (không lưu trữ tiền tại Ludy). Nội dung chuyển khoản chỉ dùng mã tháng CTV<YYYYMM>, không kèm thông tin định danh cá nhân.',
+        vietqrHint: 'Mã chuẩn NAPAS 247 (không lưu trữ tiền tại Ludy). Nội dung chuyển khoản chỉ dùng mã tháng CTV[YYYYMM], không kèm thông tin định danh cá nhân.',
         vietqrStepUp: 'Xác thực hai lớp để mở số tài khoản niêm phong và tạo mã VietQR',
         vietqrMemoLabel: 'Nội dung chuyển khoản',
         showAccount: 'Hiện số tài khoản',

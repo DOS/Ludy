@@ -273,7 +273,7 @@ export function HrContractorPayoutsPanel({
       }),
     onSuccess: async (res) => {
       setPostingResult(res);
-      setNotice(t('payouts.postingSubmittedNotice', { count: res.payoutCount }));
+      setNotice(t('payouts.postingSubmittedNotice', { count: String(res.payoutCount) }));
       await refreshPayouts();
     },
   });
@@ -914,7 +914,7 @@ export function HrContractorPayoutsPanel({
             data-testid="hr-ctv-posting-result"
           >
             <div className="flex flex-wrap items-center gap-2 font-semibold text-foreground">
-              <span>{t('payouts.postingProposalCreated', { count: postingResult.payoutCount })}</span>
+              <span>{t('payouts.postingProposalCreated', { count: String(postingResult.payoutCount) })}</span>
               <Badge variant="outline">{postingResult.regime.toUpperCase()}</Badge>
               <span className="font-mono text-muted-foreground">{postingResult.payableAccount}</span>
             </div>
