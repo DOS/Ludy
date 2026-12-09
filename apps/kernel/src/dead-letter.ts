@@ -119,42 +119,50 @@ export async function takeDeadLetter(runtime: Runtime, job: DeadLetter): Promise
           label: 'CV',
           idemKey: `dead-letter-extract:${queue}:${deadJobId}`,
         }
-      : queue === 'sign-pdf-inspect' && deadJobData?.targetKind === 'docx_convert' && deadJobId
+      : queue === 'meetings-transcript-extract' && deadJobId
         ? {
-            command: 'sign.docx_convert.complete',
-            input: { jobId: deadJobId, ok: false, pdfSha256: null, errorCode: 'SIGN_DOCX_CONVERT_FAILED' },
-            component: 'sign.docx_convert',
-            label: 'Sign DOCX',
+            command: 'meetings.transcript_extract.complete',
+            input: { jobId: deadJobId, ok: false, resultSha256: null, errorCode: 'TRANSCRIPT_EXTRACT_FAILED' },
+            component: 'meetings.transcript_extract',
+            label: 'Transcript file',
             idemKey: `dead-letter-extract:${queue}:${deadJobId}`,
           }
-        : queue === 'sign-pdf-inspect' && deadJobData?.targetKind === 'docx_merge' && deadEnvelopeId && deadDocxSha256
+        : queue === 'sign-pdf-inspect' && deadJobData?.targetKind === 'docx_convert' && deadJobId
           ? {
-              command: 'sign.docx_merge.complete',
-              input: {
-                envelopeId: deadEnvelopeId,
-                ...(deadDocumentId ? { documentId: deadDocumentId } : {}),
-                sourceDocxSha256: deadDocxSha256,
-                outcome: 'failed',
-                error: 'Không thể trộn biến tệp Word (.docx) sang PDF',
-              },
-              component: 'sign.docx_merge',
-              label: 'Sign DOCX Merge',
-              idemKey: `dead-letter-extract:${queue}:${deadEnvelopeId}${deadDocumentId ? `:${deadDocumentId}` : ''}`,
+              command: 'sign.docx_convert.complete',
+              input: { jobId: deadJobId, ok: false, pdfSha256: null, errorCode: 'SIGN_DOCX_CONVERT_FAILED' },
+              component: 'sign.docx_convert',
+              label: 'Sign DOCX',
+              idemKey: `dead-letter-extract:${queue}:${deadJobId}`,
             }
-          : queue === 'sign-pdf-inspect' && deadJobData?.targetKind === 'template_document' && deadTemplateId && deadDocumentId
+          : queue === 'sign-pdf-inspect' && deadJobData?.targetKind === 'docx_merge' && deadEnvelopeId && deadDocxSha256
             ? {
-                command: 'sign.template.inspect_complete',
+                command: 'sign.docx_merge.complete',
                 input: {
-                  templateId: deadTemplateId,
-                  documentId: deadDocumentId,
+                  envelopeId: deadEnvelopeId,
+                  ...(deadDocumentId ? { documentId: deadDocumentId } : {}),
+                  sourceDocxSha256: deadDocxSha256,
                   outcome: 'failed',
-                  error: 'Không thể kiểm tra tệp PDF trong bộ mẫu',
+                  error: 'Không thể trộn biến tệp Word (.docx) sang PDF',
                 },
-                component: 'sign.inspect',
-                label: 'Sign Template Document Inspect',
-                idemKey: `dead-letter-extract:${queue}:${deadTemplateId}:${deadDocumentId}`,
+                component: 'sign.docx_merge',
+                label: 'Sign DOCX Merge',
+                idemKey: `dead-letter-extract:${queue}:${deadEnvelopeId}${deadDocumentId ? `:${deadDocumentId}` : ''}`,
               }
-            : null;
+            : queue === 'sign-pdf-inspect' && deadJobData?.targetKind === 'template_document' && deadTemplateId && deadDocumentId
+              ? {
+                  command: 'sign.template.inspect_complete',
+                  input: {
+                    templateId: deadTemplateId,
+                    documentId: deadDocumentId,
+                    outcome: 'failed',
+                    error: 'Không thể kiểm tra tệp PDF trong bộ mẫu',
+                  },
+                  component: 'sign.inspect',
+                  label: 'Sign Template Document Inspect',
+                  idemKey: `dead-letter-extract:${queue}:${deadTemplateId}:${deadDocumentId}`,
+                }
+              : null;
   if (deadExtractCommand) {
     try {
       await runtime.execute(deadExtractCommand.command, deadExtractCommand.input, {
