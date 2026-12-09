@@ -73,20 +73,20 @@ test('the old addresses of the merged pages land on their card, with the section
 
   await page.goto(`/o/${slug}/settings/bookings`);
   await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings/sales#booking-settings$`));
-  await expect(page.getByTestId('settings-section-bookings')).toHaveAttribute('open', '');
-  await expect(page.getByTestId('settings-section-sales')).not.toHaveAttribute('open', '');
+  await expect(page.getByTestId('settings-section-bookings')).toHaveAttribute('data-open', '');
+  await expect(page.getByTestId('settings-section-sales')).not.toHaveAttribute('data-open', '');
   await expect(page.getByLabel('Giờ bắt đầu Thứ Hai')).toBeVisible();
 
   await page.goto(`/o/${slug}/settings/quotes`);
   await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings/sales#quote-settings$`));
-  await expect(page.getByTestId('settings-section-quotes')).toHaveAttribute('open', '');
+  await expect(page.getByTestId('settings-section-quotes')).toHaveAttribute('data-open', '');
   await expect(page.getByTestId('quote-settings')).toBeVisible();
 
   await page.goto(`/o/${slug}/settings/notifications?todayMail=off`);
   await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings/security\\?todayMail=off#notification-settings$`));
   // The section the address names opens instead of the first one, which stays closed.
-  await expect(page.getByTestId('settings-section-notifications')).toHaveAttribute('open', '');
-  await expect(page.getByTestId('settings-section-security')).not.toHaveAttribute('open', '');
+  await expect(page.getByTestId('settings-section-notifications')).toHaveAttribute('data-open', '');
+  await expect(page.getByTestId('settings-section-security')).not.toHaveAttribute('data-open', '');
 });
 
 test('a section of a merged page opens and closes from the keyboard, and keeps the focus on its summary', async ({ page }) => {
@@ -95,14 +95,14 @@ test('a section of a merged page opens and closes from the keyboard, and keeps t
   const slug = await createOrg(page, 'Công ty phần gập');
   await page.goto(`/o/${slug}/settings/sales`);
   const quotes = page.getByTestId('settings-section-quotes');
-  const summary = quotes.locator('summary');
-  await expect(quotes).not.toHaveAttribute('open', '');
+  const summary = quotes.getByRole('button').first();
+  await expect(quotes).not.toHaveAttribute('data-open', '');
   await summary.focus();
   await page.keyboard.press('Enter');
-  await expect(quotes).toHaveAttribute('open', '');
+  await expect(quotes).toHaveAttribute('data-open', '');
   await expect(summary).toBeFocused();
   await page.keyboard.press('Space');
-  await expect(quotes).not.toHaveAttribute('open', '');
+  await expect(quotes).not.toHaveAttribute('data-open', '');
   await expect(summary).toBeFocused();
 });
 

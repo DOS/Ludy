@@ -66,6 +66,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_hr.attendance_qr_config': 'office attendance QR check-in SHA-256 secret hashes: operational credential config',
   'ludy_hr.chat_channel_target': 'sealed Telegram Bot token / Slack webhook envelopes for HR chat notifications: credentials, definer-only',
   'ludy_hr.interview_booking_link': '1-time candidate interview slot-picker token hashes: credentials',
+  'ludy_hr.preboarding_invite': '1-time public pre-boarding token hashes and staged employee onboarding PII before payroll_employee approval: credentials and transient staging',
   'ludy_hr.member_chat_link': 'personal employee Telegram chat link and PDPL consent timestamp: private member contact preference, revoked on erasure',
   'ludy_hr.pulse_participation': 'keyed HMAC participation tokens preventing duplicate pulse eNPS submissions: definer-only privacy machinery',
   'ludy_hr.pulse_response': 'de-identified anonymous pulse eNPS responses: never exported as individual rows to preserve < 5 respondent anonymity and prevent audit-timestamp correlation',

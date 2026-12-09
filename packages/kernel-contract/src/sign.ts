@@ -804,6 +804,7 @@ export const SIGN_SOURCE_KINDS = [
   'hr_contract',
   'project_acceptance',
   'meeting_minutes',
+  'external_archived',
 ] as const;
 export const SIGN_FOLLOWUP_RELATIONSHIP_KINDS = ['renewal', 'addendum', 'termination'] as const;
 export type SignFollowupRelationshipKind = (typeof SIGN_FOLLOWUP_RELATIONSHIP_KINDS)[number];
@@ -1563,6 +1564,27 @@ export const zSignEnvelopeCreateResult = z.strictObject({
   version: z.number().int(),
 });
 
+export const zSignEnvelopeArchiveExternalInput = z.strictObject({
+  title: z.string().trim().min(1).max(300),
+  sourceFileId: zId,
+  signedAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  folderId: zId.nullable().optional(),
+  notes: z.string().trim().max(5000).nullable().optional(),
+  idempotencyKey: zId.optional(),
+});
+export type SignEnvelopeArchiveExternalInput = z.infer<typeof zSignEnvelopeArchiveExternalInput>;
+
+export const zSignEnvelopeArchiveExternalResult = z.strictObject({
+  envelopeId: zId,
+  status: zSignEnvelopeStatus,
+  sourceKind: zSignSourceKind,
+  inspectStatus: zSignInspectStatus,
+  completedAt: z.string(),
+  folderId: zId.nullable(),
+  version: z.number().int(),
+});
+export type SignEnvelopeArchiveExternalResult = z.infer<typeof zSignEnvelopeArchiveExternalResult>;
+
 export const zSignEnvelopeCreateFollowupInput = z.strictObject({
   parentEnvelopeId: zId,
   relationshipKind: zSignFollowupRelationshipKind,
@@ -1908,12 +1930,27 @@ export const zSignPostSealDraftInput = z.strictObject({
 });
 export type SignPostSealDraftInput = z.infer<typeof zSignPostSealDraftInput>;
 
+export const zSignPostSealProjectKickoffTask = z.strictObject({
+  title: z.string().min(1).max(300),
+  description: z.string().max(1000).nullable().optional(),
+  dueDate: z.string().nullable().optional(),
+});
+export type SignPostSealProjectKickoffTask = z.infer<typeof zSignPostSealProjectKickoffTask>;
+
+export const zSignPostSealProjectKickoff = z.strictObject({
+  projectName: z.string().min(1).max(200),
+  projectDescription: z.string().max(2000),
+  tasks: z.array(zSignPostSealProjectKickoffTask).max(20),
+});
+export type SignPostSealProjectKickoff = z.infer<typeof zSignPostSealProjectKickoff>;
+
 export const zSignPostSealDraftResult = z.strictObject({
   ai: zSignAiOutcomeState,
   invoiceDescription: z.string(),
   summaryNote: z.string(),
   paymentMemo: z.string().nullable().optional(),
   suggestedDueDate: z.string().nullable().optional(),
+  projectKickoff: zSignPostSealProjectKickoff.nullable().optional(),
   proposedByAi: z.boolean(),
 });
 export type SignPostSealDraftResult = z.infer<typeof zSignPostSealDraftResult>;

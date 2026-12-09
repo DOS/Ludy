@@ -36,8 +36,8 @@ const render = (data: ConsentDetails, locale: 'en' | 'vi' = 'en') => {
 describe('the consent page and Meetings', () => {
   it('tells a company connection, in both languages, that it reads the published minutes of meetings shared with the whole company', () => {
     expect(render(details('owner'))).toContain('data-testid="oauth-consent-meetings"');
-    expect(render(details('owner'))).toContain(en.oauthConsent.scope.meetings.slice(0, 60));
-    expect(render(details('admin'), 'vi')).toContain(viMessages.oauthConsent.scope.meetings.slice(0, 40));
+    expect(render(details('owner'))).toContain(en.oauthConsent.scopeBullets.meetings.slice(0, 40));
+    expect(render(details('admin'), 'vi')).toContain(viMessages.oauthConsent.scopeBullets.meetings.slice(0, 40));
     // What stays out is said too.
     expect(en.oauthConsent.scope.meetings).toMatch(/attendees only.*transcripts, notes and translations/);
   });
@@ -50,15 +50,15 @@ describe('the consent page and Meetings', () => {
 describe('the consent page and the Engage reads (#3860)', () => {
   it('tells a company connection, in both languages, that it reads the inbox, deals, quotes, bookings and the results of Social and ads', () => {
     expect(render(details('owner'))).toContain('data-testid="oauth-consent-engage-reads"');
-    expect(render(details('owner'))).toContain(en.oauthConsent.scope.engageReads.slice(0, 60));
-    expect(render(details('admin'), 'vi')).toContain(viMessages.oauthConsent.scope.engageReads.slice(0, 40));
+    expect(render(details('owner'))).toContain(en.oauthConsent.scopeBullets.engageReads.slice(0, 40));
+    expect(render(details('admin'), 'vi')).toContain(viMessages.oauthConsent.scopeBullets.engageReads.slice(0, 40));
     expect(en.oauthConsent.scope.engageReads).toMatch(/inbox.*deals and quotes.*bookings.*ads/);
   });
 
   it('tells a member connection that it reads only what the member may read, and no bookings, Social results or ads', () => {
     const html = render(details('member'));
     expect(html).toContain('data-testid="oauth-consent-engage-reads"');
-    expect(html).not.toContain(en.oauthConsent.scope.engageReads.slice(0, 60));
+    expect(html).not.toContain(en.oauthConsent.scopeBullets.engageReads.slice(0, 40));
     expect(en.oauthConsent.scope.engageReadsMember).toMatch(/no bookings, Social results or ads/);
     expect(viMessages.oauthConsent.scope.engageReadsMember).toMatch(/không đọc lịch hẹn/);
   });

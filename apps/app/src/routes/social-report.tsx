@@ -14,6 +14,8 @@ import { Fragment, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { StatStrip } from '@ludy/ui/components/stat-card';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { ReportAudiences } from '../components/social-audience.tsx';
 import { ReportPerformance } from '../components/social-performance.tsx';
 import { GoalList } from '../components/social-goals.tsx';
@@ -199,7 +201,7 @@ export function SocialReportPage() {
         return <ReportGoalsSection data={data} nowMs={Date.now()} />;
       case 'totals':
         return totals && metrics.length > 0 ? (
-          <section className="grid grid-cols-2 gap-3 sm:grid-cols-4 print:grid-cols-4">
+          <StatStrip columns={4} className="print:grid-cols-4">
             {metrics.map((m) => (
               <Card key={m} className="block p-4 print:break-inside-avoid">
                 <p className="text-xs text-subtle-foreground">{tm(m)}</p>
@@ -208,7 +210,7 @@ export function SocialReportPage() {
               </Card>
             ))}
             <EngagementRateCard current={rate} previous={data.previous ? rateBefore : null} against={against} className="print:break-inside-avoid" />
-          </section>
+          </StatStrip>
         ) : null;
       case 'reels':
         return <ReportReels reels={data.reels} total={totals?.totalWatchTimeMs} previous={data.previous?.totals.totalWatchTimeMs} against={against} />;
@@ -217,41 +219,41 @@ export function SocialReportPage() {
           <section className="space-y-2 print:break-inside-avoid">
             <h2 className="text-base font-semibold">{t('byChannel')}</h2>
             <div className="overflow-x-auto rounded-xl border print:overflow-visible">
-              <table className="w-full text-sm">
-                <thead className="bg-muted text-xs text-subtle-foreground print:bg-transparent">
-                  <tr>
-                    <th className="px-3 py-2 text-left font-medium">{t('channel')}</th>
-                    <th className="px-3 py-2 text-right font-medium">{t('postsColumn')}</th>
+              <Table>
+                <TableHeader className="bg-muted text-xs text-subtle-foreground print:bg-transparent">
+                  <TableRow>
+                    <TableHead className="text-left font-medium">{t('channel')}</TableHead>
+                    <TableHead className="text-right font-medium">{t('postsColumn')}</TableHead>
                     {metrics.map((m) => (
-                      <th key={m} className="px-3 py-2 text-right font-medium">
+                      <TableHead key={m} className="text-right font-medium">
                         {tm(m)}
-                      </th>
+                      </TableHead>
                     ))}
-                    <th className="px-3 py-2 text-right font-medium">{tr('label')}</th>
-                  </tr>
-                </thead>
-                <tbody>
+                    <TableHead className="text-right font-medium">{tr('label')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {channels.map((c, i) => (
-                    <tr key={`${c.channel}-${i}`} className="border-t align-top">
-                      <td className="px-3 py-2">
+                    <TableRow key={`${c.channel}-${i}`} className="align-top">
+                      <TableCell>
                         {c.channel} <span className="text-xs text-subtle-foreground">· {providerName(c.provider)}</span>
-                      </td>
-                      <td className="px-3 py-2 text-right tabular-nums">
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
                         <span className="block">{f.number(c.posts)}</span>
                         <ChangeChip current={c.posts} previous={c.previous?.posts} against={against} />
-                      </td>
+                      </TableCell>
                       {metrics.map((m) => (
-                        <td key={m} className="px-3 py-2 text-right tabular-nums">
+                        <TableCell key={m} className="text-right tabular-nums">
                           {/* A channel that posted only in the period before (#947) shows 0 now where it had a count then. */}
                           <span className="block">{c.totals[m] !== undefined ? f.number(c.totals[m]) : c.previous?.totals[m] !== undefined ? f.number(0) : '-'}</span>
                           <ChangeChip current={c.totals[m]} previous={c.previous?.totals[m]} against={against} />
-                        </td>
+                        </TableCell>
                       ))}
                       <EngagementRateCell current={basesOf(c)} previous={c.previous ? basesOf(c.previous) : undefined} against={against} />
-                    </tr>
+                    </TableRow>
                   ))}
-                </tbody>
-              </table>
+                </TableBody>
+              </Table>
             </div>
           </section>
         ) : null;

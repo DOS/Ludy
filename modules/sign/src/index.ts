@@ -223,6 +223,7 @@ export {
   buildPdfSealFields,
   buildPdfSealInputBytes,
   buildPdfSealSigners,
+  buildSignVerifyUrl,
   generateCertificateCode,
   generateRawSigningToken,
   hashSigningToken,

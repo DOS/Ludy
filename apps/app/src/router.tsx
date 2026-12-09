@@ -1,5 +1,5 @@
 import './zod-jitless.ts';
-import { CAREERS_PAGE_PREFIX, HR_INTERVIEW_BOOKING_PAGE_PATH, MINUTES_PAGE_PATH, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
+import { CAREERS_PAGE_PREFIX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MINUTES_PAGE_PATH, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
 import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, useSearch, type ErrorComponentProps } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
@@ -135,18 +135,20 @@ import { SignEnvelopeDetailPage } from './routes/sign-envelope-detail.tsx';
 import { SignEnvelopesPage } from './routes/sign-envelopes.tsx';
 import { SignPublicHubPage } from './routes/sign-public-hub.tsx';
 import { SignTemplatesPage } from './routes/sign-templates.tsx';
-import { SignVerifyPage } from './routes/sign-verify.tsx';
+import { SignPublicVerifyPage, SignVerifyPage } from './routes/sign-verify.tsx';
 import { SignSettingsPage } from './routes/sign-settings.tsx';
 import {
   SIGN_DIRECT_PAGE_PATH,
   SIGN_PAGE_PATH,
   SIGN_PUBLIC_HUB_PAGE_PREFIX,
+  SIGN_VERIFY_PAGE_PATH,
 } from './lib/sign-hash.ts';
 import { enforceSessionGuard, ensureSignedOutListener } from './lib/ceremony-boot.ts';
 import { PublicRoadmapPage } from './routes/public-roadmap.tsx';
 import { PublicPortalHashPage, PublicPortalPage } from './routes/portal.$token.tsx';
 import { PublicCareersPage } from './routes/careers-public.tsx';
 import { InterviewBookingPublicPage } from './routes/interview-booking-public.tsx';
+import { PreboardingPublicPage } from './routes/preboarding-public.tsx';
 
 async function requireSession() {
   await enforceSessionGuard({
@@ -370,6 +372,14 @@ const signPublicHubRoute = createRoute({
   },
 });
 
+// Public zero-login PDF integrity verifier (#7831): /-/sign/verify#code=<certificateCode>, no account.
+const signPublicVerifyRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: SIGN_VERIFY_PAGE_PATH,
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: SignPublicVerifyPage,
+});
+
 // Public 2-tab Roadmap & Ideas portal (#4399, ADR-0057): /-/roadmap/$orgSlug/$boardSlug, no account.
 const publicRoadmapRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -416,6 +426,14 @@ const publicInterviewBookingRoute = createRoute({
   path: HR_INTERVIEW_BOOKING_PAGE_PATH,
   beforeLoad: ({ matches }) => requireInstalledOutside(matches),
   component: InterviewBookingPublicPage,
+});
+
+// 1-time candidate pre-boarding portal page (#7795, Stage 17B): /-/preboard#<token>, no account and zero CAPTCHA.
+const publicPreboardingRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: HR_PREBOARDING_PAGE_PATH,
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: PreboardingPublicPage,
 });
 
 // Accept links are /-/invite#<token>. The token is moved from the address bar to storage before the sign-in
@@ -973,11 +991,13 @@ const routeTree = rootRoute.addChildren([
   signCeremonyRoute,
   signDirectRoute,
   signPublicHubRoute,
+  signPublicVerifyRoute,
   publicRoadmapRoute,
   publicPortalHashRoute,
   publicPortalRoute,
   publicCareersRoute,
   publicInterviewBookingRoute,
+  publicPreboardingRoute,
   shareRoute,
   socialPlanPrintRoute,
   meetingMinutesRoute,

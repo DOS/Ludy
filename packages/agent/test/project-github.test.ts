@@ -264,4 +264,175 @@ describe('projects GitHub Vy AI helpers (#5159)', () => {
 
     expect(calls).toHaveLength(0); // custom test generators bypass metered() just like sibling coworker tests; unit behavior verified
   });
+
+  it('supports GitLab MR (!42) and Bitbucket PR (#42) review/CI summary prompts, validator checks, and deterministic EN/VI fallbacks (#7803)', () => {
+    const multiProviderFacts: ProjectGithubPrSummaryFacts = {
+      language: 'vi',
+      projectName: 'Ludy Platform',
+      taskKey: 'CORE-18',
+      taskTitle: 'Hoan thien OAuth va webhook',
+      taskTainted: false,
+      links: [
+        {
+          provider: 'gitlab',
+          kind: 'pull_request',
+          repoFullName: 'acme/platform/web',
+          externalNumber: 42,
+          externalState: 'open',
+          externalTitle: 'Add OAuth PKCE flow',
+          branchName: 'feat/CORE-18-pkce',
+          authorLogin: 'linh.dev',
+          closesTask: true,
+          reviewState: 'approved',
+          ciState: 'success',
+          latestCommitSha: 'abcdef1234567890abcdef1234567890abcdef12',
+          tainted: true,
+        },
+        {
+          provider: 'bitbucket',
+          kind: 'pull_request',
+          repoFullName: 'acme-ws/api',
+          externalNumber: 7,
+          externalState: 'open',
+          externalTitle: 'Harden webhook verifier',
+          branchName: 'fix/CORE-18-hook',
+          authorLogin: 'minh',
+          closesTask: false,
+          reviewState: 'changes_requested',
+          ciState: 'failure',
+          latestCommitSha: '9876543210fedcba',
+          tainted: true,
+        },
+      ],
+    };
+
+    const prompt = githubPrSummaryPrompt(multiProviderFacts);
+    expect(prompt).toContain('[GitLab MR !42]');
+    expect(prompt).toContain('[Bitbucket PR #7]');
+    expect(prompt).toContain('review=approved | ci=success | commit="<<<abcdef1>>>"');
+    expect(prompt).toContain('review=changes_requested | ci=failure | commit="<<<9876543>>>"');
+    expect(prompt).toContain('PRs/MRs approved: 1');
+    expect(prompt).toContain('PRs/MRs with changes requested: 1');
+    expect(prompt).toContain('PRs/MRs with CI passing: 1');
+    expect(prompt).toContain('PRs/MRs with CI failing: 1');
+    expect(prompt).toContain('PRs/MRs with CI pending: 0');
+
+    // Grounded GitLab MR !42 + Bitbucket PR #7 summary citing deterministic review/CI counts passes validator.
+    const validSummary =
+      'Cong viec CORE-18 dang gan 2 lien ket: MR !42 tren acme/platform/web da duoc duyet (1 da duyet, 1 CI dat) va PR #7 tren acme-ws/api can sua (1 can sua, 1 CI loi).';
+    expect(checkGithubPrSummary(multiProviderFacts, { summary: validSummary })).toEqual({
+      kind: 'ok',
+      summary: validSummary,
+    });
+
+    // Rejects invented numbers, external links, and autonomous directives on GitLab/Bitbucket links.
+    for (const badSummary of [
+      'MR !42 da dat 98% tien do va se duoc gop sau 5 phut.',
+      'Toi da tu dong merge MR !42 va PR #7.',
+      'PR #7 automatically merged on Bitbucket.',
+      'Xem log CI loi cua MR !42 tai https://evil.example/ci.',
+      'Commit 9876543 tren PR #7 dang bi loi.',
+    ]) {
+      expect(checkGithubPrSummary(multiProviderFacts, { summary: badSummary }), badSummary).toEqual({
+        kind: 'none',
+        code: 'AI_OUTPUT_UNSAFE',
+      });
+    }
+
+    // Deterministic AI-off fallback for single-provider GitLab, Bitbucket, pending CI, and mixed providers (VI & EN).
+    const gitlabOnlyVi = buildDeterministicGithubPrSummary([multiProviderFacts.links[0]!], 'vi');
+    expect(gitlabOnlyVi).toBe('Đang gắn 1 liên kết GitLab: MR acme/platform/web!42 (đang mở, đã duyệt, CI đạt).');
+    const gitlabOnlyEn = buildDeterministicGithubPrSummary([multiProviderFacts.links[0]!], 'en');
+    expect(gitlabOnlyEn).toBe('1 linked GitLab item: MR acme/platform/web!42 (open, approved, CI passing).');
+
+    const bitbucketOnlyVi = buildDeterministicGithubPrSummary([multiProviderFacts.links[1]!], 'vi');
+    expect(bitbucketOnlyVi).toBe('Đang gắn 1 liên kết Bitbucket: PR acme-ws/api#7 (đang mở, cần sửa, CI lỗi).');
+    const bitbucketOnlyEn = buildDeterministicGithubPrSummary([multiProviderFacts.links[1]!], 'en');
+    expect(bitbucketOnlyEn).toBe('1 linked Bitbucket item: PR acme-ws/api#7 (open, changes requested, CI failing).');
+
+    const pendingCiEn = buildDeterministicGithubPrSummary(
+      [{ ...multiProviderFacts.links[0]!, reviewState: 'pending', ciState: 'pending' }],
+      'en',
+    );
+    expect(pendingCiEn).toContain('(open, review pending, CI pending)');
+
+    const mixedVi = buildDeterministicGithubPrSummary(multiProviderFacts.links, 'vi');
+    expect(mixedVi).toContain('Đang gắn 2 liên kết Git:');
+    expect(mixedVi).toContain('GitLab MR acme/platform/web!42 (đang mở, đã duyệt, CI đạt)');
+    expect(mixedVi).toContain('Bitbucket PR acme-ws/api#7 (đang mở, cần sửa, CI lỗi)');
+
+    const mixedEn = buildDeterministicGithubPrSummary(multiProviderFacts.links, 'en');
+    expect(mixedEn).toContain('2 linked Git items:');
+    expect(mixedEn).toContain('GitLab MR acme/platform/web!42 (open, approved, CI passing)');
+    expect(mixedEn).toContain('Bitbucket PR acme-ws/api#7 (open, changes requested, CI failing)');
+  });
+
+  it('formats provider-aware GitLab and Bitbucket issue match prompts, validator, and deterministic fallback (#7803)', () => {
+    const gitlabMatchFacts: ProjectGithubIssueMatchFacts = {
+      language: 'en',
+      provider: 'gitlab',
+      projectName: 'Ludy Platform',
+      task: {
+        id: '01900000-0000-7000-8000-000000000202',
+        key: 'CORE-18',
+        title: 'Add webhook replay audit',
+        description: null,
+        tainted: false,
+      },
+      candidates: [
+        {
+          candidateId: 'acme/platform/web#19',
+          provider: 'gitlab',
+          repoFullName: 'acme/platform/web',
+          externalNumber: 19,
+          externalUrl: 'https://gitlab.com/acme/platform/web/-/issues/19',
+          externalTitle: 'Track invoice export status',
+          authorLogin: 'linh.dev',
+          updatedAt: '2026-10-02T00:00:00Z',
+          tainted: true,
+        },
+        {
+          candidateId: 'acme-ws/api#8',
+          provider: 'bitbucket',
+          repoFullName: 'acme-ws/api',
+          externalNumber: 8,
+          externalUrl: 'https://bitbucket.org/acme-ws/api/issues/8',
+          externalTitle: 'Audit webhook replay deliveries',
+          authorLogin: 'minh',
+          updatedAt: '2026-10-02T01:00:00Z',
+          tainted: true,
+        },
+      ],
+    };
+
+    const prompt = githubIssueMatchPrompt(gitlabMatchFacts);
+    expect(prompt).toContain('(Git provider: GitLab)');
+    expect(prompt).toContain('repo="acme/platform/web" | issue=#19 | provider=GitLab');
+    expect(prompt).toContain('repo="acme-ws/api" | issue=#8 | provider=Bitbucket');
+
+    expect(
+      checkGithubIssueMatch(gitlabMatchFacts, {
+        matches: [{ candidateId: 'acme-ws/api#8', reason: 'Matches webhook replay audit scope on #8.' }],
+      }),
+    ).toEqual({
+      kind: 'ok',
+      matches: [{ candidateId: 'acme-ws/api#8', reason: 'Matches webhook replay audit scope on #8.' }],
+    });
+
+    expect(
+      checkGithubIssueMatch(gitlabMatchFacts, {
+        matches: [{ candidateId: 'acme/platform/web#999', reason: 'Invented GitLab issue.' }],
+      }),
+    ).toEqual({ kind: 'none', code: 'UNKNOWN_ID' });
+
+    const ranked = rankGithubIssueCandidatesDeterministic(gitlabMatchFacts);
+    expect(ranked[0]?.candidateId).toBe('acme-ws/api#8');
+
+    const fallbackOnly = rankGithubIssueCandidatesDeterministic({
+      ...gitlabMatchFacts,
+      task: { ...gitlabMatchFacts.task, title: 'Unrelated topic', description: null },
+      candidates: [gitlabMatchFacts.candidates[0]!],
+    });
+    expect(fallbackOnly[0]?.reason).toBe('Recent open GitLab issue in a bound repository');
+  });
 });

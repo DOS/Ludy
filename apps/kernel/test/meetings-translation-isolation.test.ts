@@ -310,6 +310,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_hr_stage16.sql',
       // #6735 (Ads slice D platform monthly invoices): org_purge restates the full table list adding ludy_ads.ad_invoice ahead of ludy_ads.ad_account.
       'ludy_ads_ad_invoice.sql',
+      // #7795 (HR Stage 17B preboarding portal): org_purge restates the full table list adding ludy_hr.preboarding_invite ahead of candidate, job_offer, and payroll_employee.
+      'ludy_hr_stage17b_preboarding.sql',
       // #7840 (eSign Wave 4B Slice 30 Multi-installment payment schedule): org_purge restates the full table list adding ludy_sign.envelope_installment ahead of ludy_sign.envelope.
       'ludy_kernel_org_purge_sign_installment.sql',
     ]);

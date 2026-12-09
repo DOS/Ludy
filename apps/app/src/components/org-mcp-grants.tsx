@@ -8,9 +8,13 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
+import { CopyField } from '@ludy/ui/components/copy-field';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { MCP_WRITE_SCOPE_IDS } from '@ludy/kernel-contract';
-import { Card } from '@ludy/ui/components/card';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { OrgMcpWake } from './org-mcp-wake.tsx';
@@ -46,7 +50,6 @@ function PairingCode() {
   const f = useFormat();
   const [open, setOpen] = useState(false);
   const [label, setLabel] = useState('');
-  const [copied, setCopied] = useState<'no' | 'yes' | 'failed'>('no');
   // The form disappears when the code appears, so focus moves to the code's block (a keyboard or screen reader user is not left on a button that is gone) and back to the opener when it closes.
   const codeRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLButtonElement>(null);
@@ -62,18 +65,8 @@ function PairingCode() {
     issue.reset();
     setOpen(false);
     setLabel('');
-    setCopied('no');
     void queryClient.invalidateQueries({ queryKey: orpc.mcp.key() });
     queueMicrotask(() => openerRef.current?.focus());
-  };
-  const copy = (code: string) => {
-    // No clipboard (a page on plain http, an old browser) or a refusal: say so, and the code stays selectable on screen.
-    const write = navigator.clipboard?.writeText(code);
-    if (!write) return setCopied('failed');
-    void write.then(
-      () => setCopied('yes'),
-      () => setCopied('failed'),
-    );
   };
   const origin = typeof window === 'undefined' ? '' : window.location.origin;
   return (
@@ -102,10 +95,19 @@ function PairingCode() {
             <Input autoFocus autoComplete="off" maxLength={120} placeholder={t('labelPlaceholder')} value={label} onChange={(e) => setLabel(e.target.value)} />
           </label>
           <p className="text-xs text-subtle-foreground">{t('scopeNote')}</p>
-          <div className="space-y-1 text-xs text-subtle-foreground" data-testid="org-mcp-pairing-data">
-            <p>{t('dataRead')}</p>
-            <p>{t('dataMeetings')}</p>
-            <p>{t('dataEngage')}</p>
+          <div className="flex items-start justify-between gap-2 text-xs text-subtle-foreground" data-testid="org-mcp-pairing-data">
+            <ul className="list-disc space-y-1 pl-4">
+              <li>{t('scopeBullets.read')}</li>
+              <li>{t('scopeBullets.meetings')}</li>
+              <li>{t('scopeBullets.engage')}</li>
+            </ul>
+            <InfoPopover label={t('scopeDetailsLabel')} side="top" align="end">
+              <div className="space-y-2 text-xs">
+                <p>{t('dataRead')}</p>
+                <p>{t('dataMeetings')}</p>
+                <p>{t('dataEngage')}</p>
+              </div>
+            </InfoPopover>
           </div>
           {issue.error && !isStepUpRequired(issue.error) && <ErrorText>{errorMessage(issue.error)}</ErrorText>}
           <div className="flex flex-wrap gap-2">
@@ -126,17 +128,10 @@ function PairingCode() {
       {issue.data && (
         <div ref={codeRef} tabIndex={-1} className="space-y-2 rounded-md focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none" role="group" aria-labelledby="org-mcp-pairing-once" data-testid="org-mcp-pairing-code">
           <p id="org-mcp-pairing-once" className="font-medium text-foreground">{t('codeOnce')}</p>
-          <code className="block select-all break-all rounded bg-muted px-2 py-2 text-center text-lg font-semibold tracking-widest text-foreground">{issue.data.code}</code>
+          <CopyField value={issue.data.code} copyLabel={t('copy')} copiedLabel={t('copied')} />
           <p className="text-xs text-subtle-foreground">{t('expires', { at: f.dateTime(issue.data.expiresAt) })}</p>
           <p className="text-xs text-subtle-foreground">{t('howTo', { url: `${origin}/oauth/pairing/redeem` })}</p>
-          {copied === 'failed' && <ErrorText>{t('copyFailed')}</ErrorText>}
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" onClick={() => copy(issue.data.code)}>
-              {copied === 'yes' ? t('copied') : t('copy')}
-            </Button>
-            <span role="status" className="sr-only">
-              {copied === 'yes' ? t('copied') : ''}
-            </span>
             <Button size="sm" onClick={done}>
               {t('done')}
             </Button>
@@ -161,7 +156,7 @@ function MemberGrantsSwitch() {
   return (
     <div className="space-y-1 rounded-lg border p-3 text-sm" data-testid="org-mcp-member-grants">
       <label className="flex items-center gap-2 text-foreground">
-        <input type="checkbox" checked={current.data.enabled} disabled={set.isPending} onChange={(e) => set.mutate({ enabled: e.target.checked })} />
+        <Checkbox checked={current.data.enabled} disabled={set.isPending} onCheckedChange={(checked) => set.mutate({ enabled: checked === true })} />
         <span className="font-medium">{t('memberSwitch')}</span>
       </label>
       <p className="text-xs text-subtle-foreground">{t('memberSwitchHint')}</p>
@@ -261,9 +256,8 @@ export function OrgMcpGrants({ members, viewerRole = 'admin' }: { members: reado
         ))}
       </ul>
       {ended.length > 0 && (
-        <details className="text-sm">
-          <summary className="cursor-pointer text-xs text-subtle-foreground">{t('ended', { count: ended.length })}</summary>
-          <ul className="mt-1 divide-y">
+        <DisclosureCard title={t('ended', { count: ended.length })}>
+          <ul className="divide-y">
             {ended.map((r) => (
               <li key={r.id} className="flex items-center justify-between gap-3 py-2">
                 <span className="truncate text-foreground">{`${r.clientName} · ${nameOf(r.userId)}`}</span>
@@ -271,7 +265,7 @@ export function OrgMcpGrants({ members, viewerRole = 'admin' }: { members: reado
               </li>
             ))}
           </ul>
-        </details>
+        </DisclosureCard>
       )}
     </Card>
   );

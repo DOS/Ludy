@@ -2471,6 +2471,14 @@ export function createRpcHandler(
         approve: os.hr.onboarding.approve.handler(hrCommand('hr.onboarding.approve')),
         reject: os.hr.onboarding.reject.handler(hrCommand('hr.onboarding.reject')),
       },
+      preboarding: {
+        list: os.hr.preboarding.list.handler(hrQuery('hr.preboarding.invite.list')),
+        create: os.hr.preboarding.create.handler(hrCommand('hr.preboarding.invite.create')),
+        get: os.hr.preboarding.get.handler(hrQuery('hr.preboarding.invite.get')),
+        revoke: os.hr.preboarding.revoke.handler(hrCommand('hr.preboarding.invite.revoke')),
+        approve: os.hr.preboarding.approve.handler(hrCommand('hr.preboarding.invite.approve')),
+        reject: os.hr.preboarding.reject.handler(hrCommand('hr.preboarding.invite.reject')),
+      },
       overtimeRequests: {
         list: os.hr.overtimeRequests.list.handler(hrQuery('hr.overtime.list')),
         approveL1: os.hr.overtimeRequests.approveL1.handler(hrCommand('hr.overtime.approve_l1')),
@@ -9168,6 +9176,7 @@ export function createRpcHandler(
             const existingSet = new Set(source.existingLinkKeys);
             const candidateMap = new Map<string, ProjectGithubIssueMatchCandidateInput>();
             const pushCandidate = (c: {
+              provider?: 'github' | 'gitlab' | 'bitbucket' | undefined;
               repoFullName: string;
               externalNumber: number;
               externalUrl: string;
@@ -9180,6 +9189,7 @@ export function createRpcHandler(
               if (candidateMap.size >= GITHUB_ISSUE_MATCH_CANDIDATES_MAX) return;
               candidateMap.set(dedupeKey, {
                 candidateId: `${c.repoFullName}#${c.externalNumber}`,
+                provider: c.provider ?? source.gitProvider ?? 'github',
                 repoFullName: c.repoFullName,
                 externalNumber: c.externalNumber,
                 externalUrl: c.externalUrl,
@@ -9209,6 +9219,7 @@ export function createRpcHandler(
                   const item = list[idx];
                   if (!item) continue;
                   pushCandidate({
+                    provider: 'github',
                     repoFullName: item.repoFullName,
                     externalNumber: item.number,
                     externalUrl: item.externalUrl,
@@ -9229,6 +9240,7 @@ export function createRpcHandler(
               actor.userId,
               {
                 language: input.language ?? 'vi',
+                provider: source.gitProvider,
                 projectName: source.projectName,
                 task: {
                   id: source.taskId,
@@ -9479,6 +9491,7 @@ export function createRpcHandler(
         lineage: os.sign.envelope.lineage.handler(signQuery('sign.envelope.lineage')),
         verify: os.sign.envelope.verify.handler(signQuery('sign.envelope.verify')),
         create: os.sign.envelope.create.handler(signCommand('sign.envelope.create')),
+        archive_external: os.sign.envelope.archive_external.handler(signCommand('sign.envelope.archive_external')),
         create_followup: os.sign.envelope.create_followup.handler(signCommand('sign.envelope.create_followup')),
         create_revision: os.sign.envelope.create_revision.handler(signCommand('sign.envelope.create_revision')),
         duplicate: os.sign.envelope.duplicate.handler(signCommand('sign.envelope.duplicate')),

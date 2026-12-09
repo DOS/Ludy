@@ -141,6 +141,12 @@ const PUBLIC: Record<string, string> = {
     'public 1-time candidate interview slot-picker view (#6012, Stage 9D S9-4): zero CAPTCHA (#203), SHA-256-hashed 43-char fragment token in POST JSON body (never URL query strings), checks org_app_on + entitlement + active non-erased link with opaque 404, no-store/no-referrer headers, and zero candidate/interviewer PII',
   '/api/hr/interview-booking/book':
     'public 1-time candidate interview slot-picker confirmation (#6012, Stage 9D S9-4): zero CAPTCHA (#203), SHA-256-hashed 43-char fragment token in POST JSON body, checks org_app_on + entitlement with opaque 404, atomic single-use consume under candidate/host/link locks sharing host calendar lock with CRM, writes role-only calendar_event + audit_event, and cancels remaining active links',
+  '/api/hr/preboarding/view':
+    'public pre-boarding portal welcome view (#7793 Step 0 / #7795 Stage 17B): zero CAPTCHA (#203), SHA-256-hashed capability token in POST JSON body (never URL query strings), checks org_app_on + entitlement + active non-expired invite with opaque 404, no-store/no-referrer headers, and zero PII returned',
+  '/api/hr/preboarding/submit':
+    'public pre-boarding portal submission (#7793 Step 0 / #7795 Stage 17B): zero CAPTCHA (#203), SHA-256-hashed capability token in POST JSON body, checks org_app_on + entitlement with opaque 404, mandatory PDPL consent, SubjectVault ludy:s1: sealing, and human HR approval required before employee creation',
+  '/api/hr/preboarding/ocr-id':
+    'public pre-boarding optional 0-LLM ID/BHXH OCR draft (#7793 Step 0 / #7795 Stage 17B): zero CAPTCHA (#203), active token in POST body, checks org_app_on + entitlement with opaque 404, per-IP rate limit, size/mime cap, sandboxed ludy-extract only, and never stores raw ID images',
   '/api/email/preview':
     'sandboxed email template preview (#541, Email E4, email plan section 3.5): ticket-authenticated HTML preview served only for sandboxed iframe embedding (no allow-scripts, no allow-same-origin, strict CSP, nosniff, private no-store, no-referrer); ticket minted behind authenticate() for org managers with email app on, re-checks session standing on every GET',
   '/-/c/:token':
@@ -159,12 +165,8 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/api/hr/preboarding/view':
-    'public pre-boarding portal welcome view (#7793 Step 0 / #7795 Stage 17B): zero CAPTCHA (#203), SHA-256-hashed capability token in POST JSON body (never URL query strings), checks org_app_on + entitlement + active non-expired invite with opaque 404, no-store/no-referrer headers, and zero PII returned',
-  '/api/hr/preboarding/submit':
-    'public pre-boarding portal submission (#7793 Step 0 / #7795 Stage 17B): zero CAPTCHA (#203), SHA-256-hashed capability token in POST JSON body, checks org_app_on + entitlement with opaque 404, mandatory PDPL consent, SubjectVault ludy:s1: sealing, and human HR approval required before employee creation',
-  '/api/hr/preboarding/ocr-id':
-    'public pre-boarding optional 0-LLM ID/BHXH OCR draft (#7793 Step 0 / #7795 Stage 17B): zero CAPTCHA (#203), active token in POST body, checks org_app_on + entitlement with opaque 404, per-IP rate limit, size/mime cap, sandboxed ludy-extract only, and never stores raw ID images',
+  '/api/sign/passcode-verify':
+    'public eSign signer passcode / access PIN verification (#7839, Slice 28): same token in JSON body; rate limited per IP and token hash, 2 KB body cap, locks after 5 failed attempts without leaking secrets',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

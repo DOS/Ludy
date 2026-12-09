@@ -12,14 +12,17 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { AiMeter } from '../components/ai-meter.tsx';
 import { CoworkerEntitlements } from '../components/coworker-entitlements.tsx';
 import { FormDialog, useLive } from '../components/form-dialog.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
-import { DataTable, Empty, ErrorText, Field, focusFirstInvalid, ListSkeleton, LoadError, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, Field, focusFirstInvalid, ListSkeleton, LoadError, PageCanvas, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import {
   EVERY_ENTITY,
@@ -125,10 +128,14 @@ export function StopAi() {
   if (!open) {
     return (
       <div className="flex flex-col items-start gap-1 sm:items-end">
-        <Button variant="destructive" onClick={() => setOpen(true)}>
-          {t('stop')}
-        </Button>
-        <p className="max-w-xs text-xs text-muted-foreground sm:text-right">{t('stopHint')}</p>
+        <div className="flex items-center gap-1">
+          <Button variant="destructive" onClick={() => setOpen(true)}>
+            {t('stop')}
+          </Button>
+          <InfoPopover label={t('stopInfoLabel')} side="bottom" align="end">
+            <p>{t('stopHint')}</p>
+          </InfoPopover>
+        </div>
         {stop.data && <p className="text-xs text-muted-foreground sm:text-right">{t('stopped', { count: String(stop.data.stoppedRuns) })}</p>}
       </div>
     );
@@ -984,6 +991,7 @@ const AI_FEATURE_NAMES = ['finance_invoice_extract', 'finance_ask_books', 'socia
 // This month's AI use by feature and by agent (#2382): the meter's ledger, numbers only. Owners and admins.
 export function AiUse({ agents }: { agents: Agent[] }) {
   const t = useTranslations('agents');
+  const tu = useTranslations('aiUsagePage');
   const tf = useTranslations('aiMeter.features');
   const f = useFormat();
   const report = useQuery(orpc.ai.usage.queryOptions());
@@ -993,23 +1001,30 @@ export function AiUse({ agents }: { agents: Agent[] }) {
     return (AI_FEATURE_NAMES as readonly string[]).includes(name) ? tf(name as (typeof AI_FEATURE_NAMES)[number]) : key;
   };
   return (
-    <section className="mt-8" data-testid="ai-use">
-      <h2 className="text-sm font-semibold text-foreground">{t('aiUseTitle')}</h2>
-      <p className="mt-1 mb-3 text-xs text-muted-foreground">{t('aiUseHint')}</p>
+    <section className="space-y-4" data-testid="ai-use">
+      <div>
+        <h2 className="text-sm font-semibold text-foreground">{t('aiUseTitle')}</h2>
+        <p className="mt-1 text-xs text-muted-foreground">{t('aiUseHint')}</p>
+      </div>
       {report.isPending ? (
         <TableSkeleton columns={4} rows={3} />
       ) : report.error ? (
         <LoadError error={report.error} refetch={report.refetch} isFetching={report.isFetching} />
       ) : (
         <>
+          <StatStrip columns={3}>
+            <StatCard label={tu('statSpent')} value={f.aiAmount(report.data.spent)} />
+            <StatCard label={tu('statCalls')} value={f.number(report.data.calls)} />
+            <StatCard label={tu('statReset')} value={f.date(report.data.resetAt)} />
+          </StatStrip>
           {!report.data.aiOn ? (
-            <p className="mb-3 text-xs text-muted-foreground" data-testid="ai-use-off">
+            <p className="text-xs text-muted-foreground" data-testid="ai-use-off">
               {t('aiUseOff')}
             </p>
           ) : (
-            <AiMeter className="mb-3" />
+            <AiMeter />
           )}
-          <p className="mb-3 text-xs text-muted-foreground" data-testid="ai-use-total">
+          <p className="sr-only" data-testid="ai-use-total">
             {t('aiUseTotal', { spent: f.aiAmount(report.data.spent), calls: report.data.calls, date: f.date(report.data.resetAt) })}
           </p>
           {report.data.byFeature.length === 0 ? (
@@ -1207,7 +1222,7 @@ export function AgentsPage() {
   const showAiConnections = aiConnectionsVisible(getConfig().mcpEnabled);
 
   return (
-    <div>
+    <PageCanvas>
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
@@ -1227,63 +1242,77 @@ export function AgentsPage() {
       ) : (
         <>
           <KillSwitches switches={chart.data.killSwitches} agents={chart.data.agents} perms={perms} />
-          {perms.manage && <p className="mb-4 text-xs text-muted-foreground">{t('manageHint')}</p>}
           {perms.manage && legalEntities.error && (
-            <div className="mb-4 flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <ErrorText>{errorMessage(legalEntities.error)}</ErrorText>
               <Button size="sm" variant="outline" disabled={legalEntities.isFetching} onClick={() => void legalEntities.refetch()}>
                 {t('leScopeRetry')}
               </Button>
             </div>
           )}
-          <CoworkerTeam
-            agents={chart.data.agents}
-            templateModules={templateModules}
-            killSwitches={chart.data.killSwitches}
-            budgetsEnabled={perms.budgets}
-          />
-          {/* Owners and admins (the server's rule for the entitlement command); `manage` is owners only. */}
-          {perms.stop && <CoworkerEntitlements />}
-          <section>
-            <h2 className="mb-3 text-sm font-semibold text-foreground">{t('chart')}</h2>
-            <Card className="mb-3 gap-1 p-3">
-              <span className="text-xs text-subtle-foreground">{t('root')}</span>
-              <span className="text-sm text-foreground">{chart.data.root.map((o) => o.displayName ?? o.email ?? o.userId).join(', ')}</span>
-            </Card>
-            {chart.data.positions.length === 0 ? (
-              <Empty title={t('noPositions')} hint={t('noPositionsHint')} />
-            ) : (
-              <ul className="space-y-2 border-l border-border pl-4">
-                {chartTree(chart.data.positions).map((node) => (
-                  <PositionNode key={node.position.id} node={node} ctx={{ members, agents: chart.data.agents, positions: chart.data.positions, templateRoles, perms, entities }} />
-                ))}
-              </ul>
-            )}
-            {perms.manage && (
-              <AddPosition positions={chart.data.positions} templates={templates.data ?? []} entities={entities} entitiesReady={entitiesReady} />
-            )}
-          </section>
-          <section className="mt-8">
-            <h2 className="mb-3 text-sm font-semibold text-foreground">{t('agentsTitle')}</h2>
-            {chart.data.agents.length === 0 ? (
-              <Empty title={t('noAgents')} />
-            ) : (
-              <DataTable head={[t('colAgent'), t('colTemplate'), t('colStatus'), t('colMaxRisk'), t('colDailyCap'), '']}>
-                {chart.data.agents.map((a) => (
-                  // Keyed on the saved values, so the row's inputs start again from the server's answer.
-                  <AgentRow
-                    key={`${a.id}:${a.status}:${a.maxRisk}:${a.dailyRunCap}`}
-                    agent={a}
-                    templateTitle={templateTitles.get(a.templateKey)}
-                    perms={perms}
-                  />
-                ))}
-              </DataTable>
-            )}
-          </section>
-          <Templates perms={perms} entities={entities} entitiesReady={entitiesReady} />
+          <Tabs defaultValue="coworkers" className="gap-5">
+            <TabsList variant="line" className="w-full justify-start border-b border-border pb-1">
+              <TabsTrigger value="coworkers" className="flex-none px-3">
+                {t('tabs.coworkers')}
+              </TabsTrigger>
+              <TabsTrigger value="chart" className="flex-none px-3">
+                {t('tabs.chart')}
+              </TabsTrigger>
+            </TabsList>
+            <TabsContent value="coworkers" keepMounted className="space-y-6">
+              <CoworkerTeam
+                agents={chart.data.agents}
+                templateModules={templateModules}
+                killSwitches={chart.data.killSwitches}
+                budgetsEnabled={perms.budgets}
+              />
+              {/* Owners and admins (the server's rule for the entitlement command); `manage` is owners only. */}
+              {perms.stop && <CoworkerEntitlements />}
+            </TabsContent>
+            <TabsContent value="chart" keepMounted className="space-y-6">
+              {perms.manage && <p className="text-xs text-muted-foreground">{t('manageHint')}</p>}
+              <section>
+                <h2 className="mb-3 text-sm font-semibold text-foreground">{t('chart')}</h2>
+                <Card className="mb-3 gap-1 p-3">
+                  <span className="text-xs text-subtle-foreground">{t('root')}</span>
+                  <span className="text-sm text-foreground">{chart.data.root.map((o) => o.displayName ?? o.email ?? o.userId).join(', ')}</span>
+                </Card>
+                {chart.data.positions.length === 0 ? (
+                  <Empty title={t('noPositions')} hint={t('noPositionsHint')} />
+                ) : (
+                  <ul className="space-y-2 border-l border-border pl-4">
+                    {chartTree(chart.data.positions).map((node) => (
+                      <PositionNode key={node.position.id} node={node} ctx={{ members, agents: chart.data.agents, positions: chart.data.positions, templateRoles, perms, entities }} />
+                    ))}
+                  </ul>
+                )}
+                {perms.manage && (
+                  <AddPosition positions={chart.data.positions} templates={templates.data ?? []} entities={entities} entitiesReady={entitiesReady} />
+                )}
+              </section>
+              <section>
+                <h2 className="mb-3 text-sm font-semibold text-foreground">{t('agentsTitle')}</h2>
+                {chart.data.agents.length === 0 ? (
+                  <Empty title={t('noAgents')} />
+                ) : (
+                  <DataTable head={[t('colAgent'), t('colTemplate'), t('colStatus'), t('colMaxRisk'), t('colDailyCap'), '']}>
+                    {chart.data.agents.map((a) => (
+                      // Keyed on the saved values, so the row's inputs start again from the server's answer.
+                      <AgentRow
+                        key={`${a.id}:${a.status}:${a.maxRisk}:${a.dailyRunCap}`}
+                        agent={a}
+                        templateTitle={templateTitles.get(a.templateKey)}
+                        perms={perms}
+                      />
+                    ))}
+                  </DataTable>
+                )}
+              </section>
+              <Templates perms={perms} entities={entities} entitiesReady={entitiesReady} />
+            </TabsContent>
+          </Tabs>
         </>
       )}
-    </div>
+    </PageCanvas>
   );
 }

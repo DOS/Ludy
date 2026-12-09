@@ -48,39 +48,6 @@ interface PendingEntry {
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
 const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   {
-    fn: 'ludy_hr.public_preboarding_resolve_org(text)',
-    app: 'hr',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'hr-preboarding-http.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#7793 / #7795 (Stage 17B Step 0): orgless lookup for public pre-boarding invite token hash enforcing org_app_on(org_id, hr)',
-    expires: '2027-02-28',
-  },
-  {
-    fn: 'ludy_hr.public_preboarding_view(text)',
-    app: 'hr',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'hr-preboarding-http.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#7793 / #7795 (Stage 17B Step 0): public pre-boarding portal view enforcing org_app_on(org_id, hr) with zero PII leakage',
-    expires: '2027-02-28',
-  },
-  {
-    fn: 'ludy_hr.public_preboarding_submit(text,jsonb)',
-    app: 'hr',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'hr-preboarding-http.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#7793 / #7795 (Stage 17B Step 0): public pre-boarding portal submission enforcing org_app_on(org_id, hr) and PDPL consent',
-    expires: '2027-02-28',
-  },
-  {
     fn: 'ludy_sign.public_verify_passcode(text,text,text,text)',
     app: 'sign',
     mode: 'direct',
@@ -231,6 +198,9 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_hr.public_interview_booking_resolve(text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-interview-booking-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_hr.public_interview_booking_view(text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-interview-booking-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_hr.public_interview_booking_consume(text,timestamp with time zone,timestamp with time zone)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-interview-booking-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_hr.public_preboarding_resolve_org(text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-preboarding-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_hr.public_preboarding_view(text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-preboarding-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_hr.public_preboarding_submit(text,jsonb)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-preboarding-http.ts', secdef: true, appExecutable: true },
 ];
 
 // Every SECURITY DEFINER in ludy_* schemas executable by ludy_app that is not a public/webhook org-lookup definer.

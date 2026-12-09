@@ -201,6 +201,10 @@ describe('personal-data registry: payroll people (#2530)', () => {
       'ludy_hr.payroll_employee.national_id_sealed',
       'ludy_hr.payroll_employee.tax_code_sealed',
       'ludy_hr.payroll_employee.work_permit_number_sealed',
+      'ludy_hr.preboarding_invite.bank_account_sealed',
+      'ludy_hr.preboarding_invite.insurance_number_sealed',
+      'ludy_hr.preboarding_invite.national_id_sealed',
+      'ludy_hr.preboarding_invite.tax_code_sealed',
     ]);
     for (const key of ['ludy_hr.payroll_employee.display_name', 'ludy_hr.payroll_employee.address', 'ludy_hr.payroll_dependent.display_name']) {
       expect(entries[key]?.handling, key).toBe('erase');

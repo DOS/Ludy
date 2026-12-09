@@ -1149,6 +1149,7 @@ export interface SignInspectJobData {
   id: string;
   documentId?: string;
   status: string;
+  sourceKind?: string;
   inspectStatus: string;
   sourceStorageKey: string;
   sourceGeneration: string;
@@ -1195,6 +1196,7 @@ export const envelopeInspectJobData = defineQuery({
       .select([
         'id',
         'status',
+        'source_kind',
         'inspect_status',
         'source_storage_key',
         'source_generation',
@@ -1217,6 +1219,7 @@ export const envelopeInspectJobData = defineQuery({
         id: row.id,
         documentId: doc.id,
         status: row.status,
+        sourceKind: row.source_kind,
         inspectStatus: doc.inspect_status,
         sourceStorageKey: doc.storage_key,
         sourceGeneration: doc.generation,
@@ -1236,6 +1239,7 @@ export const envelopeInspectJobData = defineQuery({
     return {
       id: row.id,
       status: row.status,
+      sourceKind: row.source_kind,
       inspectStatus: row.inspect_status,
       sourceStorageKey: row.source_storage_key,
       sourceGeneration: row.source_generation,
@@ -1268,6 +1272,7 @@ export const envelopeSealJobData = defineQuery({
         'id',
         'title',
         'status',
+        'source_kind',
         'source_storage_key',
         'source_generation',
         'source_sha256',
@@ -1278,7 +1283,14 @@ export const envelopeSealJobData = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.envelopeId)
       .executeTakeFirst();
-    if (!env || env.source_storage_key === null || env.source_generation === null) return null;
+    if (
+      !env ||
+      env.source_kind === 'external_archived' ||
+      env.source_storage_key === null ||
+      env.source_generation === null
+    ) {
+      return null;
+    }
 
     const signers = await ctx.trx
       .selectFrom('ludy_sign.signer')

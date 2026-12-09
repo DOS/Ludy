@@ -900,6 +900,14 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.candidate_email_delivery.body_preview': { kind: 'free_text', handling: 'erase', reason: 'Email body preview snapshot on a candidate recruiting email delivery row (#6672 Stage 12C): cleared on candidate erasure' },
   'ludy_hr.candidate_email_delivery.failure_reason': { kind: 'free_text', handling: 'erase', reason: 'Delivery failure detail on a candidate recruiting email delivery row (#6672 Stage 12C): cleared on candidate erasure' },
   'ludy_hr.interview_booking_link.token_hash': { kind: 'other', handling: 'hashed', machinery: true, reason: 'SHA-256 hash of a 1-time candidate interview slot-picker capability link; contains no personal data, cancelled on candidate erasure, and deleted on org purge' },
+  'ludy_hr.preboarding_invite.display_name': { kind: 'name', handling: 'erase', reason: "A pre-boarding invitee's display name (#7795 Stage 17B); cleared on candidate, employee, or personal-data erasure" },
+  'ludy_hr.preboarding_invite.email': { kind: 'email', handling: 'erase', reason: "A pre-boarding invitee's email address (#7795 Stage 17B); cleared on candidate, employee, or personal-data erasure" },
+  'ludy_hr.preboarding_invite.phone': { kind: 'phone', handling: 'erase', reason: "A pre-boarding invitee's phone number (#7795 Stage 17B); cleared on candidate, employee, or personal-data erasure" },
+  'ludy_hr.preboarding_invite.address': { kind: 'address', handling: 'erase', reason: "A pre-boarding invitee's home address (#7795 Stage 17B); cleared on candidate, employee, or personal-data erasure" },
+  'ludy_hr.preboarding_invite.birth_date': { kind: 'other', handling: 'erase', reason: "A pre-boarding invitee's birth date (#7795 Stage 17B); cleared on candidate, employee, or personal-data erasure" },
+  'ludy_hr.preboarding_invite.bank_code': { kind: 'other', handling: 'erase', reason: "A pre-boarding invitee's bank code (#7795 Stage 17B); cleared on candidate, employee, or personal-data erasure" },
+  'ludy_hr.preboarding_invite.dependents_json': { kind: 'other', handling: 'erase', reason: "A pre-boarding invitee's dependent summary metadata (#7795 Stage 17B); cleared on candidate, employee, or personal-data erasure" },
+  'ludy_hr.preboarding_invite.token_hash': { kind: 'other', handling: 'hashed', machinery: true, reason: 'SHA-256 hash of a 1-time public pre-boarding capability link (#7795 Stage 17B); contains no personal data, revoked on erasure, and deleted on org purge' },
   'ludy_hr.interview_scorecard.notes': { kind: 'free_text', handling: 'erase', reason: 'Interviewer notes on a candidate scorecard, which may mention personal details: cleared on candidate erasure and mentions redacted on text match' },
   'ludy_hr.job_offer.notes': { kind: 'free_text', handling: 'erase', reason: 'Optional terms or remarks on a candidate job offer, which may mention personal details: cleared on candidate erasure and mentions redacted on text match' },
   'ludy_hr.record_minutes.summary': { kind: 'free_text', handling: 'erase', reason: 'Published meeting summary copied to an HR candidate or employee record (#5914, ADR-0063): cleared on candidate or employee erasure and mentions redacted on text match' },
@@ -1751,6 +1759,22 @@ export const SEALED_COLUMNS: Readonly<Record<string, { handling: 'shred'; reason
   'ludy_hr.employee_profile_change_request.proposed_bank_account_sealed': {
     handling: 'shred',
     reason: "An employee's proposed bank account number on a self-service profile change request (#6515), sealed under the subject key employee:<id>; hr.payroll.employee.erase clears the column and deletes the key",
+  },
+  'ludy_hr.preboarding_invite.national_id_sealed': {
+    handling: 'shred',
+    reason: "A pre-boarding invitee's identity number (#7795 Stage 17B), sealed under the subject key employee:<id>; erasure clears the column and deletes the key",
+  },
+  'ludy_hr.preboarding_invite.tax_code_sealed': {
+    handling: 'shred',
+    reason: "A pre-boarding invitee's personal tax code (#7795 Stage 17B), sealed under the subject key employee:<id>; erasure clears the column and deletes the key",
+  },
+  'ludy_hr.preboarding_invite.insurance_number_sealed': {
+    handling: 'shred',
+    reason: "A pre-boarding invitee's social insurance number (#7795 Stage 17B), sealed under the subject key employee:<id>; erasure clears the column and deletes the key",
+  },
+  'ludy_hr.preboarding_invite.bank_account_sealed': {
+    handling: 'shred',
+    reason: "A pre-boarding invitee's bank account number (#7795 Stage 17B), sealed under the subject key employee:<id>; erasure clears the column and deletes the key",
   },
   'ludy_finance.supplier_bank_account.account_holder_sealed': {
     handling: 'shred',
@@ -3841,6 +3865,63 @@ export const personalDataErase = defineCommand({
         add('ludy_hr.record_minutes.action_items', clearedRecordMinutes.length);
         add('ludy_hr.record_minutes.consent_subject_name', clearedRecordMinutes.length);
       }
+    }
+
+    // Pre-boarding invites not yet promoted to a payroll_employee (#7795 Stage 17B): matched by candidate_id, email, or phone.
+    const matchedCandidateIdArray = candidates.map((c) => c.id);
+    const preboardCandidateCond =
+      matchedCandidateIdArray.length > 0 ? sql`pi.candidate_id = ANY(${matchedCandidateIdArray}::uuid[])` : never;
+    const preboardMatch = sql<boolean>`(${preboardCandidateCond} OR ${match('email', 'pi.email') ?? never} OR ${match('phone', 'pi.phone') ?? never})`;
+    const { rows: clearedPreboards } = await sql<{
+      id: string;
+      display_name: boolean;
+      email: boolean;
+      phone: boolean;
+      address: boolean;
+      birth_date: boolean;
+      bank_code: boolean;
+      dependents_json: boolean;
+    }>`
+      UPDATE ludy_hr.preboarding_invite pi
+         SET status = CASE WHEN pi.status = 'pending' THEN 'revoked' ELSE pi.status END,
+             display_name = NULL,
+             email = NULL,
+             phone = NULL,
+             address = NULL,
+             birth_date = NULL,
+             bank_code = NULL,
+             national_id_sealed = NULL,
+             tax_code_sealed = NULL,
+             insurance_number_sealed = NULL,
+             bank_account_sealed = NULL,
+             dependents_json = NULL,
+             updated_at = ${ctx.now}
+        FROM ludy_hr.preboarding_invite o
+       WHERE o.org_id = pi.org_id
+         AND o.id = pi.id
+         AND pi.org_id = ${ctx.orgId}::uuid
+         AND pi.employee_id IS NULL
+         AND ${preboardMatch}
+       RETURNING pi.id,
+                 o.display_name IS NOT NULL AS display_name,
+                 o.email IS NOT NULL AS email,
+                 o.phone IS NOT NULL AS phone,
+                 o.address IS NOT NULL AS address,
+                 o.birth_date IS NOT NULL AS birth_date,
+                 o.bank_code IS NOT NULL AS bank_code,
+                 o.dependents_json IS NOT NULL AS dependents_json`.execute(ctx.trx);
+    if (clearedPreboards.length > 0) {
+      for (const r of clearedPreboards) {
+        add('ludy_hr.preboarding_invite.display_name', Number(r.display_name));
+        add('ludy_hr.preboarding_invite.email', Number(r.email));
+        add('ludy_hr.preboarding_invite.phone', Number(r.phone));
+        add('ludy_hr.preboarding_invite.address', Number(r.address));
+        add('ludy_hr.preboarding_invite.birth_date', Number(r.birth_date));
+        add('ludy_hr.preboarding_invite.bank_code', Number(r.bank_code));
+        add('ludy_hr.preboarding_invite.dependents_json', Number(r.dependents_json));
+      }
+      const preboardRefs = clearedPreboards.map((r) => `employee:${r.id}`);
+      await sql`SELECT ludy_kernel.subject_key_shred(${preboardRefs}::text[]) AS n`.execute(ctx.trx);
     }
 
     // Rows of a contact import not yet committed (#2229), matched by email, phone or tax code: deleted whole, for the row
