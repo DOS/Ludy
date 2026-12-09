@@ -928,20 +928,14 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
     // summary by any reader (#6036, source_kind 'summary'). The notes and their versions are deleted by the recorder-only function (refused for anyone else), whatever their kind. The recorder may write
     // a procedure again from the redacted transcript, and a reader may save the summary again.
     // The recorder is told only how many of them are their own (#7693, the rule of the other members' Vy results, #6038): the definer deletes the notes and to-dos of every member, and a count of the others' would tell
-    // the recorder that another member saved a private note (a private note and a to-do are no one else's to know of, ADR-0067). The recorder's own are counted first, under their own row security (a private note and a
-    // to-do show only to their author and owner); the rest, the definer's total less those, goes to the audit row alone. The dialog says as a rule, with no number, that every member's go.
-    // The two reads match the rows by the same condition the definer deletes by (`source_notes_drop(..., 'all')`, supabase/migrations/20270505130000_ludy_meetings_todo_erasure.sql lines 17-23: `ludy_notes.note` and
-    // `ludy_notes.todo` rows of this org with `source_meeting_id` = this meeting, no other condition), each narrowed to the recorder's own rows, so no own row is counted that the definer keeps and none is missed.
-    // The meeting row is locked above, but a reader saving the summary as a note takes no meeting lock, so a note saved between this read and the delete can only add to the total: the other members' count is the
-    // total less the recorder's own, never negative (the own count is clamped to the total).
-    const ownNotes = Number(
-      (
-        await sql<{ n: number }>`SELECT (
-            (SELECT pg_catalog.count(*) FROM ludy_notes.note n WHERE n.org_id = ${ctx.orgId}::uuid AND n.source_meeting_id = ${input.meetingId}::uuid AND n.author_user_id = ${userId}::uuid)
-            + (SELECT pg_catalog.count(*) FROM ludy_notes.todo t WHERE t.org_id = ${ctx.orgId}::uuid AND t.source_meeting_id = ${input.meetingId}::uuid AND t.owner_user_id = ${userId}::uuid)
-          )::integer AS n`.execute(ctx.trx)
-      ).rows[0]?.n ?? 0,
-    );
+    // the recorder that another member saved a private note (a private note and a to-do are no one else's to know of, ADR-0067). The rest, the definer's total less the recorder's own, goes to the audit row alone.
+    // The dialog says as a rule, with no number, that every member's go.
+    // The recorder's own are counted by a definer of this module (meetings code may not name the notes schema, plan 5.4): ludy_meetings.procedure_notes_own_count, which matches the rows by the same condition the
+    // delete below uses (`source_notes_drop(..., 'all')`, supabase/migrations/20270505130000_ludy_meetings_todo_erasure.sql: the org and `source_meeting_id` = this meeting, no other condition), narrowed to the recorder's own
+    // notes and to-dos, so no own row is counted that the delete keeps and none is missed (supabase/migrations/20270513060000_ludy_meetings_procedure_notes_own_count.sql). The meeting row is locked above, but a reader
+    // saving the summary as a note takes no meeting lock, so a note saved between this read and the delete can only add to the total: the other members' count is the total less the recorder's own, never negative
+    // (the own count is clamped to the total).
+    const ownNotes = Number((await sql<{ n: number }>`SELECT ludy_meetings.procedure_notes_own_count(${input.meetingId}::uuid) AS n`.execute(ctx.trx)).rows[0]?.n ?? 0);
     const notesTotal = Number((await sql<{ n: number }>`SELECT ludy_meetings.procedure_notes_erase(${input.meetingId}::uuid) AS n`.execute(ctx.trx)).rows[0]?.n ?? 0);
     const droppedOwnNotes = Math.min(ownNotes, notesTotal);
     const droppedOtherNotes = notesTotal - droppedOwnNotes;
