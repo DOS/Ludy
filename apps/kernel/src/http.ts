@@ -430,6 +430,7 @@ import { ORG_SLUG, attachmentDisposition } from './attachment.ts';
 import { createExternalAgentHttpClient, NOOP_EXTERNAL_AGENT_CHAT_PORT, withAiScope, type AiMeter, type ExternalAgentChatPort } from '@ludy/agent';
 import { mountCoworkerChatRoutes } from './coworker-chat.ts';
 import { handleHrCvExtractPoll, handleHrCvExtractUpload } from './hr-cv-http.ts';
+import { mountMeetingTranscriptExtractRoutes } from './meeting-transcript-extract-http.ts';
 import { handleSignDocxConvertPoll, handleSignDocxConvertUpload } from './sign-docx-http.ts';
 import type { ModelPort } from './member-vy-ports.ts';
 import type { SignAi } from './sign-ai.ts';
@@ -751,6 +752,8 @@ export interface HttpDeps {
   hrCvWaitMs?: number;
   // Optional wait timeout in ms for worker-side eSign .docx -> PDF conversion before returning 202 pending (#4721).
   signDocxWaitMs?: number;
+  // Optional wait timeout in ms for worker-side Meetings .docx transcript extraction before returning 202 pending (#7688).
+  meetingsTranscriptExtractWaitMs?: number;
   // Projects GitHub Integration (#5158, ADR-0060): App webhook secrets; unset disables App webhook while PAT hooks stay org/module-gated.
   githubWebhook?: GithubAppWebhookConfig;
   githubWebhookLimits?: Partial<{ address: RateLimiter; hook: RateLimiter }>;
@@ -5928,6 +5931,19 @@ export function createHttpApp(deps: HttpDeps) {
     } catch (error) {
       return problem(c, error);
     }
+  });
+
+  // Sandboxed Meetings .docx transcript extraction relay (#7688, Slice 1, Gate T12).
+  mountMeetingTranscriptExtractRoutes(app, {
+    runtime,
+    store,
+    uploadSlot,
+    uploaders,
+    assertOrigin: assertNoteUploadOrigin,
+    resolveOrg: (c, user) => resolveOrg(runtime, user, readOrgHeader(c)),
+    requireAppOn,
+    problem,
+    ...(deps.meetingsTranscriptExtractWaitMs !== undefined ? { waitMs: deps.meetingsTranscriptExtractWaitMs } : {}),
   });
 
   // Sensitive-audited playback routes for encrypted meeting audio and video (#2576).

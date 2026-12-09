@@ -241,7 +241,8 @@ describe('ContactMeetingFacts (#4991)', () => {
     expect(htmlAiOff).toContain('break-all');
     expect(htmlAiOff).toContain('data-testid="contact-facts-research-status"');
     expect(htmlAiOff).toContain('AI đang tắt nên Dy chưa viết tóm tắt.');
-    expect(htmlAiOff).not.toContain('checked=""');
+    expect(htmlAiOff).not.toContain('aria-checked="true"');
+    expect(htmlAiOff).not.toContain('data-checked=""');
 
     // Free-mail contact with websiteUrl: null hides website confirmation checkbox.
     const withoutSite = contactFixture();

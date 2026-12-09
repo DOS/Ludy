@@ -355,6 +355,7 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       cancelledVyRuns: 0,
       droppedTranslations: 0,
       droppedQueuedMails: 0,
+      droppedOwnNotes: 0,
       tasksKeepTitle: 0,
       taskIds: [],
       tasksOpenable: 0,
@@ -367,6 +368,41 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
     }
   });
 
+  it('says in vi and en how many of their own notes were deleted, only when there are some, and never a count of copies in Projects and tasks (#7693)', () => {
+    const base: TranscriptRedacted = {
+      meetingId: UUID_MEETING,
+      redactedCount: 1,
+      countsByKind: { email: 0, phone: 1, national_id: 0, tax_code: 0, bank_account: 0 },
+      droppedVyResults: 0,
+      cancelledVyRuns: 0,
+      droppedTranslations: 0,
+      droppedQueuedMails: 0,
+      droppedOwnNotes: 0,
+      tasksKeepTitle: 0,
+      taskIds: [],
+      tasksOpenable: 0,
+    };
+    const html = (redacted: TranscriptRedacted, locale: 'vi' | 'en') =>
+      render(<RedactionNudge count={0} truncated={false} onOpen={() => undefined} testId="n" lastRedacted={redacted} showDone />, locale);
+    for (const locale of ['vi', 'en'] as const) {
+      expect(html(base, locale)).not.toContain('redaction-done-notes');
+    }
+    expect(html({ ...base, droppedOwnNotes: 1 }, 'en')).toContain('1 of your notes or personal to-dos made from this meeting');
+    expect(html({ ...base, droppedOwnNotes: 2 }, 'en')).toContain('2 of your notes and personal to-dos made from this meeting');
+    expect(html({ ...base, droppedOwnNotes: 2 }, 'vi')).toContain('Đã xóa 2 ghi chú và việc cá nhân');
+  });
+
+  it('tells the recorder in vi and en, before the click, that notes made from the meeting and copies in Projects and tasks go too (#7693)', () => {
+    expect(viMessages.meetings.redaction.disclosureDropsNotes).toContain('ghi chú');
+    expect(viMessages.meetings.redaction.disclosureDropsNotes).toContain('của mọi thành viên');
+    expect(en.meetings.redaction.disclosureDropsNotes).toContain('of every member');
+    expect(en.meetings.redaction.disclosureDropsNotes).toContain('triage items');
+    expect(en.meetings.redaction.disclosureDropsNotes).toContain('personal to-do');
+    expect(en.meetings.redaction.disclosureDropsNotes).toContain('client update drafts');
+    expect(viMessages.meetings.redaction.disclosureDropsNotes).toContain('việc cá nhân');
+    expect(viMessages.meetings.redaction.disclosureDropsNotes).toContain('bản nháp cập nhật cho khách');
+  });
+
   it('says in vi and en that a task made from a redacted action item keeps its title, only when there is one (#6071)', () => {
     const base: TranscriptRedacted = {
       meetingId: UUID_MEETING,
@@ -376,6 +412,7 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       cancelledVyRuns: 0,
       droppedTranslations: 0,
       droppedQueuedMails: 0,
+      droppedOwnNotes: 0,
       tasksKeepTitle: 0,
       taskIds: [],
       tasksOpenable: 0,
@@ -398,6 +435,7 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       cancelledVyRuns: 0,
       droppedTranslations: 0,
       droppedQueuedMails: 0,
+      droppedOwnNotes: 0,
       tasksKeepTitle: 3,
       taskIds: [UUID_MEETING, '11111111-1111-4111-8111-111111111111'],
       tasksOpenable: 2,
@@ -499,6 +537,7 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
     // D2, D5, audio/video, D4 disclosures.
     expect(htmlVi).toContain(escapeHtml(viMessages.meetings.redaction.disclosureNoUndo));
     expect(htmlVi).toContain(escapeHtml(viMessages.meetings.redaction.disclosureDropsCopies));
+    expect(htmlVi).toContain(escapeHtml(viMessages.meetings.redaction.disclosureDropsNotes));
     // The copy says other members' private Vy results go too (#7524), and no longer claims other members are untouched.
     expect(viMessages.meetings.redaction.disclosureDropsCopies).toContain('thành viên khác');
     expect(viMessages.meetings.redaction.disclosureDropsCopies).not.toContain('không ảnh hưởng bản dịch đã công bố hoặc của thành viên khác');
@@ -545,6 +584,7 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
     );
     expect(htmlEn).toContain(escapeHtml(en.meetings.redaction.disclosureNoUndo));
     expect(htmlEn).toContain(escapeHtml(en.meetings.redaction.disclosureDropsCopies));
+    expect(htmlEn).toContain(escapeHtml(en.meetings.redaction.disclosureDropsNotes));
     expect(en.meetings.redaction.disclosureDropsCopies).toContain('other members asked for');
     expect(en.meetings.redaction.disclosureDropsCopies).not.toContain('other members and published translations are unaffected');
     expect(htmlEn).toContain(escapeHtml(en.meetings.redaction.disclosureMedia));

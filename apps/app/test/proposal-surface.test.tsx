@@ -354,7 +354,7 @@ describe('ProposalSurface and CoworkerAttribution (#4643)', () => {
     );
     expect(journalAgentHtml).toContain('border-dashed');
     expect(journalAgentHtml).toContain('Sổ sách tự động');
-    expect(journalAgentHtml).toContain('Tác tử AI');
+    expect(journalAgentHtml).toContain('Đồng nghiệp AI');
     expect(journalAgentHtml).not.toMatch(/\bshadow-/);
   });
 

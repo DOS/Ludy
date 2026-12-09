@@ -1271,7 +1271,7 @@ test('draws a post on six channels as one chip, and "+9" opens every post of the
   const sixRow = dialog.getByTestId('day-post').filter({ hasText: 'Bài sáu kênh' });
   for (const name of channels) await expect(sixRow.getByText(`Kênh thử (${name}) · Nháp`)).toBeVisible();
   // Tab walks the rows inside the dialog down to the last post's link, never leaving it.
-  const focused = () => page.evaluate(() => ({ inDialog: document.activeElement?.closest('dialog') !== null, text: document.activeElement?.textContent ?? '' }));
+  const focused = () => page.evaluate(() => ({ inDialog: document.activeElement?.closest('dialog, [role="dialog"]') !== null, text: document.activeElement?.textContent ?? '' }));
   let reached = false;
   for (let i = 0; i < 60 && !reached; i++) {
     await page.keyboard.press('Tab');

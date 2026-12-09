@@ -49,6 +49,7 @@ import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
 import { DateInput } from '../components/date-input.tsx';
 import { meetingsInstalled } from '../components/linked-meetings.tsx';
+import { MyWorkCalendarSyncBar } from '../components/my-work-calendar-sync-bar.tsx';
 import { MyWorkDayStrip } from '../components/my-work-day-strip.tsx';
 import { MyWorkSplitCalendarRail } from '../components/my-work-split-calendar-rail.tsx';
 import { MyWorkVyPlannerPanel, MyWorkVyPlannerTrigger } from '../components/my-work-vy-planner.tsx';
@@ -1143,6 +1144,22 @@ export function MyWorkPage() {
     enabled: needsCalendarData,
     refetchInterval,
   });
+  const calendarConnectionsQuery = useQuery({
+    ...orpc.calendar.connections.queryOptions(),
+    enabled: needsCalendarData,
+    staleTime: 60_000,
+    retry: (count, error) => !isModuleOff(error) && count < 1,
+  });
+  const todoFeedQuery = useQuery({
+    ...orpc.notes.todos.feed.get.queryOptions({ input: {} }),
+    enabled: needsCalendarData && writer,
+    staleTime: 60_000,
+    retry: (count, error) => !isModuleOff(error) && count < 1,
+  });
+  const externalConnections = calendarConnectionsQuery.data ?? [];
+  const personalTodoFeed = writer ? (todoFeedQuery.data ?? null) : null;
+  const syncStatusLoading =
+    calendarConnectionsQuery.isPending || (writer && todoFeedQuery.isPending);
   const meetingsOn = meetingsInstalled();
   const agendaQuery = useQuery({
     ...orpc.meetings.agenda.list.queryOptions({ input: { range: 'upcoming' } }),
@@ -2839,6 +2856,14 @@ export function MyWorkPage() {
             <ErrorText>{errorMessage(list.error ?? calendarQuery.error)}</ErrorText>
           ) : view === 'calendar' ? (
             <div className="space-y-4" data-testid="my-work-calendar-view">
+              <MyWorkCalendarSyncBar
+                slug={slug}
+                connections={externalConnections}
+                feed={personalTodoFeed}
+                loading={syncStatusLoading}
+                writer={writer}
+                onOpenFeedDialog={() => setFeedDialogOpen(true)}
+              />
               <p className="text-sm font-medium text-foreground" data-testid="calendar-range-label">
                 {calendarMode === 'day'
                   ? t('calendar.rangeDayLabel', { day: f.date(calendarAnchor) })
@@ -3355,6 +3380,13 @@ export function MyWorkPage() {
             error={calendarQuery.error}
             writer={writer}
             vyOpen={vyOpen}
+            syncStatus={{
+              slug,
+              connections: externalConnections,
+              feed: personalTodoFeed,
+              loading: syncStatusLoading,
+              onOpenFeedDialog: () => setFeedDialogOpen(true),
+            }}
             onDayChange={(nextDay) => {
               setSplitRailAnchor(nextDay);
             }}
