@@ -8,6 +8,7 @@ export const SIDEBAR_TREE_STORAGE_KEY = 'ludy:sidebar-tree:expanded';
 
 const listeners = new Set<() => void>();
 let memoryMap: Record<string, boolean> = {};
+let lastRaw: string | null | undefined;
 let storageWriteFailed = false;
 let stopStorageListener: (() => void) | null = null;
 
@@ -25,6 +26,8 @@ function readMap(): Record<string, boolean> {
   if (!store) return memoryMap;
   try {
     const raw = store.getItem(SIDEBAR_TREE_STORAGE_KEY);
+    if (raw === lastRaw) return memoryMap;
+    lastRaw = raw;
     if (!raw) {
       memoryMap = {};
       return memoryMap;
@@ -76,16 +79,18 @@ export function subscribeSidebarTree(listener: () => void): () => void {
 
 export function getSidebarTreeExpanded(treeId: string, defaultExpanded = true): boolean {
   const map = readMap();
-  return treeId in map ? Boolean(map[treeId]) : defaultExpanded;
+  return Object.hasOwn(map, treeId) ? Boolean(map[treeId]) : defaultExpanded;
 }
 
 export function setSidebarTreeExpanded(treeId: string, expanded: boolean): void {
   const next = { ...readMap(), [treeId]: expanded };
   memoryMap = next;
+  const serialized = JSON.stringify(next);
   const store = localStorageOrNull();
   if (store) {
     try {
-      store.setItem(SIDEBAR_TREE_STORAGE_KEY, JSON.stringify(next));
+      store.setItem(SIDEBAR_TREE_STORAGE_KEY, serialized);
+      lastRaw = serialized;
       storageWriteFailed = false;
     } catch {
       storageWriteFailed = true;

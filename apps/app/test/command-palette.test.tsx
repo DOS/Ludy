@@ -27,7 +27,7 @@ const render = (props: Partial<Parameters<typeof CommandPalettePanel>[0]>, local
         onQueryChange={none}
         active={0}
         onActiveChange={none}
-        activeSubmenu={undefined}
+        activeSubmenu={null}
         onExitSubmenu={none}
         onRun={none}
         {...props}

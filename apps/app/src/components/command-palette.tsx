@@ -16,7 +16,7 @@ export interface CommandPalettePanelProps {
   onQueryChange: (query: string) => void;
   active: number;
   onActiveChange: (index: number) => void;
-  activeSubmenu: PaletteEntry | undefined;
+  activeSubmenu: PaletteEntry | null;
   onExitSubmenu: () => void;
   onRun: (entry: PaletteEntry | undefined) => void;
   inputRef?: RefObject<HTMLInputElement | null>;
