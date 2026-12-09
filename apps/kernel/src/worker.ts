@@ -114,6 +114,7 @@ import { MEETING_CHAT_SWEEP_CRON, MEETING_CHAT_SWEEP_EXPIRE_SECONDS, runMeetingC
 import { NOTES_REMIND_CRON, NOTES_TRASH_CRON, NOTES_TRASH_TZ, queueNoteAttachmentExtract, queueNotesMemberPurge, queueNotesTodoFeedRevoke, requestDueNoteAttachmentExtracts, runNoteAttachmentExtract, runNotesMemberPurge, runNotesTodoFeedRevoke, sweepNoteAttachmentBlobs, sweepNotesFormerMembers, sweepNotesReminders, sweepNotesTrash, type NotesAttachmentExtractJob, type NotesMemberPurgeJob, type NotesTodoFeedRevokeJob } from './notes-worker.ts';
 import { sweepProjectTaskAttachmentBlobs } from './projects-attachments-worker.ts';
 import { HR_CV_RETRY_LIMIT, runHrCvExtractJob, type HrCvExtractJob } from './hr-cv-worker.ts';
+import { MEETINGS_TRANSCRIPT_EXTRACT_RETRY_LIMIT, runMeetingsTranscriptExtractJob, type MeetingsTranscriptExtractJob } from './meeting-transcript-extract-worker.ts';
 import {
   SIGN_DOCX_RETRY_LIMIT,
   isSignDocxConvertJob,
@@ -2063,6 +2064,21 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.work<MeetingsLiveNotesJob>(QUEUES.meetingsLiveNotes, { batchSize: 1 }, async ([job]) => {
       if (job && (await deps.runtime.appOn(job.data.orgId, 'meetings', { fresh: true }))) await runMeetingsLiveNotes(liveDeps, job.data);
     });
+  }
+
+  // A .docx transcript a member uploaded (#7688, gate T12): read through crove-extract in this process, which holds EXTRACT_URL, from the bytes the upload route staged. One job per upload, retried once (a sandbox that was busy);
+  // the job checks the Meetings switch itself (ADR-0053) and records how it ended, so the route's poll finds the text or the typed refusal.
+  if (deps.runtime.installed('meetings')) {
+    await boss.work<MeetingsTranscriptExtractJob>(
+      QUEUES.meetingsTranscriptExtract,
+      { batchSize: 1, localConcurrency: extractWorkers(deps.extract), pollingIntervalSeconds: EXTRACT_POLL_SECONDS, includeMetadata: true },
+      async ([job]) => {
+        if (!job) return;
+        const done = await runMeetingsTranscriptExtractJob({ runtime: deps.runtime, store: deps.store, extract: deps.extract }, job.data, job.retryCount ?? 0);
+        // Ids and the outcome only: never a word of the text.
+        console.log(`[meetings-transcript-extract] ${job.data.jobId.slice(0, 8)}: ${done.status}`);
+      },
+    );
   }
 
   // Notes (#1671): a former member's private notes 30 days after they left, the daily trash and the to-do reminders
@@ -4374,6 +4390,21 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               if (deps.runtime.installed('meetings') && deps.meetingsTranscribe && deps.channels?.broker && row.type === 'meetings.transcript.requested') {
                 const transcribeJob: MeetingsTranscribeJob = { orgId: row.org_id, meetingId: String(row.payload.meetingId), runId: String(row.payload.runId), agentId: String(row.payload.agentId) };
                 await boss.send(QUEUES.meetingsTranscribe, transcribeJob, { singletonKey: jobKey(row.org_id, QUEUES.meetingsTranscribe, transcribeJob.runId), retryLimit: 0, expireInSeconds: 4 * 3600 });
+              }
+              // A member uploaded a .docx transcript (#7688): ids, the kind and the size in the job, never the file or its name. Like every meetings event it is dropped, not parked, while Meetings is off.
+              if (deps.runtime.installed('meetings') && row.type === 'meetings.transcript_extract.queued') {
+                const extractJob: MeetingsTranscriptExtractJob = {
+                  orgId: row.org_id,
+                  jobId: String(row.payload.jobId),
+                  storageKey: String(row.payload.storageKey),
+                  kind: 'docx',
+                  sha256: String(row.payload.sha256),
+                  sizeBytes: Number(row.payload.sizeBytes),
+                };
+                await boss.send(QUEUES.meetingsTranscriptExtract, extractJob, {
+                  singletonKey: jobKey(row.org_id, QUEUES.meetingsTranscriptExtract, extractJob.jobId),
+                  retryLimit: MEETINGS_TRANSCRIPT_EXTRACT_RETRY_LIMIT,
+                });
               }
               // A window of the live notes the recorder's tick asked for (#3110): ids and the window's bounds only.
               if (deps.runtime.installed('meetings') && deps.meetingsTranscribe && deps.channels?.broker && row.type === 'meetings.live_notes.requested') {

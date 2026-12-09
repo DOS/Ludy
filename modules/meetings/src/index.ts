@@ -18,6 +18,8 @@ export { setBotEnabled, setBotRtmsEnabled } from './bot.ts';
 // The key of the text a private summary or chapters result was made from (#5922), as the copy computes it (the route that stores the result hashes the same `transcriptSourceText` of kernel-contract itself).
 export { transcriptSourceKey } from './transcript.ts';
 export { setMeetingVideoImport } from './import.ts';
+// Reading a .docx transcript through the T12 relay (#7688): the file's class, the staged blob's key and the status of a job, for the kernel's upload route and worker job.
+export { TRANSCRIPT_EXTRACT_RESULT_MAX_BYTES, classifyTranscriptUpload, transcriptExtractBlobKey, type ClassifiedTranscriptUpload, type TranscriptExtractStatus } from './transcript-extract.ts';
 export { translateCommands } from './translate.ts';
 export { buildMeetingsHrAttachCommands, buildMeetingsHrAttachQueries, computeHrMinutesKey } from './hr-attach.ts';
 export { versionTextProblem } from './minutes-version.ts';

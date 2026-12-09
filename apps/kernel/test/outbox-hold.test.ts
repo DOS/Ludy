@@ -90,6 +90,8 @@ describe('which events wait', () => {
     expect(heldAppOf('kernel.org.export_requested')).toBeNull();
     expect(heldAppOf('meetings.transcript.requested')).toBeNull();
     expect(heldAppOf('meetings.live_notes.requested')).toBeNull();
+    // A .docx transcript a member is waiting for at the screen (#7688) is bound to that moment like every meetings event: dropped while Meetings is off, never parked.
+    expect(heldAppOf('meetings.transcript_extract.queued')).toBeNull();
     // A retry of a comment or a thread and an edit of a published post would act in public days late: dropped, not parked.
     for (const type of ['social.comment.retry_requested', 'social.thread.retry_requested', 'social.variant.edit_requested']) expect(heldAppOf(type), type).toBeNull();
   });
