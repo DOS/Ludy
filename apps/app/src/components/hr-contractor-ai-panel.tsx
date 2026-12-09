@@ -91,7 +91,7 @@ export function HrContractorAiPanel({
         <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3" data-testid="hr-contractor-ai-result">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-sm font-medium text-foreground">
-              {t('resultHeading', { year: result.taxYear })}
+              {t('resultHeading', { year: String(result.taxYear) })}
             </span>
             <Badge variant={statusBadgeVariant(result.status)} data-testid="hr-contractor-ai-status">
               {t(`status.${result.status}`)}

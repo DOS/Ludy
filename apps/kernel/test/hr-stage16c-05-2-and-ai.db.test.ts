@@ -197,11 +197,13 @@ suite('HR Stage 16C 05-2/BK-QTT-TNCN export & Ly contractor AI check (#7408 S16-
   it('aggregates 05-2/BK-QTT-TNCN with MFA SubjectVault decryption, legal-entity isolation, safe XLSX, and runs Ly compliance check', async () => {
     const o = await setupOrg();
 
-    const entities = await o.query<{ id: string; isDefault: boolean }[]>(o.owner, 'kernel.legal_entities.list', {});
+    const entities = await o.query<{ id: string; isDefault: boolean }[]>(o.owner, 'kernel.legal_entity.list', {});
     const defaultEntityId = entities.find((e) => e.isDefault)?.id ?? entities[0]!.id;
-    const secondEntity = await o.exec<{ id: string }>(o.owner, 'kernel.legal_entities.create', {
+    const secondEntity = await o.exec<{ id: string }>(o.owner, 'kernel.legal_entity.create', {
       name: 'Chi nhanh Ha Noi 16C',
-      taxCode: '0109998887',
+      kind: 'branch',
+      taxCode: null,
+      parentId: defaultEntityId,
     });
 
     // 1. Create contractors across default entity and second entity:
