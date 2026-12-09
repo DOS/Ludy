@@ -6918,7 +6918,7 @@ export const vi = {
       oaAccessTokenPlaceholder: 'Dán mã truy cập Zalo OA',
       oaIdLabel: 'Zalo OA ID (tùy chọn)',
       oaIdPlaceholder: 'Ví dụ: 579745863508352884',
-      zaloHelpHint: 'Zalo OA chỉ gửi tin nhắn chăm sóc khách hàng (v3.0 oa/message/cs) chứa liên kết an toàn cho nhân viên đã tự liên kết và đồng ý PDPL tại /hr/my.',
+      zaloHelpHint: 'Zalo OA chỉ gửi liên kết an toàn qua oa/message/cs cho nhân viên đã đồng ý PDPL tại /hr/my.',
       saveBtn: 'Lưu kênh thông báo',
       savingBtn: 'Đang kiểm tra & lưu...',
       savedNotice: 'Đã xác thực và lưu kênh thông báo.',

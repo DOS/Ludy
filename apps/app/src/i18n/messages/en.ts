@@ -6917,7 +6917,7 @@ export const en = {
       oaAccessTokenPlaceholder: 'Paste Zalo OA access token',
       oaIdLabel: 'Zalo OA ID (optional)',
       oaIdPlaceholder: 'For example: 579745863508352884',
-      zaloHelpHint: 'Zalo OA delivers link-only customer care messages (v3.0 oa/message/cs) to employees who opted in with PDPL consent at /hr/my.',
+      zaloHelpHint: 'Zalo OA sends link-only oa/message/cs notices to employees opted in with PDPL consent at /hr/my.',
       saveBtn: 'Save chat channel',
       savingBtn: 'Verifying & saving...',
       savedNotice: 'Chat channel verified and saved.',
