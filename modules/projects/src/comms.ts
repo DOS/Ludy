@@ -114,8 +114,8 @@ function parseMentions(raw: unknown): string[] {
 }
 
 function parseReactions(raw: unknown): Record<string, string[]> {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
-  const out: Record<string, string[]> = {};
+  const out = Object.create(null) as Record<string, string[]>;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return out;
   for (const [emoji, users] of Object.entries(raw as Record<string, unknown>)) {
     if (!Array.isArray(users)) continue;
     const cleaned = users.filter((u): u is string => typeof u === 'string');
@@ -681,7 +681,10 @@ export const projectCommsChannelCreate = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
-  writes: [tableWrite(TABLES.project_comms_channel, 'insert')],
+  writes: [
+    tableWrite(TABLES.project_comms_channel, 'insert'),
+    tableWrite(TABLES.project_comms_channel, 'update'),
+  ],
   target: (input) => ({ type: 'projects.project', id: input.projectId }),
   handler: async (ctx, input): Promise<ProjectCommsChannelMutateResult> => {
     const me = userOf(ctx.actor);
@@ -791,9 +794,11 @@ export const projectCommsThreadCreate = defineCommand({
   access: WRITERS,
   writes: [
     tableWrite(TABLES.project_comms_channel, 'insert'),
+    tableWrite(TABLES.project_comms_channel, 'update'),
     tableWrite(TABLES.project_comms_thread, 'insert'),
     tableWrite(TABLES.project_comms_message, 'insert'),
     tableWrite(TABLES.project_comms_read, 'insert'),
+    tableWrite(TABLES.project_comms_read, 'update'),
   ],
   target: (input) => ({ type: 'projects.project', id: input.projectId }),
   handler: async (ctx, input): Promise<ProjectCommsThreadCreateResult> => {
@@ -863,7 +868,7 @@ export const projectCommsThreadCreate = defineCommand({
     await upsertReadCursor(ctx, project.id, thread.id, me);
 
     if (validMentions.length > 0) {
-      ctx.emit('projects.comms.message.posted', {
+      await ctx.emit('projects.comms.message.posted', {
         projectId: project.id,
         channelId: channel.id,
         threadId: thread.id,
@@ -943,6 +948,7 @@ export const projectCommsMessageCreate = defineCommand({
     tableWrite(TABLES.project_comms_message, 'insert'),
     tableWrite(TABLES.project_comms_thread, 'update'),
     tableWrite(TABLES.project_comms_read, 'insert'),
+    tableWrite(TABLES.project_comms_read, 'update'),
   ],
   target: (input) => ({ type: 'projects.project_comms_thread', id: input.threadId }),
   handler: async (ctx, input): Promise<ProjectCommsMessageCreateResult> => {
@@ -1027,7 +1033,7 @@ export const projectCommsMessageCreate = defineCommand({
 
     const participantUserIds = [...participantSet];
     if (validMentions.length > 0 || participantUserIds.length > 0) {
-      ctx.emit('projects.comms.message.posted', {
+      await ctx.emit('projects.comms.message.posted', {
         projectId: project.id,
         channelId: thread.channel_id,
         threadId: thread.id,
@@ -1143,7 +1149,7 @@ export const projectCommsMessageReact = defineCommand({
     }
 
     const reactions = parseReactions(existing.reactions);
-    const current = reactions[input.emoji] ?? [];
+    const current = Object.hasOwn(reactions, input.emoji) ? (reactions[input.emoji] ?? []) : [];
     if (current.includes(me)) {
       const next = current.filter((u) => u !== me);
       if (next.length === 0) {
@@ -1152,7 +1158,7 @@ export const projectCommsMessageReact = defineCommand({
         reactions[input.emoji] = next;
       }
     } else {
-      if (!(input.emoji in reactions) && Object.keys(reactions).length >= PROJECT_COMMS_REACTION_EMOJIS_MAX) {
+      if (!Object.hasOwn(reactions, input.emoji) && Object.keys(reactions).length >= PROJECT_COMMS_REACTION_EMOJIS_MAX) {
         throw new DomainError('COMMS_REACTION_LIMIT', 422, 'Tin nhắn đã đạt tối đa 20 loại biểu cảm');
       }
       reactions[input.emoji] = [...current, me];
@@ -1179,20 +1185,18 @@ export const projectCommsMessageConvertToTask = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
-  writes: [
-    tableWrite(TABLES.project_task, 'insert'),
-    tableWrite(TABLES.project_comms_message, 'update'),
-    tableWrite(TABLES.project_comms_thread, 'update'),
-  ],
   target: (input) => ({ type: 'projects.project_comms_message', id: input.messageId }),
   handler: async (ctx, input): Promise<ProjectCommsMessageConvertToTaskResult> => {
     const me = userOf(ctx.actor);
+
+    const previewProject = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    assertNotArchived(previewProject);
 
     const previewMsg = await ctx.trx
       .selectFrom('ludy_projects.project_comms_message')
       .select(['id', 'body', 'deleted_at'])
       .where('org_id', '=', ctx.orgId)
-      .where('project_id', '=', input.projectId)
+      .where('project_id', '=', previewProject.id)
       .where('thread_id', '=', input.threadId)
       .where('id', '=', input.messageId)
       .executeTakeFirst();
@@ -1206,7 +1210,7 @@ export const projectCommsMessageConvertToTask = defineCommand({
     const { taskId } = await ctx.run<{ taskId: string }>('kernel.task.create', {
       title: taskTitle,
       description: previewMsg.body,
-      sourceRef: { type: 'projects.project_comms_message', id: previewMsg.id },
+      assigneePositionId: null,
     });
 
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);

@@ -303,6 +303,20 @@ suite('projects wave 15G slice 1 comms backend (#7717)', () => {
     );
     expect(unreacted.data.message.reactions['👍']).toBeUndefined();
 
+    // Prototype key safety regression: 'constructor' and 'toString' must not hit Object.prototype or crash
+    const protoReact = await rt.execute<ProjectCommsMessageMutateResult>(
+      'projects.comms.message.react',
+      { projectId, threadId: t1.data.thread.id, messageId: reply.data.message.id, emoji: 'constructor' },
+      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(protoReact.data.message.reactions['constructor']).toEqual([org.owner]);
+    const protoUnreact = await rt.execute<ProjectCommsMessageMutateResult>(
+      'projects.comms.message.react',
+      { projectId, threadId: t1.data.thread.id, messageId: reply.data.message.id, emoji: 'constructor' },
+      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(Object.hasOwn(protoUnreact.data.message.reactions, 'constructor')).toBe(false);
+
     await expect(
       rt.execute(
         'projects.comms.message.update',
