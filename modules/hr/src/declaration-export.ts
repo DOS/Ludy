@@ -38,6 +38,7 @@ import {
   type Dependent20DkRow,
 } from './declarations.ts';
 import { build01PliReport, buildLaborRegister, parse01PliPeriod, type LaborRegisterPerson } from './labor-register.ts';
+import { loadQtt052Document } from './contractor-declarations.ts';
 import {
   DEPENDENT_IDENTITY_PLACE,
   DEPENDENT_TAX_CODE_PLACE,
@@ -99,7 +100,7 @@ const previousMonth = (month: string): string => {
 
 // The months a declaration reads: the month and the one before for the D02-LT (a change of wage is read against it), the quarter's three, or the year's twelve.
 export function declarationMonths(kind: HrDeclarationQuery['kind'], period: string): string[] {
-  if (kind === 'labor_register' || kind === '01pli' || kind === '01bhsb' || kind === '20dkthtct') return [];
+  if (kind === 'labor_register' || kind === '01pli' || kind === '01bhsb' || kind === '20dkthtct' || kind === 'qtt_05_2') return [];
   if (kind === 'd02lt') return [period, previousMonth(period)];
   if (kind === 'kk') return quarterMonths(period);
   return Array.from({ length: 12 }, (_, i) => `${period}-${String(i + 1).padStart(2, '0')}`);
@@ -880,6 +881,10 @@ export const declarationGet = defineQuery({
         ? buildLaborRegister({ employer, persons, asOf: input.period })
         : build01PliReport({ period: input.period, employer, persons });
       return { ...document, used: { months: [] } };
+    }
+
+    if (input.kind === 'qtt_05_2') {
+      return loadQtt052Document(ctx, entity.id, employer, Number(input.period));
     }
 
     if (input.kind === '01bhsb') {

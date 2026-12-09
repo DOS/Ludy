@@ -905,6 +905,13 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrContractorPayoutCheck: async () => ({
+      output: {
+        summary: 'Năm tính thuế 2026 (2026-12-09): 2 CTV, trong đó 1 thiếu MST và 1 lượt không cư trú thiếu khấu trừ 20%.',
+        highlights: ['C2: không cư trú, thiếu MST và thiếu khấu trừ 20%.'],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {
