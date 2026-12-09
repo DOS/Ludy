@@ -717,3 +717,52 @@ describe('Vy speaker guessing UI (#6565 Slice 2)', () => {
     expect(client.nameSpeakerCalls[1]).toEqual({ meetingId: 'm1', label: 'Speaker 3', name: 'Anh Minh', confirmMerge: true });
   });
 });
+
+describe('hoisted row labels and aria-label parity (#7712)', () => {
+  it('renders exact seekTo, editLine, mergeUpLine, markLine and unmarkLine aria-labels in en and vi', () => {
+    const draftLines: Transcript = {
+      meetingId: 'm1',
+      isRecorder: true,
+      stage: 'draft',
+      segments: [
+        segment('d1', 65.4, 'Dòng đầu'),
+        segment('d2', 3725, 'Dòng sau', { corrected: true }),
+      ],
+    };
+    const publishedLines: Transcript = {
+      meetingId: 'm1',
+      isRecorder: false,
+      stage: 'published',
+      segments: [
+        segment('p1', 65.4, 'Đã công bố 1', { stage: 'published' }),
+        segment('p2', 3725, 'Đã công bố 2', { stage: 'published' }),
+      ],
+    };
+
+    try {
+      for (const locale of ['en', 'vi'] as const) {
+        const messages = locale === 'en' ? en : viMessages;
+        const draftHtml = render(draftLines, locale, false, () => undefined);
+        expect(draftHtml, locale).toContain(`aria-label="${messages.meetings.transcript.seekTo.replace('{time}', '1:05')}"`);
+        expect(draftHtml, locale).toContain(`aria-label="${messages.meetings.transcript.seekTo.replace('{time}', '1:02:05')}"`);
+        expect(draftHtml, locale).toContain(`aria-label="${messages.meetings.transcript.editLine.replace('{time}', '1:05')}"`);
+        expect(draftHtml, locale).toContain(`aria-label="${messages.meetings.transcript.editLine.replace('{time}', '1:02:05')}"`);
+        expect(draftHtml, locale).toContain(`aria-label="${messages.meetings.transcript.mergeUpLine.replace('{time}', '1:02:05')}"`);
+        expect(draftHtml, locale).toContain(messages.meetings.transcript.corrected);
+        expect(draftHtml, locale).toContain('max-md:min-h-11');
+
+        client.current.setQueryData(['meetings', 'highlight', 'list'], {
+          highlights: [{ id: 'h1', startSeconds: 65, endSeconds: 65, mine: true }],
+        });
+        const publishedHtml = render(publishedLines, locale, false, () => undefined);
+        expect(publishedHtml, locale).toContain(`aria-label="${messages.meetings.highlights.unmarkLine.replace('{time}', '1:05')}"`);
+        expect(publishedHtml, locale).toContain(`aria-label="${messages.meetings.highlights.markLine.replace('{time}', '1:02:05')}"`);
+        expect(publishedHtml, locale).toContain(`title="${messages.meetings.highlights.markHint}"`);
+        expect(publishedHtml, locale).toContain(`>${messages.meetings.highlights.marked}</button>`);
+        expect(publishedHtml, locale).toContain(`>${messages.meetings.highlights.mark}</button>`);
+      }
+    } finally {
+      client.current.removeQueries({ queryKey: ['meetings', 'highlight', 'list'] });
+    }
+  });
+});
