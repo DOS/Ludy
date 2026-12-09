@@ -285,9 +285,9 @@ describe('HR self-service portal UI (#4300)', () => {
 
     const detailEn = wrap(<SelfPayslipDetail lineId={LINE_ID} onClose={() => {}} initialExplained />, 'en');
     expect(detailEn).toMatch(/<button[^>]*aria-expanded="true"[^>]*data-testid="hr-my-payslip-explain"/);
-    expect(detailEn).toContain('<thead>');
-    expect(detailEn).toContain(`<th scope="col" class="py-1.5 pr-6 text-left font-medium">${enMessages.hrMy.payslips.itemCol}</th>`);
-    expect(detailEn).toContain(`<th scope="col" class="py-1.5 text-right font-medium">${enMessages.hrMy.payslips.amountCol}</th>`);
+    expect(detailEn).toContain('data-slot="table-header"');
+    expect(detailEn).toMatch(new RegExp(`<th[^>]*scope="col"[^>]*>${enMessages.hrMy.payslips.itemCol}</th>`));
+    expect(detailEn).toMatch(new RegExp(`<th[^>]*scope="col"[^>]*text-right[^>]*>${enMessages.hrMy.payslips.amountCol}</th>`));
     expect(detailEn).toContain('data-testid="hr-my-payslip-explanation"');
     expect(detailEn).not.toContain('non-taxable business trip reimbursement');
   });

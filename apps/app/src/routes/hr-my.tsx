@@ -432,6 +432,19 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
     submitMut.mutate();
   };
 
+  const scrollIntoViewDeferred = (selectorOrId: string, isSelector = false) => {
+    if (typeof document === 'undefined') return;
+    const run = () => {
+      const el = isSelector ? document.querySelector(selectorOrId) : document.getElementById(selectorOrId);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(run);
+    } else {
+      run();
+    }
+  };
+
   const handleApplyLeaveDraft = (draft: HrSelfLeavePrefill) => {
     setStartOn(draft.startOn);
     setEndOn(draft.endOn);
@@ -441,9 +454,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
     setReason(draft.reason);
     setLeaveAiDrafted(true);
     setActiveTab('attendance');
-    if (typeof document !== 'undefined') {
-      document.getElementById('hr-my-leave-form')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }
+    scrollIntoViewDeferred('hr-my-leave-form');
   };
 
   const handleApplyOvertimeDraft = (draft: HrSelfOvertimePrefill) => {
@@ -452,9 +463,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
       ...draft,
     }));
     setActiveTab('attendance');
-    if (typeof document !== 'undefined') {
-      document.getElementById('hr-my-ot-form')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }
+    scrollIntoViewDeferred('hr-my-ot-form');
   };
 
   const handleApplyCorrectionDraft = (draft: HrSelfCorrectionPrefill) => {
@@ -464,9 +473,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
       aiDrafted: true,
     }));
     setActiveTab('attendance');
-    if (typeof document !== 'undefined') {
-      document.getElementById('hr-my-correction-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }
+    scrollIntoViewDeferred('hr-my-correction-card');
   };
 
   const handleRowCorrectionPrefill = (row: HrAttendanceLogView) => {
@@ -486,9 +493,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
       aiDrafted: false,
     }));
     setActiveTab('attendance');
-    if (typeof document !== 'undefined') {
-      document.getElementById('hr-my-correction-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }
+    scrollIntoViewDeferred('hr-my-correction-card');
   };
 
   const handleApplySalaryAdvanceDraft = (draft: HrSelfSalaryAdvancePrefill) => {
@@ -501,9 +506,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
       aiDrafted: true,
     });
     setActiveTab('pay');
-    if (typeof document !== 'undefined') {
-      document.getElementById('hr-self-advance-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }
+    scrollIntoViewDeferred('hr-self-advance-card');
   };
 
   const handleApplyProfileChangeDraft = (draft: HrSelfProfileChangeDraftPrefill) => {
@@ -513,9 +516,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
       ...(draft.reason ? { reason: draft.reason } : {}),
     });
     setActiveTab('profile');
-    if (typeof document !== 'undefined') {
-      document.querySelector('[data-testid="hr-my-profile-change-card"]')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }
+    scrollIntoViewDeferred('[data-testid="hr-my-profile-change-card"]', true);
   };
 
   const handleApplyEmploymentLetterDraft = (draft: HrSelfEmploymentLetterDraftPrefill) => {
@@ -526,9 +527,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
       ...(draft.purpose ? { purpose: draft.purpose } : {}),
     });
     setActiveTab('profile');
-    if (typeof document !== 'undefined') {
-      document.querySelector('[data-testid="hr-my-employment-letter-card"]')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }
+    scrollIntoViewDeferred('[data-testid="hr-my-employment-letter-card"]', true);
   };
 
   const allRequests: readonly HrLeaveRequestView[] = requestsQ.data ?? [];
@@ -543,7 +542,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
     items: teamRequests,
     getId: (r) => r.id,
     containerRef: teamListRef,
-    enabled: managesTeam && teamRequests.length > 0,
+    enabled: managesTeam && teamRequests.length > 0 && activeTab === 'attendance',
     resetKey: slug,
   });
   const activeTeamRequest = teamPeek.activeItem;
@@ -597,7 +596,13 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
       {profile && (linked || managesTeam || isOrgManagerRole) && (
         <Tabs
           value={effectiveTab}
-          onValueChange={(next) => setActiveTab(next as HrMyTab)}
+          onValueChange={(next) => {
+            const targetTab = next as HrMyTab;
+            if (targetTab !== 'attendance' && teamPeek.selectedId) {
+              teamPeek.closePeek();
+            }
+            setActiveTab(targetTab);
+          }}
           className="space-y-6"
           data-testid="hr-my-tabs"
         >
