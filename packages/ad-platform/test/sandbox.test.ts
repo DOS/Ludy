@@ -136,5 +136,11 @@ describe('the sandbox ad platform', () => {
     });
     expect(first[0]?.amount).toMatch(/^\d+$/);
     await expect(platform.listInvoices!(secret, externalAccountId, { fromMonth: '2026-11', toMonth: '2026-09' })).rejects.toThrow('invalid month range');
+
+    // A >14-month span clamps to the trailing 14 completed months (2025-09 .. 2026-10), never dropping the newest months.
+    const longSpan = await platform.listInvoices!(secret, externalAccountId, { fromMonth: '2025-01', toMonth: '2026-11' });
+    expect(longSpan).toHaveLength(14);
+    expect(longSpan[0]?.month).toBe('2025-09');
+    expect(longSpan[longSpan.length - 1]?.month).toBe('2026-10');
   });
 });

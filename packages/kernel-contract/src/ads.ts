@@ -654,7 +654,14 @@ const zInvoiceAmount = z.string().regex(/^-?\d{1,16}(\.\d{1,6})?$/, 'decimal str
 const zInvoicePdfUrl = z
   .string()
   .max(2000)
-  .refine((u) => u.startsWith('https://'), 'https URL');
+  .refine((u) => {
+    try {
+      const parsed = new URL(u);
+      return parsed.protocol === 'https:' && parsed.username === '' && parsed.password === '';
+    } catch {
+      return false;
+    }
+  }, 'https URL without embedded credentials');
 
 export const zAdInvoiceInput = z.strictObject({
   externalInvoiceId: z.string().min(1).max(200),

@@ -541,4 +541,44 @@ describe('what the adapter can reach and do at all', () => {
     const { platform: pNone } = platform([TOKEN, { body: [{ results: [] }] }]);
     expect(await pNone.listInvoices(SECRET, '1234567890', { fromMonth: '2026-09', toMonth: '2026-10' })).toEqual([]);
   });
+
+  it('clamps spans longer than 14 months to the trailing window so newest invoices are never dropped, and strips pdfUrl with credentials', async () => {
+    const billingSetups = { body: [{ results: [{ billingSetup: { id: '998877', status: 'APPROVED' } }] }] };
+    // 15 issue months ending at 2026-11 (2025-09 .. 2026-11); put the invoice on the newest issue month (2026-11).
+    const emptyMonths = Array.from({ length: 14 }, () => ({ body: { invoices: [] } }));
+    const newestMonth = {
+      body: {
+        invoices: [
+          {
+            id: 'INV-NEWEST',
+            type: 'INVOICE',
+            currencyCode: 'VND',
+            totalAmountMicros: '3000000000000',
+            issueDate: '2026-11-01',
+            serviceDateRange: { startDate: '2026-10-01', endDate: '2026-10-31' },
+            pdfUrl: 'https://user:pass@payments.google.com/invoices/INV-NEWEST.pdf',
+          },
+        ],
+      },
+    };
+    const { platform: p, calls } = platform([TOKEN, billingSetups, ...emptyMonths, newestMonth]);
+    const invoices = await p.listInvoices(SECRET, '1234567890', { fromMonth: '2024-01', toMonth: '2026-10' });
+    expect(invoices).toEqual([
+      {
+        externalInvoiceId: 'INV-NEWEST',
+        month: '2026-10',
+        issueDate: '2026-11-01',
+        dueDate: null,
+        amount: '3000000',
+        currency: 'VND',
+        invoiceType: 'invoice',
+        pdfUrl: null,
+      },
+    ]);
+    // First queried month is 2025-09 (trailing 15 issue months ending at 2026-11), not 2024-01.
+    expect(calls[2]?.url.searchParams.get('issueYear')).toBe('2025');
+    expect(calls[2]?.url.searchParams.get('issueMonth')).toBe('SEPTEMBER');
+    expect(calls[calls.length - 1]?.url.searchParams.get('issueYear')).toBe('2026');
+    expect(calls[calls.length - 1]?.url.searchParams.get('issueMonth')).toBe('NOVEMBER');
+  });
 });

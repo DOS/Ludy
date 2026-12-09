@@ -75,8 +75,8 @@ suite('ads platform invoices on PostgreSQL (#6735)', () => {
     api = register(db);
     worker = register(workerDb);
 
-    ownerA = await upsertIdentity(db, { issuer: 'test', subject: 'ads-inv-a', email: 'ads-inv-a@test.local', name: 'Owner A' });
-    ownerB = await upsertIdentity(db, { issuer: 'test', subject: 'ads-inv-b', email: 'ads-inv-b@test.local', name: 'Owner B' });
+    ownerA = await upsertIdentity(db, { issuer: 'test', subject: 'ads-inv-a', email: 'ads-inv-a@example.com', name: 'Owner A' });
+    ownerB = await upsertIdentity(db, { issuer: 'test', subject: 'ads-inv-b', email: 'ads-inv-b@example.com', name: 'Owner B' });
     orgA = (await createOrg(api, { type: 'user', userId: ownerA, aal: 'aal1' }, 'Org A')).orgId;
     orgB = (await createOrg(api, { type: 'user', userId: ownerB, aal: 'aal1' }, 'Org B')).orgId;
   }, 120_000);

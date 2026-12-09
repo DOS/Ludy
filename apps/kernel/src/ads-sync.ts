@@ -10,11 +10,11 @@
 // no longer active: the sync then marks the connection expired, so the hourly sweep skips it and an owner or admin connects
 // it again, rather than failing every hour. The platform's own answer to a refused token does the same.
 import { AdPlatformError, type AdDailyRow, type AdPlatform } from '@ludy/ad-platform';
-import { settleBefore, syncWindow, todayIn } from '@ludy/mod-ads';
+import { addMonths, settleBefore, syncWindow, todayIn } from '@ludy/mod-ads';
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import { DomainError, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
-import { ADS_MAX_ROWS_PER_RUN, ADS_SYNC_RUN_DAYS } from '@ludy/kernel-contract';
+import { ADS_BACKFILL_MONTHS, ADS_MAX_ROWS_PER_RUN, ADS_SYNC_RUN_DAYS } from '@ludy/kernel-contract';
 
 const SYSTEM = { type: 'system' as const, component: 'ads' };
 // Days one record command covers at most: a month or so of a large account stays well under its row limit.
@@ -126,8 +126,11 @@ export async function runAdsSync(deps: AdsSyncDeps, job: AdsSyncJob): Promise<{ 
     }
     if (platform.listInvoices) {
       try {
+        const horizonMonth = addMonths(today, -ADS_BACKFILL_MONTHS).slice(0, 7);
+        const backfillMonth = target.backfillFrom.slice(0, 7);
+        const fromMonth = backfillMonth > horizonMonth ? backfillMonth : horizonMonth;
         const invoices = await platform.listInvoices(secret, sealed.externalAccountId, {
-          fromMonth: target.backfillFrom.slice(0, 7),
+          fromMonth,
           toMonth: today.slice(0, 7),
         });
         if (invoices.length > 0) {

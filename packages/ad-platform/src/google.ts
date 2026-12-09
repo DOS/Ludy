@@ -304,10 +304,25 @@ export function signedMicrosToDecimal(value: unknown): string | null {
   return negative && abs !== '0' ? `-${abs}` : abs;
 }
 
-function nextMonthOf(month: string): string {
+function shiftMonthOf(month: string, delta: number): string {
   const [y, m] = month.split('-').map(Number) as [number, number];
-  const idx = y * 12 + (m - 1) + 1;
+  const idx = y * 12 + (m - 1) + delta;
   return `${String(Math.floor(idx / 12)).padStart(4, '0')}-${String((idx % 12) + 1).padStart(2, '0')}`;
+}
+
+function nextMonthOf(month: string): string {
+  return shiftMonthOf(month, 1);
+}
+
+function safePdfUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 2000) return null;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '') return null;
+    return value;
+  } catch {
+    return null;
+  }
 }
 
 function invoiceOf(raw: Json, fallbackMonth: string): AdPlatformInvoice | null {
@@ -323,7 +338,7 @@ function invoiceOf(raw: Json, fallbackMonth: string): AdPlatformInvoice | null {
   const month = serviceStart ? serviceStart.slice(0, 7) : issueDate ? issueDate.slice(0, 7) : fallbackMonth;
   if (!MONTH.test(month)) return null;
   const invoiceType = raw.type === 'CREDIT_MEMO' ? 'credit_memo' : 'invoice';
-  const pdfUrl = typeof raw.pdfUrl === 'string' && raw.pdfUrl.startsWith('https://') && raw.pdfUrl.length <= 2000 ? raw.pdfUrl : null;
+  const pdfUrl = safePdfUrl(raw.pdfUrl);
   return { externalInvoiceId: id, month, issueDate, dueDate, amount, currency, invoiceType, pdfUrl };
 }
 
@@ -455,12 +470,13 @@ export class GoogleAdsPlatform implements AdPlatform {
         if (setupIds.length >= MAX_BILLING_SETUPS) break;
       }
       if (setupIds.length === 0) return [];
-      // Monthly invoices for month M are typically issued in month M+1, so query through nextMonth(toMonth) (bounded by today).
+      // Monthly invoices for month M are typically issued in month M+1, so query the trailing window ending at min(nextMonth(toMonth), todayMonth).
       const todayMonth = this.now().toISOString().slice(0, 7);
       const lastIssueMonth = nextMonthOf(range.toMonth) <= todayMonth ? nextMonthOf(range.toMonth) : todayMonth;
+      const trailingStart = shiftMonthOf(lastIssueMonth, -MAX_INVOICE_MONTHS);
       const issueMonths: string[] = [];
-      let cur = range.fromMonth;
-      while (cur <= lastIssueMonth && issueMonths.length < MAX_INVOICE_MONTHS + 1) {
+      let cur = range.fromMonth > trailingStart ? range.fromMonth : trailingStart;
+      while (cur <= lastIssueMonth) {
         issueMonths.push(cur);
         cur = nextMonthOf(cur);
       }

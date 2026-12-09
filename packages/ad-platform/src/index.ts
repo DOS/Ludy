@@ -160,10 +160,14 @@ const SANDBOX_FIRST_MONTH = '2025-01';
 const SANDBOX_MAX_INVOICE_MONTHS = 14;
 const DAY_MS = 86_400_000;
 
-function nextMonth(month: string): string {
+function shiftMonth(month: string, delta: number): string {
   const [y, m] = month.split('-').map(Number) as [number, number];
-  const idx = y * 12 + (m - 1) + 1;
+  const idx = y * 12 + (m - 1) + delta;
   return `${String(Math.floor(idx / 12)).padStart(4, '0')}-${String((idx % 12) + 1).padStart(2, '0')}`;
+}
+
+function nextMonth(month: string): string {
+  return shiftMonth(month, 1);
 }
 
 const dayMs = (day: string) => Date.parse(`${day}T00:00:00Z`);
@@ -299,10 +303,15 @@ export function sandboxAdPlatform(now: () => Date = () => new Date()): AdPlatfor
         throw new Error('sandbox ad platform: invalid month range');
       }
       const todayMonth = todayIn(SANDBOX_TIME_ZONES[currency], now()).slice(0, 7);
+      const lastCompletedMonth = shiftMonth(todayMonth, -1);
+      const endMonth = range.toMonth < lastCompletedMonth ? range.toMonth : lastCompletedMonth;
+      if (endMonth < SANDBOX_FIRST_MONTH || endMonth < range.fromMonth) return [];
+      const trailingStart = shiftMonth(endMonth, -(SANDBOX_MAX_INVOICE_MONTHS - 1));
+      let cur = range.fromMonth;
+      if (cur < SANDBOX_FIRST_MONTH) cur = SANDBOX_FIRST_MONTH;
+      if (cur < trailingStart) cur = trailingStart;
       const out: AdPlatformInvoice[] = [];
-      let cur = range.fromMonth < SANDBOX_FIRST_MONTH ? SANDBOX_FIRST_MONTH : range.fromMonth;
-      let count = 0;
-      while (cur <= range.toMonth && cur < todayMonth && count < SANDBOX_MAX_INVOICE_MONTHS) {
+      while (cur <= endMonth) {
         const seed = createHash('sha256').update(`${accessToken}|invoice|${cur}`).digest();
         const units = currency === 'VND' ? 1_500_000 + (seed[0] as number) * 50_000 : 15_000 + (seed[0] as number) * 500;
         const issueMonth = nextMonth(cur);
@@ -317,7 +326,6 @@ export function sandboxAdPlatform(now: () => Date = () => new Date()): AdPlatfor
           pdfUrl: null,
         });
         cur = issueMonth;
-        count++;
       }
       return out;
     },

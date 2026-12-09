@@ -92,7 +92,7 @@ export const adsSyncRecordInvoices = defineCommand({
 export const adsInvoicesList = defineQuery({
   name: 'ads.invoices.list',
   input: zAdsInvoicesListInput,
-  roles: ALL,
+  access: ALL,
   handler: async (ctx, input): Promise<AdInvoiceView[]> => {
     if (input.fromMonth && input.toMonth && input.fromMonth > input.toMonth) {
       throw new DomainError('ADS_RANGE_INVALID', 422, 'Khoảng tháng không hợp lệ');
