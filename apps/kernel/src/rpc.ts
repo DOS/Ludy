@@ -9482,6 +9482,7 @@ export function createRpcHandler(
         lineage: os.sign.envelope.lineage.handler(signQuery('sign.envelope.lineage')),
         verify: os.sign.envelope.verify.handler(signQuery('sign.envelope.verify')),
         create: os.sign.envelope.create.handler(signCommand('sign.envelope.create')),
+        archive_external: os.sign.envelope.archive_external.handler(signCommand('sign.envelope.archive_external')),
         create_followup: os.sign.envelope.create_followup.handler(signCommand('sign.envelope.create_followup')),
         create_revision: os.sign.envelope.create_revision.handler(signCommand('sign.envelope.create_revision')),
         duplicate: os.sign.envelope.duplicate.handler(signCommand('sign.envelope.duplicate')),

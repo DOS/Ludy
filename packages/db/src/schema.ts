@@ -2806,6 +2806,7 @@ export const SIGN_SOURCE_KINDS = [
   'hr_contract',
   'project_acceptance',
   'meeting_minutes',
+  'external_archived',
 ] as const;
 export type SignSourceKind = (typeof SIGN_SOURCE_KINDS)[number];
 export const SIGN_RELATIONSHIP_KINDS = ['renewal', 'addendum', 'termination', 'revision'] as const;
