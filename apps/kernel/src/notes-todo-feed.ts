@@ -71,6 +71,7 @@ export function renderTodoFeedIcs(
     const seq = Number.isInteger(e.revision) && e.revision >= 0 ? e.revision : 0;
 
     let timeLines: string[];
+    let isTimed = false;
     if (e.dueAt === null) {
       const startDate = e.dueOn.replaceAll('-', '');
       const endDate = addTodoLocalDays(e.dueOn, 1).replaceAll('-', '');
@@ -84,7 +85,19 @@ export function renderTodoFeedIcs(
           : DEFAULT_UNTIMED_DURATION_MINUTES;
       const end = new Date(start.getTime() + durationMin * 60_000);
       timeLines = [`DTSTART:${icsTime(start)}`, `DTEND:${icsTime(end)}`];
+      isTimed = true;
     }
+
+    const escapedSummary = escapeText(summary);
+    const alarmLines = isTimed
+      ? [
+          'BEGIN:VALARM',
+          'ACTION:DISPLAY',
+          'TRIGGER:-PT10M',
+          `DESCRIPTION:${escapedSummary}`,
+          'END:VALARM',
+        ]
+      : [];
 
     lines.push(
       'BEGIN:VEVENT',
@@ -92,10 +105,11 @@ export function renderTodoFeedIcs(
       `SEQUENCE:${seq}`,
       `DTSTAMP:${stamp}`,
       ...timeLines,
-      `SUMMARY:${escapeText(summary)}`,
+      `SUMMARY:${escapedSummary}`,
       `DESCRIPTION:${escapeText(openLine)}`,
       'STATUS:CONFIRMED',
       `URL:${url}`,
+      ...alarmLines,
       'END:VEVENT',
     );
   }

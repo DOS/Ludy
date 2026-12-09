@@ -9,8 +9,11 @@ import {
   vietnamToday,
   type HrContractorAiCheckResult,
   type HrContractorDetail,
+  type HrContractorPayoutSummary,
+  type HrContractorPostingResult,
   type HrContractorResidencyStatus,
   type HrContractorSummary,
+  type HrContractorVietQrResult,
   type LegalEntity,
 } from '@ludy/kernel-contract';
 import { bankByCode } from '@ludy/l10n-vn';
@@ -23,6 +26,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { BankSelect } from './bank-select.tsx';
 import { HrContractorAiPanel } from './hr-contractor-ai-panel.tsx';
+import { HrContractorPayoutsPanel } from './hr-contractor-payouts-panel.tsx';
 import { StepUpPrompt } from './two-factor.tsx';
 import { DataTable, Empty, ErrorText, Notice, TableSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -725,9 +729,15 @@ function ContractorDetailPanel({
 
 export function HrContractorsWorkspace({
   initialDetailOverride,
+  initialPayoutsOverride,
+  initialVietQrOverride,
+  initialPostingOverride,
   initialAiOverride,
 }: {
   initialDetailOverride?: HrContractorDetail | null | undefined;
+  initialPayoutsOverride?: readonly HrContractorPayoutSummary[] | undefined;
+  initialVietQrOverride?: HrContractorVietQrResult | null | undefined;
+  initialPostingOverride?: HrContractorPostingResult | null | undefined;
   initialAiOverride?: HrContractorAiCheckResult | null | undefined;
 } = {}) {
   const t = useTranslations('hrPayroll.contractors');
@@ -922,6 +932,15 @@ export function HrContractorsWorkspace({
           ))}
         </DataTable>
       )}
+      <HrContractorPayoutsPanel
+        contractors={rows}
+        entities={entities}
+        defaultEntityId={defaultEntityId}
+        selectedContractorId={selectedId}
+        initialPayoutsOverride={initialPayoutsOverride}
+        initialVietQrOverride={initialVietQrOverride}
+        initialPostingOverride={initialPostingOverride}
+      />
 
       <HrContractorAiPanel
         {...(aiLegalEntityId ? { legalEntityId: aiLegalEntityId } : {})}

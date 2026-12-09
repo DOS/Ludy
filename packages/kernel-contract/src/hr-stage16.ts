@@ -4,11 +4,13 @@
 import { z } from 'zod';
 import {
   HR_ERASED_NAME,
+  HR_PAY_FUNCTIONS,
   HR_RETENTION_YEARS,
   zHrAccountNumber,
   zHrIdentityNumber,
   zHrTaxCode,
 } from './hr.ts';
+import { zHrMonth } from './hr-payroll.ts';
 import { zId, zLocalDate } from './schemas.ts';
 
 export const HR_CONTRACTOR_RESIDENCY_STATUSES = ['resident', 'non_resident'] as const;
@@ -170,3 +172,173 @@ export const zHrContractorEraseResult = z.strictObject({
   retentionEnded: zLocalDate,
 });
 export type HrContractorEraseResult = z.infer<typeof zHrContractorEraseResult>;
+
+// ---------------------------------------------------------------------------
+// Stage 16 (S16-2, #7407): Contractor payouts, PIT withholding, VietQR & ledger posting
+// ---------------------------------------------------------------------------
+
+export const HR_CONTRACTOR_PAYOUT_STATUSES = ['draft', 'approved', 'paid', 'void'] as const;
+export type HrContractorPayoutStatus = (typeof HR_CONTRACTOR_PAYOUT_STATUSES)[number];
+
+export const HR_CONTRACTOR_PAYOUT_PAYMENT_METHODS = ['bank', 'cash'] as const;
+export type HrContractorPayoutPaymentMethod = (typeof HR_CONTRACTOR_PAYOUT_PAYMENT_METHODS)[number];
+
+export const HR_CONTRACTOR_PAYOUT_PIT_THRESHOLD = '2000000' as const;
+export const HR_CONTRACTOR_PIT_RATE_ZERO = '0.0000' as const;
+export const HR_CONTRACTOR_PIT_RATE_RESIDENT = '0.1000' as const;
+export const HR_CONTRACTOR_PIT_RATE_NON_RESIDENT = '0.2000' as const;
+
+export const HR_CONTRACTOR_POSTING_PAYABLES = ['3388', '1121', '1111'] as const;
+export type HrContractorPostingPayable = (typeof HR_CONTRACTOR_POSTING_PAYABLES)[number];
+
+export const HR_CONTRACTOR_POSTING_REGIMES = ['tt133', 'tt99'] as const;
+export type HrContractorPostingRegime = (typeof HR_CONTRACTOR_POSTING_REGIMES)[number];
+
+export const HR_CONTRACTOR_VIETQR_STATUSES = [
+  'ready',
+  'missing_account',
+  'missing_bank',
+  'unsupported_bank_bin',
+  'invalid_account_format',
+] as const;
+export type HrContractorVietQrStatus = (typeof HR_CONTRACTOR_VIETQR_STATUSES)[number];
+
+export const HR_CONTRACTOR_POSTING_REGULATORY_NOTE =
+  'Non-authoritative accounting map pending formal Circular 133/2016 and Circular 99/2025 confirmation (#2535). Human approval in Inbox is required before posting to the general ledger.';
+
+const zContractorVndAmount = z.string().trim().regex(/^[1-9]\d{0,14}$/, 'positive whole VND amount');
+const zContractorPayoutDescription = z.string().trim().min(1).max(300).refine(noNul, 'no NUL character');
+
+export const zHrContractorPayoutCreate = z.strictObject({
+  contractorId: zId,
+  payoutDate: zLocalDate,
+  description: zContractorPayoutDescription,
+  costFunction: z.enum(HR_PAY_FUNCTIONS).default('admin'),
+  grossAmount: zContractorVndAmount,
+  paymentMethod: z.enum(HR_CONTRACTOR_PAYOUT_PAYMENT_METHODS).default('bank'),
+  notes: zContractorNotes.nullable().optional(),
+});
+export type HrContractorPayoutCreate = z.input<typeof zHrContractorPayoutCreate>;
+
+export const zHrContractorPayoutRef = z.strictObject({
+  payoutId: zId,
+});
+export type HrContractorPayoutRef = z.infer<typeof zHrContractorPayoutRef>;
+
+export const zHrContractorPayoutMarkPaid = z.strictObject({
+  payoutId: zId,
+  paidOn: zLocalDate,
+  paymentMethod: z.enum(HR_CONTRACTOR_PAYOUT_PAYMENT_METHODS).optional(),
+  notes: zContractorNotes.nullable().optional(),
+});
+export type HrContractorPayoutMarkPaid = z.input<typeof zHrContractorPayoutMarkPaid>;
+
+export const zHrContractorPayoutVoid = z.strictObject({
+  payoutId: zId,
+  notes: zContractorNotes.nullable().optional(),
+});
+export type HrContractorPayoutVoid = z.input<typeof zHrContractorPayoutVoid>;
+
+export const zHrContractorPayoutList = z.strictObject({
+  legalEntityId: zId.optional(),
+  contractorId: zId.optional(),
+  payoutMonth: zHrMonth.optional(),
+  status: z.enum(['draft', 'approved', 'paid', 'void', 'all']).default('all'),
+  limit: z.number().int().min(1).max(200).default(100),
+});
+export type HrContractorPayoutList = z.input<typeof zHrContractorPayoutList>;
+
+export const zHrContractorPayoutSummary = z.strictObject({
+  id: zId,
+  legalEntityId: zId,
+  contractorId: zId,
+  contractorName: z.string(),
+  contractorResidencyStatus: z.enum(HR_CONTRACTOR_RESIDENCY_STATUSES),
+  contractorBankCode: z.string().nullable(),
+  contractorBankAccountMasked: z.string().nullable(),
+  contractorHasBankAccount: z.boolean(),
+  contractorHasTaxCode: z.boolean(),
+  contractorErased: z.boolean(),
+  payoutMonth: zHrMonth,
+  payoutDate: zLocalDate,
+  description: z.string(),
+  costFunction: z.enum(HR_PAY_FUNCTIONS),
+  grossAmount: z.string(),
+  pitRate: z.string(),
+  pitAmount: z.string(),
+  netAmount: z.string(),
+  exemptionCommitmentId: zId.nullable(),
+  splitPaymentWarning: z.boolean(),
+  status: z.enum(HR_CONTRACTOR_PAYOUT_STATUSES),
+  approvedBy: zId.nullable(),
+  approvedAt: z.string().nullable(),
+  paidOn: zLocalDate.nullable(),
+  paymentMethod: z.enum(HR_CONTRACTOR_PAYOUT_PAYMENT_METHODS),
+  financeProposalId: zId.nullable(),
+  financeProposalStatus: z.enum(['pending', 'approved', 'rejected', 'expired']).nullable(),
+  notes: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type HrContractorPayoutSummary = z.infer<typeof zHrContractorPayoutSummary>;
+
+export const zHrContractorPayoutWriteResult = z.strictObject({
+  payoutId: zId,
+  contractorId: zId,
+  status: z.enum(HR_CONTRACTOR_PAYOUT_STATUSES),
+  pitRate: z.string(),
+  pitAmount: z.string(),
+  netAmount: z.string(),
+  exemptionCommitmentId: zId.nullable(),
+  splitPaymentWarning: z.boolean(),
+});
+export type HrContractorPayoutWriteResult = z.infer<typeof zHrContractorPayoutWriteResult>;
+
+export const zHrContractorVietQrResult = z.strictObject({
+  payoutId: zId,
+  contractorId: zId,
+  displayName: z.string(),
+  payoutMonth: zHrMonth,
+  bankCode: z.string().nullable(),
+  bankShortName: z.string().nullable(),
+  napasBin: z.string().nullable(),
+  maskedAccount: z.string().nullable(),
+  accountNumber: z.string().nullable(),
+  amount: z.string(),
+  memo: z.string(),
+  status: z.enum(HR_CONTRACTOR_VIETQR_STATUSES),
+  qrPayload: z.string().nullable(),
+});
+export type HrContractorVietQrResult = z.infer<typeof zHrContractorVietQrResult>;
+
+export const zHrContractorPostingSubmit = z.strictObject({
+  legalEntityId: zId.optional(),
+  payoutMonth: zHrMonth,
+  payoutIds: z.array(zId).min(1).max(200).optional(),
+  costFunction: z.enum(HR_PAY_FUNCTIONS).optional(),
+  payableAccount: z.enum(HR_CONTRACTOR_POSTING_PAYABLES).default('3388'),
+  postingDate: zLocalDate.optional(),
+});
+export type HrContractorPostingSubmit = z.input<typeof zHrContractorPostingSubmit>;
+
+export const zHrContractorPostingLine = z.strictObject({
+  account: z.string(),
+  debit: z.string(),
+  credit: z.string(),
+});
+export type HrContractorPostingLine = z.infer<typeof zHrContractorPostingLine>;
+
+export const zHrContractorPostingResult = z.strictObject({
+  proposalId: zId,
+  legalEntityId: zId,
+  payoutMonth: zHrMonth,
+  postingDate: zLocalDate,
+  regime: z.enum(HR_CONTRACTOR_POSTING_REGIMES),
+  payableAccount: z.string(),
+  payoutCount: z.number().int().positive(),
+  grossTotal: z.string(),
+  pitTotal: z.string(),
+  netTotal: z.string(),
+  lines: z.array(zHrContractorPostingLine),
+  regulatoryNote: z.string(),
+});
+export type HrContractorPostingResult = z.infer<typeof zHrContractorPostingResult>;

@@ -951,12 +951,16 @@ export const zTranscriptRedacted = z.strictObject({
   droppedTranslations: z.number().int().min(0),
   // The follow-up mails of the meeting not yet sent, whose text went with the redaction: they will not go out (#5945).
   droppedQueuedMails: z.number().int().min(0),
-  // Redacted action items that already have a task: the task was made from the title as it was and keeps it, whatever is redacted here (#6071). The screen says so.
+  // The recorder's OWN notes and personal to-dos made from this meeting's text (a procedure Vy drafted from the transcript, a note saved from the summary, a to-do made from its action items) that were deleted with the redaction (#7693).
+  // The same redaction deletes those of every member, but how many belong to others is in the audit row only, never here: a count would tell the recorder that another member saved a private note (the rule of #6038 for the other members' Vy results).
+  droppedOwnNotes: z.number().int().min(0),
+  // How many copies of the meeting's text in other modules were cleared (roadmap signals, triage items, deal-update tasks, client update drafts; `meeting_copies_clear`) is NOT here: the definer counts rows in private projects and other legal entities too, so a number would tell the recorder that they exist. It is in the audit row only (#7693).
+  // Redacted action items that already have a task the recorder may open under their own row security (#6071, #7725): the task was made from the title as it was and keeps it, whatever is redacted here.
+  // Tasks the recorder cannot open (a private project they are not part of, another legal entity, or a foreign org) are NOT counted here: they go to `tasksKeepTitleHidden` in the audit row alone (matching #7693), and this strict object rejects `tasksKeepTitleHidden`.
   tasksKeepTitle: z.number().int().min(0),
-  // Those tasks the recorder may open (their own row security decides, so a task of a private project or another legal entity they are not part of is not here), at most REDACTION_TASK_LINKS_MAX, for the screen to
-  // link so the recorder edits each title by hand (#6090). Ids only: a title holds the value that was redacted. The tasks that are not listed are tasksKeepTitle minus the length of this list, as a number only.
+  // Those tasks the recorder may open (their own row security decides), at most REDACTION_TASK_LINKS_MAX, for the screen to link so the recorder edits each title by hand (#6090). Ids only: a title holds the value that was redacted.
   taskIds: z.array(zId).max(REDACTION_TASK_LINKS_MAX),
-  // How many of those tasks the recorder may open in all (at least taskIds.length): the screen words "and N more you can open" for the ones past the list, and "cannot open" only for tasksKeepTitle minus this.
+  // How many of those tasks the recorder may open in all (equal to tasksKeepTitle and at least taskIds.length, #7725): the screen words "and N more you can open" for the ones past the list.
   tasksOpenable: z.number().int().min(0),
 });
 export type TranscriptRedacted = z.infer<typeof zTranscriptRedacted>;

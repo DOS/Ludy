@@ -13,6 +13,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import {
   NOTE_BODY_MAX,
   NOTE_LIST_VIEWS,
+  formatMeetingSummaryNote,
   type EnexImportResult,
   type Note,
   type NoteLinkTargetInput,
@@ -33,12 +34,14 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
+import { meetingsInstalled } from '../components/linked-meetings.tsx';
 import { NoteAttachments, useNoteAttachmentUploader } from '../components/note-attachments.tsx';
 import { NoteImportDialog } from '../components/note-import-dialog.tsx';
 import { NoteInspectorPane, NoteInspectorPaneEmpty } from '../components/note-inspector-pane.tsx';
 import { NotebooksSidebar, wikiComboboxAriaProps } from '../components/note-notebooks.tsx';
 import { NoteSlashMenu, NoteWikilinkMenu } from '../components/note-slash-menu.tsx';
 import { NewFromTemplateButton } from '../components/note-templates-history.tsx';
+import { NotesMeetingsHub } from '../components/notes-meetings-hub.tsx';
 import { NotesVyOrganizerPanel, NotesVyOrganizerTrigger } from '../components/notes-vy-organizer.tsx';
 import { VisibilityBadge, refreshNotes } from '../components/notes-panel.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError, Spinner } from '../components/ui.tsx';
@@ -61,6 +64,7 @@ import {
   type NoteSlashCommandItem,
 } from '../lib/note-editor-commands.ts';
 import { notesMarkdown, saveText } from '../lib/notes-export.ts';
+import { isMeetingNoteStale } from '../lib/notes-meeting-bridge.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
 import {
   NOTES_NAV_SELECT_EVENT,
@@ -312,12 +316,99 @@ function Editor({
 
   const openLinkedTodos = useQuery({
     ...orpc.notes.todos.list.queryOptions({ input: { view: 'open', limit: 200 } }),
-    enabled: canMakeTodo && preview,
+    enabled: canMakeTodo && (preview || Boolean(note.sourceMeetingId)),
   });
   const doneLinkedTodos = useQuery({
     ...orpc.notes.todos.list.queryOptions({ input: { view: 'done', limit: 200 } }),
     enabled: canMakeTodo && preview,
   });
+  const meetingsOn = meetingsInstalled();
+  const sourceMeetingQuery = useQuery({
+    ...orpc.meetings.get.queryOptions({ input: { meetingId: note.sourceMeetingId ?? '' } }),
+    enabled: Boolean(note.sourceMeetingId) && meetingsOn && !inTrash,
+    retry: false,
+    staleTime: 60_000,
+  });
+  const sourceMeetingResultsQuery = useQuery({
+    ...orpc.meetings.results.get.queryOptions({ input: { meetingId: note.sourceMeetingId ?? '' } }),
+    enabled: Boolean(note.sourceMeetingId) && note.sourceKind === 'summary' && meetingsOn && !inTrash,
+    retry: false,
+    staleTime: 60_000,
+  });
+  const sourceMeetingChaptersQuery = useQuery({
+    ...orpc.meetings.results.chaptersGet.queryOptions({ input: { meetingId: note.sourceMeetingId ?? '' } }),
+    enabled: Boolean(note.sourceMeetingId) && note.sourceKind === 'summary' && meetingsOn && !inTrash,
+    retry: false,
+    staleTime: 60_000,
+  });
+  const meetingTodoCount = useMemo(() => {
+    if (!note.sourceMeetingId) return 0;
+    return (openLinkedTodos.data ?? []).filter((item) => item.sourceMeetingId === note.sourceMeetingId).length;
+  }, [openLinkedTodos.data, note.sourceMeetingId]);
+  const expectedMeetingBodies = useMemo(() => {
+    if (
+      note.sourceKind !== 'summary' ||
+      !sourceMeetingQuery.data ||
+      !sourceMeetingResultsQuery.data ||
+      sourceMeetingChaptersQuery.isPending
+    ) {
+      return null;
+    }
+    const res = sourceMeetingResultsQuery.data;
+    const publishedChapters = (sourceMeetingChaptersQuery.data?.published ?? []).map((ch) => ({
+      title: ch.title,
+      startMs: typeof ch.startSeconds === 'number' ? ch.startSeconds * 1000 : null,
+    }));
+    const published =
+      res.published &&
+      (res.published.summary.trim() !== '' ||
+        res.published.decisions.some((d) => d.trim() !== '') ||
+        publishedChapters.length > 0)
+        ? res.published
+        : null;
+    if (!published) return null;
+    const eligibleItems = res.items
+      .filter((item) => item.stage === 'published')
+      .map((item) => ({
+        title: item.title,
+        dueOn: item.whenDate,
+        ownerName: item.who.trim() || null,
+      }));
+    const candidates: string[] = [];
+    for (const lang of ['vi', 'en'] as const) {
+      const withHeldAt = formatMeetingSummaryNote({
+        meetingTitle: sourceMeetingQuery.data.title,
+        summary: published.summary,
+        decisions: published.decisions,
+        heldAt: sourceMeetingQuery.data.startedAt ?? sourceMeetingQuery.data.createdAt,
+        actionItems: eligibleItems,
+        locale: lang,
+        ...(publishedChapters.length > 0 ? { chapters: publishedChapters } : {}),
+      });
+      const withoutHeldAt = formatMeetingSummaryNote({
+        meetingTitle: sourceMeetingQuery.data.title,
+        summary: published.summary,
+        decisions: published.decisions,
+        actionItems: eligibleItems,
+        locale: lang,
+        ...(publishedChapters.length > 0 ? { chapters: publishedChapters } : {}),
+      });
+      if (withHeldAt?.body) candidates.push(withHeldAt.body);
+      if (withoutHeldAt?.body) candidates.push(withoutHeldAt.body);
+    }
+    return candidates;
+  }, [
+    note.sourceKind,
+    sourceMeetingQuery.data,
+    sourceMeetingResultsQuery.data,
+    sourceMeetingChaptersQuery.data,
+    sourceMeetingChaptersQuery.isPending,
+  ]);
+  const meetingNoteStale = useMemo(() => {
+    if (!expectedMeetingBodies || expectedMeetingBodies.length === 0) return false;
+    const currentBody = editable ? values.body : note.body;
+    return expectedMeetingBodies.every((candidate) => isMeetingNoteStale(currentBody, candidate));
+  }, [expectedMeetingBodies, editable, values.body, note.body]);
   const linkedTodosByTitle = useMemo(() => {
     const map = new Map<string, { id: string; status: 'open' | 'done' }>();
     for (const item of openLinkedTodos.data ?? []) {
@@ -608,6 +699,14 @@ function Editor({
                     <Badge variant="outline" data-testid="note-editor-meeting-badge">
                       {t('meetingOrigin.badge')}
                     </Badge>
+                    {sourceMeetingQuery.data && (
+                      <span className="font-medium text-foreground" data-testid="note-meeting-meta">
+                        {sourceMeetingQuery.data.title}
+                        <span className="ml-1.5 font-normal text-subtle-foreground tabular-nums">
+                          ({f.date(sourceMeetingQuery.data.startedAt ?? sourceMeetingQuery.data.createdAt)})
+                        </span>
+                      </span>
+                    )}
                     <Link
                       to="/o/$slug/meetings/$id"
                       params={{ slug, id: note.sourceMeetingId }}
@@ -616,12 +715,29 @@ function Editor({
                     >
                       {t('meetingOrigin.openMeeting')}
                     </Link>
+                    {meetingTodoCount > 0 && (
+                      <Link
+                        to="/o/$slug/my-work"
+                        params={{ slug }}
+                        className="inline-flex min-h-11 items-center rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-0"
+                        data-testid="note-meeting-todos-pill"
+                      >
+                        <Badge variant="secondary" className="hover:bg-muted">
+                          {t('meetingOrigin.linkedTodos', { count: meetingTodoCount })}
+                        </Badge>
+                      </Link>
+                    )}
+                    {meetingNoteStale && (
+                      <Badge variant="warning" data-testid="note-meeting-stale-badge">
+                        {t('meetingOrigin.staleBadge')}
+                      </Badge>
+                    )}
                   </div>
                   {note.sourceKind === 'summary' && editable && !confirmMeetingRefresh && (
                     <Button
                       type="button"
                       size="sm"
-                      variant="outline"
+                      variant={meetingNoteStale ? 'default' : 'outline'}
                       disabled={blocked || refreshFromMeeting.isPending}
                       loading={refreshFromMeeting.isPending}
                       onClick={() => {
@@ -1145,7 +1261,10 @@ export function NotesPage() {
     return rows.filter((n) => matchesNotesBucket(n, bucket));
   }, [notes.data, bucket]);
   const open = useQuery({ ...orpc.notes.get.queryOptions({ input: { noteId: search.note ?? '' } }), enabled: Boolean(search.note) });
-  const mineLinkable = useQuery({ ...orpc.notes.list.queryOptions({ input: { view: 'mine' } }), enabled: Boolean(search.note) && role !== undefined });
+  const mineLinkable = useQuery({
+    ...orpc.notes.list.queryOptions({ input: { view: 'mine' } }),
+    enabled: (Boolean(search.note) || bucket === 'meetings') && role !== undefined,
+  });
   // Preview-only duplicate estimates capped at the notes.list schema max (200); the server import command checks all rows under lock.
   const importMineNotes = useQuery({
     ...orpc.notes.list.queryOptions({ input: { view: 'mine', limit: 200 } }),
@@ -1176,6 +1295,12 @@ export function NotesPage() {
     for (const item of sharedLinkable.data ?? []) if (!byId.has(item.id)) byId.set(item.id, item);
     return [...byId.values()];
   }, [mineLinkable.data, sharedLinkable.data]);
+  const hubExistingNotes = useMemo(() => {
+    const byId = new Map<string, NoteSummary>();
+    for (const item of all.data ?? []) byId.set(item.id, item);
+    for (const item of linkableNotes) if (!byId.has(item.id)) byId.set(item.id, item);
+    return [...byId.values()];
+  }, [all.data, linkableNotes]);
   const selectedNotebookObj = search.notebook && search.notebook !== 'unfiled' ? notebooksList.find((b) => b.id === search.notebook) : undefined;
   const today = todayLocalDate(browserTimeZone());
   const unfilteredMineNotes = view === 'mine' && !search.notebook && !search.stack ? all.data : undefined;
@@ -1515,6 +1640,14 @@ export function NotesPage() {
                   {t('dailyNote.todayButton')}
                 </Button>
               </div>
+            )}
+            {!search.q && bucket === 'meetings' && meetingsInstalled() && writer && (
+              <NotesMeetingsHub
+                slug={slug}
+                writer={writer}
+                existingNotes={hubExistingNotes}
+                onOpenNote={(noteId) => go({ list: 'mine', bucket: 'meetings', note: noteId })}
+              />
             )}
             <div className="mt-3">
               {notes.error && <LoadError error={notes.error} refetch={notes.refetch} isFetching={notes.isFetching} />}

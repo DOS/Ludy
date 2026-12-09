@@ -123,11 +123,21 @@ describe('meetings redaction contracts and definitions (#4001 Slice 2)', () => {
         cancelledVyRuns: 0,
         droppedTranslations: 1,
         droppedQueuedMails: 0,
+        droppedOwnNotes: 1,
         tasksKeepTitle: 0,
         taskIds: [],
         tasksOpenable: 0,
       }).success,
     ).toBe(true);
+    // The own-notes count is part of the answer (#7693): missing or negative is refused.
+    const full = { meetingId: UUID_A, redactedCount: 1, countsByKind: { email: 0, phone: 1, national_id: 0, tax_code: 0, bank_account: 0 }, droppedVyResults: 0, cancelledVyRuns: 0, droppedTranslations: 0, droppedQueuedMails: 0, droppedOwnNotes: 0, tasksKeepTitle: 0, taskIds: [], tasksOpenable: 0 };
+    expect(zTranscriptRedacted.safeParse(full).success).toBe(true);
+    const { droppedOwnNotes: _n, ...noNotes } = full;
+    expect(zTranscriptRedacted.safeParse(noNotes).success).toBe(false);
+    // The count of copies cleared in other modules and the count of hidden kept-title tasks are not part of the answer (#7693, #7725): a strict object refuses both.
+    expect(zTranscriptRedacted.safeParse({ ...full, clearedCopies: 2 }).success).toBe(false);
+    expect(zTranscriptRedacted.safeParse({ ...full, tasksKeepTitleHidden: 1 }).success).toBe(false);
+    expect(zTranscriptRedacted.safeParse({ ...full, droppedOwnNotes: -1 }).success).toBe(false);
   });
 
   it('registers redact_candidates, redact, and kernel.member_vy.subject_results.drop with strict user-only risk bounds', () => {
