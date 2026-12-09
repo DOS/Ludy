@@ -428,13 +428,24 @@ export const signInstallmentReplace = defineCommand({
   handler: async (ctx, input): Promise<SignInstallmentListResult> => {
     const env = await ctx.trx
       .selectFrom('ludy_sign.envelope')
-      .select(['id', 'status', 'source_kind', 'created_by'])
+      .select([
+        'id',
+        'status',
+        'source_kind',
+        'source_id',
+        'created_by',
+        'retained_org_visible',
+        'retained_reader_ids',
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.envelopeId)
       .forUpdate()
       .executeTakeFirst();
 
     if (!env || !canAccessEnvelopeRow(ctx, env)) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    if (!(await canAccessMeetingMinutesEnvelope(ctx, env))) {
       throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
     }
     if (env.source_kind === 'hr_contract' || env.source_kind === 'meeting_minutes') {
@@ -592,13 +603,24 @@ export const signInstallmentMarkPaid = defineCommand({
   handler: async (ctx, input): Promise<SignEnvelopeInstallmentRecordContract> => {
     const env = await ctx.trx
       .selectFrom('ludy_sign.envelope')
-      .select(['id', 'source_kind', 'created_by'])
+      .select([
+        'id',
+        'status',
+        'source_kind',
+        'source_id',
+        'created_by',
+        'retained_org_visible',
+        'retained_reader_ids',
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.envelopeId)
       .forUpdate()
       .executeTakeFirst();
 
     if (!env || !canAccessEnvelopeRow(ctx, env)) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    if (!(await canAccessMeetingMinutesEnvelope(ctx, env))) {
       throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
     }
     if (env.source_kind === 'hr_contract' || env.source_kind === 'meeting_minutes') {
@@ -679,13 +701,24 @@ export const signInstallmentWaive = defineCommand({
   handler: async (ctx, input): Promise<SignEnvelopeInstallmentRecordContract> => {
     const env = await ctx.trx
       .selectFrom('ludy_sign.envelope')
-      .select(['id', 'source_kind', 'created_by'])
+      .select([
+        'id',
+        'status',
+        'source_kind',
+        'source_id',
+        'created_by',
+        'retained_org_visible',
+        'retained_reader_ids',
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.envelopeId)
       .forUpdate()
       .executeTakeFirst();
 
     if (!env || !canAccessEnvelopeRow(ctx, env)) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    if (!(await canAccessMeetingMinutesEnvelope(ctx, env))) {
       throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
     }
     if (env.source_kind === 'hr_contract' || env.source_kind === 'meeting_minutes') {
