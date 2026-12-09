@@ -125,7 +125,7 @@ const sameSettings = (a: Record<string, unknown> | null | undefined, b: Record<s
 function HintPopover({ text, className }: { text: string; className?: string }) {
   const t = useTranslations('social');
   return (
-    <InfoPopover label={t('hintTrigger')} align="start" className={className}>
+    <InfoPopover label={t('hintTrigger')} align="start" {...(className ? { className } : {})}>
       {text}
     </InfoPopover>
   );
