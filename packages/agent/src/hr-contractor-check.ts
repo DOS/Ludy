@@ -26,6 +26,7 @@ import { findForbiddenLeaks, hasRecruitingAddress } from './recruiting-coworker.
 export const CONTRACTOR_CHECK_SUMMARY_MAX_CHARS = 800;
 export const CONTRACTOR_CHECK_HIGHLIGHT_MAX_CHARS = 240;
 export const CONTRACTOR_CHECK_MAX_HIGHLIGHTS = 5;
+export const CONTRACTOR_CHECK_PROMPT_LIMIT = 60;
 
 export type HrContractorCheckAiReason =
   | 'ok'
@@ -48,6 +49,8 @@ export interface HrContractorCheckCountsFact {
   monthlySplitWarningCount: number;
   totalApprovedOrPaidPayouts: number;
   draftPayoutCount: number;
+  totalMatchingContractors?: number | undefined;
+  truncated?: boolean | undefined;
 }
 
 export interface HrContractorCheckItemFact {
@@ -232,10 +235,15 @@ function buildContractorCheckPrompt(
     (item) =>
       `${item.alias} | residency=${item.residencyStatus} | status=${item.status} | missingTaxCode=${item.missingTaxCode} | missingNationalId=${item.missingNationalId} | active08Ck=${item.hasActive08Ck} | monthlySplitWarning=${item.hasMonthlySplitWarning} | payouts=${item.payoutCount} | drafts=${item.draftPayoutCount} | overThresholdNoExemption=${item.over2MTaxableWithoutExemptionCount} | nonResidentMissing20Pct=${item.nonResidentZeroPitCount} | erased=${item.erased}`,
   );
+  const promptWindowLine =
+    items.length > 0
+      ? `Prompt items shown: ${items.length} of ${c.totalContractors} (prioritized by compliance gaps; only cite C1..C${items.length}; do not invent C${items.length + 1}+)`
+      : `Prompt items shown: 0 of ${c.totalContractors} (no contractor rows in prompt).`;
   return [
     `Tax year: ${input.taxYear}`,
     `Date (VN): ${input.todayVn}`,
-    `Counts: total=${c.totalContractors}, active=${c.activeContractors}, resident=${c.residentCount}, nonResident=${c.nonResidentCount}, missingTaxCode=${c.missingTaxCodeCount}, missingNationalId=${c.missingNationalIdCount}, active08Ck=${c.active08CkCount}, overThresholdNoExemption=${c.over2MTaxableWithoutExemptionCount}, nonResidentMissing20Pct=${c.nonResidentZeroPitCount}, monthlySplitWarnings=${c.monthlySplitWarningCount}, approvedOrPaidPayouts=${c.totalApprovedOrPaidPayouts}, draftPayouts=${c.draftPayoutCount}`,
+    `Counts: total=${c.totalContractors}, totalMatching=${c.totalMatchingContractors ?? c.totalContractors}, truncated=${Boolean(c.truncated)}, active=${c.activeContractors}, resident=${c.residentCount}, nonResident=${c.nonResidentCount}, missingTaxCode=${c.missingTaxCodeCount}, missingNationalId=${c.missingNationalIdCount}, active08Ck=${c.active08CkCount}, overThresholdNoExemption=${c.over2MTaxableWithoutExemptionCount}, nonResidentMissing20Pct=${c.nonResidentZeroPitCount}, monthlySplitWarnings=${c.monthlySplitWarningCount}, approvedOrPaidPayouts=${c.totalApprovedOrPaidPayouts}, draftPayouts=${c.draftPayoutCount}`,
+    promptWindowLine,
     '[UNTRUSTED_CONTRACTOR_DATA]',
     ...(lines.length > 0 ? lines : ['none']),
     '[/UNTRUSTED_CONTRACTOR_DATA]',
@@ -256,7 +264,7 @@ function assertNoPromptPiiOrMoney(
   const sanitizedItems: HrContractorCheckItemFact[] = [];
   const rawTokens: string[] = [input.todayVn];
 
-  for (const item of input.contractors.slice(0, 60)) {
+  for (const item of input.contractors.slice(0, CONTRACTOR_CHECK_PROMPT_LIMIT)) {
     const rawAlias = String(item.alias ?? '');
     const rawResidency = String(item.residencyStatus ?? '');
     const rawStatus = String(item.status ?? '');
@@ -424,6 +432,8 @@ export async function summarizeContractorCompliance(
     String(c.monthlySplitWarningCount),
     String(c.totalApprovedOrPaidPayouts),
     String(c.draftPayoutCount),
+    String(c.totalMatchingContractors ?? c.totalContractors),
+    String(sanitizedItems.length),
     '05',
     '08',
     '10',

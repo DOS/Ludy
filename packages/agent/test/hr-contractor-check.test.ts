@@ -279,4 +279,74 @@ describe('HR Stage 16C Ly contractor PIT compliance check (hr.contractor_payout_
     const offOut = await summarizeContractorCompliance(SAMPLE_INPUT, { generate: null });
     expect(offOut.ai).toEqual({ ok: false, reason: 'off' });
   });
+
+  it('caps prompts at 60 items with explicit alias bounds and rejects hallucinated C61+ aliases when >60 contractors', async () => {
+    const contractors = Array.from({ length: 65 }, (_, i) => ({
+      alias: `C${i + 1}`,
+      residencyStatus: 'resident' as const,
+      status: 'active' as const,
+      missingTaxCode: i === 0,
+      missingNationalId: false,
+      hasActive08Ck: true,
+      hasMonthlySplitWarning: false,
+      payoutCount: 1,
+      draftPayoutCount: 0,
+      over2MTaxableWithoutExemptionCount: 0,
+      nonResidentZeroPitCount: 0,
+      erased: false,
+    }));
+    const largeInput: HrContractorCheckInput = {
+      language: 'en',
+      taxYear: 2026,
+      todayVn: '2026-12-09',
+      counts: {
+        ...SAMPLE_INPUT.counts,
+        totalContractors: 65,
+        activeContractors: 65,
+        residentCount: 65,
+        nonResidentCount: 0,
+        missingTaxCodeCount: 1,
+        missingNationalIdCount: 0,
+        active08CkCount: 65,
+        over2MTaxableWithoutExemptionCount: 0,
+        nonResidentZeroPitCount: 0,
+        monthlySplitWarningCount: 0,
+        totalApprovedOrPaidPayouts: 65,
+        draftPayoutCount: 0,
+        totalMatchingContractors: 65,
+        truncated: false,
+      },
+      contractors,
+    };
+
+    let capturedPrompt = '';
+    const ok = await summarizeContractorCompliance(largeInput, {
+      generate: async ({ prompt }) => {
+        capturedPrompt = prompt;
+        return {
+          output: {
+            summary: 'Tax year 2026 has 65 contractors; 60 prioritized items reviewed and C60 is valid.',
+            highlights: ['C1 missing personal tax code.'],
+          },
+          usage: { inputTokens: 50, outputTokens: 20 },
+        };
+      },
+    });
+    expect(ok.ai).toEqual({ ok: true, reason: 'ok' });
+    expect(capturedPrompt).toContain(
+      'Prompt items shown: 60 of 65 (prioritized by compliance gaps; only cite C1..C60; do not invent C61+)',
+    );
+    expect(capturedPrompt).toContain('C60 | residency=');
+    expect(capturedPrompt).not.toContain('C61 | residency=');
+
+    const hallucinatedAlias = await summarizeContractorCompliance(largeInput, {
+      generate: async () => ({
+        output: {
+          summary: 'C61 is missing tax code in 2026.',
+          highlights: [],
+        },
+      }),
+    });
+    expect(hallucinatedAlias.ai).toEqual({ ok: false, reason: 'refused' });
+  });
 });

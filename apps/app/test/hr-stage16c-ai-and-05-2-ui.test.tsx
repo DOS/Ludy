@@ -193,9 +193,18 @@ describe('HR Stage 16C 05-2/BK-QTT-TNCN & Ly contractor AI UI (#7408)', () => {
 
     const enHtml = renderWithLocale(
       'en',
-      <HrContractorsWorkspace initialAiOverride={SAMPLE_AI_RESULT} />,
+      <HrContractorsWorkspace
+        initialAiOverride={{
+          ...SAMPLE_AI_RESULT,
+          truncated: true,
+          promptTruncated: true,
+          counts: { ...SAMPLE_AI_RESULT.counts, totalMatchingContractors: 1200, truncated: true },
+        }}
+      />,
     ).replaceAll('&amp;', '&');
     expect(enHtml).toContain(en.hrPayroll.contractors.aiCheck.title);
     expect(enHtml).toContain(en.hrPayroll.contractors.aiCheck.advisoryNote);
+    expect(enHtml).toContain('hr-contractor-ai-truncated');
+    expect(enHtml).toContain('hr-contractor-ai-prompt-truncated');
   });
 });

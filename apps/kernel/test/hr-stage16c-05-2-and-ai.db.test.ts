@@ -405,6 +405,11 @@ suite('HR Stage 16C 05-2/BK-QTT-TNCN export & Ly contractor AI check (#7408 S16-
     expect(source.counts.over2MTaxableWithoutExemptionCount).toBe(0); // draft 4M payout is NOT flagged as a withholding gap
     expect(source.counts.nonResidentZeroPitCount).toBe(0);
     expect(source.counts.monthlySplitWarningCount).toBe(1); // C2's May split
+    expect(source.counts.totalMatchingContractors).toBe(3);
+    expect(source.counts.truncated).toBe(false);
+    // Flagged contractors are prioritized ahead of unflagged ones when assigning C1..Cn aliases.
+    expect(source.contractors[0]!.hasMonthlySplitWarning).toBe(true);
+    expect(source.contractors[2]!.displayName).toBe('Nguyễn Thị CTV Một');
     expect(source.forbiddenNames).toContain('Nguyễn Thị CTV Một');
     expect(source.forbiddenNames).toContain('3000000');
     expect(source.forbiddenNames).toContain('10000000');
@@ -477,5 +482,34 @@ suite('HR Stage 16C 05-2/BK-QTT-TNCN export & Ly contractor AI check (#7408 S16-
       expect(row.detail).not.toContain('3000000');
       expect(row.detail).toContain('totalContractors');
     }
+
+    // 5. Verify partial under-withholding checks for both resident >=2M (<10%) and non-resident (<20%)
+    // on secondEntity (keeps defaultEntity 05-2 assertions untouched), plus flagged-first sorting.
+    const c5NonResPartial = await o.exec<HrContractorWriteResult>(o.admin, 'hr.contractor.create', {
+      legalEntityId: secondEntity.id,
+      displayName: 'NonRes Partial PIT',
+      residencyStatus: 'non_resident',
+      nationalId: 'P11223344',
+    });
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor_payout (
+         org_id, legal_entity_id, contractor_id, payout_month, payout_date, description,
+         gross_amount, pit_rate, pit_amount, net_amount, exemption_commitment_id, split_payment_warning, status
+       ) VALUES
+       ($1, $2, $3, '2026-10', '2026-10-10', 'Khau tru thieu 10% cu tru', 5000000, 0.1, 100000, 4900000, NULL, false, 'paid'),
+       ($1, $2, $4, '2026-10', '2026-10-12', 'Khau tru thieu 20% khong cu tru', 10000000, 0.2, 500000, 9500000, NULL, false, 'approved')`,
+      [o.orgId, secondEntity.id, c4.contractorId, c5NonResPartial.contractorId],
+    );
+
+    const secondEntitySource = await ports.readSource({
+      taxYear: 2026,
+      legalEntityId: secondEntity.id,
+      language: 'vi',
+    });
+    expect(secondEntitySource.counts.totalContractors).toBe(2);
+    expect(secondEntitySource.counts.totalMatchingContractors).toBe(2);
+    expect(secondEntitySource.counts.truncated).toBe(false);
+    expect(secondEntitySource.counts.over2MTaxableWithoutExemptionCount).toBe(1); // c4 partial 100k on 5M
+    expect(secondEntitySource.counts.nonResidentZeroPitCount).toBe(1); // c5 partial 500k on 10M even though pit_rate=0.2
   });
 });

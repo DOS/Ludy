@@ -15,6 +15,7 @@ import { defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { MANAGERS, assertLegalEntityAllowed, legalEntityScopeSql, userOf, vietnamDay } from './employees.ts';
 
 const THRESHOLD_2M = money('2000000');
+const CONTRACTOR_FETCH_LIMIT = 1000;
 
 export interface HrContractorAiSource {
   taxYear: number;
@@ -65,11 +66,27 @@ export const contractorAiCheckSource = defineQuery({
       contractorQ = contractorQ.where('c.legal_entity_id', '=', input.legalEntityId);
     }
 
-    const contractorRows = await contractorQ
-      .orderBy('c.display_name', 'asc')
-      .orderBy('c.id', 'asc')
-      .limit(200)
-      .execute();
+    let countQ = ctx.trx
+      .selectFrom('ludy_hr.contractor as c')
+      .select(sql<string>`COUNT(*)::text`.as('cnt'))
+      .where('c.org_id', '=', ctx.orgId)
+      .where(legalEntityScopeSql('c.legal_entity_id'));
+    if (input.legalEntityId !== undefined) {
+      countQ = countQ.where('c.legal_entity_id', '=', input.legalEntityId);
+    }
+
+    const [countRow, contractorRows] = await Promise.all([
+      countQ.executeTakeFirst(),
+      contractorQ
+        .orderBy('c.display_name', 'asc')
+        .orderBy('c.id', 'asc')
+        .limit(CONTRACTOR_FETCH_LIMIT)
+        .execute(),
+    ]);
+    const totalMatchingContractors = Math.max(
+      contractorRows.length,
+      Number(countRow?.cnt ?? contractorRows.length),
+    );
     const contractorIds = contractorRows.map((c) => c.id);
 
     let payoutQ = ctx.trx
@@ -194,16 +211,17 @@ export const contractorAiCheckSource = defineQuery({
 
       const gross = money(p.gross_amount);
       const pit = money(p.pit_amount);
-      const pitRate = money(p.pit_rate);
 
       if (residency === 'non_resident') {
-        if (isSettled && gross.gt(0) && (pit.isZero() || pitRate.lt('0.2'))) {
+        const expectedPit = gross.times('0.2').toDecimalPlaces(0);
+        if (isSettled && gross.gt(0) && pit.lt(expectedPit)) {
           s.nonResidentZeroPitCount += 1;
         }
       } else {
         const hasValidCommitment =
           p.exemption_commitment_id !== null && activeCommitmentIds.has(p.exemption_commitment_id);
-        if (isSettled && gross.gte(THRESHOLD_2M) && pit.isZero() && !hasValidCommitment) {
+        const expectedPit = gross.times('0.1').toDecimalPlaces(0);
+        if (isSettled && gross.gte(THRESHOLD_2M) && !hasValidCommitment && pit.lt(expectedPit)) {
           s.over2MTaxableWithoutExemptionCount += 1;
         }
         if (gross.gt(0) && gross.lt(THRESHOLD_2M)) {
@@ -217,7 +235,6 @@ export const contractorAiCheckSource = defineQuery({
       statsByContractor.set(p.contractor_id, s);
     }
 
-    const items: HrContractorAiCheckItem[] = [];
     const counts: HrContractorAiCheckCounts = {
       totalContractors: contractorRows.length,
       activeContractors: 0,
@@ -231,9 +248,16 @@ export const contractorAiCheckSource = defineQuery({
       monthlySplitWarningCount: 0,
       totalApprovedOrPaidPayouts: 0,
       draftPayoutCount: 0,
+      totalMatchingContractors,
+      truncated: totalMatchingContractors > contractorRows.length,
     };
 
-    contractorRows.forEach((c, idx) => {
+    const rawItems: Array<{
+      priority: number;
+      item: Omit<HrContractorAiCheckItem, 'alias'>;
+    }> = [];
+
+    for (const c of contractorRows) {
       const erased = c.erased_at !== null;
       if (!erased) {
         addForbidden(c.display_name);
@@ -277,23 +301,37 @@ export const contractorAiCheckSource = defineQuery({
       counts.totalApprovedOrPaidPayouts += payoutCount;
       counts.draftPayoutCount += draftPayoutCount;
 
-      items.push({
-        alias: `C${idx + 1}`,
-        contractorId: c.id,
-        displayName: c.display_name,
-        residencyStatus,
-        status,
-        missingTaxCode,
-        missingNationalId,
-        hasActive08Ck,
-        hasMonthlySplitWarning,
-        payoutCount,
-        draftPayoutCount,
-        over2MTaxableWithoutExemptionCount,
-        nonResidentZeroPitCount,
-        erased,
+      const priority =
+        (over2MTaxableWithoutExemptionCount > 0 || nonResidentZeroPitCount > 0 ? 4 : 0) +
+        (hasMonthlySplitWarning ? 2 : 0) +
+        (missingTaxCode || missingNationalId ? 1 : 0);
+
+      rawItems.push({
+        priority,
+        item: {
+          contractorId: c.id,
+          displayName: c.display_name,
+          residencyStatus,
+          status,
+          missingTaxCode,
+          missingNationalId,
+          hasActive08Ck,
+          hasMonthlySplitWarning,
+          payoutCount,
+          draftPayoutCount,
+          over2MTaxableWithoutExemptionCount,
+          nonResidentZeroPitCount,
+          erased,
+        },
       });
-    });
+    }
+
+    // Prioritize flagged contractors before assigning C1..Cn so the 60-item prompt window never hides compliance gaps.
+    rawItems.sort((a, b) => b.priority - a.priority);
+    const items: HrContractorAiCheckItem[] = rawItems.map((entry, idx) => ({
+      alias: `C${idx + 1}`,
+      ...entry.item,
+    }));
 
     return {
       taxYear,

@@ -4,6 +4,7 @@
 import {
   AiBudgetExhaustedError,
   AiMeterMissingError,
+  CONTRACTOR_CHECK_PROMPT_LIMIT,
   PayrollPromptLeakError,
   buildDeterministicContractorCheck,
   withAiScope,
@@ -131,6 +132,12 @@ export async function checkHrContractorsWithLy(
       deterministicSummary: deterministic.summary,
       counts: source.counts,
       contractors: source.contractors,
+      truncated: Boolean(
+        source.counts.truncated ||
+          (source.counts.totalMatchingContractors ?? source.counts.totalContractors) >
+            source.counts.totalContractors,
+      ),
+      promptTruncated: promptItems.length > CONTRACTOR_CHECK_PROMPT_LIMIT,
     };
   };
 

@@ -149,6 +149,26 @@ export function HrContractorAiPanel({
             </div>
           )}
 
+          {(result.truncated ||
+            (result.counts.totalMatchingContractors ?? result.counts.totalContractors) >
+              result.counts.totalContractors) && (
+            <p className="text-xs text-muted-foreground" data-testid="hr-contractor-ai-truncated">
+              {t('truncatedNotice', {
+                shown: String(result.counts.totalContractors),
+                total: String(result.counts.totalMatchingContractors ?? result.counts.totalContractors),
+              })}
+            </p>
+          )}
+
+          {result.promptTruncated && (
+            <p className="text-xs text-muted-foreground" data-testid="hr-contractor-ai-prompt-truncated">
+              {t('promptTruncatedNotice', {
+                limit: '60',
+                shown: String(result.counts.totalContractors),
+              })}
+            </p>
+          )}
+
           <p className="text-xs text-muted-foreground" data-testid="hr-contractor-ai-advisory">
             {t('advisoryNote')}
           </p>

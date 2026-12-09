@@ -33,6 +33,8 @@ export const zHrContractorAiCheckCounts = z.strictObject({
   monthlySplitWarningCount: z.number().int().min(0),
   totalApprovedOrPaidPayouts: z.number().int().min(0),
   draftPayoutCount: z.number().int().min(0),
+  totalMatchingContractors: z.number().int().min(0).optional(),
+  truncated: z.boolean().optional(),
 });
 export type HrContractorAiCheckCounts = z.infer<typeof zHrContractorAiCheckCounts>;
 
@@ -63,6 +65,8 @@ export const zHrContractorAiCheckResult = z.strictObject({
   deterministicSummary: z.string(),
   counts: zHrContractorAiCheckCounts,
   contractors: z.array(zHrContractorAiCheckItem),
+  truncated: z.boolean().optional(),
+  promptTruncated: z.boolean().optional(),
 });
 export type HrContractorAiCheckResult = z.infer<typeof zHrContractorAiCheckResult>;
 
