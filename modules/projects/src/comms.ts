@@ -254,6 +254,7 @@ async function ensureDefaultChannel(
       name: PROJECT_COMMS_DEFAULT_CHANNEL_NAME,
       description: '',
       is_default: true,
+      archived_at: null,
       created_by: userId,
       created_at: ctx.now,
       updated_at: ctx.now,
@@ -689,6 +690,7 @@ export const projectCommsChannelCreate = defineCommand({
       'name',
       'description',
       'is_default',
+      'archived_at',
       'created_by',
       'created_at',
       'updated_at',
@@ -735,6 +737,7 @@ export const projectCommsChannelCreate = defineCommand({
           name: input.name,
           description: input.description ?? '',
           is_default: isDefault,
+          archived_at: null,
           created_by: me,
           created_at: ctx.now,
           updated_at: ctx.now,
@@ -827,6 +830,7 @@ export const projectCommsThreadCreate = defineCommand({
       'created_by',
       'last_message_at',
       'message_count',
+      'archived_at',
       'created_at',
       'updated_at',
     ]),
@@ -839,6 +843,8 @@ export const projectCommsThreadCreate = defineCommand({
       'mentions',
       'linked_task_id',
       'reactions',
+      'edited_at',
+      'deleted_at',
       'created_at',
       'updated_at',
     ]),
@@ -895,6 +901,7 @@ export const projectCommsThreadCreate = defineCommand({
         created_by: me,
         last_message_at: ctx.now,
         message_count: 1,
+        archived_at: null,
         created_at: ctx.now,
         updated_at: ctx.now,
       })
@@ -912,6 +919,8 @@ export const projectCommsThreadCreate = defineCommand({
         mentions: JSON.stringify(validMentions),
         linked_task_id: input.linkedTaskId ?? null,
         reactions: '{}',
+        edited_at: null,
+        deleted_at: null,
         created_at: ctx.now,
         updated_at: ctx.now,
       })
@@ -1016,6 +1025,8 @@ export const projectCommsMessageCreate = defineCommand({
       'mentions',
       'linked_task_id',
       'reactions',
+      'edited_at',
+      'deleted_at',
       'created_at',
       'updated_at',
     ]),
@@ -1093,6 +1104,8 @@ export const projectCommsMessageCreate = defineCommand({
         mentions: JSON.stringify(validMentions),
         linked_task_id: input.linkedTaskId ?? null,
         reactions: '{}',
+        edited_at: null,
+        deleted_at: null,
         created_at: ctx.now,
         updated_at: ctx.now,
       })
@@ -1102,7 +1115,7 @@ export const projectCommsMessageCreate = defineCommand({
     await ctx.trx
       .updateTable('ludy_projects.project_comms_thread')
       .set({
-        message_count: thread.message_count + 1,
+        message_count: sql<number>`message_count + 1`,
         last_message_at: ctx.now,
         updated_at: ctx.now,
       })

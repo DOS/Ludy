@@ -6353,6 +6353,69 @@ export interface ProjectsProjectColumnTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_projects.project_comms_channel */
+export interface ProjectsProjectCommsChannelTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  slug: string;
+  name: string;
+  description: Generated<string>;
+  is_default: Generated<boolean>;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_comms_message */
+export interface ProjectsProjectCommsMessageTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  thread_id: string;
+  author_user_id: string | null;
+  body: string;
+  mentions: ColumnType<unknown, string | undefined, string>;
+  linked_task_id: string | null;
+  reactions: ColumnType<unknown, string | undefined, string>;
+  edited_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  deleted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_comms_read */
+export interface ProjectsProjectCommsReadTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  thread_id: string;
+  user_id: string;
+  last_read_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  muted: Generated<boolean>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_comms_thread */
+export interface ProjectsProjectCommsThreadTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  channel_id: string;
+  title: string;
+  status: Generated<string>;
+  pinned: Generated<boolean>;
+  linked_task_id: string | null;
+  created_by: string | null;
+  last_message_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  message_count: Generated<number>;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.project_custom_field */
 export interface ProjectsProjectCustomFieldTable {
   org_id: string;
@@ -6505,69 +6568,6 @@ export interface ProjectsProjectMilestoneTable {
   status: Generated<string>;
   sort_key: string;
   created_by: string | null;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
-/** ludy_projects.project_comms_channel */
-export interface ProjectsProjectCommsChannelTable {
-  org_id: string;
-  id: Generated<string>;
-  project_id: string;
-  slug: string;
-  name: string;
-  description: Generated<string>;
-  is_default: Generated<boolean>;
-  archived_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
-  created_by: string | null;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
-/** ludy_projects.project_comms_message */
-export interface ProjectsProjectCommsMessageTable {
-  org_id: string;
-  id: Generated<string>;
-  project_id: string;
-  thread_id: string;
-  author_user_id: string | null;
-  body: string;
-  mentions: ColumnType<unknown, string | undefined, string>;
-  linked_task_id: string | null;
-  reactions: ColumnType<unknown, string | undefined, string>;
-  edited_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
-  deleted_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
-/** ludy_projects.project_comms_read */
-export interface ProjectsProjectCommsReadTable {
-  org_id: string;
-  id: Generated<string>;
-  project_id: string;
-  thread_id: string;
-  user_id: string;
-  last_read_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  muted: Generated<boolean>;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
-/** ludy_projects.project_comms_thread */
-export interface ProjectsProjectCommsThreadTable {
-  org_id: string;
-  id: Generated<string>;
-  project_id: string;
-  channel_id: string;
-  title: string;
-  status: Generated<string>;
-  pinned: Generated<boolean>;
-  linked_task_id: string | null;
-  created_by: string | null;
-  last_message_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  message_count: Generated<number>;
-  archived_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
