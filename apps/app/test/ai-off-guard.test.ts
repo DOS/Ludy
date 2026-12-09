@@ -98,6 +98,7 @@ const SIGN_TRIGGERS = [
   ['components/sign/envelope-approval-card.tsx', 'data-testid="sign-approval-vy-brief-btn"'],
   ['components/sign/vy-invite-composer.tsx', 'data-testid={triggerTestId}'],
   ['routes/sign-templates.tsx', 'data-testid="template-quote-vy-prefill-btn"'],
+  ['routes/sign-templates.tsx', 'data-testid="template-vy-suggest-fields-btn"'],
   ['routes/sign-templates.tsx', 'data-testid="sign-tpl-intake-check-btn"'],
   ['routes/sign-envelope-detail.tsx', 'data-testid="sign-envelope-intake-check-btn"'],
   ['components/sign/move-to-folder-dialog.tsx', 'data-testid="sign-folder-vy-suggest-btn"'],

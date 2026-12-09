@@ -294,6 +294,7 @@ async function requireConversationWriteAccess(ctx: CommandContext, kind: string,
 interface ConnectionRow {
   id: string;
   provider: string;
+  external_account_id: string;
   status: string;
   display_name: string;
   scopes: string[];
@@ -316,7 +317,7 @@ function normalizeYoutubeOrgDailyBudget(value?: number): number {
 async function youtubeQuotaRow(ctx: Pick<QueryContext, 'trx' | 'orgId'>, connectionId: string, lock = false) {
   const query = ctx.trx
     .selectFrom('ludy_kernel.channel_connection')
-    .select(['provider', 'status', 'scopes', 'comments_enabled', 'quota_reset_at', 'quota_poll_units', 'quota_reply_units', 'quota_blocked_until', 'history_next_at', 'history_idle_polls', 'history_synced_at'])
+    .select(['provider', 'external_account_id', 'status', 'scopes', 'comments_enabled', 'quota_reset_at', 'quota_poll_units', 'quota_reply_units', 'quota_blocked_until', 'history_next_at', 'history_idle_polls', 'history_synced_at'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', connectionId);
   // The two writers of the counters (a poll's record and an accepted reply's units) read the row under a lock, so two transactions on one connection
@@ -464,11 +465,20 @@ async function blockYoutubeQuota(ctx: CommandContext, connectionId: string, retr
 async function connectionOf(ctx: Pick<QueryContext, 'trx' | 'orgId'>, connectionId: string, lock = false): Promise<ConnectionRow | null> {
   let query = ctx.trx
     .selectFrom('ludy_kernel.channel_connection')
-    .select(['id', 'provider', 'status', 'display_name', 'scopes', 'updated_at'])
+    .select(['id', 'provider', 'external_account_id', 'status', 'display_name', 'scopes', 'updated_at'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', connectionId);
   if (lock) query = query.forKeyShare();
   return (await query.executeTakeFirst()) ?? null;
+}
+
+// Account scope for conversation_identity (#2340): isolates platform user ids (such as Meta PSIDs or Zalo OA user ids)
+// per external account so two accounts of the same provider in one org never share an identity or leak linked parties,
+// while reconnecting the same external account preserves existing contact links. Email identities stay org-wide ('').
+function conversationAccountScope(provider: string, connection?: { id: string; external_account_id: string | null } | null): string {
+  if (provider === EMAIL_PROVIDER || !connection) return '';
+  const ext = connection.external_account_id?.trim() ?? '';
+  return ext.length > 0 ? ext : connection.id;
 }
 
 // A provider's error code as stored on a message and a call row: only a code-shaped value (letters, digits and _ . : -, no space),
@@ -647,6 +657,7 @@ async function ingestEvents(
     ctx.audit({ connection_id: connectionId, ...out });
     return out;
   }
+  const accountScope = conversationAccountScope(connection.provider, connection);
   // A YouTube channel whose owner did not opt in to reading comments (#3134) has none stored.
   if (connection.provider === 'youtube') {
     const on = await ctx.trx.selectFrom('ludy_kernel.channel_connection').select('comments_enabled').where('org_id', '=', ctx.orgId).where('id', '=', connectionId).executeTakeFirst();
@@ -770,12 +781,14 @@ async function ingestEvents(
       ),
     ];
     if (preloadContactIds.length > 0) {
+      const tombstoneScopes = accountScope === '' ? [''] : [accountScope, ''];
       const erasedContacts = await sql<{ u: string }>`
         SELECT DISTINCT t.u
         FROM pg_catalog.unnest(${preloadContactIds}::text[]) AS t(u)
         JOIN ludy_kernel.conversation_identity i
           ON i.org_id = ${ctx.orgId}::uuid
          AND i.provider = ${connection.provider}
+         AND i.account_scope = ANY(${tombstoneScopes}::text[])
          AND i.external_user_id IN (t.u, 'erased:' || ludy_kernel.conversation_identity_hash(${connection.provider}, t.u))
         WHERE i.erased_at IS NOT NULL`.execute(ctx.trx);
       for (const r of erasedContacts.rows) erasedPreloadContacts.add(r.u);
@@ -1181,7 +1194,7 @@ async function ingestEvents(
       continue;
     }
     if (needLockSet.has(eventIdx)) mutatingMsgIdsSeen.add(event.messageId);
-    const result = await ingestEvent(ctx, connectionId, connection.provider, event.replyWindowHours ?? rules.windowHours, event, reserved, awayCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch);
+    const result = await ingestEvent(ctx, connectionId, connection.provider, accountScope, event.replyWindowHours ?? rules.windowHours, event, reserved, awayCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch);
     if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
     else out[result]++;
   }
@@ -1208,7 +1221,7 @@ async function ingestEvents(
       for (const entry of entries) {
         if (updatedIds.has(entry.id)) continue;
         out.duplicates--;
-        const result = await ingestEvent(ctx, connectionId, connection.provider, entry.event.replyWindowHours ?? rules.windowHours, entry.event, reserved, awayCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch);
+        const result = await ingestEvent(ctx, connectionId, connection.provider, accountScope, entry.event.replyWindowHours ?? rules.windowHours, entry.event, reserved, awayCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch);
         if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
         else out[result]++;
       }
@@ -1386,6 +1399,7 @@ async function addAttachments(ctx: CommandContext, messageId: string, connection
 }
 
 // Acquires customer advisory locks in deterministic lexicographical order in a single round-trip so batch ingest and erasure never deadlock.
+// Scoped to (orgId, provider, key) without account_scope so erasing a legacy unscoped ('') identity still serializes with scoped ingests.
 async function lockCustomerKeys(ctx: CommandContext, provider: string, keys: readonly string[]): Promise<void> {
   const sorted = [...new Set(keys)].sort();
   if (sorted.length === 0) return;
@@ -2044,6 +2058,7 @@ async function ingestEvent(
   ctx: CommandContext,
   connectionId: string,
   provider: string,
+  accountScope: string,
   windowHours: number | null,
   original: ConversationEvent,
   reserved: MailImageSlot[],
@@ -2130,11 +2145,14 @@ async function ingestEvent(
       if (authorExtId) checkKeys.push(authorExtId);
       // Check both the incoming contact id and the stored author's external_user_id / k1 tombstone (covers platform edits that omit from.id
       // and late edits whose webhook delivery time is after erased_at even though m.sent_at preceded erasure) at full timestamptz precision.
+      // Include legacy unscoped ('') tombstones created before account_scope rollout so pre-migration erasures still block replays.
+      const tombstoneScopes = accountScope === '' ? [''] : [accountScope, ''];
       const blocked = await ctx.trx
         .selectFrom('ludy_kernel.conversation_identity')
         .select('id')
         .where('org_id', '=', ctx.orgId)
         .where('provider', '=', provider)
+        .where('account_scope', 'in', tombstoneScopes)
         .where('external_user_id', 'in', [...new Set(checkKeys)])
         .where('erased_at', 'is not', null)
         .where(sql<boolean>`(${normalizedAt}::timestamptz <= erased_at OR ${existing.sent_at_iso}::timestamptz <= erased_at)`)
@@ -2205,12 +2223,15 @@ async function ingestEvent(
   if (original.kind === 'email') event = { ...original, threadId: await emailThreadId(ctx, connectionId, original) };
   else event = { ...original, threadId: await nestedThreadId(ctx, connectionId, provider, original) };
   // A customer erased at the org's request: nothing of theirs dated at or before the erasure comes back (a replayed body, a redelivery,
-  // a removal notice). Compare directly in PostgreSQL timestamptz via conversation_identity_external_uq to preserve sub-millisecond precision.
+  // a removal notice). Compare directly in PostgreSQL timestamptz via conversation_identity_external_scope_uq to preserve sub-millisecond precision.
+  // Include legacy unscoped ('') tombstones created before account_scope rollout so pre-migration erasures still block replays.
+  const tombstoneScopes = accountScope === '' ? [''] : [accountScope, ''];
   const tomb = await ctx.trx
     .selectFrom('ludy_kernel.conversation_identity')
     .select('id')
     .where('org_id', '=', ctx.orgId)
     .where('provider', '=', provider)
+    .where('account_scope', 'in', tombstoneScopes)
     .where('external_user_id', 'in', [tombstoneKey, event.contact.id])
     .where('erased_at', 'is not', null)
     .where(sql<boolean>`${normalizedAt}::timestamptz <= erased_at`)
@@ -2245,8 +2266,8 @@ async function ingestEvent(
         .executeTakeFirst()) as ConversationRow | undefined;
     const who = await ctx.trx
       .insertInto('ludy_kernel.conversation_identity')
-      .values({ org_id: ctx.orgId, provider, external_user_id: event.contact.id, display_name: event.contact.name ?? null, created_at: ctx.now, updated_at: ctx.now })
-      .onConflict((oc) => oc.columns(['org_id', 'provider', 'external_user_id']).doUpdateSet({ updated_at: ctx.now }))
+      .values({ org_id: ctx.orgId, provider, account_scope: accountScope, external_user_id: event.contact.id, display_name: event.contact.name ?? null, created_at: ctx.now, updated_at: ctx.now })
+      .onConflict((oc) => oc.columns(['org_id', 'provider', 'account_scope', 'external_user_id']).doUpdateSet({ updated_at: ctx.now }))
       .returning(['id'])
       .executeTakeFirstOrThrow();
     let thread = await findThread();
@@ -2300,9 +2321,9 @@ async function ingestEvent(
 
   const identity = await ctx.trx
     .insertInto('ludy_kernel.conversation_identity')
-    .values({ org_id: ctx.orgId, provider, external_user_id: event.contact.id, display_name: event.contact.name ?? null, created_at: ctx.now, updated_at: ctx.now })
+    .values({ org_id: ctx.orgId, provider, account_scope: accountScope, external_user_id: event.contact.id, display_name: event.contact.name ?? null, created_at: ctx.now, updated_at: ctx.now })
     .onConflict((oc) =>
-      oc.columns(['org_id', 'provider', 'external_user_id']).doUpdateSet({
+      oc.columns(['org_id', 'provider', 'account_scope', 'external_user_id']).doUpdateSet({
         // A name an unverified sender wrote does not replace the one the customer's verified mail gave: the name belongs to the address, which the sender may be forging.
         // An existing row that still carries erased_at must also keep display_name intact for the tombstone guard.
         display_name:
@@ -3560,18 +3581,20 @@ export const conversationReplyRecord = defineCommand({
               .executeTakeFirst()
           : undefined;
         // Acquire locks in the same order as ingestEvent (conversation_identity -> conversation -> conversation_message).
+        const accountScope = conversationAccountScope(ownChannel.provider, { id: own.channel_connection_id, external_account_id: ownChannel.external_account_id });
         psidIdentity = await ctx.trx
           .insertInto('ludy_kernel.conversation_identity')
           .values({
             org_id: ctx.orgId,
             provider: ownChannel.provider,
+            account_scope: accountScope,
             external_user_id: input.result.recipientId,
             display_name: oldIdentity?.display_name ?? null,
             created_at: ctx.now,
             updated_at: ctx.now,
           })
           .onConflict((oc) =>
-            oc.columns(['org_id', 'provider', 'external_user_id']).doUpdateSet({
+            oc.columns(['org_id', 'provider', 'account_scope', 'external_user_id']).doUpdateSet({
               display_name: sql<string | null>`CASE WHEN ludy_kernel.conversation_identity.erased_at IS NOT NULL THEN ludy_kernel.conversation_identity.display_name ELSE COALESCE(ludy_kernel.conversation_identity.display_name, excluded.display_name) END`,
               updated_at: ctx.now,
             }),
@@ -5396,7 +5419,7 @@ export const conversationEraseContact = defineCommand({
     const subjectRowPeek = subjectPeek
       ? await ctx.trx
           .selectFrom('ludy_kernel.conversation_identity')
-          .select(['id', 'provider', 'external_user_id'])
+          .select(['id', 'provider', 'account_scope', 'external_user_id'])
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', subjectPeek)
           .executeTakeFirst()
@@ -5446,6 +5469,7 @@ export const conversationEraseContact = defineCommand({
           .select('id')
           .where('org_id', '=', ctx.orgId)
           .where('provider', '=', subjectRowPeek.provider)
+          .where('account_scope', '=', subjectRowPeek.account_scope)
           .where('external_user_id', '=', tombstoneKey)
           .executeTakeFirst();
         if (k1Peek) identityLockIds.push(k1Peek.id);
@@ -5453,7 +5477,7 @@ export const conversationEraseContact = defineCommand({
       await lockCustomerKeys(ctx, subjectRowPeek.provider, lockKeys);
     }
     if (identityLockIds.length > 0) await lockIdentityIds(ctx, identityLockIds);
-    // Lock matching identity rows via primary key or conversation_identity_external_uq (O(1)) before locking any conversation rows.
+    // Lock matching identity rows via primary key or conversation_identity_external_scope_uq (O(1)) before locking any conversation rows.
     const lockedIdentities =
       subjectRowPeek && tombstoneKey
         ? isPeekK1
@@ -5470,6 +5494,7 @@ export const conversationEraseContact = defineCommand({
               .select(['id', 'external_user_id'])
               .where('org_id', '=', ctx.orgId)
               .where('provider', '=', subjectRowPeek.provider)
+              .where('account_scope', '=', subjectRowPeek.account_scope)
               .where('external_user_id', 'in', [tombstoneKey, subjectRowPeek.external_user_id])
               .orderBy('id')
               .forUpdate()
@@ -6670,13 +6695,24 @@ export const conversationProfileBegin = defineCommand({
     requireSystem(ctx);
     const identity = await ctx.trx
       .selectFrom('ludy_kernel.conversation_identity')
-      .select(['provider', 'external_user_id', 'display_name', 'erased_at'])
+      .select(['provider', 'account_scope', 'external_user_id', 'display_name', 'erased_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.identityId)
       .executeTakeFirst();
     const connection = await connectionOf(ctx, input.connectionId);
     // A customer erased, already named or with no live connection is not asked about.
-    if (!identity || identity.erased_at || TOMBSTONE_KEY_RE.test(identity.external_user_id) || identity.display_name || !connection || connection.status !== 'active' || connection.provider !== identity.provider) return { action: 'none' };
+    if (
+      !identity ||
+      identity.erased_at ||
+      TOMBSTONE_KEY_RE.test(identity.external_user_id) ||
+      identity.display_name ||
+      !connection ||
+      connection.status !== 'active' ||
+      connection.provider !== identity.provider ||
+      (identity.account_scope !== '' && identity.account_scope !== conversationAccountScope(connection.provider, connection))
+    ) {
+      return { action: 'none' };
+    }
     return { action: 'call', provider: identity.provider, contactId: identity.external_user_id };
   },
 });

@@ -958,9 +958,22 @@ export function SignCeremonyPage() {
           const next = { ...prev };
           for (const field of view.fields) {
             if (field.fieldType === 'date' && !next[field.id]?.valueText) {
-              next[field.id] = { ...next[field.id], valueText: todayStr };
-            } else if (field.fieldType === 'text' && field.valueText && !next[field.id]?.valueText) {
+              next[field.id] = { ...next[field.id], valueText: field.valueText || todayStr };
+            } else if (
+              (field.fieldType === 'text' ||
+                field.fieldType === 'number' ||
+                field.fieldType === 'dropdown' ||
+                field.fieldType === 'radio') &&
+              field.valueText &&
+              !next[field.id]?.valueText
+            ) {
               next[field.id] = { ...next[field.id], valueText: field.valueText };
+            } else if (
+              field.fieldType === 'checkbox' &&
+              typeof field.valueChecked === 'boolean' &&
+              next[field.id]?.valueChecked === undefined
+            ) {
+              next[field.id] = { ...next[field.id], valueChecked: field.valueChecked };
             } else if (field.fieldType === 'attachment' && field.attachment && !next[field.id]?.attachment) {
               next[field.id] = { ...next[field.id], attachment: field.attachment };
             }

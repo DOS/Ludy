@@ -227,6 +227,8 @@ describe('meetings commands and queries construction', () => {
       'meetings.import.transcript_file',
       'meetings.transcript.attach_file',
       'meetings.sample.dismiss',
+      'meetings.transcript_extract.request',
+      'meetings.transcript_extract.complete',
     ]);
 
     expect(meetingMediaRecord.name).toBe('meetings.media.record');
@@ -377,6 +379,8 @@ describe('meetings commands and queries construction', () => {
       'meetings.speaking_style.get',
       'meetings.sample.status',
       'meetings.portal_update.source',
+      'meetings.transcript_extract.authorize',
+      'meetings.transcript_extract.status',
     ]);
 
     expect(meetingList.name).toBe('meetings.meeting.list');

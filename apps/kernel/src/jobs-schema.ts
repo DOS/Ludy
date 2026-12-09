@@ -113,6 +113,8 @@ export const QUEUES = {
   meetingChatSweep: 'kernel-meeting-chat-sweep',
   meetingsTranscribe: 'meetings-transcribe',
   meetingsLiveNotes: 'meetings-live-notes',
+  // Created by the transcript extract queue migration (20270514010000): the worker-side crove-extract read of a .docx transcript a member uploaded (#7688, gate T12).
+  meetingsTranscriptExtract: 'meetings-transcript-extract',
   // Created by the bank feed sync migration (20261108100000): a bank feed connection's sync (ADR-0039, #2044).
   bankFeedSync: 'finance-bank-feed-sync',
   // Created by the e-invoice job migration (crove_finance_einvoice_job): one draft's issue, status question or evidence step (#2502).
@@ -294,6 +296,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // The speech to text endpoint (packages/agent transcribeChunks), the only place the recorder's audio leaves the deployment.
   [QUEUES.meetingsTranscribe]: ['provider:ai'],
   [QUEUES.meetingsLiveNotes]: ['provider:ai'],
+  // The transcript file read talks only to the internal crove-extract sandbox and the shared BlobStore (#7688), never to an external origin.
+  [QUEUES.meetingsTranscriptExtract]: 'none',
   // The bank feed adapters: the offline sandbox (channels.bankFeeds) reaches nothing, a real adapter (channels.bankFeedHosted, Tingee #2045) the hosts it declares, each through its own host-bound
   // fetch. What a sync pulls goes through the ordinary bank line path (finance.bank_feed.record_pull), which a person matches and approves.
   [QUEUES.bankFeedSync]: ['provider:bank_feed'],

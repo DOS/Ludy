@@ -139,6 +139,7 @@ describe('MeetingTranscript', () => {
     expect(html).not.toContain('Correct the line');
   });
 
+  // It renders 5000 lines four times (en and vi, platform lines and Ludy's own): 2 to 5 seconds on CI, so the default 5 second timeout fails under load (#7711).
   it('says in words, with the platform\'s name, that imported lines are the platform\'s and not Ludy\'s, and when there are as many as a draft holds that the rest may be missing (C2, #3174; #3922)', () => {
     for (const locale of ['en', 'vi'] as const) {
       const messages = locale === 'en' ? en : viMessages;
@@ -154,7 +155,7 @@ describe('MeetingTranscript', () => {
       expect(own, locale).not.toContain('data-testid="transcript-platform"');
       expect(own, locale).not.toContain('data-testid="transcript-cut"');
     }
-  });
+  }, 30_000);
 
   it('says in words that the platform\'s transcript was cut when the meeting says so, to any reader and with fewer lines than a draft holds (#3922)', () => {
     for (const locale of ['en', 'vi'] as const) {
