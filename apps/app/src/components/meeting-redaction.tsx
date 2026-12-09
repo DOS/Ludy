@@ -365,7 +365,6 @@ export function RedactionNudge({
                 </ul>
               )}
               {lastRedacted.tasksOpenable > lastRedacted.taskIds.length && <p data-testid="redaction-tasks-more">{t('doneTasksMore', { count: lastRedacted.tasksOpenable - lastRedacted.taskIds.length })}</p>}
-              {lastRedacted.tasksKeepTitle > lastRedacted.tasksOpenable && <p data-testid="redaction-tasks-hidden">{t('doneTasksHidden', { count: lastRedacted.tasksKeepTitle - lastRedacted.tasksOpenable })}</p>}
               <p className="text-muted-foreground" data-testid="redaction-export-note">{t('doneExport')}</p>
             </div>
           </Notice>

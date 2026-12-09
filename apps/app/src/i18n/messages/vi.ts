@@ -11454,7 +11454,6 @@ export const vi = {
       doneTasks: '{count, plural, other {# việc}} đã tạo từ các việc vừa ẩn vẫn giữ tiêu đề như cũ: hãy sửa trong chính việc đó.',
       doneTaskLink: 'Mở việc {n} (mở trong thẻ mới)',
       doneTasksMore: 'và {count, plural, other {# việc nữa}} bạn mở được: hãy tìm trong danh sách việc của bạn.',
-      doneTasksHidden: '{count, plural, other {# việc nữa}} không hiện ở đây vì bạn không mở được: hãy nhờ người xem được sửa tiêu đề.',
       doneExport: 'Nếu tổ chức đã tạo bản xuất dữ liệu, bản xuất đó vẫn giữ nội dung đã công bố của cuộc họp trước khi ẩn, cho đến khi hết hạn (35 đến 90 ngày sau lần xuất).',
       dialogTitle: 'Rà soát thông tin cần ẩn trong bản nháp',
       dialogDesc: 'Chọn từng mục muốn thay bằng nhãn cố định trước khi chia sẻ cho người dự họp. Không có gì thay đổi khi bạn chưa bấm xác nhận.',

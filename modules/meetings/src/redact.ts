@@ -1131,12 +1131,13 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
           .map(([itemId]) => (itemMap.get(itemId) as LockedActionItem).task_id as string),
       ),
     ];
-    const tasksKeepTitle = keepTaskIds.length;
-    // The recorder is told which of those tasks to open and edit (#6090): read under their own row security, so a task they may not see (a private project they are not part of, another legal entity) is a number
-    // and nothing more. Ids only, never a title (it holds the redacted value), and at most REDACTION_TASK_LINKS_MAX.
-    // At most one task per item of the meeting (ITEMS_PER_MEETING_MAX), so every visible id is read and counted: the screen can word the ones past the list as "more you can open" and not as "cannot open".
+    // The recorder is told only about the tasks they may open under their own row security (#6090, #7725): a task of a private project they are not part of, another legal entity, or a foreign org is
+    // excluded from both the link list and the answer count (matching #7693 so the answer never discloses that hidden tasks exist). The hidden count goes to the audit row alone (`tasksKeepTitleHidden`).
+    // Ids only, never a title (it holds the redacted value), and at most REDACTION_TASK_LINKS_MAX.
     const visibleTaskIds =
       keepTaskIds.length === 0 ? [] : (await ctx.trx.selectFrom('ludy_kernel.task').select('id').where('org_id', '=', ctx.orgId).where('id', 'in', keepTaskIds).orderBy('id').execute()).map((t) => t.id);
+    const tasksKeepTitle = visibleTaskIds.length;
+    const tasksKeepTitleHidden = keepTaskIds.length - visibleTaskIds.length;
     const targetIds = [...new Set(input.items.map((i) => i.targetId))].sort();
 
     // Audit records target IDs and counts only; never raw text or hidden values.
@@ -1160,6 +1161,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       mailPayloads,
       droppedQueuedMails,
       tasksKeepTitle,
+      tasksKeepTitleHidden,
     });
 
     const countsByKind: RedactionCountsByKind = {
