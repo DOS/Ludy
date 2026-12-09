@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SignPricingTableConfig } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viCatalog } from '../src/i18n/messages/vi.ts';
+import { catalog } from '../src/i18n/runtime.ts';
 import { CeremonyPricingTableField } from '../src/components/sign/ceremony-pricing-table-field.tsx';
 import { PricingTableConfigEditor } from '../src/components/sign/pricing-table-config-editor.tsx';
 
@@ -36,7 +37,7 @@ describe('eSign Slice 19 pricing table UI SSR (#7723)', () => {
 
   it('renders sender PricingTableConfigEditor with packages, add-ons, and VAT presets', () => {
     const html = renderToStaticMarkup(
-      <IntlProvider locale="vi" messages={viCatalog}>
+      <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
         <PricingTableConfigEditor value={SAMPLE_CONFIG} onChange={() => undefined} />
       </IntlProvider>,
     );
@@ -50,7 +51,7 @@ describe('eSign Slice 19 pricing table UI SSR (#7723)', () => {
   it('renders signer CeremonyPricingTableField with live Decimal Subtotal, VAT, Grand Total, and VietQR deposit preview', () => {
     const selectionJson = JSON.stringify({ packageId: 'pro', addons: { seo: 2 } });
     const html = renderToStaticMarkup(
-      <IntlProvider locale="en" messages={en}>
+      <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
         <CeremonyPricingTableField
           fieldId="field-pt-1"
           label="Service Package"
