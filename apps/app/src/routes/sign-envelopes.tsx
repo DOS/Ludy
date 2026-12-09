@@ -83,6 +83,7 @@ import {
 import type { SignEnvelopeStatus, SignRoutingMode } from '../lib/sign-fields.ts';
 import type { SignFollowupRelationshipKind } from '../lib/sign-api.ts';
 import { buildInPersonSigningUrl, buildSigningUrl, copyTextToClipboard } from '../lib/sign-hash.ts';
+import { buildSignZaloRemindDraft, isConfidentialSignSourceKind } from '../lib/sign-zalo-handoff.ts';
 import { toast } from '../lib/toast.ts';
 import { DataTable, Empty, ErrorText, PageHeader, PeekSheet, TableSkeleton } from '../components/ui.tsx';
 
@@ -718,16 +719,28 @@ function syncWorkspaceFiltersToUrl(filters: {
   }
 }
 
-function recipientAvatarToneClass(status: SignEnvelopeRecipientSummary['status']): string {
+export function recipientAvatarToneClass(status: SignEnvelopeRecipientSummary['status']): string {
   if (status === 'signed') return 'bg-success/15 text-success';
+  if (status === 'viewed') return 'bg-primary/15 text-primary ring-1 ring-primary/40';
   if (status === 'declined' || status === 'voided' || status === 'expired') {
     return 'bg-destructive/15 text-destructive';
   }
   return 'bg-muted text-foreground';
 }
 
+export function formatRecipientAvatarTitle(
+  recipient: Pick<SignEnvelopeRecipientSummary, 'displayName' | 'viewedAt'>,
+  formatViewedTooltip?: (viewedAt: string) => string,
+): string {
+  if (recipient.viewedAt && formatViewedTooltip) {
+    return `${recipient.displayName} · ${formatViewedTooltip(recipient.viewedAt)}`;
+  }
+  return recipient.displayName;
+}
+
 function renderRecipientInitialsCell(
   item: Pick<SignEnvelopeSummary, 'recipients' | 'signerSummary'>,
+  formatViewedTooltip?: (viewedAt: string) => string,
 ) {
   const recipients = item.recipients ?? [];
   if (recipients.length === 0 && item.signerSummary.total === 0) {
@@ -735,7 +748,7 @@ function renderRecipientInitialsCell(
   }
   const visible = recipients.slice(0, 3);
   const overflow = Math.max(0, recipients.length - visible.length);
-  const fullLabel = recipients.map((r) => r.displayName).join(', ');
+  const fullLabel = recipients.map((r) => formatRecipientAvatarTitle(r, formatViewedTooltip)).join(', ');
   return (
     <div
       className="flex items-center gap-2"
@@ -747,13 +760,21 @@ function renderRecipientInitialsCell(
           {visible.map((r, idx) => (
             <span
               key={`${r.displayName}-${idx}`}
-              title={r.displayName}
+              title={formatRecipientAvatarTitle(r, formatViewedTooltip)}
+              data-status={r.status}
               className={cn(
-                'inline-flex size-7 items-center justify-center rounded-full border-2 border-card text-[11px] font-medium',
+                'relative inline-flex size-7 items-center justify-center rounded-full border-2 border-card text-[11px] font-medium',
                 recipientAvatarToneClass(r.status),
               )}
             >
               {r.initials}
+              {r.status === 'viewed' ? (
+                <span
+                  className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-primary ring-1 ring-card"
+                  aria-hidden="true"
+                  data-testid="sign-recipient-viewed-dot"
+                />
+              ) : null}
             </span>
           ))}
           {overflow > 0 ? (
@@ -2001,7 +2022,10 @@ export function SignEnvelopesPage() {
     defaultCurrency?: string | null | undefined;
   } | null>(null);
   const [sharedLinkDialog, setSharedLinkDialog] = useState<{ title: string; url: string } | null>(null);
-  const [pendingRowAction, setPendingRowAction] = useState<{ id: string; kind: 'zalo' | 'remind' | 'sealed' } | null>(null);
+  const [pendingRowAction, setPendingRowAction] = useState<{
+    id: string;
+    kind: 'zalo' | 'zaloRemind' | 'remind' | 'sealed' | 'duplicate';
+  } | null>(null);
   const [inPersonModal, setInPersonModal] = useState<{
     envelopeId: string;
     envelopeTitle: string;
@@ -2359,6 +2383,76 @@ export function SignEnvelopesPage() {
     } finally {
       if (rowActionReqRef.current === reqId) {
         setPendingRowAction((prev) => (prev?.id === item.id && prev.kind === 'zalo' ? null : prev));
+      }
+    }
+  };
+
+  const handleCopyZaloReminder = async (item: SignEnvelopeSummary) => {
+    if (!canManageEnvelope(item) || isConfidentialSignSourceKind(item.sourceKind)) return;
+    const reqId = rowActionReqRef.current + 1;
+    rowActionReqRef.current = reqId;
+    setPendingRowAction({ id: item.id, kind: 'zaloRemind' });
+    try {
+      const detail = await signApi.getEnvelope(item.id);
+      if (rowActionReqRef.current !== reqId) return;
+      const activeSigners = getDueSigners(detail.signers);
+      const dueSigner =
+        activeSigners.find((s) => s.deliveryMode === 'link') ?? activeSigners[0];
+      if (!dueSigner) {
+        toast(t('actions.noActiveSignerToast'));
+        return;
+      }
+      const minted = await signApi.createSignerLink(item.id, dueSigner.id);
+      if (rowActionReqRef.current !== reqId) return;
+      const url = buildSigningUrl(minted.token);
+      const draft = buildSignZaloRemindDraft({
+        envelopeTitle: item.title,
+        signerName: dueSigner.name,
+        signingUrl: url,
+        requireEmailOtp: dueSigner.requireEmailOtp,
+        expiresAtText: item.expiresAt ? f.dateTime(item.expiresAt) : null,
+        autoReminderCount: dueSigner.autoReminderCount,
+        reminderMaxCount: detail.envelope.reminderMaxCount,
+        locale: locale === 'en' ? 'en' : 'vi',
+      });
+      const textToCopy = draft.text || url;
+      const copied = await copyTextToClipboard(textToCopy);
+      if (copied && rowActionReqRef.current === reqId) {
+        toast(t('actions.zaloReminderCopiedToast'));
+      } else if (rowActionReqRef.current === reqId) {
+        setInPersonModal(null);
+        setSharedLinkDialog({ title: item.title, url });
+      }
+    } catch (error) {
+      if (rowActionReqRef.current === reqId) toast(errorMessage(error), 'error');
+    } finally {
+      if (rowActionReqRef.current === reqId) {
+        setPendingRowAction((prev) => (prev?.id === item.id && prev.kind === 'zaloRemind' ? null : prev));
+      }
+    }
+  };
+
+  const handleDuplicateEnvelope = async (item: SignEnvelopeSummary) => {
+    if (!canWriteSign || isConfidentialSignSourceKind(item.sourceKind)) return;
+    const reqId = rowActionReqRef.current + 1;
+    rowActionReqRef.current = reqId;
+    setPendingRowAction({ id: item.id, kind: 'duplicate' });
+    try {
+      const duplicated = await signApi.duplicateEnvelope({ envelopeId: item.id });
+      if (rowActionReqRef.current !== reqId) return;
+      await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+      toast(t('actions.duplicatedToast'));
+      if (slug) {
+        void navigate({
+          to: '/o/$slug/sign/envelopes/$id',
+          params: { slug, id: duplicated.envelopeId },
+        });
+      }
+    } catch (error) {
+      if (rowActionReqRef.current === reqId) toast(errorMessage(error), 'error');
+    } finally {
+      if (rowActionReqRef.current === reqId) {
+        setPendingRowAction((prev) => (prev?.id === item.id && prev.kind === 'duplicate' ? null : prev));
       }
     }
   };
@@ -3191,7 +3285,9 @@ export function SignEnvelopesPage() {
                         </div>
                       </TableCell>
                       <TableCell data-label={t('columns.recipients')}>
-                        {renderRecipientInitialsCell(item)}
+                        {renderRecipientInitialsCell(item, (viewedAt) =>
+                          t('signer.viewedAtTooltip', { date: f.dateTime(viewedAt) }),
+                        )}
                       </TableCell>
                       <TableCell data-label={t('columns.status')}>
                         <span className="inline-flex flex-wrap items-center gap-1.5">
@@ -3289,6 +3385,17 @@ export function SignEnvelopesPage() {
                                   {t('actions.copyZalo')}
                                 </DropdownMenuItem>
                               ) : null}
+                              {isActive &&
+                              canManageEnvelope(item) &&
+                              !isConfidentialSignSourceKind(item.sourceKind) ? (
+                                <DropdownMenuItem
+                                  disabled={pendingRowAction !== null}
+                                  onClick={() => void handleCopyZaloReminder(item)}
+                                  data-testid={`sign-row-zalo-remind-${item.id}`}
+                                >
+                                  {t('actions.copyZaloReminder')}
+                                </DropdownMenuItem>
+                              ) : null}
                               {isActive && canActOnEnvelope(item) ? (
                                 <DropdownMenuItem
                                   disabled={pendingRowAction !== null}
@@ -3296,6 +3403,16 @@ export function SignEnvelopesPage() {
                                   data-testid={`sign-row-remind-${item.id}`}
                                 >
                                   {t('actions.remind')}
+                                </DropdownMenuItem>
+                              ) : null}
+                              {canWriteSign && !isConfidentialSignSourceKind(item.sourceKind) ? (
+                                <DropdownMenuItem
+                                  disabled={pendingRowAction !== null}
+                                  onClick={() => void handleDuplicateEnvelope(item)}
+                                  data-testid="sign-duplicate-envelope-btn"
+                                  data-envelope-id={item.id}
+                                >
+                                  {t('actions.duplicate')}
                                 </DropdownMenuItem>
                               ) : null}
                               {isSealed ? (
@@ -3406,6 +3523,21 @@ export function SignEnvelopesPage() {
                   data-testid="sign-peek-copy-zalo"
                 >
                   {t('actions.copyZalo')}
+                </Button>
+              ) : null}
+              {activeEnvelopeIsActive &&
+              canManageEnvelope(activeEnvelope) &&
+              !isConfidentialSignSourceKind(activeEnvelope.sourceKind) ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  loading={pendingRowAction?.id === activeEnvelope.id && pendingRowAction.kind === 'zaloRemind'}
+                  disabled={pendingRowAction !== null}
+                  onClick={() => void handleCopyZaloReminder(activeEnvelope)}
+                  data-testid="sign-peek-zalo-remind"
+                >
+                  {t('actions.copyZaloReminder')}
                 </Button>
               ) : null}
               {activeEnvelopeIsActive && canActOnEnvelope(activeEnvelope) ? (

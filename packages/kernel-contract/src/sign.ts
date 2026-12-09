@@ -940,6 +940,8 @@ export const zSignEnvelopeRecipientSummary = z.strictObject({
   initials: z.string(),
   status: zSignSignerStatus,
   signerRole: z.enum(['signer', 'approver']),
+  viewedAt: z.string().nullable().optional(),
+  signedAt: z.string().nullable().optional(),
 });
 export type SignEnvelopeRecipientSummary = z.infer<typeof zSignEnvelopeRecipientSummary>;
 
@@ -4827,3 +4829,50 @@ export const zSignFolderSuggestResult = z.strictObject({
   language: z.enum(['vi', 'en']),
 });
 export type SignFolderSuggestResult = z.infer<typeof zSignFolderSuggestResult>;
+
+// Saved signer directory & 1-click envelope duplicate (Slice 18, #7722).
+export const SIGN_SIGNER_DIRECTORY_SEARCH_MAX = 200;
+export const SIGN_SIGNER_DIRECTORY_LIMIT_MAX = 30;
+export const SIGN_SIGNER_DIRECTORY_LIMIT_DEFAULT = 20;
+
+export const zSignSignerDirectoryInput = z.strictObject({
+  search: z.string().max(SIGN_SIGNER_DIRECTORY_SEARCH_MAX).optional(),
+  limit: z.number().int().min(1).max(SIGN_SIGNER_DIRECTORY_LIMIT_MAX).optional(),
+});
+export type SignSignerDirectoryInput = z.infer<typeof zSignSignerDirectoryInput>;
+
+export const zSignSignerDirectoryItem = z.strictObject({
+  name: z.string(),
+  email: z.string().nullable(),
+  phone: z.string().nullable(),
+  signerRole: zSignSignerRole,
+  lastUsedAt: z.string(),
+});
+export type SignSignerDirectoryItem = z.infer<typeof zSignSignerDirectoryItem>;
+
+export const zSignSignerDirectoryResult = z.strictObject({
+  items: z.array(zSignSignerDirectoryItem),
+});
+export type SignSignerDirectoryResult = z.infer<typeof zSignSignerDirectoryResult>;
+
+export const zSignEnvelopeDuplicateInput = z.strictObject({
+  envelopeId: zId,
+  title: z
+    .string()
+    .trim()
+    .min(1)
+    .max(300)
+    .refine(hasNoNul, 'NUL characters are not permitted')
+    .optional(),
+  idempotencyKey: zId.optional(),
+});
+export type SignEnvelopeDuplicateInput = z.infer<typeof zSignEnvelopeDuplicateInput>;
+
+export const zSignEnvelopeDuplicateResult = z.strictObject({
+  envelopeId: zId,
+  title: z.string(),
+  status: zSignEnvelopeStatus,
+  inspectStatus: zSignInspectStatus,
+  version: z.number().int(),
+});
+export type SignEnvelopeDuplicateResult = z.infer<typeof zSignEnvelopeDuplicateResult>;

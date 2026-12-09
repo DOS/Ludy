@@ -59,7 +59,12 @@ import { SignEnvelopeCadenceCard } from '../components/sign/sign-envelope-cadenc
 import { SignExtendExpiryDialog } from '../components/sign/sign-extend-expiry-dialog.tsx';
 import { SignSmartRemindDialog } from '../components/sign/sign-smart-remind-dialog.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
-import { SignerPanel, type AddSignerFormInput } from '../components/sign/signer-panel.tsx';
+import {
+  SignerPanel,
+  mergeSignerDirectoryOptions,
+  type AddSignerFormInput,
+  type SignerCrmContactLike,
+} from '../components/sign/signer-panel.tsx';
 import { SignCounterQrDialog } from '../components/sign/sign-counter-qr-dialog.tsx';
 import { SignQrModal } from '../components/sign/sign-qr-modal.tsx';
 import { SignZaloHandoffPanel } from '../components/sign/sign-zalo-handoff-panel.tsx';
@@ -128,7 +133,9 @@ import {
   isSignerStalledAfterReminders,
 } from '../lib/sign-reminders.ts';
 import {
+  buildSignZaloRemindDraft,
   canOfferSignZaloHandoff,
+  getEligibleSignZaloSigners,
   isConfidentialSignSourceKind,
   type SignZaloHandoffMode,
 } from '../lib/sign-zalo-handoff.ts';
@@ -671,6 +678,7 @@ export function SignEnvelopeDetailPage() {
     }
   })();
   const socialOn = activeModules.includes('social');
+  const crmOn = activeModules.includes('crm');
   const hasFinance = activeModules.includes('finance');
   const hasCrm = activeModules.includes('crm');
   const reminderSettingsOrpc = (
@@ -923,6 +931,64 @@ export function SignEnvelopeDetailPage() {
         zaloRemindEnabled,
       }),
   );
+  const canCopyZaloReminder = Boolean(
+    envelope &&
+      canManageLinks &&
+      !isConfidentialSignSourceKind(envelope.sourceKind) &&
+      (envelope.status === 'sent' || envelope.status === 'in_progress') &&
+      getEligibleSignZaloSigners(signers).length > 0,
+  );
+  const canDuplicateEnvelope = Boolean(
+    envelope && canWriteSign && !isConfidentialSignSourceKind(envelope.sourceKind),
+  );
+
+  const signerDirectoryQuery = useQuery({
+    queryKey: ['sign', 'signer-directory', slug],
+    queryFn: () => signApi.listSignerDirectory({ limit: 30 }),
+    enabled: Boolean(slug && isDraft && canEditDraft),
+    staleTime: 60_000,
+  });
+
+  const hasCrmContactsOrpc = Boolean(
+    (orpc as { crm?: { contacts?: { list?: { queryOptions?: (args: unknown) => unknown } } } }).crm?.contacts?.list
+      ?.queryOptions,
+  );
+  const crmContactsForDirectoryQuery = useQuery(
+    hasCrmContactsOrpc
+      ? {
+          ...orpc.crm.contacts.list.queryOptions({ input: { limit: 30 } }),
+          enabled: Boolean(slug && crmOn && isDraft && canEditDraft),
+          staleTime: 60_000,
+        }
+      : {
+          queryKey: ['sign', 'signer-directory', 'crm-noop', slug],
+          queryFn: async () => ({ items: [] as SignerCrmContactLike[] }),
+          enabled: false,
+        },
+  );
+  const directoryOptions = useMemo(
+    () =>
+      mergeSignerDirectoryOptions(
+        signerDirectoryQuery.data?.items ?? [],
+        (crmContactsForDirectoryQuery.data?.items ?? []) as readonly SignerCrmContactLike[],
+      ),
+    [signerDirectoryQuery.data, crmContactsForDirectoryQuery.data],
+  );
+
+  const duplicateEnvelopeMutation = useMutation({
+    mutationFn: () => signApi.duplicateEnvelope({ envelopeId: id }),
+    onSuccess: async (res) => {
+      await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+      toast(t('actions.duplicatedToast'));
+      if (slug) {
+        void navigate({
+          to: '/o/$slug/sign/envelopes/$id',
+          params: { slug, id: res.envelopeId },
+        });
+      }
+    },
+    onError: (err) => toast(errorMessage(err), 'error'),
+  });
 
   useEffect(() => {
     fieldsEditRevRef.current = 0;
@@ -2047,6 +2113,40 @@ export function SignEnvelopeDetailPage() {
     }
   };
 
+  const handleCopyZaloReminder = async (input: { signerId?: string | undefined; customNote?: string | null | undefined }) => {
+    if (!envelope || !canCopyZaloReminder) return;
+    const dueSigners = getEligibleSignZaloSigners(signers);
+    const targetSigner =
+      (input.signerId ? dueSigners.find((s) => s.id === input.signerId) : undefined) ??
+      dueSigners.find((s) => s.deliveryMode === 'link') ??
+      dueSigners[0];
+    if (!targetSigner) {
+      toast(t('actions.noActiveSignerToast'));
+      return;
+    }
+    try {
+      const minted = await signApi.createSignerLink(id, targetSigner.id);
+      const url = buildSigningUrl(minted.token);
+      setMintedLinks((prev) => [...prev.filter((item) => item.signerId !== targetSigner.id), { signerId: targetSigner.id, url }]);
+      const draft = buildSignZaloRemindDraft({
+        envelopeTitle: envelope.title,
+        signerName: targetSigner.name,
+        signingUrl: url,
+        requireEmailOtp: targetSigner.requireEmailOtp,
+        expiresAtText: envelope.expiresAt ? f.dateTime(envelope.expiresAt) : null,
+        autoReminderCount: targetSigner.autoReminderCount,
+        reminderMaxCount: envelope.reminderMaxCount,
+        customNote: input.customNote ?? null,
+        locale: locale === 'en' ? 'en' : 'vi',
+      });
+      if (await copyTextToClipboard(draft.text || url)) {
+        toast(t('actions.zaloReminderCopiedToast'));
+      }
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    }
+  };
+
   const openSmartRemindDialog = (signerId: string | null = null) => {
     smartRemindMutation.reset();
     setSmartRemindSignerId(signerId);
@@ -2114,12 +2214,13 @@ export function SignEnvelopeDetailPage() {
   );
 
   const hasSecondaryDownloadMenu = Boolean(
-    !isDraft &&
-      (primarySource?.sourceFileId ||
-        envelope.sourceFileId ||
-        envelope.sealedFileId ||
-        envelope.certificateFileId ||
-        envelope.certificateCode),
+    canDuplicateEnvelope ||
+      (!isDraft &&
+        (primarySource?.sourceFileId ||
+          envelope.sourceFileId ||
+          envelope.sealedFileId ||
+          envelope.certificateFileId ||
+          envelope.certificateCode)),
   );
 
   return (
@@ -2331,7 +2432,16 @@ export function SignEnvelopeDetailPage() {
                   <NavIcon name="expand" className="text-muted-foreground" />
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-auto min-w-52">
-                  {primarySource?.sourceFileId ?? envelope.sourceFileId ? (
+                  {canDuplicateEnvelope ? (
+                    <DropdownMenuItem
+                      disabled={duplicateEnvelopeMutation.isPending}
+                      onClick={() => duplicateEnvelopeMutation.mutate()}
+                      data-testid="sign-duplicate-envelope-btn"
+                    >
+                      {t('actions.duplicate')}
+                    </DropdownMenuItem>
+                  ) : null}
+                  {!isDraft && (primarySource?.sourceFileId ?? envelope.sourceFileId) ? (
                     <DropdownMenuItem
                       onClick={() =>
                         void handleDownload(primarySource?.sourceFileId ?? envelope.sourceFileId, `${envelope.id}-source.pdf`)
@@ -2340,7 +2450,7 @@ export function SignEnvelopeDetailPage() {
                       {t('actions.downloadOriginal')}
                     </DropdownMenuItem>
                   ) : null}
-                  {envelope.sealedFileId ? (
+                  {!isDraft && envelope.sealedFileId ? (
                     <DropdownMenuItem
                       onClick={() =>
                         void handleDownload(envelope.sealedFileId, `${envelope.certificateCode ?? envelope.id}-sealed.pdf`)
@@ -2349,7 +2459,7 @@ export function SignEnvelopeDetailPage() {
                       {t('actions.downloadSealed')}
                     </DropdownMenuItem>
                   ) : null}
-                  {envelope.certificateFileId ? (
+                  {!isDraft && envelope.certificateFileId ? (
                     <DropdownMenuItem
                       onClick={() =>
                         void handleDownload(
@@ -2361,13 +2471,15 @@ export function SignEnvelopeDetailPage() {
                       {t('actions.downloadCertificate')}
                     </DropdownMenuItem>
                   ) : null}
-                  <DropdownMenuItem
-                    disabled={downloadingDossierZip}
-                    onClick={() => void handleDownloadDossierZip()}
-                  >
-                    {t('actions.downloadDossierZip')}
-                  </DropdownMenuItem>
-                  {envelope.certificateCode ? (
+                  {!isDraft ? (
+                    <DropdownMenuItem
+                      disabled={downloadingDossierZip}
+                      onClick={() => void handleDownloadDossierZip()}
+                    >
+                      {t('actions.downloadDossierZip')}
+                    </DropdownMenuItem>
+                  ) : null}
+                  {!isDraft && envelope.certificateCode ? (
                     <DropdownMenuItem onClick={() => void copyDigest(envelope.certificateCode!)}>
                       {t('detailSections.copyCertificateCode')}
                     </DropdownMenuItem>
@@ -2616,8 +2728,15 @@ export function SignEnvelopeDetailPage() {
             onRemoveSigner={handleRemoveSigner}
             onMoveSigner={handleMoveSigner}
             {...(canManageLinks ? { onCopyZaloLink: handleCopyZaloLink } : {})}
+            {...(canCopyZaloReminder
+              ? {
+                  onCopyZaloReminder: (signerId: string) => handleCopyZaloReminder({ signerId }),
+                }
+              : {})}
             {...(canRemind ? { onRemindSigner: handleRemindSigner } : {})}
             {...(canRemindViaZalo ? { onRemindViaZalo: focusZaloRemind } : {})}
+            directoryOptions={directoryOptions}
+            orgSlug={slug}
             {...(canCorrectRecipients ? { onCorrectSigner: openCorrectRecipientDialog } : {})}
             onStartInPerson={
               canRemind && !envelope.isDirectLink
@@ -3820,6 +3939,7 @@ export function SignEnvelopeDetailPage() {
           sendError={smartRemindMutation.error}
           onSend={async (input) => smartRemindMutation.mutateAsync(input)}
           {...(canRemindViaZalo ? { onRemindViaZalo: focusZaloRemind } : {})}
+          {...(canCopyZaloReminder ? { onCopyZaloReminder: handleCopyZaloReminder } : {})}
         />
       ) : null}
 

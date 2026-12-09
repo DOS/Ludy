@@ -13,15 +13,18 @@ import {
 import {
   SIGN_BY_SOURCE_MAX,
   SIGN_ENVELOPE_SEARCH_MAX,
+  SIGN_SIGNER_DIRECTORY_LIMIT_DEFAULT,
   vietnamToday,
   zId,
   zSignDrafterRenderPdfInput,
   zSignFollowupRenderPdfInput,
+  zSignSignerDirectoryInput,
   type SignDrafterRenderPdfResult,
   type SignEnvelopeBySourceItem,
   type SignEnvelopeLineageNode,
   type SignEnvelopeLineageResult,
   type SignEnvelopeRecipientSummary,
+  type SignSignerDirectoryResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { isSignAiStoppedOnTrx } from './ai.ts';
@@ -231,7 +234,7 @@ export const envelopeList = defineQuery({
 
     const signerRows = await ctx.trx
       .selectFrom('ludy_sign.signer')
-      .select(['id', 'envelope_id', 'name', 'status', 'email', 'signer_role', 'routing_order'])
+      .select(['id', 'envelope_id', 'name', 'status', 'email', 'signer_role', 'routing_order', 'viewed_at', 'signed_at'])
       .where('org_id', '=', ctx.orgId)
       .where('envelope_id', 'in', envelopeIds)
       .where('signer_role', '!=', 'cc')
@@ -269,6 +272,8 @@ export const envelopeList = defineQuery({
         initials: computeRecipientInitials(signer.name),
         status: signer.status,
         signerRole: signer.signer_role === 'approver' ? 'approver' : 'signer',
+        viewedAt: isoOrNull(signer.viewed_at),
+        signedAt: isoOrNull(signer.signed_at),
       });
     }
 
@@ -2209,8 +2214,75 @@ export const signAiRenewalBriefSource = defineQuery({
   },
 });
 
+export const signerDirectory = defineQuery({
+  name: 'sign.signer.directory',
+  input: zSignSignerDirectoryInput,
+  access: SIGN_WRITERS,
+  handler: async (ctx, input): Promise<SignSignerDirectoryResult> => {
+    assertUser(ctx);
+    const limit = Math.min(30, Math.max(1, input.limit ?? SIGN_SIGNER_DIRECTORY_LIMIT_DEFAULT));
+    const trimmedSearch = input.search?.trim() ?? '';
+    const escapedSearch =
+      trimmedSearch.length > 0 ? `%${trimmedSearch.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%` : null;
+
+    const searchClause =
+      escapedSearch !== null
+        ? sql`AND (s.name ILIKE ${escapedSearch} ESCAPE '\\' OR COALESCE(s.email, '') ILIKE ${escapedSearch} ESCAPE '\\' OR COALESCE(s.phone, '') ILIKE ${escapedSearch} ESCAPE '\\')`
+        : sql``;
+
+    const { rows } = await sql<{
+      name: string;
+      email: string | null;
+      phone: string | null;
+      signer_role: 'signer' | 'approver' | 'cc';
+      last_used_at: Date | string;
+    }>`
+      SELECT name, email, phone, signer_role, last_used_at
+      FROM (
+        SELECT DISTINCT ON (
+          pg_catalog.lower(pg_catalog.btrim(COALESCE(s.email, ''))),
+          pg_catalog.btrim(COALESCE(s.phone, '')),
+          pg_catalog.lower(pg_catalog.btrim(s.name))
+        )
+          s.name,
+          s.email,
+          s.phone,
+          s.signer_role,
+          s.created_at AS last_used_at
+        FROM ludy_sign.signer AS s
+        INNER JOIN ludy_sign.envelope AS e
+          ON e.org_id = s.org_id AND e.id = s.envelope_id
+        WHERE s.org_id = ${ctx.orgId}
+          AND e.org_id = ${ctx.orgId}
+          AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+          AND s.signer_role != 'cc'
+          ${searchClause}
+        ORDER BY
+          pg_catalog.lower(pg_catalog.btrim(COALESCE(s.email, ''))),
+          pg_catalog.btrim(COALESCE(s.phone, '')),
+          pg_catalog.lower(pg_catalog.btrim(s.name)),
+          s.created_at DESC,
+          s.id DESC
+      ) AS deduped
+      ORDER BY last_used_at DESC, name ASC
+      LIMIT ${limit}
+    `.execute(ctx.trx);
+
+    return {
+      items: rows.map((row) => ({
+        name: row.name,
+        email: row.email,
+        phone: row.phone,
+        signerRole: row.signer_role,
+        lastUsedAt: new Date(row.last_used_at).toISOString(),
+      })),
+    };
+  },
+});
+
 export const signQueries = [
   envelopeList,
+  signerDirectory,
   envelopeBySource,
   envelopeGet,
   envelopeEvents,

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Left-rail signer roster, routing toggle, delivery/OTP settings, and active Zalo/email controls (#3325).
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -11,7 +11,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
-import type { SignSignerRecord } from '../../lib/sign-api.ts';
+import type { SignSignerDirectoryItem, SignSignerRecord } from '../../lib/sign-api.ts';
 import { DEFAULT_REMINDER_CADENCE_VALUES, isSignerStalledAfterReminders } from '../../lib/sign-reminders.ts';
 import {
   SIGN_DELIVERY_MODES,
@@ -35,6 +35,47 @@ export interface AddSignerFormInput {
   requireEmailOtp: boolean;
 }
 
+export interface SignerDirectoryOption {
+  key: string;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  source: 'past' | 'crm';
+}
+
+export interface SignerCrmContactLike {
+  name?: string | null | undefined;
+  email?: string | null | undefined;
+  phone?: string | null | undefined;
+}
+
+export function mergeSignerDirectoryOptions(
+  pastSigners: readonly Pick<SignSignerDirectoryItem, 'name' | 'email' | 'phone'>[],
+  crmContacts: readonly SignerCrmContactLike[] = [],
+): SignerDirectoryOption[] {
+  const seen = new Set<string>();
+  const out: SignerDirectoryOption[] = [];
+
+  const add = (nameRaw: string | null | undefined, emailRaw: string | null | undefined, phoneRaw: string | null | undefined, source: 'past' | 'crm') => {
+    const name = nameRaw?.trim() ?? '';
+    if (!name) return;
+    const email = emailRaw?.trim() || null;
+    const phone = phoneRaw?.trim() || null;
+    const dedupeKey = `${(email ?? '').toLowerCase()}|${phone ?? ''}|${name.toLowerCase()}`;
+    if (seen.has(dedupeKey)) return;
+    seen.add(dedupeKey);
+    out.push({ key: `${source}:${dedupeKey}`, name, email, phone, source });
+  };
+
+  for (const item of pastSigners) {
+    add(item.name, item.email, item.phone, 'past');
+  }
+  for (const contact of crmContacts) {
+    add(contact.name, contact.email, contact.phone, 'crm');
+  }
+  return out;
+}
+
 export interface SignerPanelProps {
   envelopeStatus: SignEnvelopeStatus;
   routingMode: SignRoutingMode;
@@ -49,6 +90,7 @@ export interface SignerPanelProps {
   onRemoveSigner: (signerId: string) => Promise<void>;
   onMoveSigner: (signerId: string, direction: -1 | 1) => Promise<void>;
   onCopyZaloLink?: ((signerId: string) => Promise<void>) | undefined;
+  onCopyZaloReminder?: ((signerId: string) => Promise<void>) | undefined;
   onRemindSigner?: ((signerId: string) => Promise<void>) | undefined;
   onRemindViaZalo?: ((signerId: string) => void) | undefined;
   onCorrectSigner?: ((signer: SignSignerRecord) => void) | undefined;
@@ -57,6 +99,8 @@ export interface SignerPanelProps {
   currentUserId?: string | null | undefined;
   onStartSelfSign?: ((signerId: string) => void) | undefined;
   selfSignPendingId?: string | null | undefined;
+  directoryOptions?: readonly SignerDirectoryOption[] | undefined;
+  orgSlug?: string | undefined;
   // False when the caller reads the draft but may not change it (a meeting-minutes envelope of another member, #4530): the add form and the order and remove controls are not offered. Default true.
   canEditDraft?: boolean | undefined;
 }
@@ -85,6 +129,7 @@ export function SignerPanel({
   onRemoveSigner,
   onMoveSigner,
   onCopyZaloLink,
+  onCopyZaloReminder,
   onRemindSigner,
   onRemindViaZalo,
   onCorrectSigner,
@@ -93,6 +138,8 @@ export function SignerPanel({
   currentUserId,
   onStartSelfSign,
   selfSignPendingId,
+  directoryOptions,
+  orgSlug,
   canEditDraft = true,
 }: SignerPanelProps) {
   const t = useTranslations('sign');
@@ -109,6 +156,27 @@ export function SignerPanel({
   const [requireEmailOtp, setRequireEmailOtp] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [directoryOpen, setDirectoryOpen] = useState(false);
+  const [directorySearch, setDirectorySearch] = useState('');
+
+  useEffect(() => {
+    setDirectoryOpen(false);
+    setDirectorySearch('');
+  }, [orgSlug]);
+
+  const filteredDirectoryOptions = useMemo(() => {
+    const list = directoryOptions ?? [];
+    const term = directorySearch.trim().toLowerCase();
+    if (!term) return list.slice(0, 20);
+    return list
+      .filter(
+        (opt) =>
+          opt.name.toLowerCase().includes(term) ||
+          (opt.email?.toLowerCase().includes(term) ?? false) ||
+          (opt.phone?.toLowerCase().includes(term) ?? false),
+      )
+      .slice(0, 20);
+  }, [directoryOptions, directorySearch]);
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -276,6 +344,24 @@ export function SignerPanel({
                       <Badge variant="default">{t('signer.activeChip')}</Badge>
                     ) : null}
                   </div>
+                  {!isDraft && signer.signerRole !== 'cc' && signer.viewedAt ? (
+                    <p
+                      className="mt-1 text-[11px] text-primary [overflow-wrap:anywhere]"
+                      data-testid={`signer-viewed-at-${signer.id}`}
+                    >
+                      {t('signer.viewedAtLabel', { date: f.dateTime(signer.viewedAt) })}
+                    </p>
+                  ) : !isDraft &&
+                    signer.signerRole !== 'cc' &&
+                    (signer.status === 'waiting' || signer.status === 'pending') &&
+                    !signer.viewedAt ? (
+                    <p
+                      className="mt-1 text-[11px] text-muted-foreground"
+                      data-testid={`signer-not-opened-${signer.id}`}
+                    >
+                      {t('signer.notOpenedLabel')}
+                    </p>
+                  ) : null}
                   {!isDraft && signer.lastAutoRemindedAt ? (
                     <p
                       className="mt-1 text-[11px] text-muted-foreground [overflow-wrap:anywhere]"
@@ -334,6 +420,7 @@ export function SignerPanel({
                       (onStartInPerson && signer.signerRole !== 'cc') ||
                       (onOpenCounterQr && isActiveEnvelope && signer.signerRole !== 'cc') ||
                       (onCopyZaloLink && signer.signerRole !== 'cc') ||
+                      (onCopyZaloReminder && signer.signerRole !== 'cc') ||
                       (onRemindViaZalo && signer.signerRole !== 'cc' && signer.deliveryMode === 'link') ||
                       (onRemindSigner && signer.signerRole !== 'cc' && signer.deliveryMode === 'email' && signer.email))) ||
                   (canCorrect && onCorrectSigner) ? (
@@ -405,6 +492,22 @@ export function SignerPanel({
                         </Button>
                       ) : null}
                       {canLinkOrRemind &&
+                      onCopyZaloReminder &&
+                      signer.signerRole !== 'cc' &&
+                      !(signer.userId && signer.userId !== currentUserId) ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="max-sm:min-h-11"
+                          disabled={busy}
+                          onClick={() => void onCopyZaloReminder(signer.id)}
+                          data-testid={`signer-copy-zalo-reminder-${signer.id}`}
+                        >
+                          {t('actions.copyZaloReminder')}
+                        </Button>
+                      ) : null}
+                      {canLinkOrRemind &&
                       onRemindViaZalo &&
                       signer.signerRole !== 'cc' &&
                       signer.deliveryMode === 'link' ? (
@@ -457,7 +560,72 @@ export function SignerPanel({
 
         {canEdit ? (
           <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3 border-t pt-3" data-testid="add-signer-form">
-            <h3 className="text-xs font-semibold text-muted-foreground">{t('signer.addTitle')}</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-muted-foreground">{t('signer.addTitle')}</h3>
+              {directoryOptions && directoryOptions.length > 0 ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-xs max-sm:min-h-11"
+                  onClick={() => setDirectoryOpen((prev) => !prev)}
+                  aria-expanded={directoryOpen}
+                  data-testid="signer-directory-toggle"
+                >
+                  {t('signer.directoryPickLabel')}
+                </Button>
+              ) : null}
+            </div>
+            {directoryOpen && directoryOptions && directoryOptions.length > 0 ? (
+              <div
+                className="space-y-2 rounded-md border bg-muted/30 p-2"
+                data-testid="signer-directory-panel"
+              >
+                <Input
+                  value={directorySearch}
+                  onChange={(e) => setDirectorySearch(e.target.value)}
+                  placeholder={t('signer.directorySearchPlaceholder')}
+                  aria-label={t('signer.directoryPickLabel')}
+                  className="h-8 text-xs"
+                  data-testid="signer-directory-search"
+                />
+                {filteredDirectoryOptions.length === 0 ? (
+                  <p className="px-1 py-1 text-xs text-muted-foreground">{t('signer.directoryEmpty')}</p>
+                ) : (
+                  <ul className="max-h-44 space-y-1 overflow-y-auto" role="listbox" aria-label={t('signer.directoryPickLabel')}>
+                    {filteredDirectoryOptions.map((option, optIdx) => (
+                      <li key={option.key}>
+                        <button
+                          type="button"
+                          className="flex w-full items-start justify-between gap-2 rounded px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          onClick={() => {
+                            setName(option.name);
+                            setEmail(option.email ?? '');
+                            setPhone(option.phone ?? '');
+                            setFormError(null);
+                            setDirectoryOpen(false);
+                            setDirectorySearch('');
+                          }}
+                          data-testid={`signer-directory-option-${optIdx}`}
+                        >
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate font-medium text-foreground">{option.name}</span>
+                            {option.email || option.phone ? (
+                              <span className="block truncate text-[11px] text-muted-foreground">
+                                {[option.email, option.phone].filter(Boolean).join(' · ')}
+                              </span>
+                            ) : null}
+                          </span>
+                          <Badge variant="outline" className="shrink-0 text-[10px]">
+                            {option.source === 'crm' ? t('signer.directorySourceCrm') : t('signer.directorySourcePast')}
+                          </Badge>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            ) : null}
             {formError ? <ErrorText>{formError}</ErrorText> : null}
 
             <div className="space-y-1">
