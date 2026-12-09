@@ -1282,6 +1282,14 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      signatureKitCheck: async () => ({
+        output: {
+          tips: [
+            'Con dau do ro net, nen trong suot sach va san sang dong len hop dong PDF.',
+          ],
+        },
+        usage: zeroUsage,
+      }),
       pipelinePulseBrief: async () => ({
         output: {
           lines: [

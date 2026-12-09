@@ -8,7 +8,7 @@ import {
   formatProjectTaskKey,
   gitProviderFromConnectionProvider,
   isGithubProviderId,
-  isValidGithubDetailsUrl,
+  isValidGitDetailsUrl,
   tableWrite,
   zGithubApplyInboundEventInput,
   zGithubBindingGetInput,
@@ -1149,6 +1149,7 @@ export const projectGithubApplyInboundEvent = defineCommand({
       }
     }
 
+    const eventProvider = input.provider ?? binding.provider;
     const linkKind: 'issue' | 'pull_request' | null =
       input.eventKind === 'issue' ? 'issue' : input.eventKind === 'pull_request' ? 'pull_request' : null;
     const remoteTs = input.remoteUpdatedAt && !Number.isNaN(Date.parse(input.remoteUpdatedAt))
@@ -1165,6 +1166,7 @@ export const projectGithubApplyInboundEvent = defineCommand({
         .selectAll()
         .where('org_id', '=', ctx.orgId)
         .where('project_id', '=', project.id)
+        .where('provider', '=', eventProvider)
         .where('kind', '=', 'pull_request')
         .where('external_number', '=', input.externalNumber)
         .where(sql<boolean>`pg_catalog.lower(repo_full_name) = pg_catalog.lower(${input.repoFullName})`)
@@ -1232,19 +1234,33 @@ export const projectGithubApplyInboundEvent = defineCommand({
       }
       const checkTs = input.checkAt && !Number.isNaN(Date.parse(input.checkAt)) ? new Date(input.checkAt) : null;
       const validDetailsUrl =
-        input.ciDetailsUrl && isValidGithubDetailsUrl(input.ciDetailsUrl) ? input.ciDetailsUrl : null;
+        input.ciDetailsUrl && isValidGitDetailsUrl(input.ciDetailsUrl, eventProvider) ? input.ciDetailsUrl : null;
       const prNumbers = input.pullRequestNumbers ?? [];
+      const headBranch = input.headBranch ?? null;
+      const latestCommitSha = input.latestCommitSha ?? null;
       let prQuery = ctx.trx
         .selectFrom('ludy_projects.github_task_link')
         .selectAll()
         .where('org_id', '=', ctx.orgId)
         .where('project_id', '=', project.id)
+        .where('provider', '=', eventProvider)
         .where('kind', '=', 'pull_request')
         .where(sql<boolean>`pg_catalog.lower(repo_full_name) = pg_catalog.lower(${input.repoFullName})`);
       if (prNumbers.length > 0) {
         prQuery = prQuery.where('external_number', 'in', prNumbers);
-      } else if (input.headBranch) {
-        prQuery = prQuery.where('branch_name', '=', input.headBranch);
+      } else if (headBranch && latestCommitSha) {
+        prQuery = prQuery.where((eb) =>
+          eb.or([
+            eb('branch_name', '=', headBranch),
+            sql<boolean>`latest_commit_sha IS NOT NULL AND (latest_commit_sha = ${latestCommitSha} OR pg_catalog.starts_with(latest_commit_sha, ${latestCommitSha}) OR pg_catalog.starts_with(${latestCommitSha}, latest_commit_sha))`,
+          ]),
+        );
+      } else if (headBranch) {
+        prQuery = prQuery.where('branch_name', '=', headBranch);
+      } else if (latestCommitSha) {
+        prQuery = prQuery.where(
+          sql<boolean>`latest_commit_sha IS NOT NULL AND (latest_commit_sha = ${latestCommitSha} OR pg_catalog.starts_with(latest_commit_sha, ${latestCommitSha}) OR pg_catalog.starts_with(${latestCommitSha}, latest_commit_sha))`,
+        );
       } else {
         return { linkedTaskIds: [], transitionedTaskIds: [], deferredTaskIds: [], status: 'skipped' };
       }
@@ -1293,7 +1309,6 @@ export const projectGithubApplyInboundEvent = defineCommand({
     const linkedTaskIds: string[] = [];
 
     if (linkKind && input.externalNumber !== undefined && input.externalUrl && input.externalTitle && input.externalState) {
-      const eventProvider = input.provider ?? binding.provider;
       // Load existing links for this remote issue/PR so state changes update every linked task even without repeated mentions.
       const existingLinks = await ctx.trx
         .selectFrom('ludy_projects.github_task_link')

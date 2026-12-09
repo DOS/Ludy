@@ -9,6 +9,7 @@ import {
   sanitizeBranchName,
   sanitizeCommitMessage,
   sanitizeCommitSha,
+  sanitizeGitDetailsUrl,
   sanitizeGithubLogin,
   sanitizeGithubMultilineSnippet,
   sanitizeGithubText,
@@ -20,6 +21,7 @@ export const GITLAB_ALLOWED_WEBHOOK_EVENTS = [
   'Merge Request Hook',
   'Issue Hook',
   'Push Hook',
+  'Pipeline Hook',
 ] as const;
 
 export type GitlabAllowedWebhookEvent = (typeof GITLAB_ALLOWED_WEBHOOK_EVENTS)[number];
@@ -92,6 +94,36 @@ export function parseGitlabItemUrl(rawUrl: string): ParsedGitlabItemUrl | null {
   };
 }
 
+export function canonicalGitlabPipelineUrl(
+  repoFullName: string,
+  pipelineId: number,
+  candidateUrl?: string | null,
+): string | null {
+  const normalizedRepo = normalizeGitlabRepoPath(repoFullName);
+  if (!normalizedRepo || !Number.isSafeInteger(pipelineId) || pipelineId < 1) return null;
+  const canonical = `https://gitlab.com/${normalizedRepo}/-/pipelines/${pipelineId}`;
+  if (candidateUrl !== undefined && candidateUrl !== null && candidateUrl.trim().length > 0) {
+    const safeCandidate = sanitizeGitDetailsUrl(candidateUrl, 'gitlab');
+    if (!safeCandidate) return null;
+    try {
+      const parsed = new URL(safeCandidate);
+      const marker = '/-/pipelines/';
+      const idx = parsed.pathname.indexOf(marker);
+      if (idx <= 1) return null;
+      const urlRepo = normalizeGitlabRepoPath(parsed.pathname.slice(1, idx));
+      const rest = parsed.pathname.slice(idx + marker.length);
+      if (!/^[1-9][0-9]{0,12}$/.test(rest)) return null;
+      if (!urlRepo || urlRepo.toLowerCase() !== normalizedRepo.toLowerCase() || Number(rest) !== pipelineId) {
+        return null;
+      }
+      return sanitizeGitDetailsUrl(canonical, 'gitlab');
+    } catch {
+      return null;
+    }
+  }
+  return sanitizeGitDetailsUrl(canonical, 'gitlab');
+}
+
 export interface GitlabRepoSummary {
   readonly externalRepoId: string;
   readonly repoFullName: string;
@@ -155,6 +187,35 @@ export interface ParsedGitlabMrWebhookEvent {
   readonly latestCommitMessage: string | null;
 }
 
+export interface ParsedGitlabMrReviewWebhookEvent {
+  readonly provider: 'gitlab';
+  readonly eventType: 'pull_request_review';
+  readonly action: 'submitted' | 'dismissed';
+  readonly externalRepoId: string;
+  readonly repoFullName: string;
+  readonly number: number;
+  readonly reviewState: 'pending' | 'approved' | 'changes_requested' | 'commented';
+  readonly branchName: string | null;
+  readonly externalUrl: string;
+  readonly authorLogin: string | null;
+  readonly submittedAt: string | null;
+}
+
+export interface ParsedGitlabPipelineWebhookEvent {
+  readonly provider: 'gitlab';
+  readonly eventType: 'check_suite';
+  readonly action: 'completed' | 'requested';
+  readonly externalRepoId: string;
+  readonly repoFullName: string;
+  readonly pipelineId: number;
+  readonly ciState: 'pending' | 'success' | 'failure' | 'neutral';
+  readonly ciDetailsUrl: string | null;
+  readonly headBranch: string | null;
+  readonly latestCommitSha: string | null;
+  readonly pullRequestNumbers: readonly number[];
+  readonly updatedAt: string | null;
+}
+
 export interface ParsedGitlabPushWebhookEvent {
   readonly provider: 'gitlab';
   readonly eventType: 'push';
@@ -171,6 +232,8 @@ export interface ParsedGitlabPushWebhookEvent {
 export type ParsedGitlabWebhookEvent =
   | ParsedGitlabIssueWebhookEvent
   | ParsedGitlabMrWebhookEvent
+  | ParsedGitlabMrReviewWebhookEvent
+  | ParsedGitlabPipelineWebhookEvent
   | ParsedGitlabPushWebhookEvent;
 
 const zGitlabProjectRef = z.object({
@@ -193,9 +256,9 @@ const zGitlabMrWebhook = z.object({
   user: zGitlabUserRef.optional(),
   object_attributes: z.object({
     iid: z.number().int().positive(),
-    title: z.string().max(1000),
+    title: z.string().max(1000).optional(),
     description: z.string().max(65_536).nullable().optional(),
-    state: z.string().max(40),
+    state: z.string().max(40).optional(),
     action: z.string().max(40).optional(),
     draft: z.boolean().optional(),
     work_in_progress: z.boolean().optional(),
@@ -214,6 +277,27 @@ const zGitlabMrWebhook = z.object({
         .optional(),
     })
     .optional(),
+});
+
+const zGitlabPipelineMrRef = z.object({
+  iid: z.number().int().positive(),
+  source_branch: z.string().max(300).nullable().optional(),
+});
+
+const zGitlabPipelineWebhook = z.object({
+  project: zGitlabProjectRef,
+  object_attributes: z.object({
+    id: z.number().int().positive(),
+    ref: z.string().max(300).nullable().optional(),
+    sha: z.string().max(64).nullable().optional(),
+    status: z.string().max(40),
+    url: z.string().max(4096).nullable().optional(),
+    created_at: z.string().max(64).nullable().optional(),
+    finished_at: z.string().max(64).nullable().optional(),
+    updated_at: z.string().max(64).nullable().optional(),
+    merge_request: zGitlabPipelineMrRef.nullable().optional(),
+  }),
+  merge_request: zGitlabPipelineMrRef.nullable().optional(),
 });
 
 const zGitlabIssueWebhook = z.object({
@@ -259,7 +343,31 @@ export function parseGitlabWebhookPayload(
     const oa = d.object_attributes;
     const externalUrl = canonicalGitlabItemUrl(repo, 'pull_request', oa.iid, oa.url);
     if (!externalUrl) return null;
-    const rawAction = oa.action ?? '';
+    const rawAction = (oa.action ?? '').trim().toLowerCase();
+
+    if (
+      rawAction === 'approved' ||
+      rawAction === 'approval' ||
+      rawAction === 'unapproved' ||
+      rawAction === 'unapproval'
+    ) {
+      const isApproved = rawAction === 'approved' || rawAction === 'approval';
+      return {
+        provider: 'gitlab',
+        eventType: 'pull_request_review',
+        action: isApproved ? 'submitted' : 'dismissed',
+        externalRepoId: String(d.project.id),
+        repoFullName: repo,
+        number: oa.iid,
+        reviewState: isApproved ? 'approved' : 'pending',
+        branchName: sanitizeBranchName(oa.source_branch),
+        externalUrl,
+        authorLogin: sanitizeGithubLogin(d.user?.username),
+        submittedAt: oa.updated_at ?? null,
+      };
+    }
+
+    if (oa.title === undefined || oa.state === undefined) return null;
     const merged = oa.state === 'merged' || rawAction === 'merge';
     const draft = Boolean(oa.draft || oa.work_in_progress);
     const externalState: 'open' | 'closed' | 'merged' | 'draft' = merged
@@ -302,6 +410,59 @@ export function parseGitlabWebhookPayload(
       updatedAt: oa.updated_at ?? null,
       latestCommitSha: sanitizeCommitSha(oa.last_commit?.id),
       latestCommitMessage: sanitizeCommitMessage(oa.last_commit?.message),
+    };
+  }
+
+  if (eventType === 'Pipeline Hook') {
+    const parsed = zGitlabPipelineWebhook.safeParse(json);
+    if (!parsed.success) return null;
+    const d = parsed.data;
+    const repo = normalizeGitlabRepoPath(d.project.path_with_namespace);
+    if (!repo) return null;
+    const oa = d.object_attributes;
+    const rawStatus = oa.status.trim().toLowerCase();
+    let ciState: 'pending' | 'success' | 'failure' | 'neutral';
+    if (
+      rawStatus === 'pending' ||
+      rawStatus === 'running' ||
+      rawStatus === 'created' ||
+      rawStatus === 'waiting_for_resource' ||
+      rawStatus === 'preparing' ||
+      rawStatus === 'scheduled'
+    ) {
+      ciState = 'pending';
+    } else if (rawStatus === 'success') {
+      ciState = 'success';
+    } else if (rawStatus === 'failed') {
+      ciState = 'failure';
+    } else if (
+      rawStatus === 'canceled' ||
+      rawStatus === 'cancelled' ||
+      rawStatus === 'skipped' ||
+      rawStatus === 'manual'
+    ) {
+      ciState = 'neutral';
+    } else {
+      return null;
+    }
+
+    const mrRef = d.merge_request ?? oa.merge_request ?? null;
+    const rawBranch = oa.ref ?? mrRef?.source_branch ?? null;
+    const refBranch = rawBranch?.startsWith('refs/heads/') ? rawBranch.slice('refs/heads/'.length) : rawBranch;
+
+    return {
+      provider: 'gitlab',
+      eventType: 'check_suite',
+      action: ciState === 'pending' ? 'requested' : 'completed',
+      externalRepoId: String(d.project.id),
+      repoFullName: repo,
+      pipelineId: oa.id,
+      ciState,
+      ciDetailsUrl: canonicalGitlabPipelineUrl(repo, oa.id, oa.url),
+      headBranch: sanitizeBranchName(refBranch),
+      latestCommitSha: sanitizeCommitSha(oa.sha),
+      pullRequestNumbers: mrRef ? [mrRef.iid] : [],
+      updatedAt: oa.finished_at ?? oa.updated_at ?? oa.created_at ?? null,
     };
   }
 

@@ -914,36 +914,73 @@ export function evaluateSignPricingTable<D extends SignDecimalLike<D>>(
 
 export function serializeSignPricingTableComputed(computed: SignPricingTableComputed): string {
   const maxSerializedChars = 1200;
-  let summaryLimit = 500;
-  while (summaryLimit >= 60) {
-    const compact = {
+  const fallbackSummary = `Total: ${formatSignNumericValue(computed.grandTotal, { decimals: 0, currency: 'VND' })}`;
+  const rawAddons = Array.isArray(computed.addons) ? computed.addons : [];
+
+  const buildJson = (
+    summaryText: string,
+    pkgNameMax: number,
+    addonIdMax: number,
+    addonNameMax: number,
+    addonLimit: number,
+  ): string => {
+    const addons: SignPricingTableComputedAddon[] = rawAddons.slice(0, addonLimit).map((a) => ({
+      id: a.id.slice(0, addonIdMax),
+      name: a.name.slice(0, addonNameMax),
+      qty: a.qty,
+      unitPrice: a.unitPrice,
+      lineTotal: a.lineTotal,
+    }));
+    return JSON.stringify({
       packageId: computed.packageId.slice(0, 64),
-      packageName: computed.packageName.slice(0, 120),
+      packageName: computed.packageName.slice(0, pkgNameMax),
       packagePrice: computed.packagePrice,
+      addons,
       currency: computed.currency,
       subtotal: computed.subtotal,
       vatRate: computed.vatRate,
       vatAmount: computed.vatAmount,
       grandTotal: computed.grandTotal,
-      summaryText: computed.summaryText.slice(0, summaryLimit),
-    };
-    const json = JSON.stringify(compact);
+      summaryText,
+    });
+  };
+
+  // Trim summaryText first so selected add-ons remain intact within the 1200-char storage budget.
+  for (const summaryLimit of [500, 420, 340, 260, 180, 100, 60]) {
+    const json = buildJson(computed.summaryText.slice(0, summaryLimit), 120, 64, 120, rawAddons.length);
     if (json.length <= maxSerializedChars) {
       return json;
     }
-    summaryLimit -= 80;
   }
-  return JSON.stringify({
-    packageId: computed.packageId.slice(0, 64),
-    packageName: computed.packageName.slice(0, 60),
-    packagePrice: computed.packagePrice,
-    currency: computed.currency,
-    subtotal: computed.subtotal,
-    vatRate: computed.vatRate,
-    vatAmount: computed.vatAmount,
-    grandTotal: computed.grandTotal,
-    summaryText: `Total: ${formatSignNumericValue(computed.grandTotal, { decimals: 0, currency: 'VND' })}`,
-  });
+
+  const withFallbackSummary = buildJson(fallbackSummary, 120, 64, 120, rawAddons.length);
+  if (withFallbackSummary.length <= maxSerializedChars) {
+    return withFallbackSummary;
+  }
+
+  // If many add-ons have long names, tighten text lengths before dropping any add-on entries.
+  const tightSteps = [
+    { pkgNameMax: 80, addonIdMax: 48, addonNameMax: 60 },
+    { pkgNameMax: 60, addonIdMax: 32, addonNameMax: 32 },
+    { pkgNameMax: 48, addonIdMax: 24, addonNameMax: 20 },
+    { pkgNameMax: 32, addonIdMax: 16, addonNameMax: 12 },
+  ] as const;
+  for (const step of tightSteps) {
+    const json = buildJson(fallbackSummary, step.pkgNameMax, step.addonIdMax, step.addonNameMax, rawAddons.length);
+    if (json.length <= maxSerializedChars) {
+      return json;
+    }
+  }
+
+  // Final safety cap: keep as many add-ons as fit within the 1200-char budget.
+  for (let count = rawAddons.length - 1; count >= 0; count -= 1) {
+    const json = buildJson(fallbackSummary, 32, 16, 12, count);
+    if (json.length <= maxSerializedChars) {
+      return json;
+    }
+  }
+
+  return buildJson(fallbackSummary, 32, 16, 12, 0);
 }
 
 export function parseSignPricingTableComputed(raw: string | null | undefined): SignPricingTableComputed | null {
@@ -967,16 +1004,21 @@ export function parseSignPricingTableComputed(raw: string | null | undefined): S
     }
     const addons: SignPricingTableComputedAddon[] = Array.isArray(obj.addons)
       ? obj.addons
-          .filter(
-            (a): a is SignPricingTableComputedAddon =>
-              Boolean(a) &&
-              typeof a === 'object' &&
-              typeof (a as Record<string, unknown>).id === 'string' &&
-              typeof (a as Record<string, unknown>).name === 'string' &&
-              typeof (a as Record<string, unknown>).qty === 'number' &&
-              typeof (a as Record<string, unknown>).unitPrice === 'string' &&
-              typeof (a as Record<string, unknown>).lineTotal === 'string',
-          )
+          .filter((a): a is SignPricingTableComputedAddon => {
+            if (!a || typeof a !== 'object') return false;
+            const rec = a as Record<string, unknown>;
+            return (
+              typeof rec.id === 'string' &&
+              typeof rec.name === 'string' &&
+              typeof rec.qty === 'number' &&
+              Number.isInteger(rec.qty) &&
+              rec.qty > 0 &&
+              typeof rec.unitPrice === 'string' &&
+              SIGN_NUMERIC_VALUE_PATTERN.test(rec.unitPrice) &&
+              typeof rec.lineTotal === 'string' &&
+              SIGN_NUMERIC_VALUE_PATTERN.test(rec.lineTotal)
+            );
+          })
       : [];
     return {
       packageId: obj.packageId,

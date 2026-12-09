@@ -22,6 +22,7 @@ import {
   buildDeterministicTemplateFormFields,
   deterministicPrefillTemplateVariables,
   evaluateDeterministicBulkList,
+  evaluateDeterministicSignatureKit,
   withAiScope,
   type AiMeter,
   type SignAiPageInput,
@@ -103,6 +104,8 @@ import {
   type SignTemplatePrefillResult,
   type SignTemplateSuggestFieldsInput,
   type SignTemplateSuggestFieldsResult,
+  type SignSignatureKitCheckInput,
+  type SignSignatureKitCheckResult,
   type SignVaultAskInput,
   type SignVaultAskResult,
   type SignVaultPortfolioSummaryResult,
@@ -176,6 +179,8 @@ export type SignAiReaderPort = Pick<SignAiReader, 'proposeFields' | 'summarizeRi
       | 'suggestFolder'
       | 'summarizeRenewalBrief'
       | 'suggestTemplateFormFields'
+      | 'checkSignatureKit'
+      | 'summarizePipelinePulseBrief'
     >
   >;
 
@@ -2847,6 +2852,8 @@ export async function draftEnvelopePostSealSummary(
     currency: source.currency,
     depositAmount: source.depositAmount,
     depositMemoToken: source.depositMemoToken,
+    depositDueDays: source.depositDueDays,
+    pricingTable: source.pricingTable,
     parties: source.parties,
   };
   const fallback = buildDeterministicPostSealDraft(request);
@@ -2900,6 +2907,8 @@ export async function draftEnvelopePostSealSummary(
       ai: 'used',
       invoiceDescription: aiRes.invoiceDescription ?? fallback.invoiceDescription,
       summaryNote: aiRes.summaryNote ?? fallback.summaryNote,
+      paymentMemo: aiRes.paymentMemo ?? fallback.paymentMemo,
+      suggestedDueDate: aiRes.suggestedDueDate ?? fallback.suggestedDueDate,
       proposedByAi: true,
     };
   } catch (error: unknown) {
@@ -3971,6 +3980,101 @@ export async function suggestSignTemplateFields(params: {
       throw error;
     }
     console.error('[sign-ai] template field suggest failed', error instanceof Error ? error.name : typeof error);
+    return buildResult('failed');
+  } finally {
+    ticket.release();
+  }
+}
+
+export async function checkSignSignatureKit(params: {
+  ai: SignAi;
+  runtime: Pick<Runtime, 'query'>;
+  orgId: string;
+  actor: Actor;
+  input: SignSignatureKitCheckInput;
+  meter: AiMeter | 'runtime';
+  meterOptions?: MeterOptions;
+}): Promise<SignSignatureKitCheckResult> {
+  const { ai, runtime, orgId, actor, input } = params;
+  if (actor.type !== 'user') {
+    throw new DomainError('FORBIDDEN', 403, 'Workspace user context required');
+  }
+
+  const language = input.language ?? 'vi';
+  const source = await runtime.query<{ aiStopped: boolean }>('sign.drafter.ai_source', {}, { actor, orgId });
+
+  const request = {
+    assetKind: input.assetKind,
+    ...(input.label !== undefined ? { label: input.label } : {}),
+    metrics: input.metrics,
+    language,
+  };
+  const deterministic = evaluateDeterministicSignatureKit(request);
+
+  const buildResult = (
+    aiStatus: SignSignatureKitCheckResult['ai'],
+    tips: string[] = deterministic.tips,
+    proposedByAi = false,
+  ): SignSignatureKitCheckResult => ({
+    ai: aiStatus,
+    source: proposedByAi ? 'ai' : 'deterministic',
+    tainted: true,
+    proposedByAi,
+    readiness: deterministic.readiness,
+    score: deterministic.score,
+    issues: deterministic.issues,
+    tips: tips.length > 0 ? tips.slice(0, 3) : deterministic.tips,
+    language,
+  });
+
+  if (input.includeAi === false || !ai.reader?.checkSignatureKit || source.aiStopped) {
+    return buildResult('off');
+  }
+
+  const ticket = ai.budget.take(orgId, actorRateKey(actor));
+  if (!ticket.allowed) {
+    return buildResult('busy');
+  }
+
+  const isAiStopped = async (): Promise<boolean> => {
+    const latest = await runtime.query<{ aiStopped: boolean }>('sign.drafter.ai_source', {}, { actor, orgId });
+    return latest.aiStopped;
+  };
+
+  const baseMeter =
+    params.meter === 'runtime'
+      ? memberMeter(runtime as Runtime, actor, params.meterOptions ?? {})
+      : params.meter;
+  const guardedMeter = guardAiMeter(baseMeter, {
+    isStopped: isAiStopped,
+    stoppedError: () => new SignAiStoppedError(),
+  });
+
+  try {
+    const runCheck = ai.reader.checkSignatureKit.bind(ai.reader);
+    const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () => runCheck(request));
+
+    if (await isAiStopped()) {
+      return buildResult('off');
+    }
+    if (aiRes.kind === 'none' || aiRes.tips.length === 0) {
+      return buildResult('failed');
+    }
+    return buildResult('used', aiRes.tips, true);
+  } catch (error: unknown) {
+    if (error instanceof SignAiStoppedError) {
+      return buildResult('off');
+    }
+    if (error instanceof AiBudgetExhaustedError) {
+      return buildResult('budget');
+    }
+    if (error instanceof AiMeterMissingError) {
+      throw error;
+    }
+    if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
+      throw error;
+    }
+    console.error('[sign-ai] signature kit check failed', error instanceof Error ? error.name : typeof error);
     return buildResult('failed');
   } finally {
     ticket.release();

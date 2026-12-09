@@ -25,10 +25,10 @@ export const esignVi = {
     title: 'Bốn bước đến hợp đồng niêm phong',
     lead: 'Chạy ngay với bộ mặc định cho SME, kể cả khi tắt AI.',
     steps: [
-      { name: 'Chọn mẫu hoặc tải tệp', body: 'Dùng 6 mẫu SME Việt Nam cài 1 chạm hoặc tải PDF/Word (.docx).', outcome: 'Hồ sơ sẵn sàng', tone: 'neutral' as const },
-      { name: 'Đặt ô ký và duyệt', body: 'Đặt chữ ký, dấu đỏ, công thức VAT và rà sổ tay trước khi gửi.', outcome: 'Sẵn sàng gửi', tone: 'accent' as const },
-      { name: 'Gửi qua Zalo hoặc QR', body: 'Gửi đơn hay theo lô; khách ký ngay trên điện thoại không cần tài khoản.', outcome: 'Đã gửi ký', tone: 'ok' as const },
-      { name: 'Niêm phong & thu cọc', body: 'Khoá SHA-256, hiện VietQR nhận cọc, xếp thư mục, gắn sao và lưu kho.', outcome: 'Niêm phong xong', tone: 'ok' as const },
+      { name: 'Chọn mẫu hoặc tải tệp', body: 'Dùng 6 mẫu SME, kho điều khoản dùng lại, nhân bản 1 chạm hoặc tải PDF/Word.', outcome: 'Hồ sơ sẵn sàng', tone: 'neutral' as const },
+      { name: 'Đặt ô ký và duyệt', body: 'Đặt ô ký, bảng giá chọn gói có VAT, dấu đỏ và rà sổ tay trước khi gửi.', outcome: 'Sẵn sàng gửi', tone: 'accent' as const },
+      { name: 'Gửi qua Zalo hoặc QR', body: 'Gửi Zalo, QR hoặc link form 2 bước; thấy trạng thái đã xem & nhắc ký 1 chạm.', outcome: 'Đã gửi ký', tone: 'ok' as const },
+      { name: 'Niêm phong & thu cọc', body: 'Khoá SHA-256, hiện VietQR cọc động, xếp thư mục, gắn sao và lưu kho.', outcome: 'Niêm phong xong', tone: 'ok' as const },
     ],
   },
   groups: {
@@ -37,29 +37,29 @@ export const esignVi = {
     items: [
       {
         id: 'mau-tai-lieu-va-soan-thao',
-        title: '6 mẫu SME, Word (.docx) & công thức VAT',
-        lead: 'Bắt đầu từ mẫu có sẵn hoặc tệp Word, tự điền CRM và tính VAT tự động.',
+        title: '6 mẫu SME, Word (.docx) & kho điều khoản',
+        lead: 'Dùng 6 mẫu sẵn, tệp Word hoặc chèn nhanh kho điều khoản SME, nhân bản 1 chạm.',
         points: [
-          '6 mẫu SME Việt Nam (dịch vụ, thuê nhà, NDA, nghiệm thu, thanh lý, CTV) sẵn ô ký',
-          'Chuyển Word (.docx) sang PDF A4 chuẩn dấu, gửi theo lô và so sánh bản sửa',
+          '6 mẫu SME Việt Nam, kho điều khoản dùng lại và nhân bản hợp đồng 1 chạm',
+          'Chuyển Word (.docx) sang PDF A4, gửi theo lô, danh bạ người ký & so sánh sửa',
         ],
       },
       {
         id: 'chuyen-tu-quy-trinh-ludy',
-        title: 'Nối Báo giá, Zalo OA & VietQR 36 ngân hàng',
-        lead: 'Gửi ký, nhắn Zalo OA và thu cọc ngay trên luồng bán hàng và kế toán.',
+        title: 'Bảng giá tương tác, Zalo OA & VietQR động',
+        lead: 'Khách chọn gói ngay khi ký, tính VAT tự động và hiện VietQR cọc 36 ngân hàng.',
         points: [
-          'Tạo hồ sơ 1 chạm từ báo giá Engage, soạn sẵn tin mời và nhắc ký trên Zalo OA',
-          'Hiện VietQR 36 ngân hàng sau ký (không giữ tiền hộ) và mở nháp hoá đơn Kế toán',
+          'Bảng giá tương tác trên trang ký tự tính VAT, nối báo giá Engage & Zalo OA',
+          'VietQR cọc động 36 ngân hàng (không giữ tiền hộ) và mở nháp hoá đơn Kế toán',
         ],
       },
       {
         id: 'ky-qua-zalo-truc-tiep-va-tai-quay',
         title: 'Ký dẫn đường, form 2 bước & QR quầy',
-        lead: 'Dẫn từng ô ký trên máy tính và di động, mở link điền form 2 bước không cần tài khoản.',
+        lead: 'Dẫn từng ô ký, link PDF form 2 bước không cần tài khoản và báo đã xem tức thì.',
         points: [
-          'Link trực tiếp điền form 2 bước, kiểm tra SĐT/CCCD/MST tức thì và QR tại quầy',
-          'Ký dẫn đường, logo thương hiệu riêng, chụp CCCD xoá GPS và OTP email',
+          'Link trực tiếp PDF form 2 bước (kiểm tra SĐT/CCCD/MST) & QR ký tại quầy',
+          'Ký dẫn đường, trạng thái đã xem, chép nhắc ký Zalo 1 chạm và chụp CCCD xoá GPS',
         ],
       },
       {
@@ -76,7 +76,7 @@ export const esignVi = {
         title: 'Radar gia hạn, cọc VietQR & sổ tay SME',
         lead: `Theo dõi hạn gia hạn, nghĩa vụ và cọc VietQR kèm tóm tắt 3 dòng từ ${N.gm}, tắt AI vẫn chạy.`,
         points: [
-          `Radar gia hạn, nghĩa vụ & cọc VietQR, nhắc copy sẵn và tóm tắt 3 dòng từ ${N.gm}`,
+          `Radar gia hạn & cọc VietQR, chép nhắc ký Zalo 1 chạm và tóm tắt 3 dòng từ ${N.gm}`,
           'Sổ tay 6 quy tắc SME (trần phạt 8% Điều 301), nối gia hạn và phụ lục 1 chạm',
         ],
       },
@@ -111,7 +111,7 @@ export const esignVi = {
     lead: `${N.gm} là đồng nghiệp AI điều phối trên Ludy, chạy trong ngân sách khi bạn yêu cầu. Tắt AI vẫn chạy đủ 100% luồng cốt lõi.`,
     doesTitle: `${N.gm} làm`,
     does: [
-      'Gợi ý ô ký, gợi ý thư mục tự động và rà thông tin khách điền trên form 2 bước',
+      'Gợi ý ô ký trên PDF form 2 bước, gợi ý thư mục tự động và rà thông tin khách điền',
       'Rà rủi ro theo sổ tay 6 quy tắc SME, gợi ý câu sửa và tóm tắt 3 dòng gia hạn, cọc',
       'Đọc ảnh CCCD (đã che số) hỗ trợ KYC và trả lời kho hợp đồng kèm số trang',
     ],
@@ -148,7 +148,7 @@ export const esignVi = {
       },
       {
         q: 'VietQR sau ký có giữ tiền hộ hay chặn việc ký không?',
-        a: 'Không. Thẻ VietQR 36 ngân hàng chỉ hiện sau khi ký xong. Tiền chuyển thẳng về tài khoản của bạn, không giữ hộ và không thu phí giao dịch.',
+        a: 'Không. Bảng giá tự tính VAT khi ký, thẻ VietQR cọc động 36 ngân hàng chỉ hiện sau khi ký xong. Tiền về thẳng tài khoản bạn, không giữ hộ.',
       },
     ],
   },
@@ -277,9 +277,9 @@ export const esignVi = {
     ],
     rows: [
       { id: 'self-host-licensing', label: 'Tự cài đặt & thương hiệu riêng', values: ['AGPL-3.0, 0 phí ghế, logo riêng', 'Bản CE tự cài; logo trả phí', 'Chỉ SaaS đóng, phí theo năm', 'SaaS năm + gói lượt ký & CA'] },
-      { id: 'zalo-qr-handoff', label: 'Zalo OA, ký dẫn đường & form 2 bước', values: ['Zalo OA, ký dẫn đường, form 2 bước & QR', 'Chỉ email và link trực tiếp', 'Email/SMS, không Zalo OA', 'Email, SMS và Zalo ZNS trả phí'] },
-      { id: 'docx-multi-doc', label: 'Word (.docx), gửi lô & VAT', values: ['Word gốc, gửi lô & công thức VAT', 'LibreOffice; chưa gửi lô/VAT', 'Đủ tính năng ở gói Pro/IAM', 'Word & ký lô; chưa có VAT'] },
-      { id: 'post-sign-vietqr', label: 'Đặt cọc VietQR & kế toán', values: ['VietQR 36 ngân hàng + nháp hoá đơn', 'Không hỗ trợ thu tiền/VietQR', 'Thẻ/ACH gói cao, không VietQR', 'Tách riêng sang AMIS Kế toán'] },
+      { id: 'zalo-qr-handoff', label: 'Zalo OA, ký dẫn đường & form 2 bước', values: ['Zalo OA, đã xem, nhắc 1 chạm, form 2 bước & QR', 'Chỉ email và link trực tiếp', 'Email/SMS, không Zalo OA', 'Email, SMS và Zalo ZNS trả phí'] },
+      { id: 'docx-multi-doc', label: 'Word (.docx), kho điều khoản & bảng giá', values: ['Word, kho điều khoản, nhân bản & bảng giá VAT', 'LibreOffice; chưa gửi lô/VAT', 'Đủ tính năng ở gói Pro/IAM', 'Word & ký lô; chưa có VAT'] },
+      { id: 'post-sign-vietqr', label: 'Đặt cọc VietQR động & kế toán', values: ['VietQR cọc động 36 ngân hàng + nháp hoá đơn', 'Không hỗ trợ thu tiền/VietQR', 'Thẻ/ACH gói cao, không VietQR', 'Tách riêng sang AMIS Kế toán'] },
       { id: 'vn-signatures-kyc', label: 'Ký nháy, con dấu đỏ & CCCD', values: ['Ký nháy 1 chạm, dấu đỏ, CCCD', 'Ký nháy tay, không kiểm KYC', 'Dấu gói cao, không kiểm CCCD', 'Ký nháy, dấu đỏ & eKYC CCCD'] },
       { id: 'public-ca-decree-337', label: 'Chữ ký số công cộng VN (CA)', values: ['Sandbox PAdES; CA sắp mở', 'X.509 chung, không CA VN', 'CA quốc tế, không Bộ Nội vụ', 'Tích hợp sẵn MISA eSign CA'] },
       { id: 'ai-coworker-parity', label: 'Đồng nghiệp AI & tắt AI', values: [`${N.gm} theo ngân sách; tắt AI đủ`, 'AI giới hạn, không sổ tay VN', 'Iris AI gói IAM, không tắt AI', 'Trình ký mẫu, chưa kèm AI'] },

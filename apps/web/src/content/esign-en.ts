@@ -24,10 +24,10 @@ export const esignEn: EsignCopy = {
     title: 'Four steps to a sealed contract',
     lead: 'Works out of the box with SME defaults, even with AI off.',
     steps: [
-      { name: 'Pick template or file', body: 'Start from 6 ready-made SME templates or upload PDF/Word (.docx).', outcome: 'Packet ready', tone: 'neutral' },
-      { name: 'Place fields & approve', body: 'Drop signatures, red stamps, VAT formulas and run playbook checks.', outcome: 'Approved to send', tone: 'accent' },
-      { name: 'Send via Zalo or QR', body: 'Send solo or in bulk; signers tap to sign on any phone without accounts.', outcome: 'Sent to signers', tone: 'ok' },
-      { name: 'Seal & collect deposit', body: 'Seal with SHA-256, show VietQR deposit card, file in folders & Starred.', outcome: 'Sealed & archived', tone: 'ok' },
+      { name: 'Pick template or file', body: 'Use 6 SME templates, clause snippets, 1-click duplicate or upload PDF/Word.', outcome: 'Packet ready', tone: 'neutral' },
+      { name: 'Place fields & approve', body: 'Place fields, interactive pricing with VAT, red stamps and run playbook checks.', outcome: 'Approved to send', tone: 'accent' },
+      { name: 'Send via Zalo or QR', body: 'Send via Zalo, QR or 2-step form; track Viewed status & 1-tap Zalo reminders.', outcome: 'Sent to signers', tone: 'ok' },
+      { name: 'Seal & collect deposit', body: 'Seal with SHA-256, show dynamic VietQR deposit, file in Folders & Starred.', outcome: 'Sealed & archived', tone: 'ok' },
     ],
   },
   groups: {
@@ -36,29 +36,29 @@ export const esignEn: EsignCopy = {
     items: [
       {
         id: 'templates-and-drafting',
-        title: '6 SME templates, Word (.docx) & VAT',
-        lead: 'Start from built-in templates or Word files with CRM auto-fill and VAT.',
+        title: '6 SME templates, Word & clause snippets',
+        lead: 'Start from templates, Word or reusable clause snippets, with 1-click duplicate.',
         points: [
-          '6 Vietnam SME templates (service, lease, NDA, acceptance, liquidation, CTV)',
-          'Native Word (.docx) to A4 PDF, bulk send from CRM and word-level redline diff',
+          '6 Vietnam SME templates, reusable clause snippets library & 1-click duplicate',
+          'Native Word (.docx) to A4 PDF, bulk send, saved signer directory & redline diff',
         ],
       },
       {
         id: 'suite-handoffs',
-        title: 'Quotes, Zalo OA & 36-bank VietQR',
-        lead: 'Send contracts, message in Zalo OA and collect deposits in one flow.',
+        title: 'Pricing table, Zalo OA & dynamic VietQR',
+        lead: 'Signers pick items on the signing page with auto VAT & 36-bank dynamic VietQR.',
         points: [
-          'One-click handoff from Engage quotes with pre-filled Zalo OA invite messages',
-          'Auto 36-bank VietQR deposits (zero escrow) and Finance invoice drafts on seal',
+          'Interactive pricing table with server VAT, Engage quotes & Zalo OA invites',
+          'Dynamic 36-bank VietQR deposits (zero escrow) & Finance invoice drafts on seal',
         ],
       },
       {
         id: 'signing-links-and-ceremony',
         title: 'Guided signing, 2-step forms & counter QR',
-        lead: 'Step-by-step signing on desktop or mobile and 2-step direct forms, zero accounts.',
+        lead: 'Guided signing on any phone, 2-step PDF direct links and instant Viewed status.',
         points: [
-          '2-step form-first direct links with instant VN phone/ID/tax checks & counter QR',
-          'Guided signing, custom logo, GPS-free CCCD photo capture and email OTP',
+          '2-step PDF form direct links with instant VN phone/ID/tax checks & counter QR',
+          'Guided signing, Viewed status, 1-tap Zalo reminder copy & GPS-free CCCD photo',
         ],
       },
       {
@@ -75,7 +75,7 @@ export const esignEn: EsignCopy = {
         title: 'Renewal & Deposit Radar + SME playbook',
         lead: `Track renewals, obligations and VietQR deposits with a 3-line ${N.gm} brief, 100% AI-off.`,
         points: [
-          'Renewal, obligation & VietQR Deposit Radar, copy-only reminders & 3-line brief',
+          `Renewal & VietQR Deposit Radar, 1-tap Zalo reminder copy & 3-line ${N.gm} brief`,
           '6 SME playbook rules (8% cap Art. 301), 1-click redlines, renewals & addenda',
         ],
       },
@@ -110,7 +110,7 @@ export const esignEn: EsignCopy = {
     lead: `${N.gm} is the AI coworker across Ludy, running inside your budget on request. Every core workflow works 100% with AI off.`,
     doesTitle: `${N.gm} does`,
     does: [
-      'Suggests fields, auto-folders and reviews 2-step direct form intake entries',
+      'Suggests fields on 2-step PDF forms, auto-folders and checks signer intake entries',
       'Checks 6 SME playbook rules, drafts redlines & writes a 3-line renewal/deposit brief',
       'Reads masked ID photos for KYC and answers Vault questions with page citations',
     ],
@@ -147,7 +147,7 @@ export const esignEn: EsignCopy = {
       },
       {
         q: 'Does post-sign VietQR hold funds or block signing?',
-        a: 'No. The 36-bank VietQR card appears only after signing finishes. Funds go straight to your bank account with zero escrow and zero transaction fees.',
+        a: 'No. The interactive pricing table computes VAT during signing, and the dynamic 36-bank VietQR card appears only after signing. Funds go straight to you.',
       },
     ],
   },
@@ -276,9 +276,9 @@ export const esignEn: EsignCopy = {
     ],
     rows: [
       { id: 'self-host-licensing', label: 'Self-host & custom branding', values: ['AGPL-3.0, zero seat fees, custom logo', 'Community self-host; branding paid', 'Closed SaaS, annual per-user fees', 'Closed SaaS + doc packs & CA'] },
-      { id: 'zalo-qr-handoff', label: 'Zalo OA, guided signing & 2-step forms', values: ['Zalo OA, guided signing, 2-step form & QR', 'Email and direct links only', 'Email/SMS first, no Zalo OA', 'Email, SMS and paid Zalo ZNS'] },
-      { id: 'docx-multi-doc', label: 'Word (.docx), bulk send & VAT', values: ['Native Word, bulk send & VAT', 'LibreOffice; no bulk send/VAT', 'Included on Business Pro/IAM', 'Word & batch sign; no VAT'] },
-      { id: 'post-sign-vietqr', label: 'VietQR deposits & accounting', values: ['Auto 36-bank VietQR + invoice', 'No payment collection or VietQR', 'Card/ACH upper tiers, no VietQR', 'Handled separately in AMIS'] },
+      { id: 'zalo-qr-handoff', label: 'Zalo OA, Viewed status & 2-step forms', values: ['Zalo OA, Viewed, 1-tap reminder, 2-step & QR', 'Email and direct links only', 'Email/SMS first, no Zalo OA', 'Email, SMS and paid Zalo ZNS'] },
+      { id: 'docx-multi-doc', label: 'Word, clause snippets & pricing table', values: ['Word, clause snippets, duplicate & VAT table', 'LibreOffice; no bulk send/VAT', 'Included on Business Pro/IAM', 'Word & batch sign; no VAT'] },
+      { id: 'post-sign-vietqr', label: 'Dynamic VietQR deposits & accounting', values: ['Dynamic 36-bank VietQR + invoice draft', 'No payment collection or VietQR', 'Card/ACH upper tiers, no VietQR', 'Handled separately in AMIS'] },
       { id: 'vn-signatures-kyc', label: 'Initials, red stamp & ID check', values: ['1-click initials, stamp, CCCD', 'Manual initials, no KYC check', 'Stamps upper tiers, no CCCD', 'Initials, seal & eKYC'] },
       { id: 'public-ca-decree-337', label: 'Vietnam Public CA signing', values: ['Sandbox PAdES; live CA soon', 'Generic X.509, no Vietnam CA', 'Global CAs, no VN labor sync', 'Built-in MISA eSign CA'] },
       { id: 'ai-coworker-parity', label: 'AI coworker & AI-off parity', values: [`Metered ${N.gm}; 100% parity AI off`, 'Rate-limited AI, no VN playbook', 'Paid Iris AI, no AI-off mode', 'Templates without AI review'] },

@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "license": "AGPL-3.0-only",
-  "description": "Crove design system: shadcn components on Base UI, Tailwind 4 theme tokens (light and dark)",
+  "description": "Ludy design system: shadcn components on Base UI, Tailwind 4 theme tokens (light and dark)",
   "exports": {
     "./globals.css": "./src/styles/globals.css",
     "./components/*": "./src/components/*.tsx",

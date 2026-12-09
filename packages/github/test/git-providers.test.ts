@@ -5,12 +5,16 @@ import { describe, expect, it } from 'vitest';
 import {
   canonicalBitbucketItemUrl,
   canonicalGitlabItemUrl,
+  canonicalGitlabPipelineUrl,
   createBitbucketClient,
   createGitlabClient,
+  isAllowedBitbucketWebhookEvent,
+  isAllowedGitlabWebhookEvent,
   parseBitbucketItemUrl,
   parseBitbucketWebhookPayload,
   parseGitlabItemUrl,
   parseGitlabWebhookPayload,
+  sanitizeGitDetailsUrl,
   verifyBitbucketWebhookSignature,
   verifyGitlabWebhookToken,
 } from '../src/index.ts';
@@ -192,6 +196,135 @@ describe('GitLab URL canonicalization, token verification, and webhook parsing',
     expect(mr.latestCommitSha).toBe('abcdef123456');
     expect(calls[0]?.headers['private-token']).toBe('test-gitlab-token-0123456789');
   });
+
+  it('parses GitLab MR approval/unapproval review actions and Pipeline Hook CI events with strict URL filtering', () => {
+    expect(isAllowedGitlabWebhookEvent('Pipeline Hook')).toBe(true);
+
+    for (const [rawAction, expectedAction, expectedState] of [
+      ['approved', 'submitted', 'approved'],
+      ['approval', 'submitted', 'approved'],
+      ['unapproved', 'dismissed', 'pending'],
+      ['unapproval', 'dismissed', 'pending'],
+    ] as const) {
+      const reviewBody = JSON.stringify({
+        project: { id: 9001, path_with_namespace: 'acme/platform/api' },
+        user: { username: 'reviewer.gl' },
+        object_attributes: {
+          iid: 19,
+          action: rawAction,
+          source_branch: 'feat/PROJ-12-payment',
+          url: 'https://gitlab.com/acme/platform/api/-/merge_requests/19',
+          updated_at: '2027-05-14T10:00:00Z',
+        },
+      });
+      expect(parseGitlabWebhookPayload('Merge Request Hook', reviewBody)).toEqual({
+        provider: 'gitlab',
+        eventType: 'pull_request_review',
+        action: expectedAction,
+        externalRepoId: '9001',
+        repoFullName: 'acme/platform/api',
+        number: 19,
+        reviewState: expectedState,
+        branchName: 'feat/PROJ-12-payment',
+        externalUrl: 'https://gitlab.com/acme/platform/api/-/merge_requests/19',
+        authorLogin: 'reviewer.gl',
+        submittedAt: '2027-05-14T10:00:00Z',
+      });
+    }
+
+    const successPipeline = parseGitlabWebhookPayload(
+      'Pipeline Hook',
+      JSON.stringify({
+        project: { id: 9001, path_with_namespace: 'acme/platform/api' },
+        object_attributes: {
+          id: 310,
+          ref: 'feat/PROJ-12-payment',
+          sha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678',
+          status: 'success',
+          finished_at: '2027-05-14T10:05:00Z',
+        },
+        merge_request: {
+          iid: 19,
+          source_branch: 'feat/PROJ-12-payment',
+        },
+      }),
+    );
+    expect(successPipeline).toEqual({
+      provider: 'gitlab',
+      eventType: 'check_suite',
+      action: 'completed',
+      externalRepoId: '9001',
+      repoFullName: 'acme/platform/api',
+      pipelineId: 310,
+      ciState: 'success',
+      ciDetailsUrl: 'https://gitlab.com/acme/platform/api/-/pipelines/310',
+      headBranch: 'feat/PROJ-12-payment',
+      latestCommitSha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678',
+      pullRequestNumbers: [19],
+      updatedAt: '2027-05-14T10:05:00Z',
+    });
+
+    for (const [status, expectedCi, expectedAction] of [
+      ['pending', 'pending', 'requested'],
+      ['running', 'pending', 'requested'],
+      ['created', 'pending', 'requested'],
+      ['waiting_for_resource', 'pending', 'requested'],
+      ['preparing', 'pending', 'requested'],
+      ['failed', 'failure', 'completed'],
+      ['canceled', 'neutral', 'completed'],
+      ['skipped', 'neutral', 'completed'],
+    ] as const) {
+      const parsed = parseGitlabWebhookPayload(
+        'Pipeline Hook',
+        JSON.stringify({
+          project: { id: 9001, path_with_namespace: 'acme/platform/api' },
+          object_attributes: {
+            id: 311,
+            ref: 'refs/heads/feat/PROJ-12-payment',
+            sha: 'deadbeef1234567890abcdef1234567890abcdef',
+            status,
+            created_at: '2027-05-14T10:06:00Z',
+          },
+        }),
+      );
+      expect(parsed).toMatchObject({
+        eventType: 'check_suite',
+        action: expectedAction,
+        ciState: expectedCi,
+        headBranch: 'feat/PROJ-12-payment',
+        pullRequestNumbers: [],
+      });
+    }
+
+    // Off-host, cross-provider, credential-bearing, or mismatched pipeline URLs are nulled without breaking CI ingestion.
+    for (const badUrl of [
+      'https://evil.example/acme/platform/api/-/pipelines/310',
+      'https://github.com/acme/platform/actions/runs/310',
+      'https://user:pass@gitlab.com/acme/platform/api/-/pipelines/310',
+      'https://gitlab.com/other/repo/-/pipelines/310',
+      'javascript:alert(1)',
+    ]) {
+      const parsed = parseGitlabWebhookPayload(
+        'Pipeline Hook',
+        JSON.stringify({
+          project: { id: 9001, path_with_namespace: 'acme/platform/api' },
+          object_attributes: {
+            id: 310,
+            ref: 'feat/PROJ-12-payment',
+            sha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678',
+            status: 'failed',
+            url: badUrl,
+          },
+        }),
+      );
+      expect(parsed).toMatchObject({
+        eventType: 'check_suite',
+        ciState: 'failure',
+        ciDetailsUrl: null,
+      });
+      expect(canonicalGitlabPipelineUrl('acme/platform/api', 310, badUrl)).toBeNull();
+    }
+  });
 });
 
 describe('Bitbucket URL canonicalization, HMAC verification, and webhook parsing', () => {
@@ -315,5 +448,126 @@ describe('Bitbucket URL canonicalization, HMAC verification, and webhook parsing
         privateRepo: true,
       },
     ]);
+  });
+
+  it('parses Bitbucket PR review events, commit status events, and filters external/spoofed CI URLs', () => {
+    for (const evt of [
+      'pullrequest:approved',
+      'pullrequest:unapproved',
+      'pullrequest:changes_request_created',
+      'pullrequest:changes_request_removed',
+      'repo:commit_status_created',
+      'repo:commit_status_updated',
+    ]) {
+      expect(isAllowedBitbucketWebhookEvent(evt)).toBe(true);
+    }
+
+    for (const [evt, expectedAction, expectedReview] of [
+      ['pullrequest:approved', 'submitted', 'approved'],
+      ['pullrequest:unapproved', 'dismissed', 'pending'],
+      ['pullrequest:changes_request_created', 'submitted', 'changes_requested'],
+      ['pullrequest:changes_request_removed', 'dismissed', 'pending'],
+    ] as const) {
+      const reviewPayload = JSON.stringify({
+        repository: { uuid: '{1111-2222-3333}', full_name: 'acme-team/core-app' },
+        actor: { nickname: 'rev_bb' },
+        approval: evt === 'pullrequest:approved' ? { date: '2027-05-14T11:00:00Z', user: { nickname: 'rev_bb' } } : undefined,
+        changes_request:
+          evt === 'pullrequest:changes_request_created'
+            ? { date: '2027-05-14T11:05:00Z', user: { nickname: 'lead_bb' } }
+            : undefined,
+        pullrequest: {
+          id: 15,
+          updated_on: '2027-05-14T11:02:00Z',
+          links: { html: { href: 'https://bitbucket.org/acme-team/core-app/pull-requests/15' } },
+          source: { branch: { name: 'feat/PROJ-99-bb' } },
+        },
+      });
+      const parsed = parseBitbucketWebhookPayload(evt, reviewPayload);
+      expect(parsed).toMatchObject({
+        provider: 'bitbucket',
+        eventType: 'pull_request_review',
+        action: expectedAction,
+        externalRepoId: '1111-2222-3333',
+        repoFullName: 'acme-team/core-app',
+        number: 15,
+        reviewState: expectedReview,
+        branchName: 'feat/PROJ-99-bb',
+        externalUrl: 'https://bitbucket.org/acme-team/core-app/pull-requests/15',
+      });
+    }
+
+    for (const [state, expectedCi, expectedAction] of [
+      ['INPROGRESS', 'pending', 'requested'],
+      ['SUCCESSFUL', 'success', 'completed'],
+      ['FAILED', 'failure', 'completed'],
+      ['STOPPED', 'failure', 'completed'],
+    ] as const) {
+      const parsed = parseBitbucketWebhookPayload(
+        'repo:commit_status_created',
+        JSON.stringify({
+          repository: { uuid: '{1111-2222-3333}', full_name: 'acme-team/core-app' },
+          commit_status: {
+            state,
+            refname: 'feat/PROJ-99-bb',
+            url: 'https://bitbucket.org/acme-team/core-app/pipelines/results/42',
+            updated_on: '2027-05-14T11:20:00Z',
+            commit: { hash: '0123456789abcdef' },
+          },
+        }),
+      );
+      expect(parsed).toEqual({
+        provider: 'bitbucket',
+        eventType: 'check_suite',
+        action: expectedAction,
+        externalRepoId: '1111-2222-3333',
+        repoFullName: 'acme-team/core-app',
+        ciState: expectedCi,
+        ciDetailsUrl: 'https://bitbucket.org/acme-team/core-app/pipelines/results/42',
+        headBranch: 'feat/PROJ-99-bb',
+        latestCommitSha: '0123456789abcdef',
+        pullRequestNumbers: [],
+        updatedAt: '2027-05-14T11:20:00Z',
+      });
+    }
+
+    // Third-party CI links (Jenkins/CircleCI) and spoofed/cross-provider URLs omit ciDetailsUrl while preserving ciState.
+    for (const externalUrl of [
+      'https://ci.jenkins.example/job/core-app/42',
+      'https://github.com/acme-team/core-app/actions/runs/42',
+      'https://user:secret@bitbucket.org/acme-team/core-app/pipelines/results/42',
+      'javascript:alert(1)',
+    ]) {
+      const parsed = parseBitbucketWebhookPayload(
+        'repo:commit_status_updated',
+        JSON.stringify({
+          repository: { uuid: '{1111-2222-3333}', full_name: 'acme-team/core-app' },
+          commit_status: {
+            state: 'SUCCESSFUL',
+            refname: null,
+            url: externalUrl,
+            created_on: '2027-05-14T11:25:00Z',
+            commit: { hash: '0123456789abcdef' },
+          },
+        }),
+      );
+      expect(parsed).toMatchObject({
+        eventType: 'check_suite',
+        ciState: 'success',
+        ciDetailsUrl: null,
+        headBranch: null,
+        latestCommitSha: '0123456789abcdef',
+      });
+    }
+
+    expect(sanitizeGitDetailsUrl('https://github.com/acme/web/actions/runs/1', 'github')).toBe(
+      'https://github.com/acme/web/actions/runs/1',
+    );
+    expect(sanitizeGitDetailsUrl('https://gitlab.com/acme/web/-/pipelines/1', 'github')).toBeNull();
+    expect(sanitizeGitDetailsUrl('https://bitbucket.org/acme/web/pipelines/results/1', 'bitbucket')).toBe(
+      'https://bitbucket.org/acme/web/pipelines/results/1',
+    );
+    expect(sanitizeGitDetailsUrl('https://bitbucket.org/acme/web/pipelines/results/1 with space', 'bitbucket')).toBeNull();
+    expect(sanitizeGitDetailsUrl(`https://gitlab.com/acme/${'a'.repeat(2050)}`, 'gitlab')).toBeNull();
   });
 });

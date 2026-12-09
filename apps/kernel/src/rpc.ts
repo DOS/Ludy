@@ -309,6 +309,7 @@ import {
   getSignPipelinePulseBrief,
   getSignRenewalBrief,
   suggestSignTemplateFields,
+  checkSignSignatureKit,
   draftSignInviteMessage,
   evaluateEnvelopePlaybook,
   generateSignApprovalBrief,
@@ -10173,6 +10174,19 @@ export function createRpcHandler(
         list: os.sign.member_signature.list.handler(signQuery('sign.member_signature.list')),
         upsert: os.sign.member_signature.upsert.handler(signCommand('sign.member_signature.upsert')),
         delete: os.sign.member_signature.delete.handler(signCommand('sign.member_signature.delete')),
+        check_kit: os.sign.member_signature.check_kit.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            checkSignSignatureKit({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
       },
       stamp: {
         list: os.sign.stamp.list.handler(signQuery('sign.stamp.list')),
