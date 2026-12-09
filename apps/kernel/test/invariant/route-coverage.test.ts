@@ -165,6 +165,8 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/sign/passcode-verify':
+    'public eSign signer passcode / access PIN verification (#7839, Slice 28): same token in JSON body; rate limited per IP and token hash, 2 KB body cap, locks after 5 failed attempts without leaking secrets',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

@@ -84,6 +84,7 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/sign/direct/otp/verify': { app: 'sign', gate: 'sql', why: 'ludy_sign.public_direct_verify_otp gates org_app_on + entitlement -> 404' },
   '/api/sign/direct/start': { app: 'sign', gate: 'sql', why: 'ludy_sign.public_direct_start gates org_app_on + entitlement -> 404' },
   '/api/sign/public-hub/:orgSlug': { app: 'sign', gate: 'sql', why: 'ludy_sign.public_hub_* definers gate org_app_on + entitlement -> 404' },
+  '/api/sign/passcode-verify': { app: 'sign', gate: 'pending', why: '#7839 (Slice 28 moves to sql via ludy_sign.public_verify_passcode + org_app_on + entitlement -> 404)' },
   // #4398 / #4399 (Projects Public Roadmap, ADR-0057): Slice 1 (#4399) moves each route from 'pending' to 'sql' (ludy_projects.public_roadmap_* definers gate org_app_on + entitlement + board.enabled -> opaque 404).
   '/api/projects/public-roadmap/:orgSlug/:boardSlug': { app: 'projects', gate: 'sql', why: '#4399 (ADR-0057 public roadmap view gated in SQL via ludy_projects.public_roadmap_view + org_app_on + entitlement -> 404)' },
   '/api/projects/public-roadmap/:orgSlug/:boardSlug/otp/request': { app: 'projects', gate: 'sql', why: '#4399 (ADR-0057 public roadmap OTP request gated in SQL via ludy_projects.public_roadmap_* + org_app_on + entitlement -> 404)' },
