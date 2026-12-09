@@ -9175,6 +9175,7 @@ export function createRpcHandler(
             const existingSet = new Set(source.existingLinkKeys);
             const candidateMap = new Map<string, ProjectGithubIssueMatchCandidateInput>();
             const pushCandidate = (c: {
+              provider?: 'github' | 'gitlab' | 'bitbucket' | undefined;
               repoFullName: string;
               externalNumber: number;
               externalUrl: string;
@@ -9187,6 +9188,7 @@ export function createRpcHandler(
               if (candidateMap.size >= GITHUB_ISSUE_MATCH_CANDIDATES_MAX) return;
               candidateMap.set(dedupeKey, {
                 candidateId: `${c.repoFullName}#${c.externalNumber}`,
+                provider: c.provider ?? source.gitProvider ?? 'github',
                 repoFullName: c.repoFullName,
                 externalNumber: c.externalNumber,
                 externalUrl: c.externalUrl,
@@ -9216,6 +9218,7 @@ export function createRpcHandler(
                   const item = list[idx];
                   if (!item) continue;
                   pushCandidate({
+                    provider: 'github',
                     repoFullName: item.repoFullName,
                     externalNumber: item.number,
                     externalUrl: item.externalUrl,
@@ -9236,6 +9239,7 @@ export function createRpcHandler(
               actor.userId,
               {
                 language: input.language ?? 'vi',
+                provider: source.gitProvider,
                 projectName: source.projectName,
                 task: {
                   id: source.taskId,

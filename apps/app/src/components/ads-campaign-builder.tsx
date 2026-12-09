@@ -24,6 +24,7 @@ import { Alert } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
@@ -669,13 +670,18 @@ function LaunchObjectsList({ launch, title, root }: { launch: AdsLaunchView; tit
           <li key={o.slot} className="flex flex-wrap items-center justify-between gap-2">
             <div>
               {launchObjectLevelText(o.level, root)}: <span className="font-medium text-foreground">{o.name}</span>
-              {/* The platform's own id is for support and for finding the object in its manager: behind a link, not in the line (AD-11, #3659). */}
-              <details className="mt-0.5">
-                <summary className="cursor-pointer text-subtle-foreground" aria-label={t('campaigns.launchObjectDetailsOf', { name: o.name })}>
-                  {t('campaigns.launchObjectDetails')}
-                </summary>
+              {/* The platform's own id is for support and for finding the object in its manager: behind a disclosure, not in the line (AD-11, #3659). */}
+              <DisclosureCard
+                className="mt-1"
+                title={
+                  <>
+                    <span aria-hidden="true">{t('campaigns.launchObjectDetails')}</span>
+                    <span className="sr-only">{t('campaigns.launchObjectDetailsOf', { name: o.name })}</span>
+                  </>
+                }
+              >
                 <span className="block font-mono">{t('campaigns.launchObjectId', { id: o.externalId })}</span>
-              </details>
+              </DisclosureCard>
             </div>
             <Badge variant={launchObjectStatusVariant(o, launch)}>
               {launchObjectStatusText(o, launch, root)}

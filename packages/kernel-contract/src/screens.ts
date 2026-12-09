@@ -263,6 +263,7 @@ export const SIGN_SCREENS = {
     { path: '/-/sign', public: true },
     { path: '/-/sign/d', public: true },
     { path: '/-/sign/p/$orgSlug', public: true },
+    { path: '/-/sign/verify', public: true },
   ],
   nav: [
     { app: 'sign', group: 'sign', path: 'sign/envelopes', label: 'signEnvelopes' },

@@ -8,6 +8,8 @@ import { promoteMigratedItem, readLegacyAwareItem, removeMigratedItem, writeMigr
 export const SIGN_PAGE_PATH = '/-/sign';
 export const SIGN_DIRECT_PAGE_PATH = '/-/sign/d';
 export const SIGN_PUBLIC_HUB_PAGE_PREFIX = '/-/sign/p';
+export const SIGN_VERIFY_PAGE_PATH = '/-/sign/verify';
+export const SIGN_CERTIFICATE_CODE_PATTERN = /^[A-Z0-9-]{4,64}$/;
 export const SIGN_TOKEN_LENGTH = 43;
 export const SIGN_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 export const SIGN_IN_PERSON_ISOLATED_SESSION_KEY = 'ludy.sign.in_person.isolated';
@@ -91,6 +93,28 @@ export function readSignTokenFromHash(hash = typeof window !== 'undefined' ? win
   const raw = outerTrimmed.startsWith('#') ? outerTrimmed.slice(1) : outerTrimmed;
   const trimmed = raw.trim();
   return SIGN_TOKEN_PATTERN.test(trimmed) ? trimmed : null;
+}
+
+export function readVerifyCodeFromHash(hash = typeof window !== 'undefined' ? window.location.hash : ''): string | null {
+  const outerTrimmed = hash.trim();
+  const raw = outerTrimmed.startsWith('#') ? outerTrimmed.slice(1) : outerTrimmed;
+  if (!raw) return null;
+  let candidate: string | null = null;
+  if (raw.includes('=')) {
+    const params = new URLSearchParams(raw);
+    candidate = params.get('code');
+  } else {
+    candidate = raw;
+  }
+  if (!candidate) return null;
+  const normalized = candidate.trim().toUpperCase();
+  return SIGN_CERTIFICATE_CODE_PATTERN.test(normalized) ? normalized : null;
+}
+
+export function scrubVerifyCodeHash(): void {
+  if (typeof window === 'undefined' || !window.location.hash) return;
+  const cleanUrl = `${window.location.pathname}${window.location.search}`;
+  window.history.replaceState(window.history.state ?? null, '', cleanUrl);
 }
 
 const SIGN_TOKEN_SESSION_KEY = 'ludy.sign.ceremony.token';
@@ -206,6 +230,15 @@ export function buildInPersonSigningUrl(token: string, origin = typeof window !=
 export function buildPublicHubUrl(orgSlug: string, origin = typeof window !== 'undefined' ? window.location.origin : ''): string {
   const cleanSlug = encodeURIComponent(orgSlug.trim().toLowerCase());
   return `${origin}${SIGN_PUBLIC_HUB_PAGE_PREFIX}/${cleanSlug}`;
+}
+
+export function buildPublicVerifyUrl(
+  certificateCode: string,
+  origin = typeof window !== 'undefined' ? (window.location?.origin ?? '') : '',
+): string {
+  const cleanCode = encodeURIComponent(certificateCode.trim().toUpperCase());
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  return `${cleanOrigin}${SIGN_VERIFY_PAGE_PATH}#code=${cleanCode}`;
 }
 
 // Computes lowercase hex SHA-256 directly in the browser without uploading file bytes.

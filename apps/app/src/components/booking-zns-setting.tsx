@@ -9,6 +9,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -108,20 +109,20 @@ export function BookingZnsSetting() {
       <form className="space-y-3" onSubmit={onSubmit}>
         <div className="space-y-1">
           <Label htmlFor="booking-zns-channel">{t('znsChannelLabel')}</Label>
-          <select
+          <NativeSelect
             id="booking-zns-channel"
-            className="flex min-h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="min-h-11 w-full"
             value={effectiveChannelId}
             onChange={(e) => setChannelConnectionId(e.target.value)}
             disabled={zaloChannels.length === 0}
           >
-            {zaloChannels.length === 0 ? <option value="">{t('znsChannelEmpty')}</option> : null}
+            {zaloChannels.length === 0 ? <NativeSelectOption value="">{t('znsChannelEmpty')}</NativeSelectOption> : null}
             {zaloChannels.map((c) => (
-              <option key={c.id} value={c.id}>
+              <NativeSelectOption key={c.id} value={c.id}>
                 {c.displayName}
-              </option>
+              </NativeSelectOption>
             ))}
-          </select>
+          </NativeSelect>
         </div>
 
         <div className="grid gap-3 sm:grid-cols-2">

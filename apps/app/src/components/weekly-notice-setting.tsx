@@ -8,6 +8,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import { WEEKLY_DEFAULT_MINUTE, WEEKLY_KIND, type WeeklyState } from '@ludy/kernel-contract';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { ErrorText } from './ui.tsx';
 import { minuteToTime, timeToMinute } from './morning-notice-setting.tsx';
@@ -57,8 +58,13 @@ export function WeeklyNoticeSetting({ muted = false }: { muted?: boolean }) {
   return (
     <Card className="block space-y-3 p-4" data-testid="weekly-notice-setting">
       <div>
-        <h2 className="text-sm font-medium text-foreground">{t('title')}</h2>
-        <p id="weekly-notice-hint" className="text-xs text-subtle-foreground">{t('hint')}</p>
+        <div className="flex items-center gap-1">
+          <h2 className="text-sm font-medium text-foreground">{t('title')}</h2>
+          <InfoPopover label={t('infoLabel')} side="top" align="start">
+            <p>{t('hint')}</p>
+          </InfoPopover>
+        </div>
+        <p id="weekly-notice-hint" className="text-xs text-subtle-foreground">{t('shortHint')}</p>
       </div>
       <label className="flex items-center gap-2 text-sm text-muted-foreground">
         <Checkbox checked={enabled} aria-describedby="weekly-notice-hint" disabled={setting.isPending || set.isPending} onCheckedChange={(checked) => set.mutate({ enabled: checked === true, minute })} />

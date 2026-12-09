@@ -2202,8 +2202,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       { batchSize: 1, localConcurrency: signConcurrency, pollingIntervalSeconds: EXTRACT_POLL_SECONDS },
       async ([job]) => {
         if (!job) return;
+        const sealPublicUrl = deps.appUrl ?? deps.publicUrl;
         const done = await runSignPdfSealJob(
-          { workerDb: deps.workerDb, runtime: deps.runtime, store: deps.store, extract: deps.extract },
+          {
+            workerDb: deps.workerDb,
+            runtime: deps.runtime,
+            store: deps.store,
+            extract: deps.extract,
+            ...(sealPublicUrl ? { publicUrl: sealPublicUrl } : {}),
+          },
           job.data,
         );
         if (done.status !== 'skipped') {

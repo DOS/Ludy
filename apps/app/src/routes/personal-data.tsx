@@ -13,12 +13,13 @@ import type { PersonalDataErasure, PersonalDataResult } from '@ludy/kernel-contr
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { MeetingOwnerDeletion } from '../components/meeting-owner-deletion.tsx';
 import { PersonalDataConversations } from '../components/personal-data-conversations.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
-import { DataTable, Empty, ErrorText, PageHeader, PageSkeleton, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, PageCanvas, PageHeader, PageSkeleton, TableSkeleton } from '../components/ui.tsx';
 import { DEFAULT_LOCALE, isLocale, type Locale } from '../i18n/locale.ts';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
@@ -449,7 +450,7 @@ export function PersonalDataPage() {
   if (!canRead) return <Empty title={t('forbidden')} />;
 
   return (
-    <>
+    <PageCanvas>
       <PageHeader title={t('title')} subtitle={t('subtitle')} />
       <form
         className="mb-4 flex max-w-xl flex-wrap gap-2"
@@ -546,7 +547,12 @@ export function PersonalDataPage() {
                       {m.notes ? t('meetingTextNotes', { notes: m.notes }) : null}
                     </p>
                   ))}
-                  <p className="pt-1 text-xs text-muted-foreground">{t('meetingTextHint')}</p>
+                  <div className="flex items-center gap-1 pt-1 text-xs text-muted-foreground">
+                    <span>{t('meetingTextShortHint')}</span>
+                    <InfoPopover label={t('meetingTextInfoLabel')} side="top" align="start">
+                      <p>{t('meetingTextHint')}</p>
+                    </InfoPopover>
+                  </div>
                   {privateItems.length === 0 && noticeControls}
                 </div>
               )}
@@ -589,6 +595,6 @@ export function PersonalDataPage() {
       )}
       {/* A separate section: the owner's compliance deletion of meetings, which never shows a meeting's title or text. */}
       {meetingsDeletionAvailable && <MeetingOwnerDeletion nameOf={nameOf} />}
-    </>
+    </PageCanvas>
   );
 }

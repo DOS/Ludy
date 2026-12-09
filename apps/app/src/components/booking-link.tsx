@@ -8,6 +8,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import type { EventType } from '@ludy/kernel-contract';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { CopyField } from '@ludy/ui/components/copy-field';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { orpc } from '../lib/api.ts';
@@ -93,10 +94,9 @@ export function useBookingLink(slug: string, enabled: boolean): BookingLinkState
   return { types, chosen, pick, url: chosen ? bookingUrlOf(slug, chosen) : null, loaded: query.isSuccess };
 }
 
-/** The link in a read-only field with "Sao chép liên kết đặt lịch" and "Mở thử"; with several types a picker above it. */
+/** The link in a read-only CopyField with "Mở thử"; with several types a picker above it. */
 export function BookingLinkBlock({ link }: { link: BookingLinkState }) {
   const t = useTranslations('bookings.link');
-  const field = useRef<HTMLInputElement>(null);
   if (!link.chosen || !link.url) return null;
   return (
     <div className="w-full space-y-2" data-testid="booking-link">
@@ -112,9 +112,15 @@ export function BookingLinkBlock({ link }: { link: BookingLinkState }) {
           </NativeSelect>
         </label>
       )}
-      <div className="flex flex-wrap gap-2">
-        <Input ref={field} readOnly value={link.url} aria-label={t('field')} className="min-w-48 flex-1 font-mono text-xs" onFocus={(e) => e.target.select()} />
-        <CopyBookingLinkButton key={link.url} url={link.url} variant="default" onFail={() => field.current?.select()} />
+      <div className="flex flex-wrap items-end gap-2">
+        <CopyField
+          key={link.url}
+          value={link.url}
+          label={t('field')}
+          copyLabel={t('copy')}
+          copiedLabel={t('copied')}
+          className="min-w-48 flex-1"
+        />
         <OpenBookingPageLink url={link.url} label="open" />
       </div>
     </div>

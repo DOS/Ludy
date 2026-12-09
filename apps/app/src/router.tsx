@@ -135,12 +135,13 @@ import { SignEnvelopeDetailPage } from './routes/sign-envelope-detail.tsx';
 import { SignEnvelopesPage } from './routes/sign-envelopes.tsx';
 import { SignPublicHubPage } from './routes/sign-public-hub.tsx';
 import { SignTemplatesPage } from './routes/sign-templates.tsx';
-import { SignVerifyPage } from './routes/sign-verify.tsx';
+import { SignPublicVerifyPage, SignVerifyPage } from './routes/sign-verify.tsx';
 import { SignSettingsPage } from './routes/sign-settings.tsx';
 import {
   SIGN_DIRECT_PAGE_PATH,
   SIGN_PAGE_PATH,
   SIGN_PUBLIC_HUB_PAGE_PREFIX,
+  SIGN_VERIFY_PAGE_PATH,
 } from './lib/sign-hash.ts';
 import { enforceSessionGuard, ensureSignedOutListener } from './lib/ceremony-boot.ts';
 import { PublicRoadmapPage } from './routes/public-roadmap.tsx';
@@ -369,6 +370,14 @@ const signPublicHubRoute = createRoute({
     const { orgSlug } = signPublicHubRoute.useParams();
     return <SignPublicHubPage orgSlug={orgSlug} />;
   },
+});
+
+// Public zero-login PDF integrity verifier (#7831): /-/sign/verify#code=<certificateCode>, no account.
+const signPublicVerifyRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: SIGN_VERIFY_PAGE_PATH,
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: SignPublicVerifyPage,
 });
 
 // Public 2-tab Roadmap & Ideas portal (#4399, ADR-0057): /-/roadmap/$orgSlug/$boardSlug, no account.
@@ -982,6 +991,7 @@ const routeTree = rootRoute.addChildren([
   signCeremonyRoute,
   signDirectRoute,
   signPublicHubRoute,
+  signPublicVerifyRoute,
   publicRoadmapRoute,
   publicPortalHashRoute,
   publicPortalRoute,

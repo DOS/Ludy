@@ -38,14 +38,15 @@ describe('the consent page and the draft scope', () => {
   it('offers nothing about drafts to a client that asked only to read', () => {
     const html = render(details(['ludy.read'], 'owner'));
     expect(html).not.toContain('oauth-consent-draft');
-    expect(html).toContain(en.oauthConsent.scope.read.slice(0, 40));
+    expect(html).toContain(en.oauthConsent.scopeBullets.read.slice(0, 40));
+    expect(html).toContain('data-testid="oauth-consent-full-disclosure"');
   });
 
   it('offers the draft scope, unticked, to an owner when the client asked for it, in both languages', () => {
     const html = render(details(['ludy.read', 'ludy.social.draft'], 'owner'));
     expect(html).toContain('data-testid="oauth-consent-draft"');
     expect(html).toContain(en.oauthConsent.draftOption);
-    expect(html).toContain(en.oauthConsent.scope.draft);
+    expect(html).toContain(en.oauthConsent.scopeDetailsLabel);
     expect(html).not.toMatch(/<input[^>]*type="checkbox"[^>]*checked/);
     // Off: the read-only wording and the plain "allow" line stay.
     expect(html).toContain(en.oauthConsent.limits);
@@ -70,8 +71,8 @@ describe('the consent page and the per-line write scopes (ADR-0051 decision 11, 
     expect(html).toContain('data-testid="oauth-consent-ads"');
     expect(html).not.toContain('data-testid="oauth-consent-draft"');
     expect(html).toContain(en.oauthConsent.engageOption);
-    expect(html).toContain(en.oauthConsent.scope.engage);
-    expect(html).toContain(en.oauthConsent.scope.ads);
+    expect(html).toContain(en.oauthConsent.adsOption);
+    expect(html).toContain(en.oauthConsent.scopeDetailsLabel);
     expect(html).not.toMatch(/<input[^>]*type="checkbox"[^>]*checked/);
     expect(html).toContain(en.oauthConsent.limits);
     expect(html).not.toContain(en.oauthConsent.limitsWrite);

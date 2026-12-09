@@ -705,6 +705,7 @@ export type GithubPrSummaryRpcResult = z.infer<typeof zGithubPrSummaryRpcResult>
 
 export const zGithubIssueMatchCandidate = z.object({
   candidateId: z.string().min(1).max(200),
+  provider: zGitProvider.optional(),
   repoFullName: z.string(),
   externalNumber: z.number().int().positive(),
   externalUrl: z.string(),
@@ -726,6 +727,7 @@ export type GithubIssueMatchRpcInput = z.infer<typeof zGithubIssueMatchRpcInput>
 
 export const zGithubIssueMatchRpcResult = z.object({
   ai: zGithubAiState,
+  provider: zGitProvider.optional(),
   candidates: z.array(zGithubIssueMatchCandidate),
   inspectedCount: z.number().int().nonnegative(),
   cachedOnly: z.boolean(),

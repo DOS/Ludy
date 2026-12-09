@@ -12,10 +12,9 @@ import { COMMENT_RULES, isProvider } from '@ludy/mod-social/contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
-import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Thumb } from '../components/social-media.tsx';
-import { DataTable, ErrorText, PageHeader, Spinner } from '../components/ui.tsx';
+import { DataTable, ErrorText, PageCanvas, PageHeader, Spinner } from '../components/ui.tsx';
 import { brandFileName } from '../i18n/brand.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -179,39 +178,35 @@ export function SocialImportPage() {
   };
 
   return (
-    <>
+    <PageCanvas>
       <PageHeader
         title={t('import.title')}
         subtitle={t('import.subtitle')}
+        infoLabel={t('import.howToDetailTrigger')}
+        info={
+          <div className="space-y-2 text-xs">
+            <p>{t('import.howTo')}</p>
+            <p>{t('import.howToMedia')}</p>
+            <ul className="list-disc space-y-1 pl-4">
+              <li>{t('import.howToDetailChannels')}</li>
+              <li>{t('import.howToDetailTime')}</li>
+              <li>{t('import.howToDetailMedia')}</li>
+              <li>{t('import.howToDetailExtras')}</li>
+            </ul>
+          </div>
+        }
         actions={
           <Link to="/o/$slug/social" params={{ slug }} search={lastSocialList(slug)} className="inline-flex h-9 items-center px-2.5 text-sm text-muted-foreground hover:text-foreground">
             {t('back')}
           </Link>
         }
       />
-      <Card className="mb-4 block space-y-3 p-4">
-        <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">
-          <li>{t('import.howTo')}</li>
-          <li>{t('import.howToMedia')}</li>
-        </ul>
+      <Card className="block space-y-3 p-4">
         <div className="flex flex-wrap items-center gap-2">
           <input type="file" accept=".csv,.xlsx,text/csv" aria-label={t('import.pick')} onChange={(e) => void pick(e.currentTarget)} className="text-sm" />
           <Button variant="ghost" size="sm" onClick={template}>
             {t('import.template')}
           </Button>
-          <Popover>
-            <PopoverTrigger render={<Button type="button" variant="ghost" size="sm" className="max-md:min-h-11" />}>
-              {t('import.howToDetailTrigger')}
-            </PopoverTrigger>
-            <PopoverContent align="start">
-              <ul className="list-disc space-y-1.5 pl-4 text-xs text-muted-foreground">
-                <li>{t('import.howToDetailChannels')}</li>
-                <li>{t('import.howToDetailTime')}</li>
-                <li>{t('import.howToDetailMedia')}</li>
-                <li>{t('import.howToDetailExtras')}</li>
-              </ul>
-            </PopoverContent>
-          </Popover>
         </div>
         {fileError && <ErrorText>{fileError}</ErrorText>}
         {headerMissing && <ErrorText>{t('import.noHeader')}</ErrorText>}
@@ -316,6 +311,6 @@ export function SocialImportPage() {
           </div>
         </div>
       )}
-    </>
+    </PageCanvas>
   );
 }

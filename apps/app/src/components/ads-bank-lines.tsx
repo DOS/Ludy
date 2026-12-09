@@ -12,6 +12,7 @@ import { useId } from 'react';
 import { useTranslations } from 'use-intl';
 import type { AdAccountView } from '@ludy/kernel-contract';
 import { BANK_PLATFORM_LINES_LIMIT } from '@ludy/kernel-contract';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
@@ -28,12 +29,14 @@ export function AdsBankLines({
   slug,
   rows,
   shellEntityId,
+  defaultOpen = false,
 }: {
   account: Pick<AdAccountView, 'currency' | 'legalEntityId' | 'provider'>;
   slug: string;
   rows: readonly MonthSpend[];
   // The legal entity the shell has chosen: the bank screen opens on it, so a line is a link only when it is the account's own.
   shellEntityId: string | undefined;
+  defaultOpen?: boolean;
 }) {
   const t = useTranslations('ads');
   const f = useFormat();
@@ -80,17 +83,19 @@ export function AdsBankLines({
                       <span className="ml-2 text-muted-foreground">{truncated ? '-' : t('bankLines.none')}</span>
                     </p>
                   ) : (
-                    <details>
-                      <summary className="cursor-pointer">
-                        <span className="font-medium">{monthLabel(row.month)}</span>
-                        <span className="ml-2 text-muted-foreground">
+                    <DisclosureCard
+                      defaultOpen={defaultOpen}
+                      title={monthLabel(row.month)}
+                      summary={
+                        <>
                           {truncated
                             ? t('bankLines.summaryPartial', { count: month.lines.length, paid: f.money(month.paid, 'VND') })
                             : t('bankLines.summary', { count: month.lines.length, paid: f.money(month.paid, 'VND') })}
                           {inDong && !truncated && ` ${t('bankLines.platform', { spend: f.money(row.spend, 'VND') })}`}
-                        </span>
-                      </summary>
-                      <ul className="mt-2 space-y-1 border-l pl-4">
+                        </>
+                      }
+                    >
+                      <ul className="space-y-1 border-l pl-4">
                         {month.lines.map((line) => (
                           <li key={line.id} className="flex flex-wrap items-baseline gap-x-3">
                             <span className="tabular-nums text-muted-foreground">{f.date(line.date)}</span>
@@ -106,7 +111,7 @@ export function AdsBankLines({
                           </li>
                         ))}
                       </ul>
-                    </details>
+                    </DisclosureCard>
                   )}
                 </li>
               );

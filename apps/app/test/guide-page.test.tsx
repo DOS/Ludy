@@ -76,20 +76,19 @@ describe('GuidePage', () => {
     expect(headings(render('en'))).toHaveLength(3);
     modules.installed = ['finance', 'crm'];
     const en = headings(render('en'));
-    expect(en).toHaveLength(3 + 1 + 5);
+    expect(en).toHaveLength(4);
     expect(en[3]).toBe('CRM guide');
-    expect(en[4]).toBe('Step 1. Add and find contacts');
     const vi = headings(render('vi'));
     expect(vi[3]).toBe('Hướng dẫn CRM');
-    expect(vi[4]).toBe('Bước 1. Thêm và tìm liên hệ');
   });
 
   // The CRM guide is closed until asked for, so the quick guide stays short with the crm module on; a link to a step of it opens it.
   it('keeps the CRM guide closed, and its contents links open it', () => {
     modules.installed = ['finance', 'crm'];
     const html = render('en');
-    expect(html).toMatch(/<details class="mt-8 max-w-3xl">/);
-    expect(html).not.toMatch(/<details[^>]* open/);
+    expect(html).toContain('data-slot="disclosure-card"');
+    expect(html).toContain('data-testid="guide-crm-disclosure"');
+    expect(html).not.toContain('data-open=""');
     expect(html).toContain('href="#guide-crm-contacts"');
   });
 

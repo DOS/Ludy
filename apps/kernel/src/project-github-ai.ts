@@ -38,6 +38,7 @@ export async function prepareProjectGithubPrSummary(
   language: 'vi' | 'en' = 'vi',
 ): Promise<GithubPrSummaryRpcResult> {
   const linkFacts: ProjectGithubPrSummaryFacts['links'] = source.links.map((link) => ({
+    provider: link.provider,
     kind: link.kind,
     repoFullName: link.repoFullName,
     externalNumber: link.externalNumber,
@@ -46,6 +47,9 @@ export async function prepareProjectGithubPrSummary(
     branchName: link.branchName,
     authorLogin: link.authorLogin,
     closesTask: link.closesTask,
+    reviewState: link.reviewState,
+    ciState: link.ciState,
+    latestCommitSha: link.latestCommitSha,
     tainted: true,
   }));
 
@@ -128,6 +132,7 @@ export async function prepareProjectGithubIssueMatch(
       if (!c) continue;
       out.push({
         candidateId: c.candidateId,
+        ...(c.provider ? { provider: c.provider } : {}),
         repoFullName: c.repoFullName,
         externalNumber: c.externalNumber,
         externalUrl: c.externalUrl,
@@ -145,6 +150,7 @@ export async function prepareProjectGithubIssueMatch(
     const ranked = gates.githubEnabled && inspectedCount > 0 ? rankGithubIssueCandidatesDeterministic(facts) : [];
     return {
       ai: aiState,
+      ...(facts.provider ? { provider: facts.provider } : {}),
       candidates: hydrateCandidates(ranked, true),
       inspectedCount,
       cachedOnly,
@@ -169,6 +175,7 @@ export async function prepareProjectGithubIssueMatch(
     }
     return {
       ai: 'used',
+      ...(facts.provider ? { provider: facts.provider } : {}),
       candidates: hydrateCandidates(out.matches, false),
       inspectedCount,
       cachedOnly,

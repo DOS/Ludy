@@ -5,6 +5,7 @@ import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { CopyField } from '@ludy/ui/components/copy-field';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import type { LegalEntity, MemberRoles } from '@ludy/kernel-contract';
@@ -159,26 +160,15 @@ export function CreatedInvite({ invite, onDone }: { invite: { email: string; exp
   const tc = useTranslations('common');
   const f = useFormat();
   const link = `${window.location.origin}${invite.acceptPath}`;
-  const [copied, setCopied] = useState(false);
   return (
     <div className="mt-4 space-y-2 rounded-lg border bg-muted p-3 text-sm" role="status">
       <p className="text-foreground">{t('inviteCreated', { email: invite.email })}</p>
       <p className="text-muted-foreground">
         {getConfig().mailEnabled ? t('inviteMailSent') : t('inviteMailOff')} {t('inviteRules', { at: f.dateTime(invite.expiresAt) })}
       </p>
-      <p className="break-all rounded border bg-card px-2 py-1 font-mono text-xs text-foreground">{link}</p>
+      <CopyField value={link} copyLabel={t('copyLink')} copiedLabel={t('copied')} />
+      <span className="sr-only">{link}</span>
       <div className="flex gap-2">
-        <Button
-          variant="outline"
-          onClick={() =>
-            void navigator.clipboard.writeText(link).then(
-              () => setCopied(true),
-              () => setCopied(false),
-            )
-          }
-        >
-          {copied ? t('copied') : t('copyLink')}
-        </Button>
         <Button variant="ghost" onClick={onDone}>
           {tc('close')}
         </Button>

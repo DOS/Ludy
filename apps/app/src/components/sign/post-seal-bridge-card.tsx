@@ -61,6 +61,10 @@ import { useLegalEntity } from '../entity-switcher.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { isDraftSignEnvelopeStale } from '../quote-sign-handoff.tsx';
 import { ErrorText } from '../ui.tsx';
+import {
+  PostSealProjectKickoffDialog,
+  type PostSealProjectKickoffCreated,
+} from './post-seal-project-kickoff-dialog.tsx';
 
 export interface PostSealBridgeCardProps {
   slug: string;
@@ -561,12 +565,16 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
   const modules = eligible ? safeInstalledModules() : [];
   const hasFinance = modules.includes('finance');
   const hasCrm = modules.includes('crm');
+  const hasProjects = modules.includes('projects');
   const isCrmLinked = envelope.sourceKind === 'crm_quote' || envelope.sourceKind === 'crm_order';
   const signedPricingTable = useMemo(() => extractSignedPricingTable(fields), [fields]);
   const hasPricingTableDirectDraft = Boolean(eligible && hasFinance && !isCrmLinked && signedPricingTable);
+  const canShowProjectKickoff = Boolean(eligible && hasProjects && canEdit);
 
   const [aiDraft, setAiDraft] = useState<SignPostSealDraftResult | null>(null);
   const [pricingDialogOpen, setPricingDialogOpen] = useState(false);
+  const [projectDialogOpen, setProjectDialogOpen] = useState(false);
+  const [createdProject, setCreatedProject] = useState<PostSealProjectKickoffCreated | null>(null);
   const [syncDealAmount, setSyncDealAmount] = useState(true);
   const [acceptedOrder, setAcceptedOrder] = useState<{ id: string; number: string | null } | null>(null);
   const [invoiceNotice, setInvoiceNotice] = useState<{
@@ -830,7 +838,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
     onError: (err) => toast(errorMessage(err), 'error'),
   });
 
-  if (!eligible || (!hasFinance && !(hasCrm && isCrmLinked))) {
+  if (!eligible || (!hasFinance && !(hasCrm && isCrmLinked) && !canShowProjectKickoff)) {
     return null;
   }
 
@@ -1049,6 +1057,62 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                 onDraftCreated={() => setInvoiceNotice({ kind: 'pricing_created', skippedLines: [] })}
               />
             ) : null}
+          </div>
+        ) : null}
+
+        {canShowProjectKickoff ? (
+          <div
+            className={`space-y-2${hasFinance ? ' border-t border-border pt-2.5' : ''}`}
+            data-testid="post-seal-projects-section"
+          >
+            <p className="font-medium text-foreground">{t('projectSectionTitle')}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={hasFinance ? 'outline' : 'default'}
+                className="min-h-11"
+                onClick={() => setProjectDialogOpen(true)}
+                data-testid="post-seal-create-project-btn"
+              >
+                {t('createProjectKickoffButton')}
+              </Button>
+            </div>
+
+            {createdProject ? (
+              <div className="rounded-md border border-border bg-muted/20 p-2.5" data-testid="post-seal-project-link-box">
+                <p className="text-foreground">
+                  {t('projectCreatedNotice', {
+                    name: createdProject.projectName,
+                    count: String(createdProject.taskCount),
+                  })}
+                </p>
+                <Link
+                  to="/o/$slug/projects/$id"
+                  params={{ slug, id: createdProject.projectId }}
+                  className="mt-1 inline-flex min-h-11 items-center font-medium text-link underline"
+                  data-testid="post-seal-open-project-link"
+                >
+                  {t('openCreatedProjectLink')}
+                </Link>
+              </div>
+            ) : null}
+
+            <PostSealProjectKickoffDialog
+              open={projectDialogOpen}
+              onOpenChange={setProjectDialogOpen}
+              slug={slug}
+              envelope={envelope}
+              buyerName={buyerName}
+              obligation={obligation}
+              pricingTable={signedPricingTable}
+              depositDueDays={deposit?.dueDays ?? null}
+              canEdit={canEdit}
+              aiDraft={aiDraft}
+              vyPending={vyDraftMutation.isPending}
+              onRequestVyDraft={() => vyDraftMutation.mutate()}
+              onProjectCreated={(created) => setCreatedProject(created)}
+            />
           </div>
         ) : null}
 

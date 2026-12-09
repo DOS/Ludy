@@ -99,9 +99,8 @@ describe('OrgExtensionDevices', () => {
       device('d2', 'u-member', 'Cũ đã hết hạn', { expiresAt: '2026-11-02T00:00:00.000Z' }),
     ]);
     expect(html).toContain(en.orgExtensionDevices.none);
+    expect(html).toContain('data-slot="disclosure-card"');
     expect(html).toContain('Disconnected or expired (2)');
-    expect(html).toContain(`>${en.orgExtensionDevices.revoked}<`);
-    expect(html).toContain(`>${en.orgExtensionDevices.expired}<`);
     expect(html).not.toContain(`>${en.orgExtensionDevices.disconnect}<`);
   });
 
