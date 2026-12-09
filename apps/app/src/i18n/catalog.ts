@@ -7,9 +7,19 @@ import type { ICUArgs, ICUTags } from 'use-intl/core';
 // The source catalog with every message widened to `string`: what another locale's catalog must satisfy.
 export type CatalogShape<T> = { readonly [K in keyof T]: T[K] extends string ? string : CatalogShape<T[K]> };
 
+// Evaluates to `{}` once (matching use-intl's empty ICUArgs/ICUTags result) without writing `{}` directly.
+type EmptyArgs = ICUArgs<'', { ICUArgument: string; ICUNumberArgument: number | bigint; ICUDateArgument: Date }>;
+
+// Fast O(1) guards before invoking use-intl's recursive ICUArgs / ICUTags template-literal parsers.
+type HasIcu<M extends string> = M extends `${string}{${string}` ? true : false;
+type HasTag<M extends string> = M extends `${string}<${string}` ? true : false;
+type HasIcuOrTag<M extends string> = HasIcu<M> extends true ? true : HasTag<M>;
+
 // The values a message takes, as use-intl's t() and t.markup() type them.
-type MessageArgs<M extends string> = ICUArgs<M, { ICUArgument: string; ICUNumberArgument: number | bigint; ICUDateArgument: Date }> &
-  ICUTags<M, (chunks: string) => string>;
+type MessageArgs<M extends string> = (HasIcu<M> extends true
+  ? ICUArgs<M, { ICUArgument: string; ICUNumberArgument: number | bigint; ICUDateArgument: Date }>
+  : EmptyArgs) &
+  (HasTag<M> extends true ? ICUTags<M, (chunks: string) => string> : EmptyArgs);
 
 type Same<A, B> = (<X>() => X extends A ? 1 : 2) extends <X>() => X extends B ? 1 : 2 ? true : false;
 
@@ -18,9 +28,11 @@ export type ArgumentMismatches<S, T, Prefix extends string = ''> = {
   [K in keyof S & string]: K extends keyof T
     ? S[K] extends string
       ? T[K] extends string
-        ? Same<MessageArgs<S[K]>, MessageArgs<T[K]>> extends true
+        ? (HasIcuOrTag<S[K]> | HasIcuOrTag<T[K]>) extends false
           ? never
-          : `${Prefix}${K}`
+          : Same<MessageArgs<S[K]>, MessageArgs<T[K]>> extends true
+            ? never
+            : `${Prefix}${K}`
         : `${Prefix}${K}`
       : ArgumentMismatches<S[K], T[K], `${Prefix}${K}.`>
     : `${Prefix}${K}`;
@@ -43,3 +55,11 @@ export type RetypedArgumentIsReported = AssertNone<ArgumentMismatches<{ a: 'x {n
 export type DroppedTagIsReported = AssertNone<ArgumentMismatches<{ g: { a: '<b>x</b>' } }, { g: { a: 'x' } }>>;
 /** @public */
 export type PluralForNumberIsAccepted = AssertNone<ArgumentMismatches<{ g: { a: '{n, number} x' } }, { g: { a: '{n, plural, other {# x}}' } }>>;
+/** @public */
+export type PlainAndComparisonAccepted = AssertNone<ArgumentMismatches<{ a: 'a < b'; b: 'plain' }, { a: 'a less than b'; b: 'plain' }>>;
+/** @public */
+// @ts-expect-error: a plain message gained an argument in the target catalog.
+export type AddedArgumentOnPlainIsReported = AssertNone<ArgumentMismatches<{ a: 'plain' }, { a: 'plain {n}' }>>;
+/** @public */
+// @ts-expect-error: an argument was dropped to a plain message in the target catalog.
+export type DroppedArgumentToPlainIsReported = AssertNone<ArgumentMismatches<{ a: 'plain {n}' }, { a: 'plain' }>>;
