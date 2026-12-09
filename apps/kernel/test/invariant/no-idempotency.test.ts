@@ -86,12 +86,7 @@ interface PendingNoIdempotency {
   // yyyy-mm-dd; the test fails on any later day.
   expires: string;
 }
-const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {
-  'hr.preboarding.invite.create': {
-    reason: 'returns a one-time plaintext pre-boarding capability token stored only as SHA-256 hash (#7793, #7795)',
-    expires: '2027-02-28',
-  },
-};
+const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {};
 
 // What is wrong between the commands that declare noIdempotency and the two lists, one line each.
 function noIdempotencyListProblems(
@@ -123,6 +118,7 @@ describe('commands that declare noIdempotency (#3428)', () => {
     'finance.bank_feed.hook_set',
     'finance.marketplace_connection.push_hook_set',
     'hr.attendance.qr.rotate',
+    'hr.preboarding.invite.create',
     'hr.recruiting.interview_booking.create',
     'meetings.bot.start',
     'meetings.minutes_link.create',
