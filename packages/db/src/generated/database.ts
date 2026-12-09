@@ -4029,7 +4029,7 @@ export interface HrPreboardingInviteTable {
   legal_entity_id: ColumnType<string, string, NotGranted>;
   candidate_id: ColumnType<string | null, string | null, NotGranted>;
   job_offer_id: ColumnType<string | null, string | null, NotGranted>;
-  employee_id: ColumnType<string | null, string | null, string | null>;
+  employee_id: string | null;
   token_hash: ColumnType<string, string, NotGranted>;
   status: Generated<string>;
   expires_at: ColumnType<Date, Date | string, NotGranted>;
@@ -4045,7 +4045,7 @@ export interface HrPreboardingInviteTable {
   tax_code_sealed: string | null;
   insurance_number_sealed: string | null;
   bank_account_sealed: string | null;
-  dependents_json: ColumnType<unknown, string | null, string | null>;
+  dependents_json: ColumnType<unknown, string | null | undefined, string | null>;
   pdpl_consent_at: ColumnType<Date | null, Date | string | null, NotGranted>;
   pdpl_notice_version: ColumnType<string | null, string | null, NotGranted>;
   submitted_at: ColumnType<Date | null, Date | string | null, NotGranted>;
