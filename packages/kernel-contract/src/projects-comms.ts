@@ -309,3 +309,47 @@ export const zProjectCommsThreadMarkReadResult = z.object({
   muted: z.boolean(),
 });
 export type ProjectCommsThreadMarkReadResult = z.infer<typeof zProjectCommsThreadMarkReadResult>;
+
+// ---------------------------------------------------------------------------
+// Wave 15G Slice 3 (#7719): @Vy AI Thread Digest & Action-Task Extractor
+// ---------------------------------------------------------------------------
+const PROJECT_COMMS_DIGEST_PRIORITIES = ['none', 'low', 'medium', 'high', 'urgent'] as const;
+const PROJECT_COMMS_DIGEST_FALLBACK_REASONS = [
+  'ai_off',
+  'budget_exceeded',
+  'unavailable',
+  'leak_refused',
+] as const;
+
+export const zProjectCommsAiDigestSourceInput = z.strictObject({
+  projectId: zId,
+  threadId: zId,
+});
+
+export const zProjectCommsThreadDigestInput = z.strictObject({
+  projectId: zId,
+  threadId: zId,
+  locale: z.enum(['vi', 'en']).optional(),
+});
+
+const zProjectCommsDigestSuggestedTask = z.object({
+  title: z.string(),
+  description: z.string(),
+  sourceMessageId: zId.nullable(),
+  priority: z.enum(PROJECT_COMMS_DIGEST_PRIORITIES),
+  rationale: z.string(),
+});
+export type ProjectCommsDigestSuggestedTask = z.infer<typeof zProjectCommsDigestSuggestedTask>;
+
+export const zProjectCommsThreadDigestResult = z.object({
+  projectId: zId,
+  threadId: zId,
+  summary: z.string(),
+  decisions: z.array(z.string()),
+  openQuestions: z.array(z.string()),
+  suggestedTasks: z.array(zProjectCommsDigestSuggestedTask),
+  source: z.enum(['ai', 'deterministic']),
+  fallbackReason: z.enum(PROJECT_COMMS_DIGEST_FALLBACK_REASONS).optional(),
+  tainted: z.literal(true),
+});
+export type ProjectCommsThreadDigestResult = z.infer<typeof zProjectCommsThreadDigestResult>;
