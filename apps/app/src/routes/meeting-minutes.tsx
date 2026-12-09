@@ -10,6 +10,7 @@ import { MEETING_PLACE_MAX, type MeetingLanguage, type MeetingSummaryTemplate } 
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { MinutesDocxButton } from '../components/meeting-minutes-docx.tsx';
 import { canCreateMeetingMinutesEnvelope, MeetingMinutesSignHandoff } from '../components/meeting-minutes-sign-handoff.tsx';
 import { memberLabel } from '../components/meeting-results.tsx';
@@ -112,26 +113,26 @@ export function MinutesSheet({ model, company, title, place, template }: { model
             {m.actions.length === 0 ? (
               <p>{t('minutes.noActions')}</p>
             ) : (
-              <table className="w-full border-collapse border border-foreground">
-                <thead>
-                  <tr>
-                    <th scope="col" className="w-10 border border-foreground px-2 py-1 text-center sm:w-12">{t('minutes.colNo')}</th>
-                    <th scope="col" className="border border-foreground px-2 py-1 text-left">{t('minutes.colTask')}</th>
-                    <th scope="col" className="w-28 border border-foreground px-2 py-1 text-left sm:w-40">{t('minutes.colOwner')}</th>
-                    <th scope="col" className="w-24 border border-foreground px-2 py-1 text-left sm:w-32">{t('minutes.colDue')}</th>
-                  </tr>
-                </thead>
-                <tbody>
+              <Table className="border-collapse border border-foreground">
+                <TableHeader>
+                  <TableRow className="border-b-0 hover:bg-transparent">
+                    <TableHead scope="col" className="h-auto w-10 border border-foreground px-2 py-1 text-center font-bold sm:w-12">{t('minutes.colNo')}</TableHead>
+                    <TableHead scope="col" className="h-auto border border-foreground px-2 py-1 text-left font-bold">{t('minutes.colTask')}</TableHead>
+                    <TableHead scope="col" className="h-auto w-28 border border-foreground px-2 py-1 text-left font-bold sm:w-40">{t('minutes.colOwner')}</TableHead>
+                    <TableHead scope="col" className="h-auto w-24 border border-foreground px-2 py-1 text-left font-bold sm:w-32">{t('minutes.colDue')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {m.actions.map((a, i) => (
-                    <tr key={`${i}-${a.title}`} className="break-inside-avoid" data-testid="minutes-action">
-                      <td className="border border-foreground px-2 py-1 text-center">{i + 1}</td>
-                      <td className="border border-foreground px-2 py-1 [overflow-wrap:anywhere]">{a.title}</td>
-                      <td className="border border-foreground px-2 py-1 [overflow-wrap:anywhere]">{a.owner ?? DOTS}</td>
-                      <td className="border border-foreground px-2 py-1 [overflow-wrap:anywhere]">{a.due ?? DOTS}</td>
-                    </tr>
+                    <TableRow key={`${i}-${a.title}`} className="break-inside-avoid border-b-0 hover:bg-transparent" data-testid="minutes-action">
+                      <TableCell className="border border-foreground px-2 py-1 text-center">{i + 1}</TableCell>
+                      <TableCell className="border border-foreground px-2 py-1 whitespace-normal [overflow-wrap:anywhere]">{a.title}</TableCell>
+                      <TableCell className="border border-foreground px-2 py-1 whitespace-normal [overflow-wrap:anywhere]">{a.owner ?? DOTS}</TableCell>
+                      <TableCell className="border border-foreground px-2 py-1 whitespace-normal [overflow-wrap:anywhere]">{a.due ?? DOTS}</TableCell>
+                    </TableRow>
                   ))}
-                </tbody>
-              </table>
+                </TableBody>
+              </Table>
             )}
           </section>
         </>

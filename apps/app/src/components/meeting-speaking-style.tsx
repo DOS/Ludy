@@ -6,6 +6,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useLocale, useTranslations } from 'use-intl';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { clock } from './meeting-transcript.tsx';
 import { orpc } from '../lib/api.ts';
 
@@ -32,44 +33,42 @@ export function MeetingSpeakingStyle({ meetingId }: { meetingId: string }) {
         <CardDescription className="text-xs text-muted-foreground">{t('desc')}</CardDescription>
       </CardHeader>
       <CardContent>
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="text-left text-xs text-muted-foreground">
-                <th scope="col" className="py-1 pr-3 font-medium">
-                  {t('speaker')}
-                </th>
-                <th scope="col" className="py-1 pr-3 text-right font-medium">
-                  {t('pace')}
-                </th>
-                <th scope="col" className="py-1 pr-3 text-right font-medium">
-                  {t('fillers')}
-                </th>
-                <th scope="col" className="py-1 pr-3 font-medium">
-                  {t('topFillers')}
-                </th>
-                <th scope="col" className="py-1 text-right font-medium">
-                  {t('stretch')}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {query.data.speakers.map((s) => (
-                <tr key={s.speaker} className="border-t" data-testid="speaking-style-row">
-                  <th scope="row" className="py-1 pr-3 text-left font-normal">
-                    {s.speaker}
-                  </th>
-                  <td className="py-1 pr-3 text-right tabular-nums">{s.wordsPerMinute === null ? t('paceNone') : s.wordsPerMinute}</td>
-                  <td className="py-1 pr-3 text-right tabular-nums">
-                    {s.fillerWords} <span className="text-xs text-muted-foreground">({percent(s.fillerShare, locale)})</span>
-                  </td>
-                  <td className="py-1 pr-3">{s.fillerTop.length === 0 ? t('none') : s.fillerTop.map((f) => `${f.word} ×${f.count}`).join(', ')}</td>
-                  <td className="py-1 text-right font-mono text-xs tabular-nums">{clock(s.longestStretchSeconds)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <Table>
+          <TableHeader>
+            <TableRow className="text-muted-foreground">
+              <TableHead scope="col" className="py-1 pr-3 pl-0">
+                {t('speaker')}
+              </TableHead>
+              <TableHead scope="col" className="py-1 pr-3 text-right">
+                {t('pace')}
+              </TableHead>
+              <TableHead scope="col" className="py-1 pr-3 text-right">
+                {t('fillers')}
+              </TableHead>
+              <TableHead scope="col" className="py-1 pr-3">
+                {t('topFillers')}
+              </TableHead>
+              <TableHead scope="col" className="py-1 pr-0 text-right">
+                {t('stretch')}
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {query.data.speakers.map((s) => (
+              <TableRow key={s.speaker} data-testid="speaking-style-row">
+                <TableHead scope="row" className="h-auto py-1.5 pr-3 pl-0 font-normal">
+                  {s.speaker}
+                </TableHead>
+                <TableCell className="py-1.5 pr-3 text-right tabular-nums">{s.wordsPerMinute === null ? t('paceNone') : s.wordsPerMinute}</TableCell>
+                <TableCell className="py-1.5 pr-3 text-right tabular-nums">
+                  {s.fillerWords} <span className="text-xs text-muted-foreground">({percent(s.fillerShare, locale)})</span>
+                </TableCell>
+                <TableCell className="py-1.5 pr-3 whitespace-normal">{s.fillerTop.length === 0 ? t('none') : s.fillerTop.map((f) => `${f.word} ×${f.count}`).join(', ')}</TableCell>
+                <TableCell className="py-1.5 pr-0 text-right font-mono text-xs tabular-nums">{clock(s.longestStretchSeconds)}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
         <p className="mt-2 text-xs text-muted-foreground">{t('note')}</p>
       </CardContent>
     </Card>

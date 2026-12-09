@@ -589,7 +589,7 @@ function NoteMeetingFollowUpSection({
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h4 className="text-xs font-medium text-foreground">{t('meetingFollowup.checklistTitle')}</h4>
-            <Badge variant="outline" className="text-[11px]">
+            <Badge variant="outline" className="text-xs">
               {t('meetingFollowup.deterministicBadge')}
             </Badge>
           </div>
@@ -670,7 +670,7 @@ function NoteMeetingFollowUpSection({
               ) : (
                 <div className="flex flex-wrap items-center gap-2">
                   <h4 className="text-xs font-medium text-foreground">{t('meetingFollowup.recapHeading')}</h4>
-                  <Badge variant="outline" className="text-[11px]">
+                  <Badge variant="outline" className="text-xs">
                     {t('meetingFollowup.deterministicBadge')}
                   </Badge>
                 </div>

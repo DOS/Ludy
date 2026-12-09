@@ -172,7 +172,7 @@ export function GoalCheckinHistoryList({
                 <span className="text-muted-foreground tabular-nums">({item.currentValue})</span>
               )}
               {item.hasNote && (
-                <Badge variant="outline" className="px-1.5 py-0 text-[11px]">
+                <Badge variant="outline" className="px-1.5 py-0 text-xs">
                   {t('goals.checkinHasNoteBadge')}
                 </Badge>
               )}
@@ -386,7 +386,7 @@ export function ProjectGoalLinksBreakdown({
                   {link.overdueCount > 0 && (
                     <Badge
                       variant="destructive"
-                      className="px-1.5 py-0 text-[11px]"
+                      className="px-1.5 py-0 text-xs"
                       data-testid={`project-goal-link-overdue-${link.id}`}
                     >
                       {t('goals.breakdownOverdue', { count: String(link.overdueCount) })}

@@ -5,6 +5,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { clock } from './meeting-transcript.tsx';
 import { orpc } from '../lib/api.ts';
 import { speakerFigures, wholePercents, type SpeakerFigures } from '../lib/talk-time.ts';
@@ -40,49 +41,47 @@ export function MeetingTalkTime({ meetingId }: { meetingId: string }) {
         <CardDescription className="text-xs text-muted-foreground">{t('desc')}</CardDescription>
       </CardHeader>
       <CardContent>
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="text-left text-xs text-muted-foreground">
-                <th scope="col" className="py-1 pr-3 font-medium">
-                  {t('speaker')}
-                </th>
-                <th scope="col" className="py-1 pr-3 font-medium">
-                  {t('share')}
-                </th>
-                <th scope="col" className="py-1 pr-3 text-right font-medium">
-                  {t('time')}
-                </th>
-                <th scope="col" className="py-1 pr-3 text-right font-medium">
-                  {t('turns')}
-                </th>
-                <th scope="col" className="py-1 text-right font-medium">
-                  {t('longest')}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {figures.speakers.map((s, i) => (
-                <tr key={s.speaker} className="border-t" data-testid="talk-time-row">
-                  <th scope="row" className="py-1 pr-3 text-left font-normal">
-                    {s.speaker}
-                  </th>
-                  <td className="py-1 pr-3">
-                    <div className="flex items-center gap-2">
-                      <div className="h-2 w-24 overflow-hidden rounded bg-muted" aria-hidden="true">
-                        <div className="h-full bg-primary" style={{ width: `${percents[i] ?? 0}%` }} />
-                      </div>
-                      <span className="tabular-nums">{percents[i]}%</span>
+        <Table>
+          <TableHeader>
+            <TableRow className="text-muted-foreground">
+              <TableHead scope="col" className="py-1 pr-3 pl-0">
+                {t('speaker')}
+              </TableHead>
+              <TableHead scope="col" className="py-1 pr-3">
+                {t('share')}
+              </TableHead>
+              <TableHead scope="col" className="py-1 pr-3 text-right">
+                {t('time')}
+              </TableHead>
+              <TableHead scope="col" className="py-1 pr-3 text-right">
+                {t('turns')}
+              </TableHead>
+              <TableHead scope="col" className="py-1 pr-0 text-right">
+                {t('longest')}
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {figures.speakers.map((s, i) => (
+              <TableRow key={s.speaker} data-testid="talk-time-row">
+                <TableHead scope="row" className="h-auto py-1.5 pr-3 pl-0 font-normal">
+                  {s.speaker}
+                </TableHead>
+                <TableCell className="py-1.5 pr-3">
+                  <div className="flex items-center gap-2">
+                    <div className="h-2 w-24 overflow-hidden rounded bg-muted" aria-hidden="true">
+                      <div className="h-full bg-primary" style={{ width: `${percents[i] ?? 0}%` }} />
                     </div>
-                  </td>
-                  <td className="py-1 pr-3 text-right font-mono text-xs tabular-nums">{clock(s.seconds)}</td>
-                  <td className="py-1 pr-3 text-right tabular-nums">{s.turns}</td>
-                  <td className="py-1 text-right font-mono text-xs tabular-nums">{clock(s.longestMonologue)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                    <span className="tabular-nums">{percents[i]}%</span>
+                  </div>
+                </TableCell>
+                <TableCell className="py-1.5 pr-3 text-right font-mono text-xs tabular-nums">{clock(s.seconds)}</TableCell>
+                <TableCell className="py-1.5 pr-3 text-right tabular-nums">{s.turns}</TableCell>
+                <TableCell className="py-1.5 pr-0 text-right font-mono text-xs tabular-nums">{clock(s.longestMonologue)}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       </CardContent>
     </Card>
   );

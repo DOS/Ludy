@@ -108,7 +108,7 @@ function WorkloadTaskPill({
         <span className="line-clamp-2 font-medium text-foreground">
           {title}
           {hidden && (
-            <span className="ml-1 text-[11px] font-normal text-warning">
+            <span className="ml-1 text-xs font-normal text-warning">
               ({hidden})
             </span>
           )}
@@ -120,21 +120,21 @@ function WorkloadTaskPill({
         )}
       </div>
       {!compact && (
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
           <span className="truncate">{task.projectName}</span>
           {task.dueDate && <span>· {formatShortDayMonth(task.dueDate)}</span>}
           {task.isOverdue && (
-            <Badge variant="destructive" className="h-4 px-1 text-[10px]">
+            <Badge variant="destructive" className="h-4 px-1 text-xs">
               {t('workload.overdueTag')}
             </Badge>
           )}
           {task.isBlocked && (
-            <Badge variant="warning" className="h-4 px-1 text-[10px]">
+            <Badge variant="warning" className="h-4 px-1 text-xs">
               {t('workload.blockedTag')}
             </Badge>
           )}
           {task.checkedOut && (
-            <Badge variant="warning" className="h-4 px-1 text-[10px]">
+            <Badge variant="warning" className="h-4 px-1 text-xs">
               {t('timeline.checkedOutTag')}
             </Badge>
           )}
@@ -574,7 +574,7 @@ function WorkloadCellSummary({
         />
       </div>
 
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground tabular-nums">
         <span>
           {t('workload.statusBreakdown', {
             todo: String(cell.todoTasks),

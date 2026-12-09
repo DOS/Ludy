@@ -13,7 +13,9 @@ import {
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
+import { NativeSelect } from '@ludy/ui/components/native-select';
 import { VisibilityIcon } from '@ludy/ui/components/visibility-icon';
 import { useFormat } from '../i18n/provider.tsx';
 import { clientForOrg, errorMessage, orpc } from '../lib/api.ts';
@@ -189,7 +191,7 @@ export function NotebooksSidebar({
         >
           <VisibilityIcon shared={nb.visibility === 'org'} className="size-3 shrink-0" />
           <span className="truncate">{nb.name}</span>
-          <span className="ml-auto shrink-0 text-[11px] text-subtle-foreground">{nb.noteCount}</span>
+          <span className="ml-auto shrink-0 text-xs text-subtle-foreground">{nb.noteCount}</span>
         </button>
         {nb.editable && (
           <div className="flex shrink-0 items-center gap-0.5">
@@ -228,50 +230,40 @@ export function NotebooksSidebar({
   const isUnfiledSelected = selectedNotebook === 'unfiled';
 
   return (
-    <nav aria-label={t('notebooks.heading')} data-testid="notebooks-sidebar" className="mt-3 space-y-2 rounded-lg border p-2.5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold text-foreground">{t('notebooks.heading')}</span>
+    <nav aria-label={t('notebooks.heading')} data-testid="notebooks-sidebar" className="mt-3 space-y-2 border-b border-border pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex flex-wrap items-center gap-1">
+          <Button
+            type="button"
+            variant={isAllSelected ? 'secondary' : 'ghost'}
+            size="xs"
+            onClick={() => onSelectFilter({})}
+            aria-pressed={isAllSelected}
+            data-testid="notebook-filter-all"
+            className="gap-1.5 rounded-full px-2.5 max-md:min-h-11"
+          >
+            <span>{t('notebooks.allNotes')}</span>
+            <span className="text-xs tabular-nums text-subtle-foreground">{allCount}</span>
+          </Button>
+          <Button
+            type="button"
+            variant={isUnfiledSelected ? 'secondary' : 'ghost'}
+            size="xs"
+            onClick={() => onSelectFilter({ notebook: 'unfiled' })}
+            aria-pressed={isUnfiledSelected}
+            data-testid="notebook-filter-unfiled"
+            className="gap-1.5 rounded-full px-2.5 max-md:min-h-11"
+          >
+            <span>{t('notebooks.unfiled')}</span>
+            <span className="text-xs tabular-nums text-subtle-foreground">{unfiledCount}</span>
+          </Button>
+        </div>
         {canWrite && !creating && !editing && (
-          <Button type="button" variant="outline" size="xs" onClick={openCreate} data-testid="notebook-new-btn">
+          <Button type="button" variant="outline" size="xs" onClick={openCreate} data-testid="notebook-new-btn" className="rounded-full max-md:min-h-11">
             {t('notebooks.newBtn')}
           </Button>
         )}
       </div>
-
-      <ul className="space-y-0.5">
-        <li>
-          <button
-            type="button"
-            onClick={() => onSelectFilter({})}
-            aria-pressed={isAllSelected}
-            data-testid="notebook-filter-all"
-            className={
-              isAllSelected
-                ? 'flex w-full items-center justify-between rounded-md bg-muted px-2 py-1 text-left text-xs font-medium text-foreground max-md:min-h-11'
-                : 'flex w-full items-center justify-between rounded-md px-2 py-1 text-left text-xs text-muted-foreground hover:bg-muted/50 hover:text-foreground max-md:min-h-11'
-            }
-          >
-            <span>{t('notebooks.allNotes')}</span>
-            <span className="text-[11px] text-subtle-foreground">{allCount}</span>
-          </button>
-        </li>
-        <li>
-          <button
-            type="button"
-            onClick={() => onSelectFilter({ notebook: 'unfiled' })}
-            aria-pressed={isUnfiledSelected}
-            data-testid="notebook-filter-unfiled"
-            className={
-              isUnfiledSelected
-                ? 'flex w-full items-center justify-between rounded-md bg-muted px-2 py-1 text-left text-xs font-medium text-foreground max-md:min-h-11'
-                : 'flex w-full items-center justify-between rounded-md px-2 py-1 text-left text-xs text-muted-foreground hover:bg-muted/50 hover:text-foreground max-md:min-h-11'
-            }
-          >
-            <span>{t('notebooks.unfiled')}</span>
-            <span className="text-[11px] text-subtle-foreground">{unfiledCount}</span>
-          </button>
-        </li>
-      </ul>
 
       {(creating || editing) && (
         <form onSubmit={submitForm} data-testid="notebook-form" className="space-y-2 rounded-md border bg-muted/30 p-2 text-xs">
@@ -316,25 +308,23 @@ export function NotebooksSidebar({
               <label htmlFor="notebook-visibility-select" className="block font-medium text-foreground">
                 {t('notebooks.visibilityLabel')}
               </label>
-              <select
+              <NativeSelect
                 id="notebook-visibility-select"
                 value={visibility}
                 onChange={(e) => setVisibility(e.target.value as NoteVisibility)}
                 data-testid="notebook-visibility-select"
-                className="w-full rounded-md border bg-background px-2 py-1.5 text-xs text-foreground max-md:min-h-11"
+                className="w-full text-xs"
               >
                 <option value="private">{t('notebooks.privateOption')}</option>
                 <option value="org">{t('notebooks.sharedOption')}</option>
-              </select>
+              </NativeSelect>
             </div>
           )}
           <label className="flex items-center gap-2 text-foreground max-md:min-h-11">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={pinned}
-              onChange={(e) => setPinned(e.target.checked)}
+              onCheckedChange={(checked) => setPinned(checked === true)}
               data-testid="notebook-pinned-checkbox"
-              className="accent-primary"
             />
             <span>{t('notebooks.pinnedLabel')}</span>
           </label>
@@ -374,14 +364,14 @@ export function NotebooksSidebar({
 
       {pinnedList.length > 0 && (
         <div className="space-y-1 pt-1" data-testid="notebooks-pinned-section">
-          <p className="px-2 text-[11px] font-medium text-subtle-foreground">{t('notebooks.pinnedGroup')}</p>
+          <p className="px-2 text-xs font-medium text-subtle-foreground">{t('notebooks.pinnedGroup')}</p>
           <ul className="space-y-0.5">{pinnedList.map((nb) => renderNotebookRow(nb, 'pin'))}</ul>
         </div>
       )}
 
       {stacks.length > 0 && (
         <div className="space-y-1 pt-1" data-testid="notebooks-stacks-section">
-          <p className="px-2 text-[11px] font-medium text-subtle-foreground">{t('notebooks.stacksGroup')}</p>
+          <p className="px-2 text-xs font-medium text-subtle-foreground">{t('notebooks.stacksGroup')}</p>
           <div className="space-y-1">
             {stacks.map((group) => {
               const collapsed = collapsedStacks[group.stackName] === true;
@@ -412,7 +402,7 @@ export function NotebooksSidebar({
                       }
                     >
                       <span className="truncate">{group.stackName}</span>
-                      <span className="ml-2 shrink-0 text-[11px] text-subtle-foreground">{group.noteCount}</span>
+                      <span className="ml-2 shrink-0 text-xs text-subtle-foreground">{group.noteCount}</span>
                     </button>
                   </div>
                   {!collapsed && (
@@ -427,7 +417,7 @@ export function NotebooksSidebar({
 
       {standalone.length > 0 && (
         <div className="space-y-1 pt-1" data-testid="notebooks-standalone-section">
-          {stacks.length > 0 && <p className="px-2 text-[11px] font-medium text-subtle-foreground">{t('notebooks.standaloneGroup')}</p>}
+          {stacks.length > 0 && <p className="px-2 text-xs font-medium text-subtle-foreground">{t('notebooks.standaloneGroup')}</p>}
           <ul className="space-y-0.5">{standalone.map((nb) => renderNotebookRow(nb, 'flat'))}</ul>
         </div>
       )}
@@ -555,7 +545,7 @@ export function NoteWikiAutocomplete({
       data-testid="note-wiki-autocomplete"
       className="rounded-md border bg-popover p-1.5 text-xs shadow-sm"
     >
-      <p className="px-2 py-0.5 text-[11px] text-subtle-foreground">{t('wikiLinks.hint')}</p>
+      <p className="px-2 py-0.5 text-xs text-subtle-foreground">{t('wikiLinks.hint')}</p>
       {filtered.length === 0 ? (
         <p role="status" className="px-2 py-1 text-subtle-foreground">
           {t('wikiLinks.noMatches')}

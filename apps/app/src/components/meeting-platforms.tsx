@@ -9,6 +9,7 @@ import type { MeetingPlatformConnectProvider, MeetingPlatformConnectionView } fr
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
@@ -138,7 +139,12 @@ export function MeetingPlatforms({ canConnect }: { canConnect: boolean }) {
   const offerSandbox = canConnect && sandbox && !rows.some((c) => c.provider === 'sandbox');
   return (
     <Card className="block space-y-3 p-4" data-testid="meeting-platforms">
-      <h2 className="text-base font-semibold text-foreground">{t('title')}</h2>
+      <div className="flex items-center gap-1.5">
+        <h2 className="text-base font-semibold text-foreground">{t('title')}</h2>
+        <InfoPopover label={t('title')} side="bottom" align="start">
+          {t('introInfo')}
+        </InfoPopover>
+      </div>
       <p className="text-sm text-muted-foreground">{t('intro')}</p>
       {connections.isPending && !connections.error && (
         <div data-testid="meeting-platforms-loading" aria-label={t('loading')}>
@@ -167,36 +173,56 @@ export function MeetingPlatforms({ canConnect }: { canConnect: boolean }) {
       )}
       {connectSandbox.error && <ErrorText>{errorMessage(connectSandbox.error)}</ErrorText>}
       {offeredGoogle && (
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           <Button type="button" variant="outline" size="sm" loading={start.isPending} disabled={start.isPending} onClick={() => start.mutate('google_meet')} data-testid="meeting-platform-connect-google">
             {t('connectGoogle')}
           </Button>
-          <p className="text-xs text-subtle-foreground" data-testid="meeting-platform-google-note">
-            {t('googleNote')}
-          </p>
+          <div className="flex items-center gap-1">
+            <p className="text-xs text-subtle-foreground" data-testid="meeting-platform-google-note">
+              {t('googleNote')}
+            </p>
+            <InfoPopover label={t('connectGoogle')} side="top" align="start">
+              {t('googleNoteInfo')}
+            </InfoPopover>
+          </div>
         </div>
       )}
       {offeredZoom && (
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           <Button type="button" variant="outline" size="sm" loading={start.isPending} disabled={start.isPending} onClick={() => start.mutate('zoom')} data-testid="meeting-platform-connect-zoom">
             {t('connectZoom')}
           </Button>
-          <p className="text-xs text-subtle-foreground" data-testid="meeting-platform-zoom-note">
-            {t('zoomNote')}
-          </p>
+          <div className="flex items-center gap-1">
+            <p className="text-xs text-subtle-foreground" data-testid="meeting-platform-zoom-note">
+              {t('zoomNote')}
+            </p>
+            <InfoPopover label={t('connectZoom')} side="top" align="start">
+              {t('zoomNoteInfo')}
+            </InfoPopover>
+          </div>
         </div>
       )}
       {offeredTeams && (
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           <Button type="button" variant="outline" size="sm" loading={start.isPending} disabled={start.isPending} onClick={() => start.mutate('microsoft_teams')} data-testid="meeting-platform-connect-teams">
             {t('connectTeams')}
           </Button>
-          <p className="text-xs text-subtle-foreground" data-testid="meeting-platform-teams-note">
-            {t('teamsNote')}
-          </p>
-          <p className="text-xs text-subtle-foreground" data-testid="meeting-platform-teams-cost">
-            {t('teamsCost')}
-          </p>
+          <div className="flex items-center gap-1">
+            <p className="text-xs text-subtle-foreground" data-testid="meeting-platform-teams-note">
+              {t('teamsNote')}
+            </p>
+            <InfoPopover label={t('connectTeams')} side="top" align="start">
+              {t('teamsNoteInfo')}
+            </InfoPopover>
+          </div>
+          <div className="flex items-center gap-1">
+            <p className="text-xs text-subtle-foreground" data-testid="meeting-platform-teams-cost">
+              {t('teamsCost')}
+            </p>
+            <InfoPopover label={t('teamsGuide')} side="top" align="start">
+              {t('teamsCostInfo')}
+            </InfoPopover>
+          </div>
           <a href={MEETINGS_TEAMS_GUIDE} target="_blank" rel="noreferrer" className="text-xs font-medium text-primary hover:underline" data-testid="meeting-platform-teams-guide">
             {t('teamsGuide')}
           </a>

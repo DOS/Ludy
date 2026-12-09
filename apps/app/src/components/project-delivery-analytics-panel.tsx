@@ -20,6 +20,7 @@ import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import {
   Dialog,
   DialogContent,
@@ -328,7 +329,7 @@ export function ProjectDeliveryAnalyticsPanel({
           <p className="mt-1 text-xl font-semibold text-primary tabular-nums" data-testid="analytics-predictability-avg">
             {`${f.number(analytics.predictability.averagePredictabilityPct)}%`}
           </p>
-          <p className="mt-0.5 text-[11px] text-subtle-foreground tabular-nums">
+          <p className="mt-0.5 text-xs text-subtle-foreground tabular-nums">
             {t('analytics.kpi.cyclesMeasured', { count: String(analytics.predictability.cycles.length) })}
           </p>
         </Card>
@@ -343,7 +344,7 @@ export function ProjectDeliveryAnalyticsPanel({
               (n) => f.number(n),
             )}
           </p>
-          <p className="mt-0.5 text-[11px] text-subtle-foreground tabular-nums" data-testid="analytics-leadtime-p75">
+          <p className="mt-0.5 text-xs text-subtle-foreground tabular-nums" data-testid="analytics-leadtime-p75">
             {t('analytics.kpi.leadTimeP75', {
               value: formatHours(
                 analytics.leadTime.p75Hours,
@@ -366,7 +367,7 @@ export function ProjectDeliveryAnalyticsPanel({
           >
             {f.number(analytics.distribution.overdueCount)}
           </p>
-          <p className="mt-0.5 text-[11px] text-subtle-foreground">{t('analytics.kpi.overdueHint')}</p>
+          <p className="mt-0.5 text-xs text-subtle-foreground">{t('analytics.kpi.overdueHint')}</p>
         </Card>
 
         <Card className="border-border bg-card p-3">
@@ -379,7 +380,7 @@ export function ProjectDeliveryAnalyticsPanel({
           >
             {f.number(analytics.distribution.blockedCount)}
           </p>
-          <p className="mt-0.5 text-[11px] text-subtle-foreground">{t('analytics.kpi.blockedHint')}</p>
+          <p className="mt-0.5 text-xs text-subtle-foreground">{t('analytics.kpi.blockedHint')}</p>
         </Card>
 
         <Card className="border-border bg-card p-3">
@@ -392,7 +393,7 @@ export function ProjectDeliveryAnalyticsPanel({
           >
             {f.number(analytics.distribution.stalledPrCount)}
           </p>
-          <p className="mt-0.5 text-[11px] text-subtle-foreground">{t('analytics.kpi.stalledPrHint')}</p>
+          <p className="mt-0.5 text-xs text-subtle-foreground">{t('analytics.kpi.stalledPrHint')}</p>
         </Card>
       </div>
 
@@ -467,7 +468,7 @@ export function ProjectDeliveryAnalyticsPanel({
         <Card className="border-border bg-card p-4">
           <div className="mb-2 flex items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-foreground">{t('cycles.metrics.burndownTitle')}</h3>
-            <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
+            <div className="flex items-center gap-3 text-xs text-muted-foreground">
               <span>{t('cycles.metrics.idealLegend')}</span>
               <span className="font-medium text-primary">{t('cycles.metrics.actualLegend')}</span>
             </div>
@@ -626,137 +627,137 @@ export function ProjectDeliveryAnalyticsPanel({
       <div className={showTables ? 'space-y-4 rounded-xl border border-border bg-card p-4' : 'sr-only'} data-testid="analytics-semantic-tables">
         {analytics.burndown.length > 0 && (
           <div
-            className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-ring"
+            className="focus-visible:outline-2 focus-visible:outline-ring"
             tabIndex={0}
             role="region"
             aria-label={t('cycles.metrics.burndownTitle')}
           >
-            <table className="w-full border-collapse text-left text-xs" data-testid="analytics-burndown-table">
-              <caption className="mb-1 text-left font-semibold text-foreground">{t('cycles.metrics.burndownTitle')}</caption>
-              <thead>
-                <tr className="border-b border-border text-muted-foreground">
-                  <th scope="col" className="py-1.5 pr-3 font-medium">
+            <Table className="text-left text-xs" data-testid="analytics-burndown-table">
+              <TableCaption className="mt-0 mb-1 caption-top text-left font-semibold text-foreground">{t('cycles.metrics.burndownTitle')}</TableCaption>
+              <TableHeader>
+                <TableRow className="text-muted-foreground">
+                  <TableHead scope="col" className="h-auto py-1.5 pr-3 pl-0">
                     {t('cycles.metrics.colDate')}
-                  </th>
-                  <th scope="col" className="py-1.5 pr-3 font-medium">
+                  </TableHead>
+                  <TableHead scope="col" className="h-auto py-1.5 pr-3">
                     {t('cycles.metrics.colIdealTasks')}
-                  </th>
-                  <th scope="col" className="py-1.5 pr-3 font-medium">
+                  </TableHead>
+                  <TableHead scope="col" className="h-auto py-1.5 pr-3">
                     {t('cycles.metrics.colActualTasks')}
-                  </th>
+                  </TableHead>
                   {usePoints && (
                     <>
-                      <th scope="col" className="py-1.5 pr-3 font-medium">
+                      <TableHead scope="col" className="h-auto py-1.5 pr-3">
                         {t('cycles.metrics.colIdealPoints')}
-                      </th>
-                      <th scope="col" className="py-1.5 font-medium">
+                      </TableHead>
+                      <TableHead scope="col" className="h-auto py-1.5 pr-0">
                         {t('cycles.metrics.colActualPoints')}
-                      </th>
+                      </TableHead>
                     </>
                   )}
-                </tr>
-              </thead>
-              <tbody>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {analytics.burndown.map((row) => (
-                  <tr key={row.date} className="border-b border-border/50 tabular-nums">
-                    <td className="py-1 pr-3 text-foreground">{f.date(row.date)}</td>
-                    <td className="py-1 pr-3 text-muted-foreground">{row.idealRemainingTasks}</td>
-                    <td className="py-1 pr-3 text-foreground">{row.remainingTasks ?? '-'}</td>
+                  <TableRow key={row.date} className="tabular-nums">
+                    <TableCell className="py-1 pr-3 pl-0 text-xs text-foreground">{f.date(row.date)}</TableCell>
+                    <TableCell className="py-1 pr-3 text-xs text-muted-foreground">{row.idealRemainingTasks}</TableCell>
+                    <TableCell className="py-1 pr-3 text-xs text-foreground">{row.remainingTasks ?? '-'}</TableCell>
                     {usePoints && (
                       <>
-                        <td className="py-1 pr-3 text-muted-foreground">{row.idealRemainingPoints}</td>
-                        <td className="py-1 text-foreground">{row.remainingPoints ?? '-'}</td>
+                        <TableCell className="py-1 pr-3 text-xs text-muted-foreground">{row.idealRemainingPoints}</TableCell>
+                        <TableCell className="py-1 pr-0 text-xs text-foreground">{row.remainingPoints ?? '-'}</TableCell>
                       </>
                     )}
-                  </tr>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
           </div>
         )}
 
         {analytics.predictability.cycles.length > 0 && (
           <div
-            className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-ring"
+            className="focus-visible:outline-2 focus-visible:outline-ring"
             tabIndex={0}
             role="region"
             aria-label={t('analytics.predictability.title')}
           >
-            <table className="w-full border-collapse text-left text-xs" data-testid="analytics-predictability-table">
-              <caption className="mb-1 text-left font-semibold text-foreground">{t('analytics.predictability.title')}</caption>
-              <thead>
-                <tr className="border-b border-border text-muted-foreground">
-                  <th scope="col" className="py-1.5 pr-3 font-medium">
+            <Table className="text-left text-xs" data-testid="analytics-predictability-table">
+              <TableCaption className="mt-0 mb-1 caption-top text-left font-semibold text-foreground">{t('analytics.predictability.title')}</TableCaption>
+              <TableHeader>
+                <TableRow className="text-muted-foreground">
+                  <TableHead scope="col" className="h-auto py-1.5 pr-3 pl-0">
                     {t('cycles.metrics.colCycle')}
-                  </th>
-                  <th scope="col" className="py-1.5 pr-3 font-medium">
+                  </TableHead>
+                  <TableHead scope="col" className="h-auto py-1.5 pr-3">
                     {t('analytics.predictability.colCommitted')}
-                  </th>
-                  <th scope="col" className="py-1.5 pr-3 font-medium">
+                  </TableHead>
+                  <TableHead scope="col" className="h-auto py-1.5 pr-3">
                     {t('analytics.predictability.colCompleted')}
-                  </th>
-                  <th scope="col" className="py-1.5 font-medium">
+                  </TableHead>
+                  <TableHead scope="col" className="h-auto py-1.5 pr-0">
                     {t('analytics.predictability.colRatio')}
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {analytics.predictability.cycles.map((row) => (
-                  <tr key={row.cycleId} className="border-b border-border/50 tabular-nums">
-                    <td className="py-1 pr-3 text-foreground">{t('cycles.cycleLabel', { number: row.number, name: row.name })}</td>
-                    <td className="py-1 pr-3 text-foreground">{row.committedPoints}</td>
-                    <td className="py-1 pr-3 text-foreground">{row.completedPoints}</td>
-                    <td className="py-1 text-foreground">{`${row.ratioPct}%`}</td>
-                  </tr>
+                  <TableRow key={row.cycleId} className="tabular-nums">
+                    <TableCell className="py-1 pr-3 pl-0 text-xs text-foreground">{t('cycles.cycleLabel', { number: row.number, name: row.name })}</TableCell>
+                    <TableCell className="py-1 pr-3 text-xs text-foreground">{row.committedPoints}</TableCell>
+                    <TableCell className="py-1 pr-3 text-xs text-foreground">{row.completedPoints}</TableCell>
+                    <TableCell className="py-1 pr-0 text-xs text-foreground">{`${row.ratioPct}%`}</TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
           </div>
         )}
 
         <div
-          className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-ring"
+          className="focus-visible:outline-2 focus-visible:outline-ring"
           tabIndex={0}
           role="region"
           aria-label={t('analytics.distribution.tableCaption')}
         >
-          <table className="w-full border-collapse text-left text-xs" data-testid="analytics-distribution-table">
-            <caption className="mb-1 text-left font-semibold text-foreground">{t('analytics.distribution.tableCaption')}</caption>
-            <thead>
-              <tr className="border-b border-border text-muted-foreground">
-                <th scope="col" className="py-1.5 pr-3 font-medium">
+          <Table className="text-left text-xs" data-testid="analytics-distribution-table">
+            <TableCaption className="mt-0 mb-1 caption-top text-left font-semibold text-foreground">{t('analytics.distribution.tableCaption')}</TableCaption>
+            <TableHeader>
+              <TableRow className="text-muted-foreground">
+                <TableHead scope="col" className="h-auto py-1.5 pr-3 pl-0">
                   {t('analytics.distribution.colCategory')}
-                </th>
-                <th scope="col" className="py-1.5 pr-3 font-medium">
+                </TableHead>
+                <TableHead scope="col" className="h-auto py-1.5 pr-3">
                   {t('analytics.distribution.colTotal')}
-                </th>
-                <th scope="col" className="py-1.5 pr-3 font-medium">
+                </TableHead>
+                <TableHead scope="col" className="h-auto py-1.5 pr-3">
                   {t('analytics.distribution.colOpen')}
-                </th>
-                <th scope="col" className="py-1.5 font-medium">
+                </TableHead>
+                <TableHead scope="col" className="h-auto py-1.5 pr-0">
                   {t('analytics.distribution.colDone')}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {analytics.distribution.byPriority.map((b) => (
-                <tr key={`p-${b.priority}`} className="border-b border-border/50 tabular-nums">
-                  <td className="py-1 pr-3 text-foreground">{t(`softwareMeta.priorities.${b.priority}`)}</td>
-                  <td className="py-1 pr-3 text-foreground">{b.totalCount}</td>
-                  <td className="py-1 pr-3 text-foreground">{b.openCount}</td>
-                  <td className="py-1 text-foreground">{b.doneCount}</td>
-                </tr>
+                <TableRow key={`p-${b.priority}`} className="tabular-nums">
+                  <TableCell className="py-1 pr-3 pl-0 text-xs text-foreground">{t(`softwareMeta.priorities.${b.priority}`)}</TableCell>
+                  <TableCell className="py-1 pr-3 text-xs text-foreground">{b.totalCount}</TableCell>
+                  <TableCell className="py-1 pr-3 text-xs text-foreground">{b.openCount}</TableCell>
+                  <TableCell className="py-1 pr-0 text-xs text-foreground">{b.doneCount}</TableCell>
+                </TableRow>
               ))}
               {analytics.distribution.byIssueType.map((b) => (
-                <tr key={`t-${b.issueType}`} className="border-b border-border/50 tabular-nums">
-                  <td className="py-1 pr-3 text-foreground">{t(`softwareMeta.issueTypes.${b.issueType}`)}</td>
-                  <td className="py-1 pr-3 text-foreground">{b.totalCount}</td>
-                  <td className="py-1 pr-3 text-foreground">{b.openCount}</td>
-                  <td className="py-1 text-foreground">{b.doneCount}</td>
-                </tr>
+                <TableRow key={`t-${b.issueType}`} className="tabular-nums">
+                  <TableCell className="py-1 pr-3 pl-0 text-xs text-foreground">{t(`softwareMeta.issueTypes.${b.issueType}`)}</TableCell>
+                  <TableCell className="py-1 pr-3 text-xs text-foreground">{b.totalCount}</TableCell>
+                  <TableCell className="py-1 pr-3 text-xs text-foreground">{b.openCount}</TableCell>
+                  <TableCell className="py-1 pr-0 text-xs text-foreground">{b.doneCount}</TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         </div>
       </div>
 
@@ -927,7 +928,7 @@ export function ProjectDeliveryAnalyticsPanel({
                 }}
                 data-testid="analytics-save-note-body-input"
               />
-              <p className="text-[11px] text-muted-foreground tabular-nums">
+              <p className="text-xs text-muted-foreground tabular-nums">
                 {t('analytics.vy.noteLengthHint', {
                   bodyCount: String(noteBody.length),
                   bodyMax: String(PROJECT_DELIVERY_INSIGHTS_NOTE_BODY_MAX),

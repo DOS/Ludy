@@ -2504,27 +2504,18 @@ export function MyWorkPage() {
         triggerRef={vyTriggerRef}
         onClose={() => setVyOpen(false)}
       />
-      <div className="grid gap-4 md:grid-cols-[176px_minmax(0,1fr)] md:items-start">
-        <aside aria-label={t('listsTitle')} data-testid="my-work-lists-sidebar" className="space-y-2">
-          <div className="flex items-center justify-between px-1">
-            {/* Capitals kept: a one-word caption (#6147). */}
-            <h2 className="text-xs font-medium tracking-wide text-subtle-foreground uppercase">{t('listsTitle')}</h2>
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              data-testid="new-list-button"
-              onClick={() => setListDialog({ mode: 'create', list: null })}
-            >
-              <ProjectIcon name="plus" className="size-3.5" />
-              {t('newList')}
-            </Button>
-          </div>
-          <nav className="flex flex-wrap gap-1.5 md:flex-col md:gap-1" aria-label={t('listsTitle')}>
+      <div className="space-y-4">
+        <div
+          role="region"
+          aria-label={t('listsTitle')}
+          data-testid="my-work-lists-sidebar"
+          className="flex flex-wrap items-center gap-1.5 border-b border-border pb-3"
+        >
+          <nav className="flex flex-wrap items-center gap-1.5" aria-label={t('listsTitle')}>
             <Button
               type="button"
               variant={effectiveListFilter === 'all' ? 'secondary' : 'ghost'}
-              size="sm"
+              size="xs"
               data-testid="list-nav-all"
               aria-current={effectiveListFilter === 'all' ? 'page' : undefined}
               onClick={() => {
@@ -2532,14 +2523,14 @@ export function MyWorkPage() {
                 setSelected(null);
                 setEditing(null);
               }}
-              className="justify-between md:w-full"
+              className="rounded-full px-3 max-md:min-h-11"
             >
               <span className="truncate">{t('listAll')}</span>
             </Button>
             <Button
               type="button"
               variant={effectiveListFilter === 'inbox' ? 'secondary' : 'ghost'}
-              size="sm"
+              size="xs"
               data-testid="list-nav-inbox"
               aria-current={effectiveListFilter === 'inbox' ? 'page' : undefined}
               onClick={() => {
@@ -2547,17 +2538,17 @@ export function MyWorkPage() {
                 setSelected(null);
                 setEditing(null);
               }}
-              className="justify-between gap-2 md:w-full"
+              className="gap-1.5 rounded-full px-3 max-md:min-h-11"
             >
               <span className="truncate">{t('listInbox')}</span>
-              {listsQuery.data && <span className="text-xs text-subtle-foreground">{listsQuery.data.inboxCount}</span>}
+              {listsQuery.data && <span className="text-xs tabular-nums text-subtle-foreground">{listsQuery.data.inboxCount}</span>}
             </Button>
             {personalLists.map((item) => (
-              <div key={item.id} className="flex items-center gap-1 md:w-full">
+              <div key={item.id} className="inline-flex items-center gap-0.5">
                 <Button
                   type="button"
                   variant={effectiveListFilter === item.id ? 'secondary' : 'ghost'}
-                  size="sm"
+                  size="xs"
                   data-testid="list-nav-item"
                   aria-current={effectiveListFilter === item.id ? 'page' : undefined}
                   onClick={() => {
@@ -2565,13 +2556,11 @@ export function MyWorkPage() {
                     setSelected(null);
                     setEditing(null);
                   }}
-                  className="min-w-0 flex-1 justify-between gap-2"
+                  className="gap-1.5 rounded-full px-3 max-md:min-h-11"
                 >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <span className={cn('size-2.5 shrink-0 rounded-full', LIST_COLOR_DOT[item.color ?? 'slate'])} aria-hidden="true" />
-                    <span className="truncate">{item.name}</span>
-                  </span>
-                  <span className="text-xs text-subtle-foreground">{item.openCount}</span>
+                  <span className={cn('size-2 shrink-0 rounded-full', LIST_COLOR_DOT[item.color ?? 'slate'])} aria-hidden="true" />
+                  <span className="truncate max-w-40">{item.name}</span>
+                  <span className="text-xs tabular-nums text-subtle-foreground">{item.openCount}</span>
                 </Button>
                 <Button
                   type="button"
@@ -2580,13 +2569,25 @@ export function MyWorkPage() {
                   data-testid="list-edit-button"
                   aria-label={`${t('editList')}: ${item.name}`}
                   onClick={() => setListDialog({ mode: 'edit', list: item })}
+                  className="max-md:min-h-11 max-md:min-w-11"
                 >
                   <ProjectIcon name="edit" className="size-3.5" />
                 </Button>
               </div>
             ))}
           </nav>
-        </aside>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            data-testid="new-list-button"
+            onClick={() => setListDialog({ mode: 'create', list: null })}
+            className="ml-auto gap-1 rounded-full max-md:min-h-11"
+          >
+            <ProjectIcon name="plus" className="size-3.5" />
+            {t('newList')}
+          </Button>
+        </div>
 
         <div className={cn('min-w-0', showSplitCalendar ? 'grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start' : '')}>
         <div className="min-w-0 space-y-3">

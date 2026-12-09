@@ -425,7 +425,7 @@ export function ProjectTemplateDialog(props: ProjectTemplateDialogProps) {
                           <span className="truncate text-xs text-muted-foreground">{selectedTemplate.name}</span>
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
-                          <Badge variant="outline" className="h-5 px-1.5 text-[11px] tabular-nums">
+                          <Badge variant="outline" className="h-5 px-1.5 text-xs tabular-nums">
                             {t('templates.taskCount', { count: selectedTemplate.taskCount })}
                           </Badge>
                           {selectedTemplate.source === 'custom' && selectedTemplate.canManage && (
@@ -530,7 +530,7 @@ export function ProjectTemplateDialog(props: ProjectTemplateDialogProps) {
                           <p className="text-xs font-medium text-foreground">{t('templates.columnsPreviewTitle')}</p>
                           <div className="flex flex-wrap gap-1.5">
                             {selectedTemplate.defaultColumns.map((col, idx) => (
-                              <Badge key={`${col.taskStatus}-${idx}`} variant="outline" className="gap-1.5 px-2 py-0.5 text-[11px]">
+                              <Badge key={`${col.taskStatus}-${idx}`} variant="outline" className="gap-1.5 px-2 py-0.5 text-xs">
                                 <span
                                   aria-hidden="true"
                                   className={`size-2 rounded-full ${COLUMN_COLOR_DOT_CLASS[col.color]}`}
