@@ -5,7 +5,7 @@
 // N, J, K, X and E work the to-dos from the keyboard (DESIGN.md §5.2). A to-do can be handed over to a position as a
 // team task, after the member confirms the text the team will read.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
@@ -22,6 +22,7 @@ import {
   nextTodoOccurrenceDate,
   zonedDate,
   type MyWorkTask,
+  type NoteSummary,
   type TodoCompleteResult,
   type TodoListColor,
   type TodoListSectionInput,
@@ -54,6 +55,7 @@ import { MyWorkDayStrip } from '../components/my-work-day-strip.tsx';
 import { MyWorkSplitCalendarRail } from '../components/my-work-split-calendar-rail.tsx';
 import { MyWorkVyPlannerPanel, MyWorkVyPlannerTrigger } from '../components/my-work-vy-planner.tsx';
 import { NoteImportDialog } from '../components/note-import-dialog.tsx';
+import { refreshNotes } from '../components/notes-panel.tsx';
 import { TimeInput } from '../components/time-input.tsx';
 import { TodoDetailModal } from '../components/todo-detail-modal.tsx';
 import { TodoFeedDialog } from '../components/todo-feed-dialog.tsx';
@@ -102,6 +104,7 @@ import {
   type MyWorkNavSelection,
 } from '../lib/my-work-prefs.ts';
 import { tagCounts } from '../lib/notes.ts';
+import { buildMeetingPrepNoteDraft, findExistingMeetingPrepNote } from '../lib/notes-meeting-bridge.ts';
 import { projectsInstalled } from '../lib/projects.ts';
 import { useRootAssigneeLabel } from '../lib/root-assignee.ts';
 import { useScreenTitle } from '../lib/screen-title.ts';
@@ -1002,6 +1005,7 @@ export function collectTodosForImportPreview(
 
 export function MyWorkPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
+  const navigate = useNavigate();
   const t = useTranslations('myWork');
   const common = useTranslations('common');
   const f = useFormat();
@@ -1160,6 +1164,52 @@ export function MyWorkPage() {
   const personalTodoFeed = writer ? (todoFeedQuery.data ?? null) : null;
   const syncStatusLoading =
     calendarConnectionsQuery.isPending || (writer && todoFeedQuery.isPending);
+  const [creatingMeetingPrepId, setCreatingMeetingPrepId] = useState<string | null>(null);
+  const meetingPrepMutation = useMutation({
+    mutationFn: async (item: MyWorkCalendarItem) => {
+      setCreatingMeetingPrepId(item.id);
+      const meetingTitle = item.meeting?.title ?? item.title ?? t('calendar.meetingLabel');
+      const startAt = item.meeting?.startsAt ?? null;
+      let existingNotes: readonly NoteSummary[] = [];
+      try {
+        existingNotes = await queryClient.fetchQuery({
+          ...orpc.notes.list.queryOptions({ input: { view: 'mine', limit: 200 } }),
+          staleTime: 10_000,
+        });
+      } catch {
+        existingNotes = [];
+      }
+      const existing = findExistingMeetingPrepNote(existingNotes, meetingTitle);
+      if (existing) {
+        return { noteId: existing.id, created: false };
+      }
+      const draft = buildMeetingPrepNoteDraft({ title: meetingTitle, startAt }, locale);
+      const written = await clientForOrg(slug).notes.create({
+        title: draft.title,
+        body: draft.body,
+        tags: [locale === 'en' ? 'meeting' : 'hop'],
+        visibility: 'private',
+      });
+      return { noteId: written.noteId, created: true };
+    },
+    onSuccess: (result) => {
+      if (result.created) {
+        void refreshNotes();
+        toast(t('calendar.meetingPrepCreatedToast'), 'success');
+      }
+      void navigate({
+        to: '/o/$slug/notes',
+        params: { slug },
+        search: { list: 'mine', bucket: 'meetings', note: result.noteId },
+      });
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+    },
+    onSettled: () => {
+      setCreatingMeetingPrepId(null);
+    },
+  });
   const meetingsOn = meetingsInstalled();
   const agendaQuery = useQuery({
     ...orpc.meetings.agenda.list.queryOptions({ input: { range: 'upcoming' } }),
@@ -2966,6 +3016,24 @@ export function MyWorkPage() {
                                     </Button>
                                   </div>
                                 )}
+                                {item.source === 'meeting' && writer && (
+                                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      className="gap-1 max-md:min-h-11"
+                                      loading={creatingMeetingPrepId === item.id}
+                                      disabled={creatingMeetingPrepId != null}
+                                      aria-label={t('calendar.meetingPrepAria', { title: item.title ?? t('calendar.meetingLabel') })}
+                                      data-testid={`calendar-meeting-prep-${item.meeting?.id ?? item.id}`}
+                                      onClick={() => meetingPrepMutation.mutate(item)}
+                                    >
+                                      <ProjectIcon name="file" className="size-3.5" />
+                                      {t('calendar.meetingPrepButton')}
+                                    </Button>
+                                  </div>
+                                )}
                                 {item.todo && writer && (
                                   <div className="flex flex-wrap items-center gap-1 pt-0.5">
                                     <Button
@@ -3419,6 +3487,8 @@ export function MyWorkPage() {
               });
             }}
             onScheduleTeamTask={openTeamTaskFocusBlock}
+            onOpenMeetingPrepNote={(item) => meetingPrepMutation.mutate(item)}
+            creatingMeetingPrepId={creatingMeetingPrepId}
             onOpenVyPlanner={() => setVyOpen(true)}
           />
         )}

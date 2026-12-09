@@ -43,6 +43,8 @@ export interface MyWorkSplitCalendarRailProps {
   onOpenTimeblock: (todo: TodoSummary) => void;
   onQuickSchedule: (todo: TodoSummary, day: string) => void;
   onScheduleTeamTask?: (item: MyWorkCalendarItem) => void;
+  onOpenMeetingPrepNote?: ((item: MyWorkCalendarItem) => void) | undefined;
+  creatingMeetingPrepId?: string | null | undefined;
   onOpenVyPlanner: () => void;
 }
 
@@ -65,6 +67,8 @@ export function MyWorkSplitCalendarRail({
   onOpenTimeblock,
   onQuickSchedule,
   onScheduleTeamTask,
+  onOpenMeetingPrepNote,
+  creatingMeetingPrepId,
   onOpenVyPlanner,
 }: MyWorkSplitCalendarRailProps) {
   const t = useTranslations('myWork');
@@ -265,6 +269,26 @@ export function MyWorkSplitCalendarRail({
                         >
                           <ProjectIcon name="calendar" className="size-3" />
                           {t('calendar.scheduleFocusBlock')}
+                        </Button>
+                      )}
+                    </div>
+                  ) : item.source === 'meeting' ? (
+                    <div className="space-y-1.5">
+                      <p className="truncate font-medium text-foreground">{item.title ?? t('calendar.meetingLabel')}</p>
+                      {writer && onOpenMeetingPrepNote && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          loading={creatingMeetingPrepId === item.id}
+                          disabled={creatingMeetingPrepId != null}
+                          onClick={() => onOpenMeetingPrepNote(item)}
+                          aria-label={t('calendar.meetingPrepAria', { title: item.title ?? t('calendar.meetingLabel') })}
+                          data-testid={`split-rail-meeting-prep-${item.meeting?.id ?? item.id}`}
+                          className="gap-1 max-md:min-h-11"
+                        >
+                          <ProjectIcon name="file" className="size-3" />
+                          {t('calendar.meetingPrepButton')}
                         </Button>
                       )}
                     </div>
