@@ -58,6 +58,8 @@ import {
   type SignFolderListResult,
   type SignFolderRenameResult,
   type SignFolderSuggestResult,
+  type SignAttachmentChecklistCheckResult,
+  type SignAttachmentChecklistFindingContract,
   type SignObligationRenewalsSummary,
   type SignRadarDepositItem,
   type SignDirectFieldValues,
@@ -283,6 +285,8 @@ export type {
   SignFolderColor,
   SignFolderListResult,
   SignFolderSuggestResult,
+  SignAttachmentChecklistCheckResult,
+  SignAttachmentChecklistFindingContract,
   SignObligationRenewalsSummary,
   SignRadarDepositItem,
   SignRenewalBriefResult,
@@ -1696,6 +1700,16 @@ export const signApi = {
     client.sign.envelope.star_set({ ...input, idempotencyKey: crypto.randomUUID() }),
   suggestFolder: (input: { envelopeId: string; language?: 'vi' | 'en' }): Promise<SignFolderSuggestResult> =>
     client.sign.ai.folder_suggest({ ...input, language: input.language ?? 'vi' }),
+  checkAttachmentChecklist: (input: {
+    envelopeId: string;
+    language?: 'vi' | 'en';
+    useAi?: boolean;
+  }): Promise<SignAttachmentChecklistCheckResult> =>
+    client.sign.ai.check_attachment_checklist({
+      envelopeId: input.envelopeId,
+      language: input.language ?? 'vi',
+      ...(input.useAi === undefined ? {} : { useAi: input.useAi }),
+    }),
   getRenewalBrief: (input: { language?: 'vi' | 'en' } = {}): Promise<SignRenewalBriefResult> =>
     client.sign.obligation.renewal_brief({ language: input.language ?? 'vi' }),
   suggestTemplateFields: (input: SignTemplateSuggestFieldsInput): Promise<SignTemplateSuggestFieldsResult> =>

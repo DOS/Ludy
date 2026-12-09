@@ -782,6 +782,8 @@ import {
   zSignIntakeCheckResult,
   zSignFolderSuggestInput,
   zSignFolderSuggestResult,
+  zSignAttachmentChecklistCheckInput,
+  zSignAttachmentChecklistCheckResult,
   zSignEnvelopeExtendExpiryInput,
   zSignEnvelopeExtendExpiryResult,
   zSignEnvelopeFolderSetInput,
@@ -1514,6 +1516,9 @@ export const signContract = {
     draft_invite: oc.input(zSignInviteDraftInput).output(zSignInviteDraftResult),
     intake_check: oc.input(zSignIntakeCheckInput).output(zSignIntakeCheckResult),
     folder_suggest: oc.input(zSignFolderSuggestInput).output(zSignFolderSuggestResult),
+    check_attachment_checklist: oc
+      .input(zSignAttachmentChecklistCheckInput)
+      .output(zSignAttachmentChecklistCheckResult),
   },
   acceptance: {
     draft_summary: oc.input(zSignAcceptanceDraftInput).output(zSignAcceptanceDraftResult),

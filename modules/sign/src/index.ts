@@ -439,5 +439,7 @@ export type {
   SignInviteDraftSource,
   SignIntakeCheckSource,
   SignFolderSuggestSource,
+  SignAttachmentChecklistSlotSource,
+  SignAttachmentChecklistSource,
   SignRenewalBriefSource,
 } from './queries.ts';

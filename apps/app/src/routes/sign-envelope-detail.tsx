@@ -45,6 +45,7 @@ import {
 import { EnvelopeCommentsCard } from '../components/sign/envelope-comments-card.tsx';
 import { EnvelopeApprovalCard } from '../components/sign/envelope-approval-card.tsx';
 import { EnvelopeKycCard } from '../components/sign/envelope-kyc-card.tsx';
+import { EnvelopeAttachmentChecklistCard } from '../components/sign/envelope-attachment-checklist-card.tsx';
 import { EnvelopeLineageCard } from '../components/sign/envelope-lineage-card.tsx';
 import { EnvelopeObligationsCard } from '../components/sign/envelope-obligations-card.tsx';
 import { EnvelopePlaybookCard } from '../components/sign/envelope-playbook-card.tsx';
@@ -117,6 +118,9 @@ import {
   nudgeFieldBox,
   planDetectedTagsForSigners,
   planInitialAllPrecedingPages,
+  SIGN_ATTACHMENT_CHECKLIST_PACKS,
+  planAttachmentChecklistPack,
+  type SignAttachmentChecklistPackKey,
   resizeFieldBox,
   type DraftFieldPlacement,
   type InitialAllPosition,
@@ -1904,6 +1908,45 @@ export function SignEnvelopeDetailPage() {
     setSelectedFieldId(localId);
   };
 
+  const handleAddAttachmentPack = (packKey: SignAttachmentChecklistPackKey) => {
+    if (!canEditDraft || !activeSignerId) return;
+    const presetKeys = SIGN_ATTACHMENT_CHECKLIST_PACKS[packKey];
+    const labels = presetKeys.map((key) => t(`fields.attachmentPresets.${key}`));
+    const planned = planAttachmentChecklistPack({
+      signerId: activeSignerId,
+      pageNumber,
+      labels,
+      existingFields: fieldsForActiveDoc,
+    });
+    if (planned.length === 0) return;
+    const placed: DraftFieldPlacement[] = planned.map((item) => ({
+      localId: `draft-${globalThis.crypto.randomUUID()}`,
+      documentId: activeDocId,
+      signerId: item.signerId,
+      fieldType: 'attachment',
+      pageNumber: item.pageNumber,
+      xNorm: item.xNorm,
+      yNorm: item.yNorm,
+      wNorm: item.wNorm,
+      hNorm: item.hNorm,
+      label: item.label,
+      required: true,
+      proposedByAi: false,
+      options: null,
+      fieldKey: item.fieldKey,
+      condition: null,
+      formula: null,
+    }));
+    updateDraftFields((prev) => [...prev, ...placed]);
+    setSelectedFieldId(placed[0]!.localId);
+    toast(
+      t('fields.attachmentPackAddedToast', {
+        pack: t(`fields.attachmentPacks.${packKey}`),
+        count: String(placed.length),
+      }),
+    );
+  };
+
   const handleInitialAllPrecedingPages = () => {
     if (!canEditDraft || !activeSignerId || effectivePageCount < 2) return;
     const plan = planInitialAllPrecedingPages({
@@ -3044,6 +3087,27 @@ export function SignEnvelopeDetailPage() {
                   >
                     + {t('fields.quickAddIdPhoto')}
                   </Button>
+                  <div className="flex flex-wrap items-center gap-1.5" data-testid="palette-attachment-packs">
+                    <span className="text-xs font-medium text-muted-foreground">
+                      {t('fields.attachmentPackHeading')}
+                    </span>
+                    {(Object.keys(SIGN_ATTACHMENT_CHECKLIST_PACKS) as SignAttachmentChecklistPackKey[]).map(
+                      (packKey) => (
+                        <Button
+                          key={packKey}
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="min-h-11 text-xs sm:min-h-8"
+                          disabled={!activeSignerId}
+                          onClick={() => handleAddAttachmentPack(packKey)}
+                          data-testid={`palette-add-checklist-pack-${packKey}`}
+                        >
+                          + {t(`fields.attachmentPacks.${packKey}`)}
+                        </Button>
+                      ),
+                    )}
+                  </div>
                 </div>
                 {effectivePageCount >= 2 ? (
                   <div
@@ -3593,6 +3657,22 @@ export function SignEnvelopeDetailPage() {
                   setActiveDocKey(targetDoc?.id ?? doc1Id ?? 'doc-1');
                   setPageNumber(Math.min(targetPages, Math.max(1, targetPage)));
                 }}
+              />
+            </DetailSidebarSection>
+          ) : null}
+
+          {detailQuery.data?.fields.some((fItem) => fItem.fieldType === 'attachment') ? (
+            <DetailSidebarSection
+              key={`${envelope.id}-attachment-checklist`}
+              title={t('detailSections.attachmentChecklist')}
+              defaultOpen
+              testId="sign-detail-attachment-checklist-section"
+            >
+              <EnvelopeAttachmentChecklistCard
+                envelopeId={envelope.id}
+                fields={detailQuery.data.fields}
+                signers={detailQuery.data.signers}
+                onDownloadAttachment={(fileId, filename) => handleDownload(fileId, filename)}
               />
             </DetailSidebarSection>
           ) : null}

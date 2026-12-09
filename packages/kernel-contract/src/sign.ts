@@ -4883,6 +4883,48 @@ export const zSignFolderSuggestResult = z.strictObject({
 });
 export type SignFolderSuggestResult = z.infer<typeof zSignFolderSuggestResult>;
 
+// Signer attachment checklist completeness check & Vy summary (Slice 23, #7785).
+export const zSignAttachmentChecklistCheckInput = z.strictObject({
+  envelopeId: zId,
+  language: z.enum(['vi', 'en']).optional(),
+  useAi: z.boolean().optional(),
+});
+export type SignAttachmentChecklistCheckInput = z.infer<typeof zSignAttachmentChecklistCheckInput>;
+
+export const zSignAttachmentChecklistFinding = z.strictObject({
+  code: z.enum([
+    'MISSING_REQUIRED',
+    'SUSPICIOUS_TINY_FILE',
+    'DUPLICATE_SHA256',
+    'LABEL_FILENAME_MISMATCH',
+    'KYC_MISMATCH',
+  ]),
+  severity: z.enum(['blocker', 'warning']),
+  fieldId: zId,
+  label: z.string(),
+  signerName: z.string(),
+  detail: z.string(),
+});
+export type SignAttachmentChecklistFindingContract = z.infer<typeof zSignAttachmentChecklistFinding>;
+
+export const zSignAttachmentChecklistCheckResult = z.strictObject({
+  ai: z.enum(['used', 'off', 'budget', 'busy', 'failed']),
+  source: z.enum(['ai', 'deterministic']),
+  tainted: z.literal(true),
+  proposedByAi: z.boolean(),
+  totalSlots: z.number().int().min(0),
+  requiredSlots: z.number().int().min(0),
+  uploadedSlots: z.number().int().min(0),
+  uploadedRequiredSlots: z.number().int().min(0),
+  missingRequiredCount: z.number().int().min(0),
+  ready: z.boolean(),
+  findings: z.array(zSignAttachmentChecklistFinding),
+  summaryText: z.string(),
+  requestMessage: z.string().nullable(),
+  language: z.enum(['vi', 'en']),
+});
+export type SignAttachmentChecklistCheckResult = z.infer<typeof zSignAttachmentChecklistCheckResult>;
+
 // Saved signer directory & 1-click envelope duplicate (Slice 18, #7722).
 export const SIGN_SIGNER_DIRECTORY_SEARCH_MAX = 200;
 export const SIGN_SIGNER_DIRECTORY_LIMIT_MAX = 30;
