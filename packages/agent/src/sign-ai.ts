@@ -6923,12 +6923,13 @@ export class SignAiReader {
 
   async checkAttachmentChecklist(
     request: SignAttachmentChecklistRequest,
-    deterministic: SignAttachmentChecklistDeterministicResult,
+    deterministic?: SignAttachmentChecklistDeterministicResult,
     onUsage?: AiUsageSink,
   ): Promise<SignAttachmentChecklistAiResult> {
+    const det = deterministic ?? evaluateAttachmentChecklistDeterministic(request);
     const response = await this.generate.attachmentChecklistCheck({
       system: signAttachmentChecklistInstructions(request.language),
-      prompt: signAttachmentChecklistPrompt(request, deterministic),
+      prompt: signAttachmentChecklistPrompt(request, det),
     });
     if (response.usage && onUsage) {
       onUsage({
@@ -6936,7 +6937,7 @@ export class SignAiReader {
         outputTokens: response.usage.outputTokens,
       });
     }
-    return checkSignAttachmentChecklistOutput(request, deterministic, response.output);
+    return checkSignAttachmentChecklistOutput(request, det, response.output);
   }
 }
 
@@ -10680,10 +10681,16 @@ export function checkSignAttachmentChecklistOutput(
     hasStealthControls(text) ||
     hasPromptMarkupLeak(text) ||
     hasUnsourcedLinkOrEmail(text, emptyAddresses) ||
+    hasNegativeNumberSign(text) ||
+    hasUngroundedMoneyOrScaleWords(text) ||
+    hasUngroundedMoneyOrIdToken(text, []) ||
     hasAutonomousActionDirective(text) ||
     containsAssistantTerm(text) ||
     isUnsafeText(text);
 
+  if (hasViolation(raw.summaryText)) {
+    return { kind: 'none', code: 'REFUSED', summaryText: null, requestMessage: null, proposedByAi: false };
+  }
   const summaryText = oneLine(stripStealthControls(raw.summaryText), 400).replace(/[\u2013\u2014]/g, '-');
   if (!summaryText || hasViolation(summaryText)) {
     return { kind: 'none', code: 'REFUSED', summaryText: null, requestMessage: null, proposedByAi: false };
@@ -10691,6 +10698,9 @@ export function checkSignAttachmentChecklistOutput(
 
   let requestMessage: string | null = null;
   if (deterministic.findings.length > 0 && typeof raw.requestMessage === 'string' && raw.requestMessage.trim().length > 0) {
+    if (hasViolation(raw.requestMessage)) {
+      return { kind: 'none', code: 'REFUSED', summaryText: null, requestMessage: null, proposedByAi: false };
+    }
     const cleaned = stripStealthControls(raw.requestMessage)
       .replace(/[\u2013\u2014]/g, '-')
       .trim()

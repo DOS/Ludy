@@ -140,6 +140,21 @@ describe('checkSignAttachmentChecklistOutput & generateSignAttachmentChecklistCh
         requestMessage: null,
       }).kind,
     ).toBe('none');
+
+    // Stealth control characters in raw summaryText or requestMessage must be refused before stripping.
+    expect(
+      checkSignAttachmentChecklistOutput(req, det, {
+        summaryText: 'Hồ sơ còn thiếu CCCD\u200B mặt sau.',
+        requestMessage: null,
+      }),
+    ).toMatchObject({ kind: 'none', code: 'REFUSED' });
+
+    expect(
+      checkSignAttachmentChecklistOutput(req, det, {
+        summaryText: 'Hồ sơ còn thiếu CCCD mặt sau.',
+        requestMessage: 'Vui lòng bổ sung\u202E CCCD mặt sau.',
+      }),
+    ).toMatchObject({ kind: 'none', code: 'REFUSED' });
   });
 
   it('works 100% deterministically when AI is off and uses Vy output when clean', async () => {

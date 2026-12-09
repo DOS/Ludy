@@ -1282,6 +1282,13 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      attachmentChecklistCheck: async () => ({
+        output: {
+          summaryText: 'Ho so hien moi tai mot trong hai giay to bat buoc, con thieu CCCD mat sau.',
+          requestMessage: 'Chao anh/chi, vui long tai bo sung anh CCCD mat sau de hoan tat ho so.',
+        },
+        usage: zeroUsage,
+      }),
     }),
     signAcceptance: new SignAcceptanceReader(STUB_CONFIG, async () => ({
       output: { bullets: [{ text: 'Ban giao ma nguon trang chu cho Du an Website.', taskIds: ['task-1'] }] },

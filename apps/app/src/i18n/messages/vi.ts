@@ -32917,7 +32917,7 @@ export const vi = {
         idCardBack: 'CCCD mặt sau',
         idCard: 'CCCD / CMND',
         idPhotoQuickLabel: 'Ảnh CCCD / Giấy tờ tùy thân',
-        businessLicense: 'GPKD (Giấy phép kinh doanh)',
+        businessLicense: 'Giấy ĐKKD',
         powerOfAttorney: 'Giấy ủy quyền',
         handoverPhoto: 'Ảnh hiện trạng bàn giao',
         depositSlip: 'Ủy nhiệm chi / Hóa đơn cọc',
