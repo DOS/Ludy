@@ -3,8 +3,10 @@
 import {
   SIGN_FIELD_KEY_PATTERN,
   isReservedSignFieldKey,
+  zSignPricingTableConfig,
   type SignFieldCondition,
   type SignFieldFormula,
+  type SignPricingTableConfig,
 } from '@ludy/kernel-contract';
 
 export const SIGN_ENVELOPE_STATUSES = ['draft', 'sent', 'in_progress', 'completed', 'declined', 'voided', 'expired'] as const;
@@ -40,6 +42,7 @@ export const SIGN_FIELD_TYPES = [
   'dropdown',
   'radio',
   'attachment',
+  'pricing_table',
 ] as const;
 export type SignFieldType = (typeof SIGN_FIELD_TYPES)[number];
 
@@ -94,7 +97,7 @@ export interface DraftFieldPlacement extends NormalizedBox {
   required: boolean;
   proposedByAi: boolean;
   fontSizePt?: number | null | undefined;
-  options?: string[] | null | undefined;
+  options?: string[] | SignPricingTableConfig | null | undefined;
   condition?: SignFieldCondition | null | undefined;
   formula?: SignFieldFormula | null | undefined;
 }
@@ -121,10 +124,35 @@ export const DEFAULT_FIELD_SIZE: Record<SignFieldType, { readonly wNorm: number;
   dropdown: { wNorm: 0.24, hNorm: 0.052 },
   radio: { wNorm: 0.04, hNorm: 0.032 },
   attachment: { wNorm: 0.26, hNorm: 0.06 },
+  pricing_table: { wNorm: 0.42, hNorm: 0.14 },
 };
 
 export function isChoiceFieldType(fieldType: SignFieldType): fieldType is 'dropdown' | 'radio' {
   return fieldType === 'dropdown' || fieldType === 'radio';
+}
+
+export function isPricingTableFieldType(fieldType: SignFieldType): fieldType is 'pricing_table' {
+  return fieldType === 'pricing_table';
+}
+
+export function createDefaultPricingTableConfig(): SignPricingTableConfig {
+  return {
+    currency: 'VND',
+    vatRate: '10',
+    packages: [
+      { id: 'standard', name: 'Standard', unitPrice: '5000000', defaultSelected: true },
+      { id: 'pro', name: 'Pro', unitPrice: '10000000' },
+    ],
+    addons: [],
+  };
+}
+
+export function parsePricingTableConfigOption(
+  options: string[] | SignPricingTableConfig | null | undefined,
+): SignPricingTableConfig | null {
+  if (!options || Array.isArray(options)) return null;
+  const parsed = zSignPricingTableConfig.safeParse(options);
+  return parsed.success ? parsed.data : null;
 }
 
 export function normalizeChoiceOptions(options: readonly string[] | null | undefined): string[] {
@@ -229,7 +257,11 @@ export function checkSendReadiness(input: {
   inspectStatus: string;
   documents?: readonly { inspectStatus: string; pageCount: number | null }[];
   signers: readonly { id: string; signerRole: string }[];
-  fields: readonly { signerId: string; fieldType: string; options?: readonly string[] | null | undefined }[];
+  fields: readonly {
+    signerId: string;
+    fieldType: string;
+    options?: readonly string[] | SignPricingTableConfig | null | undefined;
+  }[];
 }): SendReadinessIssue | null {
   if (input.inspectStatus === 'failed' || input.documents?.some((d) => d.inspectStatus === 'failed')) {
     return 'INSPECT_FAILED';
@@ -247,7 +279,10 @@ export function checkSendReadiness(input: {
     if (field.fieldType === 'signature' || field.fieldType === 'stamp') {
       sigCountBySigner.set(field.signerId, (sigCountBySigner.get(field.signerId) ?? 0) + 1);
     }
-    if ((field.fieldType === 'dropdown' || field.fieldType === 'radio') && normalizeChoiceOptions(field.options).length === 0) {
+    if (
+      (field.fieldType === 'dropdown' || field.fieldType === 'radio') &&
+      normalizeChoiceOptions(Array.isArray(field.options) ? field.options : null).length === 0
+    ) {
       return 'MISSING_CHOICE_OPTIONS';
     }
   }

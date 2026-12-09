@@ -69,11 +69,14 @@ export interface SignDecimalLike<D = unknown> {
   abs(): D;
   isZero(): boolean;
   isFinite(): boolean;
-  toDecimalPlaces(dp: number): D;
+  toDecimalPlaces(dp: number, rm?: number): D;
   toFixed(dp?: number): string;
 }
 
-export type SignDecimalCtor<D extends SignDecimalLike<D>> = new (value: string | number) => D;
+export interface SignDecimalCtor<D extends SignDecimalLike<D>> {
+  new (value: string | number): D;
+  readonly ROUND_HALF_UP?: number;
+}
 
 export const zSignFieldKey = z
   .string()
@@ -651,6 +654,347 @@ export const zSignFieldFormula = z
 
 export type SignFieldFormula = z.infer<typeof zSignFieldFormula>;
 
+export const SIGN_PRICING_TABLE_MAX_PACKAGES = 10;
+export const SIGN_PRICING_TABLE_MAX_ADDONS = 15;
+export const SIGN_PRICING_TABLE_MAX_QTY = 999;
+export const SIGN_PRICING_TABLE_ITEM_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
+export const SIGN_PRICING_NON_NEGATIVE_DECIMAL_PATTERN = /^[0-9]+(?:\.[0-9]{1,4})?$/;
+
+function hasControlOrLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const zSignPricingUnitPrice = z
+  .string()
+  .trim()
+  .min(1)
+  .max(20)
+  .regex(SIGN_PRICING_NON_NEGATIVE_DECIMAL_PATTERN, 'unitPrice must be a non-negative decimal string');
+
+const zSignPricingVatRate = z
+  .string()
+  .trim()
+  .min(1)
+  .max(12)
+  .regex(SIGN_PRICING_NON_NEGATIVE_DECIMAL_PATTERN, 'vatRate must be a decimal string between 0 and 100')
+  .refine((val) => {
+    const parsed = parseExactNumberLiteral(val);
+    const maxHundred = { num: 100n, scale: 0 };
+    const aligned = alignExactDecimals(parsed, maxHundred);
+    return aligned.aNum >= 0n && aligned.aNum <= aligned.bNum;
+  }, 'vatRate must be between 0 and 100');
+
+const zSignPricingLabelText = z
+  .string()
+  .trim()
+  .min(1)
+  .max(120)
+  .refine((val) => !hasControlOrLoneSurrogate(val), 'Name must be printable UTF-8 text');
+
+export const zSignPricingTablePackage = z.strictObject({
+  id: z.string().trim().regex(SIGN_PRICING_TABLE_ITEM_ID_PATTERN, 'Invalid package id'),
+  name: zSignPricingLabelText,
+  description: z
+    .string()
+    .trim()
+    .max(300)
+    .refine((val) => !hasControlOrLoneSurrogate(val), 'Description must be printable UTF-8 text')
+    .optional(),
+  unitPrice: zSignPricingUnitPrice,
+  defaultSelected: z.boolean().optional(),
+});
+
+export type SignPricingTablePackage = z.infer<typeof zSignPricingTablePackage>;
+
+export const zSignPricingTableAddon = z
+  .strictObject({
+    id: z.string().trim().regex(SIGN_PRICING_TABLE_ITEM_ID_PATTERN, 'Invalid add-on id'),
+    name: zSignPricingLabelText,
+    unitPrice: zSignPricingUnitPrice,
+    allowQuantity: z.boolean().optional(),
+    minQty: z.number().int().min(0).max(SIGN_PRICING_TABLE_MAX_QTY).optional(),
+    maxQty: z.number().int().min(1).max(SIGN_PRICING_TABLE_MAX_QTY).optional(),
+    defaultQty: z.number().int().min(0).max(SIGN_PRICING_TABLE_MAX_QTY).optional(),
+  })
+  .superRefine((addon, ctx) => {
+    const minQty = addon.minQty ?? 0;
+    const maxQty = addon.allowQuantity ? (addon.maxQty ?? 10) : 1;
+    if (addon.allowQuantity && maxQty < minQty) {
+      ctx.addIssue({ code: 'custom', path: ['maxQty'], message: 'maxQty must be >= minQty' });
+    }
+    if (!addon.allowQuantity && addon.maxQty !== undefined && addon.maxQty > 1) {
+      ctx.addIssue({ code: 'custom', path: ['maxQty'], message: 'maxQty cannot exceed 1 when allowQuantity is false' });
+    }
+    if (addon.defaultQty !== undefined && (addon.defaultQty < minQty || addon.defaultQty > maxQty)) {
+      ctx.addIssue({ code: 'custom', path: ['defaultQty'], message: 'defaultQty must be within [minQty, maxQty]' });
+    }
+  });
+
+export type SignPricingTableAddon = z.infer<typeof zSignPricingTableAddon>;
+
+export const zSignPricingTableConfig = z
+  .strictObject({
+    currency: z.literal('VND'),
+    vatRate: zSignPricingVatRate,
+    packages: z.array(zSignPricingTablePackage).min(1).max(SIGN_PRICING_TABLE_MAX_PACKAGES),
+    addons: z.array(zSignPricingTableAddon).max(SIGN_PRICING_TABLE_MAX_ADDONS).default([]),
+  })
+  .superRefine((cfg, ctx) => {
+    const pkgIds = new Set<string>();
+    for (let i = 0; i < cfg.packages.length; i += 1) {
+      const id = cfg.packages[i]!.id;
+      if (pkgIds.has(id)) {
+        ctx.addIssue({ code: 'custom', path: ['packages', i, 'id'], message: `Duplicate package id "${id}"` });
+      }
+      pkgIds.add(id);
+    }
+    const addonIds = new Set<string>();
+    for (let i = 0; i < cfg.addons.length; i += 1) {
+      const id = cfg.addons[i]!.id;
+      if (addonIds.has(id)) {
+        ctx.addIssue({ code: 'custom', path: ['addons', i, 'id'], message: `Duplicate add-on id "${id}"` });
+      }
+      addonIds.add(id);
+    }
+  });
+
+export type SignPricingTableConfig = z.infer<typeof zSignPricingTableConfig>;
+
+// Non-strict by design: any client-tampered price/total fields (unitPrice, subtotal, grandTotal, vatRate)
+// are stripped and ignored; server recomputes strictly from server-side SignPricingTableConfig.
+export const zSignPricingTableSelection = z.object({
+  packageId: z.string().trim().regex(SIGN_PRICING_TABLE_ITEM_ID_PATTERN, 'Invalid package id'),
+  addons: z
+    .record(
+      z.string().trim().regex(SIGN_PRICING_TABLE_ITEM_ID_PATTERN, 'Invalid add-on id'),
+      z.number().int().min(0).max(SIGN_PRICING_TABLE_MAX_QTY),
+    )
+    .default({}),
+});
+
+export type SignPricingTableSelection = z.infer<typeof zSignPricingTableSelection>;
+
+export interface SignPricingTableComputedAddon {
+  id: string;
+  name: string;
+  qty: number;
+  unitPrice: string;
+  lineTotal: string;
+}
+
+export interface SignPricingTableComputed {
+  packageId: string;
+  packageName: string;
+  packagePrice: string;
+  addons: SignPricingTableComputedAddon[];
+  currency: 'VND';
+  subtotal: string;
+  vatRate: string;
+  vatAmount: string;
+  grandTotal: string;
+  summaryText: string;
+}
+
+export type EvaluateSignPricingTableResult =
+  | { ok: true; result: SignPricingTableComputed }
+  | { ok: false; error: string };
+
+export function evaluateSignPricingTable<D extends SignDecimalLike<D>>(
+  rawConfig: unknown,
+  rawSelection: unknown,
+  Decimal: SignDecimalCtor<D>,
+): EvaluateSignPricingTableResult {
+  const cfgParsed = zSignPricingTableConfig.safeParse(rawConfig);
+  if (!cfgParsed.success) {
+    return { ok: false, error: cfgParsed.error.issues[0]?.message ?? 'Invalid pricing table configuration' };
+  }
+  const selParsed = zSignPricingTableSelection.safeParse(rawSelection);
+  if (!selParsed.success) {
+    return { ok: false, error: selParsed.error.issues[0]?.message ?? 'Invalid pricing table selection' };
+  }
+
+  const config = cfgParsed.data;
+  const selection = selParsed.data;
+  const pkg = config.packages.find((p) => p.id === selection.packageId);
+  if (!pkg) {
+    return { ok: false, error: `Selected package "${selection.packageId}" does not exist` };
+  }
+
+  const addonMap = new Map(config.addons.map((a) => [a.id, a]));
+  for (const addonId of Object.keys(selection.addons)) {
+    if (!addonMap.has(addonId)) {
+      return { ok: false, error: `Selected add-on "${addonId}" does not exist` };
+    }
+  }
+
+  const roundHalfUp = Decimal.ROUND_HALF_UP;
+  const roundVnd = (val: D): D =>
+    roundHalfUp !== undefined ? val.toDecimalPlaces(0, roundHalfUp) : val.toDecimalPlaces(0);
+  const maxAbs = new Decimal(SIGN_FORMULA_MAX_ABS);
+
+  let subtotal = assertSignDecimalInRange(new Decimal(pkg.unitPrice), maxAbs);
+  const computedAddons: SignPricingTableComputedAddon[] = [];
+
+  for (const addon of config.addons) {
+    const qty = selection.addons[addon.id] ?? 0;
+    const minQty = addon.minQty ?? 0;
+    const maxQty = addon.allowQuantity ? (addon.maxQty ?? 10) : 1;
+    if (!Number.isInteger(qty) || qty < minQty || qty > maxQty) {
+      return {
+        ok: false,
+        error: `Add-on "${addon.name}" quantity must be an integer between ${minQty} and ${maxQty}`,
+      };
+    }
+    if (qty > 0) {
+      const lineRaw = assertSignDecimalInRange(new Decimal(addon.unitPrice).times(qty), maxAbs);
+      const lineTotal = roundVnd(lineRaw);
+      subtotal = assertSignDecimalInRange(subtotal.plus(lineRaw), maxAbs);
+      computedAddons.push({
+        id: addon.id,
+        name: addon.name,
+        qty,
+        unitPrice: addon.unitPrice,
+        lineTotal: lineTotal.toFixed(0),
+      });
+    }
+  }
+
+  const subtotalRounded = roundVnd(subtotal);
+  const vatRateDec = new Decimal(config.vatRate);
+  const vatAmountRounded = roundVnd(assertSignDecimalInRange(subtotalRounded.times(vatRateDec).div(100), maxAbs));
+  const grandTotalRounded = roundVnd(assertSignDecimalInRange(subtotalRounded.plus(vatAmountRounded), maxAbs));
+
+  const subtotalStr = subtotalRounded.toFixed(0);
+  const vatAmountStr = vatAmountRounded.toFixed(0);
+  const grandTotalStr = grandTotalRounded.toFixed(0);
+  const pkgPriceStr = roundVnd(new Decimal(pkg.unitPrice)).toFixed(0);
+
+  const summaryParts: string[] = [
+    `${pkg.name}: ${formatSignNumericValue(pkgPriceStr, { decimals: 0, currency: 'VND' })}`,
+  ];
+  if (computedAddons.length > 0) {
+    const addonList = computedAddons
+      .map((a) => `${a.name}${a.qty > 1 ? ` x${a.qty}` : ''} (${formatSignNumericValue(a.lineTotal, { decimals: 0, currency: 'VND' })})`)
+      .join(', ');
+    summaryParts.push(`+ ${addonList}`);
+  }
+  summaryParts.push(`Subtotal: ${formatSignNumericValue(subtotalStr, { decimals: 0, currency: 'VND' })}`);
+  summaryParts.push(`VAT ${config.vatRate}%: ${formatSignNumericValue(vatAmountStr, { decimals: 0, currency: 'VND' })}`);
+  summaryParts.push(`Total: ${formatSignNumericValue(grandTotalStr, { decimals: 0, currency: 'VND' })}`);
+
+  const summaryText = summaryParts.join(' | ').slice(0, 600);
+
+  return {
+    ok: true,
+    result: {
+      packageId: pkg.id,
+      packageName: pkg.name,
+      packagePrice: pkgPriceStr,
+      addons: computedAddons,
+      currency: 'VND',
+      subtotal: subtotalStr,
+      vatRate: config.vatRate,
+      vatAmount: vatAmountStr,
+      grandTotal: grandTotalStr,
+      summaryText,
+    },
+  };
+}
+
+export function serializeSignPricingTableComputed(computed: SignPricingTableComputed): string {
+  const maxSerializedChars = 1200;
+  let summaryLimit = 500;
+  while (summaryLimit >= 60) {
+    const compact = {
+      packageId: computed.packageId.slice(0, 64),
+      packageName: computed.packageName.slice(0, 120),
+      packagePrice: computed.packagePrice,
+      currency: computed.currency,
+      subtotal: computed.subtotal,
+      vatRate: computed.vatRate,
+      vatAmount: computed.vatAmount,
+      grandTotal: computed.grandTotal,
+      summaryText: computed.summaryText.slice(0, summaryLimit),
+    };
+    const json = JSON.stringify(compact);
+    if (json.length <= maxSerializedChars) {
+      return json;
+    }
+    summaryLimit -= 80;
+  }
+  return JSON.stringify({
+    packageId: computed.packageId.slice(0, 64),
+    packageName: computed.packageName.slice(0, 60),
+    packagePrice: computed.packagePrice,
+    currency: computed.currency,
+    subtotal: computed.subtotal,
+    vatRate: computed.vatRate,
+    vatAmount: computed.vatAmount,
+    grandTotal: computed.grandTotal,
+    summaryText: `Total: ${formatSignNumericValue(computed.grandTotal, { decimals: 0, currency: 'VND' })}`,
+  });
+}
+
+export function parseSignPricingTableComputed(raw: string | null | undefined): SignPricingTableComputed | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{')) return null;
+  try {
+    const obj = JSON.parse(trimmed) as Record<string, unknown>;
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+    if (
+      typeof obj.packageId !== 'string' ||
+      typeof obj.packageName !== 'string' ||
+      typeof obj.subtotal !== 'string' ||
+      typeof obj.vatRate !== 'string' ||
+      typeof obj.vatAmount !== 'string' ||
+      typeof obj.grandTotal !== 'string' ||
+      typeof obj.summaryText !== 'string' ||
+      !SIGN_NUMERIC_VALUE_PATTERN.test(obj.grandTotal)
+    ) {
+      return null;
+    }
+    const addons: SignPricingTableComputedAddon[] = Array.isArray(obj.addons)
+      ? obj.addons
+          .filter(
+            (a): a is SignPricingTableComputedAddon =>
+              Boolean(a) &&
+              typeof a === 'object' &&
+              typeof (a as Record<string, unknown>).id === 'string' &&
+              typeof (a as Record<string, unknown>).name === 'string' &&
+              typeof (a as Record<string, unknown>).qty === 'number' &&
+              typeof (a as Record<string, unknown>).unitPrice === 'string' &&
+              typeof (a as Record<string, unknown>).lineTotal === 'string',
+          )
+      : [];
+    return {
+      packageId: obj.packageId,
+      packageName: obj.packageName,
+      packagePrice: typeof obj.packagePrice === 'string' ? obj.packagePrice : obj.subtotal,
+      addons,
+      currency: 'VND',
+      subtotal: obj.subtotal,
+      vatRate: obj.vatRate,
+      vatAmount: obj.vatAmount,
+      grandTotal: obj.grandTotal,
+      summaryText: obj.summaryText,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export interface SignDependencyFieldValue {
   fieldType?: string | null | undefined;
   valueText?: string | null | undefined;
@@ -818,6 +1162,7 @@ export interface SignEvaluatableField {
   fieldType: string;
   required: boolean;
   valueText?: string | null | undefined;
+  options?: unknown;
   condition?: SignFieldCondition | null | undefined;
   formula?: SignFieldFormula | null | undefined;
 }
@@ -841,6 +1186,8 @@ export interface EvaluateSignFieldLogicResult {
   hiddenFieldIds: string[];
   computedFormulas: Record<string, string>;
   formulaErrors: Record<string, SignFormulaEvalErrorCode>;
+  computedPricingTables: Record<string, SignPricingTableComputed>;
+  pricingTableErrors: Record<string, string>;
 }
 
 interface ResolvedFieldRuntimeState {
@@ -861,6 +1208,11 @@ function resolveNumericString(state: ResolvedFieldRuntimeState | undefined): { o
   const trimmed = state.valueText.trim();
   if (trimmed === '') {
     return { ok: true, value: '0' };
+  }
+  if (state.fieldType === 'pricing_table' && trimmed.startsWith('{')) {
+    const parsed = parseSignPricingTableComputed(trimmed);
+    if (!parsed) return { ok: false };
+    return { ok: true, value: parsed.grandTotal };
   }
   if (trimmed.length > SIGN_NUMERIC_MAX_LENGTH || !SIGN_NUMERIC_VALUE_PATTERN.test(trimmed)) {
     return { ok: false };
@@ -1042,6 +1394,8 @@ export function evaluateSignFieldLogic<D extends SignDecimalLike<D>>(params: {
   const hiddenFieldIds: string[] = [];
   const computedFormulas: Record<string, string> = {};
   const formulaErrors: Record<string, SignFormulaEvalErrorCode> = {};
+  const computedPricingTables: Record<string, SignPricingTableComputed> = {};
+  const pricingTableErrors: Record<string, string> = {};
 
   const resolvedByKey = new Map<string, ResolvedFieldRuntimeState>();
   if (dependencyValues) {
@@ -1212,6 +1566,64 @@ export function evaluateSignFieldLogic<D extends SignDecimalLike<D>>(params: {
       continue;
     }
 
+    if (f.fieldType === 'pricing_table') {
+      const ans = answers[f.id];
+      const rawSelectionText = (ans?.valueText ?? '').trim();
+      if (rawSelectionText.length === 0) {
+        if (f.fieldKey) {
+          resolvedByKey.set(f.fieldKey, {
+            visible: true,
+            fieldType: 'pricing_table',
+            filled: false,
+            valueText: '',
+            valueChecked: false,
+          });
+        }
+        continue;
+      }
+      let parsedSelection: unknown = null;
+      try {
+        parsedSelection = JSON.parse(rawSelectionText) as unknown;
+      } catch {
+        pricingTableErrors[f.id] = 'Pricing table selection must be valid JSON';
+        if (f.fieldKey) {
+          resolvedByKey.set(f.fieldKey, {
+            visible: true,
+            fieldType: 'pricing_table',
+            filled: false,
+            valueText: '',
+            valueChecked: false,
+          });
+        }
+        continue;
+      }
+      const evaluated = evaluateSignPricingTable(f.options, parsedSelection, Decimal);
+      if (!evaluated.ok) {
+        pricingTableErrors[f.id] = evaluated.error;
+        if (f.fieldKey) {
+          resolvedByKey.set(f.fieldKey, {
+            visible: true,
+            fieldType: 'pricing_table',
+            filled: false,
+            valueText: '',
+            valueChecked: false,
+          });
+        }
+        continue;
+      }
+      computedPricingTables[f.id] = evaluated.result;
+      if (f.fieldKey) {
+        resolvedByKey.set(f.fieldKey, {
+          visible: true,
+          fieldType: 'pricing_table',
+          filled: true,
+          valueText: evaluated.result.grandTotal,
+          valueChecked: false,
+        });
+      }
+      continue;
+    }
+
     const ans = answers[f.id];
     const valueText = (ans?.valueText ?? f.valueText ?? '').trim();
     const valueChecked = ans?.valueChecked === true;
@@ -1254,6 +1666,8 @@ export function evaluateSignFieldLogic<D extends SignDecimalLike<D>>(params: {
     hiddenFieldIds,
     computedFormulas,
     formulaErrors,
+    computedPricingTables,
+    pricingTableErrors,
   };
 }
 
