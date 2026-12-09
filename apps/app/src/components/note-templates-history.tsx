@@ -332,7 +332,7 @@ export function NewFromTemplateButton({
           {tpl.tags.length > 0 && (
             <div className="flex flex-wrap gap-1">
               {tpl.tags.map((tag) => (
-                <Badge key={tag} variant="outline" className="text-[11px]">
+                <Badge key={tag} variant="outline" className="text-xs">
                   {tag}
                 </Badge>
               ))}
@@ -811,7 +811,7 @@ export function NoteVersionHistoryButton({
                             {v.tainted && <Badge variant="proposal">{t('versions.aiBadge')}</Badge>}
                             <span className="truncate">{v.title || t('newTitle')}</span>
                           </div>
-                          <span className="shrink-0 text-[11px] text-muted-foreground">
+                          <span className="shrink-0 text-xs text-muted-foreground">
                             {t('versions.savedAt', { when: f.dateTime(v.createdAt) })}
                           </span>
                         </button>
@@ -893,13 +893,13 @@ export function NoteVersionHistoryButton({
                           className="grid max-h-72 grid-cols-1 gap-2 overflow-auto sm:grid-cols-2"
                         >
                           <div className="space-y-1 rounded-md border border-border bg-muted/20 p-2">
-                            <p className="text-[11px] font-medium text-muted-foreground">
+                            <p className="text-xs font-medium text-muted-foreground">
                               {t('versions.snapshotColumn', { revision: selected.revision })}
                             </p>
                             <pre className="whitespace-pre-wrap break-words font-mono text-xs text-foreground">{selected.body}</pre>
                           </div>
                           <div className="space-y-1 rounded-md border border-border bg-muted/20 p-2">
-                            <p className="text-[11px] font-medium text-muted-foreground">
+                            <p className="text-xs font-medium text-muted-foreground">
                               {t('versions.currentColumn', { revision: currentRev })}
                             </p>
                             <pre className="whitespace-pre-wrap break-words font-mono text-xs text-foreground">{currentBody}</pre>

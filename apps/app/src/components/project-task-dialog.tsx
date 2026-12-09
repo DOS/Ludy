@@ -988,7 +988,7 @@ export function EditProjectTaskPanel({
         >
           <div className="flex flex-wrap items-center justify-between gap-1">
             <span className="text-xs font-medium text-foreground">{t('goals.taskInheritedGoalsLabel')}</span>
-            <span className="text-[11px] text-muted-foreground">{t('goals.taskInheritedGoalsHint')}</span>
+            <span className="text-xs text-muted-foreground">{t('goals.taskInheritedGoalsHint')}</span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {inheritedGoals.map((goal) => (
@@ -1701,7 +1701,7 @@ function ProjectSettingsPanel({
           />
           <span className="space-y-0.5">
             <span className="block font-medium">{t('cycles.enableCyclesLabel')}</span>
-            <span className="block text-[11px] text-muted-foreground">{t('cycles.enableCyclesHint')}</span>
+            <span className="block text-xs text-muted-foreground">{t('cycles.enableCyclesHint')}</span>
           </span>
         </label>
         {cyclesEnabled && (
@@ -1734,7 +1734,7 @@ function ProjectSettingsPanel({
           />
           <span className="space-y-0.5">
             <span className="block font-medium">{t('cycles.enablePointsLabel')}</span>
-            <span className="block text-[11px] text-muted-foreground">{t('cycles.enablePointsHint')}</span>
+            <span className="block text-xs text-muted-foreground">{t('cycles.enablePointsHint')}</span>
           </span>
         </label>
       </div>
@@ -1742,7 +1742,7 @@ function ProjectSettingsPanel({
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/20 p-3">
           <div className="space-y-0.5">
             <p className="text-xs font-semibold text-foreground">{t('customFields.heading')}</p>
-            <p className="text-[11px] text-muted-foreground">{t('customFields.settingsHint')}</p>
+            <p className="text-xs text-muted-foreground">{t('customFields.settingsHint')}</p>
           </div>
           <Button
             type="button"
@@ -1761,7 +1761,7 @@ function ProjectSettingsPanel({
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/20 p-3">
           <div className="space-y-0.5">
             <p className="text-xs font-semibold text-foreground">{t('automations.heading')}</p>
-            <p className="text-[11px] text-muted-foreground">{t('automations.settingsHint')}</p>
+            <p className="text-xs text-muted-foreground">{t('automations.settingsHint')}</p>
           </div>
           <Button
             type="button"
@@ -1780,7 +1780,7 @@ function ProjectSettingsPanel({
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/20 p-3">
           <div className="space-y-0.5">
             <p className="text-xs font-semibold text-foreground">{t('github.settingsTitle')}</p>
-            <p className="text-[11px] text-muted-foreground">{t('github.settingsSubtitle')}</p>
+            <p className="text-xs text-muted-foreground">{t('github.settingsSubtitle')}</p>
           </div>
           <Button
             type="button"

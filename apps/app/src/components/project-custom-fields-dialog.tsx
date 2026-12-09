@@ -686,7 +686,7 @@ export function ProjectCustomFieldsDialog({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <p className="text-xs font-semibold text-foreground">{t('customFields.vySchema.heading')}</p>
-                    <Badge variant="outline" className="text-[10px]">
+                    <Badge variant="outline" className="text-xs">
                       {t('customFields.vySchema.proposalBadge')}
                     </Badge>
                   </div>
@@ -712,7 +712,7 @@ export function ProjectCustomFieldsDialog({
                 {vySchemaResult && (
                   <div className="space-y-2.5" data-testid="custom-fields-vy-schema-results">
                     {vySchemaResult.mode === 'deterministic' && (
-                      <p className="text-[11px] text-muted-foreground" data-testid="custom-fields-vy-schema-deterministic">
+                      <p className="text-xs text-muted-foreground" data-testid="custom-fields-vy-schema-deterministic">
                         {vySchemaResult.reason ?? t('customFields.vySchema.deterministicNotice')}
                       </p>
                     )}
@@ -745,20 +745,20 @@ export function ProjectCustomFieldsDialog({
                                   <div className="min-w-0 flex-1 space-y-1">
                                     <div className="flex flex-wrap items-center gap-1.5">
                                       <span className="text-xs font-medium text-foreground">{item.name}</span>
-                                      <Badge variant="outline" className="text-[10px]">
+                                      <Badge variant="outline" className="text-xs">
                                         {t(`customFields.types.${item.fieldType}`)}
                                       </Badge>
                                       {item.showInPortal && (
-                                        <Badge variant="outline" className="text-[10px]">
+                                        <Badge variant="outline" className="text-xs">
                                           {t('customFields.portalBadge')}
                                         </Badge>
                                       )}
                                     </div>
-                                    <p className="text-[11px] text-muted-foreground">{item.reason}</p>
+                                    <p className="text-xs text-muted-foreground">{item.reason}</p>
                                     {item.options && item.options.length > 0 && (
                                       <div className="flex flex-wrap gap-1 pt-0.5">
                                         {item.options.map((opt) => (
-                                          <Badge key={opt.key} variant="outline" className="text-[10px]">
+                                          <Badge key={opt.key} variant="outline" className="text-xs">
                                             {opt.label}
                                           </Badge>
                                         ))}
@@ -812,7 +812,7 @@ export function ProjectCustomFieldsDialog({
               >
                 <div className="space-y-0.5">
                   <p className="text-xs font-semibold text-foreground">{t('customFields.packs.heading')}</p>
-                  <p className="text-[11px] text-muted-foreground">{t('customFields.packs.hint')}</p>
+                  <p className="text-xs text-muted-foreground">{t('customFields.packs.hint')}</p>
                 </div>
                 <div className="grid gap-2 sm:grid-cols-2">
                   {VN_SME_FIELD_PACKS.map((pack) => {
@@ -836,7 +836,7 @@ export function ProjectCustomFieldsDialog({
                           <p className="text-xs font-medium text-foreground">
                             {t(`customFields.packs.${pack.id}.name`)}
                           </p>
-                          <p className="text-[11px] leading-snug text-muted-foreground">
+                          <p className="text-xs leading-snug text-muted-foreground">
                             {t(`customFields.packs.${pack.id}.desc`)}
                           </p>
                         </div>
@@ -1016,16 +1016,16 @@ export function ProjectCustomFieldsDialog({
                           <div className="min-w-0 space-y-1">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="break-words text-sm font-medium text-foreground">{field.name}</span>
-                              <Badge variant="outline" className="text-[11px]">
+                              <Badge variant="outline" className="text-xs">
                                 {t(`customFields.types.${field.fieldType}`)}
                               </Badge>
                               {field.showOnCard && (
-                                <Badge variant="secondary" className="text-[11px]">
+                                <Badge variant="secondary" className="text-xs">
                                   {t('customFields.cardBadge')}
                                 </Badge>
                               )}
                               {field.showInPortal && (
-                                <Badge variant="brand" className="text-[11px]">
+                                <Badge variant="brand" className="text-xs">
                                   {t('customFields.portalBadge')}
                                 </Badge>
                               )}
@@ -1145,7 +1145,7 @@ export function ProjectCustomFieldsDialog({
                       <li key={field.id} className="flex items-center justify-between gap-2 p-2.5">
                         <div className="flex min-w-0 items-center gap-2">
                           <span className="truncate text-xs font-medium text-muted-foreground">{field.name}</span>
-                          <Badge variant="outline" className="text-[11px]">
+                          <Badge variant="outline" className="text-xs">
                             {t('customFields.archivedBadge')}
                           </Badge>
                         </div>
@@ -1230,7 +1230,7 @@ export function ProjectCustomFieldTypedControl({
       <div className="flex items-center justify-between gap-2">
         <Label htmlFor={inputId}>{field.name}</Label>
         {field.showInPortal && (
-          <Badge variant="outline" className="text-[10px]">
+          <Badge variant="outline" className="text-xs">
             {t('customFields.portalBadge')}
           </Badge>
         )}
@@ -1464,7 +1464,7 @@ export function ProjectCustomFieldCardPills({
               className="inline-flex min-h-11 items-center rounded focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
               data-testid={`task-custom-field-pill-${val.fieldId}`}
             >
-              <Badge variant="outline" className="h-5 gap-1 px-1.5 text-[11px] text-link">
+              <Badge variant="outline" className="h-5 gap-1 px-1.5 text-xs text-link">
                 <ProjectIcon name="link" className="size-3" />
                 <span className="max-w-36 truncate">{`${val.name}: ${formatted.text}`}</span>
               </Badge>
@@ -1476,7 +1476,7 @@ export function ProjectCustomFieldCardPills({
           <Badge
             key={val.fieldId}
             variant="outline"
-            className={`h-5 gap-1 px-1.5 text-[11px] tabular-nums ${
+            className={`h-5 gap-1 px-1.5 text-xs tabular-nums ${
               firstOption ? PROJECT_LABEL_TONE[firstOption.colorToken] : ''
             }`}
             data-testid={`task-custom-field-pill-${val.fieldId}`}
@@ -1850,7 +1850,7 @@ export function ProjectTaskVyFillSuggestionsBar({
       {result && (
         <div className="space-y-2 rounded-md border border-border bg-card p-2.5" data-testid="custom-fields-vy-fill-results">
           {result.mode === 'deterministic' && (
-            <p className="text-[11px] text-muted-foreground" data-testid="custom-fields-vy-fill-deterministic">
+            <p className="text-xs text-muted-foreground" data-testid="custom-fields-vy-fill-deterministic">
               {result.reason ?? t('customFields.vyFill.deterministicNotice')}
             </p>
           )}
@@ -1873,13 +1873,13 @@ export function ProjectTaskVyFillSuggestionsBar({
                   >
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge variant="outline" className="text-[10px]">
+                        <Badge variant="outline" className="text-xs">
                           {t('customFields.vyFill.proposalBadge')}
                         </Badge>
                         <span className="text-xs font-medium text-foreground">{item.fieldName}:</span>
                         <span className="truncate text-xs font-semibold text-foreground">{preview}</span>
                       </div>
-                      <p className="text-[11px] text-muted-foreground">{item.reason}</p>
+                      <p className="text-xs text-muted-foreground">{item.reason}</p>
                     </div>
                     <div className="flex items-center gap-1.5">
                       <Button
@@ -2167,7 +2167,7 @@ export function ProjectListInlineCustomFieldCell({
       >
         <span
           aria-hidden="true"
-          className={`grid size-3.5 shrink-0 place-items-center rounded border text-[10px] ${
+          className={`grid size-3.5 shrink-0 place-items-center rounded border text-xs ${
             checked ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-card text-transparent'
           }`}
         >

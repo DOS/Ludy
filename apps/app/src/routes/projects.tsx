@@ -242,7 +242,7 @@ function ProjectCardItem({
                   <Badge
                     key={goal.id}
                     variant="outline"
-                    className="max-w-full gap-1 border-primary/35 bg-primary/5 text-[11px] text-foreground"
+                    className="max-w-full gap-1 border-primary/35 bg-primary/5 text-xs text-foreground"
                     data-testid={`project-card-goal-${goal.id}`}
                   >
                     <ProjectIcon name="target" className="size-3 text-primary" />
@@ -253,7 +253,7 @@ function ProjectCardItem({
                 {overflowGoalCount > 0 && (
                   <Badge
                     variant="secondary"
-                    className="text-[11px] tabular-nums"
+                    className="text-xs tabular-nums"
                     data-testid="project-card-goals-overflow"
                   >
                     {t('goals.cardOverflowBadge', { count: String(overflowGoalCount) })}
@@ -1671,12 +1671,12 @@ export function ProjectDetailView({
               {project.name}
             </h1>
             {project.status !== 'active' && (
-              <Badge variant={projectStatusVariant(project.status)} className="h-5 px-1.5 text-[11px]">
+              <Badge variant={projectStatusVariant(project.status)} className="h-5 px-1.5 text-xs">
                 {t(`status.${project.status}`)}
               </Badge>
             )}
             {project.visibility === 'private' && (
-              <Badge variant="secondary" className="h-5 gap-1 px-1.5 text-[11px]" data-testid="project-detail-private-badge">
+              <Badge variant="secondary" className="h-5 gap-1 px-1.5 text-xs" data-testid="project-detail-private-badge">
                 <VisibilityIcon shared={false} className="size-3" />
                 {t('visibility.privateBadge')}
               </Badge>
@@ -1686,14 +1686,14 @@ export function ProjectDetailView({
                 <button
                   type="button"
                   onClick={() => setGithubOpen(true)}
-                  className="inline-flex min-h-11 items-center gap-1 rounded-full border border-border px-2 text-[11px] font-medium text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-5"
+                  className="inline-flex min-h-11 items-center gap-1 rounded-full border border-border px-2 text-xs font-medium text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-5"
                   data-testid="project-github-active-pill"
                 >
                   <ProjectIcon name="link" className="size-3" />
                   <span>{project.taskKeyPrefix ?? t('github.detailActivePill')}</span>
                 </button>
               ) : (
-                <Badge variant="outline" className="h-5 gap-1 px-1.5 text-[11px]" data-testid="project-github-active-pill">
+                <Badge variant="outline" className="h-5 gap-1 px-1.5 text-xs" data-testid="project-github-active-pill">
                   <ProjectIcon name="link" className="size-3" />
                   <span>{project.taskKeyPrefix ?? t('github.detailActivePill')}</span>
                 </Badge>
@@ -1749,7 +1749,7 @@ export function ProjectDetailView({
                   <span>{t('detail.workItemsTab')}</span>
                   <Badge
                     variant="secondary"
-                    className="h-4.5 min-w-5 justify-center px-1.5 text-[11px] tabular-nums"
+                    className="h-4.5 min-w-5 justify-center px-1.5 text-xs tabular-nums"
                     data-testid="project-work-items-count"
                   >
                     {String(totalTaskCount)}
@@ -1773,7 +1773,7 @@ export function ProjectDetailView({
                   {commsUnreadCount > 0 && (
                     <Badge
                       variant="brand"
-                      className="h-4.5 px-1.5 text-[11px] tabular-nums"
+                      className="h-4.5 px-1.5 text-xs tabular-nums"
                       data-testid="project-comms-tab-badge"
                     >
                       {String(commsUnreadCount)}
@@ -1796,7 +1796,7 @@ export function ProjectDetailView({
                 >
                   <span>{t('detail.viewTriage')}</span>
                   {projectTriagePendingCount > 0 && (
-                    <Badge variant="secondary" className="h-4.5 px-1.5 text-[11px] tabular-nums" data-testid="project-triage-tab-badge">
+                    <Badge variant="secondary" className="h-4.5 px-1.5 text-xs tabular-nums" data-testid="project-triage-tab-badge">
                       {projectTriagePendingCount}
                     </Badge>
                   )}
@@ -1886,7 +1886,7 @@ export function ProjectDetailView({
                     {pendingAutomationProposalsCount > 0 && (
                       <Badge
                         variant="proposal"
-                        className="h-4.5 px-1.5 text-[11px] tabular-nums"
+                        className="h-4.5 px-1.5 text-xs tabular-nums"
                         data-testid="project-automations-tab-badge"
                       >
                         {String(pendingAutomationProposalsCount)}
@@ -1919,7 +1919,7 @@ export function ProjectDetailView({
               >
                 <span>{t('softwareMeta.milestonesButton')}</span>
                 {(board.milestones?.length ?? 0) > 0 && (
-                  <Badge variant="outline" className="h-4.5 px-1.5 text-[11px] tabular-nums">
+                  <Badge variant="outline" className="h-4.5 px-1.5 text-xs tabular-nums">
                     {String(board.milestones?.length ?? 0)}
                   </Badge>
                 )}
@@ -1931,7 +1931,7 @@ export function ProjectDetailView({
               {isWorkItemsView && (
                 <Badge
                   variant="secondary"
-                  className="h-4.5 min-w-5 justify-center px-1.5 text-[11px] tabular-nums"
+                  className="h-4.5 min-w-5 justify-center px-1.5 text-xs tabular-nums"
                   data-testid="project-work-items-count"
                 >
                   {String(totalTaskCount)}
@@ -2022,7 +2022,7 @@ export function ProjectDetailView({
                   {activeFilterChips.length > 0 && (
                     <span
                       data-testid="project-filter-count"
-                      className="rounded-full bg-primary px-1.5 text-[11px] text-primary-foreground tabular-nums"
+                      className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums"
                     >
                       {activeFilterChips.length}
                     </span>
@@ -2473,7 +2473,7 @@ export function ProjectDetailView({
                 <span>{tNav('projectNavCustomize.trigger')}</span>
               </DropdownMenuItem>
               <DropdownMenuSeparator />
-              <div className="space-y-0.5 px-2 py-1.5 text-[11px] text-muted-foreground">
+              <div className="space-y-0.5 px-2 py-1.5 text-xs text-muted-foreground">
                 <p className="tabular-nums">
                   {t('detail.progressLabel', {
                     done: String(doneCount),

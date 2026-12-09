@@ -197,7 +197,7 @@ export function ProjectTaskAttachmentsPanel({
                     <p className="truncate text-sm font-medium text-foreground" data-testid="project-attachment-filename">
                       {att.filename}
                     </p>
-                    <p className="text-[11px] text-muted-foreground tabular-nums">
+                    <p className="text-xs text-muted-foreground tabular-nums">
                       {formatFileSize(att.sizeBytes, locale)} · {att.contentType}
                     </p>
                   </div>
