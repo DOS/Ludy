@@ -24,7 +24,7 @@ vi.mock('../src/lib/api.ts', async () => {
         return node([...path, prop]);
       },
     });
-  return { orpc: node([]), queryClient: client.current, errorMessage: String };
+  return { orpc: node([]), queryClient: client.current, errorMessage: String, extractMeetingTranscriptDocx: vi.fn() };
 });
 
 const { MeetingChapters } = await import('../src/components/meeting-chapters.tsx');

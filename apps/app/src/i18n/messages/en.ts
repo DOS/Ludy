@@ -10113,8 +10113,8 @@ export const en = {
       emptyRecorder: 'No transcript yet. The recording and its playback work without one.',
       attach: {
         title: 'Add a transcript file',
-        label: 'Choose a transcript file (.vtt, .srt, .txt)',
-        hint: 'Use it when you already have the transcript from Zoom, Google Meet, Teams or a recording app. Ludy reads only the text of the file and does not keep the file. The lines are a draft that only you read until you publish. No AI is used and nothing is sent anywhere.',
+        label: 'Choose a transcript file (.vtt, .srt, .txt, .docx, .pdf)',
+        hint: 'Use it when you already have the transcript from Zoom, Google Meet, Teams or a recording app (.vtt, .srt, .txt, .docx or .pdf). Ludy reads only the text of the file and does not keep the file. Up to about 800 KB for text files and 10 MB for .docx or .pdf (up to 300 pages). The lines are a draft that only you read until you publish. No AI is used and nothing is sent anywhere.',
         submit: 'Add to this meeting',
         done: 'The lines were added. Read them before you publish.',
       },
