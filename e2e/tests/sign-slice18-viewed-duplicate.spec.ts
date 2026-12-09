@@ -48,8 +48,10 @@ async function enableSignApp(page: Page, slug: string): Promise<void> {
 
 test('eSign Slice 18: 1-click duplicate, saved signer directory pick, and standalone Zalo reminder copy', async ({
   page,
+  context,
 }) => {
   test.setTimeout(120_000);
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
 
   await signInNewUser(page, newEmail('sign-18'));
   const slug = await createOrg(page, 'Ludy Sign 18 Studio');
@@ -123,6 +125,9 @@ test('eSign Slice 18: 1-click duplicate, saved signer directory pick, and standa
   await expect(standaloneZaloRemindBtn).toBeVisible();
   await standaloneZaloRemindBtn.click();
   await expect(page.getByText('Đã chép tin nhắn nhắc ký kèm link cho Zalo.')).toBeVisible({ timeout: 15_000 });
+  const copiedReminder = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copiedReminder).toContain('Nguyễn Minh Khôi');
+  expect(copiedReminder).toContain('/-/sign#');
 
   // 5. Verify 1-click duplicate and standalone Zalo reminder in list ... row menu
   const sentDuplicateId = page.url().split('/').pop()!;
