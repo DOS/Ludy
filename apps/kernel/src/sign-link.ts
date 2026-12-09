@@ -43,6 +43,8 @@ import {
   type SignPublicDeclineResult,
   type SignPublicDelegateResult,
   type SignPublicDepositNoticeResult,
+  type SignPublicInstallmentBank,
+  type SignPublicInstallmentItem,
   type SignPublicDepositSummary,
   type SignPublicOtpRequestResult,
   type SignPublicOtpVerifyResult,
@@ -336,6 +338,69 @@ export async function readPublicPdfBytes(store: BlobStore, source: SignPdfSource
   );
 }
 
+function parsePublicInstallmentBank(raw: unknown): SignPublicInstallmentBank | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (
+    typeof r.bankCode !== 'string' ||
+    typeof r.bankName !== 'string' ||
+    typeof r.accountNumber !== 'string' ||
+    typeof r.accountHolder !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    bankCode: r.bankCode,
+    bankName: r.bankName,
+    accountNumber: r.accountNumber,
+    accountHolder: r.accountHolder,
+  };
+}
+
+function parsePublicInstallments(
+  raw: unknown,
+  bank: SignPublicInstallmentBank | null,
+): SignPublicInstallmentItem[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const items: SignPublicInstallmentItem[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const e = entry as Record<string, unknown>;
+    if (
+      typeof e.seq !== 'number' ||
+      typeof e.label !== 'string' ||
+      typeof e.amount !== 'string' ||
+      typeof e.paymentCode !== 'string' ||
+      (e.status !== 'pending' && e.status !== 'paid' && e.status !== 'waived')
+    ) {
+      continue;
+    }
+    const emvcoPayload =
+      bank && e.status === 'pending'
+        ? buildVietQrEmvcoPayload({
+            bankCode: bank.bankCode,
+            accountNumber: bank.accountNumber,
+            amount: e.amount,
+            memoToken: e.paymentCode,
+          })
+        : null;
+    items.push({
+      seq: e.seq,
+      label: e.label,
+      amount: e.amount,
+      currency: 'VND',
+      percent: typeof e.percent === 'string' ? e.percent : null,
+      dueDate: typeof e.dueDate === 'string' ? e.dueDate : null,
+      dueTrigger: typeof e.dueTrigger === 'string' ? e.dueTrigger : null,
+      paymentCode: e.paymentCode,
+      status: e.status,
+      paidAt: typeof e.paidAt === 'string' ? e.paidAt : null,
+      emvcoPayload,
+    });
+  }
+  return items.length > 0 ? items : undefined;
+}
+
 export async function runSignView(
   runtime: Runtime,
   billing: SignBilling,
@@ -372,6 +437,8 @@ export async function runSignView(
   const inPerson = Boolean(('inPerson' in view && view.inPerson) || resolved.inPerson);
   if (view.state === 'ready') {
     const sharedSummary = parseSharedSummary(view.sharedSummary ?? null, view.pageCount);
+    const installmentBank = parsePublicInstallmentBank((view as { installmentBank?: unknown }).installmentBank ?? null);
+    const installments = parsePublicInstallments((view as { installments?: unknown }).installments ?? null, installmentBank);
     const normalizedDocs = Array.isArray(view.documents)
       ? view.documents.map((doc) => ({
           ...doc,
@@ -388,6 +455,7 @@ export async function runSignView(
         ...(normalizedDocs ? { documents: normalizedDocs } : {}),
         ...(typeof view.commentsEnabled === 'boolean' ? { commentsEnabled: view.commentsEnabled } : {}),
         ...(Array.isArray(view.comments) ? { comments: view.comments } : {}),
+        ...(installments ? { installments, installmentBank } : {}),
         sharedSummary,
         ...(inPerson ? { inPerson: true } : {}),
       },
@@ -406,6 +474,8 @@ export async function runSignView(
   }
   if (view.state === 'already_completed') {
     const deposit = parsePublicDepositSummary((view as { deposit?: unknown }).deposit ?? null);
+    const installmentBank = parsePublicInstallmentBank((view as { installmentBank?: unknown }).installmentBank ?? null);
+    const installments = parsePublicInstallments((view as { installments?: unknown }).installments ?? null, installmentBank);
     return {
       status: 'ok',
       view: {
@@ -415,6 +485,7 @@ export async function runSignView(
         status: view.status,
         signerRole: view.signerRole === 'approver' || resolved.signerRole === 'approver' ? 'approver' : 'signer',
         deposit,
+        ...(installments ? { installments, installmentBank } : {}),
       },
     };
   }

@@ -1,0 +1,696 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Envelope detail multi-installment payment schedule card + read-only public ceremony summary (#7840, Slice 30).
+// Hidden on hr_contract and meeting_minutes envelopes. Core presets and manual editing work with AI off.
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
+import { useId, useState } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { AiActionButton } from '../ai-action-button.tsx';
+import { ErrorText } from '../ui.tsx';
+import { useFormat } from '../../i18n/provider.tsx';
+import { errorMessage, queryClient } from '../../lib/api.ts';
+import { safeQrSvgPath } from '../../lib/qr-svg.ts';
+import {
+  signApi,
+  type SignInstallmentDraftItemInput,
+  type SignInstallmentPreset,
+  type SignPublicInstallmentBank,
+  type SignPublicInstallmentItem,
+} from '../../lib/sign-api.ts';
+import { copyTextToClipboard } from '../../lib/sign-hash.ts';
+import { toast } from '../../lib/toast.ts';
+import { SIGN_QR_QUIET_ZONE } from './sign-qr-modal.tsx';
+
+const WHOLE_VND_RE = /^[0-9]+$/;
+
+export interface InstallmentScheduleCardProps {
+  slug: string;
+  envelopeId: string;
+  envelopeStatus: string;
+  sourceKind: string;
+  canEdit: boolean;
+}
+
+interface EditableRow {
+  label: string;
+  amount: string;
+  percent: string;
+  dueDate: string;
+  dueTrigger: string;
+}
+
+export function installmentsQueryKey(envelopeId: string): readonly ['sign', 'installments', string] {
+  return ['sign', 'installments', envelopeId];
+}
+
+export function InstallmentScheduleCard({
+  slug,
+  envelopeId,
+  envelopeStatus,
+  sourceKind,
+  canEdit,
+}: InstallmentScheduleCardProps) {
+  const t = useTranslations('sign.installments');
+  const locale = useLocale();
+  const f = useFormat();
+  const idPrefix = useId();
+
+  const isConfidential = sourceKind === 'hr_contract' || sourceKind === 'meeting_minutes';
+  const isClosed = envelopeStatus === 'voided' || envelopeStatus === 'declined' || envelopeStatus === 'expired';
+
+  const listQuery = useQuery({
+    queryKey: installmentsQueryKey(envelopeId),
+    queryFn: () => signApi.listInstallments(envelopeId),
+    enabled: !isConfidential,
+  });
+
+  const [totalInput, setTotalInput] = useState('');
+  const [editing, setEditing] = useState(false);
+  const [draftRows, setDraftRows] = useState<EditableRow[]>([]);
+  const [vyDraftNote, setVyDraftNote] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [expandedQrId, setExpandedQrId] = useState<string | null>(null);
+
+  const replaceMutation = useMutation({
+    mutationFn: (input: {
+      preset?: SignInstallmentPreset;
+      totalAmount?: string;
+      items?: SignInstallmentDraftItemInput[];
+    }) => signApi.replaceInstallments({ envelopeId, ...input }),
+    onSuccess: (data) => {
+      queryClient.setQueryData(installmentsQueryKey(envelopeId), data);
+      setEditing(false);
+      setVyDraftNote(null);
+      setLocalError(null);
+      toast(t('savedToast'));
+    },
+  });
+
+  const markPaidMutation = useMutation({
+    mutationFn: (installmentId: string) => signApi.markInstallmentPaid({ envelopeId, installmentId }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: installmentsQueryKey(envelopeId) });
+      toast(t('markedPaidToast'));
+    },
+  });
+
+  const waiveMutation = useMutation({
+    mutationFn: (installmentId: string) => signApi.waiveInstallment({ envelopeId, installmentId }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: installmentsQueryKey(envelopeId) });
+      toast(t('waivedToast'));
+    },
+  });
+
+  const vyExtractMutation = useMutation({
+    mutationFn: () => {
+      const cleanedTotal = totalInput.replace(/[,\s._]/g, '').trim();
+      return signApi.extractInstallments({
+        envelopeId,
+        totalAmount: WHOLE_VND_RE.test(cleanedTotal) && cleanedTotal !== '0' ? cleanedTotal : null,
+        language: locale === 'en' ? 'en' : 'vi',
+      });
+    },
+    onSuccess: (res) => {
+      setLocalError(null);
+      if (res.items.length > 0) {
+        setDraftRows(
+          res.items.map((item) => ({
+            label: item.label,
+            amount: item.amount,
+            percent: item.percent ?? '',
+            dueDate: item.dueDate ?? '',
+            dueTrigger: item.dueTrigger ?? '',
+          })),
+        );
+        if (res.totalAmount) setTotalInput(res.totalAmount);
+        setVyDraftNote(res.note ?? t('vyDraftBanner'));
+        setEditing(true);
+      } else if (res.note) {
+        setVyDraftNote(res.note);
+      }
+    },
+  });
+
+  if (isConfidential) return null;
+
+  const data = listQuery.data;
+  const items = data?.items ?? [];
+  const hasPaidRows = items.some((item) => item.status === 'paid');
+  const editableNow = canEdit && !isClosed && !hasPaidRows;
+
+  const handleApplyPreset = (preset: SignInstallmentPreset) => {
+    const cleaned = totalInput.replace(/[,\s._]/g, '').trim();
+    if (!WHOLE_VND_RE.test(cleaned) || cleaned === '0') {
+      setLocalError(t('invalidTotalError'));
+      return;
+    }
+    setLocalError(null);
+    replaceMutation.mutate({ preset, totalAmount: cleaned });
+  };
+
+  const handleStartEdit = () => {
+    setLocalError(null);
+    setVyDraftNote(null);
+    if (items.length > 0) {
+      setDraftRows(
+        items.map((item) => ({
+          label: item.label,
+          amount: item.amount,
+          percent: item.percent ?? '',
+          dueDate: item.dueDate ?? '',
+          dueTrigger: item.dueTrigger ?? '',
+        })),
+      );
+    } else {
+      setDraftRows([
+        { label: 'Dot 1 - Dat coc', amount: '', percent: '50', dueDate: '', dueTrigger: '' },
+        { label: 'Dot 2 - Nghiem thu', amount: '', percent: '50', dueDate: '', dueTrigger: '' },
+      ]);
+    }
+    setEditing(true);
+  };
+
+  const handleSaveManual = () => {
+    const prepared: SignInstallmentDraftItemInput[] = [];
+    for (const row of draftRows) {
+      const label = row.label.trim();
+      const amount = row.amount.replace(/[,\s._]/g, '').trim();
+      if (!label || !WHOLE_VND_RE.test(amount) || amount === '0') {
+        setLocalError(t('invalidItemsError'));
+        return;
+      }
+      prepared.push({
+        label,
+        amount,
+        percent: row.percent.trim() ? row.percent.trim() : null,
+        dueDate: row.dueDate.trim() ? row.dueDate.trim() : null,
+        dueTrigger: row.dueTrigger.trim() ? row.dueTrigger.trim() : null,
+      });
+    }
+    setLocalError(null);
+    replaceMutation.mutate({ items: prepared });
+  };
+
+  const handleCopyCode = async (code: string) => {
+    const ok = await copyTextToClipboard(code);
+    if (ok) {
+      toast(t('copiedCode'));
+    }
+  };
+
+  const busy = replaceMutation.isPending || markPaidMutation.isPending || waiveMutation.isPending;
+
+  return (
+    <Card data-testid="sign-installments-card">
+      <CardHeader className="pb-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <CardTitle className="text-sm">{t('title')}</CardTitle>
+            <CardDescription className="text-xs">{t('subtitle')}</CardDescription>
+          </div>
+          {editableNow && !editing ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <AiActionButton
+                aiModule="sign"
+                size="sm"
+                variant="outline"
+                className="min-h-11 sm:min-h-9"
+                disabled={vyExtractMutation.isPending || busy}
+                onClick={() => vyExtractMutation.mutate()}
+                data-testid="sign-installments-vy-extract"
+              >
+                {vyExtractMutation.isPending ? t('vyExtractLoading') : t('vyExtractButton')}
+              </AiActionButton>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11 sm:min-h-9"
+                disabled={busy}
+                onClick={handleStartEdit}
+                data-testid="sign-installments-edit"
+              >
+                {t('editSchedule')}
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      </CardHeader>
+
+      <CardContent className="space-y-3">
+        {data && !data.bank ? (
+          <Alert>
+            <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span>{t('bankMissingHint')}</span>
+              <Link
+                to="/o/$slug/sign/settings"
+                params={{ slug }}
+                hash="sign-deposit-profile"
+                className="font-medium underline underline-offset-2"
+              >
+                {t('openBankSettings')}
+              </Link>
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
+        {vyDraftNote ? (
+          <Alert data-testid="sign-installments-vy-banner">
+            <AlertDescription className="text-xs">{vyDraftNote}</AlertDescription>
+          </Alert>
+        ) : null}
+
+        {editableNow && !editing ? (
+          <div className="space-y-2 rounded-lg border border-border/70 p-3">
+            <Label htmlFor={`${idPrefix}-total`} className="text-xs">
+              {t('totalAmountLabel')}
+            </Label>
+            <Input
+              id={`${idPrefix}-total`}
+              inputMode="numeric"
+              value={totalInput}
+              onChange={(e) => setTotalInput(e.target.value)}
+              placeholder={t('totalAmountPlaceholder')}
+              data-testid="sign-installments-total-input"
+            />
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <span className="text-xs text-muted-foreground">{t('presetsLabel')}:</span>
+              {(['50_50', '30_40_30', '30_70'] as const).map((preset) => (
+                <Button
+                  key={preset}
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  className="min-h-11 sm:min-h-9"
+                  disabled={busy}
+                  onClick={() => handleApplyPreset(preset)}
+                  data-testid={`sign-installments-preset-${preset}`}
+                >
+                  {preset === '50_50'
+                    ? t('preset5050')
+                    : preset === '30_40_30'
+                      ? t('preset304030')
+                      : t('preset3070')}
+                </Button>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        {editing ? (
+          <div className="space-y-3 rounded-lg border border-border p-3" data-testid="sign-installments-editor">
+            {draftRows.map((row, idx) => (
+              <div key={idx} className="space-y-2 rounded-md border border-border/60 p-2.5">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div>
+                    <Label htmlFor={`${idPrefix}-label-${idx}`} className="text-xs">
+                      {t('milestoneLabel')}
+                    </Label>
+                    <Input
+                      id={`${idPrefix}-label-${idx}`}
+                      value={row.label}
+                      onChange={(e) => {
+                        const next = [...draftRows];
+                        next[idx] = { ...row, label: e.target.value };
+                        setDraftRows(next);
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <Label htmlFor={`${idPrefix}-amount-${idx}`} className="text-xs">
+                      {t('milestoneAmount')}
+                    </Label>
+                    <Input
+                      id={`${idPrefix}-amount-${idx}`}
+                      inputMode="numeric"
+                      value={row.amount}
+                      onChange={(e) => {
+                        const next = [...draftRows];
+                        next[idx] = { ...row, amount: e.target.value };
+                        setDraftRows(next);
+                      }}
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div>
+                    <Label htmlFor={`${idPrefix}-due-${idx}`} className="text-xs">
+                      {t('milestoneDueDate')}
+                    </Label>
+                    <Input
+                      id={`${idPrefix}-due-${idx}`}
+                      type="date"
+                      value={row.dueDate}
+                      onChange={(e) => {
+                        const next = [...draftRows];
+                        next[idx] = { ...row, dueDate: e.target.value };
+                        setDraftRows(next);
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <Label htmlFor={`${idPrefix}-trigger-${idx}`} className="text-xs">
+                      {t('milestoneTrigger')}
+                    </Label>
+                    <Input
+                      id={`${idPrefix}-trigger-${idx}`}
+                      value={row.dueTrigger}
+                      onChange={(e) => {
+                        const next = [...draftRows];
+                        next[idx] = { ...row, dueTrigger: e.target.value };
+                        setDraftRows(next);
+                      }}
+                    />
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="min-h-11 sm:min-h-9 text-xs"
+                    onClick={() => setDraftRows(draftRows.filter((_, i) => i !== idx))}
+                  >
+                    {t('removeMilestone')}
+                  </Button>
+                </div>
+              </div>
+            ))}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11 sm:min-h-9"
+                onClick={() =>
+                  setDraftRows([
+                    ...draftRows,
+                    { label: `Dot ${draftRows.length + 1}`, amount: '', percent: '', dueDate: '', dueTrigger: '' },
+                  ])
+                }
+              >
+                {t('addMilestone')}
+              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="min-h-11 sm:min-h-9"
+                  disabled={busy}
+                  onClick={() => {
+                    setEditing(false);
+                    setVyDraftNote(null);
+                    setLocalError(null);
+                  }}
+                >
+                  {t('cancelEdit')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="min-h-11 sm:min-h-9"
+                  disabled={busy}
+                  onClick={handleSaveManual}
+                  data-testid="sign-installments-save"
+                >
+                  {replaceMutation.isPending ? t('savingSchedule') : t('saveSchedule')}
+                </Button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {localError ? <ErrorText>{localError}</ErrorText> : null}
+        {replaceMutation.error ? <ErrorText>{errorMessage(replaceMutation.error)}</ErrorText> : null}
+        {markPaidMutation.error ? <ErrorText>{errorMessage(markPaidMutation.error)}</ErrorText> : null}
+        {waiveMutation.error ? <ErrorText>{errorMessage(waiveMutation.error)}</ErrorText> : null}
+
+        {items.length > 0 ? (
+          <div className="space-y-2.5">
+            {data ? (
+              <div className="grid grid-cols-3 gap-2 rounded-md bg-muted/40 p-2 text-xs">
+                <div>
+                  <span className="block text-muted-foreground">{t('summaryTotal')}</span>
+                  <span className="font-semibold tabular-nums">{f.money(data.totalAmount, 'VND')}</span>
+                </div>
+                <div>
+                  <span className="block text-muted-foreground">{t('summaryPaid')}</span>
+                  <span className="font-semibold tabular-nums">{f.money(data.paidAmount, 'VND')}</span>
+                </div>
+                <div>
+                  <span className="block text-muted-foreground">{t('summaryPending')}</span>
+                  <span className="font-semibold tabular-nums">{f.money(data.pendingAmount, 'VND')}</span>
+                </div>
+              </div>
+            ) : null}
+
+            {items.map((item) => {
+              const qrSvg =
+                expandedQrId === item.id && item.emvcoPayload
+                  ? safeQrSvgPath(item.emvcoPayload, SIGN_QR_QUIET_ZONE)
+                  : null;
+              return (
+                <div
+                  key={item.id}
+                  className="space-y-2 rounded-lg border border-border/70 p-2.5 text-xs"
+                  data-testid={`sign-installment-row-${item.seq}`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-medium text-foreground">
+                        #{item.seq} {item.label}
+                      </p>
+                      <p className="font-semibold tabular-nums text-foreground">
+                        {f.money(item.amount, 'VND')}
+                        {item.percent ? ` (${item.percent}%)` : ''}
+                      </p>
+                    </div>
+                    <Badge
+                      variant={
+                        item.status === 'paid' ? 'default' : item.status === 'waived' ? 'secondary' : 'outline'
+                      }
+                    >
+                      {item.status === 'paid'
+                        ? t('statusPaid')
+                        : item.status === 'waived'
+                          ? t('statusWaived')
+                          : t('statusPending')}
+                    </Badge>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
+                    <span className="font-mono">{item.paymentCode}</span>
+                    {item.dueDate ? <span>{item.dueDate}</span> : null}
+                    {item.dueTrigger ? <span>{item.dueTrigger}</span> : null}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="min-h-11 sm:min-h-9 text-xs"
+                      onClick={() => void handleCopyCode(item.paymentCode)}
+                    >
+                      {t('copyCode')}
+                    </Button>
+                    {item.emvcoPayload ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="min-h-11 sm:min-h-9 text-xs"
+                        onClick={() => setExpandedQrId(expandedQrId === item.id ? null : item.id)}
+                        data-testid={`sign-installment-qr-toggle-${item.seq}`}
+                      >
+                        {expandedQrId === item.id ? t('hideQr') : t('showQr')}
+                      </Button>
+                    ) : null}
+                    {canEdit && item.status === 'pending' ? (
+                      <>
+                        <Button
+                          type="button"
+                          size="sm"
+                          className="min-h-11 sm:min-h-9 text-xs"
+                          disabled={busy}
+                          onClick={() => markPaidMutation.mutate(item.id)}
+                          data-testid={`sign-installment-mark-paid-${item.seq}`}
+                        >
+                          {t('markPaid')}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="min-h-11 sm:min-h-9 text-xs"
+                          disabled={busy}
+                          onClick={() => waiveMutation.mutate(item.id)}
+                        >
+                          {t('waive')}
+                        </Button>
+                      </>
+                    ) : null}
+                  </div>
+
+                  {qrSvg && qrSvg.ok ? (
+                    <div
+                      className="mt-2 flex flex-col items-center gap-1"
+                      data-testid={`sign-installment-qr-panel-${item.seq}`}
+                    >
+                      <div className="w-fit rounded-xl border border-border bg-image-surface p-3 text-foreground dark:text-background">
+                        <svg
+                          viewBox={qrSvg.viewBox}
+                          className="h-40 w-40"
+                          role="img"
+                          aria-label={`VietQR ${item.paymentCode}`}
+                          shapeRendering="crispEdges"
+                        >
+                          <path d={qrSvg.d} fill="currentColor" />
+                        </svg>
+                      </div>
+                      <p className="font-mono text-xs text-muted-foreground">{item.paymentCode}</p>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        ) : !editing ? (
+          <p className="text-xs text-muted-foreground">{t('emptyHint')}</p>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+export interface PublicInstallmentScheduleCardProps {
+  installments: readonly SignPublicInstallmentItem[];
+  bank?: SignPublicInstallmentBank | null;
+}
+
+export function PublicInstallmentScheduleCard({
+  installments,
+  bank,
+}: PublicInstallmentScheduleCardProps) {
+  const t = useTranslations('sign.installments');
+  const f = useFormat();
+  const [expandedSeq, setExpandedSeq] = useState<number | null>(null);
+
+  if (installments.length === 0) return null;
+
+  const handleCopy = async (code: string) => {
+    const ok = await copyTextToClipboard(code);
+    if (ok) {
+      toast(t('copiedCode'));
+    }
+  };
+
+  return (
+    <Card className="mx-auto max-w-2xl" data-testid="sign-ceremony-installments-card">
+      <CardHeader className="pb-3">
+        <CardTitle className="text-sm">{t('publicTitle')}</CardTitle>
+        <CardDescription className="text-xs">{t('publicSubtitle')}</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-2.5">
+        {bank ? (
+          <p className="rounded-md bg-muted/40 p-2 text-xs text-muted-foreground">
+            {t('publicBankAccount', {
+              bankName: bank.bankName,
+              accountNumber: bank.accountNumber,
+              accountHolder: bank.accountHolder,
+            })}
+          </p>
+        ) : null}
+        {installments.map((item) => {
+          const qrSvg =
+            expandedSeq === item.seq && item.emvcoPayload
+              ? safeQrSvgPath(item.emvcoPayload, SIGN_QR_QUIET_ZONE)
+              : null;
+          return (
+            <div
+              key={item.seq}
+              className="space-y-1.5 rounded-lg border border-border/70 p-2.5 text-xs"
+              data-testid={`sign-ceremony-installment-${item.seq}`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-medium">
+                    #{item.seq} {item.label}
+                  </p>
+                  <p className="font-semibold tabular-nums">
+                    {f.money(item.amount, 'VND')}
+                    {item.percent ? ` (${item.percent}%)` : ''}
+                  </p>
+                </div>
+                <Badge
+                  variant={
+                    item.status === 'paid' ? 'default' : item.status === 'waived' ? 'secondary' : 'outline'
+                  }
+                >
+                  {item.status === 'paid'
+                    ? t('statusPaid')
+                    : item.status === 'waived'
+                      ? t('statusWaived')
+                      : t('statusPending')}
+                </Badge>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
+                <span>
+                  {t('paymentCodeLabel')}: <span className="font-mono text-foreground">{item.paymentCode}</span>
+                </span>
+                {item.dueDate ? <span>{item.dueDate}</span> : null}
+                {item.dueTrigger ? <span>{item.dueTrigger}</span> : null}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11 sm:min-h-9 text-xs"
+                  onClick={() => void handleCopy(item.paymentCode)}
+                >
+                  {t('copyCode')}
+                </Button>
+                {item.emvcoPayload ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 sm:min-h-9 text-xs"
+                    onClick={() => setExpandedSeq(expandedSeq === item.seq ? null : item.seq)}
+                  >
+                    {expandedSeq === item.seq ? t('hideQr') : t('showQr')}
+                  </Button>
+                ) : null}
+              </div>
+              {qrSvg && qrSvg.ok ? (
+                <div className="mt-2 flex flex-col items-center gap-1">
+                  <div className="w-fit rounded-xl border border-border bg-image-surface p-3 text-foreground dark:text-background">
+                    <svg
+                      viewBox={qrSvg.viewBox}
+                      className="h-40 w-40"
+                      role="img"
+                      aria-label={`VietQR ${item.paymentCode}`}
+                      shapeRendering="crispEdges"
+                    >
+                      <path d={qrSvg.d} fill="currentColor" />
+                    </svg>
+                  </div>
+                  <p className="font-mono text-xs text-muted-foreground">{item.paymentCode}</p>
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
+      </CardContent>
+    </Card>
+  );
+}

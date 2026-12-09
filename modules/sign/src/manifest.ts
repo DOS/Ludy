@@ -369,6 +369,28 @@ export const SIGN_ENVELOPE_COMMENT_TABLE = columns(
   },
 );
 
+export const SIGN_ENVELOPE_INSTALLMENT_TABLE = columns([
+  'org_id',
+  'id',
+  'envelope_id',
+  'seq',
+  'label',
+  'amount',
+  'currency',
+  'percent',
+  'due_date',
+  'due_trigger',
+  'memo_token',
+  'status',
+  'paid_at',
+  'paid_by',
+  'paid_note',
+  'created_by',
+  'updated_by',
+  'created_at',
+  'updated_at',
+]);
+
 export const SIGN_ENVELOPE_DEPOSIT_TABLE = columns(
   [
     'org_id',
@@ -589,6 +611,7 @@ export const signManifest = defineModule({
       envelope_deposit: SIGN_ENVELOPE_DEPOSIT_TABLE,
       envelope_document: SIGN_ENVELOPE_DOCUMENT_TABLE,
       envelope_folder: SIGN_ENVELOPE_FOLDER_TABLE,
+      envelope_installment: SIGN_ENVELOPE_INSTALLMENT_TABLE,
       envelope_obligation: columns(
         [
           'org_id',

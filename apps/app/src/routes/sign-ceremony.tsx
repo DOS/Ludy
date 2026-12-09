@@ -14,6 +14,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { SignCeremonyDepositCard } from '../components/sign/sign-ceremony-deposit-card.tsx';
+import { PublicInstallmentScheduleCard } from '../components/sign/installment-schedule-card.tsx';
 import { CeremonyPricingTableField } from '../components/sign/ceremony-pricing-table-field.tsx';
 import { CounterpartySummaryBanner } from '../components/sign/shared-summary-card.tsx';
 import {
@@ -1738,6 +1739,12 @@ export function SignCeremonyPage() {
             {viewState.deposit && token ? (
               <SignCeremonyDepositCard token={token} deposit={viewState.deposit} />
             ) : null}
+            {viewState.installments && viewState.installments.length > 0 ? (
+              <PublicInstallmentScheduleCard
+                installments={viewState.installments}
+                bank={viewState.installmentBank ?? null}
+              />
+            ) : null}
           </div>
         ) : viewState?.state === 'declined' ? (
           <Card className="mx-auto max-w-lg text-center" data-testid="sign-ceremony-declined">
@@ -2597,6 +2604,13 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
           sharedSummary={viewState.sharedSummary}
           pageCount={packetDocuments[0]?.pageCount ?? viewState.pageCount}
           onJumpToPage={(page) => jumpToCounterpartySummaryPage(selectDoc, doc1Id, page)}
+        />
+      ) : null}
+
+      {viewState.installments && viewState.installments.length > 0 ? (
+        <PublicInstallmentScheduleCard
+          installments={viewState.installments}
+          bank={viewState.installmentBank ?? null}
         />
       ) : null}
 

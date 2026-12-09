@@ -115,6 +115,14 @@ import {
   type SignEnvelopeCreateRevisionResult,
   type SignEnvelopeDuplicateResult,
   type SignEnvelopeDepositRecordContract,
+  type SignEnvelopeInstallmentRecordContract,
+  type SignInstallmentDraftItemInput,
+  type SignInstallmentExtractInput,
+  type SignInstallmentExtractResult,
+  type SignInstallmentListResult,
+  type SignInstallmentPreset,
+  type SignPublicInstallmentBank,
+  type SignPublicInstallmentItem,
   type SignEnvelopeDepositSetInput,
   type SignEnvelopeDocumentSummary,
   type SignEnvelopeExtendExpiryInput,
@@ -278,6 +286,14 @@ export type {
   SignDrafterProposeResult,
   SignDrafterRenderPdfResult,
   SignEnvelopeDepositRecordContract,
+  SignEnvelopeInstallmentRecordContract,
+  SignInstallmentDraftItemInput,
+  SignInstallmentExtractInput,
+  SignInstallmentExtractResult,
+  SignInstallmentListResult,
+  SignInstallmentPreset,
+  SignPublicInstallmentBank,
+  SignPublicInstallmentItem,
   SignEnvelopeDepositSetInput,
   SignEnvelopeDocumentSummary,
   SignEnvelopeRecipientSummary,
@@ -674,6 +690,8 @@ export type PublicSignViewState =
       sharedSummary?: SignSharedSummary | null;
       commentsEnabled?: boolean;
       comments?: readonly SignPublicCommentItem[];
+      installments?: readonly SignPublicInstallmentItem[];
+      installmentBank?: SignPublicInstallmentBank | null;
     }
   | {
       state: 'delegated';
@@ -704,6 +722,8 @@ export type PublicSignViewState =
       signerRole?: SignSignerRole;
       inPerson?: boolean;
       deposit?: SignPublicDepositSummary | null;
+      installments?: readonly SignPublicInstallmentItem[];
+      installmentBank?: SignPublicInstallmentBank | null;
     }
   | {
       state: 'preparing' | 'prepare_failed';
@@ -1765,6 +1785,50 @@ export const signApi = {
       windowDays: input.windowDays ?? 30,
       language: input.language ?? 'vi',
     }),
+  listInstallments: (envelopeId: string): Promise<SignInstallmentListResult> =>
+    client.sign.installment.list({ envelopeId }),
+  replaceInstallments: (input: {
+    envelopeId: string;
+    preset?: SignInstallmentPreset;
+    totalAmount?: string;
+    items?: SignInstallmentDraftItemInput[];
+  }): Promise<SignInstallmentListResult> =>
+    client.sign.installment.replace({
+      envelopeId: input.envelopeId,
+      ...(input.preset ? { preset: input.preset } : {}),
+      ...(input.totalAmount ? { totalAmount: input.totalAmount } : {}),
+      ...(input.items ? { items: input.items } : {}),
+      idempotencyKey: crypto.randomUUID(),
+    }),
+  markInstallmentPaid: (input: {
+    envelopeId: string;
+    installmentId: string;
+    paidNote?: string | null;
+  }): Promise<SignEnvelopeInstallmentRecordContract> =>
+    client.sign.installment.mark_paid({
+      envelopeId: input.envelopeId,
+      installmentId: input.installmentId,
+      ...(input.paidNote !== undefined ? { paidNote: input.paidNote } : {}),
+      idempotencyKey: crypto.randomUUID(),
+    }),
+  waiveInstallment: (input: {
+    envelopeId: string;
+    installmentId: string;
+    paidNote?: string | null;
+  }): Promise<SignEnvelopeInstallmentRecordContract> =>
+    client.sign.installment.waive({
+      envelopeId: input.envelopeId,
+      installmentId: input.installmentId,
+      ...(input.paidNote !== undefined ? { paidNote: input.paidNote } : {}),
+      idempotencyKey: crypto.randomUUID(),
+    }),
+  extractInstallments: (input: SignInstallmentExtractInput): Promise<SignInstallmentExtractResult> =>
+    client.sign.ai.installment_extract({
+      envelopeId: input.envelopeId,
+      ...(input.totalAmount !== undefined ? { totalAmount: input.totalAmount } : {}),
+      language: input.language ?? 'vi',
+      ...(input.includeAi === undefined ? {} : { includeAi: input.includeAi }),
+    }),
   suggestTemplateFields: (input: SignTemplateSuggestFieldsInput): Promise<SignTemplateSuggestFieldsResult> =>
     client.sign.template.suggest_fields(input),
   listClauseSnippets: (input: SignClauseSnippetListInput = {}): Promise<SignClauseSnippetListResult> =>
@@ -2566,6 +2630,12 @@ export const publicSignApi = {
         ...(Array.isArray(raw.comments)
           ? { comments: raw.comments as SignPublicCommentItem[] }
           : {}),
+        ...(Array.isArray(raw.installments)
+          ? { installments: raw.installments as SignPublicInstallmentItem[] }
+          : {}),
+        ...(raw.installmentBank && typeof raw.installmentBank === 'object'
+          ? { installmentBank: raw.installmentBank as SignPublicInstallmentBank }
+          : {}),
       };
     }
     if (raw.state === 'already_completed') {
@@ -2578,6 +2648,12 @@ export const publicSignApi = {
         ...(raw.signerRole === 'approver' || raw.signerRole === 'signer' ? { signerRole: raw.signerRole } : {}),
         ...(raw.inPerson === true ? { inPerson: true } : {}),
         deposit: normalizePublicDepositSummary(raw.deposit),
+        ...(Array.isArray(raw.installments)
+          ? { installments: raw.installments as SignPublicInstallmentItem[] }
+          : {}),
+        ...(raw.installmentBank && typeof raw.installmentBank === 'object'
+          ? { installmentBank: raw.installmentBank as SignPublicInstallmentBank }
+          : {}),
       };
     }
     if (raw.branding !== undefined) {
@@ -2626,6 +2702,8 @@ export const publicSignApi = {
       signedAt: string;
       inPerson?: boolean;
       deposit?: SignPublicDepositSummary | null;
+      installments?: readonly SignPublicInstallmentItem[];
+      installmentBank?: SignPublicInstallmentBank | null;
     }>('/api/sign/submit', input),
 
   depositQr: async (token: string): Promise<Blob> => {
