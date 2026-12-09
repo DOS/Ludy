@@ -20,9 +20,10 @@ export interface AppPageProps {
   // One visual per group, by the group's id in the copy.
   visuals: Readonly<Record<string, ReactNode>>;
   comparison?: ReactNode;
+  pricing?: ReactNode;
 }
 
-export function AppPage({ dict, copy, hero, visuals, comparison }: AppPageProps) {
+export function AppPage({ dict, copy, hero, visuals, comparison, pricing }: AppPageProps) {
   const home = '/';
   const selfHost = `${home}#tu-host`;
   const { soon, coworker } = copy;
@@ -155,6 +156,8 @@ export function AppPage({ dict, copy, hero, visuals, comparison }: AppPageProps)
         ) : null}
 
         {comparison ?? null}
+
+        {pricing ?? null}
 
         <Section id="audience" labelledBy="audience-title">
           <SectionHead id="audience-title" title={copy.audience.title} lead={copy.audience.lead} />

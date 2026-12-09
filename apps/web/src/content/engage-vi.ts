@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Vietnamese copy of the Ludy Engage page (/engage). engage-en.ts mirrors this shape.
 // Company names, amounts and dates are example data (Gạo Sạch Mekong).
+import type { EngagePricingCopy } from '../components/apps/engage-pricing';
 import type { AppPageCopy } from './app-page';
 import { N } from './roster';
 
@@ -114,6 +115,42 @@ export const engageVi = {
       'Không tự chạy quảng cáo, không tiêu tiền và không tự sửa dữ liệu CRM',
     ],
   },
+  pricing: {
+    id: 'bang-gia',
+    title: 'Phí quản lý quảng cáo minh bạch',
+    lead: 'Biết rõ chi phí quản lý quảng cáo trên Ludy Cloud trước khi kết nối tài khoản, hoặc tự host 0 VND mãi mãi.',
+    cloud: {
+      name: 'Ludy Cloud (Ludy Engage Ads)',
+      badge: 'Khuyên dùng',
+      price: '0 VND đến 5 triệu/tháng',
+      body: 'Miễn phí 5.000.000 VND chi tiêu quảng cáo đầu tiên mỗi tháng do Ludy khởi chạy, 3% phần vượt và trần tối đa 5.000.000 VND/tháng.',
+      tiers: [
+        { label: '5.000.000 VND đầu/tháng', value: '0 VND' },
+        { label: 'Phần vượt 5.000.000 VND', value: '3%' },
+        { label: 'Trần tối đa/tổ chức', value: '5.000.000 VND/tháng' },
+      ],
+      items: [
+        'Chỉ tính chiến dịch khởi chạy qua Ludy; chiến dịch tạo ngoài Ludy không tính phí',
+        `Đã gồm AI quảng cáo cùng ${N.marketing} (gợi ý nội dung, lập kế hoạch, cảnh báo bất thường) trong định mức dùng hợp lý hằng tháng`,
+        'Mọi khoản chi quảng cáo đều do bạn duyệt trước khi chạy; đối soát và thu phí cuối tháng sau khi nền tảng quyết toán',
+      ],
+      cta: 'Dùng thử miễn phí',
+    },
+    selfHost: {
+      name: 'Tự host (AGPL-3.0)',
+      tag: 'AGPL-3.0',
+      price: '0 VND mãi mãi',
+      body: 'Không thu phí quản lý quảng cáo ở mọi mức chi tiêu trên máy chủ của bạn.',
+      items: [
+        '0 VND phí quản lý quảng cáo trọn đời, không giới hạn ngân sách chạy qua Ludy',
+        `Tự dùng khóa AI của riêng bạn cho ${N.marketing}, hoặc dùng đầy đủ tính năng lõi khi tắt AI`,
+        'Toàn quyền sở hữu dữ liệu khách hàng và chiến dịch trên hạ tầng riêng bằng Docker Compose',
+      ],
+      cta: 'Xem cách tự host',
+    },
+    pilotNote:
+      'Ghi chú giai đoạn thử nghiệm: hệ thống thu phí tự động hiện chưa bật. Phí quản lý quảng cáo dự kiến áp dụng trên Ludy Cloud (DOS.Me) sau khi hoàn tất phê duyệt pháp lý và thuế.',
+  },
   audience: {
     title: 'Ludy Engage dành cho ai',
     lead: 'Gọn nhẹ cho đội bán hàng, chăm sóc khách hàng và marketing tại SME.',
@@ -154,6 +191,10 @@ export const engageVi = {
       {
         q: 'Danh bạ khách hàng có đồng bộ với Ludy Tài chính không?',
         a: 'Có. Liên hệ và công ty dùng chung một danh bạ với Ludy Tài chính nên không cần nhập lại thông tin khi xuất hóa đơn.',
+      },
+      {
+        q: 'Phí quản lý quảng cáo trên Ludy Engage được tính thế nào?',
+        a: 'Trên Ludy Cloud: 0 VND cho 5.000.000 VND chi tiêu đầu/tháng do Ludy khởi chạy, 3% phần vượt và trần 5.000.000 VND/tháng (chiến dịch ngoài không tính). Tự host AGPL-3.0 luôn 0 VND.',
       },
     ],
   },
@@ -230,6 +271,6 @@ export const engageVi = {
       readOnly: 'Báo cáo chỉ xem. Mở màn hình Cơ hội để cập nhật.',
     },
   },
-} satisfies AppPageCopy & { fragments: object };
+} satisfies AppPageCopy & { pricing: EngagePricingCopy; fragments: object };
 
 export type EngageCopy = typeof engageVi;
