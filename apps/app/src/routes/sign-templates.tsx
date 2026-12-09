@@ -1592,6 +1592,8 @@ export function SignTemplatesPage() {
     setInstOpen(false);
     setInstCompleted(null);
     setInstError(null);
+    setDrafterOpen(false);
+    setDrafterInitialKind(undefined);
   }, [slug, draftTracker]);
 
   const listQuery = useQuery({
@@ -3634,6 +3636,7 @@ export function SignTemplatesPage() {
           }}
           initialKind={drafterInitialKind}
           defaultPartyAName={defaultPartyAName}
+          orgSlug={slug}
           hasWriterRole={canWriteSign}
           onEnvelopeCreated={async (envelopeId) => {
             await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });

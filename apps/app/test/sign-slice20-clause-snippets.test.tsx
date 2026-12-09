@@ -150,7 +150,7 @@ describe('Slice 20 ClauseLibraryPanel SSR & role gating (#7731)', () => {
 describe('Slice 20 ContractDrafterDialog Clause Library picker (#7731)', () => {
   it('renders 1-click insert chips when snippets exist', () => {
     const qc = new QueryClient();
-    qc.setQueryData(['sign', 'clause-snippets', 'drafter-picker'], {
+    qc.setQueryData(['sign', 'clause-snippets', 'drafter-picker', 'acme'], {
       items: [SAMPLE_SNIPPET],
       canManage: true,
     });
@@ -165,7 +165,7 @@ describe('Slice 20 ContractDrafterDialog Clause Library picker (#7731)', () => {
 
   it('shows seed button when library is empty for writer and hides it for viewer', () => {
     const qcWriter = new QueryClient();
-    qcWriter.setQueryData(['sign', 'clause-snippets', 'drafter-picker'], {
+    qcWriter.setQueryData(['sign', 'clause-snippets', 'drafter-picker', 'acme'], {
       items: [],
       canManage: true,
     });
@@ -177,7 +177,7 @@ describe('Slice 20 ContractDrafterDialog Clause Library picker (#7731)', () => {
     expect(htmlWriter).toContain('data-testid="drafter-clause-library-seed-btn"');
 
     const qcViewer = new QueryClient();
-    qcViewer.setQueryData(['sign', 'clause-snippets', 'drafter-picker'], {
+    qcViewer.setQueryData(['sign', 'clause-snippets', 'drafter-picker', 'acme'], {
       items: [],
       canManage: false,
     });

@@ -3720,6 +3720,7 @@ export function SignEnvelopesPage() {
           }}
           initialKind={drafterInitialKind}
           defaultPartyAName={defaultPartyAName}
+          orgSlug={slug}
           hasWriterRole={canWriteSign}
           onEnvelopeCreated={async (envelopeId) => {
             await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });

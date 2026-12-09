@@ -24,7 +24,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AiMeter } from '../ai-meter.tsx';
 import { ErrorText } from '../ui.tsx';
-import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { errorMessage, getCurrentOrg, orpc, queryClient } from '../../lib/api.ts';
 import { AiActionButton } from '../ai-action-button.tsx';
 import { signApi, uploadSignPdf } from '../../lib/sign-api.ts';
 import {
@@ -53,6 +53,7 @@ export interface ContractDrafterDialogProps {
   onOpenChange: (open: boolean) => void;
   initialKind?: SignStarterTemplateKind | undefined;
   defaultPartyAName?: string | undefined;
+  orgSlug?: string | undefined;
   hasWriterRole?: boolean | undefined;
   crmContacts?: readonly ContractDrafterCrmContactOption[] | undefined;
   onEnvelopeCreated?: ((envelopeId: string) => void) | undefined;
@@ -87,6 +88,7 @@ export function ContractDrafterDialog({
   onOpenChange,
   initialKind,
   defaultPartyAName = '',
+  orgSlug,
   hasWriterRole = true,
   crmContacts: crmContactsProp,
   onEnvelopeCreated,
@@ -183,8 +185,9 @@ export function ContractDrafterDialog({
   const crmContacts: readonly ContractDrafterCrmContactOption[] =
     crmContactsProp ?? (crmContactsQuery.data?.items ?? []);
 
+  const effectiveOrgSlug = orgSlug ?? getCurrentOrg() ?? '';
   const clauseSnippetsQuery = useQuery({
-    queryKey: ['sign', 'clause-snippets', 'drafter-picker'],
+    queryKey: ['sign', 'clause-snippets', 'drafter-picker', effectiveOrgSlug],
     queryFn: () => signApi.listClauseSnippets({}),
     enabled: open,
     staleTime: 30_000,

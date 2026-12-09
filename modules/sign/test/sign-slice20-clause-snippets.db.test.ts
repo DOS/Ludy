@@ -269,11 +269,11 @@ suite('eSign Slice 20 reusable SME clause snippets library on PostgreSQL 17 (#77
 
     const kindHits = await runtime.query<SignClauseSnippetListResult>(
       'sign.clause_snippet.list',
-      { templateKind: 'mutual_nda' },
+      { templateKind: 'nda_mutual' },
       { actor: asUser(ownerA), orgId: orgA },
     );
     expect(kindHits.items.length).toBeGreaterThanOrEqual(2);
-    expect(kindHits.items.every((item) => item.templateKinds.includes('mutual_nda'))).toBe(true);
+    expect(kindHits.items.every((item) => item.templateKinds.includes('nda_mutual'))).toBe(true);
 
     // 8. Cross-org isolation: Org B sees 0 snippets from Org A and cannot delete Org A's snippet
     const orgBList = await runtime.query<SignClauseSnippetListResult>(

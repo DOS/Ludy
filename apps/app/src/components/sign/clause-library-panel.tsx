@@ -100,7 +100,7 @@ export function ClauseLibraryPanel({ orgSlug, canWrite }: ClauseLibraryPanelProp
         toast(t('seededAlreadyToast'));
       }
     },
-    onError: (err) => toast(errorMessage(err), { variant: 'error' }),
+    onError: (err) => toast(errorMessage(err), 'error'),
   });
 
   const upsertMutation = useMutation({
@@ -130,7 +130,7 @@ export function ClauseLibraryPanel({ orgSlug, canWrite }: ClauseLibraryPanelProp
       await invalidateSnippets();
       toast(t('deletedToast'));
     },
-    onError: (err) => toast(errorMessage(err), { variant: 'error' }),
+    onError: (err) => toast(errorMessage(err), 'error'),
   });
 
   const openCreateDialog = () => {
@@ -255,7 +255,7 @@ export function ClauseLibraryPanel({ orgSlug, canWrite }: ClauseLibraryPanelProp
         {snippets.length === 0 ? (
           <Empty
             title={t('emptyTitle')}
-            body={t('emptyDescription')}
+            hint={t('emptyDescription')}
             action={
               effectiveCanManage ? (
                 <Button
@@ -415,11 +415,11 @@ export function ClauseLibraryPanel({ orgSlug, canWrite }: ClauseLibraryPanelProp
           if (!next) setDeleteTarget(null);
         }}
         title={t('deleteConfirmTitle')}
-        body={t('deleteConfirmDescription', { title: deleteTarget?.title ?? '' })}
-        confirmLabel={t('deleteButton')}
-        cancelLabel={t('cancelButton')}
+        description={t('deleteConfirmDescription', { title: deleteTarget?.title ?? '' })}
+        confirm={t('deleteButton')}
+        cancel={t('cancelButton')}
         destructive
-        loading={deleteMutation.isPending}
+        disabled={deleteMutation.isPending}
         onConfirm={() => {
           if (deleteTarget && !deleteMutation.isPending) {
             deleteMutation.mutate(deleteTarget.id);

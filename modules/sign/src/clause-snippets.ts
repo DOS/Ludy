@@ -67,7 +67,7 @@ export const DEFAULT_VIETNAM_SME_CLAUSE_SNIPPETS: readonly DefaultClauseSnippetS
     title: 'Bảo mật thông tin kinh doanh (thời hạn 2 năm)',
     category: 'confidentiality',
     body: 'Hai bên cam kết giữ bí mật mọi thông tin kỹ thuật, tài chính, danh sách khách hàng và tài liệu nội bộ trao đổi trong quá trình thực hiện hợp đồng; không tiết lộ cho bên thứ ba nếu không có chấp thuận bằng văn bản. Nghĩa vụ bảo mật tiếp tục có hiệu lực 02 năm kể từ ngày chấm dứt hợp đồng.',
-    templateKinds: ['service_agreement', 'mutual_nda', 'freelancer_contract'],
+    templateKinds: ['service_agreement', 'nda_mutual', 'freelancer_contract'],
   },
   {
     title: 'Bàn giao sản phẩm & quyền sở hữu trí tuệ',
@@ -88,7 +88,7 @@ export const DEFAULT_VIETNAM_SME_CLAUSE_SNIPPETS: readonly DefaultClauseSnippetS
     templateKinds: [
       'service_agreement',
       'office_house_lease',
-      'mutual_nda',
+      'nda_mutual',
       'acceptance_minutes',
       'liquidation_minutes',
       'freelancer_contract',
