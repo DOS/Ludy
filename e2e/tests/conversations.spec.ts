@@ -69,7 +69,7 @@ test('answers, hides, notes and resolves a comment on a published post, and the 
   await page.goto(`/o/${slug}/social/comments`);
   await expect(page).toHaveURL(new RegExp(`/o/${slug}/social/inbox\\?kind=comment_thread`));
   await expect(page.getByRole('heading', { name: 'Hộp thư', exact: true })).toBeVisible();
-  await expect(page.getByRole('navigation').getByRole('region', { name: 'Ludy Engage' }).getByRole('link', { name: 'Hội thoại' })).toBeVisible();
+  await expect(page.getByRole('navigation').getByRole('region', { name: 'Hộp thư' }).getByRole('link', { name: 'Hội thoại' })).toBeVisible();
   // Exactly one menu item is current on the Inbox (#3582): Posts (`social`) is a prefix of the Inbox's path and is not marked.
   // (The app switcher's own Engage link opens the Inbox too, so only the menu's sections are counted.)
   await expect(page.getByRole('navigation').locator('section a[aria-current="page"]')).toHaveCount(1);

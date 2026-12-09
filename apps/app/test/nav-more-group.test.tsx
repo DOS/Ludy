@@ -250,8 +250,8 @@ describe('the Tài chính menu: Tổng quan, Chứng từ, Bán hàng, Mua hàng
     expect(html).not.toMatch(/<p id="[^"]*-(sell|buy|ledger)"/);
     expect(html).not.toContain('Sổ sách &amp; Thuế');
     for (const gone of ['customers', 'ledger', 'fixed-assets', 'payment-reminders', 'vouchers']) expect(html, gone).not.toContain(`href="/o/acme/${gone}"`);
-    expect(Object.keys(viMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more']);
-    expect(Object.keys(enMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more']);
+    expect(Object.keys(viMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more', 'reports']);
+    expect(Object.keys(enMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more', 'reports']);
   });
 
   it('names them in English too', () => {
@@ -338,8 +338,8 @@ describe('the Cộng tác menu: Việc, Dự án, Ghi chú, Cuộc họp', () =>
   });
 });
 
-// Engage (lean nav F5, #4795): one list of four items and "Thêm" with three; Liên hệ and Bài đăng carry their tabs.
-describe('the Engage menu: Hội thoại, Liên hệ, Cơ hội, Bài đăng, and "Thêm" (Lịch hẹn, Quảng cáo, Báo cáo)', () => {
+// Engage (Audit Wave 1C, #7772): four grouped sections (Hộp thư, CRM, Marketing, Báo cáo) with no "Thêm" fold; Liên hệ and Bài đăng carry their tabs and collapsible trees.
+describe('the Engage menu: Hộp thư, CRM, Marketing, and Báo cáo groups', () => {
   const menuNames = (html: string) => [...html.matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]);
   const finds = (query: string) =>
     filterPalette(
@@ -347,7 +347,7 @@ describe('the Engage menu: Hội thoại, Liên hệ, Cơ hội, Bài đăng, an
       query,
     ).map((e) => e.id);
 
-  it('draws one list with no group heading and no item named like the app, the last three folded', () => {
+  it('draws four grouped sections with headings and no item named like the app', () => {
     const html = shell('/o/acme/social/inbox');
     expect(menuNames(html)).toEqual([
       'Hội thoại',
@@ -355,34 +355,36 @@ describe('the Engage menu: Hội thoại, Liên hệ, Cơ hội, Bài đăng, an
       'Đang chờ',
       'Đã xong',
       'Liên hệ',
-      'Khách hàng',
+      'Người liên hệ',
       'Công ty',
       'Cơ hội',
+      'Lịch hẹn',
       'Bài đăng',
       'Lịch đăng',
       'Kênh đã kết nối',
       'Ý tưởng',
       'Trang bio',
       'Nguồn tin',
-      'Lịch hẹn',
       'Quảng cáo',
       'Báo cáo',
     ]);
     expect(menuNames(shell('/o/acme/social/inbox', 'en'))).not.toContain('Engage');
-    expect(html).not.toMatch(/<p id="[^"]*-(inbox|crm|marketing)"/);
-    expect(moreButton(html)).toContain('aria-expanded="false"');
+    for (const group of ['inbox', 'crm', 'marketing', 'reports']) {
+      expect(html, group).toMatch(new RegExp(`<p id="[^"]*-${group}"`));
+    }
+    expect(moreButton(html)).toBe('');
     expect(html).toContain('href="/o/acme/companies"');
     expect(html).not.toContain('href="/o/acme/social/notifications"');
-    expect(Object.keys(viMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more']);
+    expect(Object.keys(viMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more', 'reports']);
   });
 
-  it('marks Liên hệ and Bài đăng current on their tabs and sub-screens, and Thêm open on its own screens', () => {
+  it('marks Liên hệ and Bài đăng current on their tabs and sub-screens, and keeps all four groups visible', () => {
     for (const path of ['contacts', 'contacts/import', 'companies']) expect(currentMenuItem(`/o/acme/${path}`), path).toBe('/o/$slug/contacts');
     for (const path of ['social', 'social/new', 'social/notifications']) expect(currentMenuItem(`/o/acme/${path}`), path).toBe('/o/$slug/social');
     expect(currentMenuItem('/o/acme/social/inbox')).toBe('/o/$slug/social/inbox');
     expect(TAB_GROUPS.find((g) => g.menu === 'contacts')?.tabs.map((tab) => tab.path)).toEqual(['contacts', 'companies']);
     expect(TAB_GROUPS.find((g) => g.menu === 'social')?.tabs.map((tab) => tab.path)).toEqual(['social', 'social/notifications']);
-    for (const path of ['/o/acme/bookings', '/o/acme/ads', '/o/acme/ads/campaigns', '/o/acme/reports']) expect(moreButton(shell(path)), path).toContain('aria-expanded="true"');
+    for (const path of ['/o/acme/bookings', '/o/acme/ads', '/o/acme/ads/campaigns', '/o/acme/reports']) expect(moreButton(shell(path)), path).toBe('');
     expect(appOfPath('/o/acme/companies')).toBe('engage');
     expect(appOfPath('/o/acme/social/notifications')).toBe('engage');
   });

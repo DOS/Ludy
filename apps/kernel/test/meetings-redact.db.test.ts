@@ -612,13 +612,17 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
     const scan = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId });
     const onText = scan.candidates.filter((c) => c.surface === 'transcript_segment.text');
     expect(onText.length).toBeGreaterThanOrEqual(1);
-    await exec('recorder', 'meetings.transcript.redact', {
+    const result = (await exec('recorder', 'meetings.transcript.redact', {
       meetingId,
       confirmed: true,
       items: onText.map((c) => ({ surface: c.surface, targetId: c.targetId, decisionIndex: null, kind: c.kind, startPos: c.startPos, version: c.version })),
-    });
-    // The note of this meeting is gone; the other meeting's note stays.
+    })) as { droppedOwnNotes: number };
+    // The note of this meeting is gone; the other meeting's note stays. The answer says how many of the recorder's own notes went, so the screen can tell them (#7693).
     expect(await left()).toEqual([noteIds[1]]);
+    expect(result).toMatchObject({ droppedOwnNotes: 1 });
+    // The number of copies cleared in other modules is not in the answer (#7693), only in the audit row.
+    expect(result).not.toHaveProperty('clearedCopies');
+    expect(await redactAudit(meetingId)).toMatchObject({ droppedOwnNotes: 1, droppedOtherNotes: 0 });
   });
 
   it('removes an org note saved from this meeting\'s summary, an attendee\'s included, when the recorder redacts it, and leaves the summary note of another meeting (#6036)', async () => {
@@ -644,12 +648,80 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
     const scan = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId });
     const onText = scan.candidates.filter((c) => c.surface === 'transcript_segment.text');
     expect(onText.length).toBeGreaterThanOrEqual(1);
-    await exec('recorder', 'meetings.transcript.redact', {
+    const result = (await exec('recorder', 'meetings.transcript.redact', {
       meetingId,
       confirmed: true,
       items: onText.map((c) => ({ surface: c.surface, targetId: c.targetId, decisionIndex: null, kind: c.kind, startPos: c.startPos, version: c.version })),
-    });
+    })) as { droppedOwnNotes: number };
     expect(await left()).toEqual([noteIds[1]]);
+    // An attendee's note goes too, but it is not the recorder's: the answer does not count it (it would tell them another member saved a note), the audit row does (#7693).
+    expect(result.droppedOwnNotes).toBe(0);
+    expect(JSON.stringify(result)).not.toContain('Other');
+    expect(await redactAudit(meetingId)).toMatchObject({ droppedOwnNotes: 0, droppedOtherNotes: 1 });
+  });
+
+  // #7693: the redaction deletes every member's notes and personal to-dos made from the meeting, and tells the recorder only how many are their own.
+  async function redactWithPhone(meetingId: string): Promise<Record<string, unknown>> {
+    await exec('recorder', 'meetings.transcript.draft_store', { meetingId, segments: [{ startSeconds: 0, endSeconds: 5, speakerLabel: 'An', text: `Liên hệ ${PHONE_PII}` }] });
+    const scan = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId });
+    const onText = scan.candidates.filter((c) => c.surface === 'transcript_segment.text');
+    expect(onText.length).toBeGreaterThanOrEqual(1);
+    return (await exec('recorder', 'meetings.transcript.redact', {
+      meetingId,
+      confirmed: true,
+      items: onText.map((c) => ({ surface: c.surface, targetId: c.targetId, decisionIndex: null, kind: c.kind, startPos: c.startPos, version: c.version })),
+    })) as Record<string, unknown>;
+  }
+  const redactAudit = async (meetingId: string): Promise<Record<string, unknown>> =>
+    (
+      await sqlAdmin<{ detail: Record<string, unknown> }>(
+        `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.transcript.redact' AND detail ->> 'meetingId' = $2 ORDER BY occurred_at DESC LIMIT 1`,
+        [orgId, meetingId],
+      )
+    )[0]?.detail ?? {};
+
+  it('counts a personal to-do made from the meeting for its owner, the recorder, and deletes the to-do of another member without counting it (#7693)', async () => {
+    const meetingId = await seedMeeting({ readers: ['attendee'], title: 'Họp có việc cá nhân' });
+    const todo = async (who: string) =>
+      (
+        await sqlAdmin<{ id: string }>(
+          `INSERT INTO ludy_notes.todo (org_id, owner_user_id, title, sort_key, source_meeting_id) VALUES ($1, $2, 'Việc từ cuộc họp', 'V', $3) RETURNING id`,
+          [orgId, users[who], meetingId],
+        )
+      )[0]!.id;
+    const mine = await todo('recorder');
+    const theirs = await todo('attendee');
+    const result = await redactWithPhone(meetingId);
+    expect(await sqlAdmin(`SELECT id FROM ludy_notes.todo WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgId, [mine, theirs]])).toEqual([]);
+    expect(result).toMatchObject({ droppedOwnNotes: 1 });
+    expect(await redactAudit(meetingId)).toMatchObject({ droppedOwnNotes: 1, droppedOtherNotes: 1 });
+  });
+
+  it('with the recorder\'s own note and another member\'s private note, the answer shows only the recorder\'s and the audit row holds the other (#7693)', async () => {
+    const meetingId = await seedMeeting({ readers: ['attendee'], title: 'Họp có ghi chú của hai người' });
+    const note = async (who: string, visibility: 'private' | 'org') =>
+      (
+        await sqlAdmin<{ id: string }>(
+          // A private note is a procedure (the default kind), a note saved for the org is a summary, as the two erasure tests above seed them.
+          visibility === 'org'
+            ? `INSERT INTO ludy_notes.note (org_id, author_user_id, visibility, title, body, tainted, source_meeting_id, source_kind)
+               VALUES ($1, $2, $4, 'Ghi chú', 'Nội dung', true, $3, 'summary') RETURNING id`
+            : `INSERT INTO ludy_notes.note (org_id, author_user_id, visibility, title, body, tainted, source_meeting_id)
+               VALUES ($1, $2, $4, 'Ghi chú', 'Nội dung', true, $3) RETURNING id`,
+          [orgId, users[who], meetingId, visibility],
+        )
+      )[0]!.id;
+    const ids = [await note('recorder', 'private'), await note('recorder', 'org'), await note('attendee', 'private')];
+    const result = await redactWithPhone(meetingId);
+    // All three are deleted, whoever wrote them.
+    expect(await sqlAdmin(`SELECT id FROM ludy_notes.note WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgId, ids])).toEqual([]);
+    // The answer: the recorder's two only; nothing in it tells that another member's private note existed.
+    expect(result.droppedOwnNotes).toBe(2);
+    expect(Object.keys(result).filter((k) => /other/i.test(k))).toEqual([]);
+    // The audit row: the other member's count, ids and counts only.
+    const audit = await redactAudit(meetingId);
+    expect(audit).toMatchObject({ droppedOwnNotes: 2, droppedOtherNotes: 1 });
+    expect(JSON.stringify(audit)).not.toContain('Nội dung');
   });
 
   it('refuses a redaction whose marks would push a field past its cap, whole, and cuts nothing', async () => {
@@ -1310,8 +1382,8 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
     );
   });
 
-  // The tasks made from redacted items are listed for the recorder to edit by hand (#6090), but only the ones the recorder may open: a task of a private project they are not part of is a number, never an id.
-  it('lists the tasks of redacted accepted items that the recorder may open, and counts the others without naming them (#6090)', async () => {
+  // The tasks made from redacted items are listed and counted for the recorder only if the recorder may open them (#6090, #7725): a task of a private project they are not part of is omitted from the answer and recorded in the audit row alone.
+  it('lists and counts only the tasks of redacted accepted items that the recorder may open, recording hidden ones in audit only (#6090, #7725)', async () => {
     const meetingId = await seedMeeting({ title: 'Họp có việc ở nhiều nơi' });
     const otherMeeting = await seedMeeting({ title: 'Họp khác' });
     const project = (await sqlAdmin<{ id: string }>(`INSERT INTO ludy_projects.project (org_id, name, visibility, owner_user_id, created_by) VALUES ($1, 'Dự án riêng', 'private', $2, $2) RETURNING id`, [orgId, users.owner]))[0]?.id as string;
@@ -1331,11 +1403,13 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
     await item(otherMeeting, 'Việc của họp khác', ofOther);
     const scan = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId });
     const done = await exec<TranscriptRedacted>('recorder', 'meetings.transcript.redact', { meetingId, confirmed: true, items: itemsOf(scan.candidates) });
-    // Two tasks keep their titles; the recorder may open one of them. The other is a number: its id is nowhere in the answer.
-    expect(done.tasksKeepTitle).toBe(2);
+    // Only the task the recorder may open is counted and listed; the hidden private-project task is in the audit row alone.
+    expect(done.tasksKeepTitle).toBe(1);
     expect(done.taskIds).toEqual([open]);
     expect(done.tasksOpenable).toBe(1);
     expect(JSON.stringify(done)).not.toContain(hidden);
+    expect(JSON.stringify(done)).not.toContain('Hidden');
+    expect(await redactAudit(meetingId)).toMatchObject({ tasksKeepTitle: 1, tasksKeepTitleHidden: 1 });
     // A task of another meeting is neither counted nor listed, and no task is touched.
     expect(done.taskIds).not.toContain(ofOther);
     expect((await sqlAdmin<{ title: string }>('SELECT title FROM ludy_kernel.task WHERE org_id = $1 AND id = $2', [orgId, open]))[0]?.title).toContain(EMAIL_PII);
@@ -1349,9 +1423,10 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
     expect(secondDone.tasksKeepTitle).toBe(1);
     expect(secondDone.taskIds).toEqual([later]);
     expect(secondDone.tasksOpenable).toBe(1);
+    expect(await redactAudit(meetingId)).toMatchObject({ tasksKeepTitle: 1, tasksKeepTitleHidden: 0 });
   });
 
-  it('never lists a task of another org, even one an item points at, and lists at most 20 while counting every one the recorder may open (#6090)', async () => {
+  it('never counts or lists a task of another org, even one an item points at, and lists at most 20 while counting every one the recorder may open (#6090, #7725)', async () => {
     const meetingId = await seedMeeting({ title: 'Họp nhiều việc' });
     const otherOrg = (await createOrg(runtime, asUser('outsider'), 'Org có việc')).orgId;
     const foreign = randomUUID();
@@ -1363,16 +1438,35 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
       await sqlAdmin(`INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status) VALUES ($1, $2, $3, 'human', 'system', 'todo')`, [orgId, taskId, `Việc ${i} ${EMAIL_PII}`]);
       await sqlAdmin(`INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, stage, status, task_id) VALUES ($1, $2, $3, $4, 'draft', 'accepted', $5)`, [orgId, randomUUID(), meetingId, `Việc ${i} ${EMAIL_PII}`, taskId]);
     }
-    // An item of this org that names a task of another org: the other org's row is invisible to this context, so it is a number and never an id.
+    // An item of this org that names a task of another org: the other org's row is invisible to this context, so it is excluded from the answer and recorded in audit only.
     await sqlAdmin(`INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, stage, status, task_id) VALUES ($1, $2, $3, $4, 'draft', 'accepted', $5)`, [orgId, randomUUID(), meetingId, `Việc lạ ${EMAIL_PII}`, foreign]);
     const scan = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId });
     const done = await exec<TranscriptRedacted>('recorder', 'meetings.transcript.redact', { meetingId, confirmed: true, items: itemsOf(scan.candidates) });
-    expect(done.tasksKeepTitle).toBe(23);
-    // Twenty are listed, all twenty-two of this org's are openable, and the foreign one is only in the difference.
+    // Twenty are listed, all twenty-two of this org's are counted and openable, and the foreign one goes to audit only.
+    expect(done.tasksKeepTitle).toBe(22);
     expect(done.taskIds).toHaveLength(20);
     expect(done.tasksOpenable).toBe(22);
     expect(done.taskIds.every((id) => mine.includes(id))).toBe(true);
     expect(JSON.stringify(done)).not.toContain(foreign);
+    expect(JSON.stringify(done)).not.toContain('Hidden');
+    expect(await redactAudit(meetingId)).toMatchObject({ tasksKeepTitle: 22, tasksKeepTitleHidden: 1 });
+  });
+
+  it('returns zero kept-title tasks when the only kept-title task is in a private project the recorder cannot open (#7725)', async () => {
+    const meetingId = await seedMeeting({ title: 'Họp chỉ có việc dự án riêng' });
+    const project = (await sqlAdmin<{ id: string }>(`INSERT INTO ludy_projects.project (org_id, name, visibility, owner_user_id, created_by) VALUES ($1, 'Dự án kín', 'private', $2, $2) RETURNING id`, [orgId, users.owner]))[0]?.id as string;
+    const hidden = randomUUID();
+    await sqlAdmin(`INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status) VALUES ($1, $2, $3, 'human', 'system', 'todo')`, [orgId, hidden, `Gọi lại ${PHONE_PII}`]);
+    await sqlAdmin(`INSERT INTO ludy_projects.project_task (org_id, project_id, task_id, added_by) VALUES ($1, $2, $3, $4)`, [orgId, project, hidden, users.owner]);
+    await sqlAdmin(`INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, stage, status, task_id) VALUES ($1, $2, $3, $4, 'draft', 'accepted', $5)`, [orgId, randomUUID(), meetingId, `Gọi lại ${PHONE_PII}`, hidden]);
+    const scan = await query<TranscriptRedactCandidates>('recorder', 'meetings.transcript.redact_candidates', { meetingId });
+    const done = await exec<TranscriptRedacted>('recorder', 'meetings.transcript.redact', { meetingId, confirmed: true, items: itemsOf(scan.candidates) });
+    expect(done.tasksKeepTitle).toBe(0);
+    expect(done.tasksOpenable).toBe(0);
+    expect(done.taskIds).toEqual([]);
+    expect(JSON.stringify(done)).not.toContain(hidden);
+    expect(JSON.stringify(done)).not.toContain('Hidden');
+    expect(await redactAudit(meetingId)).toMatchObject({ tasksKeepTitle: 0, tasksKeepTitleHidden: 1 });
   });
 
   // The two definers behind the accepted-item redaction (#6071), called directly under a user context (the sealed context the Runtime enters), so each guard is pinned on its own and not only behind the

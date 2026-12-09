@@ -87,7 +87,7 @@ export function OnboardingPage() {
           ) : (
             <span />
           )}
-          <button className="text-subtle-foreground hover:text-muted-foreground" onClick={() => void signOut()}>
+          <button type="button" className="text-subtle-foreground hover:text-muted-foreground" onClick={() => void signOut()}>
             {tc('signOut')}
           </button>
         </div>

@@ -927,7 +927,18 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
     // A note made from this meeting's text goes with the redaction as the private Vy results do: a procedure Vy drafted from the transcript and the recorder saved (#5888), and an org note saved from the
     // summary by any reader (#6036, source_kind 'summary'). The notes and their versions are deleted by the recorder-only function (refused for anyone else), whatever their kind. The recorder may write
     // a procedure again from the redacted transcript, and a reader may save the summary again.
-    await sql`SELECT ludy_meetings.procedure_notes_erase(${input.meetingId}::uuid)`.execute(ctx.trx);
+    // The recorder is told only how many of them are their own (#7693, the rule of the other members' Vy results, #6038): the definer deletes the notes and to-dos of every member, and a count of the others' would tell
+    // the recorder that another member saved a private note (a private note and a to-do are no one else's to know of, ADR-0067). The rest, the definer's total less the recorder's own, goes to the audit row alone.
+    // The dialog says as a rule, with no number, that every member's go.
+    // The recorder's own are counted by a definer of this module (meetings code may not name the notes schema, plan 5.4): ludy_meetings.procedure_notes_own_count, which matches the rows by the same condition the
+    // delete below uses (`source_notes_drop(..., 'all')`, supabase/migrations/20270505130000_ludy_meetings_todo_erasure.sql: the org and `source_meeting_id` = this meeting, no other condition), narrowed to the recorder's own
+    // notes and to-dos, so no own row is counted that the delete keeps and none is missed (supabase/migrations/20270514070000_ludy_meetings_procedure_notes_own_count.sql). The meeting row is locked above, but a reader
+    // saving the summary as a note takes no meeting lock, so a note saved between this read and the delete can only add to the total: the other members' count is the total less the recorder's own, never negative
+    // (the own count is clamped to the total).
+    const ownNotes = Number((await sql<{ n: number }>`SELECT ludy_meetings.procedure_notes_own_count(${input.meetingId}::uuid) AS n`.execute(ctx.trx)).rows[0]?.n ?? 0);
+    const notesTotal = Number((await sql<{ n: number }>`SELECT ludy_meetings.procedure_notes_erase(${input.meetingId}::uuid) AS n`.execute(ctx.trx)).rows[0]?.n ?? 0);
+    const droppedOwnNotes = Math.min(ownNotes, notesTotal);
+    const droppedOtherNotes = notesTotal - droppedOwnNotes;
 
     // The quote of a roadmap signal, the title and description of a triage item (#6037), and the unedited deal-update note kept as a task description (#6245) made from this meeting's text go with the redaction too: a value redacted here would stay in them. The recorder's
     // own definer clears them (the signal and the item stay, with their votes, statuses and counts; the task keeps its title and status) and says how many rows it changed, never what they held.
@@ -1120,12 +1131,13 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
           .map(([itemId]) => (itemMap.get(itemId) as LockedActionItem).task_id as string),
       ),
     ];
-    const tasksKeepTitle = keepTaskIds.length;
-    // The recorder is told which of those tasks to open and edit (#6090): read under their own row security, so a task they may not see (a private project they are not part of, another legal entity) is a number
-    // and nothing more. Ids only, never a title (it holds the redacted value), and at most REDACTION_TASK_LINKS_MAX.
-    // At most one task per item of the meeting (ITEMS_PER_MEETING_MAX), so every visible id is read and counted: the screen can word the ones past the list as "more you can open" and not as "cannot open".
+    // The recorder is told only about the tasks they may open under their own row security (#6090, #7725): a task of a private project they are not part of, another legal entity, or a foreign org is
+    // excluded from both the link list and the answer count (matching #7693 so the answer never discloses that hidden tasks exist). The hidden count goes to the audit row alone (`tasksKeepTitleHidden`).
+    // Ids only, never a title (it holds the redacted value), and at most REDACTION_TASK_LINKS_MAX.
     const visibleTaskIds =
       keepTaskIds.length === 0 ? [] : (await ctx.trx.selectFrom('ludy_kernel.task').select('id').where('org_id', '=', ctx.orgId).where('id', 'in', keepTaskIds).orderBy('id').execute()).map((t) => t.id);
+    const tasksKeepTitle = visibleTaskIds.length;
+    const tasksKeepTitleHidden = keepTaskIds.length - visibleTaskIds.length;
     const targetIds = [...new Set(input.items.map((i) => i.targetId))].sort();
 
     // Audit records target IDs and counts only; never raw text or hidden values.
@@ -1143,10 +1155,13 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       cancelledVyRuns: droppedVy.cancelled,
       droppedTranslations,
       clearedLiveLines,
+      droppedOwnNotes,
+      droppedOtherNotes,
       clearedCopies,
       mailPayloads,
       droppedQueuedMails,
       tasksKeepTitle,
+      tasksKeepTitleHidden,
     });
 
     const countsByKind: RedactionCountsByKind = {
@@ -1165,6 +1180,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       cancelledVyRuns: droppedVy.cancelled,
       droppedTranslations,
       droppedQueuedMails,
+      droppedOwnNotes,
       tasksKeepTitle,
       taskIds: visibleTaskIds.slice(0, REDACTION_TASK_LINKS_MAX),
       tasksOpenable: visibleTaskIds.length,

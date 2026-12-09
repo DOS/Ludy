@@ -730,22 +730,15 @@ export function SocialPage() {
                 </span>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-56">
-                {canWrite && (
-                  <DropdownMenuLinkItem render={<Link to="/o/$slug/social/ideas" params={{ slug }} />}>{t('ideas.title')}</DropdownMenuLinkItem>
-                )}
                 {canWrite && !noChannels && (
                   <DropdownMenuLinkItem render={<Link to="/o/$slug/social/import" params={{ slug }} />}>{t('import.open')}</DropdownMenuLinkItem>
                 )}
                 <DropdownMenuLinkItem render={<Link to="/o/$slug/social" params={{ slug }} search={(prev: SocialSearch) => clean({ ...prev, tab: 'library' })} />}>{t('tabs.library')}</DropdownMenuLinkItem>
-                <DropdownMenuLinkItem render={<Link to="/o/$slug/reports" params={{ slug }} search={{ area: 'posts' }} />}>{t('tabs.metrics')}</DropdownMenuLinkItem>
                 {canWrite && (
                   <>
                     <DropdownMenuSeparator />
-                    <DropdownMenuLinkItem render={<Link to="/o/$slug/social/channels" params={{ slug }} />}>{t('channels')}</DropdownMenuLinkItem>
-                    <DropdownMenuLinkItem render={<Link to="/o/$slug/social/feeds" params={{ slug }} />}>{t('feeds.title')}</DropdownMenuLinkItem>
                     <DropdownMenuLinkItem render={<Link to="/o/$slug/social/snippets" params={{ slug }} />}>{t('snippets.title')}</DropdownMenuLinkItem>
                     <DropdownMenuLinkItem render={<Link to="/o/$slug/social/labels" params={{ slug }} />}>{t('labels.title')}</DropdownMenuLinkItem>
-                    <DropdownMenuLinkItem render={<Link to="/o/$slug/social/bio" params={{ slug }} />}>{t('bio.pageTitle')}</DropdownMenuLinkItem>
                   </>
                 )}
               </DropdownMenuContent>

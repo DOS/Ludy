@@ -3,7 +3,12 @@
 // daily time-block agenda, day navigation (prev / today / next), quick 1-click timeblock scheduling,
 // and Vy daily planner trigger ("Vy sap lich hom nay").
 import { useTranslations } from 'use-intl';
-import { addTodoLocalDays, type TodoSummary } from '@ludy/kernel-contract';
+import {
+  addTodoLocalDays,
+  type CalendarConnectionView,
+  type TodoFeedView,
+  type TodoSummary,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
@@ -12,6 +17,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { errorMessage } from '../lib/api.ts';
 import type { MyWorkCalendarItem } from '../lib/my-work.ts';
 import { taskTitleText } from '../lib/task-title.ts';
+import { MyWorkCalendarSyncBar } from './my-work-calendar-sync-bar.tsx';
 import { ErrorText, ListSkeleton } from './ui.tsx';
 
 export interface MyWorkSplitCalendarRailProps {
@@ -24,12 +30,21 @@ export interface MyWorkSplitCalendarRailProps {
   error: unknown;
   writer: boolean;
   vyOpen: boolean;
+  syncStatus?: {
+    slug: string;
+    connections: readonly CalendarConnectionView[];
+    feed: TodoFeedView | null;
+    loading?: boolean;
+    onOpenFeedDialog: () => void;
+  };
   onDayChange: (nextDay: string) => void;
   onOpenFullCalendar: () => void;
   onOpenTodo: (todoId: string) => void;
   onOpenTimeblock: (todo: TodoSummary) => void;
   onQuickSchedule: (todo: TodoSummary, day: string) => void;
   onScheduleTeamTask?: (item: MyWorkCalendarItem) => void;
+  onOpenMeetingPrepNote?: ((item: MyWorkCalendarItem) => void) | undefined;
+  creatingMeetingPrepId?: string | null | undefined;
   onOpenVyPlanner: () => void;
 }
 
@@ -45,12 +60,15 @@ export function MyWorkSplitCalendarRail({
   error,
   writer,
   vyOpen,
+  syncStatus,
   onDayChange,
   onOpenFullCalendar,
   onOpenTodo,
   onOpenTimeblock,
   onQuickSchedule,
   onScheduleTeamTask,
+  onOpenMeetingPrepNote,
+  creatingMeetingPrepId,
   onOpenVyPlanner,
 }: MyWorkSplitCalendarRailProps) {
   const t = useTranslations('myWork');
@@ -124,6 +142,18 @@ export function MyWorkSplitCalendarRail({
             &rsaquo;
           </Button>
         </div>
+
+        {syncStatus && (
+          <MyWorkCalendarSyncBar
+            slug={syncStatus.slug}
+            connections={syncStatus.connections}
+            feed={syncStatus.feed}
+            loading={syncStatus.loading}
+            writer={writer}
+            compact
+            onOpenFeedDialog={syncStatus.onOpenFeedDialog}
+          />
+        )}
       </div>
 
       {/* Chronological daily agenda timeline */}
@@ -239,6 +269,26 @@ export function MyWorkSplitCalendarRail({
                         >
                           <ProjectIcon name="calendar" className="size-3" />
                           {t('calendar.scheduleFocusBlock')}
+                        </Button>
+                      )}
+                    </div>
+                  ) : item.source === 'meeting' ? (
+                    <div className="space-y-1.5">
+                      <p className="truncate font-medium text-foreground">{item.title ?? t('calendar.meetingLabel')}</p>
+                      {writer && onOpenMeetingPrepNote && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          loading={creatingMeetingPrepId === item.id}
+                          disabled={creatingMeetingPrepId != null}
+                          onClick={() => onOpenMeetingPrepNote(item)}
+                          aria-label={t('calendar.meetingPrepAria', { title: item.title ?? t('calendar.meetingLabel') })}
+                          data-testid={`split-rail-meeting-prep-${item.meeting?.id ?? item.id}`}
+                          className="gap-1 max-md:min-h-11"
+                        >
+                          <ProjectIcon name="file" className="size-3" />
+                          {t('calendar.meetingPrepButton')}
                         </Button>
                       )}
                     </div>

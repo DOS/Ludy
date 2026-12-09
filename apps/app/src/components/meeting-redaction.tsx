@@ -351,6 +351,7 @@ export function RedactionNudge({
               {lastRedacted.cancelledVyRuns > 0 && <p>{t('doneVyCancelled', { count: lastRedacted.cancelledVyRuns })}</p>}
               {lastRedacted.droppedTranslations > 0 && <p>{t('doneTranslations', { count: lastRedacted.droppedTranslations })}</p>}
               {lastRedacted.droppedQueuedMails > 0 && <p>{t('doneMails', { count: lastRedacted.droppedQueuedMails })}</p>}
+              {lastRedacted.droppedOwnNotes > 0 && <p data-testid="redaction-done-notes">{t('doneNotes', { count: lastRedacted.droppedOwnNotes })}</p>}
               {lastRedacted.tasksKeepTitle > 0 && <p>{t('doneTasks', { count: lastRedacted.tasksKeepTitle })}</p>}
               {taskSlug && lastRedacted.taskIds.length > 0 && (
                 <ul className="list-inside list-disc" data-testid="redaction-task-links">
@@ -364,7 +365,6 @@ export function RedactionNudge({
                 </ul>
               )}
               {lastRedacted.tasksOpenable > lastRedacted.taskIds.length && <p data-testid="redaction-tasks-more">{t('doneTasksMore', { count: lastRedacted.tasksOpenable - lastRedacted.taskIds.length })}</p>}
-              {lastRedacted.tasksKeepTitle > lastRedacted.tasksOpenable && <p data-testid="redaction-tasks-hidden">{t('doneTasksHidden', { count: lastRedacted.tasksKeepTitle - lastRedacted.tasksOpenable })}</p>}
               <p className="text-muted-foreground" data-testid="redaction-export-note">{t('doneExport')}</p>
             </div>
           </Notice>
@@ -546,6 +546,7 @@ export function RedactionReviewContent({
         <ul className="list-disc space-y-1 pl-4">
           <li>{t('disclosureNoUndo')}</li>
           <li>{t('disclosureDropsCopies')}</li>
+          <li data-testid="redaction-disclosure-notes">{t('disclosureDropsNotes')}</li>
           <li>{t('disclosureMedia')}</li>
           <li>{t('disclosureCodeOnly')}</li>
           <li>{t('disclosureNotScanned')}</li>

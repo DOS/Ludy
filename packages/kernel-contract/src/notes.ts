@@ -265,7 +265,15 @@ function formatMeetingHeldAt(heldAt: string | Date | null | undefined, locale: '
   return locale === 'en' ? `_Meeting time: ${formatted}_` : `_Thời gian họp: ${formatted}_`;
 }
 
-/** Formats a meeting's summary, decisions, held time, and action items into a bounded Markdown note body and title, returning null when all content sections are empty. */
+function formatChapterTimestamp(startMs: number | null | undefined): string {
+  if (startMs == null || !Number.isFinite(startMs) || startMs < 0) return '';
+  const totalSeconds = Math.floor(startMs / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
+/** Formats a meeting's summary, decisions, held time, action items, and optional chapters into a bounded Markdown note body and title, returning null when all content sections are empty. */
 export function formatMeetingSummaryNote(input: {
   meetingTitle: string;
   summary: string;
@@ -277,6 +285,12 @@ export function formatMeetingSummaryNote(input: {
         title: string;
         dueOn?: string | null | undefined;
         ownerName?: string | null | undefined;
+      }>
+    | undefined;
+  chapters?:
+    | ReadonlyArray<{
+        title: string;
+        startMs?: number | null | undefined;
       }>
     | undefined;
   locale?: 'vi' | 'en' | undefined;
@@ -291,7 +305,13 @@ export function formatMeetingSummaryNote(input: {
       ownerName: item.ownerName?.trim() || null,
     }))
     .filter((item) => item.title !== '');
-  if (summaryText === '' && decisions.length === 0 && actionItems.length === 0) return null;
+  const chapters = (input.chapters ?? [])
+    .map((chapter) => ({
+      title: chapter.title.trim(),
+      startMs: chapter.startMs ?? null,
+    }))
+    .filter((chapter) => chapter.title !== '');
+  if (summaryText === '' && decisions.length === 0 && actionItems.length === 0 && chapters.length === 0) return null;
   const heldAtLine = formatMeetingHeldAt(input.heldAt, locale);
   const decisionsHeading = locale === 'en' ? '## Decisions' : '## Quyết định';
   const decisionsText = decisions.length > 0 ? `${decisionsHeading}\n${decisions.map((d) => `- ${d}`).join('\n')}` : '';
@@ -305,7 +325,17 @@ export function formatMeetingSummaryNote(input: {
           })
           .join('\n')}`
       : '';
-  const body = [heldAtLine, summaryText, decisionsText, actionItemsText].filter(Boolean).join('\n\n').slice(0, NOTE_BODY_MAX);
+  const chaptersHeading = locale === 'en' ? '## Chapters' : '## Mục lục cuộc họp';
+  const chaptersText =
+    chapters.length > 0
+      ? `${chaptersHeading}\n${chapters
+          .map((chapter) => {
+            const ts = formatChapterTimestamp(chapter.startMs);
+            return ts ? `- ${ts} ${chapter.title}` : `- ${chapter.title}`;
+          })
+          .join('\n')}`
+      : '';
+  const body = [heldAtLine, summaryText, decisionsText, actionItemsText, chaptersText].filter(Boolean).join('\n\n').slice(0, NOTE_BODY_MAX);
   const title = (input.overrideTitle?.trim() || input.meetingTitle.trim() || 'Tóm tắt cuộc họp').slice(0, NOTE_TITLE_MAX);
   return { title, body };
 }

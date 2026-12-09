@@ -16,6 +16,7 @@ import {
 } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { ErrorText } from './ui.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -130,14 +131,12 @@ export function AwayAutoReplyCard() {
       <p className="text-xs text-muted-foreground">{t('awayReply.hint')}</p>
 
       <label className="flex min-h-11 items-center gap-2 text-sm md:min-h-8">
-        <input
-          type="checkbox"
-          className="h-4 w-4 accent-primary"
+        <Checkbox
           checked={enabled}
           data-testid="away-auto-reply-enabled"
-          onChange={(e) => {
+          onCheckedChange={(checked) => {
             setDirty(true);
-            setEnabled(e.target.checked);
+            setEnabled(checked === true);
           }}
         />
         <span>{t('awayReply.enableLabel')}</span>
@@ -230,12 +229,10 @@ export function AwayAutoReplyCard() {
         <div className="flex flex-wrap gap-4">
           {AWAY_REPLY_ALLOWED_CHANNELS.map((ch) => (
             <label key={ch} className="flex min-h-11 items-center gap-2 text-sm md:min-h-8">
-              <input
-                type="checkbox"
-                className="h-4 w-4 accent-primary"
+              <Checkbox
                 checked={channels.includes(ch)}
                 data-testid={`away-auto-reply-channel-${ch}`}
-                onChange={() => toggleChannel(ch)}
+                onCheckedChange={() => toggleChannel(ch)}
               />
               <span>{t(`awayReply.channel_${ch}`)}</span>
             </label>
