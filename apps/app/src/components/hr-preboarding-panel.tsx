@@ -20,7 +20,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { errorMessage, isStepUpRequired, orpc, queryClient, useOrpcClient } from '../lib/api.ts';
+import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { StepUpPrompt } from './two-factor.tsx';
 import { Empty, ErrorText, ListSkeleton } from './ui.tsx';
@@ -38,7 +38,6 @@ export function HrPreboardingPanel({
   candidates: readonly HrPreboardingCandidateOption[];
 }) {
   const t = useTranslations('hrPreboarding');
-  const client = useOrpcClient();
   const fieldPrefix = useId();
 
   const [showForm, setShowForm] = useState(false);
@@ -278,7 +277,7 @@ export function HrPreboardingPanel({
               />
             </div>
           </div>
-          {createMutation.error && <ErrorText message={errorMessage(createMutation.error)} />}
+          {createMutation.error && <ErrorText>{errorMessage(createMutation.error)}</ErrorText>}
           <Button type="submit" size="sm" className={PHONE_TARGET} loading={createMutation.isPending}>
             {t('submitCreate')}
           </Button>
@@ -288,9 +287,9 @@ export function HrPreboardingPanel({
       {listQuery.isPending ? (
         <ListSkeleton rows={3} />
       ) : listQuery.error ? (
-        <ErrorText message={errorMessage(listQuery.error)} />
+        <ErrorText>{errorMessage(listQuery.error)}</ErrorText>
       ) : items.length === 0 ? (
-        <Empty title={t('emptyTitle')} body={t('emptyBody')} />
+        <Empty title={t('emptyTitle')} hint={t('emptyBody')} />
       ) : (
         <div className="space-y-2.5">
           {items.map((item) => {
@@ -389,16 +388,16 @@ export function HrPreboardingPanel({
                 )}
 
                 {isRevealing && detailQuery.error && !isStepUpRequired(detailQuery.error) && (
-                  <ErrorText message={errorMessage(detailQuery.error)} />
+                  <ErrorText>{errorMessage(detailQuery.error)}</ErrorText>
                 )}
                 {revokeMutation.error && revokeMutation.variables === item.id && (
-                  <ErrorText message={errorMessage(revokeMutation.error)} />
+                  <ErrorText>{errorMessage(revokeMutation.error)}</ErrorText>
                 )}
                 {approveMutation.error && approveMutation.variables === item.id && (
-                  <ErrorText message={errorMessage(approveMutation.error)} />
+                  <ErrorText>{errorMessage(approveMutation.error)}</ErrorText>
                 )}
                 {rejectMutation.error && rejectMutation.variables === item.id && (
-                  <ErrorText message={errorMessage(rejectMutation.error)} />
+                  <ErrorText>{errorMessage(rejectMutation.error)}</ErrorText>
                 )}
 
                 {isRevealing && activeDetail && activeDetail.id === item.id && (

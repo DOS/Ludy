@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // HR Stage 17B (#7795, S17-2) UI SSR & i18n parity tests.
 import { QueryClientProvider } from '@tanstack/react-query';
+import { type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   HrPreboardingInviteSummary,
   HrPublicPreboardingView,
 } from '@ludy/kernel-contract';
-import { IntlProvider } from '../src/i18n/provider.tsx';
+import { I18nProvider } from '../src/i18n/provider.tsx';
+import { setActiveLocale } from '../src/i18n/runtime.ts';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { KERNEL_ERROR_CODES } from '../src/lib/kernel-errors.ts';
@@ -36,7 +38,7 @@ vi.mock('../src/lib/api.ts', async () => {
     });
   return {
     orpc: node([]),
-    useOrpcClient: () => ({
+    client: {
       hr: {
         preboarding: {
           create: vi.fn(),
@@ -45,7 +47,7 @@ vi.mock('../src/lib/api.ts', async () => {
           reject: vi.fn(),
         },
       },
-    }),
+    },
     queryClient: cache.current,
     errorMessage: (e: unknown) => String(e),
     isStepUpRequired: () => false,
@@ -55,16 +57,17 @@ vi.mock('../src/lib/api.ts', async () => {
 import { HrPreboardingPanel } from '../src/components/hr-preboarding-panel.tsx';
 import { PreboardingPublicPage } from '../src/routes/preboarding-public.tsx';
 
-function renderVi(node: React.ReactNode): string {
+function renderVi(node: ReactNode): string {
   return renderToStaticMarkup(
-    <IntlProvider locale="vi">
+    <I18nProvider>
       <QueryClientProvider client={cache.current}>{node}</QueryClientProvider>
-    </IntlProvider>,
+    </I18nProvider>,
   );
 }
 
 describe('HR Stage 17B pre-boarding UI & i18n (#7795)', () => {
   beforeEach(() => {
+    setActiveLocale('vi');
     cache.current.clear();
   });
 

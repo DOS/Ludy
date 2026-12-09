@@ -142,7 +142,7 @@ export function PreboardingPublicPage({ initialToken }: { initialToken?: string 
           <Badge variant="outline">{t('badge')}</Badge>
         </div>
         <Card className="p-6" data-testid="preboarding-public-invalid">
-          <Empty title={t('invalidTitle')} body={t('invalidBody')} />
+          <Empty title={t('invalidTitle')} hint={t('invalidBody')} />
         </Card>
       </main>
     );
@@ -289,7 +289,7 @@ function PreboardingPublicSession({ token }: { token: string }) {
           <Badge variant="outline">{t('badge')}</Badge>
         </div>
         <Card className="p-6">
-          <ErrorText message={msg} />
+          <ErrorText>{msg}</ErrorText>
         </Card>
       </main>
     );
@@ -303,7 +303,7 @@ function PreboardingPublicSession({ token }: { token: string }) {
           <Badge variant="outline">{t('badge')}</Badge>
         </div>
         <Card className="p-6" data-testid="preboarding-public-invalid">
-          <Empty title={t('invalidTitle')} body={t('invalidBody')} />
+          <Empty title={t('invalidTitle')} hint={t('invalidBody')} />
         </Card>
       </main>
     );
@@ -603,7 +603,7 @@ function PreboardingPublicSession({ token }: { token: string }) {
             </Label>
           </div>
 
-          {formError && <ErrorText message={formError} />}
+          {formError && <ErrorText>{formError}</ErrorText>}
 
           <Button
             type="submit"
