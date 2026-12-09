@@ -43,41 +43,64 @@ async function enableSignApp(page: Page, slug: string): Promise<void> {
 }
 
 test('Slice 28 passcode gate blocks ceremony until correct PIN is entered (#7839)', async ({ page, browser }) => {
+  await page.goto('/');
   await signInNewUser(page, newEmail('sign-s28'));
   const slug = await createOrg(page, 'Ludy Sign Passcode E2E');
   await enableSignApp(page, slug);
 
   // Create a new envelope with a minimal PDF
-  await page.goto(`/o/${slug}/sign`);
+  await page.goto(`/o/${slug}/sign/envelopes`);
   await page.getByTestId('sign-new-envelope-btn').click();
-  await page.getByTestId('sign-create-title-input').fill('Hop dong bao mat PIN');
-  await page.getByTestId('sign-create-file-input').setInputFiles({
+  await expect(page.getByTestId('sign-create-dialog')).toBeVisible();
+  await page.getByTestId('sign-upload-pdf-input').setInputFiles({
     name: 'passcode-contract.pdf',
     mimeType: 'application/pdf',
     buffer: createMinimalPdfBytes(),
   });
+  await page.locator('#sign-new-title').fill('Hop dong bao mat PIN');
   await page.getByTestId('sign-create-submit-btn').click();
 
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/`), { timeout: 20_000 });
+  await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`), { timeout: 20_000 });
+
+  // Wait for PDF inspect to pass
+  await expect
+    .poll(
+      async () => {
+        const badgeVisible = await page.getByText('PDF đạt chuẩn', { exact: true }).isVisible();
+        if (!badgeVisible) await page.reload();
+        return badgeVisible;
+      },
+      { message: 'PDF inspect status to become passed', timeout: 60_000, intervals: [1500, 2500, 3500] },
+    )
+    .toBe(true);
 
   // Add signer with passcode + hint
-  await page.locator('#signer-name').fill('Nguyen Van A');
-  await page.getByTestId('signer-passcode-toggle').click();
-  await page.getByTestId('signer-passcode-input').fill('2580');
-  await page.getByTestId('signer-passcode-hint-input').fill('4 so cuoi SDT');
-  await page.getByRole('button', { name: /Thêm người nhận|Add recipient/i }).click();
+  const form = page.getByTestId('add-signer-form');
+  await form.locator('#signer-name').fill('Nguyen Van A');
+  await form.locator('#signer-delivery').selectOption('link');
+  await form.getByTestId('signer-passcode-toggle').click();
+  await form.getByTestId('signer-passcode-input').fill('2580');
+  await form.getByTestId('signer-passcode-hint-input').fill('4 so cuoi SDT');
+  await form.getByRole('button', { name: /Thêm người nhận|Add recipient/i }).click();
 
   await expect(page.getByTestId('signer-list')).toContainText('Nguyen Van A', { timeout: 15_000 });
   await expect(page.getByTestId('signer-list')).toContainText(/Có mã PIN|PIN protected/i);
 
-  // Send envelope and capture signing URL from link creation / send modal
-  await page.getByTestId('sign-send-envelope-btn').click();
-  const confirmSend = page.getByTestId('sign-send-confirm-btn');
-  if (await confirmSend.isVisible({ timeout: 3_000 }).catch(() => false)) {
-    await confirmSend.click();
-  }
+  // Place a signature field and save
+  await page.getByTestId('palette-add-signature').click();
+  await expect(page.locator('[data-testid^="placed-field-"]')).toHaveCount(1);
+  await page.getByTestId('sign-save-fields-btn').click();
+  await expect(page.getByTestId('sign-save-fields-btn')).toBeDisabled();
 
-  const linkInput = page.locator('input[value*="/-/sign#"]').first();
+  // Send envelope through human-gated confirmation dialog
+  await page.getByTestId('sign-send-open-btn').click();
+  const confirmDialog = page.getByRole('dialog', { name: /Xác nhận gửi yêu cầu ký|Confirm sending/i });
+  await expect(confirmDialog).toBeVisible();
+  await confirmDialog.getByRole('button', { name: /Gửi yêu cầu ký|Send/i }).click();
+  await expect(page.getByText('Đã gửi', { exact: true })).toBeVisible({ timeout: 20_000 });
+
+  const linkCard = page.getByTestId('minted-zalo-links-card');
+  const linkInput = linkCard.locator('[data-slot="copy-field"] input').first();
   await expect(linkInput).toBeVisible({ timeout: 20_000 });
   const signingUrl = await linkInput.inputValue();
   expect(signingUrl).toContain('/-/sign#');
