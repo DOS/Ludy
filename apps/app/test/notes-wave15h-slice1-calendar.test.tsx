@@ -109,7 +109,7 @@ function makeConnection(over: Partial<CalendarConnectionView> = {}): CalendarCon
   return {
     id: 'conn-google-1',
     provider: 'google',
-    displayName: 'founder@ludy.vn',
+    displayName: 'founder@example.com',
     status: 'active',
     statusReason: null,
     lastSyncedAt: '2026-12-09T02:45:00.000Z',
@@ -325,7 +325,7 @@ describe('MyWorkCalendarSyncBar & TodoDetailEditor quick export (#7761)', () => 
       makeConnection({
         id: 'c-google',
         provider: 'google',
-        displayName: 'founder@ludy.vn',
+        displayName: 'founder@example.com',
         writeBackTodos: true,
         lastSyncedAt: '2026-12-09T02:45:00.000Z',
       }),
@@ -357,7 +357,7 @@ describe('MyWorkCalendarSyncBar & TodoDetailEditor quick export (#7761)', () => 
       );
       expect(html).toContain('data-testid="calendar-sync-conn-google"');
       expect(html).toContain('data-testid="calendar-sync-conn-caldav"');
-      expect(html).toContain('Google Calendar: founder@ludy.vn');
+      expect(html).toContain('Google Calendar: founder@example.com');
       expect(html).toContain('Apple iCloud / CalDAV: iCloud Lịch');
       expect(html).toContain('data-testid="calendar-sync-two-way-badge"');
       expect(html).toContain(messages.myWork.syncBar.twoWayTodosBadge);
@@ -375,7 +375,7 @@ describe('MyWorkCalendarSyncBar & TodoDetailEditor quick export (#7761)', () => 
       makeConnection({
         id: 'c-expired',
         provider: 'google',
-        displayName: 'expired@ludy.vn',
+        displayName: 'expired@example.com',
         status: 'expired',
         statusReason: 'Token revoked',
         writeBackTodos: true,
