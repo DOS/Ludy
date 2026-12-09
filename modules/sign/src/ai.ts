@@ -1812,5 +1812,76 @@ export const aiPostSealSource = defineQuery({
   },
 });
 
+export interface SignTemplateAiSource {
+  templateId: string;
+  title: string;
+  status: string;
+  inspectStatus: string;
+  pageCount: number;
+  pageDimensions: SignAiSource['pageDimensions'];
+  roles: { id: string; roleKey: string; roleLabel: string; signerRole: string; fixedUserId: string | null }[];
+  aiStopped: boolean;
+}
+
+const aiTemplateSource = defineQuery({
+  name: 'sign.template.ai_source',
+  input: z.strictObject({ templateId: zId }),
+  access: WRITERS,
+  handler: async (ctx, input): Promise<SignTemplateAiSource> => {
+    const tpl = await ctx.trx
+      .selectFrom('ludy_sign.template')
+      .select(['id', 'title', 'status', 'inspect_status', 'page_count', 'page_dimensions_json'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.templateId)
+      .executeTakeFirst();
+    if (!tpl) {
+      throw new DomainError('SIGN_TEMPLATE_NOT_FOUND', 404, 'Signing template not found');
+    }
+
+    const [roles, aiStopped] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_sign.template_role')
+        .select(['id', 'role_key', 'role_label', 'signer_role', 'fixed_user_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('template_id', '=', tpl.id)
+        .orderBy('routing_order', 'asc')
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .limit(20)
+        .execute(),
+      isSignAiStoppedOnTrx(ctx.trx, ctx.orgId),
+    ]);
+
+    let pageDimensions: SignAiSource['pageDimensions'] = null;
+    if (Array.isArray(tpl.page_dimensions_json)) {
+      pageDimensions = tpl.page_dimensions_json as SignAiSource['pageDimensions'];
+    } else if (typeof tpl.page_dimensions_json === 'string') {
+      try {
+        const parsed = JSON.parse(tpl.page_dimensions_json) as unknown;
+        if (Array.isArray(parsed)) pageDimensions = parsed as SignAiSource['pageDimensions'];
+      } catch {
+        pageDimensions = null;
+      }
+    }
+
+    return {
+      templateId: tpl.id,
+      title: cleanLine(tpl.title, 300),
+      status: tpl.status,
+      inspectStatus: tpl.inspect_status,
+      pageCount: tpl.page_count ?? 1,
+      pageDimensions,
+      roles: roles.map((r) => ({
+        id: r.id,
+        roleKey: r.role_key,
+        roleLabel: r.role_label,
+        signerRole: r.signer_role,
+        fixedUserId: r.fixed_user_id,
+      })),
+      aiStopped,
+    };
+  },
+});
+
 export const signAiCommands = [envelopeProposeFields, aiAnalysisRecord];
-export const signAiQueries = [aiAnalysisSource, aiAnalysisGet, aiLogicSource, aiPostSealSource];
+export const signAiQueries = [aiAnalysisSource, aiAnalysisGet, aiLogicSource, aiPostSealSource, aiTemplateSource];

@@ -300,6 +300,7 @@ import {
   checkSignIntake,
   suggestSignEnvelopeFolder,
   getSignRenewalBrief,
+  suggestSignTemplateFields,
   draftSignInviteMessage,
   evaluateEnvelopePlaybook,
   generateSignApprovalBrief,
@@ -9401,6 +9402,7 @@ export function createRpcHandler(
         create: os.sign.envelope.create.handler(signCommand('sign.envelope.create')),
         create_followup: os.sign.envelope.create_followup.handler(signCommand('sign.envelope.create_followup')),
         create_revision: os.sign.envelope.create_revision.handler(signCommand('sign.envelope.create_revision')),
+        duplicate: os.sign.envelope.duplicate.handler(signCommand('sign.envelope.duplicate')),
         update: os.sign.envelope.update.handler(signCommand('sign.envelope.update')),
         shared_summary_set: os.sign.envelope.shared_summary_set.handler(signCommand('sign.envelope.shared_summary_set')),
         send: os.sign.envelope.send.handler(signNoIdempotencyCommand('sign.envelope.send')),
@@ -9473,6 +9475,7 @@ export function createRpcHandler(
           }),
         ),
         start_self_sign: os.sign.signer.start_self_sign.handler(signNoIdempotencyCommand('sign.signer.start_self_sign')),
+        directory: os.sign.signer.directory.handler(signQuery('sign.signer.directory')),
       },
       field: {
         set: os.sign.field.set.handler(signCommand('sign.field.set')),
@@ -9921,6 +9924,19 @@ export function createRpcHandler(
         ),
         direct_link_set: os.sign.template.direct_link_set.handler(signNoIdempotencyCommand('sign.template.direct_link_set')),
         direct_link_rotate: os.sign.template.direct_link_rotate.handler(signNoIdempotencyCommand('sign.template.direct_link_rotate')),
+        suggest_fields: os.sign.template.suggest_fields.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            suggestSignTemplateFields({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
         document: {
           add: os.sign.template.document.add.handler(signCommand('sign.template.document.add')),
           remove: os.sign.template.document.remove.handler(signCommand('sign.template.document.remove')),

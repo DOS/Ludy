@@ -367,9 +367,11 @@ suite('the Inbox: routing a new conversation, the replying marker, availability,
         event('direct', 'y2', 'Đơn hôm qua chưa tới', 'Đỗ Thị B', 'two-threads'),
         event('direct', 'y3', 'Thread đang mở', 'Đỗ Thị B', 'two-threads'),
       ]);
-      // The same customer on another channel of the org, which the desk member is not given.
+      // The same customer on another channel connection of the same account (reconnected after revoke), which the desk member is not given.
+      const accountId = (await rows<{ external_account_id: string }>('SELECT external_account_id FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [o.orgId, o.connectionId]))[0]?.external_account_id as string;
+      await rows("UPDATE ludy_kernel.channel_connection SET status = 'revoked' WHERE org_id = $1 AND id = $2", [o.orgId, o.connectionId]);
       const elsewhere = randomUUID();
-      await rows("INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox', $3, 'Kênh khác', $4)", [o.orgId, elsewhere, `acct-${randomUUID().slice(0, 8)}`, o.owner]);
+      await rows("INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox', $3, 'Kênh khác', $4)", [o.orgId, elsewhere, accountId, o.owner]);
       await ingest(o, [event('direct', 'z1', 'Tin ở kênh khác bí mật', 'Đỗ Thị B', 'two-threads')], elsewhere);
       await rows('INSERT INTO ludy_kernel.channel_access (org_id, user_id, channel_connection_id, created_by) VALUES ($1, $2, $3, $4)', [o.orgId, o.desk, o.connectionId, o.owner]);
       const [y1, y2, y3, z1] = [await threadOf(o, 'y1'), await threadOf(o, 'y2'), await threadOf(o, 'y3'), await threadOf(o, 'z1')];
