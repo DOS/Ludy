@@ -29,6 +29,10 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_automation_rule',
       'project_automation_run',
       'project_column',
+      'project_comms_channel',
+      'project_comms_message',
+      'project_comms_read',
+      'project_comms_thread',
       'project_custom_field',
       'project_cycle',
       'project_cycle_snapshot',
@@ -139,6 +143,10 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.project_automation_proposal', table: 'project_automation_proposal', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_automation_rule', table: 'project_automation_rule', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_automation_run', table: 'project_automation_run', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_comms_channel', table: 'project_comms_channel', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_comms_message', table: 'project_comms_message', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_comms_read', table: 'project_comms_read', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_comms_thread', table: 'project_comms_thread', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_custom_field', table: 'project_custom_field', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_goal', table: 'project_goal', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_goal_link', table: 'project_goal_link', legalEntityScoped: false, audit: 'command' },
@@ -419,6 +427,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.project.create_from_template' ||
         command.name === 'projects.recurring.advance' ||
         command.name === 'projects.roadmap.item.convert_to_task' ||
+        command.name === 'projects.comms.message.convert_to_task' ||
         command.name === 'projects.triage.accept' ||
         command.name === 'projects.github.hook_set' ||
         command.name === 'projects.github.installation_sync' ||

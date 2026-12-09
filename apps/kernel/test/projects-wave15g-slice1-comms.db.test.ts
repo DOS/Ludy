@@ -3,18 +3,19 @@
 // Async Project Comms end-to-end DB tests on real PostgreSQL 17:
 // 1) Auto-default #chung channel on first thread create + channel CRUD + default archive guard + duplicate slug 409.
 // 2) Thread create, update (status open/resolved, pin, linkedTaskId, archive), and list filters.
-// 3) Message reply, edit, soft-delete, author/admin authorization, emoji reactions toggle, and 1-click convert_to_task.
+// 3) Message reply, edit, soft-delete, author/admin authorization, emoji reactions toggle (+ prototype key safety), and 1-click convert_to_task.
 // 4) Per-member unread count, mark_read, mute, and cross-project inbox.list (unread/mentioned/all).
 // 5) @mention and reply bell notifications via kernel.notification.dispatch with zero raw message body in detail.
 // 6) Private project isolation (#2604) and cross-tenant RLS isolation.
-// 7) PDPL find/erase redaction and org_purge cleanup across all 4 project_comms_* tables.
-import { randomUUID } from 'node:crypto';
+// 7) PDPL find/erase redaction, org export, and org_purge cleanup across all 4 project_comms_* tables.
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import {
+  EXPORT_TABLE_NAMES,
   createOrg,
   kernelCommands,
   kernelQueries,
@@ -22,6 +23,7 @@ import {
 } from '@ludy/kernel';
 import type {
   PersonalDataErasure,
+  PersonalDataResult,
   ProjectCommsChannelListResult,
   ProjectCommsChannelMutateResult,
   ProjectCommsInboxListResult,
@@ -36,6 +38,8 @@ import type {
 } from '@ludy/kernel-contract';
 import { Runtime, type BlobStore, sha256Hex } from '@ludy/kernel-runtime';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
+import { ExportSealer } from '../src/export-seal.ts';
+import { runOrgExport } from '../src/org-export.ts';
 import { orgPurgeCommand, purgeOrg } from '../src/org-purge.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -72,6 +76,8 @@ suite('projects wave 15G slice 1 comms backend (#7717)', () => {
   let rt: Runtime;
   let workerRt: Runtime;
   const store = new MemoryStore();
+  const exportKeyBytes = randomBytes(32);
+  const sealer = new ExportSealer(exportKeyBytes);
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const, sessionId: randomUUID() });
   const asMfa = (userId: string) => ({
@@ -92,145 +98,136 @@ suite('projects wave 15G slice 1 comms backend (#7717)', () => {
     }
   }
 
-  async function makeOrg(name: string) {
-    const owner = await upsertIdentity(pool, { issuer: ISSUER, subject: randomUUID(), email: `${randomUUID()}@example.com`, name: 'Owner' });
-    const member = await upsertIdentity(pool, { issuer: ISSUER, subject: randomUUID(), email: `${randomUUID()}@example.com`, name: 'Member' });
-    const outsider = await upsertIdentity(pool, { issuer: ISSUER, subject: randomUUID(), email: `${randomUUID()}@example.com`, name: 'Outsider' });
-    const org = await createOrg(pool, { name, ownerUserId: owner.userId });
-    await withAdmin(async (c) => {
-      await c.query(
-        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member')`,
-        [org.orgId, member.userId, outsider.userId],
-      );
-      await c.query(`UPDATE ludy_kernel.tenant SET installed_modules = ARRAY['projects'] WHERE org_id = $1`, [org.orgId]);
-    });
-    return { orgId: org.orgId, owner: owner.userId, member: member.userId, outsider: outsider.userId };
+  async function newPerson(tag: string) {
+    const subject = randomUUID();
+    const email = `${tag}-${randomUUID().slice(0, 8)}@projects-comms.test`;
+    const userId = await upsertIdentity(db, { issuer: ISSUER, subject, email, name: `User ${tag}` });
+    return { subject, email, userId };
+  }
+
+  const exec = <T>(userId: string, orgId: string, command: string, input: unknown) =>
+    rt.execute<T>(command, input, { actor: asUser(userId), orgId, idempotencyKey: randomUUID() });
+
+  const query = <T>(userId: string, orgId: string, name: string, input: unknown = {}) =>
+    rt.query<T>(name, input, { actor: asUser(userId), orgId });
+
+  async function inviteMember(ownerUserId: string, orgId: string, email: string, userId: string) {
+    const inv = await rt.execute<{ acceptPath: string }>(
+      'kernel.member.invite.create',
+      { email, role: 'member' },
+      { actor: asMfa(ownerUserId), orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.executeOrgless('kernel.member.invite.accept', { token: inv.acceptPath.split('#')[1] }, { actor: asUser(userId) });
   }
 
   beforeAll(async () => {
-    const base = new URL(ADMIN!);
-    const bootstrap = new pg.Client({ connectionString: ADMIN! });
-    await bootstrap.connect();
-    await bootstrap.query(`CREATE DATABASE ${dbName}`);
-    await bootstrap.end();
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
 
+    const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
-    await migrate(adminUrl, MIGRATIONS);
-    await setRolePasswords(adminUrl, { ludy_app: 'app_pw', ludy_worker: 'worker_pw' });
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
 
     const appUrl = new URL(adminUrl);
     appUrl.username = 'ludy_app';
-    appUrl.password = 'app_pw';
-    const workerUrl = new URL(adminUrl);
-    workerUrl.username = 'ludy_worker';
-    workerUrl.password = 'worker_pw';
+    appUrl.password = 'test-app-pw';
+    const wUrl = new URL(adminUrl);
+    wUrl.username = 'ludy_worker';
+    wUrl.password = 'test-worker-pw';
 
-    pool = createPool(appUrl.toString());
-    workerPool = createPool(workerUrl.toString());
+    pool = createPool({ connectionString: appUrl.toString(), max: 4 });
+    workerPool = createPool({ connectionString: wUrl.toString(), max: 2 });
     db = createDb(pool);
-    const workerDb = createDb(workerPool);
 
-    const sessionSource = createSessionStatusSource(pool);
-    const commands = [...kernelCommands, ...projectsCommands];
-    const queries = [...kernelQueries, ...projectsQueries];
-
-    rt = new Runtime({
-      db,
-      manifests: TEST_MANIFESTS,
-      commands,
-      queries,
-      sessionStatusSource: sessionSource,
+    const rtOpts = { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' as const };
+    rt = new Runtime(db, rtOpts).register({
+      commands: [...kernelCommands, ...projectsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
     });
-    workerRt = new Runtime({
-      db: workerDb,
-      manifests: TEST_MANIFESTS,
-      commands: [...commands, orgPurgeCommand(workerPool, store)],
-      queries,
-      sessionStatusSource: sessionSource,
+    workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...projectsCommands, orgPurgeCommand({ store })],
+      queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
     });
   }, 120_000);
 
   afterAll(async () => {
     await pool?.end();
     await workerPool?.end();
-    if (ADMIN) {
-      const bootstrap = new pg.Client({ connectionString: ADMIN });
-      await bootstrap.connect();
-      await bootstrap.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, [dbName]);
-      await bootstrap.query(`DROP DATABASE IF EXISTS ${dbName}`);
-      await bootstrap.end();
-    }
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
   });
 
   it('auto-provisions #chung, supports channel/thread/message CRUD, reactions, convert-to-task, unread/mute, inbox & notifications', async () => {
-    const org = await makeOrg('Comms Alpha');
-    const createdProj = await rt.execute<{ id: string }>(
-      'projects.create',
-      { name: 'Du an Comms' },
-      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
-    );
-    const projectId = createdProj.data.id;
+    const owner = await newPerson('comms-owner');
+    const member = await newPerson('comms-member');
+    const outsider = await newPerson('comms-outsider');
+    const org = await createOrg(rt, asUser(owner.userId), 'Comms Alpha');
+    await inviteMember(owner.userId, org.orgId, member.email, member.userId);
+    await inviteMember(owner.userId, org.orgId, outsider.email, outsider.userId);
+
+    const { projectId } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
+      name: 'Du an Comms',
+    });
 
     // 1. Thread create without channelId auto-provisions default #chung channel
     const secretBody = 'Chốt phương án giao hàng trước thứ 6 nhé @member!';
-    const t1 = await rt.execute<ProjectCommsThreadCreateResult>(
-      'projects.comms.thread.create',
-      {
-        projectId,
-        title: 'Chốt tiến độ tuần này',
-        body: secretBody,
-        mentions: [org.member],
-      },
-      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
-    );
-    expect(t1.data.thread.channelSlug).toBe('chung');
-    expect(t1.data.thread.messageCount).toBe(1);
-    expect(t1.data.thread.unreadCount).toBe(0);
-    expect(t1.data.message.mentions).toEqual([org.member]);
+    const t1 = await exec<ProjectCommsThreadCreateResult>(owner.userId, org.orgId, 'projects.comms.thread.create', {
+      projectId,
+      title: 'Chốt tiến độ tuần này',
+      body: secretBody,
+      mentions: [member.userId],
+    });
+    expect(t1.thread.channelSlug).toBe('chung');
+    expect(t1.thread.messageCount).toBe(1);
+    expect(t1.thread.unreadCount).toBe(0);
+    expect(t1.message.mentions).toEqual([member.userId]);
 
     // Default channel cannot be archived
     await expect(
-      rt.execute(
-        'projects.comms.channel.update',
-        { projectId, channelId: t1.data.thread.channelId, archived: true },
-        { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
-      ),
+      exec(owner.userId, org.orgId, 'projects.comms.channel.update', {
+        projectId,
+        channelId: t1.thread.channelId,
+        archived: true,
+      }),
     ).rejects.toMatchObject({ code: 'COMMS_DEFAULT_CHANNEL_PROTECTED', status: 409 });
 
-    // Custom channel create + duplicate slug 409 + update
-    const ch2 = await rt.execute<ProjectCommsChannelMutateResult>(
-      'projects.comms.channel.create',
-      { projectId, name: 'Thiết kế UI', slug: 'thiet-ke', description: 'Trao đổi giao diện' },
-      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
-    );
-    expect(ch2.data.channel.slug).toBe('thiet-ke');
+    // Custom channel create + duplicate slug 409
+    const ch2 = await exec<ProjectCommsChannelMutateResult>(owner.userId, org.orgId, 'projects.comms.channel.create', {
+      projectId,
+      name: 'Thiết kế UI',
+      slug: 'thiet-ke',
+      description: 'Trao đổi giao diện',
+    });
+    expect(ch2.channel.slug).toBe('thiet-ke');
     await expect(
-      rt.execute(
-        'projects.comms.channel.create',
-        { projectId, name: 'Trùng mã', slug: 'thiet-ke' },
-        { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
-      ),
+      exec(owner.userId, org.orgId, 'projects.comms.channel.create', {
+        projectId,
+        name: 'Trùng mã',
+        slug: 'thiet-ke',
+      }),
     ).rejects.toMatchObject({ code: 'COMMS_CHANNEL_SLUG_TAKEN', status: 409 });
 
-    // Member sees 1 unread on #chung and in cross-project inbox (unread + mentioned)
-    const chListMember = await rt.query<ProjectCommsChannelListResult>(
-      'projects.comms.channel.list',
-      { projectId },
-      { actor: asUser(org.member), orgId: org.orgId },
-    );
+    // Member sees 1 unread on #chung and in cross-project inbox (mentioned)
+    const chListMember = await query<ProjectCommsChannelListResult>(member.userId, org.orgId, 'projects.comms.channel.list', {
+      projectId,
+    });
     expect(chListMember.unreadTotal).toBe(1);
 
-    const inboxMentioned = await rt.query<ProjectCommsInboxListResult>(
-      'projects.comms.inbox.list',
-      { filter: 'mentioned' },
-      { actor: asUser(org.member), orgId: org.orgId },
-    );
+    const inboxMentioned = await query<ProjectCommsInboxListResult>(member.userId, org.orgId, 'projects.comms.inbox.list', {
+      filter: 'mentioned',
+    });
     expect(inboxMentioned.items.length).toBe(1);
-    expect(inboxMentioned.items[0]?.threadId).toBe(t1.data.thread.id);
+    expect(inboxMentioned.items[0]?.threadId).toBe(t1.thread.id);
     expect(inboxMentioned.items[0]?.mentioned).toBe(true);
 
-    // 2. Dispatch notification for the posted message event and verify zero raw message body in detail
+    // 2. Dispatch notification for posted message event and verify zero raw message body in detail
     const { rows: outboxRows } = await withAdmin((c) =>
       c.query<{ id: string }>(
         `SELECT id FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'projects.comms.message.posted' ORDER BY created_at ASC`,
@@ -250,23 +247,22 @@ suite('projects wave 15G slice 1 comms backend (#7717)', () => {
       ),
     );
     expect(notifRows.length).toBe(1);
-    expect(notifRows[0]?.user_id).toBe(org.member);
+    expect(notifRows[0]?.user_id).toBe(member.userId);
     expect(JSON.stringify(notifRows[0]?.detail)).not.toContain('Chốt phương án');
 
-    // 3. Member marks thread read -> unread drops to 0; member replies -> owner notified with projects.comms_reply
-    const readRes = await rt.execute<ProjectCommsThreadMarkReadResult>(
-      'projects.comms.thread.mark_read',
-      { projectId, threadId: t1.data.thread.id },
-      { actor: asUser(org.member), orgId: org.orgId, idempotencyKey: randomUUID() },
-    );
-    expect(readRes.data.muted).toBe(false);
+    // 3. Member marks thread read, then replies -> owner notified with projects.comms_reply
+    const readRes = await exec<ProjectCommsThreadMarkReadResult>(member.userId, org.orgId, 'projects.comms.thread.mark_read', {
+      projectId,
+      threadId: t1.thread.id,
+    });
+    expect(readRes.muted).toBe(false);
 
-    const reply = await rt.execute<ProjectCommsMessageCreateResult>(
-      'projects.comms.message.create',
-      { projectId, threadId: t1.data.thread.id, body: 'Đã nhận, mình xử lý ngay chiều nay.' },
-      { actor: asUser(org.member), orgId: org.orgId, idempotencyKey: randomUUID() },
-    );
-    expect(reply.data.thread.messageCount).toBe(2);
+    const reply = await exec<ProjectCommsMessageCreateResult>(member.userId, org.orgId, 'projects.comms.message.create', {
+      projectId,
+      threadId: t1.thread.id,
+      body: 'Đã nhận, mình xử lý ngay chiều nay.',
+    });
+    expect(reply.thread.messageCount).toBe(2);
 
     const { rows: replyOutbox } = await withAdmin((c) =>
       c.query<{ id: string }>(
@@ -286,168 +282,191 @@ suite('projects wave 15G slice 1 comms backend (#7717)', () => {
       ),
     );
     expect(replyNotifs.length).toBe(1);
-    expect(replyNotifs[0]?.user_id).toBe(org.owner);
+    expect(replyNotifs[0]?.user_id).toBe(owner.userId);
     expect(JSON.stringify(replyNotifs[0]?.detail)).not.toContain('Đã nhận');
 
-    // 4. Reactions toggle + edit + non-author edit forbidden + 1-click convert_to_task + soft-delete
-    const reacted = await rt.execute<ProjectCommsMessageMutateResult>(
-      'projects.comms.message.react',
-      { projectId, threadId: t1.data.thread.id, messageId: reply.data.message.id, emoji: '👍' },
-      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
-    );
-    expect(reacted.data.message.reactions['👍']).toEqual([org.owner]);
-    const unreacted = await rt.execute<ProjectCommsMessageMutateResult>(
-      'projects.comms.message.react',
-      { projectId, threadId: t1.data.thread.id, messageId: reply.data.message.id, emoji: '👍' },
-      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
-    );
-    expect(unreacted.data.message.reactions['👍']).toBeUndefined();
+    // 4. Reactions toggle (+ prototype key safety), edit, non-author edit forbidden, 1-click convert_to_task, soft-delete
+    const reacted = await exec<ProjectCommsMessageMutateResult>(owner.userId, org.orgId, 'projects.comms.message.react', {
+      projectId,
+      threadId: t1.thread.id,
+      messageId: reply.message.id,
+      emoji: '👍',
+    });
+    expect(reacted.message.reactions['👍']).toEqual([owner.userId]);
+    const unreacted = await exec<ProjectCommsMessageMutateResult>(owner.userId, org.orgId, 'projects.comms.message.react', {
+      projectId,
+      threadId: t1.thread.id,
+      messageId: reply.message.id,
+      emoji: '👍',
+    });
+    expect(unreacted.message.reactions['👍']).toBeUndefined();
 
-    // Prototype key safety regression: 'constructor' and 'toString' must not hit Object.prototype or crash
-    const protoReact = await rt.execute<ProjectCommsMessageMutateResult>(
-      'projects.comms.message.react',
-      { projectId, threadId: t1.data.thread.id, messageId: reply.data.message.id, emoji: 'constructor' },
-      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
-    );
-    expect(protoReact.data.message.reactions['constructor']).toEqual([org.owner]);
-    const protoUnreact = await rt.execute<ProjectCommsMessageMutateResult>(
-      'projects.comms.message.react',
-      { projectId, threadId: t1.data.thread.id, messageId: reply.data.message.id, emoji: 'constructor' },
-      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
-    );
-    expect(Object.hasOwn(protoUnreact.data.message.reactions, 'constructor')).toBe(false);
+    // Prototype key safety regression: 'constructor' must not hit Object.prototype or crash
+    const protoReact = await exec<ProjectCommsMessageMutateResult>(owner.userId, org.orgId, 'projects.comms.message.react', {
+      projectId,
+      threadId: t1.thread.id,
+      messageId: reply.message.id,
+      emoji: 'constructor',
+    });
+    expect(protoReact.message.reactions['constructor']).toEqual([owner.userId]);
+    const protoUnreact = await exec<ProjectCommsMessageMutateResult>(owner.userId, org.orgId, 'projects.comms.message.react', {
+      projectId,
+      threadId: t1.thread.id,
+      messageId: reply.message.id,
+      emoji: 'constructor',
+    });
+    expect(Object.hasOwn(protoUnreact.message.reactions, 'constructor')).toBe(false);
 
     await expect(
-      rt.execute(
-        'projects.comms.message.update',
-        { projectId, threadId: t1.data.thread.id, messageId: t1.data.message.id, body: 'Tampered' },
-        { actor: asUser(org.outsider), orgId: org.orgId, idempotencyKey: randomUUID() },
-      ),
+      exec(outsider.userId, org.orgId, 'projects.comms.message.update', {
+        projectId,
+        threadId: t1.thread.id,
+        messageId: reply.message.id,
+        body: 'Tampered',
+      }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
-    const edited = await rt.execute<ProjectCommsMessageMutateResult>(
-      'projects.comms.message.update',
-      { projectId, threadId: t1.data.thread.id, messageId: reply.data.message.id, body: 'Đã nhận, hoàn thành trước 17h.' },
-      { actor: asUser(org.member), orgId: org.orgId, idempotencyKey: randomUUID() },
-    );
-    expect(edited.data.message.editedAt).not.toBeNull();
+    const edited = await exec<ProjectCommsMessageMutateResult>(member.userId, org.orgId, 'projects.comms.message.update', {
+      projectId,
+      threadId: t1.thread.id,
+      messageId: reply.message.id,
+      body: 'Đã nhận, hoàn thành trước 17h.',
+    });
+    expect(edited.message.editedAt).not.toBeNull();
 
-    const converted = await rt.execute<ProjectCommsMessageConvertToTaskResult>(
+    const converted = await exec<ProjectCommsMessageConvertToTaskResult>(
+      owner.userId,
+      org.orgId,
       'projects.comms.message.convert_to_task',
-      { projectId, threadId: t1.data.thread.id, messageId: reply.data.message.id, title: 'Hoàn thành phương án giao hàng' },
-      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+      {
+        projectId,
+        threadId: t1.thread.id,
+        messageId: reply.message.id,
+        title: 'Hoàn thành phương án giao hàng',
+      },
     );
-    expect(converted.data.message.linkedTaskId).toBe(converted.data.taskId);
-    expect(converted.data.thread.linkedTaskId).toBe(converted.data.taskId);
+    expect(converted.message.linkedTaskId).toBe(converted.taskId);
+    expect(converted.thread.linkedTaskId).toBe(converted.taskId);
 
-    const resolved = await rt.execute<ProjectCommsThreadMutateResult>(
-      'projects.comms.thread.update',
-      { projectId, threadId: t1.data.thread.id, status: 'resolved', pinned: true },
-      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
-    );
-    expect(resolved.data.thread.status).toBe('resolved');
-    expect(resolved.data.thread.pinned).toBe(true);
+    const resolved = await exec<ProjectCommsThreadMutateResult>(owner.userId, org.orgId, 'projects.comms.thread.update', {
+      projectId,
+      threadId: t1.thread.id,
+      status: 'resolved',
+      pinned: true,
+    });
+    expect(resolved.thread.status).toBe('resolved');
+    expect(resolved.thread.pinned).toBe(true);
 
-    const softDeleted = await rt.execute<ProjectCommsMessageMutateResult>(
-      'projects.comms.message.update',
-      { projectId, threadId: t1.data.thread.id, messageId: reply.data.message.id, delete: true },
-      { actor: asUser(org.member), orgId: org.orgId, idempotencyKey: randomUUID() },
-    );
-    expect(softDeleted.data.message.deletedAt).not.toBeNull();
-    expect(softDeleted.data.message.body).toBe('');
+    const softDeleted = await exec<ProjectCommsMessageMutateResult>(member.userId, org.orgId, 'projects.comms.message.update', {
+      projectId,
+      threadId: t1.thread.id,
+      messageId: reply.message.id,
+      delete: true,
+    });
+    expect(softDeleted.message.deletedAt).not.toBeNull();
+    expect(softDeleted.message.body).toBe('');
 
-    const detail = await rt.query<ProjectCommsThreadGetResult>(
-      'projects.comms.thread.get',
-      { projectId, threadId: t1.data.thread.id },
-      { actor: asUser(org.owner), orgId: org.orgId },
-    );
+    const detail = await query<ProjectCommsThreadGetResult>(owner.userId, org.orgId, 'projects.comms.thread.get', {
+      projectId,
+      threadId: t1.thread.id,
+    });
     expect(detail.messages.length).toBe(2);
 
-    const listResolved = await rt.query<ProjectCommsThreadListResult>(
-      'projects.comms.thread.list',
-      { projectId, status: 'resolved' },
-      { actor: asUser(org.owner), orgId: org.orgId },
-    );
+    const listResolved = await query<ProjectCommsThreadListResult>(owner.userId, org.orgId, 'projects.comms.thread.list', {
+      projectId,
+      status: 'resolved',
+    });
     expect(listResolved.threads.length).toBe(1);
   });
 
-  it('enforces private project isolation (#2604), cross-tenant isolation, PDPL erasure, and org_purge', async () => {
-    const orgA = await makeOrg('Comms Private A');
-    const orgB = await makeOrg('Comms Private B');
+  it('enforces private project isolation (#2604), cross-tenant isolation, PDPL erasure, org export, and org_purge', async () => {
+    const ownerA = await newPerson('comms-priv-ownerA');
+    const outsiderA = await newPerson('comms-priv-outsiderA');
+    const ownerB = await newPerson('comms-priv-ownerB');
+    const orgA = await createOrg(rt, asUser(ownerA.userId), 'Comms Private A');
+    const orgB = await createOrg(rt, asUser(ownerB.userId), 'Comms Private B');
+    await inviteMember(ownerA.userId, orgA.orgId, outsiderA.email, outsiderA.userId);
 
-    const privProj = await rt.execute<{ id: string }>(
-      'projects.create',
-      { name: 'Dự án mật', visibility: 'private' },
-      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
-    );
-    const projectId = privProj.data.id;
+    const { projectId } = await exec<{ projectId: string }>(ownerA.userId, orgA.orgId, 'projects.project.create', {
+      name: 'Dự án mật',
+      visibility: 'private',
+    });
 
-    // Owner creates thread in private project mentioning uninvited outsider + PDPL target text
-    const piiName = 'Nguyen Van Bi Mat 998811';
-    const created = await rt.execute<ProjectCommsThreadCreateResult>(
-      'projects.comms.thread.create',
-      {
-        projectId,
-        title: `Hồ sơ ${piiName}`,
-        body: `Chi tiết liên hệ ${piiName}`,
-        mentions: [orgA.outsider],
-      },
-      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
-    );
+    const piiEmail = 'comms-pii@example.com';
+    const created = await exec<ProjectCommsThreadCreateResult>(ownerA.userId, orgA.orgId, 'projects.comms.thread.create', {
+      projectId,
+      title: `Hồ sơ khách hàng ${piiEmail}`,
+      body: `Chi tiết liên hệ ${piiEmail}`,
+      mentions: [outsiderA.userId],
+    });
 
-    // Uninvited orgA outsider cannot see the private project's thread in inbox or thread.list
-    const outsiderInbox = await rt.query<ProjectCommsInboxListResult>(
-      'projects.comms.inbox.list',
-      { filter: 'all' },
-      { actor: asUser(orgA.outsider), orgId: orgA.orgId },
-    );
+    // Uninvited orgA outsider cannot see the private project's thread in inbox
+    const outsiderInbox = await query<ProjectCommsInboxListResult>(outsiderA.userId, orgA.orgId, 'projects.comms.inbox.list', {
+      filter: 'all',
+    });
     expect(outsiderInbox.items).toEqual([]);
 
     // Cross-org B cannot read orgA's thread
     await expect(
-      rt.query(
-        'projects.comms.thread.get',
-        { projectId, threadId: created.data.thread.id },
-        { actor: asUser(orgB.owner), orgId: orgB.orgId },
-      ),
+      query(ownerB.userId, orgB.orgId, 'projects.comms.thread.get', {
+        projectId,
+        threadId: created.thread.id,
+      }),
     ).rejects.toMatchObject({ status: 404 });
 
-    // PDPL erase redacts thread title and message body
-    const notice = await rt.execute<{ id: string }>(
-      'kernel.personal_data.notify',
-      { query: piiName, subject: 'member' },
-      { actor: asMfa(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    // PDPL find + erase redacts thread title and message body
+    const found = await rt.execute<PersonalDataResult>(
+      'kernel.personal_data.find',
+      { value: piiEmail },
+      { actor: asUser(ownerA.userId), orgId: orgA.orgId },
     );
-    await withAdmin((c) =>
-      c.query(`UPDATE ludy_kernel.notification SET created_at = created_at - interval '25 hours' WHERE org_id = $1 AND id = $2`, [
-        orgA.orgId,
-        notice.data.id,
-      ]),
-    );
+    expect(found.matches.some((m) => m.column === 'ludy_projects.project_comms_thread.title' && m.rowId === created.thread.id)).toBe(true);
+    expect(found.matches.some((m) => m.column === 'ludy_projects.project_comms_message.body' && m.rowId === created.message.id)).toBe(true);
+
     const erased = await rt.execute<PersonalDataErasure>(
       'kernel.personal_data.erase',
-      { query: piiName, noticeId: notice.data.id },
-      { actor: asMfa(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      { value: piiEmail },
+      { actor: asMfa(ownerA.userId), orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
-    expect(erased.data.redacted['ludy_projects.project_comms_thread.title']).toBeGreaterThanOrEqual(1);
-    expect(erased.data.redacted['ludy_projects.project_comms_message.body']).toBeGreaterThanOrEqual(1);
+    expect(erased.erased.find((e) => e.column === 'ludy_projects.project_comms_thread.title')?.rows).toBe(1);
+    expect(erased.erased.find((e) => e.column === 'ludy_projects.project_comms_message.body')?.rows).toBe(1);
 
-    // org_purge deletes all 4 project_comms_* tables cleanly
-    await withAdmin((c) =>
-      c.query(`UPDATE ludy_kernel.tenant SET status = 'closing', closing_since = $2 WHERE org_id = $1`, [
-        orgA.orgId,
-        new Date(Date.now() - 31 * DAY),
-      ]),
-    );
-    const purged = await purgeOrg(workerRt, orgA.orgId, 30);
-    expect(purged.outcome).toBe('ok');
-    const counts = await withAdmin(async (c) => {
-      const r1 = await c.query(`SELECT count(*)::int AS n FROM ludy_projects.project_comms_channel WHERE org_id = $1`, [orgA.orgId]);
-      const r2 = await c.query(`SELECT count(*)::int AS n FROM ludy_projects.project_comms_thread WHERE org_id = $1`, [orgA.orgId]);
-      const r3 = await c.query(`SELECT count(*)::int AS n FROM ludy_projects.project_comms_message WHERE org_id = $1`, [orgA.orgId]);
-      const r4 = await c.query(`SELECT count(*)::int AS n FROM ludy_projects.project_comms_read WHERE org_id = $1`, [orgA.orgId]);
-      return [r1.rows[0].n, r2.rows[0].n, r3.rows[0].n, r4.rows[0].n];
+    // Org export + org_purge cleans all 4 project_comms_* tables without FK violations
+    expect(EXPORT_TABLE_NAMES).toContain('projects.project_comms_channel');
+    expect(EXPORT_TABLE_NAMES).toContain('projects.project_comms_thread');
+    expect(EXPORT_TABLE_NAMES).toContain('projects.project_comms_message');
+    const generatedAt = new Date(Date.now() - 35 * DAY);
+    const exp = await runOrgExport({ runtime: workerRt, store, sealer, retentionDays: 40 }, orgA.orgId, { now: () => generatedAt });
+    expect(exp.parts.some((p) => p.table === 'projects.project_comms_channel')).toBe(true);
+    expect(exp.parts.some((p) => p.table === 'projects.project_comms_thread')).toBe(true);
+    expect(exp.parts.some((p) => p.table === 'projects.project_comms_message')).toBe(true);
+
+    await rt.execute('kernel.org.offboard', { confirmSlug: orgA.slug }, { actor: asMfa(ownerA.userId), orgId: orgA.orgId });
+    await withAdmin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(
+        `UPDATE ludy_kernel.audit_event
+            SET occurred_at = $1
+          WHERE org_id = $2 AND command IN ('kernel.org.offboard', 'kernel.org.export.record')`,
+        [new Date(Date.now() - 32 * DAY), orgA.orgId],
+      );
+      await c.query('COMMIT');
     });
-    expect(counts).toEqual([0, 0, 0, 0]);
+
+    const purged = await purgeOrg(workerRt, 30, { ref: orgA.orgId, reason: 'projects-wave15g-comms-test' });
+    expect(purged).toMatchObject({ kind: 'purged', orgId: orgA.orgId });
+
+    await withAdmin(async (c) => {
+      for (const tbl of [
+        'ludy_projects.project_comms_read',
+        'ludy_projects.project_comms_message',
+        'ludy_projects.project_comms_thread',
+        'ludy_projects.project_comms_channel',
+      ]) {
+        const { rows } = await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ${tbl} WHERE org_id = $1`, [orgA.orgId]);
+        expect(rows[0]?.n, tbl).toBe('0');
+      }
+    });
   });
 });

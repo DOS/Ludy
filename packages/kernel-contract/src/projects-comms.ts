@@ -27,14 +27,28 @@ export type ProjectCommsInboxFilter = (typeof PROJECT_COMMS_INBOX_FILTERS)[numbe
 export const zProjectCommsInboxFilter = z.enum(PROJECT_COMMS_INBOX_FILTERS);
 
 export function normalizeCommsChannelSlug(raw: string): string {
-  const ascii = raw
+  const normalized = raw
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[đĐ]/g, 'd')
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, PROJECT_COMMS_CHANNEL_SLUG_MAX);
+    .toLowerCase();
+  let out = '';
+  let prevDash = true;
+  for (let i = 0; i < normalized.length && out.length < PROJECT_COMMS_CHANNEL_SLUG_MAX; i += 1) {
+    const ch = normalized[i]!;
+    if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch === '_') {
+      out += ch;
+      prevDash = false;
+    } else if (!prevDash) {
+      out += '-';
+      prevDash = true;
+    }
+  }
+  let end = out.length;
+  while (end > 0 && out[end - 1] === '-') {
+    end -= 1;
+  }
+  const ascii = out.slice(0, end);
   return PROJECT_COMMS_CHANNEL_SLUG_PATTERN.test(ascii) ? ascii : 'kenh';
 }
 

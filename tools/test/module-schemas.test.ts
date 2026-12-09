@@ -108,8 +108,8 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     why: "the recorder's own Vy reads the recorder's own recording through the audited kernel.member_vy.meeting_audio.open, which calls the definer crove_meetings.audio_for_member_vy (#2578): a run exists only after meetings.transcript.start (a meetings command, registered only when meetings is installed), and the definer refuses anything but that run's own meeting; and kernel.member_vy.run.start (#4725) gates note-bound runs behind ctx.installed('notes') and ctx.appEnabled('notes') before checking existence and deleted_at on ludy_notes.note under RLS and the per-org note_vy advisory lock",
   },
   'packages/kernel/src/notifications.ts': {
-    modules: ['meetings'],
-    why: "kernel.notification.desktop_feed filters meeting-scoped desktop notifications (meetings.summary_ready, meetings.tracker_alert) only when ctx.installed('meetings') and !offApps.has('meetings') via ludy_meetings.meeting and ludy_meetings.is_meeting_reader in the member's own context, checking text_retention_date so revoked readers, demoted members, or deleted/expired meetings are not surfaced (#4886)",
+    modules: ['meetings', 'projects'],
+    why: "kernel.notification.desktop_feed filters meeting-scoped desktop notifications (meetings.summary_ready, meetings.tracker_alert) only when ctx.installed('meetings') and !offApps.has('meetings') via ludy_meetings.meeting and ludy_meetings.is_meeting_reader in the member's own context, checking text_retention_date so revoked readers, demoted members, or deleted/expired meetings are not surfaced (#4886); and kernel.notification.dispatch handles projects.comms.message.posted only when ctx.installed('projects') to check private project visibility and muted read cursors via ludy_projects.project, ludy_projects.project_member, and ludy_projects.project_comms_read (#7717)",
   },
   'packages/kernel/src/offboarding.ts': {
     modules: ['ads', 'crm', 'email', 'finance', 'hr', 'meetings', 'notes', 'projects', 'sign', 'social'],
