@@ -207,7 +207,7 @@ export const contractorAiCheckSource = defineQuery({
       } else {
         s.draftPayoutCount += 1;
       }
-      if (p.split_payment_warning) s.hasSplitFlag = true;
+      if (isSettled && p.split_payment_warning) s.hasSplitFlag = true;
 
       const gross = money(p.gross_amount);
       const pit = money(p.pit_amount);
@@ -224,7 +224,7 @@ export const contractorAiCheckSource = defineQuery({
         if (isSettled && gross.gte(THRESHOLD_2M) && !hasValidCommitment && pit.lt(expectedPit)) {
           s.over2MTaxableWithoutExemptionCount += 1;
         }
-        if (gross.gt(0) && gross.lt(THRESHOLD_2M)) {
+        if (isSettled && gross.gt(0) && gross.lt(THRESHOLD_2M)) {
           const m = s.monthlySmallPayouts.get(p.payout_month) ?? { count: 0, total: money(0) };
           m.count += 1;
           m.total = m.total.plus(gross);

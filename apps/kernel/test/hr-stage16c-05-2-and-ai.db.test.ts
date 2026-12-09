@@ -497,6 +497,8 @@ suite('HR Stage 16C 05-2/BK-QTT-TNCN export & Ly contractor AI check (#7408 S16-
          gross_amount, pit_rate, pit_amount, net_amount, exemption_commitment_id, split_payment_warning, status
        ) VALUES
        ($1, $2, $3, '2026-10', '2026-10-10', 'Khau tru thieu 10% cu tru', 5000000, 0.1, 100000, 4900000, NULL, false, 'paid'),
+       ($1, $2, $3, '2026-11', '2026-11-05', 'Nhap tach nho 1', 1200000, 0, 0, 1200000, NULL, true, 'draft'),
+       ($1, $2, $3, '2026-11', '2026-11-15', 'Nhap tach nho 2', 1200000, 0, 0, 1200000, NULL, true, 'draft'),
        ($1, $2, $4, '2026-10', '2026-10-12', 'Khau tru thieu 20% khong cu tru', 10000000, 0.2, 500000, 9500000, NULL, false, 'approved')`,
       [o.orgId, secondEntity.id, c4.contractorId, c5NonResPartial.contractorId],
     );
@@ -511,5 +513,7 @@ suite('HR Stage 16C 05-2/BK-QTT-TNCN export & Ly contractor AI check (#7408 S16-
     expect(secondEntitySource.counts.truncated).toBe(false);
     expect(secondEntitySource.counts.over2MTaxableWithoutExemptionCount).toBe(1); // c4 partial 100k on 5M
     expect(secondEntitySource.counts.nonResidentZeroPitCount).toBe(1); // c5 partial 500k on 10M even though pit_rate=0.2
+    expect(secondEntitySource.counts.monthlySplitWarningCount).toBe(0); // draft payouts must NOT trigger split-payment warning
+    expect(secondEntitySource.counts.draftPayoutCount).toBe(2);
   });
 });

@@ -188,7 +188,7 @@ test('Stage 16 contractors: directory, 08/CK-TNCN, payouts, VietQR, ledger posti
 
     await payoutsPanel.getByTestId('hr-ctv-posting-submit').click();
     await expect(payoutsPanel.getByTestId('hr-ctv-posting-card')).toContainText(
-      'Tất cả khoản chi trả cộng tác viên trong tháng này đã có đề xuất hạch toán hoặc đã được ghi sổ',
+      'Tất cả khoản chi trả cộng tác viên trong tháng này đã có đề xuất hạch toán hoặc đã ghi sổ',
     );
   });
 
