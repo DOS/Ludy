@@ -6,6 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { Textarea } from '@ludy/ui/components/textarea';
@@ -182,12 +183,10 @@ export function BookingZnsSetting() {
         </div>
 
         <label htmlFor="booking-zns-enabled" className="flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
-          <input
+          <Checkbox
             id="booking-zns-enabled"
-            type="checkbox"
-            className="h-5 w-5 shrink-0 accent-primary"
             checked={enabled}
-            onChange={(e) => setEnabled(e.target.checked)}
+            onCheckedChange={(checked) => setEnabled(checked === true)}
           />
           <span>{t('znsEnableLabel')}</span>
         </label>

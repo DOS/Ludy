@@ -14,35 +14,37 @@ test('the Engage app holds the CRM screens in its groups, an old CRM link opens 
   const slug = await createOrg(page, 'Công ty Gộp Ứng Dụng');
   const nav = page.getByRole('navigation');
 
-  await test.step('the rail has the one Engage app and no CRM app, with collapsible nested Engage groups and "Thêm" folded', async () => {
+  await test.step('the rail has the one Engage app and no CRM app, with grouped collapsible Engage sections', async () => {
     await expect(nav.getByRole('link', { name: 'CRM', exact: true })).toHaveCount(0);
     await nav.getByRole('link', { name: 'Engage', exact: true }).click();
-    const list = nav.getByRole('region', { name: 'Ludy Engage' });
-    for (const name of ['Hội thoại', 'Liên hệ', 'Cơ hội', 'Bài đăng']) await expect(list.getByRole('link', { name, exact: true })).toBeVisible();
-    // Nested collapsible tree items under Hội thoại, Liên hệ, and Bài đăng (#7366).
-    for (const name of ['Mới', 'Đang chờ', 'Đã xong', 'Người liên hệ', 'Công ty', 'Lịch đăng', 'Kênh đã kết nối', 'Ý tưởng', 'Trang bio', 'Nguồn tin']) {
-      await expect(list.getByRole('link', { name, exact: true }), name).toBeVisible();
+    for (const name of ['Hộp thư', 'CRM', 'Marketing', 'Báo cáo']) {
+      await expect(nav.getByRole('region', { name, exact: true }), name).toBeVisible();
     }
-    // No group headings and no item named like the app; post notifications stays on its tab, not in the menu.
-    for (const name of ['Hộp thư', 'CRM', 'Marketing', 'Engage', 'Người liên hệ', 'Công ty', 'Cập nhật bài đăng']) await expect(nav.getByRole('region', { name, exact: true }), name).toHaveCount(0);
-    for (const name of ['Engage', 'Cập nhật bài đăng']) await expect(list.getByRole('link', { name, exact: true }), name).toHaveCount(0);
-    const more = nav.getByRole('button', { name: 'Thêm', exact: true });
-    await expect(more).toHaveAttribute('aria-expanded', 'false');
-    await more.click();
-    for (const name of ['Lịch hẹn', 'Quảng cáo', 'Báo cáo']) await expect(nav.getByRole('region', { name: 'Thêm' }).getByRole('link', { name, exact: true })).toBeVisible();
+    for (const name of ['Hội thoại', 'Liên hệ', 'Cơ hội', 'Lịch hẹn', 'Bài đăng', 'Quảng cáo', 'Báo cáo']) {
+      await expect(nav.getByRole('link', { name, exact: true }), name).toBeVisible();
+    }
+    // Nested collapsible tree items under Hội thoại, Liên hệ, and Bài đăng (#7366, #7772).
+    for (const name of ['Mới', 'Đang chờ', 'Đã xong', 'Người liên hệ', 'Công ty', 'Lịch đăng', 'Kênh đã kết nối', 'Ý tưởng', 'Trang bio', 'Nguồn tin']) {
+      await expect(nav.getByRole('link', { name, exact: true }), name).toBeVisible();
+    }
+    // No "Thêm" fold on Engage; post notifications stays on its tab, not in the menu.
+    await expect(nav.getByRole('button', { name: 'Thêm', exact: true })).toHaveCount(0);
+    await expect(nav.getByRole('link', { name: 'Cập nhật bài đăng', exact: true })).toHaveCount(0);
   });
 
   await test.step('each item opens its screens, the tabs open the rest, and the Engage menu stays on', async () => {
-    const list = nav.getByRole('region', { name: 'Ludy Engage' });
+    const inboxRegion = nav.getByRole('region', { name: 'Hộp thư' });
     for (const [name, path] of [
       ['Hội thoại', 'social/inbox'],
       ['Liên hệ', 'contacts'],
       ['Cơ hội', 'deals'],
+      ['Lịch hẹn', 'bookings'],
       ['Bài đăng', 'social'],
+      ['Quảng cáo', 'ads'],
     ] as const) {
-      await list.getByRole('link', { name, exact: true }).click();
+      await nav.getByRole('link', { name, exact: true }).click();
       await expect(page, `${name}`).toHaveURL(new RegExp(`/o/${slug}/${path}(\\?.*)?$`));
-      await expect(list, `${name}`).toBeVisible();
+      await expect(inboxRegion, `${name}`).toBeVisible();
     }
     await openCompanies(page);
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/companies$`));
@@ -51,20 +53,12 @@ test('the Engage app holds the CRM screens in its groups, an old CRM link opens 
     await openTab(page, 'Cập nhật bài đăng');
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/social/notifications$`));
     await expect(nav.getByRole('link', { name: 'Bài đăng', exact: true })).toHaveAttribute('aria-current', 'page');
-    for (const [name, path] of [
-      ['Lịch hẹn', 'bookings'],
-      ['Quảng cáo', 'ads'],
-    ] as const) {
-      await openMoreItem(page, name);
-      await expect(page, `${name}`).toHaveURL(new RegExp(`/o/${slug}/${path}(\\?.*)?$`));
-      await expect(list, `${name}`).toBeVisible();
-    }
   });
 
   await test.step('an old CRM address opens the screen in the app, with its search', async () => {
     await page.goto(`/o/${slug}/crm/deals?tab=next`);
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/deals\\?tab=next$`));
-    await expect(nav.getByRole('region', { name: 'Ludy Engage' })).toBeVisible();
+    await expect(nav.getByRole('region', { name: 'CRM' })).toBeVisible();
     for (const [old, now] of [
       ['crm/contacts', 'contacts'],
       ['crm/bookings', 'bookings'],

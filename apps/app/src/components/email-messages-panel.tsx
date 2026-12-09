@@ -7,6 +7,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { CardSkeleton, Empty, ErrorText, Field } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
@@ -111,37 +112,35 @@ export function EmailMessagesPanel() {
       ) : (
         <Card className="space-y-3 p-4">
           <p className="text-xs text-muted-foreground">{t('totalCount', { count: String(messages.data.total) })}</p>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <caption className="sr-only">{t('title')}</caption>
-              <thead>
-                <tr className="border-b border-border text-xs text-muted-foreground">
-                  <th scope="col" className="py-2 pe-3 font-normal">{t('colRecipient')}</th>
-                  <th scope="col" className="py-2 pe-3 font-normal">{t('colTemplate')}</th>
-                  <th scope="col" className="py-2 pe-3 font-normal">{t('colStream')}</th>
-                  <th scope="col" className="py-2 pe-3 font-normal">{t('colStatus')}</th>
-                  <th scope="col" className="py-2 pe-3 font-normal">{t('colEvent')}</th>
-                  <th scope="col" className="py-2 font-normal">{t('colTime')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {messages.data.messages.map((msg) => (
-                  <tr key={msg.id} className="border-b border-border last:border-b-0" data-testid="email-message-row">
-                    <td className="py-2 pe-3 text-foreground">{msg.toAddress ?? t('purgedRecipient')}</td>
-                    <td className="py-2 pe-3 text-muted-foreground">{msg.templateKey}</td>
-                    <td className="py-2 pe-3 text-muted-foreground">{t(`streams.${msg.stream}`)}</td>
-                    <td className="py-2 pe-3">
-                      <Badge variant={STATUS_BADGE_VARIANT[msg.status]}>{t(`statuses.${msg.status}`)}</Badge>
-                    </td>
-                    <td className="py-2 pe-3 text-muted-foreground">
-                      {msg.lastEvent ? t(`events.${msg.lastEvent.kind}`) : '-'}
-                    </td>
-                    <td className="py-2 text-muted-foreground">{dateTime(msg.sentAt ?? msg.createdAt)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <Table>
+            <TableCaption className="sr-only">{t('title')}</TableCaption>
+            <TableHeader>
+              <TableRow>
+                <TableHead scope="col">{t('colRecipient')}</TableHead>
+                <TableHead scope="col">{t('colTemplate')}</TableHead>
+                <TableHead scope="col">{t('colStream')}</TableHead>
+                <TableHead scope="col">{t('colStatus')}</TableHead>
+                <TableHead scope="col">{t('colEvent')}</TableHead>
+                <TableHead scope="col">{t('colTime')}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {messages.data.messages.map((msg) => (
+                <TableRow key={msg.id} data-testid="email-message-row">
+                  <TableCell className="text-foreground">{msg.toAddress ?? t('purgedRecipient')}</TableCell>
+                  <TableCell className="text-muted-foreground">{msg.templateKey}</TableCell>
+                  <TableCell className="text-muted-foreground">{t(`streams.${msg.stream}`)}</TableCell>
+                  <TableCell>
+                    <Badge variant={STATUS_BADGE_VARIANT[msg.status]}>{t(`statuses.${msg.status}`)}</Badge>
+                  </TableCell>
+                  <TableCell className="text-muted-foreground">
+                    {msg.lastEvent ? t(`events.${msg.lastEvent.kind}`) : '-'}
+                  </TableCell>
+                  <TableCell className="text-muted-foreground">{dateTime(msg.sentAt ?? msg.createdAt)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
         </Card>
       )}
     </div>
