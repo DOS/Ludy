@@ -201,7 +201,7 @@ describe('Wave 15G Slice 2: Project Comms helpers & UI', () => {
 
   it('splits @mentions in linear time including names with spaces and parentheses', () => {
     const segments: CommsTextSegment[] = splitCommsMentions(
-      'Chào @Anh (JOY) và @minh_le, gửi @ không hợp lệ.',
+      'Chào @Anh (JOY) và @minh_le, gửi team@example.com hoặc @ không hợp lệ.',
       ['Anh (JOY)'],
     );
     expect(segments).toEqual([
@@ -209,7 +209,7 @@ describe('Wave 15G Slice 2: Project Comms helpers & UI', () => {
       { text: '@Anh (JOY)', isMention: true },
       { text: ' và ', isMention: false },
       { text: '@minh_le', isMention: true },
-      { text: ', gửi @ không hợp lệ.', isMention: false },
+      { text: ', gửi team@example.com hoặc @ không hợp lệ.', isMention: false },
     ]);
   });
 

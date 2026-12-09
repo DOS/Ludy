@@ -91,7 +91,7 @@ export function splitCommsMentions(
   let i = 0;
 
   while (i < body.length) {
-    if (body[i] !== '@') {
+    if (body[i] !== '@' || (i > 0 && isMentionTokenChar(body[i - 1]!))) {
       i += 1;
       continue;
     }
@@ -480,22 +480,24 @@ export function ProjectCommsWorkspace({
 
   const handleToggleThreadMention = (member: ProjectMemberView) => {
     const display = memberLabel(member);
-    setNewThreadMentions((prev) => {
-      if (prev.includes(member.userId)) return prev.filter((id) => id !== member.userId);
-      const token = `@${display}`;
-      setNewThreadBody((body) => (body.includes(token) ? body : `${body}${body && !body.endsWith(' ') ? ' ' : ''}${token} `));
-      return [...prev, member.userId];
-    });
+    if (newThreadMentions.includes(member.userId)) {
+      setNewThreadMentions((prev) => prev.filter((id) => id !== member.userId));
+      return;
+    }
+    const token = `@${display}`;
+    setNewThreadMentions((prev) => (prev.includes(member.userId) ? prev : [...prev, member.userId]));
+    setNewThreadBody((body) => (body.includes(token) ? body : `${body}${body && !body.endsWith(' ') ? ' ' : ''}${token} `));
   };
 
   const handleToggleReplyMention = (member: ProjectMemberView) => {
     const display = memberLabel(member);
-    setReplyMentions((prev) => {
-      if (prev.includes(member.userId)) return prev.filter((id) => id !== member.userId);
-      const token = `@${display}`;
-      setReplyBody((body) => (body.includes(token) ? body : `${body}${body && !body.endsWith(' ') ? ' ' : ''}${token} `));
-      return [...prev, member.userId];
-    });
+    if (replyMentions.includes(member.userId)) {
+      setReplyMentions((prev) => prev.filter((id) => id !== member.userId));
+      return;
+    }
+    const token = `@${display}`;
+    setReplyMentions((prev) => (prev.includes(member.userId) ? prev : [...prev, member.userId]));
+    setReplyBody((body) => (body.includes(token) ? body : `${body}${body && !body.endsWith(' ') ? ' ' : ''}${token} `));
   };
 
   const handleSendReply = () => {
@@ -837,11 +839,14 @@ export function ProjectCommsWorkspace({
                         <div className="flex items-start justify-between gap-2">
                           <span className="flex min-w-0 items-center gap-1.5">
                             {isUnread && (
-                              <span
-                                aria-label={t('comms.unreadDotLabel')}
-                                className="size-2 shrink-0 rounded-full bg-primary"
-                                data-testid={`comms-thread-unread-dot-${thread.id}`}
-                              />
+                              <>
+                                <span
+                                  aria-hidden="true"
+                                  className="size-2 shrink-0 rounded-full bg-primary"
+                                  data-testid={`comms-thread-unread-dot-${thread.id}`}
+                                />
+                                <span className="sr-only">{t('comms.unreadDotLabel')}</span>
+                              </>
                             )}
                             <span
                               className={cn(
