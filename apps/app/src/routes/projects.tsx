@@ -104,6 +104,10 @@ import { ProjectTimeTab } from '../components/project-time-panel.tsx';
 import { ProjectWeeklyStatus } from '../components/project-weekly-status.tsx';
 import { ProjectWorkloadPanel } from '../components/project-workload-panel.tsx';
 import {
+  ProjectCommsInboxPanel,
+  ProjectCommsWorkspace,
+} from '../components/projects/project-comms-workspace.tsx';
+import {
   AttachTaskDialog,
   CreateProjectDialog,
   EditProjectTaskDialog,
@@ -306,10 +310,10 @@ export function ProjectsPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const navigate = useNavigate();
   const t = useTranslations('projects');
-  const [workspaceTab, setWorkspaceTab] = useState<'projects' | 'goals' | 'workload' | 'triage' | 'roadmap'>(() => {
+  const [workspaceTab, setWorkspaceTab] = useState<'projects' | 'inbox' | 'goals' | 'workload' | 'triage' | 'roadmap'>(() => {
     if (typeof window === 'undefined') return 'projects';
     const tab = new URLSearchParams(window.location.search).get('tab');
-    return tab === 'goals' || tab === 'workload' || tab === 'triage' || tab === 'roadmap' ? tab : 'projects';
+    return tab === 'inbox' || tab === 'goals' || tab === 'workload' || tab === 'triage' || tab === 'roadmap' ? tab : 'projects';
   });
   const [statusFilter, setStatusFilter] = useState<ProjectStatusFilter>('open');
   const [goalFilter, setGoalFilter] = useState('');
@@ -321,6 +325,10 @@ export function ProjectsPage() {
     orpc.projects.triage.list.queryOptions({ input: { statuses: ['pending'], limit: 1 } }),
   );
   const triagePendingCount = triageBadgeQuery.data?.counts.pending ?? 0;
+  const commsInboxBadgeQuery = useQuery(
+    orpc.projects.comms.inbox.list.queryOptions({ input: { filter: 'unread', limit: 100 } }),
+  );
+  const commsInboxUnreadCount = commsInboxBadgeQuery.data?.unreadTotal ?? 0;
 
   const statuses = statusFilterParam(statusFilter);
   const goalsSettingsQuery = useQuery(orpc.projects.settings.get.queryOptions({ input: {} }));
@@ -381,12 +389,36 @@ export function ProjectsPage() {
 
       <Tabs
         value={workspaceTab}
-        onValueChange={(next) => setWorkspaceTab(next as 'projects' | 'goals' | 'workload' | 'triage' | 'roadmap')}
+        onValueChange={(next) => {
+          const nextTab = next as 'projects' | 'inbox' | 'goals' | 'workload' | 'triage' | 'roadmap';
+          setWorkspaceTab(nextTab);
+          if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function' && window.location?.href) {
+            try {
+              const url = new URL(window.location.href);
+              if (nextTab === 'projects') {
+                url.searchParams.delete('tab');
+              } else {
+                url.searchParams.set('tab', nextTab);
+              }
+              window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+            } catch {
+              // Ignore invalid synthetic test URLs.
+            }
+          }
+        }}
         data-testid="projects-workspace-tabs"
       >
         <TabsList aria-label={t('workspaceTabs.label')} className="flex h-auto max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto">
           <TabsTrigger value="projects" className="min-h-11">
             {t('workspaceTabs.projects')}
+          </TabsTrigger>
+          <TabsTrigger value="inbox" className="min-h-11 gap-1.5" data-testid="projects-comms-inbox-tab">
+            <span>{t('workspaceTabs.commsInbox')}</span>
+            {commsInboxUnreadCount > 0 && (
+              <Badge variant="brand" data-testid="projects-comms-inbox-tab-badge">
+                {String(commsInboxUnreadCount)}
+              </Badge>
+            )}
           </TabsTrigger>
           {goalsEnabled && (
             <TabsTrigger value="goals" className="min-h-11" data-testid="projects-goals-tab">
@@ -410,7 +442,9 @@ export function ProjectsPage() {
         </TabsList>
       </Tabs>
 
-      {workspaceTab === 'goals' ? (
+      {workspaceTab === 'inbox' ? (
+        <ProjectCommsInboxPanel orgSlug={slug} />
+      ) : workspaceTab === 'goals' ? (
         <ProjectGoalsPanel orgSlug={slug} />
       ) : workspaceTab === 'workload' ? (
         <ProjectWorkloadPanel orgSlug={slug} />
@@ -775,6 +809,14 @@ export function ProjectDetailView({
     if (initialRequestedView) return initialRequestedView;
     return typeof window === 'undefined' ? 'board' : defaultProjectView(window.innerWidth);
   });
+  const [commsChannelId, setCommsChannelId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return new URLSearchParams(window.location.search).get('channelId');
+  });
+  const [commsThreadId, setCommsThreadId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return new URLSearchParams(window.location.search).get('threadId');
+  });
   const [lastWorkView, setLastWorkView] = useState<'board' | 'list' | 'timeline'>(() =>
     initialRequestedView === 'list' || initialRequestedView === 'timeline' ? initialRequestedView : 'board',
   );
@@ -1108,6 +1150,13 @@ export function ProjectDetailView({
     enabled: Boolean(boardQuery.data),
   });
   const pendingAutomationProposalsCount = automationsPendingQuery.data?.proposals.length ?? 0;
+  const commsChannelsBadgeQuery = useQuery({
+    ...orpc.projects.comms.channels.list.queryOptions({
+      input: { projectId: id },
+    }),
+    enabled: Boolean(boardQuery.data),
+  });
+  const commsUnreadCount = commsChannelsBadgeQuery.data?.unreadTotal ?? 0;
 
   const enqueueBoardMutation = (
     optimisticUpdate: (items: readonly ProjectTaskCard[]) => ProjectTaskCard[],
@@ -1172,6 +1221,23 @@ export function ProjectDetailView({
       setSelectedTaskIds([]);
       lastSelectedTaskIdRef.current = null;
     }
+    if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function' && window.location?.href) {
+      try {
+        const url = new URL(window.location.href);
+        if (next === 'board') {
+          url.searchParams.delete('view');
+        } else {
+          url.searchParams.set('view', next);
+        }
+        if (next !== 'comms') {
+          url.searchParams.delete('channelId');
+          url.searchParams.delete('threadId');
+        }
+        window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+      } catch {
+        // Ignore invalid synthetic test URLs.
+      }
+    }
   };
 
   useEffect(() => {
@@ -1193,10 +1259,15 @@ export function ProjectDetailView({
       if (!detail || detail.projectId !== id) return;
       const parsed = parseProjectViewParam(detail.view);
       if (parsed) handleViewChange(parsed);
+      if (detail.channelId !== undefined) setCommsChannelId(detail.channelId ?? null);
+      if (detail.threadId !== undefined) setCommsThreadId(detail.threadId ?? null);
     };
     const onPopState = () => {
-      const parsed = parseProjectViewParam(new URLSearchParams(window.location.search).get('view'));
+      const params = new URLSearchParams(window.location.search);
+      const parsed = parseProjectViewParam(params.get('view'));
       handleViewChange(parsed ?? lastWorkViewRef.current);
+      setCommsChannelId(params.get('channelId'));
+      setCommsThreadId(params.get('threadId'));
     };
     window.addEventListener(PROJECT_VIEW_SELECT_EVENT, onSelect);
     window.addEventListener('popstate', onPopState);
@@ -1335,19 +1406,21 @@ export function ProjectDetailView({
     signAppEnabled;
 
   const activeSectionLabel =
-    view === 'triage'
-      ? t('detail.viewTriage')
-      : view === 'time'
-        ? t('detail.viewTime')
-        : view === 'analytics'
-          ? t('detail.viewAnalytics')
-          : view === 'portal'
-            ? t('detail.viewPortal')
-            : view === 'notes'
-              ? t('detail.viewNotes')
-              : view === 'automations'
-                ? t('detail.viewAutomations')
-                : t('detail.workItemsTab');
+    view === 'comms'
+      ? t('detail.viewComms')
+      : view === 'triage'
+        ? t('detail.viewTriage')
+        : view === 'time'
+          ? t('detail.viewTime')
+          : view === 'analytics'
+            ? t('detail.viewAnalytics')
+            : view === 'portal'
+              ? t('detail.viewPortal')
+              : view === 'notes'
+                ? t('detail.viewNotes')
+                : view === 'automations'
+                  ? t('detail.viewAutomations')
+                  : t('detail.workItemsTab');
 
   const filterPositions = seats.map((seat) => ({
     id: seat.id,
@@ -1681,6 +1754,31 @@ export function ProjectDetailView({
                   >
                     {String(totalTaskCount)}
                   </Badge>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={view === 'comms'}
+                  tabIndex={view === 'comms' ? 0 : -1}
+                  onClick={() => handleViewChange('comms')}
+                  data-testid="view-toggle-comms"
+                  className={cn(
+                    'inline-flex min-h-11 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                    view === 'comms'
+                      ? 'bg-primary/15 text-primary'
+                      : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+                  )}
+                >
+                  <span>{t('detail.viewComms')}</span>
+                  {commsUnreadCount > 0 && (
+                    <Badge
+                      variant="brand"
+                      className="h-4.5 px-1.5 text-[11px] tabular-nums"
+                      data-testid="project-comms-tab-badge"
+                    >
+                      {String(commsUnreadCount)}
+                    </Badge>
+                  )}
                 </button>
                 <button
                   type="button"
@@ -2526,7 +2624,43 @@ export function ProjectDetailView({
         />
       )}
 
-      {view === 'notes' && showNotesTab ? (
+      {view === 'comms' ? (
+        <ProjectCommsWorkspace
+          key={project.id}
+          slug={slug}
+          projectId={project.id}
+          projectName={project.name}
+          projectArchived={project.status === 'archived'}
+          canWrite={project.canWrite}
+          isOrgAdmin={currentOrgRole === 'owner' || currentOrgRole === 'admin'}
+          currentUserId={currentUserId}
+          members={members}
+          tasks={board.tasks}
+          initialChannelId={commsChannelId}
+          initialThreadId={commsThreadId}
+          onSelectionChange={({ channelId, threadId }) => {
+            setCommsChannelId(channelId);
+            setCommsThreadId(threadId);
+            if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function' && window.location?.href) {
+              try {
+                const url = new URL(window.location.href);
+                url.searchParams.set('view', 'comms');
+                if (channelId) url.searchParams.set('channelId', channelId);
+                else url.searchParams.delete('channelId');
+                if (threadId) url.searchParams.set('threadId', threadId);
+                else url.searchParams.delete('threadId');
+                window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+              } catch {
+                // Ignore invalid synthetic test URLs.
+              }
+            }
+          }}
+          onOpenTask={(taskId) => {
+            const found = board.tasks.find((item) => item.id === taskId);
+            if (found) setEditingTask(found);
+          }}
+        />
+      ) : view === 'notes' && showNotesTab ? (
         <RecordNotesPanel
           slug={slug}
           target={{ targetType: 'projects.project', targetId: project.id }}

@@ -18,8 +18,9 @@ export const NOTIFICATION_KINDS = {
   notes: ['notes.todo_due'],
   // An ad account whose connection stopped, so its updates are paused until an owner or admin connects it again (#2219).
   ads: ['kernel.channel_expired'],
-  // A project weekly status mailed to members (#2609), and a member notice fired by a project automation rule (#7592).
-  projects: ['projects.weekly_status', 'projects.automation_alert'],
+  // A project weekly status mailed to members (#2609), a member notice fired by a project automation rule (#7592),
+  // and async project comms mentions/replies (Wave 15G, #7718).
+  projects: ['projects.weekly_status', 'projects.automation_alert', 'projects.comms_mention', 'projects.comms_reply'],
   // About 30 minutes before the next meeting of a series: how many of my items from the previous meeting are still open (#3542). It holds a count and the previous meeting, no title.
   // And the recorder's "minutes draft ready" notice (#3730): it holds no text of the draft, and the same switch turns off its email. And the opt-in "meetings today" notice (#3955): a count and a link, no title; the same switch turns off its email.
   meetings: ['meetings.series_open_items', 'meetings.summary_ready', 'meetings.morning', 'meetings.weekly', 'meetings.tracker_alert'],
@@ -143,6 +144,7 @@ export type NotificationTarget =
   | { to: 'conversations' }
   | { to: 'tasks' }
   | { to: 'project'; id: string }
+  | { to: 'projectComms'; projectId: string; channelId?: string | undefined; threadId?: string | undefined }
   | { to: 'projects' }
   | { to: 'meeting'; id: string }
   | { to: 'meetings' }
@@ -214,6 +216,22 @@ export function notificationTarget(item: {
       if (item.subjectId && projectId && item.subjectId !== projectId) return { to: 'task', id: item.subjectId };
       if (projectId) return { to: 'project', id: projectId };
       return item.subjectId ? { to: 'project', id: item.subjectId } : { to: 'projects' };
+    }
+    // Async project comms mention or reply (Wave 15G, #7718) opens the project Comms tab directly on its channel/thread.
+    case 'projects.comms_mention':
+    case 'projects.comms_reply': {
+      const projectId = item.detail.projectId || null;
+      const channelId = item.detail.channelId || undefined;
+      const threadId = item.detail.threadId || item.subjectId || undefined;
+      if (projectId) {
+        return {
+          to: 'projectComms',
+          projectId,
+          ...(channelId ? { channelId } : {}),
+          ...(threadId ? { threadId } : {}),
+        };
+      }
+      return { to: 'projects' };
     }
     // The previous meeting, where its items are listed (a person who read it can open it; the notice was only sent to one who can).
     case 'meetings.series_open_items':

@@ -144,6 +144,7 @@ export type ProjectViewMode =
   | 'board'
   | 'list'
   | 'timeline'
+  | 'comms'
   | 'time'
   | 'triage'
   | 'analytics'
@@ -156,6 +157,7 @@ const PROJECT_VIEW_MODES = new Set<ProjectViewMode>([
   'board',
   'list',
   'timeline',
+  'comms',
   'time',
   'triage',
   'analytics',

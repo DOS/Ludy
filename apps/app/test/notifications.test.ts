@@ -46,7 +46,7 @@ describe('notificationKinds', () => {
     expect(notificationKinds(['finance'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'finance.bank_attention', 'finance.portal_attention', 'finance.period_closing', 'finance.tax_deadline', 'finance.household_tax', 'finance.connection_attention']);
     expect(notificationKinds(['social'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new']);
     expect(notificationKinds(['notes'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'notes.todo_due']);
-    expect(notificationKinds(['projects'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'projects.weekly_status', 'projects.automation_alert']);
+    expect(notificationKinds(['projects'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'projects.weekly_status', 'projects.automation_alert', 'projects.comms_mention', 'projects.comms_reply']);
     // The series nudge is a kind of the Meetings module (#3542).
     expect(notificationKinds(['meetings']).slice(-4)).toEqual(['meetings.summary_ready', 'meetings.morning', 'meetings.weekly', 'meetings.tracker_alert']);
     expect(notificationKinds(['finance'])).not.toContain('meetings.series_open_items');
@@ -138,6 +138,11 @@ describe('notificationTarget', () => {
     expect(notificationTarget({ kind: 'projects.automation_alert', subjectId: id, detail: { projectId } })).toEqual({ to: 'task', id });
     expect(notificationTarget({ kind: 'projects.automation_alert', subjectId: null, detail: { projectId } })).toEqual({ to: 'project', id: projectId });
     expect(notificationTarget({ kind: 'projects.automation_alert', subjectId: null, detail: {} })).toEqual({ to: 'projects' });
+    const channelId = '00000000-0000-4000-8000-000000000088';
+    const threadId = '00000000-0000-4000-8000-000000000077';
+    expect(notificationTarget({ kind: 'projects.comms_mention', subjectId: threadId, detail: { projectId, channelId, threadId } })).toEqual({ to: 'projectComms', projectId, channelId, threadId });
+    expect(notificationTarget({ kind: 'projects.comms_reply', subjectId: threadId, detail: { projectId } })).toEqual({ to: 'projectComms', projectId, threadId });
+    expect(notificationTarget({ kind: 'projects.comms_mention', subjectId: null, detail: {} })).toEqual({ to: 'projects' });
     expect(notificationTarget({ kind: 'kernel.channel_expired', subjectId: id, detail: { provider: 'meta_ads' } })).toEqual({ to: 'ads' });
     expect(notificationTarget({ kind: 'kernel.telegram_chat_displaced', subjectId: id, detail: {} })).toEqual({ to: 'channels' });
     expect(notificationTarget({ kind: 'sign.approval_requested', subjectId: id, detail: { round: '1' } })).toEqual({ to: 'signEnvelope', id });
