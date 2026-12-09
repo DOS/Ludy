@@ -18,17 +18,17 @@ export interface ExportableTodo {
   title: string;
   dueOn: string | null;
   dueAt: string | null;
-  dueTime?: string | null;
+  dueTime?: string | null | undefined;
   durationMinutes: number | null;
-  timeZone?: string | null;
-  details?: string | null;
+  timeZone?: string | null | undefined;
+  details?: string | null | undefined;
 }
 
 export interface TodoCalendarExportOptions {
-  openUrl?: string;
-  details?: string;
-  now?: Date;
-  reminderMinutes?: number;
+  openUrl?: string | undefined;
+  details?: string | undefined;
+  now?: Date | undefined;
+  reminderMinutes?: number | undefined;
 }
 
 type ResolvedTodoSchedule =

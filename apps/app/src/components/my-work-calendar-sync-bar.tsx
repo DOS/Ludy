@@ -15,14 +15,14 @@ export interface MyWorkCalendarSyncBarProps {
   slug: string;
   connections: readonly CalendarConnectionView[];
   feed: TodoFeedView | null;
-  loading?: boolean;
+  loading?: boolean | undefined;
   writer: boolean;
-  compact?: boolean;
+  compact?: boolean | undefined;
   onOpenFeedDialog: () => void;
 }
 
 function latestSyncedTimestamp(connections: readonly CalendarConnectionView[]): string | null {
-  let latestMs = -1;
+  let latestMs = -Infinity;
   let latestIso: string | null = null;
   for (const conn of connections) {
     if (!conn.lastSyncedAt) continue;
