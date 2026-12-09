@@ -87,6 +87,7 @@ interface LaunchMediaFile {
   generation: string;
   sha256: string;
   size_bytes: number;
+  source: string;
 }
 
 class Timeout extends Error {}
@@ -284,6 +285,11 @@ async function runStep(deps: AdsLaunchDeps, job: AdsLaunchJob, writer: LaunchWri
               : (safeCode(error.code) ?? 'MEDIA_UNREADABLE')
           : 'MEDIA_UNREADABLE';
       return ended(await record('call', { kind: 'blocked', code }), code);
+    }
+    // Only Social media-library files (`source === 'social'`) may be uploaded to an ad platform: under SYSTEM actor, kernel.file.get
+    // can read any org file (including confidential sign_* attachments, deposit QRs, meeting videos, and invoice uploads), so enforce the allowlist before reading bytes.
+    if (file.source !== 'social') {
+      return ended(await record('call', { kind: 'blocked', code: 'MEDIA_NOT_FOUND' }), 'MEDIA_NOT_FOUND');
     }
     const kind = adMediaKind(file.content_type);
     if (!kind) {

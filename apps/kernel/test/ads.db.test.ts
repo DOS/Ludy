@@ -2651,11 +2651,13 @@ suite('ads on PostgreSQL (#2217)', () => {
           it('uploads a plan\'s media-library image or video via BlobStore, reconciles across variants, and blocks invalid/missing media (#2557)', async () => {
             class LaunchBlobStore implements BlobStore {
               readonly blobs = new Map<string, Uint8Array>();
+              readonly gets: string[] = [];
               async put(k: string, bytes: Uint8Array) {
                 this.blobs.set(k, bytes);
                 return `content:${sha256Hex(bytes)}`;
               }
               async get(k: string) {
+                this.gets.push(k);
                 const b = this.blobs.get(k);
                 if (!b) throw new BlobNotFoundError(k);
                 return b;
@@ -2665,7 +2667,7 @@ suite('ads on PostgreSQL (#2217)', () => {
               }
             }
             const store = new LaunchBlobStore();
-            const plantFile = async (filename: string, contentType: string, bytes: Uint8Array | null) => {
+            const plantFile = async (filename: string, contentType: string, bytes: Uint8Array | null, source = 'social') => {
               const id = randomUUID();
               const sha = sha256Hex(bytes ?? new Uint8Array([1, 2, 3]));
               const storageKey = `org/${orgId}/${sha}`;
@@ -2673,8 +2675,8 @@ suite('ads on PostgreSQL (#2217)', () => {
               await admin(async (c) => {
                 await c.query(
                   `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, generation, filename, content_type, size_bytes, source, created_by)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'upload', $9)`,
-                  [orgId, id, sha, storageKey, generation, filename, contentType, bytes ? bytes.byteLength : 3, owner.userId],
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+                  [orgId, id, sha, storageKey, generation, filename, contentType, bytes ? bytes.byteLength : 3, source, owner.userId],
                 );
               });
               return id;
@@ -2719,6 +2721,22 @@ suite('ads on PostgreSQL (#2217)', () => {
             expect(await runAdsLaunch({ runtime: worker, broker: vault, writers: adLaunchWriters({ sandbox: missingWriter }), store }, { orgId, launchId: missingLaunch.launch.id })).toEqual({ steps: 3, ended: 'MEDIA_NOT_FOUND' });
             expect(missingWriter.creatives).toHaveLength(0);
             expect(await launchNow(missingLaunch.launch.id)).toMatchObject({ state: 'needs_attention', stop_reason: 'media_not_found' });
+
+            // 5. Non-social files (confidential sign_attachment, invoice upload) are refused BEFORE reading from BlobStore or calling createCreative.
+            for (const blockedSource of ['sign_attachment', 'upload'] as const) {
+              const secretBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 99, 98, 97, blockedSource.length]);
+              const nonSocialFileId = await plantFile(`${blockedSource}.jpg`, 'image/jpeg', secretBytes, blockedSource);
+              const getsBefore = store.gets.length;
+              const blockedWriter = new Spy();
+              const blockedLaunch = await queued(`Quảng cáo tệp ${blockedSource}`, { mediaFileId: nonSocialFileId });
+              expect(
+                await runAdsLaunch({ runtime: worker, broker: vault, writers: adLaunchWriters({ sandbox: blockedWriter }), store }, { orgId, launchId: blockedLaunch.launch.id }),
+                blockedSource,
+              ).toEqual({ steps: 3, ended: 'MEDIA_NOT_FOUND' });
+              expect(store.gets.length, blockedSource).toBe(getsBefore);
+              expect(blockedWriter.creatives, blockedSource).toHaveLength(0);
+              expect(await launchNow(blockedLaunch.launch.id), blockedSource).toMatchObject({ state: 'needs_attention', stop_reason: 'media_not_found' });
+            }
           });
 
           describe('stopping a launch and pausing what it made (W2-4a)', () => {
