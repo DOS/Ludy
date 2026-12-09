@@ -144,7 +144,7 @@ export function HrPreboardingAiPanel({
                     variant="outline"
                     className="max-w-full whitespace-normal text-left text-xs font-normal"
                   >
-                    {item.alias}: {item.displayName ?? t('unnamedCandidate')}
+                    {item.alias}: {item.displayName?.trim() || t('unnamedCandidate')}
                   </Badge>
                 ))}
               </div>

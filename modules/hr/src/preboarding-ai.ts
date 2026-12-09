@@ -77,7 +77,7 @@ export const preboardingAiReadinessSource = defineQuery({
       await assertLegalEntityAllowed(ctx, input.legalEntityId);
     }
 
-    const now = ctx.now;
+    const now = new Date();
     const todayVn = vietnamDay(now);
 
     let inviteQ = ctx.trx

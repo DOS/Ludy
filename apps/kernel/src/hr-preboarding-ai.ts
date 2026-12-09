@@ -123,7 +123,7 @@ export async function checkHrPreboardingWithLy(
       .catch((error: unknown) => {
         console.error(
           '[hr-preboarding-ai] audit write failed',
-          error instanceof Error ? error.name : typeof error,
+          error instanceof Error ? error.message : String(error),
         );
       });
 
