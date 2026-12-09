@@ -210,7 +210,7 @@ describe('Engage secondary sidebar collapsible tree', () => {
     // Contacts sub-items.
     expect(html).toContain('data-testid="sidebar-engage-contacts-people"');
     expect(html).toContain('href="/o/acme/contacts"');
-    expect(html).toContain('>Khách hàng</span>');
+    expect(html).toContain('>Người liên hệ</span>');
     expect(html).toContain('data-testid="sidebar-engage-contacts-companies"');
     expect(html).toContain('href="/o/acme/companies"');
     expect(html).toContain('>Công ty</span>');
