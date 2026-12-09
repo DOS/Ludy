@@ -27,6 +27,7 @@ import {
   tableWrite,
   validateSignFieldLogicGraph,
   zId,
+  zSignEnvelopeDuplicateInput,
   zSignFieldCondition,
   zSignFieldFormula,
   zSignFieldKey,
@@ -34,6 +35,7 @@ import {
   zSignPricingTableConfig,
   zSignSharedSummary,
   zSignSignerCorrectRecipientInput,
+  type SignEnvelopeDuplicateResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext, type ErrorStatus } from '@ludy/kernel-runtime';
 import {
@@ -89,7 +91,9 @@ import {
   assertValidEnvelopeExpiry,
   expireEnvelopeInTrx,
   isDirectLinkEnvelopeInTrx,
+  parseFieldCondition,
   parseFieldFormula,
+  parseFieldOptions,
   ERASED_MINUTES_TITLE,
   requireSignSourceFile,
   resolvePrimaryEnvelopeDocMeta,
@@ -2864,9 +2868,434 @@ export const envelopeSharedSummarySet = defineCommand({
   },
 });
 
+const DUPLICATE_TITLE_SUFFIX = ' (Bản sao)';
+
+function buildDuplicateEnvelopeTitle(originalTitle: string, overrideTitle?: string): string {
+  if (overrideTitle !== undefined) return overrideTitle;
+  const base = originalTitle.trim() || 'Tài liệu';
+  const maxBaseLen = 300 - DUPLICATE_TITLE_SUFFIX.length;
+  return `${base.slice(0, maxBaseLen)}${DUPLICATE_TITLE_SUFFIX}`;
+}
+
+export const envelopeDuplicate = defineCommand({
+  name: 'sign.envelope.duplicate',
+  input: zSignEnvelopeDuplicateInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope', [
+      'org_id',
+      'title',
+      'subject',
+      'message',
+      'status',
+      'routing_mode',
+      'allow_delegation',
+      'source_kind',
+      'source_id',
+      'source_file_id',
+      'source_storage_key',
+      'source_generation',
+      'source_sha256',
+      'inspect_status',
+      'auto_remind_before_expiry',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope_document', [
+      'org_id',
+      'envelope_id',
+      'doc_index',
+      'title',
+      'file_id',
+      'storage_key',
+      'generation',
+      'source_sha256',
+      'inspect_status',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'signer', [
+      'org_id',
+      'envelope_id',
+      'role_key',
+      'routing_order',
+      'signer_role',
+      'role_label',
+      'name',
+      'email',
+      'phone',
+      'delivery_mode',
+      'require_email_otp',
+      'user_id',
+      'status',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'field', [
+      'org_id',
+      'envelope_id',
+      'document_id',
+      'signer_id',
+      'field_type',
+      'page_number',
+      'x_norm',
+      'y_norm',
+      'w_norm',
+      'h_norm',
+      'label',
+      'required',
+      'proposed_by_ai',
+      'font_size_pt',
+      'options_json',
+      'field_key',
+      'condition_json',
+      'formula_json',
+      'created_at',
+      'updated_at',
+    ]),
+    SIGNING_EVENT_WRITE,
+  ],
+  handler: async (ctx, input): Promise<SignEnvelopeDuplicateResult> => {
+    const userId = userOf(ctx);
+    const source = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .executeTakeFirst();
+
+    if (!source) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    assertCanAccessEnvelopeRow(ctx, source, 'Envelope not found');
+
+    if (source.source_kind === 'hr_contract' || source.source_kind === 'meeting_minutes') {
+      throw new DomainError(
+        'SIGN_DUPLICATE_UNSUPPORTED',
+        422,
+        'HR contract and meeting minutes envelopes cannot be duplicated',
+      );
+    }
+
+    const sourceDocs = await ctx.trx
+      .selectFrom('ludy_sign.envelope_document')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', source.id)
+      .orderBy('doc_index', 'asc')
+      .orderBy('id', 'asc')
+      .execute();
+
+    let primaryFile: { id: string; storage_key: string; generation: string; sha256: string };
+    if (sourceDocs.length > 0) {
+      primaryFile = {
+        id: sourceDocs[0]!.file_id,
+        storage_key: sourceDocs[0]!.storage_key,
+        generation: sourceDocs[0]!.generation,
+        sha256: sourceDocs[0]!.source_sha256,
+      };
+    } else if (source.source_file_id && source.source_storage_key && source.source_generation) {
+      primaryFile = {
+        id: source.source_file_id,
+        storage_key: source.source_storage_key,
+        generation: source.source_generation,
+        sha256: source.source_sha256,
+      };
+    } else {
+      throw new DomainError('SIGN_INVALID_SOURCE', 422, 'Source envelope has no document to duplicate');
+    }
+
+    await assertSignSourceFileConfidentiality(ctx, {
+      fileId: primaryFile.id,
+      storageKey: primaryFile.storage_key,
+      sourceKind: 'standalone',
+      sourceId: null,
+      envelopeCreatedAt: ctx.now,
+      allowTemplate: true,
+    });
+    for (const extraDoc of sourceDocs.slice(1)) {
+      await assertSignSourceFileConfidentiality(ctx, {
+        fileId: extraDoc.file_id,
+        storageKey: extraDoc.storage_key,
+        sourceKind: 'standalone',
+        sourceId: null,
+        envelopeCreatedAt: ctx.now,
+        allowTemplate: true,
+      });
+    }
+
+    const packetFileIds = [primaryFile.id, ...sourceDocs.slice(1).map((d) => d.file_id)];
+    const uniquePacketFileIds = [...new Set(packetFileIds)];
+    const packetFileRows = await ctx.trx
+      .selectFrom('ludy_kernel.file')
+      .select(['id', 'size_bytes'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', uniquePacketFileIds)
+      .execute();
+    const sizeByFileId = new Map(packetFileRows.map((row) => [row.id, Number(row.size_bytes)]));
+    let totalPacketBytes = 0;
+    for (const fileId of packetFileIds) {
+      const sizeBytes = sizeByFileId.get(fileId);
+      if (sizeBytes === undefined || !Number.isFinite(sizeBytes)) {
+        throw new DomainError('SIGN_FILE_NOT_FOUND', 404, 'Packet source file not found');
+      }
+      totalPacketBytes += sizeBytes;
+    }
+    if (totalPacketBytes > EXTRACT_LIMITS.maxFileBytes) {
+      throw new DomainError(
+        'SIGN_PACKET_SIZE_LIMIT',
+        422,
+        'Total PDF size across packet documents exceeds 25 MiB limit',
+      );
+    }
+
+    const copyTitle = buildDuplicateEnvelopeTitle(source.title, input.title);
+
+    const duplicated = await ctx.trx
+      .insertInto('ludy_sign.envelope')
+      .values({
+        org_id: ctx.orgId,
+        title: copyTitle,
+        subject: source.subject,
+        message: source.message,
+        status: 'draft',
+        routing_mode: source.routing_mode,
+        allow_delegation: source.allow_delegation,
+        source_kind: 'standalone',
+        source_id: null,
+        source_file_id: primaryFile.id,
+        source_storage_key: primaryFile.storage_key,
+        source_generation: primaryFile.generation,
+        source_sha256: primaryFile.sha256,
+        inspect_status: 'pending',
+        auto_remind_before_expiry: source.auto_remind_before_expiry,
+        created_by: userId,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning(['id', 'status', 'inspect_status', 'version'])
+      .executeTakeFirstOrThrow();
+
+    const docSpecs =
+      sourceDocs.length > 0
+        ? sourceDocs.map((d) => ({
+            oldId: d.id,
+            docIndex: d.doc_index,
+            title: sourceDocs.length === 1 ? copyTitle : d.title,
+            fileId: d.file_id,
+            storageKey: d.storage_key,
+            generation: d.generation,
+            sourceSha256: d.source_sha256,
+          }))
+        : [
+            {
+              oldId: null as string | null,
+              docIndex: 1,
+              title: copyTitle,
+              fileId: primaryFile.id,
+              storageKey: primaryFile.storage_key,
+              generation: primaryFile.generation,
+              sourceSha256: primaryFile.sha256,
+            },
+          ];
+
+    const insertedDocs = await ctx.trx
+      .insertInto('ludy_sign.envelope_document')
+      .values(
+        docSpecs.map((d) => ({
+          org_id: ctx.orgId,
+          envelope_id: duplicated.id,
+          doc_index: d.docIndex,
+          title: d.title,
+          file_id: d.fileId,
+          storage_key: d.storageKey,
+          generation: d.generation,
+          source_sha256: d.sourceSha256,
+          inspect_status: 'pending' as const,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })),
+      )
+      .returning(['id', 'doc_index'])
+      .execute();
+
+    const oldDocIdToNew = new Map<string, string>();
+    docSpecs.forEach((spec, idx) => {
+      const inserted = insertedDocs[idx];
+      if (spec.oldId && inserted) {
+        oldDocIdToNew.set(spec.oldId, inserted.id);
+      }
+    });
+    const doc1NewId = insertedDocs[0]?.id ?? null;
+
+    const sourceSigners = await ctx.trx
+      .selectFrom('ludy_sign.signer')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', source.id)
+      .orderBy('routing_order', 'asc')
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
+      .execute();
+
+    if (sourceSigners.length > EXTRACT_LIMITS.maxPdfSealSigners) {
+      throw new DomainError(
+        'SIGN_SIGNER_LIMIT',
+        409,
+        `An envelope can have at most ${EXTRACT_LIMITS.maxPdfSealSigners} signers`,
+      );
+    }
+
+    const oldSignerIdToNew = new Map<string, string>();
+    if (sourceSigners.length > 0) {
+      let insertedSigners: Array<{ id: string }>;
+      try {
+        insertedSigners = await ctx.trx
+          .insertInto('ludy_sign.signer')
+          .values(
+            sourceSigners.map((s) => ({
+              org_id: ctx.orgId,
+              envelope_id: duplicated.id,
+              role_key: s.role_key,
+              routing_order: s.routing_order,
+              signer_role: s.signer_role,
+              role_label: s.role_label,
+              name: s.name,
+              email: s.email,
+              phone: s.phone,
+              delivery_mode: s.delivery_mode,
+              require_email_otp: s.require_email_otp,
+              user_id: s.signer_role === 'cc' ? null : (s.user_id ?? null),
+              status: 'waiting' as const,
+              created_at: ctx.now,
+              updated_at: ctx.now,
+            })),
+          )
+          .returning(['id'])
+          .execute();
+      } catch (err) {
+        rethrowSignInvalidSigner(err);
+      }
+
+      sourceSigners.forEach((s, idx) => {
+        const inserted = insertedSigners[idx];
+        if (inserted) {
+          oldSignerIdToNew.set(s.id, inserted.id);
+        }
+      });
+    }
+
+    const sourceFields = await ctx.trx
+      .selectFrom('ludy_sign.field')
+      .select([
+        'id',
+        'document_id',
+        'signer_id',
+        'field_type',
+        'page_number',
+        'x_norm',
+        'y_norm',
+        'w_norm',
+        'h_norm',
+        'label',
+        'required',
+        'proposed_by_ai',
+        'font_size_pt',
+        'options_json',
+        'field_key',
+        'condition_json',
+        'formula_json',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', source.id)
+      .orderBy('page_number', 'asc')
+      .orderBy('y_norm', 'asc')
+      .orderBy('x_norm', 'asc')
+      .orderBy('id', 'asc')
+      .execute();
+
+    const fieldInsertValues = sourceFields.flatMap((f) => {
+      const newSignerId = oldSignerIdToNew.get(f.signer_id);
+      if (!newSignerId) return [];
+      const mappedDocId = (f.document_id ? oldDocIdToNew.get(f.document_id) : undefined) ?? doc1NewId;
+      return [
+        {
+          org_id: ctx.orgId,
+          envelope_id: duplicated.id,
+          document_id: mappedDocId,
+          signer_id: newSignerId,
+          field_type: f.field_type,
+          page_number: f.page_number,
+          x_norm: String(f.x_norm),
+          y_norm: String(f.y_norm),
+          w_norm: String(f.w_norm),
+          h_norm: String(f.h_norm),
+          label: f.label,
+          required: f.required,
+          proposed_by_ai: f.proposed_by_ai,
+          font_size_pt: f.font_size_pt,
+          options_json: serializeFieldOptionsForType(f.field_type, parseFieldOptions(f.options_json)),
+          field_key: f.field_key,
+          condition_json: serializeFieldCondition(f.field_type, parseFieldCondition(f.condition_json)),
+          formula_json: serializeFieldFormula(f.field_type, parseFieldFormula(f.formula_json)),
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        },
+      ];
+    });
+
+    if (fieldInsertValues.length > 0) {
+      await ctx.trx.insertInto('ludy_sign.field').values(fieldInsertValues).execute();
+    }
+
+    await appendSigningEvent(ctx.trx, {
+      orgId: ctx.orgId,
+      envelopeId: duplicated.id,
+      eventType: 'envelope_created',
+      actorType: 'user',
+      actorId: userId,
+      actorLabel: actorLabelOf(ctx),
+      documentSha256: primaryFile.sha256,
+      payloadJson: {
+        duplicatedFromEnvelopeId: source.id,
+        title: copyTitle,
+        signerCount: sourceSigners.length,
+        fieldCount: fieldInsertValues.length,
+      },
+      occurredAt: ctx.now,
+    });
+
+    for (const doc of insertedDocs) {
+      await ctx.emit('sign.envelope.document_inspect_queued', {
+        envelopeId: duplicated.id,
+        documentId: doc.id,
+      });
+    }
+
+    ctx.audit({
+      envelopeId: duplicated.id,
+      duplicatedFromEnvelopeId: source.id,
+      signerCount: sourceSigners.length,
+      fieldCount: fieldInsertValues.length,
+    });
+
+    return {
+      envelopeId: duplicated.id,
+      title: copyTitle,
+      status: duplicated.status,
+      inspectStatus: duplicated.inspect_status,
+      version: duplicated.version,
+    };
+  },
+});
+
 export const signCommands = [
   envelopeCreate,
   envelopeCreateFollowup,
+  envelopeDuplicate,
   envelopeInspectComplete,
   envelopeUpdate,
   envelopeSharedSummarySet,

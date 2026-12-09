@@ -170,7 +170,7 @@ suite('deleting a disconnected channel\'s conversations too on PostgreSQL (#3299
       const o = await org();
       const two = await secondChannel(o);
       const other = await org();
-      // The channel to erase: two threads (one a note on it) and an identity that only it names, and one that the other channel names too.
+      // The channel to erase: two threads (one a note on it) and two identities scoped to this account (one whose external_user_id also exists on the other channel's account).
       const first = await thread(o, 'a-1', 'Số điện thoại 0912345678', 'u-only');
       await thread(o, 'a-1', 'Trả lời của người khác', 'u-shared');
       await thread(o, 'a-2', 'Bình luận thứ hai', 'u-shared');
@@ -193,8 +193,8 @@ suite('deleting a disconnected channel\'s conversations too on PostgreSQL (#3299
       await expect(worker.execute('kernel.conversation.erase_channel', { connectionId: o.connectionId, confirm: true }, { actor: { type: 'system', component: 'conversations' }, orgId: o.orgId, idempotencyKey: randomUUID() })).rejects.toMatchObject({ status: 403 });
       await expect(eraseAs(o, o.connectionId, asUser(o.admin))).rejects.toMatchObject({ code: 'STEP_UP_REQUIRED' });
       await untouched();
-      // The admin with a fresh second factor erases: two threads, three messages, and the identity only this channel named.
-      expect(await eraseAs(o, o.connectionId, asMfa(o.admin))).toEqual({ threads: 2, messages: 3, identities: 1 });
+      // The admin with a fresh second factor erases: two threads, three messages, and both identities scoped to this channel's account (leaving the other channel's separate identity intact).
+      expect(await eraseAs(o, o.connectionId, asMfa(o.admin))).toEqual({ threads: 2, messages: 3, identities: 2 });
       expect(await threads(o, o.connectionId)).toEqual([]);
       // The same transaction disconnected the channel (its own command, its own audit row) and dropped its token.
       expect((await rows<{ status: string; status_reason: string }>('SELECT status, status_reason FROM ludy_kernel.channel_connection WHERE id = $1', [o.connectionId]))[0]).toEqual({ status: 'revoked', status_reason: 'disconnected' });

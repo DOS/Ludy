@@ -955,8 +955,8 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
 
     const batchPartialId = randomUUID();
     await rows(
-      "INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name, erased_at) VALUES ($1, $2, 'sandbox', 'u-batch-partial', 'Chưa băm', now() - interval '1 hour')",
-      [o.orgId, batchPartialId],
+      "INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, account_scope, external_user_id, display_name, erased_at) VALUES ($1, $2, 'sandbox', $3, 'u-batch-partial', 'Chưa băm', now() - interval '1 hour')",
+      [o.orgId, batchPartialId, o.accountId],
     );
 
     const k1Spoof = `erased:k1:${'a'.repeat(64)}`;
@@ -1096,8 +1096,8 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
     const returnedIdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, returnedConvId]))[0]?.identity_id as string;
     const priorReeraseIdentId = (
       await rows<{ id: string }>(
-        "INSERT INTO ludy_kernel.conversation_identity (org_id, provider, external_user_id, erased_at) VALUES ($1, 'sandbox', $2, now() + interval '2 minutes') RETURNING id",
-        [o.orgId, priorReeraseHash],
+        "INSERT INTO ludy_kernel.conversation_identity (org_id, provider, account_scope, external_user_id, erased_at) VALUES ($1, 'sandbox', $2, $3, now() + interval '2 minutes') RETURNING id",
+        [o.orgId, o.accountId, priorReeraseHash],
       )
     )[0]?.id as string;
     const reEraseRes = await rt.execute<{ threads: number; messages: number }>('kernel.conversation.erase_contact', { conversationId: returnedConvId, confirm: true }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
@@ -1114,8 +1114,8 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
     const newPlainIdentId = (await rows<{ identity_id: string }>('SELECT identity_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, newPlainConvId]))[0]?.identity_id as string;
     const oldK1IdentId = (
       await rows<{ id: string }>(
-        "INSERT INTO ludy_kernel.conversation_identity (org_id, provider, external_user_id, erased_at) VALUES ($1, 'sandbox', $2, now() + interval '1 minute') RETURNING id",
-        [o.orgId, bothHash],
+        "INSERT INTO ludy_kernel.conversation_identity (org_id, provider, account_scope, external_user_id, erased_at) VALUES ($1, 'sandbox', $2, $3, now() + interval '1 minute') RETURNING id",
+        [o.orgId, o.accountId, bothHash],
       )
     )[0]?.id as string;
     await rows("UPDATE ludy_kernel.conversation_identity SET erased_at = now() + interval '2 minutes' WHERE org_id = $1 AND id = $2", [
@@ -1178,8 +1178,9 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
     const subMsDate = new Date(subMsBaseSec);
     const subMsPrefix = subMsDate.toISOString().slice(0, 19);
     const plus16Prefix = new Date(subMsBaseSec + 16 * 3_600_000).toISOString().slice(0, 19);
-    await rows("INSERT INTO ludy_kernel.conversation_identity (org_id, provider, external_user_id, erased_at) VALUES ($1, 'sandbox', $2, $3::timestamptz)", [
+    await rows("INSERT INTO ludy_kernel.conversation_identity (org_id, provider, account_scope, external_user_id, erased_at) VALUES ($1, 'sandbox', $2, $3, $4::timestamptz)", [
       o.orgId,
+      o.accountId,
       subMsHash,
       `${subMsPrefix}.100100Z`,
     ]);
@@ -1213,8 +1214,9 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       await rows<{ external_message_id: string }>('SELECT external_message_id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2', [o.orgId, redelivConvId])
     )[0]?.external_message_id as string;
     const redelivHash = await orgHash('sandbox', 'u-redeliver-k1');
-    await rows("INSERT INTO ludy_kernel.conversation_identity (org_id, provider, external_user_id, erased_at) VALUES ($1, 'sandbox', $2, now() + interval '1 minute')", [
+    await rows("INSERT INTO ludy_kernel.conversation_identity (org_id, provider, account_scope, external_user_id, erased_at) VALUES ($1, 'sandbox', $2, $3, now() + interval '1 minute')", [
       o.orgId,
+      o.accountId,
       redelivHash,
     ]);
     const redelivRes = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
@@ -1290,8 +1292,9 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
     )[0]?.id as string;
     await rows('UPDATE ludy_kernel.conversation_identity SET party_id = $1 WHERE org_id = $2 AND id = $3', [pdPartyId, o.orgId, pdMsg?.author_identity_id]);
     const pdK1Hash = await orgHash('sandbox', 'u-pd-commenter');
-    await rows("INSERT INTO ludy_kernel.conversation_identity (org_id, provider, external_user_id, erased_at) VALUES ($1, 'sandbox', $2, now() - interval '1 hour')", [
+    await rows("INSERT INTO ludy_kernel.conversation_identity (org_id, provider, account_scope, external_user_id, erased_at) VALUES ($1, 'sandbox', $2, $3, now() - interval '1 hour')", [
       o.orgId,
+      o.accountId,
       pdK1Hash,
     ]);
     const pdFound = await rt.execute<{
