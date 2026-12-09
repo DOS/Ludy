@@ -195,6 +195,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_sign.bulk_send_recipient',
   // #7721 Step 0 -> #7731 (eSign Slice 20; Refs #3318): ludy_sign.clause_snippet graduated to active RLS checks.
   // #7358 Step 0 -> #7353 (eSign Slice 15a; Refs #3318): ludy_sign.envelope_folder, ludy_sign.envelope_star, and ludy_sign.folder graduated to active RLS checks.
+  // #7829 (eSign Wave 4 Slice 30, step 0; Refs #3318): multi-installment payment schedule rows per envelope; user or system context only, agent reads none. Lands before its table.
+  'ludy_sign.envelope_installment',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -415,6 +417,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_sign.envelope_comment', () => 'false'], // Signer-side clause Q&A thread comments (#6022 Slice 7c-2); user or system context only, agent reads none.
   ['ludy_sign.envelope_deposit', () => 'false'], // Envelope deposit bank snapshot (#4723); user or system context only, agent reads none.
   ['ludy_sign.envelope_folder', () => 'false'], // Envelope-to-folder assignment (#7358 / #7353 Slice 15a); user or system context only, agent reads none.
+  ['ludy_sign.envelope_installment', () => 'false'], // Multi-installment payment schedule row (#7829 Wave 4 Slice 30); user or system context only, agent reads none.
   ['ludy_sign.envelope_page_text', () => 'false'], // Per-page extracted PDF/DOCX text for Contract Vault FTS (#6023 Slice 7c-4); user or system context only, agent reads none.
   ['ludy_sign.envelope_star', () => 'false'], // Per-member starred envelope state (#7358 / #7353 Slice 15a); read in a user context only, agent reads none.
   ['ludy_sign.folder', () => 'false'], // Per-org eSign folder (#7358 / #7353 Slice 15a); user or system context only, agent reads none.
@@ -7476,6 +7479,28 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           envelope_id: envelope.id,
           folder_id: folder.id,
           assigned_by: o.owner,
+        },
+      };
+    },
+  },
+  // eSign Wave 4 Slice 30 (#7829, step 0): multi-installment payment schedule row bound to an envelope; user or system context only, agent reads none.
+  'ludy_sign.envelope_installment': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      return {
+        setup: [{ table: 'ludy_sign.envelope', values: envelope }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          envelope_id: envelope.id,
+          seq: 1,
+          label: 'Installment 1 - Deposit',
+          amount: '5000000.0000',
+          currency: 'VND',
+          memo_token: `TT-${randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()}`,
+          status: 'pending',
+          created_by: o.owner,
         },
       };
     },
