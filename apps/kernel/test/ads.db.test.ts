@@ -18,7 +18,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { decideApproval, kernelCommands, kernelQueries } from '@ludy/kernel';
 import { zTodayItems, type AdAccountView, type AdsSummary, type AdsSyncRunView, type TodayItem } from '@ludy/kernel-contract';
-import { CredentialVault, DomainError, mintContextToken, parseVaultKey, Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
+import { BlobNotFoundError, CredentialVault, DomainError, mintContextToken, parseVaultKey, Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { addDays, addMonths, adsCommands, adsQueries, completePlan, planHash, todayIn } from '@ludy/mod-ads';
 import { createAuthenticator } from '../src/auth.ts';
 import { acceptAdsDeletion, adsDeletionStatus, runAdsDeletions, signedRequestHash } from '../src/ads-deletion.ts';
@@ -2646,6 +2646,79 @@ suite('ads on PostgreSQL (#2217)', () => {
             expect(await run(w, launch.id)).toEqual({ steps: 0, ended: 'flight_over' });
             expect(await launchNow(launch.id)).toMatchObject({ state: 'failed', stop_reason: 'flight_over', commit_until: null });
             expect(w.received).toEqual(['campaign', 'ad_set']);
+          });
+
+          it('uploads a plan\'s media-library image or video via BlobStore, reconciles across variants, and blocks invalid/missing media (#2557)', async () => {
+            class LaunchBlobStore implements BlobStore {
+              readonly blobs = new Map<string, Uint8Array>();
+              async put(k: string, bytes: Uint8Array) {
+                this.blobs.set(k, bytes);
+                return `content:${sha256Hex(bytes)}`;
+              }
+              async get(k: string) {
+                const b = this.blobs.get(k);
+                if (!b) throw new BlobNotFoundError(k);
+                return b;
+              }
+              async delete(k: string) {
+                this.blobs.delete(k);
+              }
+            }
+            const store = new LaunchBlobStore();
+            const plantFile = async (filename: string, contentType: string, bytes: Uint8Array | null) => {
+              const id = randomUUID();
+              const sha = sha256Hex(bytes ?? new Uint8Array([1, 2, 3]));
+              const storageKey = `org/${orgId}/${sha}`;
+              const generation = bytes ? await store.put(storageKey, bytes) : `content:${sha}`;
+              await admin(async (c) => {
+                await c.query(
+                  `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, generation, filename, content_type, size_bytes, source, created_by)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'upload', $9)`,
+                  [orgId, id, sha, storageKey, generation, filename, contentType, bytes ? bytes.byteLength : 3, owner.userId],
+                );
+              });
+              return id;
+            };
+
+            // 1. Image file with two variants: uploaded once to the platform (reconciled by deterministic name), both creatives carry the same mediaHash.
+            const imageBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 10, 20, 30, 40]);
+            const imageFileId = await plantFile('ad-banner.jpg', 'image/jpeg', imageBytes);
+            const imgWriter = new Spy();
+            const imgLaunch = await queued('Quảng cáo kèm ảnh', { mediaFileId: imageFileId, variants: [variant(1), variant(2)] });
+            expect(await runAdsLaunch({ runtime: worker, broker: vault, writers: adLaunchWriters({ sandbox: imgWriter }), store }, { orgId, launchId: imgLaunch.launch.id })).toEqual({ steps: 6, ended: 'paused' });
+            expect(imgWriter.mediaUploads).toHaveLength(1);
+            expect(imgWriter.mediaUploads[0]?.kind).toBe('image');
+            const imgCreatives = [...imgWriter.objects.values()].filter((o) => o.level === 'creative');
+            expect(imgCreatives).toHaveLength(2);
+            expect(imgCreatives[0]?.mediaHash).toMatch(/^sbximg_[0-9a-f]{16}$/);
+            expect(imgCreatives[1]?.mediaHash).toBe(imgCreatives[0]?.mediaHash);
+
+            // 2. Video file: uploaded as video and attached via mediaVideoId.
+            const videoBytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
+            const videoFileId = await plantFile('promo.mp4', 'video/mp4', videoBytes);
+            const vidWriter = new Spy();
+            const vidLaunch = await queued('Quảng cáo kèm video', { mediaFileId: videoFileId });
+            expect(await runAdsLaunch({ runtime: worker, broker: vault, writers: adLaunchWriters({ sandbox: vidWriter }), store }, { orgId, launchId: vidLaunch.launch.id })).toEqual({ steps: 4, ended: 'paused' });
+            expect(vidWriter.mediaUploads).toHaveLength(1);
+            expect(vidWriter.mediaUploads[0]?.kind).toBe('video');
+            const vidCreative = [...vidWriter.objects.values()].find((o) => o.level === 'creative');
+            expect(vidCreative?.mediaVideoId).toMatch(/^\d+$/);
+
+            // 3. Unsupported MIME: blocked before calling createCreative.
+            const pdfFileId = await plantFile('brochure.pdf', 'application/pdf', new Uint8Array([0x25, 0x50, 0x44, 0x46]));
+            const pdfWriter = new Spy();
+            const pdfLaunch = await queued('Quảng cáo tệp PDF', { mediaFileId: pdfFileId });
+            expect(await runAdsLaunch({ runtime: worker, broker: vault, writers: adLaunchWriters({ sandbox: pdfWriter }), store }, { orgId, launchId: pdfLaunch.launch.id })).toEqual({ steps: 3, ended: 'MEDIA_UNSUPPORTED_MIME' });
+            expect(pdfWriter.creatives).toHaveLength(0);
+            expect(await launchNow(pdfLaunch.launch.id)).toMatchObject({ state: 'needs_attention', stop_reason: 'media_unsupported_mime' });
+
+            // 4. Missing blob in store: blocked cleanly with media_not_found before calling createCreative.
+            const missingFileId = await plantFile('missing.png', 'image/png', null);
+            const missingWriter = new Spy();
+            const missingLaunch = await queued('Quảng cáo thiếu tệp', { mediaFileId: missingFileId });
+            expect(await runAdsLaunch({ runtime: worker, broker: vault, writers: adLaunchWriters({ sandbox: missingWriter }), store }, { orgId, launchId: missingLaunch.launch.id })).toEqual({ steps: 3, ended: 'MEDIA_NOT_FOUND' });
+            expect(missingWriter.creatives).toHaveLength(0);
+            expect(await launchNow(missingLaunch.launch.id)).toMatchObject({ state: 'needs_attention', stop_reason: 'media_not_found' });
           });
 
           describe('stopping a launch and pausing what it made (W2-4a)', () => {
