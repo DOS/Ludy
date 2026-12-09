@@ -3141,6 +3141,13 @@ export function createRpcHandler(
         erase: os.hr.contractors.erase.handler(hrCommand('hr.contractor.erase')),
         commitmentSave: os.hr.contractors.commitmentSave.handler(hrCommand('hr.contractor.commitment.save')),
         commitmentRevoke: os.hr.contractors.commitmentRevoke.handler(hrCommand('hr.contractor.commitment.revoke')),
+        payoutList: os.hr.contractors.payoutList.handler(hrQuery('hr.contractor.payout.list')),
+        payoutCreate: os.hr.contractors.payoutCreate.handler(hrCommand('hr.contractor.payout.create')),
+        payoutApprove: os.hr.contractors.payoutApprove.handler(hrCommand('hr.contractor.payout.approve')),
+        payoutMarkPaid: os.hr.contractors.payoutMarkPaid.handler(hrCommand('hr.contractor.payout.mark_paid')),
+        payoutVoid: os.hr.contractors.payoutVoid.handler(hrCommand('hr.contractor.payout.void')),
+        payoutVietqr: os.hr.contractors.payoutVietqr.handler(hrQuery('hr.contractor.vietqr.get')),
+        postingSubmit: os.hr.contractors.postingSubmit.handler(hrCommand('hr.contractor.posting.submit')),
       },
     },
     notes: {
