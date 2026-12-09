@@ -22,6 +22,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
@@ -40,7 +41,7 @@ import {
   HrAnnualOvertimeCapPanel,
   HrHolidayCalendarPanel,
 } from '../components/hr-stage11a-holiday-ot-panels.tsx';
-import { DataTable, ErrorText, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, ErrorText, LoadError, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { encodeQrMatrix, qrSvgPath } from '../lib/qr-svg.ts';
@@ -550,11 +551,12 @@ export function HrAttendancePage() {
   const anomalies = data?.anomalies ?? [];
 
   return (
-    <div className="space-y-6">
+    <PageCanvas>
       <div className="print:hidden">
         <PageHeader
           title={t('title')}
           subtitle={t('subtitle')}
+          info={t('subtitleInfo')}
           actions={
             <div className="flex flex-wrap items-center gap-3">
               {entities.length > 1 && (
@@ -605,11 +607,10 @@ export function HrAttendancePage() {
                   data-testid="hr-attendance-month"
                 />
               </div>
-              <label className={`inline-flex items-center gap-2 text-sm cursor-pointer ${PHONE_TARGET}`}>
-                <input
-                  type="checkbox"
+              <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm">
+                <Checkbox
                   checked={anomaliesOnly}
-                  onChange={(e) => setAnomaliesOnly(e.target.checked)}
+                  onCheckedChange={(checked) => setAnomaliesOnly(Boolean(checked))}
                   data-testid="hr-attendance-anomalies-only"
                 />
                 <span>{t('anomaliesOnly')}</span>
@@ -984,11 +985,10 @@ export function HrAttendancePage() {
               </Button>
             </div>
 
-            <label className={`inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer ${PHONE_TARGET}`}>
-              <input
-                type="checkbox"
+            <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+              <Checkbox
                 checked={allowIncomplete}
-                onChange={(e) => setAllowIncomplete(e.target.checked)}
+                onCheckedChange={(checked) => setAllowIncomplete(Boolean(checked))}
                 data-testid="hr-attendance-allow-incomplete"
               />
               <span>{t('rollupAllowIncomplete')}</span>
@@ -1389,6 +1389,6 @@ export function HrAttendancePage() {
       </Card>
         </div>
       )}
-    </div>
+    </PageCanvas>
   );
 }

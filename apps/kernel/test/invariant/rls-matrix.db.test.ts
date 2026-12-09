@@ -167,6 +167,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_finance.stock_period_layer',
   // #7041 (Inter-warehouse transfers, Build 14c; Refs #2525): ludy_finance.stock_transfer and ludy_finance.stock_transfer_line graduated to active RLS checks in Step 1.
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
+  // Stage 17 HR (#7793, #7795, Step 0): zero-login public pre-boarding invite with hashed capability token and SubjectVault-sealed PII.
+  'ludy_hr.preboarding_invite',
   // Stage 16 HR (#7405, #7406): contractor, contractor_commitment, and contractor_payout are graduated to active RLS checks.
   // Stage 15 HR (#7123, #7126): chat_channel, chat_channel_target, chat_delivery, and member_chat_link are graduated to active RLS checks.
   // Stage 13 HR (#6740, #6741, #6742): all three Stage 13 features (BHXH C12 reconcile #6741, PIT finalization #6742, and 3-step SME performance appraisal #6740) are graduated to active RLS checks.
@@ -294,6 +296,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.payslip_receipt', () => 'false'], // HR, as above.
   ['ludy_hr.pit_finalization_item', () => 'false'], // HR (#6742): closed to agent and sealed contexts (closed by member_vy_sealed_closed); owner/admin and linked self-employee PIT finalization runs only in a user context.
   ['ludy_hr.policy_acknowledgement', () => 'false'], // HR, as above.
+  ['ludy_hr.preboarding_invite', () => 'false'], // HR Stage 17 (#7793, #7795): closed to agent and sealed contexts (mcp_sealed_closed, member_vy_sealed_closed); owner/admin pre-boarding invite management runs only in a user context.
   ['ludy_hr.probation_review', () => 'false'], // HR, as above.
   ['ludy_hr.pulse_survey', () => 'false'], // HR, as above.
   ['ludy_hr.record_minutes', () => 'false'], // HR, as above (#5914, ADR-0063).
@@ -534,6 +537,7 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.payslip_receipt', 'false'],
   ['ludy_hr.pit_finalization_item', 'false'],
   ['ludy_hr.policy_acknowledgement', 'false'],
+  ['ludy_hr.preboarding_invite', 'false'],
   ['ludy_hr.probation_review', 'false'],
   ['ludy_hr.pulse_survey', 'false'],
   ['ludy_hr.record_minutes', 'false'],
@@ -4654,6 +4658,20 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // #7793 / #7795 (Stage 17B, Step 0): zero-login public pre-boarding invite storing SHA-256 token_hash and SubjectVault-sealed PII
+  // (owners and admins in a user context; closed to system, mcp_*, member_vy, and agent contexts). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.preboarding_invite': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        token_hash: hex64(),
+        status: 'pending',
+        expires_at: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+      },
+    }),
   },
   // #4448: end-of-probation evaluation with Projects evidence snapshot (owners and admins only, AUTHOR_ONLY).
   'ludy_hr.probation_review': {

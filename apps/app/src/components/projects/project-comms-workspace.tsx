@@ -717,7 +717,7 @@ export function ProjectCommsWorkspace({
                 <span className="truncate">{t('comms.allChannels')}</span>
               </span>
               {unreadTotal > 0 && (
-                <Badge variant="secondary" className="h-4.5 px-1.5 text-[11px] tabular-nums" data-testid="comms-all-unread-badge">
+                <Badge variant="secondary" className="h-4.5 px-1.5 text-xs tabular-nums" data-testid="comms-all-unread-badge">
                   {String(unreadTotal)}
                 </Badge>
               )}
@@ -743,7 +743,7 @@ export function ProjectCommsWorkspace({
                 <div className="font-medium text-foreground">
                   #{PROJECT_COMMS_DEFAULT_CHANNEL_SLUG} · {PROJECT_COMMS_DEFAULT_CHANNEL_NAME}
                 </div>
-                <p className="mt-0.5 text-[11px] text-muted-foreground">{t('comms.defaultChannelAutoHint')}</p>
+                <p className="mt-0.5 text-xs text-muted-foreground">{t('comms.defaultChannelAutoHint')}</p>
               </div>
             ) : (
               channels.map((ch) => {
@@ -773,13 +773,13 @@ export function ProjectCommsWorkspace({
                       {ch.unreadCount > 0 ? (
                         <Badge
                           variant="brand"
-                          className="h-4.5 px-1.5 text-[11px] tabular-nums"
+                          className="h-4.5 px-1.5 text-xs tabular-nums"
                           data-testid={`comms-channel-unread-${ch.id}`}
                         >
                           {String(ch.unreadCount)}
                         </Badge>
                       ) : ch.threadCount > 0 ? (
-                        <span className="text-[11px] text-muted-foreground tabular-nums">{ch.threadCount}</span>
+                        <span className="text-xs text-muted-foreground tabular-nums">{ch.threadCount}</span>
                       ) : null}
                     </button>
                     {effectiveCanWrite && (
@@ -960,26 +960,26 @@ export function ProjectCommsWorkspace({
                             </span>
                           </span>
                           {thread.unreadCount > 0 && !thread.muted && (
-                            <Badge variant="brand" className="h-4.5 shrink-0 px-1.5 text-[11px] tabular-nums">
+                            <Badge variant="brand" className="h-4.5 shrink-0 px-1.5 text-xs tabular-nums">
                               {String(thread.unreadCount)}
                             </Badge>
                           )}
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                           <span>#{thread.channelSlug}</span>
                           {thread.pinned && (
-                            <Badge variant="outline" className="h-4 px-1 text-[10px]">
+                            <Badge variant="outline" className="h-4 px-1 text-xs">
                               {t('comms.pinnedBadge')}
                             </Badge>
                           )}
                           {thread.status === 'resolved' && (
-                            <Badge variant="secondary" className="h-4 px-1 text-[10px]">
+                            <Badge variant="secondary" className="h-4 px-1 text-xs">
                               {t('comms.resolvedBadge')}
                             </Badge>
                           )}
                           {thread.muted && (
-                            <Badge variant="outline" className="h-4 px-1 text-[10px]">
+                            <Badge variant="outline" className="h-4 px-1 text-xs">
                               {t('comms.mutedBadge')}
                             </Badge>
                           )}
@@ -994,7 +994,7 @@ export function ProjectCommsWorkspace({
                         </div>
 
                         {thread.linkedTaskId && (
-                          <div className="flex items-center gap-1 text-[11px] text-primary">
+                          <div className="flex items-center gap-1 text-xs text-primary">
                             <ProjectIcon name="checklist" className="size-3 shrink-0" />
                             <span className="truncate">{linkedTask?.title ?? t('comms.linkedTaskFallback')}</span>
                           </div>
@@ -1275,7 +1275,7 @@ export function ProjectCommsWorkspace({
                                     data-testid={`comms-digest-task-title-${idx}`}
                                     className="min-w-44 flex-1 text-sm"
                                   />
-                                  <Badge variant="outline" className="shrink-0 text-[11px]">
+                                  <Badge variant="outline" className="shrink-0 text-xs">
                                     {t(`comms.digestPriority.${item.priority}`)}
                                   </Badge>
                                   {createdTaskId ? (
@@ -2137,11 +2137,11 @@ export function ProjectTaskLinkedThreadsSection({
               >
                 <span className="min-w-0 flex-1 space-y-0.5">
                   <span className="block truncate font-medium text-foreground">{thread.title}</span>
-                  <span className="block text-[11px] text-muted-foreground">#{thread.channelSlug}</span>
+                  <span className="block text-xs text-muted-foreground">#{thread.channelSlug}</span>
                 </span>
                 <span className="flex shrink-0 items-center gap-1.5">
                   {thread.unreadCount > 0 && !thread.muted && (
-                    <Badge variant="brand" className="h-4.5 px-1.5 text-[11px] tabular-nums">
+                    <Badge variant="brand" className="h-4.5 px-1.5 text-xs tabular-nums">
                       {String(thread.unreadCount)}
                     </Badge>
                   )}

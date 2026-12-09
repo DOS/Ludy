@@ -38,27 +38,41 @@ function SheetContent({
   className,
   children,
   closeLabel,
+  side = "right",
+  showCloseButton = true,
   ...props
-}: DialogPrimitive.Popup.Props & { closeLabel: string }) {
+}: DialogPrimitive.Popup.Props & {
+  closeLabel: string
+  side?: "left" | "right"
+  showCloseButton?: boolean
+}) {
+  const sideClasses =
+    side === "left"
+      ? "inset-y-0 left-0 motion-safe:data-open:slide-in-from-left-8 motion-safe:data-closed:slide-out-to-left-8"
+      : "inset-y-0 right-0 motion-safe:data-open:slide-in-from-right-8 motion-safe:data-closed:slide-out-to-right-8"
   return (
     <DialogPrimitive.Portal data-slot="sheet-portal">
       <SheetOverlay />
       <DialogPrimitive.Popup
         data-slot="sheet-content"
+        data-side={side}
         className={cn(
-          "fixed inset-y-0 right-0 z-50 flex h-dvh w-full flex-col bg-popover text-sm text-popover-foreground ring-1 ring-foreground/10 duration-150 outline-none sm:max-w-md motion-safe:data-open:animate-in motion-safe:data-open:fade-in-0 motion-safe:data-open:slide-in-from-right-8 motion-safe:data-closed:animate-out motion-safe:data-closed:fade-out-0 motion-safe:data-closed:slide-out-to-right-8",
+          "fixed z-50 flex h-dvh w-full flex-col bg-popover text-sm text-popover-foreground ring-1 ring-foreground/10 duration-150 outline-none sm:max-w-md motion-safe:data-open:animate-in motion-safe:data-open:fade-in-0 motion-safe:data-closed:animate-out motion-safe:data-closed:fade-out-0",
+          sideClasses,
           className
         )}
         {...props}
       >
         {children}
-        <DialogPrimitive.Close
-          data-slot="sheet-close"
-          aria-label={closeLabel}
-          render={<Button variant="ghost" size="icon-sm" className="absolute top-3 right-3" />}
-        >
-          <XIcon aria-hidden="true" />
-        </DialogPrimitive.Close>
+        {showCloseButton && (
+          <DialogPrimitive.Close
+            data-slot="sheet-close"
+            aria-label={closeLabel}
+            render={<Button variant="ghost" size="icon-sm" className="absolute top-3 right-3" />}
+          >
+            <XIcon aria-hidden="true" />
+          </DialogPrimitive.Close>
+        )}
       </DialogPrimitive.Popup>
     </DialogPrimitive.Portal>
   )

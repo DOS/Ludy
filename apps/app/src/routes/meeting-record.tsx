@@ -12,6 +12,7 @@ import { useTranslations } from 'use-intl';
 import { MEETING_SUMMARY_TEMPLATES, NOTES_BODY_MAX, type LiveConsentMethod, type MeetingLanguage, type BuiltInSummaryTemplate, type MeetingVisibility } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -26,7 +27,7 @@ import { ImportAutoClaim } from '../components/meeting-import-claim.tsx';
 import { editNotes, notesSaveInput, withinNotesLimit, type NotesDraft } from '../components/meeting-notes.tsx';
 import { MeetingSeries } from '../components/meeting-series.tsx';
 import { RecordingNotice } from '../components/recording-notice.tsx';
-import { ErrorText, PageHeader } from '../components/ui.tsx';
+import { ErrorText, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -566,10 +567,11 @@ export function MeetingRecordPage() {
   const startDisabled = blocker !== null || unsupported || phase !== 'idle';
 
   return (
-    <div className="space-y-6">
+    <PageCanvas>
       <PageHeader
         title={t('record.title')}
         subtitle={t('record.subtitle')}
+        info={t('record.subtitleInfo')}
         actions={
           <Link to="/o/$slug/meetings" params={{ slug }} className={`text-sm text-muted-foreground hover:text-foreground ${PHONE_TARGET}`}>
             {t('detail.back')}
@@ -720,7 +722,12 @@ export function MeetingRecordPage() {
             <Button onClick={() => void start()} disabled={startDisabled} aria-describedby="record-hint">
               {t('record.start')}
             </Button>
-            <p id="record-hint" className="text-xs text-muted-foreground">{t('record.hint')}</p>
+            <div className="flex items-center gap-1">
+              <p id="record-hint" className="text-xs text-muted-foreground">{t('record.hint')}</p>
+              <InfoPopover label={t('record.title')} side="top" align="start">
+                {t('record.hintInfo')}
+              </InfoPopover>
+            </div>
           </CardContent>
         </Card>
       )}
@@ -730,6 +737,6 @@ export function MeetingRecordPage() {
           <RecordPrepContext slug={slug} meetingId={activeMeetingId} prefill={prefill} />
         </div>
       )}
-    </div>
+    </PageCanvas>
   );
 }

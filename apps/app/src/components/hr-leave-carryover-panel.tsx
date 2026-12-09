@@ -17,6 +17,7 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -316,11 +317,10 @@ export function HrLeaveCarryoverPanel({ legalEntityId }: { legalEntityId?: strin
               ))}
             </NativeSelect>
           </div>
-          <label className={`inline-flex items-center gap-2 text-xs text-muted-foreground ${PHONE_TARGET}`}>
-            <input
-              type="checkbox"
+          <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+            <Checkbox
               checked={settleRemainingCarried}
-              onChange={(e) => setSettleRemainingCarried(e.target.checked)}
+              onCheckedChange={(checked) => setSettleRemainingCarried(Boolean(checked))}
               data-testid="hr-carryover-settle-remaining"
             />
             <span>{t('settleRemainingLabel')}</span>

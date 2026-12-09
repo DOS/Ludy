@@ -18,7 +18,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { HrBhxhC12ReconcilePanel } from '../components/hr-bhxh-c12-panel.tsx';
 import { HrPitFinalizationPanel } from '../components/hr-pit-finalization-panel.tsx';
-import { DataTable, ErrorText, Notice, PageHeader } from '../components/ui.tsx';
+import { DataTable, ErrorText, Notice, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, clientForOrg, errorMessage, getCurrentOrg, isStepUpRequired } from '../lib/api.ts';
 
@@ -269,9 +269,9 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
       ? actionNotice.message
       : null;
   return (
-    <>
+    <PageCanvas>
       <div className="print:hidden">
-        <PageHeader title={t('title')} subtitle={t('subtitle')} />
+        <PageHeader title={t('title')} subtitle={t('subtitle')} info={t('subtitleInfo')} />
       </div>
       <Card className="mb-6 block p-4 print:hidden" aria-label={t('kind')}>
         <div className="flex flex-wrap items-end gap-3">
@@ -514,7 +514,7 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
       )}
       <HrBhxhC12ReconcilePanel key={orgSlug} orgSlug={orgSlug} />
       <HrPitFinalizationPanel orgSlug={orgSlug} {...(Number(year) ? { initialYear: Number(year) } : {})} />
-    </>
+    </PageCanvas>
   );
 }
 

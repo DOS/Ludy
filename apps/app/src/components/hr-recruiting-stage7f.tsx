@@ -28,6 +28,7 @@ import { Alert } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -537,11 +538,9 @@ export function InterviewScorecardsPanel({
             </div>
 
             <label className="flex min-h-11 cursor-pointer items-center gap-2 text-muted-foreground">
-              <input
-                type="checkbox"
-                className="size-4 accent-primary"
+              <Checkbox
                 checked={includeNotesForLy}
-                onChange={(ev) => setIncludeNotesForLy(ev.target.checked)}
+                onCheckedChange={(checked) => setIncludeNotesForLy(Boolean(checked))}
               />
               <span>{t('lyIncludeNotes')}</span>
             </label>

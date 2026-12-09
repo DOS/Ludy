@@ -14,6 +14,7 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -26,7 +27,6 @@ import { PHONE_TARGET } from '../lib/touch-target.ts';
 const ONCE = { refetchOnWindowFocus: false, refetchOnReconnect: false, retry: false } as const;
 const PHONE_SELECT_TARGET = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
 const PHONE_INPUT_TARGET = 'max-md:min-h-11';
-const PHONE_CHECKBOX_TARGET = 'h-5 w-5 max-md:h-6 max-md:w-6 cursor-pointer';
 
 const KNOWN_ITEM_STATUSES = [
   'pending',
@@ -368,13 +368,11 @@ export function HrApprovalHubPanel({
                 <TableRow key={key} data-testid={`hr-hub-row-${item.kind}-${item.id}`}>
                   <TableCell data-label={t('colSelect')}>
                     <label className={`inline-flex items-center justify-center max-md:min-w-11 ${PHONE_TARGET}`}>
-                      <input
-                        type="checkbox"
-                        className={PHONE_CHECKBOX_TARGET}
+                      <Checkbox
                         checked={checked}
                         disabled={!item.isBatchEligible}
                         aria-label={t('selectRowAria', { name: item.employeeName })}
-                        onChange={() => toggleItem(item)}
+                        onCheckedChange={() => toggleItem(item)}
                         data-testid={`hr-hub-check-${item.id}`}
                       />
                     </label>

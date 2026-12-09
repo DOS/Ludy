@@ -149,7 +149,7 @@ export function ProjectDependenciesPanel({
                     >
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <p className="truncate font-medium text-foreground">{edge.blocker.title}</p>
-                        <Badge variant={open ? 'warning' : 'success'} className="h-5 px-1.5 text-[11px]">
+                        <Badge variant={open ? 'warning' : 'success'} className="h-5 px-1.5 text-xs">
                           {t(open ? 'openBadge' : 'resolvedBadge')}
                         </Badge>
                       </div>
@@ -190,7 +190,7 @@ export function ProjectDependenciesPanel({
                     >
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <p className="truncate font-medium text-foreground">{edge.blocked.title}</p>
-                        <Badge variant={open ? 'secondary' : 'success'} className="h-5 px-1.5 text-[11px]">
+                        <Badge variant={open ? 'secondary' : 'success'} className="h-5 px-1.5 text-xs">
                           {t(open ? 'openBadge' : 'resolvedBadge')}
                         </Badge>
                       </div>

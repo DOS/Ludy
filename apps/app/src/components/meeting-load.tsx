@@ -10,6 +10,7 @@ import { LOAD_SERIES_MIN_MEETINGS, LOAD_SERIES_WEEKS, LOAD_WEEKS_BACK_MAX, type 
 import { Badge } from '@ludy/ui/components/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { ErrorText } from './ui.tsx';
 import { memberLabel } from './meeting-results.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
@@ -83,43 +84,44 @@ export function MeetingLoad({ slug }: { slug: string }) {
               {t('noMembers')}
             </p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm" data-testid="load-members">
-                <thead>
-                  <tr className="text-left text-xs text-muted-foreground">
-                    <th scope="col" className="py-1 pr-3 font-medium">
-                      {t('member')}
-                    </th>
-                    <th scope="col" className="py-1 pr-3 text-right font-medium">
-                      {t('meetings')}
-                    </th>
-                    <th scope="col" className="py-1 text-right font-medium">
-                      {t('time')}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.members.map((m) => (
-                    <tr key={m.userId} className="border-t" data-testid="load-member-row">
-                      <th scope="row" className="py-1 pr-3 text-left font-normal">
-                        {memberLabel(members, m.userId, t('someone'))}
-                      </th>
-                      <td className="py-1 pr-3 text-right tabular-nums">{m.meetings}</td>
-                      <td className="py-1 text-right tabular-nums">{duration(m.minutes)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-                <tfoot>
-                  <tr className="border-t font-medium" data-testid="load-total">
-                    <th scope="row" className="py-1 pr-3 text-left font-medium">
-                      {t('total')}
-                    </th>
-                    <td className="py-1 pr-3 text-right tabular-nums">{data.meetings}</td>
-                    <td className="py-1 text-right tabular-nums">{duration(data.personMinutes)}</td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
+            <Table
+              data-testid="load-members"
+              container={{ tabIndex: 0, role: 'region', 'aria-label': t('week'), className: 'focus-visible:outline-2 focus-visible:outline-ring' }}
+            >
+              <TableHeader>
+                <TableRow className="text-muted-foreground">
+                  <TableHead scope="col" className="py-1 pr-3 pl-0">
+                    {t('member')}
+                  </TableHead>
+                  <TableHead scope="col" className="py-1 pr-3 text-right">
+                    {t('meetings')}
+                  </TableHead>
+                  <TableHead scope="col" className="py-1 pr-0 text-right">
+                    {t('time')}
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {data.members.map((m) => (
+                  <TableRow key={m.userId} data-testid="load-member-row">
+                    <TableHead scope="row" className="h-auto py-1.5 pr-3 pl-0 font-normal">
+                      {memberLabel(members, m.userId, t('someone'))}
+                    </TableHead>
+                    <TableCell className="py-1.5 pr-3 text-right tabular-nums">{m.meetings}</TableCell>
+                    <TableCell className="py-1.5 pr-0 text-right tabular-nums">{duration(m.minutes)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+              <TableFooter>
+                <TableRow data-testid="load-total">
+                  <TableHead scope="row" className="h-auto py-1.5 pr-3 pl-0 font-medium">
+                    {t('total')}
+                  </TableHead>
+                  <TableCell className="py-1.5 pr-3 text-right tabular-nums">{data.meetings}</TableCell>
+                  <TableCell className="py-1.5 pr-0 text-right tabular-nums">{duration(data.personMinutes)}</TableCell>
+                </TableRow>
+              </TableFooter>
+            </Table>
           )}
           <p className="text-xs text-muted-foreground">{t('basis')}</p>
         </section>

@@ -34,7 +34,7 @@ import { BankSupplierLine } from '../components/bank-supplier-line.tsx';
 import { SkippedStatementRowsAlert } from '../components/skipped-statement-rows-alert.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DateInput } from '../components/date-input.tsx';
-import { CardSkeleton, DataTable, Empty, ErrorText, LoadError, Notice, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
+import { CardSkeleton, DataTable, Empty, ErrorText, LoadError, Notice, PageCanvas, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
@@ -531,10 +531,11 @@ export function BankPage() {
   } | null>(null);
 
   return (
-    <>
+    <PageCanvas>
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
+        info={t('subtitleInfo')}
         actions={
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
             <Link to="/o/$slug/bank/matched" params={{ slug }} className="text-link hover:underline">
@@ -736,6 +737,6 @@ export function BankPage() {
           ) : null}
         </>
       )}
-    </>
+    </PageCanvas>
   );
 }

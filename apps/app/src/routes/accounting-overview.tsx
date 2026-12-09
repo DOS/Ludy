@@ -11,6 +11,9 @@ import { OVERVIEW_RANGES, type FinanceOverview, type OverviewComparison, type Ov
 import { buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { StatStrip } from '@ludy/ui/components/stat-card';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
 import { AskBooksPanel } from '../components/ask-books-card.tsx';
 import { CashForecastCard } from '../components/cash-forecast-card.tsx';
@@ -24,7 +27,7 @@ import { QuarterSummaryCard } from './quarter-summary-card.tsx';
 import { CitEstimateCard } from './cit-estimate-card.tsx';
 import { ReceivableReviewCard } from './receivable-review-card.tsx';
 import { StaffAdvancesCard } from './staff-advances-card.tsx';
-import { CardSkeleton, Empty, ErrorText, PageHeader } from '../components/ui.tsx';
+import { CardSkeleton, Empty, ErrorText, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
@@ -135,27 +138,29 @@ function ResultsChart({ months }: { months: FinanceOverview['months'] }) {
                 </div>
               ))}
             </div>
-            <table className="sr-only">
-              <caption>{t('results.title')}</caption>
-              <thead>
-                <tr>
-                  <th scope="col">{t('results.monthHead')}</th>
-                  <th scope="col">{t('results.revenue')}</th>
-                  <th scope="col">{t('results.costs')}</th>
-                  <th scope="col">{t('results.profit')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {months.map((m) => (
-                  <tr key={m.month}>
-                    <th scope="row">{t('results.month', { month: String(monthNumber(m.month)) })}</th>
-                    <td>{f.money(m.revenue)}</td>
-                    <td>{f.money(m.costs)}</td>
-                    <td>{f.money(m.profit)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="sr-only">
+              <Table container={{ className: 'overflow-visible' }}>
+                <caption>{t('results.title')}</caption>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead scope="col">{t('results.monthHead')}</TableHead>
+                    <TableHead scope="col">{t('results.revenue')}</TableHead>
+                    <TableHead scope="col">{t('results.costs')}</TableHead>
+                    <TableHead scope="col">{t('results.profit')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {months.map((m) => (
+                    <TableRow key={m.month}>
+                      <TableHead scope="row">{t('results.month', { month: String(monthNumber(m.month)) })}</TableHead>
+                      <TableCell>{f.money(m.revenue)}</TableCell>
+                      <TableCell>{f.money(m.costs)}</TableCell>
+                      <TableCell>{f.money(m.profit)}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
           </>
         ) : (
           <p className="text-sm text-muted-foreground">{t('results.none')}</p>
@@ -223,13 +228,11 @@ export function OverviewCards({ data, slug }: { data: FinanceOverview; slug: str
   if (data.empty) return null;
   return (
     <>
-      <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <StatStrip columns={4}>
         {OVERVIEW_CARDS.map((card) => (
-          <li key={card}>
-            <FigureCard card={card} figure={data[card]} slug={slug} comparison={data.comparison} />
-          </li>
+          <FigureCard key={card} card={card} figure={data[card]} slug={slug} comparison={data.comparison} />
         ))}
-      </ul>
+      </StatStrip>
       {data.unmapped > 0 && <p className="mt-3 text-xs text-warning">{t('unmapped', { count: data.unmapped })}</p>}
       {data.mixedCharts === true && (
         <p className="mt-3 text-xs text-warning" role="status" data-testid="overview-mixed-charts">
@@ -253,10 +256,11 @@ export function AccountingOverviewPage() {
   const data = overview.data;
 
   return (
-    <div>
+    <PageCanvas>
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
+        info={t('subtitleInfo')}
         actions={
           <label className="flex items-center gap-2 text-xs text-subtle-foreground">
             <span className="whitespace-nowrap">{t('range.label')}</span>
@@ -279,11 +283,11 @@ export function AccountingOverviewPage() {
         </ErrorText>
       )}
       {!data && !overview.isError && (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" aria-busy="true">
+        <StatStrip columns={4} aria-busy="true">
           {OVERVIEW_CARDS.map((card) => (
             <CardSkeleton key={card} />
           ))}
-        </div>
+        </StatStrip>
       )}
       {data && (
         <>
@@ -295,18 +299,31 @@ export function AccountingOverviewPage() {
               <FirstSteps slug={slug} />
             </div>
           ) : (
-            <>
-              <Explanation input={input} ready={entity.ready} version={overview.dataUpdatedAt} />
-              <AskBooksPanel slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
-              <CashForecastCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
-              <ResultsChart months={data.months} />
-              <ExpenseMix expenses={data.expenses} />
-              <MonthCloseCard slug={slug} />
-              <YearEndCard slug={slug} />
+            <Tabs defaultValue="overview" className="mt-2">
+              <div className="-mb-1 overflow-x-auto pb-1">
+                <TabsList variant="line" className="w-max min-w-full justify-start border-b border-border">
+                  <TabsTrigger value="overview" className="flex-none px-3">
+                    {t('tabs.overview')}
+                  </TabsTrigger>
+                  <TabsTrigger value="books" className="flex-none px-3">
+                    {t('tabs.books')}
+                  </TabsTrigger>
+                </TabsList>
+              </div>
+              <TabsContent value="overview" className="pt-2">
+                <Explanation input={input} ready={entity.ready} version={overview.dataUpdatedAt} />
+                <AskBooksPanel slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
+                <CashForecastCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
+                <ResultsChart months={data.months} />
+                <ExpenseMix expenses={data.expenses} />
+                <ExpenseVarianceCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
+                <UnusualEntriesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
+              </TabsContent>
+              <TabsContent value="books" className="pt-2">
+                <MonthCloseCard slug={slug} />
+                <YearEndCard slug={slug} />
               {/* A household keeps no foreign-currency balances to revalue (#6896); a company's worksheet follows the year end. */}
               {chosenKind !== 'household' && <FxRevaluationCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
-              <ExpenseVarianceCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
-              <UnusualEntriesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
               <QuarterSummaryCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
               {/* A household pays no CIT (#6710); a company's estimate worksheet follows the quarter. */}
               {chosenKind !== 'household' && <CitEstimateCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
@@ -314,10 +331,11 @@ export function AccountingOverviewPage() {
               {chosenKind !== 'household' && <ReceivableReviewCard legalEntityId={entity.legalEntityId} ready={entity.ready} />}
               {/* The staff advances (account 141) still open per person (#6916); a household has none. */}
               {chosenKind !== 'household' && <StaffAdvancesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
-            </>
+              </TabsContent>
+            </Tabs>
           )}
         </>
       )}
-    </div>
+    </PageCanvas>
   );
 }

@@ -26,6 +26,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { HrContractSignHandoff } from './hr-contract-sign-handoff.tsx';
 import { signEnvelopePollMs } from './quote-sign-handoff.tsx';
@@ -762,89 +763,87 @@ export function HrAssetsLedgerPanel({
           {t('empty')}
         </p>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[680px] border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b text-subtle-foreground">
-                <th scope="col" className="py-2 pr-3 font-medium">{t('colEmployee')}</th>
-                <th scope="col" className="py-2 pr-3 font-medium">{ta('colCode')}</th>
-                <th scope="col" className="py-2 pr-3 font-medium">{ta('colAsset')}</th>
-                <th scope="col" className="py-2 pr-3 font-medium">{t('colDates')}</th>
-                <th scope="col" className="py-2 pr-3 font-medium">{t('colAcknowledgement')}</th>
-                <th scope="col" className="py-2 pr-3 font-medium">{ta('colStatus')}</th>
-                <th scope="col" className="py-2 text-right font-medium">{t('colOpen')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <tr key={row.id} className="border-b last:border-b-0" data-testid="hr-assets-ledger-row">
-                  <td className="py-2 pr-3">
-                    <div className="font-medium text-foreground">{row.employeeName}</div>
-                    {row.departmentName && <div className="text-subtle-foreground">{row.departmentName}</div>}
-                  </td>
-                  <td className="py-2 pr-3 font-medium text-foreground">{row.assetCode}</td>
-                  <td className="py-2 pr-3">
-                    <div className="font-medium text-foreground">{row.assetName}</div>
-                    {row.serialNumber && <div className="text-subtle-foreground">SN: {row.serialNumber}</div>}
-                    {row.conditionOnIssue && (
-                      <div className="text-subtle-foreground">
-                        {ta('conditionIssueInline', { value: row.conditionOnIssue })}
-                      </div>
-                    )}
-                    {row.onboardingSubmissionId && (
-                      <Badge variant="outline" className="mt-1">
-                        {ta('onboardingLinkedBadge')}
-                      </Badge>
-                    )}
-                  </td>
-                  <td className="py-2 pr-3 text-subtle-foreground tabular-nums">
-                    <div>{f.date(row.handedOverOn)}</div>
-                    {row.returnDueOn && (
-                      <div className={row.overdue ? 'font-medium text-destructive' : undefined}>
-                        {ta('returnDueInline', { date: f.date(row.returnDueOn) })}
-                      </div>
-                    )}
-                    {row.warrantyExpiresOn && (
-                      <div>{ta('warrantyInline', { date: f.date(row.warrantyExpiresOn) })}</div>
-                    )}
-                  </td>
-                  <td className="py-2 pr-3">
-                    {row.acknowledgedByEmployeeAt ? (
-                      <div className="space-y-0.5">
-                        <Badge variant="success">{ta('ackDoneBadge')}</Badge>
-                        {row.acknowledgedNote && (
-                          <div className="text-subtle-foreground">{row.acknowledgedNote}</div>
-                        )}
-                      </div>
-                    ) : (
-                      <Badge variant="secondary">{ta('ackPendingBadge')}</Badge>
-                    )}
-                  </td>
-                  <td className="py-2 pr-3">
-                    <div className="flex flex-wrap gap-1">
-                      <Badge variant={ASSET_BADGE[row.status]}>{ta(`statuses.${row.status}`)}</Badge>
-                      {row.overdue && <Badge variant="destructive">{ta('overdueBadge')}</Badge>}
+        <Table className="min-w-[680px] text-xs">
+          <TableHeader>
+            <TableRow>
+              <TableHead scope="col">{t('colEmployee')}</TableHead>
+              <TableHead scope="col">{ta('colCode')}</TableHead>
+              <TableHead scope="col">{ta('colAsset')}</TableHead>
+              <TableHead scope="col">{t('colDates')}</TableHead>
+              <TableHead scope="col">{t('colAcknowledgement')}</TableHead>
+              <TableHead scope="col">{ta('colStatus')}</TableHead>
+              <TableHead scope="col" className="text-right">{t('colOpen')}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((row) => (
+              <TableRow key={row.id} data-testid="hr-assets-ledger-row">
+                <TableCell className="whitespace-normal">
+                  <div className="font-medium text-foreground">{row.employeeName}</div>
+                  {row.departmentName && <div className="text-xs text-subtle-foreground">{row.departmentName}</div>}
+                </TableCell>
+                <TableCell className="font-medium text-foreground">{row.assetCode}</TableCell>
+                <TableCell className="whitespace-normal">
+                  <div className="font-medium text-foreground">{row.assetName}</div>
+                  {row.serialNumber && <div className="text-xs text-subtle-foreground">SN: {row.serialNumber}</div>}
+                  {row.conditionOnIssue && (
+                    <div className="text-xs text-subtle-foreground">
+                      {ta('conditionIssueInline', { value: row.conditionOnIssue })}
                     </div>
-                  </td>
-                  <td className="py-2 text-right">
-                    {onOpenEmployee && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        className={PHONE_TARGET}
-                        onClick={() => onOpenEmployee(row.employeeId)}
-                        data-testid="hr-assets-ledger-open-emp"
-                      >
-                        {t('openEmployeeBtn')}
-                      </Button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                  )}
+                  {row.onboardingSubmissionId && (
+                    <Badge variant="outline" className="mt-1">
+                      {ta('onboardingLinkedBadge')}
+                    </Badge>
+                  )}
+                </TableCell>
+                <TableCell className="text-xs text-subtle-foreground tabular-nums">
+                  <div>{f.date(row.handedOverOn)}</div>
+                  {row.returnDueOn && (
+                    <div className={row.overdue ? 'font-medium text-destructive' : undefined}>
+                      {ta('returnDueInline', { date: f.date(row.returnDueOn) })}
+                    </div>
+                  )}
+                  {row.warrantyExpiresOn && (
+                    <div>{ta('warrantyInline', { date: f.date(row.warrantyExpiresOn) })}</div>
+                  )}
+                </TableCell>
+                <TableCell className="whitespace-normal">
+                  {row.acknowledgedByEmployeeAt ? (
+                    <div className="space-y-0.5">
+                      <Badge variant="success">{ta('ackDoneBadge')}</Badge>
+                      {row.acknowledgedNote && (
+                        <div className="text-xs text-subtle-foreground">{row.acknowledgedNote}</div>
+                      )}
+                    </div>
+                  ) : (
+                    <Badge variant="secondary">{ta('ackPendingBadge')}</Badge>
+                  )}
+                </TableCell>
+                <TableCell>
+                  <div className="flex flex-wrap gap-1">
+                    <Badge variant={ASSET_BADGE[row.status]}>{ta(`statuses.${row.status}`)}</Badge>
+                    {row.overdue && <Badge variant="destructive">{ta('overdueBadge')}</Badge>}
+                  </div>
+                </TableCell>
+                <TableCell className="text-right">
+                  {onOpenEmployee && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className={PHONE_TARGET}
+                      onClick={() => onOpenEmployee(row.employeeId)}
+                      data-testid="hr-assets-ledger-open-emp"
+                    >
+                      {t('openEmployeeBtn')}
+                    </Button>
+                  )}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       )}
     </Card>
   );
@@ -1152,163 +1151,153 @@ export function HrAssetsPanel({
           {t('empty')}
         </p>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[600px] border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b text-subtle-foreground">
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t('colCode')}
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t('colAsset')}
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t('colHandedOver')}
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t('colStatus')}
-                </th>
-                <th scope="col" className="py-2 text-right font-medium">
-                  {t('colActions')}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {assets.map((asset) => {
-                const returnDate = clearDateById[asset.id] ?? vietnamToday();
-                const condReturn = returnConditionById[asset.id] ?? '';
-                return (
-                  <tr key={asset.id} className="border-b last:border-b-0" data-testid="hr-asset-row">
-                    <td className="py-2 pr-3 font-medium text-foreground">{asset.assetCode}</td>
-                    <td className="py-2 pr-3">
-                      <div className="font-medium text-foreground">{asset.assetName}</div>
-                      {asset.serialNumber && <div className="text-subtle-foreground">SN: {asset.serialNumber}</div>}
-                      {asset.conditionOnIssue && (
-                        <div className="text-subtle-foreground">
-                          {t('conditionIssueInline', { value: asset.conditionOnIssue })}
-                        </div>
-                      )}
-                      {asset.conditionOnReturn && (
-                        <div className="text-subtle-foreground">
-                          {t('conditionReturnInline', { value: asset.conditionOnReturn })}
-                        </div>
-                      )}
-                      {asset.notes && <div className="text-subtle-foreground">{asset.notes}</div>}
-                      {asset.acknowledgedByEmployeeAt ? (
-                        <div className="mt-1 flex flex-wrap items-center gap-1">
-                          <Badge variant="success">{t('ackDoneBadge')}</Badge>
-                          {asset.acknowledgedNote && (
-                            <span className="text-subtle-foreground">{asset.acknowledgedNote}</span>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="mt-1">
-                          <Badge variant="secondary">{t('ackPendingBadge')}</Badge>
-                        </div>
-                      )}
-                      {asset.onboardingSubmissionId && (
-                        <div className="mt-1">
-                          <Badge variant="outline">{t('onboardingLinkedBadge')}</Badge>
-                        </div>
-                      )}
-                    </td>
-                    <td className="py-2 pr-3 text-subtle-foreground tabular-nums">
-                      <div>{f.date(asset.handedOverOn)}</div>
-                      {asset.returnDueOn && (
-                        <div className={asset.overdue ? 'font-medium text-destructive' : undefined}>
-                          {t('returnDueInline', { date: f.date(asset.returnDueOn) })}
-                        </div>
-                      )}
-                      {asset.warrantyExpiresOn && (
-                        <div>{t('warrantyInline', { date: f.date(asset.warrantyExpiresOn) })}</div>
-                      )}
-                      {asset.returnedOn && (
-                        <div>{t('returnedOnInline', { date: f.date(asset.returnedOn) })}</div>
-                      )}
-                    </td>
-                    <td className="py-2 pr-3">
-                      <div className="flex flex-wrap gap-1">
-                        <Badge variant={ASSET_BADGE[asset.status]}>{t(`statuses.${asset.status}`)}</Badge>
-                        {asset.overdue && <Badge variant="destructive">{t('overdueBadge')}</Badge>}
+        <Table className="min-w-[600px] text-xs">
+          <TableHeader>
+            <TableRow>
+              <TableHead scope="col">{t('colCode')}</TableHead>
+              <TableHead scope="col">{t('colAsset')}</TableHead>
+              <TableHead scope="col">{t('colHandedOver')}</TableHead>
+              <TableHead scope="col">{t('colStatus')}</TableHead>
+              <TableHead scope="col" className="text-right">
+                {t('colActions')}
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {assets.map((asset) => {
+              const returnDate = clearDateById[asset.id] ?? vietnamToday();
+              const condReturn = returnConditionById[asset.id] ?? '';
+              return (
+                <TableRow key={asset.id} data-testid="hr-asset-row">
+                  <TableCell className="font-medium text-foreground">{asset.assetCode}</TableCell>
+                  <TableCell className="whitespace-normal">
+                    <div className="font-medium text-foreground">{asset.assetName}</div>
+                    {asset.serialNumber && <div className="text-xs text-subtle-foreground">SN: {asset.serialNumber}</div>}
+                    {asset.conditionOnIssue && (
+                      <div className="text-xs text-subtle-foreground">
+                        {t('conditionIssueInline', { value: asset.conditionOnIssue })}
                       </div>
-                    </td>
-                    <td className="py-2 text-right">
-                      {asset.status === 'assigned' && (
-                        <div className="flex flex-wrap items-center justify-end gap-1.5">
-                          <Input
-                            type="text"
-                            aria-label={t('conditionReturnAria')}
-                            placeholder={t('conditionReturnPlaceholder')}
-                            maxLength={200}
-                            className={`h-8 w-36 text-xs ${PHONE_TARGET}`}
-                            value={condReturn}
-                            onChange={(ev) =>
-                              setReturnConditionById((prev) => ({ ...prev, [asset.id]: ev.target.value }))
-                            }
-                            data-testid="hr-asset-condition-return"
-                          />
-                          <Input
-                            type="date"
-                            aria-label={t('returnDateAria')}
-                            className={`h-8 w-36 text-xs ${PHONE_TARGET}`}
-                            value={returnDate}
-                            onChange={(ev) =>
-                              setClearDateById((prev) => ({ ...prev, [asset.id]: ev.target.value }))
-                            }
-                          />
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            className={PHONE_TARGET}
-                            loading={
-                              updateAssetStatus.isPending &&
-                              updateAssetStatus.variables?.assetId === asset.id &&
-                              updateAssetStatus.variables?.status === 'returned'
-                            }
-                            onClick={() =>
-                              updateAssetStatus.mutate({
-                                assetId: asset.id,
-                                status: 'returned',
-                                returnedOn: returnDate,
-                                ...(condReturn.trim() ? { conditionOnReturn: condReturn.trim() } : {}),
-                              })
-                            }
-                            data-testid="hr-asset-return-btn"
-                          >
-                            {t('markReturnedBtn')}
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            className={PHONE_TARGET}
-                            loading={
-                              updateAssetStatus.isPending &&
-                              updateAssetStatus.variables?.assetId === asset.id &&
-                              updateAssetStatus.variables?.status === 'lost_waived'
-                            }
-                            onClick={() =>
-                              updateAssetStatus.mutate({
-                                assetId: asset.id,
-                                status: 'lost_waived',
-                                returnedOn: null,
-                                ...(condReturn.trim() ? { conditionOnReturn: condReturn.trim() } : {}),
-                              })
-                            }
-                            data-testid="hr-asset-waive-btn"
-                          >
-                            {t('markWaivedBtn')}
-                          </Button>
-                        </div>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                    )}
+                    {asset.conditionOnReturn && (
+                      <div className="text-xs text-subtle-foreground">
+                        {t('conditionReturnInline', { value: asset.conditionOnReturn })}
+                      </div>
+                    )}
+                    {asset.notes && <div className="text-xs text-subtle-foreground">{asset.notes}</div>}
+                    {asset.acknowledgedByEmployeeAt ? (
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        <Badge variant="success">{t('ackDoneBadge')}</Badge>
+                        {asset.acknowledgedNote && (
+                          <span className="text-xs text-subtle-foreground">{asset.acknowledgedNote}</span>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="mt-1">
+                        <Badge variant="secondary">{t('ackPendingBadge')}</Badge>
+                      </div>
+                    )}
+                    {asset.onboardingSubmissionId && (
+                      <div className="mt-1">
+                        <Badge variant="outline">{t('onboardingLinkedBadge')}</Badge>
+                      </div>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-xs text-subtle-foreground tabular-nums">
+                    <div>{f.date(asset.handedOverOn)}</div>
+                    {asset.returnDueOn && (
+                      <div className={asset.overdue ? 'font-medium text-destructive' : undefined}>
+                        {t('returnDueInline', { date: f.date(asset.returnDueOn) })}
+                      </div>
+                    )}
+                    {asset.warrantyExpiresOn && (
+                      <div>{t('warrantyInline', { date: f.date(asset.warrantyExpiresOn) })}</div>
+                    )}
+                    {asset.returnedOn && (
+                      <div>{t('returnedOnInline', { date: f.date(asset.returnedOn) })}</div>
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    <div className="flex flex-wrap gap-1">
+                      <Badge variant={ASSET_BADGE[asset.status]}>{t(`statuses.${asset.status}`)}</Badge>
+                      {asset.overdue && <Badge variant="destructive">{t('overdueBadge')}</Badge>}
+                    </div>
+                  </TableCell>
+                  <TableCell className="text-right">
+                    {asset.status === 'assigned' && (
+                      <div className="flex flex-wrap items-center justify-end gap-1.5">
+                        <Input
+                          type="text"
+                          aria-label={t('conditionReturnAria')}
+                          placeholder={t('conditionReturnPlaceholder')}
+                          maxLength={200}
+                          className={`h-8 w-36 text-xs ${PHONE_TARGET}`}
+                          value={condReturn}
+                          onChange={(ev) =>
+                            setReturnConditionById((prev) => ({ ...prev, [asset.id]: ev.target.value }))
+                          }
+                          data-testid="hr-asset-condition-return"
+                        />
+                        <Input
+                          type="date"
+                          aria-label={t('returnDateAria')}
+                          className={`h-8 w-36 text-xs ${PHONE_TARGET}`}
+                          value={returnDate}
+                          onChange={(ev) =>
+                            setClearDateById((prev) => ({ ...prev, [asset.id]: ev.target.value }))
+                          }
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className={PHONE_TARGET}
+                          loading={
+                            updateAssetStatus.isPending &&
+                            updateAssetStatus.variables?.assetId === asset.id &&
+                            updateAssetStatus.variables?.status === 'returned'
+                          }
+                          onClick={() =>
+                            updateAssetStatus.mutate({
+                              assetId: asset.id,
+                              status: 'returned',
+                              returnedOn: returnDate,
+                              ...(condReturn.trim() ? { conditionOnReturn: condReturn.trim() } : {}),
+                            })
+                          }
+                          data-testid="hr-asset-return-btn"
+                        >
+                          {t('markReturnedBtn')}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className={PHONE_TARGET}
+                          loading={
+                            updateAssetStatus.isPending &&
+                            updateAssetStatus.variables?.assetId === asset.id &&
+                            updateAssetStatus.variables?.status === 'lost_waived'
+                          }
+                          onClick={() =>
+                            updateAssetStatus.mutate({
+                              assetId: asset.id,
+                              status: 'lost_waived',
+                              returnedOn: null,
+                              ...(condReturn.trim() ? { conditionOnReturn: condReturn.trim() } : {}),
+                            })
+                          }
+                          data-testid="hr-asset-waive-btn"
+                        >
+                          {t('markWaivedBtn')}
+                        </Button>
+                      </div>
+                    )}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
       )}
     </Card>
   );
@@ -1360,118 +1349,108 @@ export function HrSelfAssetsCard() {
           {t('empty')}
         </p>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[540px] border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b text-subtle-foreground">
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t('colCode')}
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t('colAsset')}
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t('colHandedOver')}
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t('colStatus')}
-                </th>
-                <th scope="col" className="py-2 text-right font-medium">
-                  {t('colAcknowledge')}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((item) => {
-                const draftNote = ackNotes[item.id] ?? '';
-                return (
-                  <tr key={item.id} className="border-b last:border-b-0" data-testid="hr-my-asset-row">
-                    <td className="py-2 pr-3 font-medium text-foreground">{item.assetCode}</td>
-                    <td className="py-2 pr-3">
-                      <div className="font-medium text-foreground">{item.assetName}</div>
-                      {item.serialNumber && <div className="text-subtle-foreground">SN: {item.serialNumber}</div>}
-                      {item.conditionOnIssue && (
-                        <div className="text-subtle-foreground">
-                          {t('conditionIssueInline', { value: item.conditionOnIssue })}
-                        </div>
-                      )}
-                      {item.conditionOnReturn && (
-                        <div className="text-subtle-foreground">
-                          {t('conditionReturnInline', { value: item.conditionOnReturn })}
-                        </div>
-                      )}
-                    </td>
-                    <td className="py-2 pr-3 text-subtle-foreground tabular-nums">
-                      <div>{f.date(item.handedOverOn)}</div>
-                      {item.returnDueOn && (
-                        <div className={item.overdue ? 'font-medium text-destructive' : undefined}>
-                          {t('returnDueInline', { date: f.date(item.returnDueOn) })}
-                        </div>
-                      )}
-                      {item.warrantyExpiresOn && (
-                        <div>{t('warrantyInline', { date: f.date(item.warrantyExpiresOn) })}</div>
-                      )}
-                      {item.returnedOn && (
-                        <div>{t('returnedOnInline', { date: f.date(item.returnedOn) })}</div>
-                      )}
-                    </td>
-                    <td className="py-2 pr-3">
-                      <div className="flex flex-wrap gap-1">
-                        <Badge variant={ASSET_BADGE[item.status]}>{t(`statuses.${item.status}`)}</Badge>
-                        {item.overdue && <Badge variant="destructive">{t('overdueBadge')}</Badge>}
+        <Table className="min-w-[540px] text-xs">
+          <TableHeader>
+            <TableRow>
+              <TableHead scope="col">{t('colCode')}</TableHead>
+              <TableHead scope="col">{t('colAsset')}</TableHead>
+              <TableHead scope="col">{t('colHandedOver')}</TableHead>
+              <TableHead scope="col">{t('colStatus')}</TableHead>
+              <TableHead scope="col" className="text-right">
+                {t('colAcknowledge')}
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {items.map((item) => {
+              const draftNote = ackNotes[item.id] ?? '';
+              return (
+                <TableRow key={item.id} data-testid="hr-my-asset-row">
+                  <TableCell className="font-medium text-foreground">{item.assetCode}</TableCell>
+                  <TableCell className="whitespace-normal">
+                    <div className="font-medium text-foreground">{item.assetName}</div>
+                    {item.serialNumber && <div className="text-xs text-subtle-foreground">SN: {item.serialNumber}</div>}
+                    {item.conditionOnIssue && (
+                      <div className="text-xs text-subtle-foreground">
+                        {t('conditionIssueInline', { value: item.conditionOnIssue })}
                       </div>
-                    </td>
-                    <td className="py-2 text-right">
-                      {item.acknowledgedByEmployeeAt ? (
-                        <div className="flex flex-col items-end gap-0.5">
-                          <Badge variant="success" data-testid="hr-my-asset-acked-badge">
-                            {t('acknowledgedBadge')}
-                          </Badge>
-                          {item.acknowledgedNote && (
-                            <span className="text-subtle-foreground">{item.acknowledgedNote}</span>
-                          )}
-                        </div>
-                      ) : item.status === 'assigned' ? (
-                        <div className="flex flex-wrap items-center justify-end gap-1.5">
-                          <Input
-                            type="text"
-                            aria-label={t('ackNoteAria')}
-                            placeholder={t('ackNotePlaceholder')}
-                            maxLength={500}
-                            className={`h-8 w-44 text-xs ${PHONE_TARGET}`}
-                            value={draftNote}
-                            onChange={(ev) =>
-                              setAckNotes((prev) => ({ ...prev, [item.id]: ev.target.value }))
-                            }
-                            data-testid="hr-my-asset-ack-note"
-                          />
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            className={PHONE_TARGET}
-                            loading={ackMut.isPending && ackMut.variables?.assetId === item.id}
-                            onClick={() =>
-                              ackMut.mutate({
-                                assetId: item.id,
-                                note: draftNote.trim() ? draftNote.trim() : null,
-                              })
-                            }
-                            data-testid="hr-my-asset-ack-btn"
-                          >
-                            {t('acknowledgeBtn')}
-                          </Button>
-                        </div>
-                      ) : (
-                        <span className="text-subtle-foreground">-</span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                    )}
+                    {item.conditionOnReturn && (
+                      <div className="text-xs text-subtle-foreground">
+                        {t('conditionReturnInline', { value: item.conditionOnReturn })}
+                      </div>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-xs text-subtle-foreground tabular-nums">
+                    <div>{f.date(item.handedOverOn)}</div>
+                    {item.returnDueOn && (
+                      <div className={item.overdue ? 'font-medium text-destructive' : undefined}>
+                        {t('returnDueInline', { date: f.date(item.returnDueOn) })}
+                      </div>
+                    )}
+                    {item.warrantyExpiresOn && (
+                      <div>{t('warrantyInline', { date: f.date(item.warrantyExpiresOn) })}</div>
+                    )}
+                    {item.returnedOn && (
+                      <div>{t('returnedOnInline', { date: f.date(item.returnedOn) })}</div>
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    <div className="flex flex-wrap gap-1">
+                      <Badge variant={ASSET_BADGE[item.status]}>{t(`statuses.${item.status}`)}</Badge>
+                      {item.overdue && <Badge variant="destructive">{t('overdueBadge')}</Badge>}
+                    </div>
+                  </TableCell>
+                  <TableCell className="text-right">
+                    {item.acknowledgedByEmployeeAt ? (
+                      <div className="flex flex-col items-end gap-0.5">
+                        <Badge variant="success" data-testid="hr-my-asset-acked-badge">
+                          {t('acknowledgedBadge')}
+                        </Badge>
+                        {item.acknowledgedNote && (
+                          <span className="text-xs text-subtle-foreground">{item.acknowledgedNote}</span>
+                        )}
+                      </div>
+                    ) : item.status === 'assigned' ? (
+                      <div className="flex flex-wrap items-center justify-end gap-1.5">
+                        <Input
+                          type="text"
+                          aria-label={t('ackNoteAria')}
+                          placeholder={t('ackNotePlaceholder')}
+                          maxLength={500}
+                          className={`h-8 w-44 text-xs ${PHONE_TARGET}`}
+                          value={draftNote}
+                          onChange={(ev) =>
+                            setAckNotes((prev) => ({ ...prev, [item.id]: ev.target.value }))
+                          }
+                          data-testid="hr-my-asset-ack-note"
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className={PHONE_TARGET}
+                          loading={ackMut.isPending && ackMut.variables?.assetId === item.id}
+                          onClick={() =>
+                            ackMut.mutate({
+                              assetId: item.id,
+                              note: draftNote.trim() ? draftNote.trim() : null,
+                            })
+                          }
+                          data-testid="hr-my-asset-ack-btn"
+                        >
+                          {t('acknowledgeBtn')}
+                        </Button>
+                      </div>
+                    ) : (
+                      <span className="text-subtle-foreground">-</span>
+                    )}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
       )}
     </Card>
   );

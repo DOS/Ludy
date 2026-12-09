@@ -24,6 +24,7 @@ test('"Viết thành quy trình": the proposal is shown first and stores nothing
 
   await test.step('opening the meeting shows the button and runs nothing', async () => {
     await page.goto(`/o/${slug}/meetings/${good}`);
+    await page.getByTestId('meeting-detail-tab-followup').click();
     await expect(card).toBeVisible();
     await expect(run).toHaveText('Viết thành quy trình');
     await expect(page.getByTestId('procedure-proposal')).toHaveCount(0);
@@ -61,6 +62,7 @@ test('"Viết thành quy trình": the proposal is shown first and stores nothing
   });
 
   await test.step('the explicit save makes one private, tainted note linked to the meeting with the body code wrote, and the card links to it', async () => {
+    await page.getByTestId('meeting-detail-tab-followup').click();
     await page.getByTestId('procedure-save').click();
     await expect(page.getByTestId('procedure-saved')).toContainText('Đã lưu thành ghi chú riêng của bạn.');
     await expect(page.getByTestId('procedure-note-link')).toBeVisible();
@@ -74,6 +76,7 @@ test('"Viết thành quy trình": the proposal is shown first and stores nothing
 
   await test.step('when every step is refused the recorder is told so in words, with no save to press and no note', async () => {
     await page.goto(`/o/${slug}/meetings/${refused}`);
+    await page.getByTestId('meeting-detail-tab-followup').click();
     await run.click();
     await expect(page.getByTestId('procedure-refused')).toContainText('Các bước Vy viết không qua được các bước kiểm tra nên chưa có đề xuất nào.');
     await expect(page.getByTestId('procedure-step')).toHaveCount(0);
@@ -108,6 +111,7 @@ test('the saved procedure is the recorder\'s private note marked as AI, a reader
 
     await test.step('the recorder asks for the procedure and saves it: one private note, tainted, whose link opens it in Notes with the AI mark and its hint', async () => {
       await page.goto(`/o/${slug}/meetings/${meetingId}`);
+      await page.getByTestId('meeting-detail-tab-followup').click();
       await page.getByTestId('procedure-run').click();
       await expect(page.getByTestId('procedure-proposal')).toBeVisible();
       await page.getByTestId('procedure-save').click();

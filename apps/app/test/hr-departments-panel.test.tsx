@@ -355,9 +355,10 @@ describe('HR departments UI panel & employee assignment (#3412)', () => {
 
     const zeroSetupHtml = wrap(<HrEmployeesPage />, 'vi');
     expect(zeroSetupHtml).toContain('data-testid="hr-employee-new"');
-    expect(zeroSetupHtml).toContain('data-testid="hr-departments-empty"');
     expect(zeroSetupHtml).toContain('data-testid="hr-employee-dept-filter"');
     expect(zeroSetupHtml).toContain('data-testid="hr-employee-dept-cell"');
+    const zeroSetupSettingsHtml = wrap(<HrEmployeesPage initialTab="settings" />, 'vi');
+    expect(zeroSetupSettingsHtml).toContain('data-testid="hr-departments-empty"');
 
     cache.current.setQueryData(['hr', 'departments', 'list', { includeArchived: false }], [SALES_DEPT]);
     cache.current.setQueryData(['hr', 'payroll', 'employees', 'list', { status: 'active', limit: 200 }], [
@@ -367,13 +368,13 @@ describe('HR departments UI panel & employee assignment (#3412)', () => {
     const assignedHtml = wrap(<HrEmployeesPage />, 'vi');
     expect(assignedHtml).toContain('Kinh doanh - Trưởng nhóm KD');
     expect(assignedHtml).toContain('value="' + DEPT_SALES_ID + '"');
-    expect(assignedHtml).toContain('data-testid="hr-leave-queue"');
+    expect(wrap(<HrEmployeesPage initialTab="approvals" />, 'vi')).toContain('data-testid="hr-leave-queue"');
 
     cache.current.setQueryData(['org', 'get', {}], { orgId: ORG_ID, role: 'admin' });
-    expect(wrap(<HrEmployeesPage />, 'vi')).toContain('data-testid="hr-leave-queue"');
+    expect(wrap(<HrEmployeesPage initialTab="approvals" />, 'vi')).toContain('data-testid="hr-leave-queue"');
 
     cache.current.setQueryData(['org', 'get', {}], { orgId: ORG_ID, role: 'member' });
-    expect(wrap(<HrEmployeesPage />, 'vi')).not.toContain('data-testid="hr-leave-queue"');
+    expect(wrap(<HrEmployeesPage initialTab="approvals" />, 'vi')).not.toContain('data-testid="hr-leave-queue"');
   });
 
   it('defaults AddForm payFunction from picked department unless manually overridden, and renders Detail department info', () => {

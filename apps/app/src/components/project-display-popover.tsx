@@ -99,7 +99,7 @@ export function ProjectDisplayPopover({
         </div>
 
         <div className="mt-3">
-          <p className="mb-2 text-[11px] font-medium text-muted-foreground">
+          <p className="mb-2 text-xs font-medium text-muted-foreground">
             {t('display.propertiesHeading')}
           </p>
           <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('display.propertiesHeading')}>

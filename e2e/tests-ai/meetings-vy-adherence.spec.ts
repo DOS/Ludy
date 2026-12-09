@@ -21,6 +21,7 @@ test('Vy checks the typed agenda against the transcript on a click: nothing runs
 
   await test.step('with no agenda line the button is off and nothing runs', async () => {
     await page.goto(`/o/${slug}/meetings/${meetingId}`);
+    await page.getByTestId('meeting-detail-tab-followup').click();
     await expect(page.getByTestId('meeting-adherence')).toBeVisible();
     await expect(check).toBeVisible();
     await expect(check).toBeDisabled();
@@ -61,6 +62,7 @@ test('Vy checks the typed agenda against the transcript on a click: nothing runs
   });
 
   await test.step('changing the typed lines clears an answer that no longer matches them', async () => {
+    await page.getByTestId('meeting-detail-tab-followup').click();
     await typed.fill(`${AGENDA.join('\n')}\nChốt lịch họp tuần sau`);
     await expect(page.getByTestId('adherence-answer')).toHaveCount(0);
     expect(runsOf(slug, 'meetings.adherence')).toBe(1);

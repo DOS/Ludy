@@ -306,8 +306,11 @@ import {
   draftEnvelopePostSealSummary,
   checkSignIntake,
   suggestSignEnvelopeFolder,
+  checkSignAttachmentChecklist,
+  getSignPipelinePulseBrief,
   getSignRenewalBrief,
   suggestSignTemplateFields,
+  checkSignSignatureKit,
   draftSignInviteMessage,
   evaluateEnvelopePlaybook,
   generateSignApprovalBrief,
@@ -9456,6 +9459,7 @@ export function createRpcHandler(
     sign: {
       envelope: {
         list: os.sign.envelope.list.handler(signQuery('sign.envelope.list')),
+        pulse: os.sign.envelope.pulse.handler(signQuery('sign.envelope.pulse')),
         get: os.sign.envelope.get.handler(({ context, input }) =>
           inSign(context, async (orgId, actor) => {
             type SignEnvelopeDetail = z.infer<typeof zSignEnvelopeDetail>;
@@ -9627,6 +9631,32 @@ export function createRpcHandler(
         folder_suggest: os.sign.ai.folder_suggest.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             suggestSignEnvelopeFolder({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
+        check_attachment_checklist: os.sign.ai.check_attachment_checklist.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            checkSignAttachmentChecklist({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
+        pipeline_pulse_brief: os.sign.ai.pipeline_pulse_brief.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            getSignPipelinePulseBrief({
               ai: signCoworker,
               runtime,
               orgId,
@@ -10158,6 +10188,19 @@ export function createRpcHandler(
         list: os.sign.member_signature.list.handler(signQuery('sign.member_signature.list')),
         upsert: os.sign.member_signature.upsert.handler(signCommand('sign.member_signature.upsert')),
         delete: os.sign.member_signature.delete.handler(signCommand('sign.member_signature.delete')),
+        check_kit: os.sign.member_signature.check_kit.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            checkSignSignatureKit({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
       },
       stamp: {
         list: os.sign.stamp.list.handler(signQuery('sign.stamp.list')),

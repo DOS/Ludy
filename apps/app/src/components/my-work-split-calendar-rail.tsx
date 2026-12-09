@@ -203,29 +203,29 @@ export function MyWorkSplitCalendarRail({
                     </span>
                     <div className="flex flex-wrap items-center gap-1">
                       {item.source === 'todo' && (
-                        <Badge variant="secondary" className="text-[11px] tabular-nums">
+                        <Badge variant="secondary" className="text-xs tabular-nums">
                           {t('calendar.minutesShort', { minutes: item.durationMinutes })}
                         </Badge>
                       )}
                       {item.source === 'team_task' && (
                         <>
-                          <Badge variant="secondary" className="text-[11px]" data-testid="split-rail-team-task-badge">
+                          <Badge variant="secondary" className="text-xs" data-testid="split-rail-team-task-badge">
                             {t('teamTask')}
                           </Badge>
                           {teamTask?.project && (
-                            <Badge variant="outline" className="max-w-28 truncate text-[11px]" data-testid={`split-rail-project-${teamTask.id}`}>
+                            <Badge variant="outline" className="max-w-28 truncate text-xs" data-testid={`split-rail-project-${teamTask.id}`}>
                               {teamTask.project.name}
                             </Badge>
                           )}
                         </>
                       )}
                       {item.source === 'meeting' && (
-                        <Badge variant="outline" className="text-[11px]">
+                        <Badge variant="outline" className="text-xs">
                           {t('calendar.meetingLabel')}
                         </Badge>
                       )}
                       {item.source === 'calendar' && (item.kind === 'google' || item.kind === 'microsoft' || item.kind === 'caldav') && (
-                        <Badge variant="outline" className="text-[11px]">
+                        <Badge variant="outline" className="text-xs">
                           {t('splitRail.externalBadge')}
                         </Badge>
                       )}

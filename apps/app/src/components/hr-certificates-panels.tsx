@@ -30,6 +30,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText, TableSkeleton } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
@@ -615,151 +616,141 @@ export function HrCertificatesWorkspace({
           {t('empty')}
         </p>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[640px] border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b text-subtle-foreground">
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t('colEmployee')}
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t('colCertificate')}
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t('colDates')}
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t('colStatus')}
-                </th>
-                <th scope="col" className="py-2 text-right font-medium">
-                  {t('colActions')}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((item) => (
-                <tr key={item.id} className="border-b last:border-b-0" data-testid="hr-cert-row">
-                  <td className="py-2 pr-3">
-                    <div className="font-medium text-foreground">{item.employeeName}</div>
-                    {item.departmentName && <div className="text-subtle-foreground">{item.departmentName}</div>}
-                  </td>
-                  <td className="py-2 pr-3">
-                    <div className="font-medium text-foreground">{item.title}</div>
-                    <div className="text-subtle-foreground">
-                      {t(`categories.${item.category}`)}
-                      {item.issuer ? ` | ${item.issuer}` : ''}
-                      {item.certificateNo ? ` | #${item.certificateNo}` : ''}
-                    </div>
-                    {item.note && <div className="text-subtle-foreground">{item.note}</div>}
-                  </td>
-                  <td className="py-2 pr-3 text-subtle-foreground tabular-nums">
-                    <div>{t('issuedInline', { date: f.date(item.issuedOn) })}</div>
-                    <div>
-                      {item.expiresOn
-                        ? t('expiresInline', { date: f.date(item.expiresOn) })
-                        : t('noExpiryLabel')}
-                    </div>
-                  </td>
-                  <td className="py-2 pr-3">
-                    <CertificateExpiryMeta
-                      expiryState={item.expiryState}
-                      daysRemaining={item.daysRemaining}
-                      label={t(`expiryStates.${item.expiryState}`)}
-                      overdueText={item.daysRemaining !== null && item.daysRemaining < 0 ? t('overdueInline', { days: String(Math.abs(item.daysRemaining)) }) : null}
-                      dueTodayText={t('dueTodayInline')}
-                      daysLeftText={item.daysRemaining !== null && item.daysRemaining > 0 ? t('daysLeftInline', { days: String(item.daysRemaining) }) : null}
-                    />
-                  </td>
-                  <td className="py-2 text-right">
-                    {item.status === 'valid' && item.employeeStatus === 'active' && (
-                      <div className="flex flex-wrap items-center justify-end gap-1.5">
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="outline"
-                          className={PHONE_TARGET}
-                          onClick={() => {
-                            setActiveItem(item);
-                            setComposerMode('edit');
-                          }}
-                          data-testid="hr-cert-edit-btn"
-                        >
-                          {t('editBtn')}
-                        </Button>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="outline"
-                          className={PHONE_TARGET}
-                          onClick={() => {
-                            setActiveItem(item);
-                            setComposerMode('renew');
-                          }}
-                          data-testid="hr-cert-renew-btn"
-                        >
-                          {t('renewBtn')}
-                        </Button>
-                        {revokingId === item.id ? (
-                          <div className="flex flex-wrap items-center gap-1">
-                            <Input
-                              aria-label={t('revokeReasonLabel')}
-                              className={`h-8 w-40 text-xs ${PHONE_TARGET}`}
-                              placeholder={t('revokeReasonLabel')}
-                              maxLength={HR_CERTIFICATE_REVOKE_REASON_MAX}
-                              value={revokeReason}
-                              onChange={(ev) => setRevokeReason(ev.target.value)}
-                              data-testid="hr-cert-revoke-reason"
-                            />
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="destructive"
-                              className={PHONE_TARGET}
-                              loading={revokeMut.isPending}
-                              onClick={() =>
-                                revokeMut.mutate({ certificateId: item.id, reason: revokeReason })
-                              }
-                              data-testid="hr-cert-revoke-confirm"
-                            >
-                              {t('confirmRevokeBtn')}
-                            </Button>
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="ghost"
-                              className={PHONE_TARGET}
-                              onClick={() => {
-                                setRevokingId(null);
-                                setRevokeReason('');
-                              }}
-                              data-testid="hr-cert-revoke-cancel"
-                            >
-                              {t('cancelBtn')}
-                            </Button>
-                          </div>
-                        ) : (
+        <Table className="min-w-[640px] text-xs">
+          <TableHeader>
+            <TableRow>
+              <TableHead scope="col">{t('colEmployee')}</TableHead>
+              <TableHead scope="col">{t('colCertificate')}</TableHead>
+              <TableHead scope="col">{t('colDates')}</TableHead>
+              <TableHead scope="col">{t('colStatus')}</TableHead>
+              <TableHead scope="col" className="text-right">
+                {t('colActions')}
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {items.map((item) => (
+              <TableRow key={item.id} data-testid="hr-cert-row">
+                <TableCell className="whitespace-normal">
+                  <div className="font-medium text-foreground">{item.employeeName}</div>
+                  {item.departmentName && <div className="text-xs text-subtle-foreground">{item.departmentName}</div>}
+                </TableCell>
+                <TableCell className="whitespace-normal">
+                  <div className="font-medium text-foreground">{item.title}</div>
+                  <div className="text-xs text-subtle-foreground">
+                    {t(`categories.${item.category}`)}
+                    {item.issuer ? ` | ${item.issuer}` : ''}
+                    {item.certificateNo ? ` | #${item.certificateNo}` : ''}
+                  </div>
+                  {item.note && <div className="text-xs text-subtle-foreground">{item.note}</div>}
+                </TableCell>
+                <TableCell className="text-xs text-subtle-foreground tabular-nums">
+                  <div>{t('issuedInline', { date: f.date(item.issuedOn) })}</div>
+                  <div>
+                    {item.expiresOn
+                      ? t('expiresInline', { date: f.date(item.expiresOn) })
+                      : t('noExpiryLabel')}
+                  </div>
+                </TableCell>
+                <TableCell>
+                  <CertificateExpiryMeta
+                    expiryState={item.expiryState}
+                    daysRemaining={item.daysRemaining}
+                    label={t(`expiryStates.${item.expiryState}`)}
+                    overdueText={item.daysRemaining !== null && item.daysRemaining < 0 ? t('overdueInline', { days: String(Math.abs(item.daysRemaining)) }) : null}
+                    dueTodayText={t('dueTodayInline')}
+                    daysLeftText={item.daysRemaining !== null && item.daysRemaining > 0 ? t('daysLeftInline', { days: String(item.daysRemaining) }) : null}
+                  />
+                </TableCell>
+                <TableCell className="text-right">
+                  {item.status === 'valid' && item.employeeStatus === 'active' && (
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        className={PHONE_TARGET}
+                        onClick={() => {
+                          setActiveItem(item);
+                          setComposerMode('edit');
+                        }}
+                        data-testid="hr-cert-edit-btn"
+                      >
+                        {t('editBtn')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        className={PHONE_TARGET}
+                        onClick={() => {
+                          setActiveItem(item);
+                          setComposerMode('renew');
+                        }}
+                        data-testid="hr-cert-renew-btn"
+                      >
+                        {t('renewBtn')}
+                      </Button>
+                      {revokingId === item.id ? (
+                        <div className="flex flex-wrap items-center gap-1">
+                          <Input
+                            aria-label={t('revokeReasonLabel')}
+                            className={`h-8 w-40 text-xs ${PHONE_TARGET}`}
+                            placeholder={t('revokeReasonLabel')}
+                            maxLength={HR_CERTIFICATE_REVOKE_REASON_MAX}
+                            value={revokeReason}
+                            onChange={(ev) => setRevokeReason(ev.target.value)}
+                            data-testid="hr-cert-revoke-reason"
+                          />
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="destructive"
+                            className={PHONE_TARGET}
+                            loading={revokeMut.isPending}
+                            onClick={() =>
+                              revokeMut.mutate({ certificateId: item.id, reason: revokeReason })
+                            }
+                            data-testid="hr-cert-revoke-confirm"
+                          >
+                            {t('confirmRevokeBtn')}
+                          </Button>
                           <Button
                             type="button"
                             size="xs"
                             variant="ghost"
                             className={PHONE_TARGET}
                             onClick={() => {
-                              setRevokingId(item.id);
+                              setRevokingId(null);
                               setRevokeReason('');
                             }}
-                            data-testid="hr-cert-revoke-btn"
+                            data-testid="hr-cert-revoke-cancel"
                           >
-                            {t('revokeBtn')}
+                            {t('cancelBtn')}
                           </Button>
-                        )}
-                      </div>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                        </div>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          className={PHONE_TARGET}
+                          onClick={() => {
+                            setRevokingId(item.id);
+                            setRevokeReason('');
+                          }}
+                          data-testid="hr-cert-revoke-btn"
+                        >
+                          {t('revokeBtn')}
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       )}
     </Card>
   );
@@ -1034,55 +1025,47 @@ export function HrSelfCertificatesCard() {
           {t('empty')}
         </p>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[480px] border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b text-subtle-foreground">
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t('colCertificate')}
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t('colDates')}
-                </th>
-                <th scope="col" className="py-2 font-medium">
-                  {t('colStatus')}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((item) => (
-                <tr key={item.id} className="border-b last:border-b-0" data-testid="hr-my-cert-row">
-                  <td className="py-2 pr-3">
-                    <div className="font-medium text-foreground">{item.title}</div>
-                    <div className="text-subtle-foreground">
-                      {t(`categories.${item.category}`)}
-                      {item.issuer ? ` | ${item.issuer}` : ''}
-                      {item.certificateNo ? ` | #${item.certificateNo}` : ''}
-                    </div>
-                  </td>
-                  <td className="py-2 pr-3 text-subtle-foreground tabular-nums">
-                    <div>{t('issuedInline', { date: f.date(item.issuedOn) })}</div>
-                    <div>
-                      {item.expiresOn
-                        ? t('expiresInline', { date: f.date(item.expiresOn) })
-                        : t('noExpiryLabel')}
-                    </div>
-                  </td>
-                  <td className="py-2">
-                    <CertificateExpiryMeta
-                      expiryState={item.expiryState}
-                      daysRemaining={item.daysRemaining}
-                      label={t(`expiryStates.${item.expiryState}`)}
-                      overdueText={item.daysRemaining !== null && item.daysRemaining < 0 ? t('overdueInline', { days: String(Math.abs(item.daysRemaining)) }) : null}
-                      dueTodayText={t('dueTodayInline')}
-                      daysLeftText={item.daysRemaining !== null && item.daysRemaining > 0 ? t('daysLeftInline', { days: String(item.daysRemaining) }) : null}
-                    />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <Table className="min-w-[480px] text-xs">
+          <TableHeader>
+            <TableRow>
+              <TableHead scope="col">{t('colCertificate')}</TableHead>
+              <TableHead scope="col">{t('colDates')}</TableHead>
+              <TableHead scope="col">{t('colStatus')}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {items.map((item) => (
+              <TableRow key={item.id} data-testid="hr-my-cert-row">
+                <TableCell className="whitespace-normal">
+                  <div className="font-medium text-foreground">{item.title}</div>
+                  <div className="text-xs text-subtle-foreground">
+                    {t(`categories.${item.category}`)}
+                    {item.issuer ? ` | ${item.issuer}` : ''}
+                    {item.certificateNo ? ` | #${item.certificateNo}` : ''}
+                  </div>
+                </TableCell>
+                <TableCell className="text-xs text-subtle-foreground tabular-nums">
+                  <div>{t('issuedInline', { date: f.date(item.issuedOn) })}</div>
+                  <div>
+                    {item.expiresOn
+                      ? t('expiresInline', { date: f.date(item.expiresOn) })
+                      : t('noExpiryLabel')}
+                  </div>
+                </TableCell>
+                <TableCell>
+                  <CertificateExpiryMeta
+                    expiryState={item.expiryState}
+                    daysRemaining={item.daysRemaining}
+                    label={t(`expiryStates.${item.expiryState}`)}
+                    overdueText={item.daysRemaining !== null && item.daysRemaining < 0 ? t('overdueInline', { days: String(Math.abs(item.daysRemaining)) }) : null}
+                    dueTodayText={t('dueTodayInline')}
+                    daysLeftText={item.daysRemaining !== null && item.daysRemaining > 0 ? t('daysLeftInline', { days: String(item.daysRemaining) }) : null}
+                  />
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       )}
     </Card>
   );

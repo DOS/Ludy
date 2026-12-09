@@ -674,7 +674,7 @@ export function HrSelfAdvanceTripCards({
                     {item.installments && item.installments.length > 0 && (
                       <div className="mt-1 flex flex-wrap gap-1">
                         {item.installments.map((inst) => (
-                          <Badge key={inst.id} variant="secondary" className="text-[11px] tabular-nums">
+                          <Badge key={inst.id} variant="secondary" className="text-xs tabular-nums">
                             {t('previewInstallmentRow', {
                               no: String(inst.installmentNo),
                               month: inst.month,

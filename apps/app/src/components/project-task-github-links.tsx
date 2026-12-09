@@ -410,22 +410,22 @@ export function ProjectTaskGithubLinks({
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Badge
                       variant="outline"
-                      className="h-5 px-1.5 font-mono text-[11px]"
+                      className="h-5 px-1.5 font-mono text-xs"
                       data-testid="git-link-provider-badge"
                     >
                       {badgeText}
                     </Badge>
-                    <Badge variant={githubStateBadgeVariant(link.externalState)} className="h-5 px-1.5 text-[11px]">
+                    <Badge variant={githubStateBadgeVariant(link.externalState)} className="h-5 px-1.5 text-xs">
                       {t(stateKey)}
                     </Badge>
                     {link.hydrating && (
-                      <Badge variant="secondary" className="h-5 px-1.5 text-[11px]">
+                      <Badge variant="secondary" className="h-5 px-1.5 text-xs">
                         {t('hydratingBadge')}
                       </Badge>
                     )}
                     <Badge
                       variant="warning"
-                      className="h-5 px-1.5 text-[11px]"
+                      className="h-5 px-1.5 text-xs"
                       title={t('taintedHint')}
                       data-testid="github-link-tainted-badge"
                     >
@@ -434,7 +434,7 @@ export function ProjectTaskGithubLinks({
                     {link.kind === 'pull_request' && link.reviewState && (
                       <Badge
                         variant={githubReviewBadgeVariant(link.reviewState)}
-                        className="h-5 px-1.5 text-[11px]"
+                        className="h-5 px-1.5 text-xs"
                         data-testid="github-link-review-badge"
                       >
                         {t(reviewStateMessageKey(link.reviewState))}
@@ -452,14 +452,14 @@ export function ProjectTaskGithubLinks({
                             className="inline-flex min-h-11 items-center rounded focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:min-h-6"
                             data-testid="github-link-ci-badge"
                           >
-                            <Badge variant={githubCiBadgeVariant(link.ciState)} className="h-5 px-1.5 text-[11px]">
+                            <Badge variant={githubCiBadgeVariant(link.ciState)} className="h-5 px-1.5 text-xs">
                               {label}
                             </Badge>
                           </a>
                         ) : (
                           <Badge
                             variant={githubCiBadgeVariant(link.ciState)}
-                            className="h-5 px-1.5 text-[11px]"
+                            className="h-5 px-1.5 text-xs"
                             data-testid="github-link-ci-badge"
                           >
                             {label}
@@ -480,14 +480,14 @@ export function ProjectTaskGithubLinks({
                   ) : (
                     <p className="break-words font-medium text-foreground">{link.externalTitle}</p>
                   )}
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                     <span className="truncate font-mono" title={link.repoFullName}>
                       {link.repoFullName}
                     </span>
                     {link.branchName && (
                       <Badge
                         variant="secondary"
-                        className="h-5 max-w-48 gap-1 px-1.5 font-mono text-[11px]"
+                        className="h-5 max-w-48 gap-1 px-1.5 font-mono text-xs"
                         title={link.branchName}
                         data-testid="git-link-branch-badge"
                       >
@@ -498,7 +498,7 @@ export function ProjectTaskGithubLinks({
                     {commitShort && (
                       <Badge
                         variant="outline"
-                        className="h-5 max-w-64 gap-1 px-1.5 font-mono text-[11px]"
+                        className="h-5 max-w-64 gap-1 px-1.5 font-mono text-xs"
                         title={commitTooltip}
                         data-testid="git-link-commit-badge"
                       >
@@ -546,7 +546,7 @@ export function ProjectTaskGithubLinks({
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
-              <Badge variant="brand" className="h-5 px-1.5 text-[11px]" data-testid="github-pr-summary-ai-badge">
+              <Badge variant="brand" className="h-5 px-1.5 text-xs" data-testid="github-pr-summary-ai-badge">
                 {t('aiBadge')}
               </Badge>
               <span className="font-medium text-foreground">{t('aiSummaryTitle')}</span>
@@ -578,12 +578,12 @@ export function ProjectTaskGithubLinks({
                       {aiPrSummary.data.fallbackSummary}
                     </p>
                   )}
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-xs text-muted-foreground">
                     {aiPrSummary.data.ai === 'busy' ? t('aiBusyNotice') : t('aiFallbackNotice')}
                   </p>
                 </>
               )}
-              <p className="text-[11px] text-muted-foreground">{t('aiSummaryHint')}</p>
+              <p className="text-xs text-muted-foreground">{t('aiSummaryHint')}</p>
             </div>
           )}
         </div>
@@ -605,7 +605,7 @@ export function ProjectTaskGithubLinks({
               className="min-h-11 px-3 text-xs"
               data-testid="github-issue-match-btn"
             >
-              <Badge variant="brand" className="mr-1.5 h-5 px-1.5 text-[11px]">
+              <Badge variant="brand" className="mr-1.5 h-5 px-1.5 text-xs">
                 {t('aiBadge')}
               </Badge>
               <span>{t('aiIssueMatchBtn')}</span>
@@ -619,12 +619,12 @@ export function ProjectTaskGithubLinks({
             >
               <p className="font-medium text-foreground">{t('aiIssueMatchTitle')}</p>
               {aiIssueMatch.data.cachedOnly && (
-                <p className="text-[11px] text-muted-foreground" data-testid="github-issue-match-cached-hint">
+                <p className="text-xs text-muted-foreground" data-testid="github-issue-match-cached-hint">
                   {t('aiIssueMatchCachedOnlyHint')}
                 </p>
               )}
               {aiIssueMatch.data.ai !== 'used' && aiIssueMatch.data.candidates.length > 0 && (
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-xs text-muted-foreground">
                   {aiIssueMatch.data.ai === 'busy' ? t('aiBusyNotice') : t('aiMatchFallbackNotice')}
                 </p>
               )}
@@ -648,18 +648,18 @@ export function ProjectTaskGithubLinks({
                       >
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <Badge variant="outline" className="h-5 px-1.5 font-mono text-[11px]">
+                            <Badge variant="outline" className="h-5 px-1.5 font-mono text-xs">
                               {candLabel}
                             </Badge>
                             <Badge
                               variant={cand.deterministic ? 'secondary' : 'brand'}
-                              className="h-5 px-1.5 text-[11px]"
+                              className="h-5 px-1.5 text-xs"
                             >
                               {cand.deterministic ? t('aiDeterministicBadge') : t('aiBadge')}
                             </Badge>
                             <Badge
                               variant="warning"
-                              className="h-5 px-1.5 text-[11px]"
+                              className="h-5 px-1.5 text-xs"
                               title={t('taintedHint')}
                               data-testid="github-issue-match-tainted-badge"
                             >
@@ -679,7 +679,7 @@ export function ProjectTaskGithubLinks({
                             <p className="break-words font-medium text-foreground">{cand.externalTitle}</p>
                           )}
                           {cand.reason && (
-                            <p className="text-[11px] text-muted-foreground">{cand.reason}</p>
+                            <p className="text-xs text-muted-foreground">{cand.reason}</p>
                           )}
                         </div>
                         <Button
@@ -768,9 +768,9 @@ export function ProjectTaskGithubLinks({
             {taskTitle && (
               <div className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs">
                 <div className="flex items-center gap-2">
-                  <p className="text-[11px] font-medium text-muted-foreground">{t('createIssuePreviewLabel')}</p>
+                  <p className="text-xs font-medium text-muted-foreground">{t('createIssuePreviewLabel')}</p>
                   {taskKey && (
-                    <Badge variant="outline" className="font-mono text-[10px]">
+                    <Badge variant="outline" className="font-mono text-xs">
                       {taskKey}
                     </Badge>
                   )}

@@ -1048,6 +1048,7 @@ export const zSignEnvelopeListInput = z.strictObject({
   folderId: zId.optional(),
   unfiled: z.boolean().optional(),
   starredOnly: z.boolean().optional(),
+  stuckViewed48h: z.boolean().optional(),
   search: z.string().max(SIGN_ENVELOPE_SEARCH_MAX).optional(),
   limit: z.number().int().min(1).max(100).optional(),
   offset: z.number().int().min(0).max(10_000).optional(),
@@ -1057,6 +1058,57 @@ export const zSignEnvelopeListResult = z.strictObject({
   totalCount: z.number().int().min(0).optional(),
   hasMore: z.boolean().optional(),
 });
+
+export const SIGN_PULSE_WINDOWS = [30, 90] as const;
+export type SignPulseWindowDays = (typeof SIGN_PULSE_WINDOWS)[number];
+
+export const zSignEnvelopePulseInput = z.strictObject({
+  windowDays: z.union([z.literal(30), z.literal(90)]).optional(),
+});
+export type SignEnvelopePulseInput = z.infer<typeof zSignEnvelopePulseInput>;
+
+export const zSignPulseStuckDeal = z.strictObject({
+  envelopeId: zId,
+  title: z.string(),
+  status: zSignEnvelopeStatus,
+  sourceKind: zSignSourceKind,
+  dealValue: z.string().nullable(),
+  currency: z.string(),
+  oldestViewedAt: z.string(),
+  hoursSinceViewed: z.number().int().nonnegative(),
+  stuckSignerName: z.string(),
+  expiresAt: z.string().nullable(),
+});
+export type SignPulseStuckDeal = z.infer<typeof zSignPulseStuckDeal>;
+
+export const zSignEnvelopePulseResult = z.strictObject({
+  windowDays: z.union([z.literal(30), z.literal(90)]),
+  sentCount: z.number().int().nonnegative(),
+  completedCount: z.number().int().nonnegative(),
+  conversionRatePct: z.string().nullable(),
+  medianTurnaroundHours: z.string().nullable(),
+  avgTurnaroundHours: z.string().nullable(),
+  stuckViewed48hCount: z.number().int().nonnegative(),
+  topStuckDeals: z.array(zSignPulseStuckDeal).max(10),
+});
+export type SignEnvelopePulseResult = z.infer<typeof zSignEnvelopePulseResult>;
+
+export const zSignPipelinePulseBriefInput = z.strictObject({
+  windowDays: z.union([z.literal(30), z.literal(90)]).optional(),
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type SignPipelinePulseBriefInput = z.infer<typeof zSignPipelinePulseBriefInput>;
+
+export const zSignPipelinePulseBriefResult = z.strictObject({
+  ai: z.enum(['used', 'off', 'budget', 'busy', 'failed']),
+  source: z.enum(['ai', 'deterministic']),
+  tainted: z.literal(true),
+  proposedByAi: z.boolean(),
+  lines: z.array(z.string()).min(1).max(3),
+  language: z.enum(['vi', 'en']),
+  windowDays: z.union([z.literal(30), z.literal(90)]),
+});
+export type SignPipelinePulseBriefResult = z.infer<typeof zSignPipelinePulseBriefResult>;
 
 export const zSignEnvelopeBySourceInput = z.strictObject({
   sourceKind: zSignSourceKind,
@@ -1835,6 +1887,8 @@ export const zSignPostSealDraftResult = z.strictObject({
   ai: zSignAiOutcomeState,
   invoiceDescription: z.string(),
   summaryNote: z.string(),
+  paymentMemo: z.string().nullable().optional(),
+  suggestedDueDate: z.string().nullable().optional(),
   proposedByAi: z.boolean(),
 });
 export type SignPostSealDraftResult = z.infer<typeof zSignPostSealDraftResult>;
@@ -4883,6 +4937,48 @@ export const zSignFolderSuggestResult = z.strictObject({
 });
 export type SignFolderSuggestResult = z.infer<typeof zSignFolderSuggestResult>;
 
+// Signer attachment checklist completeness check & Vy summary (Slice 23, #7785).
+export const zSignAttachmentChecklistCheckInput = z.strictObject({
+  envelopeId: zId,
+  language: z.enum(['vi', 'en']).optional(),
+  useAi: z.boolean().optional(),
+});
+export type SignAttachmentChecklistCheckInput = z.infer<typeof zSignAttachmentChecklistCheckInput>;
+
+export const zSignAttachmentChecklistFinding = z.strictObject({
+  code: z.enum([
+    'MISSING_REQUIRED',
+    'SUSPICIOUS_TINY_FILE',
+    'DUPLICATE_SHA256',
+    'LABEL_FILENAME_MISMATCH',
+    'KYC_MISMATCH',
+  ]),
+  severity: z.enum(['blocker', 'warning']),
+  fieldId: zId,
+  label: z.string(),
+  signerName: z.string(),
+  detail: z.string(),
+});
+export type SignAttachmentChecklistFindingContract = z.infer<typeof zSignAttachmentChecklistFinding>;
+
+export const zSignAttachmentChecklistCheckResult = z.strictObject({
+  ai: z.enum(['used', 'off', 'budget', 'busy', 'failed']),
+  source: z.enum(['ai', 'deterministic']),
+  tainted: z.literal(true),
+  proposedByAi: z.boolean(),
+  totalSlots: z.number().int().min(0),
+  requiredSlots: z.number().int().min(0),
+  uploadedSlots: z.number().int().min(0),
+  uploadedRequiredSlots: z.number().int().min(0),
+  missingRequiredCount: z.number().int().min(0),
+  ready: z.boolean(),
+  findings: z.array(zSignAttachmentChecklistFinding),
+  summaryText: z.string(),
+  requestMessage: z.string().nullable(),
+  language: z.enum(['vi', 'en']),
+});
+export type SignAttachmentChecklistCheckResult = z.infer<typeof zSignAttachmentChecklistCheckResult>;
+
 // Saved signer directory & 1-click envelope duplicate (Slice 18, #7722).
 export const SIGN_SIGNER_DIRECTORY_SEARCH_MAX = 200;
 export const SIGN_SIGNER_DIRECTORY_LIMIT_MAX = 30;
@@ -5047,3 +5143,70 @@ export const zSignTemplateSuggestFieldsResult = z.strictObject({
   language: z.enum(['vi', 'en']),
 });
 export type SignTemplateSuggestFieldsResult = z.infer<typeof zSignTemplateSuggestFieldsResult>;
+
+// ---------------------------------------------------------------------------
+// Slice 22 (#7784): Saved signature & company stamp clarity check
+// ---------------------------------------------------------------------------
+
+export const zSignSignatureKitAssetKind = z.enum([
+  'signature',
+  'initials',
+  'company_stamp',
+  'title_stamp',
+  'custom_stamp',
+]);
+export type SignSignatureKitAssetKindContract = z.infer<typeof zSignSignatureKitAssetKind>;
+
+export const zSignSignatureKitIssueCode = z.enum([
+  'LOW_RESOLUTION',
+  'OPAQUE_BACKGROUND',
+  'LOW_CONTRAST',
+  'SPARSE_INK',
+  'EXCESSIVE_INK',
+  'TIGHT_CROP',
+  'LOW_RED_INK',
+  'LARGE_FILE',
+]);
+export type SignSignatureKitIssueCodeContract = z.infer<typeof zSignSignatureKitIssueCode>;
+
+export const zSignSignatureKitMetricsInput = z.strictObject({
+  widthPx: z.number().int().min(1).max(SIGN_SIGNATURE_PNG_MAX_WIDTH),
+  heightPx: z.number().int().min(1).max(SIGN_SIGNATURE_PNG_MAX_HEIGHT),
+  byteLength: z.number().int().min(0).max(512 * 1024),
+  transparentRatio: z.number().min(0).max(1),
+  inkCoverageRatio: z.number().min(0).max(1),
+  averageInkContrast: z.number().min(0).max(1),
+  redInkRatio: z.number().min(0).max(1),
+  minMarginRatio: z.number().min(0).max(1),
+  clippedEdges: z.boolean(),
+});
+export type SignSignatureKitMetricsInput = z.infer<typeof zSignSignatureKitMetricsInput>;
+
+export const zSignSignatureKitCheckInput = z.strictObject({
+  assetKind: zSignSignatureKitAssetKind,
+  label: z.string().trim().max(120).nullable().optional(),
+  metrics: zSignSignatureKitMetricsInput,
+  language: z.enum(['vi', 'en']).optional(),
+  includeAi: z.boolean().optional(),
+});
+export type SignSignatureKitCheckInput = z.infer<typeof zSignSignatureKitCheckInput>;
+
+export const zSignSignatureKitCheckIssue = z.strictObject({
+  code: zSignSignatureKitIssueCode,
+  severity: z.enum(['info', 'warn']),
+  message: z.string(),
+});
+export type SignSignatureKitCheckIssueContract = z.infer<typeof zSignSignatureKitCheckIssue>;
+
+export const zSignSignatureKitCheckResult = z.strictObject({
+  ai: zSignAiOutcomeState,
+  source: z.enum(['ai', 'deterministic']),
+  tainted: z.literal(true),
+  proposedByAi: z.boolean(),
+  readiness: z.enum(['ready', 'needs_attention']),
+  score: z.number().int().min(0).max(100),
+  issues: z.array(zSignSignatureKitCheckIssue),
+  tips: z.array(z.string()).min(1).max(3),
+  language: z.enum(['vi', 'en']),
+});
+export type SignSignatureKitCheckResult = z.infer<typeof zSignSignatureKitCheckResult>;

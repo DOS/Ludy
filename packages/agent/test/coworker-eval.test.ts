@@ -1282,6 +1282,30 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      attachmentChecklistCheck: async () => ({
+        output: {
+          summaryText: 'Ho so hien moi tai mot trong hai giay to bat buoc, con thieu CCCD mat sau.',
+          requestMessage: 'Chao anh/chi, vui long tai bo sung anh CCCD mat sau de hoan tat ho so.',
+        },
+        usage: zeroUsage,
+      }),
+      signatureKitCheck: async () => ({
+        output: {
+          tips: [
+            'Con dau do ro net, nen trong suot sach va san sang dong len hop dong PDF.',
+          ],
+        },
+        usage: zeroUsage,
+      }),
+      pipelinePulseBrief: async () => ({
+        output: {
+          lines: [
+            'Ty le ky 30 ngay dat muc tot va thoi gian hoan tat trung vi on dinh.',
+            'Uu tien sao chep tin nhac Zalo cho Bao gia dich vu thiet ke Q1 da xem 62 gio truoc.',
+          ],
+        },
+        usage: zeroUsage,
+      }),
     }),
     signAcceptance: new SignAcceptanceReader(STUB_CONFIG, async () => ({
       output: { bullets: [{ text: 'Ban giao ma nguon trang chu cho Du an Website.', taskIds: ['task-1'] }] },

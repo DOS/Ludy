@@ -383,7 +383,7 @@ export function ProjectMilestonesDialog({
                             </div>
                           </div>
                           <div className="space-y-1">
-                            <div className="flex items-center justify-between text-[11px] tabular-nums text-muted-foreground">
+                            <div className="flex items-center justify-between text-xs tabular-nums text-muted-foreground">
                               <span>
                                 {t('softwareMeta.milestoneProgress', {
                                   done: String(ms.doneTaskCount),

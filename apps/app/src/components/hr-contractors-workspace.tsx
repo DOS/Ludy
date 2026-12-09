@@ -20,6 +20,7 @@ import { bankByCode } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -574,13 +575,12 @@ function ContractorDetailPanel({
               </div>
               <Label
                 htmlFor="hr-ck-below-threshold"
-                className="flex items-center gap-2 text-xs font-normal text-foreground sm:col-span-2 max-md:min-h-11"
+                className="flex min-h-11 cursor-pointer items-center gap-2 text-xs font-normal text-foreground sm:col-span-2"
               >
-                <input
+                <Checkbox
                   id="hr-ck-below-threshold"
-                  type="checkbox"
                   checked={belowThreshold}
-                  onChange={(e) => setBelowThreshold(e.target.checked)}
+                  onCheckedChange={(checked) => setBelowThreshold(Boolean(checked))}
                 />
                 {t('commitmentBelowThreshold')}
               </Label>

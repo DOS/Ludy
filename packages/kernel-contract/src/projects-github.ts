@@ -61,9 +61,42 @@ export const zGithubCiState = z.enum(GITHUB_CI_STATES);
 export const GITHUB_CI_DETAILS_URL_MAX = 2048;
 export const GITHUB_CI_DETAILS_URL_PATTERN = /^https:\/\/github\.com\/[^\s]{1,2029}$/;
 
+const GIT_DETAILS_HOST_BY_PROVIDER: Readonly<Record<GitProvider, string>> = {
+  github: 'github.com',
+  gitlab: 'gitlab.com',
+  bitbucket: 'bitbucket.org',
+};
+
+export function isValidGitDetailsUrl(
+  rawUrl: string | null | undefined,
+  provider: GitProvider,
+): rawUrl is string {
+  if (!rawUrl || rawUrl.length > GITHUB_CI_DETAILS_URL_MAX || /\s/.test(rawUrl)) return false;
+  for (let i = 0; i < rawUrl.length; i += 1) {
+    const code = rawUrl.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return false;
+  }
+  const expectedHost = GIT_DETAILS_HOST_BY_PROVIDER[provider];
+  if (!rawUrl.startsWith(`https://${expectedHost}/`)) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.hostname !== expectedHost ||
+      parsed.port !== '' ||
+      parsed.username ||
+      parsed.password
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function isValidGithubDetailsUrl(rawUrl: string | null | undefined): rawUrl is string {
-  if (!rawUrl || rawUrl.length > GITHUB_CI_DETAILS_URL_MAX) return false;
-  return GITHUB_CI_DETAILS_URL_PATTERN.test(rawUrl);
+  return isValidGitDetailsUrl(rawUrl, 'github');
 }
 
 const BRANCH_ISSUE_TYPE_PREFIX: Readonly<Record<string, 'feat' | 'fix' | 'chore'>> = {
@@ -431,39 +464,45 @@ export const zGithubMatchedTaskInput = z.strictObject({
   closesTask: z.boolean(),
 });
 
-export const zGithubApplyInboundEventInput = z.strictObject({
-  projectId: zId,
-  provider: zGitProvider.optional(),
-  githubRepoId: z.string().regex(/^[1-9][0-9]{0,19}$/).nullable().optional(),
-  externalRepoId: z.string().trim().min(1).max(128).nullable().optional(),
-  repoFullName: z.string().regex(GIT_REPO_FULL_NAME_PATTERN).max(255),
-  eventKind: z.enum(['issue', 'pull_request', 'pull_request_review', 'check_suite', 'push']),
-  action: z.string().min(1).max(40),
-  replaceLinkId: zId.optional(),
-  externalNumber: z.number().int().positive().optional(),
-  externalUrl: z.string().max(500).refine(isValidGitItemUrl, 'Invalid git item URL').optional(),
-  externalTitle: z.string().trim().min(1).max(300).optional(),
-  externalState: zGithubExternalState.optional(),
-  branchName: z.string().trim().min(1).max(255).nullable().optional(),
-  authorLogin: z.string().trim().min(1).max(120).nullable().optional(),
-  merged: z.boolean().optional(),
-  draft: z.boolean().optional(),
-  remoteUpdatedAt: z.string().max(64).nullable().optional(),
-  latestCommitSha: z.string().regex(GIT_COMMIT_SHA_PATTERN).nullable().optional(),
-  latestCommitMessage: z.string().trim().min(1).max(200).nullable().optional(),
-  reviewState: zGithubReviewState.optional(),
-  ciState: zGithubCiState.optional(),
-  ciDetailsUrl: z
-    .string()
-    .max(GITHUB_CI_DETAILS_URL_MAX)
-    .refine((v) => isValidGithubDetailsUrl(v), 'must be https://github.com/... URL')
-    .nullable()
-    .optional(),
-  checkAt: z.string().max(64).nullable().optional(),
-  pullRequestNumbers: z.array(z.number().int().positive()).max(30).optional(),
-  headBranch: z.string().trim().min(1).max(255).nullable().optional(),
-  matches: z.array(zGithubMatchedTaskInput).max(50),
-});
+export const zGithubApplyInboundEventInput = z
+  .strictObject({
+    projectId: zId,
+    provider: zGitProvider.optional(),
+    githubRepoId: z.string().regex(/^[1-9][0-9]{0,19}$/).nullable().optional(),
+    externalRepoId: z.string().trim().min(1).max(128).nullable().optional(),
+    repoFullName: z.string().regex(GIT_REPO_FULL_NAME_PATTERN).max(255),
+    eventKind: z.enum(['issue', 'pull_request', 'pull_request_review', 'check_suite', 'push']),
+    action: z.string().min(1).max(40),
+    replaceLinkId: zId.optional(),
+    externalNumber: z.number().int().positive().optional(),
+    externalUrl: z.string().max(500).refine(isValidGitItemUrl, 'Invalid git item URL').optional(),
+    externalTitle: z.string().trim().min(1).max(300).optional(),
+    externalState: zGithubExternalState.optional(),
+    branchName: z.string().trim().min(1).max(255).nullable().optional(),
+    authorLogin: z.string().trim().min(1).max(120).nullable().optional(),
+    merged: z.boolean().optional(),
+    draft: z.boolean().optional(),
+    remoteUpdatedAt: z.string().max(64).nullable().optional(),
+    latestCommitSha: z.string().regex(GIT_COMMIT_SHA_PATTERN).nullable().optional(),
+    latestCommitMessage: z.string().trim().min(1).max(200).nullable().optional(),
+    reviewState: zGithubReviewState.optional(),
+    ciState: zGithubCiState.optional(),
+    ciDetailsUrl: z.string().max(GITHUB_CI_DETAILS_URL_MAX).nullable().optional(),
+    checkAt: z.string().max(64).nullable().optional(),
+    pullRequestNumbers: z.array(z.number().int().positive()).max(30).optional(),
+    headBranch: z.string().trim().min(1).max(255).nullable().optional(),
+    matches: z.array(zGithubMatchedTaskInput).max(50),
+  })
+  .refine(
+    (val) =>
+      val.ciDetailsUrl === undefined ||
+      val.ciDetailsUrl === null ||
+      isValidGitDetailsUrl(val.ciDetailsUrl, val.provider ?? 'github'),
+    {
+      path: ['ciDetailsUrl'],
+      message: 'ciDetailsUrl must be a valid provider-aligned https URL',
+    },
+  );
 export type GithubApplyInboundEventInput = z.infer<typeof zGithubApplyInboundEventInput>;
 
 export const zGithubLinkPrepareInput = z.strictObject({

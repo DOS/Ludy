@@ -28,8 +28,8 @@ test('every sub-page of Settings sits in the left sidebar, has its own address, 
     await expect(topBarSettings).toHaveAttribute('aria-current', 'true');
     await expect(menu.getByRole('link', { name: SETTINGS_TAB[tab], exact: true })).toHaveAttribute('aria-current', 'page');
     await expect(menu.locator('[aria-current="page"]')).toHaveCount(1);
-    // One column of cards: the heading of the screen, then the cards, no two-column grid.
-    await expect(page.getByRole('main').getByRole('heading', { level: 1 })).toHaveText('Cài đặt');
+    // One column of cards: the active sub-page heading, then the cards, no two-column grid (#7771).
+    await expect(page.getByRole('main').getByRole('heading', { level: 1 })).toHaveText(SETTINGS_TAB[tab]);
     await page.waitForLoadState('networkidle');
     // The height of the sub-page itself, from its title to its last card.
     const grid = page.getByRole('main').locator('div.grid.max-w-4xl');

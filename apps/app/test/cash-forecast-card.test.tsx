@@ -91,7 +91,7 @@ describe('the daily line of the card', () => {
     const html = card(DIP);
     expect(html).toMatch(/role="img" aria-label="Expected balance each day for the next 90 days\. Lowest expected balance: [^"]*2,503,000[^"]* on [^"]*"/);
     expect(html).toContain('<table');
-    expect(html.match(/<th scope="row"/g)).toHaveLength(3);
+    expect(html.match(/<th\b[^>]*scope="row"/g)).toHaveLength(3);
   });
 
   it('says it in Vietnamese too, and draws a dashed zero line with the lowest label in red when the balance crosses zero', () => {
@@ -110,7 +110,7 @@ describe('the daily line of the card', () => {
     const html = card({ ...FORECAST, series: [] });
     expect(html).not.toContain('cash-forecast-chart');
     expect(html).toContain('data-testid="cash-forecast-low"');
-    expect(html.match(/<th scope="row"/g)).toHaveLength(3);
+    expect(html.match(/<th\b[^>]*scope="row"/g)).toHaveLength(3);
   });
 
   it('marks the day the card names, the earliest minimum when that day is not in the series, and a flat series in the middle without a zero line', () => {
@@ -146,8 +146,8 @@ describe('CashForecastView', () => {
     expect(html).toContain('data-testid="cash-forecast-low"');
     expect(html).toMatch(/Lowest expected balance: .*2,500,000.* on /);
     expect(html).toMatch(/Cash in the books on .*10,000,000/);
-    expect(html.match(/<th scope="row"/g)).toHaveLength(3);
-    expect(html).toContain('<th scope="col"');
+    expect(html.match(/<th\b[^>]*scope="row"/g)).toHaveLength(3);
+    expect(html).toMatch(/<th\b[^>]*scope="col"/);
     expect(html).toContain('<caption class="sr-only">');
     for (const days of ['30 days', '60 days', '90 days']) expect(html).toContain(days);
   });
