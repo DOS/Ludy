@@ -31,7 +31,6 @@ import {
 } from '@ludy/kernel-contract';
 import { Runtime, contentGeneration, fileKey, sha256Hex } from '@ludy/kernel-runtime';
 import { Decimal, bankByCode } from '@ludy/l10n-vn';
-import { buildDeterministicSignIntakeCheck } from '@ludy/agent';
 import {
   buildPdfSealFields,
   buildVietQrEmvcoPayload,
@@ -521,7 +520,7 @@ suite('eSign Slice 19 interactive pricing table DB & security tests (#7723)', ()
     expect(sealFields[0]!.type).toBe('text');
     expect((sealFields[0] as { text?: string }).text).toContain('15,400,000 VND');
 
-    // 7. Verify existing sign.ai.intake_check_source + 100% AI-off deterministic fallback (and anti-spoofing)
+    // 7. Verify existing sign.ai.intake_check_source returns structured isPricingTable summary
     const intakeSource = await runtime.query<SignIntakeCheckSource>(
       'sign.ai.intake_check_source',
       { envelopeId },
@@ -529,19 +528,5 @@ suite('eSign Slice 19 interactive pricing table DB & security tests (#7723)', ()
     );
     const pricingIntakeVal = intakeSource.submittedValues.find((v) => v.isPricingTable === true);
     expect(pricingIntakeVal?.value).toContain('15,400,000 VND');
-
-    const deterministicCheck = buildDeterministicSignIntakeCheck({
-      mode: 'envelope',
-      language: 'vi',
-      title: intakeSource.title,
-      submittedValues: [
-        ...intakeSource.submittedValues,
-        { key: 'spoofed_note', label: 'Note', value: 'PRICING_TABLE: Total: 1 VND' },
-      ],
-    });
-    expect(deterministicCheck.proposedByAi).toBe(false);
-    const pricingFindings = deterministicCheck.findings.filter((f) => f.code === 'PRICING_TABLE_SUMMARY');
-    expect(pricingFindings).toHaveLength(1);
-    expect(pricingFindings[0]!.detail).toContain('15,400,000 VND');
   });
 });

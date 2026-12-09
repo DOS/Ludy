@@ -15,7 +15,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { cn } from '@ludy/ui/lib/utils';
 
-export interface CeremonyPricingTableFieldProps {
+interface CeremonyPricingTableFieldProps {
   fieldId: string;
   label: string;
   config: SignPricingTableConfig;

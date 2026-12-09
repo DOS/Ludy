@@ -13,7 +13,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { createDefaultPricingTableConfig } from '../../lib/sign-fields.ts';
 
-export interface PricingTableConfigEditorProps {
+interface PricingTableConfigEditorProps {
   value: SignPricingTableConfig | string[] | null | undefined;
   disabled?: boolean;
   onChange: (next: SignPricingTableConfig) => void;

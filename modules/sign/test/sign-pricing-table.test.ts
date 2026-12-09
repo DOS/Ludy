@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure unit tests for eSign Slice 19 interactive pricing table Decimal math, validation,
-// tamper resistance, and downstream formula/condition integration (#7723).
+// tamper resistance, bounded value_text serialization, and downstream formula/condition integration (#7723).
 import { describe, expect, it } from 'vitest';
-import { Decimal } from '@ludy/l10n-vn';
 import {
   evaluateSignFieldLogic,
   evaluateSignPricingTable,
@@ -10,7 +9,8 @@ import {
   serializeSignPricingTableComputed,
   zSignPricingTableConfig,
   type SignPricingTableConfig,
-} from '../src/sign-field-logic.ts';
+} from '@ludy/kernel-contract';
+import { Decimal } from '@ludy/l10n-vn';
 
 const SAMPLE_CONFIG: SignPricingTableConfig = {
   currency: 'VND',
