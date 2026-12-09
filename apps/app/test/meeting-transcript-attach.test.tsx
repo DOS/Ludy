@@ -191,7 +191,7 @@ describe('TranscriptAttach .docx and .pdf support (#7688 Slice 3)', () => {
 
       await act(async () => {
         submitBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-        await Promise.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 0));
       });
 
       expect(apiMock.attachCalls).toEqual([{ meetingId: 'm1', format: 'txt', text: sample.text }]);
