@@ -100,14 +100,48 @@ describe('app pages', () => {
     }
   });
 
-  it('say no dash, no hype word and nothing about a price (DESIGN.md 10)', () => {
+  it('say no dash, no hype word and nothing about an unapproved price (DESIGN.md 10, #7748)', () => {
     for (const key of KEYS) {
       for (const lang of ['vi', 'en'] as const) {
         const text = JSON.stringify(COPY[key][lang]);
         expect(text, `${key} ${lang}`).not.toMatch(/[–—]/);
-        expect(text.toLowerCase(), `${key} ${lang}`).not.toMatch(/siêu|đột phá|supercharge|revolution|game-chang|\bmiễn phí\b.*\bgói\b|\$\d|\d+\s?(?:₫|vnd)\s?\/\s?(?:tháng|month)/);
+        expect(text.toLowerCase(), `${key} ${lang}`).not.toMatch(/siêu|đột phá|supercharge|revolution|game-chang|\bmiễn phí\b.*\bgói\b|\$\d/);
+        // Owner decision 2026-12-09 (#7748, ADR-0027) approved publishing Ludy Engage Ads VND/month pricing on /engage.
+        if (key !== 'engage') {
+          expect(text.toLowerCase(), `${key} ${lang}`).not.toMatch(/\d+\s?(?:₫|vnd)\s?\/\s?(?:tháng|month)/);
+        }
       }
     }
+  });
+
+  it('publishes transparent Ludy Engage Ads pricing in both languages as a pure Server Component (#7748)', () => {
+    expect(engageVi.pricing.cloud.tiers).toHaveLength(3);
+    expect(engageEn.pricing.cloud.tiers).toHaveLength(3);
+    expect(engageVi.pricing.cloud.items).toHaveLength(engageEn.pricing.cloud.items.length);
+    expect(engageVi.pricing.selfHost.items).toHaveLength(engageEn.pricing.selfHost.items.length);
+    expect(engageVi.pricing.selfHost.tag).toBe('AGPL-3.0');
+    expect(engageEn.pricing.selfHost.tag).toBe('AGPL-3.0');
+
+    for (const [lang, pricing] of [
+      ['vi', engageVi.pricing],
+      ['en', engageEn.pricing],
+    ] as const) {
+      const text = JSON.stringify(pricing);
+      expect(text, `${lang} 0 VND`).toContain('0 VND');
+      expect(text, `${lang} 3%`).toContain('3%');
+      expect(text, `${lang} 5M cap`).toMatch(/5[.,]000[.,]000 VND/);
+      expect(text, `${lang} AGPL-3.0`).toContain('AGPL-3.0');
+      expect(text, `${lang} pilot note`).toContain('DOS.Me');
+    }
+
+    const pageSource = readFileSync(join(import.meta.dirname, '..', 'src', 'components', 'apps', 'engage-page.tsx'), 'utf8');
+    expect(pageSource).toContain('pricing={<EngagePricing copy={copy.pricing} />}');
+
+    const pricingSource = readFileSync(join(import.meta.dirname, '..', 'src', 'components', 'apps', 'engage-pricing.tsx'), 'utf8');
+    expect(pricingSource.startsWith('// SPDX-License-Identifier: AGPL-3.0-only')).toBe(true);
+    expect(pricingSource).not.toContain("'use client'");
+    expect(pricingSource).not.toContain('"use client"');
+    expect(pricingSource).toContain('min-h-11');
   });
 
   it('are linked from the home page card and the footer in each language', () => {

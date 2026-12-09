@@ -112,6 +112,42 @@ export const engageEn: EngageCopy = {
       'Spend ad money or modify contacts and deals automatically',
     ],
   },
+  pricing: {
+    id: 'pricing',
+    title: 'Transparent Ads management pricing',
+    lead: 'Know exact Ludy Engage Ads management fees before connecting ad accounts, or self-host at 0 VND forever.',
+    cloud: {
+      name: 'Ludy Cloud (Ludy Engage Ads)',
+      badge: 'Recommended',
+      price: '0 VND up to 5M/month',
+      body: '0 VND on the first 5,000,000 VND/month of ad spend launched via Ludy, 3% above that, capped at 5,000,000 VND/month.',
+      tiers: [
+        { label: 'First 5,000,000 VND/mo', value: '0 VND' },
+        { label: 'Spend above 5,000,000 VND', value: '3%' },
+        { label: 'Hard cap per org', value: '5,000,000 VND/mo' },
+      ],
+      items: [
+        'Only campaigns launched via Ludy count; external campaigns are excluded',
+        `Includes bundled Ads AI usage with ${N.marketing} (copy suggestions, campaign plans, anomaly checks) under a fair-use monthly allowance`,
+        'Humans always approve ad spend before launch; billed monthly in arrears after platform settlement on Ludy Cloud',
+      ],
+      cta: 'Start free trial',
+    },
+    selfHost: {
+      name: 'Self-host (AGPL-3.0)',
+      tag: 'AGPL-3.0',
+      price: '0 VND forever',
+      body: 'Zero ads management fee at any spend level on your own server.',
+      items: [
+        '0 VND ads management fee forever with no spend cap on your own instance',
+        `Bring your own AI keys for ${N.marketing}, or run core workflows with AI switched off`,
+        'Full ownership of customer and campaign data on your own server with Docker Compose',
+      ],
+      cta: 'Self-host guide',
+    },
+    pilotNote:
+      'Pilot note: automatic billing is not yet live during the pilot phase. Ads management fee billing is scheduled to activate on Ludy Cloud (DOS.Me) after legal and tax sign-off.',
+  },
   audience: {
     title: 'Who Ludy Engage is for',
     lead: 'Built for small sales, support and marketing teams that want one connected tool.',
@@ -152,6 +188,10 @@ export const engageEn: EngageCopy = {
       {
         q: 'Do contacts sync with Ludy Finance?',
         a: 'Yes. Contacts and companies share the same directory with Ludy Finance, so customer details stay aligned for invoicing.',
+      },
+      {
+        q: 'How is the Ludy Engage Ads management fee calculated?',
+        a: 'On Ludy Cloud: 0 VND on the first 5,000,000 VND/month launched via Ludy, 3% above that, capped at 5,000,000 VND/month (external campaigns excluded). Self-host under AGPL-3.0 is always 0 VND.',
       },
     ],
   },
