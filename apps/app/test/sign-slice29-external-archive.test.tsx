@@ -7,6 +7,18 @@ import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viCatalog } from '../src/i18n/messages/vi.ts';
+
+vi.mock('../src/lib/api.ts', () => ({
+  errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
+}));
+
+vi.mock('../src/lib/sign-api.ts', () => ({
+  signApi: {
+    archiveExternalEnvelope: vi.fn(),
+  },
+  uploadSignPdf: vi.fn(),
+}));
+
 import { ArchiveExternalDialog } from '../src/components/sign/archive-external-dialog.tsx';
 
 vi.mock('@ludy/ui/components/dialog', async () => {

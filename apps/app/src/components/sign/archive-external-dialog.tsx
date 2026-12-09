@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Calm dialog for archiving externally signed paper PDFs into Contract Vault (Slice 29, #7833).
-import { useState } from 'react';
+import { useState, type FormEvent } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import { Input } from '@ludy/ui/components/input';
@@ -85,7 +85,8 @@ export function ArchiveExternalDialog({
     }
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
     if (!selectedFile) {
       setFormError(t('externalArchive.pdfRequiredError'));
       return;

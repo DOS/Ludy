@@ -167,8 +167,8 @@ suite('eSign Slice 29 archive externally signed paper PDFs on PostgreSQL 17 (#78
       name: 'Owner B',
     });
 
-    orgA = (await createOrg(appDb, { name: 'Ext Org A', slug: `ext-org-a-${Date.now()}`, ownerUserId: ownerA })).orgId;
-    orgB = (await createOrg(appDb, { name: 'Ext Org B', slug: `ext-org-b-${Date.now()}`, ownerUserId: ownerB })).orgId;
+    orgA = (await createOrg(runtime, asUser(ownerA), 'Ext Org A')).orgId;
+    orgB = (await createOrg(runtime, asUser(ownerB), 'Ext Org B')).orgId;
 
     await adminPool.query(
       `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'viewer')`,
