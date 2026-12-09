@@ -295,8 +295,8 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
     );
     await adminReplica(
       `INSERT INTO ludy_sign.signer (
-         org_id, envelope_id, routing_order, signer_role, name, email, delivery_mode, status
-       ) VALUES ($1::uuid, $2::uuid, 1, 'signer', 'Minutes Attendee', 'minutes@example.com', 'link', 'waiting')`,
+         org_id, envelope_id, routing_order, signer_role, role_label, name, email, delivery_mode, status
+       ) VALUES ($1::uuid, $2::uuid, 1, 'signer', 'Signer', 'Minutes Attendee', 'minutes@example.com', 'link', 'waiting')`,
       [orgA, minutesEnvId],
     );
     // Org B signer -> isolated from Org A
@@ -375,7 +375,6 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
       'sign.field.set',
       {
         envelopeId,
-        expectedVersion: 1,
         fields: [
           {
             signerId,
@@ -391,7 +390,7 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
           },
           {
             signerId,
-            fieldType: 'text',
+            fieldType: 'formula',
             fieldKey: 'total',
             pageNumber: 1,
             xNorm: 0.4,
