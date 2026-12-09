@@ -31788,6 +31788,7 @@ export const en = {
         invite_draft_source: 'Read envelope or document details for Vy invite copy drafting',
         intake_check_source: 'Read Direct Link template variables or submitted counterparty values for Vy intake check',
         folder_suggest_source: 'Read envelope title and org folders for Vy folder suggestion',
+        attachment_checklist_source: 'Read envelope attachment slots and upload status for checklist completeness check with Vy',
         renewal_brief_source: 'Read renewal, obligation, and VietQR deposit counts for Vy monthly brief',
         logic_source: 'Read draft signing field definitions for Vy conditional logic and formula suggestions',
         post_seal_source: 'Read sealed contract total, counterparty, and deposit summary for Vy post-seal invoice drafting',

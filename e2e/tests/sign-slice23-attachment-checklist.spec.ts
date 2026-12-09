@@ -157,12 +157,10 @@ test('eSign Slice 23: 1-click checklist pack, mobile 375px grouped capture card 
     await expect(page.getByTestId('sign-attachment-checklist-finding-MISSING_REQUIRED').first()).toBeVisible();
     await expect(page.getByTestId('sign-attachment-checklist-copy-btn')).toBeVisible();
 
-    // Copy signing link for the signer.
-    const linkBtn = page.locator('[data-testid^="signer-create-link-btn-"]').first();
-    await linkBtn.click();
-    const urlInput = page.locator('[data-testid^="signer-link-url-"]').first();
-    await expect(urlInput).toBeVisible({ timeout: 15_000 });
-    signingUrl = await urlInput.inputValue();
+    // Read signing link for the signer.
+    const linkInput = page.locator('[data-testid^="zalo-link-input-"]').first();
+    await expect(linkInput).toBeVisible({ timeout: 20_000 });
+    signingUrl = await linkInput.inputValue();
     expect(signingUrl).toContain('/-/sign#');
   });
 

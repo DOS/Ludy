@@ -31792,6 +31792,7 @@ export const vi = {
         invite_draft_source: 'Đọc thông tin hồ sơ hoặc tài liệu để Vy gợi ý nội dung email mời ký',
         intake_check_source: 'Đọc biến mẫu hoặc thông tin đối tác đã điền để Vy kiểm tra đầu vào liên kết trực tiếp',
         folder_suggest_source: 'Đọc tiêu đề hồ sơ và danh sách thư mục để Vy gợi ý phân loại thư mục',
+        attachment_checklist_source: 'Đọc danh sách ô đính kèm và trạng thái tải lên để kiểm tra đủ hồ sơ và soạn nhắc bằng Vy',
         renewal_brief_source: 'Đọc số liệu gia hạn, nghĩa vụ và cọc VietQR để Vy tóm tắt theo tháng',
         logic_source: 'Đọc cấu trúc các ô ký trên bản nháp để Vy gợi ý điều kiện hiển thị và công thức',
         post_seal_source: 'Đọc tổng giá trị hợp đồng đã niêm phong, đối tác và tiền cọc để Vy gợi ý nội dung hóa đơn',

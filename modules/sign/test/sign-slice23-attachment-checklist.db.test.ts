@@ -17,7 +17,7 @@ import {
   kernelQueries,
   upsertIdentity,
 } from '@ludy/kernel';
-import { Runtime } from '@ludy/kernel-runtime';
+import { Runtime, contentGeneration, fileKey, sha256Hex } from '@ludy/kernel-runtime';
 import {
   signCommands,
   signManifest,
@@ -36,6 +36,7 @@ suite('eSign Slice 23 sign.ai.attachment_checklist_source on PostgreSQL 17 (#778
   let adminUrl = '';
   let adminPool: Pool | undefined;
   let appPool: Pool | undefined;
+  let workerPool: Pool | undefined;
   let runtime: Runtime;
   let workerRuntime: Runtime;
 
@@ -46,131 +47,110 @@ suite('eSign Slice 23 sign.ai.attachment_checklist_source on PostgreSQL 17 (#778
   let ownerB = '';
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
-  const asSystem = (job: string) => ({ type: 'system' as const, job });
+  const asSystem = (component: string) => ({ type: 'system' as const, component });
 
-  async function adminExec(queryText: string, params: unknown[] = []) {
-    if (!adminPool) throw new Error('adminPool not initialized');
-    return adminPool.query(queryText, params);
-  }
-
-  async function ingestPdf(actorUserId: string, orgId: string, name: string) {
-    const sha = createHash('sha256').update(`${name}-${randomUUID()}`).digest('hex');
-    return runtime.execute<{ fileId: string }>(
-      'file.ingest',
+  async function ingestPdf(actorUserId: string, orgId: string, tag: string) {
+    const bytes = Uint8Array.from(
+      Buffer.from(
+        `%PDF-1.4\n% sign-s23-${tag}\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<<>>\n%%EOF\n`,
+        'utf8',
+      ),
+    );
+    const sha256 = sha256Hex(bytes);
+    const storageKey = fileKey(orgId, sha256);
+    const generation = contentGeneration(sha256);
+    const { fileId } = await runtime.execute<{ fileId: string }>(
+      'kernel.file.ingest',
       {
-        purpose: 'sign_source_pdf',
-        filename: `${name}.pdf`,
+        filename: `${tag}.pdf`,
         contentType: 'application/pdf',
-        sizeBytes: 4096,
-        sha256: sha,
-        storageKey: `${orgId}/sign/src/${randomUUID()}.pdf`,
+        sizeBytes: bytes.byteLength,
+        sha256,
+        storageKey,
+        generation,
+        source: 'sign_document',
       },
       { actor: asUser(actorUserId), orgId },
     );
+    return { fileId, sha256, storageKey, generation };
   }
 
   beforeAll(async () => {
-    if (!ADMIN) return;
-    const base = new URL(ADMIN);
-    const rootPool = createPool(ADMIN);
-    await rootPool.query(`CREATE DATABASE "${dbName}"`);
+    const rootPool = createPool({ connectionString: ADMIN as string, max: 1 });
+    await rootPool.query(`CREATE DATABASE ${dbName}`);
     await rootPool.end();
 
+    const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
-    adminPool = createPool(adminUrl);
-    await migrate(adminPool, MIGRATIONS);
-    const appPw = 'test_app_pw_slice23';
-    await setRolePasswords(adminPool, { ludy_app: appPw, ludy_worker: appPw });
 
-    const appUrl = new URL(adminUrl);
-    appUrl.username = 'ludy_app';
-    appUrl.password = appPw;
-    appPool = createPool(appUrl.toString());
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 's23-app-pw', ludy_worker: 's23-worker-pw' });
 
-    const db = createDb(appPool);
-    runtime = new Runtime({
-      db,
-      manifests: [kernelManifest, signManifest],
-      commands: [...kernelCommands, ...signCommands],
-      queries: [...kernelQueries, ...signQueries],
-      role: 'ludy_app',
-    });
+    const login = (username: string, password: string) => {
+      const u = new URL(adminUrl);
+      u.username = username;
+      u.password = password;
+      return u.toString();
+    };
+    adminPool = createPool({ connectionString: adminUrl, max: 3 });
+    appPool = createPool({ connectionString: login('ludy_app', 's23-app-pw'), max: 6 });
+    workerPool = createPool({ connectionString: login('ludy_worker', 's23-worker-pw'), max: 3 });
 
-    const workerUrl = new URL(adminUrl);
-    workerUrl.username = 'ludy_worker';
-    workerUrl.password = appPw;
-    const workerPool = createPool(workerUrl.toString());
-    workerRuntime = new Runtime({
-      db: createDb(workerPool),
-      manifests: [kernelManifest, signManifest],
-      commands: [...kernelCommands, ...signCommands],
-      queries: [...kernelQueries, ...signQueries],
-      role: 'ludy_worker',
-    });
+    const manifests = [kernelManifest.tables, signManifest.tables];
+    const appDb = createDb(appPool);
+    const workerDb = createDb(workerPool);
 
-    const idOwnerA = await upsertIdentity(db, {
-      provider: 'password',
-      subject: `owner-a-${randomUUID()}`,
+    runtime = new Runtime(appDb, { manifests })
+      .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
+      .register({ commands: signCommands, queries: signQueries });
+
+    workerRuntime = new Runtime(workerDb, { manifests })
+      .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
+      .register({ commands: signCommands, queries: signQueries });
+
+    ownerA = await upsertIdentity(appDb, {
+      issuer: 's23',
+      subject: 'ownerA',
       email: 'owner-a@example.com',
-      displayName: 'Owner A',
+      name: 'Owner A',
     });
-    const idMemberA = await upsertIdentity(db, {
-      provider: 'password',
-      subject: `member-a-${randomUUID()}`,
+    memberA = await upsertIdentity(appDb, {
+      issuer: 's23',
+      subject: 'memberA',
       email: 'member-a@example.com',
-      displayName: 'Member A',
+      name: 'Member A',
     });
-    const idOwnerB = await upsertIdentity(db, {
-      provider: 'password',
-      subject: `owner-b-${randomUUID()}`,
+    ownerB = await upsertIdentity(appDb, {
+      issuer: 's23',
+      subject: 'ownerB',
       email: 'owner-b@example.com',
-      displayName: 'Owner B',
+      name: 'Owner B',
     });
-    ownerA = idOwnerA.userId;
-    memberA = idMemberA.userId;
-    ownerB = idOwnerB.userId;
 
-    const createdA = await createOrg(db, {
-      name: 'Org A Slice 23',
-      slug: `org-a-s23-${Date.now()}`,
-      ownerUserId: ownerA,
-    });
-    const createdB = await createOrg(db, {
-      name: 'Org B Slice 23',
-      slug: `org-b-s23-${Date.now()}`,
-      ownerUserId: ownerB,
-    });
-    orgA = createdA.orgId;
-    orgB = createdB.orgId;
+    orgA = (await createOrg(runtime, asUser(ownerA), 'Org Sign S23 A')).orgId;
+    orgB = (await createOrg(runtime, asUser(ownerB), 'Org Sign S23 B')).orgId;
 
-    await adminExec(
-      `INSERT INTO ludy_kernel.membership (org_id, user_id, role, status) VALUES ($1, $2, 'member', 'active')`,
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1::uuid, $2::uuid, 'member')`,
       [orgA, memberA],
-    );
-    await adminExec(
-      `INSERT INTO ludy_kernel.org_app (org_id, app_id, enabled) VALUES ($1, 'sign', true), ($2, 'sign', true)
-       ON CONFLICT (org_id, app_id) DO UPDATE SET enabled = true`,
-      [orgA, orgB],
     );
   }, 120_000);
 
   afterAll(async () => {
+    await workerPool?.end();
     await appPool?.end();
     await adminPool?.end();
     if (ADMIN) {
-      const rootPool = createPool(ADMIN);
-      await rootPool.query(
-        `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
-        [dbName],
-      );
-      await rootPool.query(`DROP DATABASE IF EXISTS "${dbName}"`);
+      const rootPool = createPool({ connectionString: ADMIN, max: 1 });
+      await rootPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
       await rootPool.end();
     }
   });
 
   it('returns attachment slots with signer names, uploaded metadata, and enforces cross-tenant isolation', async () => {
-    const file = await ingestPdf(ownerA, orgA, 'b2b-contract');
+    const file = await ingestPdf(ownerA, orgA, `b2b-contract-${randomUUID()}`);
     const env = await runtime.execute<{ envelopeId: string }>(
       'sign.envelope.create',
       {
@@ -206,7 +186,7 @@ suite('eSign Slice 23 sign.ai.attachment_checklist_source on PostgreSQL 17 (#778
       { actor: asUser(ownerA), orgId: orgA },
     );
 
-    const setRes = await runtime.execute<{ fieldIds: string[] }>(
+    await runtime.execute(
       'sign.field.set',
       {
         envelopeId: env.envelopeId,
@@ -251,15 +231,15 @@ suite('eSign Slice 23 sign.ai.attachment_checklist_source on PostgreSQL 17 (#778
 
     const attFileId = randomUUID();
     const attSha = createHash('sha256').update('front-cccd-bytes').digest('hex');
-    await adminExec(
+    await adminPool!.query(
       `UPDATE ludy_sign.field
-       SET attachment_file_id = $1,
+       SET attachment_file_id = $1::uuid,
            attachment_filename = 'cccd-mat-truoc.jpg',
            attachment_content_type = 'image/jpeg',
            attachment_size_bytes = 24576,
            attachment_sha256 = $2
-       WHERE org_id = $3 AND id = $4`,
-      [attFileId, attSha, orgA, setRes.fieldIds[0]],
+       WHERE org_id = $3::uuid AND envelope_id = $4::uuid AND label = 'CCCD mặt trước'`,
+      [attFileId, attSha, orgA, env.envelopeId],
     );
 
     const source = await runtime.query<SignAttachmentChecklistSource>(
@@ -297,7 +277,7 @@ suite('eSign Slice 23 sign.ai.attachment_checklist_source on PostgreSQL 17 (#778
   });
 
   it('enforces confidential isolation on hr_contract and meeting_minutes envelopes', async () => {
-    const hrFile = await ingestPdf(ownerA, orgA, 'hr-confidential');
+    const hrFile = await ingestPdf(ownerA, orgA, `hr-confidential-${randomUUID()}`);
     const hrEnv = await runtime.execute<{ envelopeId: string }>(
       'sign.envelope.create',
       {
@@ -327,8 +307,8 @@ suite('eSign Slice 23 sign.ai.attachment_checklist_source on PostgreSQL 17 (#778
       ),
     ).rejects.toMatchObject({ status: 403 });
 
-    // Confidential meeting_minutes envelope created by ownerA with non-existent/restricted meeting sourceId.
-    const mmFile = await ingestPdf(ownerA, orgA, 'meeting-minutes');
+    // Confidential meeting_minutes envelope created by ownerA with restricted meeting sourceId.
+    const mmFile = await ingestPdf(ownerA, orgA, `meeting-minutes-${randomUUID()}`);
     const mmEnv = await runtime.execute<{ envelopeId: string }>(
       'sign.envelope.create',
       {
@@ -339,10 +319,10 @@ suite('eSign Slice 23 sign.ai.attachment_checklist_source on PostgreSQL 17 (#778
       },
       { actor: asUser(ownerA), orgId: orgA },
     );
-    await adminExec(
+    await adminPool!.query(
       `UPDATE ludy_sign.envelope
-       SET source_kind = 'meeting_minutes', source_id = $1, retained_org_visible = false
-       WHERE org_id = $2 AND id = $3`,
+       SET source_kind = 'meeting_minutes', source_id = $1::uuid, retained_org_visible = false
+       WHERE org_id = $2::uuid AND id = $3::uuid`,
       [randomUUID(), orgA, mmEnv.envelopeId],
     );
 

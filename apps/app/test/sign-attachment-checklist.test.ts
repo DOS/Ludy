@@ -2,7 +2,7 @@
 // Unit tests for Slice 23 (#7785): attachment checklist packs, non-overlapping coordinate planning,
 // and VI/EN i18n parity with zero em/en dashes.
 import { describe, expect, it } from 'vitest';
-import { catalog } from '../src/i18n/catalog.ts';
+import { catalog } from '../src/i18n/runtime.ts';
 import {
   SIGN_ATTACHMENT_CHECKLIST_PACKS,
   SIGN_ATTACHMENT_PRESET_KEYS,
