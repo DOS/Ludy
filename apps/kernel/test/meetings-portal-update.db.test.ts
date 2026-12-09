@@ -637,7 +637,7 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
         aiAssisted: false,
         ...extra,
       });
-    const publish = (who: string, updateId: string) => exec<ProjectPortalUpdateMutateResult>(who, 'projects.portal.update.publish', { updateId });
+    const publish = (who: string, updateId: string) => publishUpdate<ProjectPortalUpdateMutateResult>(who, updateId);
 
     // 1. A writer who cannot read the meeting rewrites the title: the link stays; their publish is refused as it is today; the recorder's publish succeeds.
     const one = await draftFromPrivate('Họp riêng một');
