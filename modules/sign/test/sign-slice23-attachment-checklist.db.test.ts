@@ -231,7 +231,7 @@ suite('eSign Slice 23 sign.ai.attachment_checklist_source on PostgreSQL 17 (#778
 
     const attBytes = Uint8Array.from(Buffer.from('front-cccd-bytes-slice23', 'utf8'));
     const attSha = sha256Hex(attBytes);
-    const { fileId: attFileId } = await runtime.execute<{ fileId: string }>(
+    const { fileId: attFileId } = await workerRuntime.execute<{ fileId: string }>(
       'kernel.file.ingest',
       {
         filename: 'cccd-mat-truoc.jpg',
@@ -242,7 +242,7 @@ suite('eSign Slice 23 sign.ai.attachment_checklist_source on PostgreSQL 17 (#778
         generation: contentGeneration(attSha),
         source: 'sign_attachment',
       },
-      { actor: asUser(ownerA), orgId: orgA },
+      { actor: asSystem('sign-worker'), orgId: orgA },
     );
     await adminPool!.query(
       `UPDATE ludy_sign.field
@@ -334,7 +334,7 @@ suite('eSign Slice 23 sign.ai.attachment_checklist_source on PostgreSQL 17 (#778
     );
     await adminPool!.query(
       `UPDATE ludy_sign.envelope
-       SET source_kind = 'meeting_minutes', source_id = $1::uuid, retained_org_visible = false
+       SET source_kind = 'meeting_minutes', source_id = $1::uuid, source_revision = 'legacy', retained_org_visible = false
        WHERE org_id = $2::uuid AND id = $3::uuid`,
       [randomUUID(), orgA, mmEnv.envelopeId],
     );
