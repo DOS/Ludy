@@ -606,7 +606,7 @@ async function runRecorderVy(deps: MeetingSummaryDeps, orgId: string, actor: Use
       // Any failure before the answer is named by a fixed code and stored as the run's failed result (a refusal of a read included: the run must not stay open).
       return await fail(codeOf(error));
     }
-    // 4. Stored in the recorder's own Vy result, bound to this run. The kernel re-checks the switches and the budget here and may keep the text out: its answer is the state.
+    // 4. Stored in the recorder's own Vy result, bound to this run. The kernel re-checks the kill switches here and may keep the text out: its answer is the state.
     // A run that is no longer live is the caller's to see (VY_RUN_NOT_LIVE); another refusal of the store is named and stored like any failure.
     let stored: { stored: boolean; status: 'ready' | 'failed' };
     try {
@@ -2472,7 +2472,7 @@ export async function runMeetingTranslation(deps: MeetingTranslationDeps, orgId:
       // Any failure before the answer is named by a fixed code and stored as the run's failed result (a refusal of a read included: the run must not stay open).
       return await fail(error instanceof SummaryModelError ? 'TRANSLATE_TIMEOUT' : codeOf(error));
     }
-    // 4. Stored in the member's own Vy result, bound to this run. The kernel re-checks the switches and the budget here and may keep the text out: its answer is the state.
+    // 4. Stored in the member's own Vy result, bound to this run. The kernel re-checks the kill switches here and may keep the text out: its answer is the state.
     let stored: { stored: boolean; status: 'ready' | 'failed' };
     try {
       stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>('kernel.member_vy.result.store', { runId, outcome: { status: 'ready', body } }, as);
@@ -3262,7 +3262,7 @@ export async function runTranscriptTranslation(deps: TranscriptTranslationDeps, 
       // Any failure before a part exists is named by a fixed code and stored as the run's failed result (a refusal of a read included: the run must not stay open).
       return await fail(error instanceof SummaryModelError ? 'TRANSLATE_TIMEOUT' : codeOf(error));
     }
-    // 4. Stored in the member's own Vy result, bound to this run. The kernel re-checks the switches and the budget here and may keep the text out: its answer is the state.
+    // 4. Stored in the member's own Vy result, bound to this run. The kernel re-checks the kill switches here and may keep the text out: its answer is the state.
     const body = JSON.stringify({ v: 1, kind: 'transcript', from: started.from, to: started.to, stage: started.stage, parts });
     zTranscriptTranslationResult.parse(JSON.parse(body));
     let stored: { stored: boolean; status: 'ready' | 'failed' };
