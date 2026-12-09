@@ -849,6 +849,12 @@ export const zPdfSealCertificate = z.strictObject({
   eventChainTipHash: zSha256Hex,
   signers: z.array(zPdfSealCertificateSigner).min(1).max(EXTRACT_LIMITS.maxPdfSealSigners),
   documents: z.array(zPdfSealCertificateDocument).min(1).max(5).optional(),
+  verifyUrl: z
+    .string()
+    .url()
+    .max(240)
+    .refine((value) => /^https?:\/\//i.test(value), 'verifyUrl must use http or https')
+    .optional(),
 });
 export type PdfSealCertificate = z.infer<typeof zPdfSealCertificate>;
 

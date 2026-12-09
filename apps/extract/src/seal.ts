@@ -12,6 +12,7 @@ import {
   type PdfSealOtpStatus,
   type PdfSealResult,
 } from '@ludy/extract-contract';
+import { QR_MAX_UTF8_BYTES, encodeQrMatrix } from '@ludy/l10n-vn';
 import {
   EncryptedPDFError,
   LineCapStyle,
@@ -142,6 +143,8 @@ const COLOR_ACCENT = rgb(0.11, 0.44, 0.85);
 const COLOR_BORDER = rgb(0.8, 0.85, 0.9);
 const COLOR_CARD_BG = rgb(0.97, 0.98, 0.99);
 const COLOR_WHITE = rgb(1, 1, 1);
+const COLOR_BLACK = rgb(0, 0, 0);
+const QR_QUIET_ZONE_MODULES = 4;
 
 export class PdfSignError extends Error {
   constructor(message: string) {
@@ -8177,6 +8180,65 @@ function collapseSingleLineText(value: string): string {
   return value.replace(/[\r\n\u2028\u2029\t]+/g, ' ').replace(/ {2,}/g, ' ').trim();
 }
 
+function tryBuildVerifyQrMatrix(verifyUrl: string | undefined): readonly (readonly boolean[])[] | null {
+  if (!verifyUrl) return null;
+  const trimmed = verifyUrl.trim();
+  if (!trimmed || Buffer.byteLength(trimmed, 'utf8') > QR_MAX_UTF8_BYTES) {
+    return null;
+  }
+  try {
+    const matrix = encodeQrMatrix(trimmed);
+    return matrix.length > 0 ? matrix : null;
+  } catch {
+    return null;
+  }
+}
+
+function drawVectorQrMatrix(
+  page: PDFPage,
+  matrix: readonly (readonly boolean[])[],
+  box: { readonly x: number; readonly y: number; readonly sizePt: number },
+): void {
+  const n = matrix.length;
+  if (n === 0 || box.sizePt <= 0) return;
+  const totalModules = n + QR_QUIET_ZONE_MODULES * 2;
+  const modulePt = box.sizePt / totalModules;
+
+  page.drawRectangle({
+    x: box.x,
+    y: box.y,
+    width: box.sizePt,
+    height: box.sizePt,
+    color: COLOR_WHITE,
+    borderColor: COLOR_BORDER,
+    borderWidth: 0.6,
+  });
+
+  for (let r = 0; r < n; r += 1) {
+    const row = matrix[r];
+    if (!row) continue;
+    const rowY = box.y + box.sizePt - (QR_QUIET_ZONE_MODULES + r + 1) * modulePt;
+    let c = 0;
+    while (c < n) {
+      if (!row[c]) {
+        c += 1;
+        continue;
+      }
+      const start = c;
+      while (c < n && row[c]) {
+        c += 1;
+      }
+      page.drawRectangle({
+        x: box.x + (QR_QUIET_ZONE_MODULES + start) * modulePt,
+        y: rowY,
+        width: (c - start) * modulePt,
+        height: modulePt,
+        color: COLOR_BLACK,
+      });
+    }
+  }
+}
+
 async function appendAuditCertificatePages(
   pdfDoc: PDFDocument,
   fonts: PdfFontContext,
@@ -8232,13 +8294,29 @@ async function appendAuditCertificatePages(
   const metaLineStep = Number((11.5 * vScale).toFixed(2));
   const metaRowGap = Number((5 * vScale).toFixed(2));
 
+  const qrMatrix = tryBuildVerifyQrMatrix(certificate.verifyUrl);
+  const qrBoxSize = Math.max(64, Math.min(88, Math.round(84 * tScale)));
+  const qrGapX = Math.max(8, Math.round(12 * tScale));
+  const showQr = qrMatrix !== null && innerTextW - qrBoxSize - qrGapX >= 120;
+  const metaTextW = showQr ? innerTextW - qrBoxSize - qrGapX : innerTextW;
+  const qrCaptionSize = Number((6.8 * tScale).toFixed(2));
+  const qrCaptionStep = Number((8.8 * vScale).toFixed(2));
+  const qrCaptionGap = Math.max(4, Math.round(6 * vScale));
+  const qrCaptionLines = showQr
+    ? await fonts.wrapLines('Quét để xác minh / Scan to verify', 'regular', qrCaptionSize, qrBoxSize + 6)
+    : [];
+
   const metaMeasured: Array<{ readonly label: string; readonly lines: string[] }> = [];
-  let metaBoxH = Math.round(18 * vScale);
+  let metaTextH = Math.round(18 * vScale);
   for (const row of metaFields) {
-    const lines = await fonts.wrapLines(row.value, 'regular', metaValSize, innerTextW);
+    const lines = await fonts.wrapLines(row.value, 'regular', metaValSize, metaTextW);
     metaMeasured.push({ label: row.label, lines });
-    metaBoxH += metaLabelStep + lines.length * metaLineStep + metaRowGap;
+    metaTextH += metaLabelStep + lines.length * metaLineStep + metaRowGap;
   }
+  const qrBlockH = showQr
+    ? Math.round(24 * vScale) + qrBoxSize + qrCaptionGap + qrCaptionLines.length * qrCaptionStep
+    : 0;
+  const metaBoxH = Math.max(metaTextH, qrBlockH);
 
   if (state.cursorY - metaBoxH < bottomLimit) {
     throw new PdfSignError('Thông tin chứng nhận điện tử vượt quá kích thước trang chứng nhận');
@@ -8275,6 +8353,24 @@ async function appendAuditCertificatePages(
       metaY -= metaLineStep;
     }
     metaY -= metaRowGap;
+  }
+
+  if (showQr && qrMatrix) {
+    const qrX = marginX + contentW - cardPadX - qrBoxSize;
+    const qrTopY = state.cursorY - Math.round(12 * vScale);
+    const qrBottomY = qrTopY - qrBoxSize;
+    drawVectorQrMatrix(state.page, qrMatrix, { x: qrX, y: qrBottomY, sizePt: qrBoxSize });
+    let captionY = qrBottomY - qrCaptionGap - qrCaptionSize;
+    for (const line of qrCaptionLines) {
+      await fonts.drawText(state.page, line, {
+        weight: 'regular',
+        sizePt: qrCaptionSize,
+        color: COLOR_MUTED,
+        x: qrX,
+        y: captionY,
+      });
+      captionY -= qrCaptionStep;
+    }
   }
 
   state.cursorY -= metaBoxH + Math.round(18 * vScale);
