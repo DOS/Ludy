@@ -38,6 +38,19 @@ const eraseProbe = defineCommand({
   },
 }) as CommandDef<unknown, unknown>;
 
+// The recorder's own count of them, which the redaction command reads before the delete (#7693), probed the same way.
+const ownCountProbe = defineCommand({
+  sideEffect: 'internal',
+  name: 't7693.procedure_notes_own_count',
+  input: z.object({ meetingId: z.string().uuid() }),
+  risk: 'R1',
+  access: ['owner', 'admin', 'member'],
+  handler: async (ctx, input) => {
+    const row = (await sql<{ n: number }>`SELECT ludy_meetings.procedure_notes_own_count(${input.meetingId}::uuid) AS n`.execute(ctx.trx)).rows[0];
+    return { n: Number(row?.n ?? 0) };
+  },
+}) as CommandDef<unknown, unknown>;
+
 suite('A note made from a meeting transcript goes with the meeting (#5888)', () => {
   const dbName = `ludy_test_procedure_note_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
@@ -122,7 +135,7 @@ suite('A note made from a meeting transcript goes with the meeting (#5888)', () 
     pools.push(workerPool);
 
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, ...meetingsCommands, ...notesCommands, eraseProbe],
+      commands: [...kernelCommands, ...meetingsCommands, ...notesCommands, eraseProbe, ownCountProbe],
       queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries, ...notesQueries],
     });
     worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
@@ -238,6 +251,35 @@ suite('A note made from a meeting transcript goes with the meeting (#5888)', () 
     // The recorder's own call erases it (the path the redaction takes).
     await exec('recorder', 't5888.procedure_notes_erase', { meetingId });
     expect(await noteRows(noteId)).toEqual([]);
+  });
+
+  it('counts only the recorder\'s own notes and to-dos made from the meeting, refuses everyone but the recorder, and counts nothing of another member (#7693)', async () => {
+    const meetingId = await seedMeeting('recorder', ['attendee']);
+    const otherMeetingId = await seedMeeting('recorder', ['attendee']);
+    await saveProcedure(meetingId);
+    // Another member's private note and to-do made from the same meeting, the recorder's own to-do, and a note of the recorder made from another meeting: only the recorder's two of this meeting count.
+    await sqlAdmin(`INSERT INTO ludy_notes.note (org_id, author_user_id, visibility, title, body, tainted, source_meeting_id) VALUES ($1, $2, 'private', 'Của người khác', 'x', true, $3)`, [orgId, users.attendee, meetingId]);
+    await sqlAdmin(`INSERT INTO ludy_notes.todo (org_id, owner_user_id, title, sort_key, source_meeting_id) VALUES ($1, $2, 'Việc của người khác', 'V', $3)`, [orgId, users.attendee, meetingId]);
+    await sqlAdmin(`INSERT INTO ludy_notes.todo (org_id, owner_user_id, title, sort_key, source_meeting_id) VALUES ($1, $2, 'Việc của người ghi', 'V', $3)`, [orgId, users.recorder, meetingId]);
+    await sqlAdmin(`INSERT INTO ludy_notes.note (org_id, author_user_id, visibility, title, body, tainted, source_meeting_id) VALUES ($1, $2, 'private', 'Họp khác', 'x', true, $3)`, [orgId, users.recorder, otherMeetingId]);
+    expect(await exec<{ n: number }>('recorder', 't7693.procedure_notes_own_count', { meetingId })).toEqual({ n: 2 });
+    const failure = async (run: Promise<unknown>): Promise<string> => {
+      try {
+        await run;
+        return 'ok';
+      } catch (error: unknown) {
+        const e = error as { code?: string; cause?: { code?: string } };
+        return e.code ?? e.cause?.code ?? String(error);
+      }
+    };
+    expect(await failure(exec('attendee', 't7693.procedure_notes_own_count', { meetingId }))).toBe('FORBIDDEN');
+    expect(await failure(exec('owner', 't7693.procedure_notes_own_count', { meetingId }))).toBe('FORBIDDEN');
+    // A user of another org, with the meeting's id, is refused the same way.
+    const otherOrg = (await createOrg(runtime, asUser('outsider'), 'Own Count Other Org')).orgId;
+    expect(await failure(runtime.execute('t7693.procedure_notes_own_count', { meetingId }, { actor: asUser('outsider'), orgId: otherOrg }))).toBe('FORBIDDEN');
+    // Nothing was deleted by counting: both notes and both to-dos of the meeting are still there.
+    expect((await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_notes.note WHERE org_id = $1 AND source_meeting_id = $2', [orgId, meetingId])).rows[0]?.n).toBe('2');
+    expect((await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_notes.todo WHERE org_id = $1 AND source_meeting_id = $2', [orgId, meetingId])).rows[0]?.n).toBe('2');
   });
 
   it('removes the note when the unpublished draft lines it was written from expire (meetings.retention.shred, kind draft) while the meeting stays', async () => {

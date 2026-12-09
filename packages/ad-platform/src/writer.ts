@@ -41,7 +41,7 @@ export interface AdWriterCapabilities {
   readonly objectives: readonly AdWriterObjective[];
   // The currencies whose daily budget it can convert to the platform's own unit, or null when it takes any (the offline sandbox).
   readonly currencies: readonly string[] | null;
-  // Whether it can send a media-library file with an ad (Meta: not yet, a file is not uploaded in W2-3).
+  // Whether it can send a media-library file with an ad.
   readonly media: boolean;
 }
 
@@ -86,6 +86,54 @@ export interface AdCreateAdSet {
   // The Facebook Page the ad runs as (the platform needs one for every ad).
   pageId: string;
 }
+export const AD_MEDIA_IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'] as const;
+export const AD_MEDIA_VIDEO_MIMES = ['video/mp4', 'video/quicktime'] as const;
+export const AD_MEDIA_ALLOWED_MIMES = [...AD_MEDIA_IMAGE_MIMES, ...AD_MEDIA_VIDEO_MIMES] as const;
+// Bounded for worker memory safety and Meta Marketing API limits (images <= 30 MB, videos <= 200 MB).
+export const AD_MEDIA_IMAGE_MAX_BYTES = 30 * 1024 * 1024;
+export const AD_MEDIA_VIDEO_MAX_BYTES = 200 * 1024 * 1024;
+
+export type AdMediaKind = 'image' | 'video';
+
+export interface AdCreativeMedia {
+  // Deterministic ASCII asset name carrying the launch tag (used to reconcile uploads by name so retries and multiple variants do not duplicate uploads).
+  name: string;
+  contentType: string;
+  bytes: Uint8Array;
+}
+
+export function normalizeAdMediaMime(contentType: string): string {
+  return contentType.split(';')[0]?.trim().toLowerCase() ?? '';
+}
+
+export function adMediaKind(contentType: string): AdMediaKind | null {
+  const mime = normalizeAdMediaMime(contentType);
+  if ((AD_MEDIA_IMAGE_MIMES as readonly string[]).includes(mime)) return 'image';
+  if ((AD_MEDIA_VIDEO_MIMES as readonly string[]).includes(mime)) return 'video';
+  return null;
+}
+
+export function adMediaMaxBytes(kind: AdMediaKind): number {
+  return kind === 'image' ? AD_MEDIA_IMAGE_MAX_BYTES : AD_MEDIA_VIDEO_MAX_BYTES;
+}
+
+const AD_MEDIA_EXTENSIONS: Readonly<Record<string, string>> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'video/mp4': 'mp4',
+  'video/quicktime': 'mov',
+};
+
+// Deterministic ASCII asset name carrying the launch tag and file digest so retries and multiple variants reconcile by name without duplicating uploads.
+export function adMediaAssetName(tag: string, sha256: string, contentType: string): string {
+  const safeTag = tag.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 32);
+  const digest = sha256.toLowerCase().replace(/[^0-9a-f]/g, '').slice(0, 16);
+  const ext = AD_MEDIA_EXTENSIONS[normalizeAdMediaMime(contentType)] ?? 'bin';
+  return `${safeTag}-${digest}.${ext}`;
+}
+
 export interface AdCreateCreative {
   name: string;
   pageId: string;
@@ -93,6 +141,7 @@ export interface AdCreateCreative {
   headline: string;
   primaryText: string;
   callToAction: AdWriterCallToAction;
+  media?: AdCreativeMedia;
 }
 export interface AdCreateAd {
   name: string;

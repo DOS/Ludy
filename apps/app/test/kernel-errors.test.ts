@@ -167,11 +167,10 @@ const NOT_SHOWN: Record<string, string> = {
   NOT_ARCHIVE: 'bug',
   // AI Meeting Notes (#2576): staged upload refusal stays internal; media and video codes now have localized messages (#6544).
   STAGED_UPLOAD_REQUIRED: 'meetings',
-  // Reading a .docx transcript (#7688): the upload route answers these codes and the transcript screen words each one in its own text (transcriptProblem), never through the shared catalog.
+  // Reading a .docx or .pdf transcript (#7688): the upload route answers these codes and the transcript screen words each one in its own text (transcriptProblem), never through the shared catalog.
   TRANSCRIPT_EXTRACT_NO_FILE: 'meetings transcript screen',
   TRANSCRIPT_EXTRACT_TOO_LARGE: 'meetings transcript screen',
   TRANSCRIPT_EXTRACT_MACRO_OR_OLD: 'meetings transcript screen',
-  TRANSCRIPT_EXTRACT_PDF_UNSUPPORTED: 'meetings transcript screen',
   TRANSCRIPT_EXTRACT_UNSUPPORTED: 'meetings transcript screen',
   TRANSCRIPT_EXTRACT_NOT_FOUND: 'meetings transcript screen',
   // A playback stream whose file changed under it (#2579): the player's request fails and the page reloads the meeting.

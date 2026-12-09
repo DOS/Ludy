@@ -8,7 +8,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Textarea } from '@ludy/ui/components/textarea';
-import { useId, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   TODO_DETAILS_MAX,
@@ -26,6 +26,10 @@ import { clientForOrg, orpc, queryClient } from '../lib/api.ts';
 import { AiActionButton } from './ai-action-button.tsx';
 import { useAiAvailability, type AiAvailabilityStatus } from '../lib/ai-availability.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
+import {
+  buildDeterministicMeetingRecap,
+  extractUncheckedChecklistItems,
+} from '../lib/notes-meeting-bridge.ts';
 import { toast } from '../lib/toast.ts';
 import { DateInput } from './date-input.tsx';
 import { refreshNotes } from './notes-panel.tsx';
@@ -139,7 +143,9 @@ export function NoteVyPanel({
   onSummaryAccepted,
 }: {
   slug: string;
-  note: Pick<Note, 'id' | 'title' | 'body' | 'mine' | 'deletedAt' | 'revision'>;
+  note: Pick<Note, 'id' | 'title' | 'body' | 'mine' | 'deletedAt' | 'revision'> & {
+    sourceMeetingId?: string | null | undefined;
+  };
   canWrite?: boolean | undefined;
   currentRevision?: (() => number) | undefined;
   beforeRun?: (() => Promise<boolean>) | undefined;
@@ -336,6 +342,11 @@ export function NoteVyPanel({
     },
   });
 
+  const uncheckedItems = useMemo(
+    () => (note.deletedAt === null ? extractUncheckedChecklistItems(note.body) : []),
+    [note.body, note.deletedAt],
+  );
+
   if (note.deletedAt !== null) return null;
 
   const hasContent = note.body.trim().length > 0 || note.title.trim().length > 0;
@@ -361,6 +372,8 @@ export function NoteVyPanel({
 
   const summaryStale = visibleSummary ? visibleSummary.stale || visibleSummary.noteRevision !== note.revision : false;
   const todosStale = visibleTodos ? visibleTodos.stale || visibleTodos.noteRevision !== note.revision : false;
+  const isMeetingNote = typeof note.sourceMeetingId === 'string' && note.sourceMeetingId !== '';
+  const showMeetingFollowUp = isMeetingNote || uncheckedItems.length > 0;
 
   return (
     <ProposalSurface
@@ -452,7 +465,257 @@ export function NoteVyPanel({
           onAccept={(rows) => acceptTodos.mutate({ rows, runId: visibleTodos.runId })}
         />
       )}
+
+      {showMeetingFollowUp && (
+        <NoteMeetingFollowUpSection
+          slug={slug}
+          note={note}
+          canWrite={canWrite}
+          isMeetingNote={isMeetingNote}
+          uncheckedItems={uncheckedItems}
+          vySummary={visibleSummary ? { summary: visibleSummary.summary, bullets: visibleSummary.bullets } : undefined}
+          saveBlocked={Boolean(saveBlocked)}
+        />
+      )}
     </ProposalSurface>
+  );
+}
+
+function NoteMeetingFollowUpSection({
+  slug,
+  note,
+  canWrite,
+  isMeetingNote,
+  uncheckedItems,
+  vySummary,
+  saveBlocked,
+}: {
+  slug: string;
+  note: Pick<Note, 'id' | 'title' | 'body'>;
+  canWrite: boolean;
+  isMeetingNote: boolean;
+  uncheckedItems: readonly string[];
+  vySummary?: { summary: string; bullets: readonly string[] } | undefined;
+  saveBlocked: boolean;
+}) {
+  const t = useTranslations('notes.vy');
+  const locale = useLocale();
+  const resolvedLocale: 'vi' | 'en' = locale.startsWith('en') ? 'en' : 'vi';
+  const api = clientForOrg(slug);
+
+  const [deselected, setDeselected] = useState<ReadonlySet<string>>(() => new Set());
+  const [checklistError, setChecklistError] = useState<string | null>(null);
+  const [recapOpen, setRecapOpen] = useState(isMeetingNote);
+  const [customRecap, setCustomRecap] = useState<string | null>(null);
+  const [copiedRecap, setCopiedRecap] = useState(false);
+
+  const selectedItems = useMemo(
+    () => uncheckedItems.filter((item) => !deselected.has(item.toLowerCase())),
+    [uncheckedItems, deselected],
+  );
+
+  const generatedRecap = useMemo(
+    () => buildDeterministicMeetingRecap({ title: note.title, body: note.body }, resolvedLocale, vySummary),
+    [note.title, note.body, resolvedLocale, vySummary],
+  );
+  const recapValue = customRecap ?? generatedRecap;
+
+  const createChecklistTodos = useMutation({
+    mutationFn: async (items: readonly string[]) => {
+      setChecklistError(null);
+      const timeZone = browserTimeZone();
+      let created = 0;
+      const doneKeys: string[] = [];
+      try {
+        for (const title of items) {
+          await api.notes.todos.create({
+            title,
+            timeZone,
+            sourceNoteId: note.id,
+          });
+          created += 1;
+          doneKeys.push(title.toLowerCase());
+        }
+      } catch (err) {
+        if (doneKeys.length > 0) {
+          setDeselected((prev) => {
+            const next = new Set(prev);
+            for (const key of doneKeys) next.add(key);
+            return next;
+          });
+          void queryClient.invalidateQueries({ queryKey: orpc.notes.todos.key() });
+        }
+        throw err;
+      }
+      return { created, doneKeys };
+    },
+    onSuccess: async ({ created, doneKeys }) => {
+      setDeselected((prev) => {
+        const next = new Set(prev);
+        for (const key of doneKeys) next.add(key);
+        return next;
+      });
+      toast(t('meetingFollowup.checklistCreatedToast', { created }), 'success');
+      await queryClient.invalidateQueries({ queryKey: orpc.notes.todos.key() });
+    },
+    onError: (err) => {
+      setChecklistError(t(`errors.${noteVyErrorKey(errorCodeOf(err))}`));
+    },
+  });
+
+  const handleCopyRecap = async () => {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      toast(t('meetingFollowup.copyRecapError'), 'error');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(recapValue);
+      setCopiedRecap(true);
+      toast(t('meetingFollowup.copiedRecapToast'), 'success');
+    } catch {
+      toast(t('meetingFollowup.copyRecapError'), 'error');
+    }
+  };
+
+  return (
+    <div
+      className="space-y-3 border-t border-border pt-3"
+      data-testid="note-vy-meeting-followup"
+    >
+      {uncheckedItems.length > 0 && canWrite && (
+        <div
+          className="space-y-2 rounded-md border border-border bg-background p-2.5"
+          data-testid="note-vy-checklist-todos"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-xs font-medium text-foreground">{t('meetingFollowup.checklistTitle')}</h4>
+            <Badge variant="outline" className="text-[11px]">
+              {t('meetingFollowup.deterministicBadge')}
+            </Badge>
+          </div>
+          <p className="text-xs text-muted-foreground">{t('meetingFollowup.checklistHint')}</p>
+          <ul className="space-y-1.5">
+            {uncheckedItems.map((item, idx) => {
+              const key = item.toLowerCase();
+              const checked = !deselected.has(key);
+              return (
+                <li key={key} className="flex items-start gap-2 text-xs">
+                  <Checkbox
+                    checked={checked}
+                    disabled={createChecklistTodos.isPending}
+                    onCheckedChange={(nextChecked) =>
+                      setDeselected((prev) => {
+                        const next = new Set(prev);
+                        if (nextChecked === true) next.delete(key);
+                        else next.add(key);
+                        return next;
+                      })
+                    }
+                    aria-label={t('meetingFollowup.selectChecklistItem', { n: String(idx + 1) })}
+                    className="mt-0.5"
+                  />
+                  <span className="min-w-0 flex-1 text-foreground">{item}</span>
+                </li>
+              );
+            })}
+          </ul>
+          {checklistError && <ErrorText>{checklistError}</ErrorText>}
+          <div className="flex justify-end">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              loading={createChecklistTodos.isPending}
+              disabled={selectedItems.length === 0 || saveBlocked || createChecklistTodos.isPending}
+              onClick={() => createChecklistTodos.mutate(selectedItems)}
+              data-testid="note-vy-create-checklist-todos-btn"
+              className="max-md:min-h-11"
+            >
+              {createChecklistTodos.isPending
+                ? t('savingTodos')
+                : t('meetingFollowup.createSelectedTodos', { count: selectedItems.length })}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      <div className="space-y-2" data-testid="note-vy-meeting-recap">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          aria-expanded={recapOpen}
+          onClick={() => setRecapOpen((open) => !open)}
+          data-testid="note-vy-draft-recap-btn"
+          className="max-md:min-h-11"
+        >
+          {t('meetingFollowup.draftRecapBtn')}
+        </Button>
+
+        {recapOpen && (
+          <div
+            className="space-y-2 rounded-md border border-border bg-background p-2.5"
+            data-testid="note-vy-recap-box"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {vySummary ? (
+                <CoworkerAttribution
+                  coworker="gm"
+                  title={t('meetingFollowup.recapVyHeading')}
+                  titleAs="p"
+                  badgeLabel={t('aiBadge')}
+                  badgeTestId="note-vy-recap-ai-badge"
+                  showRole={false}
+                />
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <h4 className="text-xs font-medium text-foreground">{t('meetingFollowup.recapHeading')}</h4>
+                  <Badge variant="outline" className="text-[11px]">
+                    {t('meetingFollowup.deterministicBadge')}
+                  </Badge>
+                </div>
+              )}
+              {customRecap !== null && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => {
+                    setCustomRecap(null);
+                    setCopiedRecap(false);
+                  }}
+                >
+                  {t('meetingFollowup.resetRecapBtn')}
+                </Button>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground">{t('meetingFollowup.recapReviewHint')}</p>
+            <Textarea
+              rows={6}
+              value={recapValue}
+              onChange={(e) => {
+                setCustomRecap(e.target.value);
+                setCopiedRecap(false);
+              }}
+              aria-label={t('meetingFollowup.recapTextareaLabel')}
+              data-testid="note-vy-recap-textarea"
+              className="text-xs"
+            />
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => void handleCopyRecap()}
+                data-testid="note-vy-copy-recap-btn"
+                className="max-md:min-h-11"
+              >
+                {copiedRecap ? t('meetingFollowup.copiedRecapBtn') : t('meetingFollowup.copyRecapBtn')}
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 

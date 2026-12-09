@@ -119,7 +119,7 @@ describe('the Sàn screen actions (#2516 slice F)', () => {
   it('while the account map is not confirmed shows the gate line and the three actions disabled', () => {
     const html = render(FULL({ postingConfirmed: false, salesPostingConfirmed: false }));
     expect(html).toContain('data-testid="marketplace-gate"');
-    expect(html).toContain('Waiting for the accountant to confirm the marketplace account map (#2520)');
+    expect(html).toContain('Waiting for the accountant to confirm the marketplace account map.');
     for (const id of ['marketplace-post', 'marketplace-record', 'marketplace-clear']) expect(disabled(html, id)).toBe(true);
     expect(cache.calls).toEqual([]);
   });
@@ -145,7 +145,7 @@ describe('the Sàn screen actions (#2516 slice F)', () => {
     expect(disabled(only, 'marketplace-return-back')).toBe(false);
     expect(disabled(only, 'marketplace-return-not-back')).toBe(false);
     expect(only).not.toContain('data-testid="marketplace-gate"');
-    for (const text of ['Returned lines: are the goods back?', '2611A1', '2611A2', 'QC-1 Áo thun', 'Goods are back', 'Goods are not back', 'Returned', 'Cancelled after shipping', 'Uncertain (#2520)']) expect(only).toContain(text);
+    for (const text of ['Returned lines: are the goods back?', '2611A1', '2611A2', 'QC-1 Áo thun', 'Goods are back', 'Goods are not back', 'Returned', 'Cancelled after shipping', 'Pending accountant confirmation']) expect(only).toContain(text);
     // The settlement rows beside it keep their own gates.
     const withSettlement = render(FULL({ postingConfirmed: false, salesPostingConfirmed: true, returns: [RETURNED] }));
     expect(disabled(withSettlement, 'marketplace-return-back')).toBe(false);
@@ -221,7 +221,7 @@ describe('the Sàn screen actions (#2516 slice F)', () => {
     // The reason the request waits is said in words, the platform-voucher doubt is marked, and the controls are 44 px high on a phone.
     expect(html).toContain('data-testid="marketplace-adjustment-pending"');
     expect(html).toContain('Choose a kind for every line');
-    expect(html).toContain('Uncertain (#2520)');
+    expect(html).toContain('Pending accountant confirmation');
     expect(html.match(/max-md:min-h-11/g)!.length).toBeGreaterThanOrEqual(3);
     // A payout with nothing to classify keeps its request disabled before choosing a bank line, and enabled once a bank line is chosen.
     const plain = render(FULL());
@@ -498,7 +498,7 @@ describe('the Sàn screen actions (#2516 slice F)', () => {
 
   it('reads in Vietnamese', () => {
     const html = render(FULL({ postingConfirmed: false, salesPostingConfirmed: false }), 'vi');
-    expect(html).toContain('Chờ kế toán xác nhận bảng tài khoản sàn (#2520)');
+    expect(html).toContain('Đang chờ kế toán xác nhận tài khoản hạch toán sàn.');
     expect(html).toContain('Ghi sổ');
     expect(html).toContain('Ghi nhận tiền về');
     expect(html).toContain('Cấn trừ phí');

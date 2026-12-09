@@ -20,12 +20,12 @@ test('the Engage app holds the CRM screens in its groups, an old CRM link opens 
     const list = nav.getByRole('region', { name: 'Ludy Engage' });
     for (const name of ['Hội thoại', 'Liên hệ', 'Cơ hội', 'Bài đăng']) await expect(list.getByRole('link', { name, exact: true })).toBeVisible();
     // Nested collapsible tree items under Hội thoại, Liên hệ, and Bài đăng (#7366).
-    for (const name of ['Mới', 'Đang chờ', 'Đã xong', 'Khách hàng', 'Công ty', 'Lịch đăng', 'Kênh đã kết nối', 'Ý tưởng', 'Trang bio', 'Nguồn tin']) {
+    for (const name of ['Mới', 'Đang chờ', 'Đã xong', 'Người liên hệ', 'Công ty', 'Lịch đăng', 'Kênh đã kết nối', 'Ý tưởng', 'Trang bio', 'Nguồn tin']) {
       await expect(list.getByRole('link', { name, exact: true }), name).toBeVisible();
     }
     // No group headings and no item named like the app; post notifications stays on its tab, not in the menu.
     for (const name of ['Hộp thư', 'CRM', 'Marketing', 'Engage', 'Người liên hệ', 'Công ty', 'Cập nhật bài đăng']) await expect(nav.getByRole('region', { name, exact: true }), name).toHaveCount(0);
-    for (const name of ['Engage', 'Người liên hệ', 'Cập nhật bài đăng']) await expect(list.getByRole('link', { name, exact: true }), name).toHaveCount(0);
+    for (const name of ['Engage', 'Cập nhật bài đăng']) await expect(list.getByRole('link', { name, exact: true }), name).toHaveCount(0);
     const more = nav.getByRole('button', { name: 'Thêm', exact: true });
     await expect(more).toHaveAttribute('aria-expanded', 'false');
     await more.click();

@@ -311,8 +311,12 @@ export function ShellNav({
       const nestedEngageContactsId = `${groupIdBase}-nested-engage-contacts`;
       const isEngageSocialRoot = item.to === '/o/$slug/social' && current?.id === 'engage';
       const nestedEngageSocialId = `${groupIdBase}-nested-engage-social`;
+      const hasActiveMyWorkChild = isMyWorkRoot && myWorkExpanded && onMyWorkRoute && activeMyWorkNav !== null;
+      const hasActiveNotesChild = isNotesRoot && notesExpanded && onNotesRoute && activeNotesNav !== null;
       const hasActiveNestedChild =
         (isProjectsRoot && Boolean(activeProjectId)) ||
+        hasActiveMyWorkChild ||
+        hasActiveNotesChild ||
         (isEngageInboxRoot && engageInboxExpanded && activeEngageInbox !== null) ||
         (isEngageContactsRoot && engageContactsExpanded && activeEngageContacts !== null) ||
         (isEngageSocialRoot && engageSocialExpanded && activeEngageSocial !== null);
@@ -376,7 +380,7 @@ export function ShellNav({
               onClick={onNavigate}
               className={`flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-3 py-1.5 text-sm hover:bg-sidebar-accent hover:text-foreground md:min-h-0 md:py-0.5 ${isCurrent && !hasActiveNestedChild ? 'bg-primary/15 text-foreground' : isCurrent && hasActiveNestedChild ? 'font-medium text-foreground' : 'text-muted-foreground'}`}
               activeOptions={{ exact: true }}
-              {...(isCurrent && !activeProjectId ? { 'aria-current': 'page' as const } : {})}
+              {...(isCurrent && !activeProjectId && !hasActiveMyWorkChild && !hasActiveNotesChild ? { 'aria-current': 'page' as const } : {})}
             >
               <NavIcon name={menuIcon(item.label)} />
               <span className="min-w-0 flex-1 truncate">{t(IN_MENU_LABEL[item.label as NavLabel] ?? item.label)}</span>

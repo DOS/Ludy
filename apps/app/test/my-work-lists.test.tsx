@@ -130,7 +130,7 @@ describe('MyWorkPage personal lists, priorities and #tags SSR (#3558)', () => {
 
     const htmlVi = renderToStaticMarkup(wrap('vi', <MyWorkPage />));
     expect(htmlVi).toContain('data-testid="my-work-lists-sidebar"');
-    expect(htmlVi).toContain('Hộp thu');
+    expect(htmlVi).toContain('Hộp thư');
     expect(htmlVi).toContain('Thuế tháng 11');
     expect(htmlVi).toContain('data-testid="todo-priority-badge"');
     expect(htmlVi).toContain('P1');

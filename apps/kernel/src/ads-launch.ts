@@ -18,9 +18,28 @@
 // Whatever dies where, no object is created twice: a worker that dies after the platform answered and before the record leaves a `started` row, which the next run
 // reconciles by the tag and finds. The secret lives in one function's scope and is never logged, never put in an error, never sent to a command: the commands see
 // ids, codes the platform answered and the objects' own ids.
-import { AdPlatformError, type AdTargeting, type AdTargetingResolution, type LaunchWriter } from '@ludy/ad-platform';
+import {
+  AdPlatformError,
+  adMediaAssetName,
+  adMediaKind,
+  adMediaMaxBytes,
+  type AdCreativeMedia,
+  type AdTargeting,
+  type AdTargetingResolution,
+  type LaunchWriter,
+} from '@ludy/ad-platform';
 import { LAUNCH_STEP_PAUSED, type ConnectionNote, type LaunchBegin, type LaunchRecorded, type LaunchResult, type LaunchWriterCaps } from '@ludy/mod-ads';
-import { DomainError, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
+import {
+  BlobIntegrityError,
+  BlobNotFoundError,
+  BlobStoreAccessError,
+  BlobTooLargeError,
+  DomainError,
+  readVerified,
+  type BlobStore,
+  type CredentialBroker,
+  type Runtime,
+} from '@ludy/kernel-runtime';
 import { recordAfterCall } from './record-after-call.ts';
 
 const SYSTEM = { type: 'system' as const, component: 'ads.launch' };
@@ -41,6 +60,8 @@ export interface AdsLaunchDeps {
   // Without one that can open a token (no credential key) nothing is begun.
   broker: CredentialBroker;
   writers: Readonly<Record<string, LaunchWriter>>;
+  // Blob store for reading a plan's media-library file bytes before uploading to the ad platform (#2557).
+  store?: BlobStore;
   // Clock for the send deadline check (defaults to Date.now; tests can advance it to simulate a stalled worker).
   now?: () => number;
 }
@@ -57,6 +78,16 @@ interface SealedChannelCredential {
   externalAccountId: string;
   keyId: string;
   envelope: string;
+}
+
+interface LaunchMediaFile {
+  id: string;
+  content_type: string;
+  storage_key: string;
+  generation: string;
+  sha256: string;
+  size_bytes: number;
+  source: string;
 }
 
 class Timeout extends Error {}
@@ -235,6 +266,68 @@ async function runStep(deps: AdsLaunchDeps, job: AdsLaunchJob, writer: LaunchWri
     };
   }
 
+  // A creative with a media-library file reads its bytes through the kernel's file query and BlobStore (Ads reads no Social or media table).
+  let media: AdCreativeMedia | undefined;
+  if (request.level === 'creative' && request.mediaFileId !== null) {
+    if (!deps.store) {
+      return ended(await record('call', { kind: 'blocked', code: 'MEDIA_STORE_UNAVAILABLE' }), 'MEDIA_STORE_UNAVAILABLE');
+    }
+    let file: LaunchMediaFile;
+    try {
+      file = await deps.runtime.query<LaunchMediaFile>('kernel.file.get', { id: request.mediaFileId }, options);
+    } catch (error) {
+      const code =
+        error instanceof DomainError
+          ? error.code === 'NOT_FOUND'
+            ? 'MEDIA_NOT_FOUND'
+            : error.code === 'FILE_ORIGINAL_DELETED'
+              ? 'MEDIA_DELETED'
+              : (safeCode(error.code) ?? 'MEDIA_UNREADABLE')
+          : 'MEDIA_UNREADABLE';
+      return ended(await record('call', { kind: 'blocked', code }), code);
+    }
+    // Only Social media-library files (`source === 'social'`) may be uploaded to an ad platform: under SYSTEM actor, kernel.file.get
+    // can read any org file (including confidential sign_* attachments, deposit QRs, meeting videos, and invoice uploads), so enforce the allowlist before reading bytes.
+    if (file.source !== 'social') {
+      return ended(await record('call', { kind: 'blocked', code: 'MEDIA_NOT_FOUND' }), 'MEDIA_NOT_FOUND');
+    }
+    const kind = adMediaKind(file.content_type);
+    if (!kind) {
+      return ended(await record('call', { kind: 'blocked', code: 'MEDIA_UNSUPPORTED_MIME' }), 'MEDIA_UNSUPPORTED_MIME');
+    }
+    const maxBytes = adMediaMaxBytes(kind);
+    if (file.size_bytes <= 0) {
+      return ended(await record('call', { kind: 'blocked', code: 'MEDIA_EMPTY' }), 'MEDIA_EMPTY');
+    }
+    if (file.size_bytes > maxBytes) {
+      return ended(await record('call', { kind: 'blocked', code: 'MEDIA_TOO_LARGE' }), 'MEDIA_TOO_LARGE');
+    }
+    try {
+      const bytes = await readVerified(deps.store, { key: file.storage_key, generation: file.generation, sha256: file.sha256 }, maxBytes);
+      if (bytes.byteLength === 0) {
+        return ended(await record('call', { kind: 'blocked', code: 'MEDIA_EMPTY' }), 'MEDIA_EMPTY');
+      }
+      media = {
+        name: adMediaAssetName(work.tag, file.sha256, file.content_type),
+        contentType: file.content_type,
+        bytes,
+      };
+    } catch (error) {
+      if (error instanceof BlobStoreAccessError) {
+        return ended(await record('call', { kind: 'unknown', error: 'transient', code: 'MEDIA_STORE_ERROR' }), 'MEDIA_STORE_ERROR');
+      }
+      const code =
+        error instanceof BlobNotFoundError
+          ? 'MEDIA_NOT_FOUND'
+          : error instanceof BlobIntegrityError
+            ? 'MEDIA_INTEGRITY_ERROR'
+            : error instanceof BlobTooLargeError
+              ? 'MEDIA_TOO_LARGE'
+              : 'MEDIA_UNREADABLE';
+      return ended(await record('call', { kind: 'blocked', code }), code);
+    }
+  }
+
   if (isLate()) {
     return ended(await record('call', { kind: 'unknown', error: 'unknown', code: 'LATE_START' }), 'LATE_START');
   }
@@ -256,7 +349,15 @@ async function runStep(deps: AdsLaunchDeps, job: AdsLaunchJob, writer: LaunchWri
         });
       }
       if (request.level === 'creative') {
-        return writer.createCreative(secret, work.account, { name: request.name, pageId: request.pageId, linkUrl: request.linkUrl, headline: request.headline, primaryText: request.primaryText, callToAction: request.callToAction });
+        return writer.createCreative(secret, work.account, {
+          name: request.name,
+          pageId: request.pageId,
+          linkUrl: request.linkUrl,
+          headline: request.headline,
+          primaryText: request.primaryText,
+          callToAction: request.callToAction,
+          ...(media ? { media } : {}),
+        });
       }
       return writer.createAd(secret, work.account, { name: request.name, adSetId: request.adSetId, creativeId: request.creativeId });
     });

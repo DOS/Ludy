@@ -50,8 +50,18 @@ import { MeetingHookCard } from '../components/meeting-hook.tsx';
 import { MinutesChannelsCard } from '../components/meeting-chat.tsx';
 import { RecordingNotice } from '../components/recording-notice.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, orpc, queryClient, uploadMeetingMedia } from '../lib/api.ts';
-import { readTranscriptFile, titleFromFileName, type PickedTranscriptFile, type TranscriptFileProblem } from '../lib/transcript-file.ts';
+import { errorMessage, extractMeetingTranscriptDocx, orpc, queryClient, uploadMeetingMedia } from '../lib/api.ts';
+import {
+  checkDocxTranscriptSize,
+  needsServerTranscriptExtract,
+  parseExtractedTranscriptText,
+  readTranscriptFile,
+  titleFromFileName,
+  transcriptExtractProblemOf,
+  unsupportedDocumentProblem,
+  type PickedTranscriptFile,
+  type TranscriptFileProblem,
+} from '../lib/transcript-file.ts';
 import {
   EMPTY_MEETING_FILTER,
   countActiveMeetingFilters,
@@ -193,7 +203,12 @@ export function NewMeetingFormPanel({
   const [transcriptFile, setTranscriptFile] = useState<PickedTranscriptFile | null>(null);
   const [transcriptProblem, setTranscriptProblem] = useState<TranscriptFileProblem | null>(null);
   const [transcriptReading, setTranscriptReading] = useState(false);
+  const [transcriptExtracting, setTranscriptExtracting] = useState(false);
   const transcriptPick = useRef(0);
+  const transcriptAbort = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    transcriptAbort.current?.abort();
+  }, []);
   // One key per distinct transcript file picked in this open form: a double click, or a retry after a lost answer (even if re-picked), is the same request and makes one meeting.
   const transcriptKey = useRef(crypto.randomUUID());
   const transcriptKeysByContent = useRef(new Map<string, ReturnType<typeof crypto.randomUUID>>());
@@ -220,24 +235,56 @@ export function NewMeetingFormPanel({
 
   const pickTranscript = async (file: File | null): Promise<void> => {
     const pick = (transcriptPick.current += 1);
+    transcriptAbort.current?.abort();
+    transcriptAbort.current = null;
     setTranscriptFile(null);
     setTranscriptProblem(null);
+    setTranscriptExtracting(false);
     if (file === null) {
       setTranscriptReading(false);
       return;
     }
-    // While the file is read the form cannot be sent: it would make an empty meeting.
-    setTranscriptReading(true);
+    const unsupported = unsupportedDocumentProblem(file.name);
+    if (unsupported !== null) {
+      setTranscriptReading(false);
+      setTranscriptProblem(unsupported);
+      return;
+    }
+    const defaultSpeaker = language === 'en' ? 'Speaker' : 'Người nói';
     let read: Awaited<ReturnType<typeof readTranscriptFile>>;
-    try {
-      read = await readTranscriptFile(file, language === 'en' ? 'Speaker' : 'Người nói');
-    } catch {
-      // A file removed or unreadable while it was being read.
-      read = { ok: false, problem: 'read' };
+    if (needsServerTranscriptExtract(file.name)) {
+      const sizeProblem = checkDocxTranscriptSize(file);
+      if (sizeProblem !== null) {
+        setTranscriptReading(false);
+        setTranscriptProblem(sizeProblem);
+        return;
+      }
+      const controller = new AbortController();
+      transcriptAbort.current = controller;
+      setTranscriptReading(true);
+      setTranscriptExtracting(true);
+      try {
+        const extracted = await extractMeetingTranscriptDocx(file, { signal: controller.signal });
+        if (pick !== transcriptPick.current) return;
+        read = parseExtractedTranscriptText(file.name, extracted.text, defaultSpeaker);
+      } catch (error) {
+        if (pick !== transcriptPick.current || controller.signal.aborted) return;
+        read = { ok: false, problem: transcriptExtractProblemOf(error) };
+      }
+    } else {
+      // While the file is read the form cannot be sent: it would make an empty meeting.
+      setTranscriptReading(true);
+      try {
+        read = await readTranscriptFile(file, defaultSpeaker);
+      } catch {
+        // A file removed or unreadable while it was being read.
+        read = { ok: false, problem: 'read' };
+      }
     }
     // A later choice wins: an answer for an earlier file is dropped.
     if (pick !== transcriptPick.current) return;
     setTranscriptReading(false);
+    setTranscriptExtracting(false);
     if (!read.ok) {
       setTranscriptProblem(read.problem);
       return;
@@ -413,7 +460,7 @@ export function NewMeetingFormPanel({
           accept="audio/*,video/*,.mp3,.m4a,.wav,.aac,.ogg,.webm,.opus,.mp4,.mov,.m4v"
           aria-describedby="meeting-audio-hint"
           onChange={(e) => setAudioFile(e.target.files?.[0] ?? null)}
-          disabled={uploadedKinds.includes('audio') || transcriptFile !== null}
+          disabled={uploadedKinds.includes('audio') || transcriptFile !== null || transcriptReading}
         />
         <p id="meeting-audio-hint" className="text-xs text-muted-foreground">
           {t('form.audioFileVideoHint')}
@@ -425,7 +472,7 @@ export function NewMeetingFormPanel({
         <Input
           id="meeting-transcript-file"
           type="file"
-          accept=".vtt,.srt,.txt,text/vtt,text/plain"
+          accept=".vtt,.srt,.txt,.docx,.pdf,text/vtt,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf"
           aria-describedby={`meeting-transcript-file-hint${transcriptProblem !== null ? ' meeting-transcript-file-error' : ''}${audioFile !== null || videoFile !== null ? ' meeting-transcript-file-off' : ''}`}
           aria-invalid={transcriptProblem !== null}
           onChange={(e) => void pickTranscript(e.target.files?.[0] ?? null)}
@@ -440,8 +487,13 @@ export function NewMeetingFormPanel({
           </p>
         )}
         {transcriptProblem !== null && <ErrorText id="meeting-transcript-file-error">{t(`form.transcriptProblem.${transcriptProblem}`)}</ErrorText>}
-        {/* The live region is always on the page and filled afterwards, so a screen reader announces the count. */}
+        {/* The live region is always on the page and filled afterwards, so a screen reader announces progress and count. */}
         <div role="status" aria-live="polite">
+          {transcriptReading && (
+            <p className="text-xs text-muted-foreground" data-testid="transcript-file-reading">
+              {transcriptExtracting ? t('form.transcriptFileExtracting') : t('form.transcriptFileReading')}
+            </p>
+          )}
           {transcriptFile !== null && (
             <p className="text-xs text-foreground" data-testid="transcript-file-ready">
               {t('form.transcriptFileReady', { count: transcriptFile.count })}

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Reading a transcript that is a Word file (Meetings #7688, slice 1: .docx). The bytes of an untrusted document are NEVER parsed in the API process or in this module (gate T12): the route checks only the
+// Reading a transcript that is a Word or PDF file (Meetings #7688, slice 1: .docx, slice 2: .pdf). The bytes of an untrusted document are NEVER parsed in the API process or in this module (gate T12): the route checks only the
 // magic bytes, the name and the size, stages the file in a content-addressed tmp blob and queues a job; the worker reads it through crove-extract and records how the job ended; the route (or the poll) answers
 // with the text. This is the relay the eSign .docx (modules/sign docx-convert.ts) and the HR CV (modules/hr recruiting-intake.ts) routes use, and the job state is kept the same way: two audit rows per job
 // (the request and the completion), found by the job id. Nothing is stored but the counts: the audit rows hold ids, the kind, the byte size and the character and line counts, never a line of the text or the
@@ -31,8 +31,10 @@ export function transcriptExtractBlobKey(orgId: string, sha256: string): string 
 }
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const PDF_MIME = 'application/pdf';
 // What a browser or a mail tool says about a .docx: nothing, "binary", or the archive it is.
 const ALLOWED_DOCX_MIMES: ReadonlySet<string> = new Set(['', 'application/octet-stream', 'application/zip', 'application/x-zip-compressed', DOCX_MIME]);
+const ALLOWED_PDF_MIMES: ReadonlySet<string> = new Set(['', 'application/octet-stream', PDF_MIME]);
 const ZIP_MAGIC = [0x50, 0x4b, 0x03, 0x04] as const;
 // The old binary Word format (.doc), and a password-protected .docx, which Word saves as an OLE2 container.
 const OLE2_MAGIC = [0xd0, 0xcf, 0x11, 0xe0] as const;
@@ -49,8 +51,8 @@ export interface ClassifiedTranscriptUpload {
 
 /**
  * Decides what an uploaded file is from its bytes, its name and its declared type, without opening it. A .docx is the ZIP magic AND a name that ends in .docx AND a declared type that is empty, binary, a ZIP
- * or the Word type; anything else is refused with a typed code, and a file whose bytes disagree with its name or type is refused, never guessed. Macro-enabled formats (.docm, .dotm, a macroEnabled type) and the
- * old binary .doc (OLE2 bytes) are refused on their own code; a PDF is refused until slice 2 reads it.
+ * or the Word type; a .pdf is the %PDF magic AND a name that ends in .pdf AND a declared type that is empty, binary or application/pdf. Anything else is refused with a typed code, and a file whose bytes
+ * disagree with its name or type is refused, never guessed. Macro-enabled formats (.docm, .dotm, a macroEnabled type) and the old binary .doc (OLE2 bytes) are refused on their own code.
  */
 export function classifyTranscriptUpload(bytes: Uint8Array, rawName: string, rawMime: string | null | undefined): ClassifiedTranscriptUpload {
   if (bytes.byteLength === 0) throw new DomainError('TRANSCRIPT_EXTRACT_NO_FILE', 400, 'Tệp rỗng');
@@ -60,11 +62,13 @@ export function classifyTranscriptUpload(bytes: Uint8Array, rawName: string, raw
   const macroOrOld = () => new DomainError('TRANSCRIPT_EXTRACT_MACRO_OR_OLD', 422, 'Không đọc được tệp Word có macro (.docm, .dotm) hoặc định dạng .doc cũ; hãy lưu lại dưới dạng .docx thường');
   if (leaf.endsWith('.docm') || leaf.endsWith('.dotm') || mime.includes('macroenabled')) throw macroOrOld();
   if (startsWith(bytes, OLE2_MAGIC)) throw macroOrOld();
-  if (startsWith(bytes, PDF_MAGIC)) throw new DomainError('TRANSCRIPT_EXTRACT_PDF_UNSUPPORTED', 415, 'Chưa đọc được tệp PDF; hãy xuất bản chép lời ra tệp văn bản hoặc .docx');
-  if (!startsWith(bytes, ZIP_MAGIC) || !leaf.endsWith('.docx') || !ALLOWED_DOCX_MIMES.has(mime)) {
-    throw new DomainError('TRANSCRIPT_EXTRACT_UNSUPPORTED', 415, 'Chỉ đọc được tệp Word .docx; nội dung, tên hoặc loại của tệp không khớp');
+  if (startsWith(bytes, PDF_MAGIC) && leaf.endsWith('.pdf') && ALLOWED_PDF_MIMES.has(mime)) {
+    return { kind: 'pdf', contentType: PDF_MIME };
   }
-  return { kind: 'docx', contentType: DOCX_MIME };
+  if (startsWith(bytes, ZIP_MAGIC) && leaf.endsWith('.docx') && ALLOWED_DOCX_MIMES.has(mime)) {
+    return { kind: 'docx', contentType: DOCX_MIME };
+  }
+  throw new DomainError('TRANSCRIPT_EXTRACT_UNSUPPORTED', 415, 'Chỉ đọc được tệp Word (.docx) hoặc PDF (.pdf); nội dung, tên hoặc loại của tệp không khớp');
 }
 
 // A person's own call: an agent, an MCP grant and every other actor are refused, as the import command refuses them.
@@ -148,6 +152,7 @@ export const transcriptExtractComplete = defineCommand({
       resultSha256: input.resultSha256 ?? null,
       chars: input.chars ?? null,
       lineCount: input.lineCount ?? null,
+      ...(input.pages !== undefined ? { pages: input.pages } : {}),
       ...(input.errorCode ? { errorCode: input.errorCode } : {}),
     });
     return { ok: true };

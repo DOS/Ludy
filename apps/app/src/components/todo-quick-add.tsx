@@ -372,7 +372,7 @@ export function TodoQuickAddBar({
                   onClick={() => handleDismiss(tok)}
                   aria-label={t('quickAddDismiss', { label })}
                   data-testid={tid(`quick-add-dismiss-${tok.kind}`)}
-                  className="ml-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-full hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
+                  className="ml-0.5 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none md:size-6 md:min-h-0 md:min-w-0"
                 >
                   <ProjectIcon name="remove" className="size-3.5" />
                 </button>

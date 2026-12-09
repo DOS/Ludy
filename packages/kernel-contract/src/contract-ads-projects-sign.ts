@@ -21,6 +21,8 @@ import {
   zProjectCommsMessageUpdateInput,
   zProjectCommsThreadCreateInput,
   zProjectCommsThreadCreateResult,
+  zProjectCommsThreadDigestInput,
+  zProjectCommsThreadDigestResult,
   zProjectCommsThreadGetInput,
   zProjectCommsThreadGetResult,
   zProjectCommsThreadListInput,
@@ -1134,6 +1136,7 @@ export const projectsContract = {
       create: oc.input(zProjectCommsThreadCreateInput.extend({ idempotencyKey: zId })).output(zProjectCommsThreadCreateResult),
       update: oc.input(zProjectCommsThreadUpdateInput.extend({ idempotencyKey: zId })).output(zProjectCommsThreadMutateResult),
       markRead: oc.input(zProjectCommsThreadMarkReadInput.extend({ idempotencyKey: zId })).output(zProjectCommsThreadMarkReadResult),
+      digest: oc.input(zProjectCommsThreadDigestInput).output(zProjectCommsThreadDigestResult),
     },
     messages: {
       create: oc.input(zProjectCommsMessageCreateInput.extend({ idempotencyKey: zId })).output(zProjectCommsMessageCreateResult),

@@ -7,10 +7,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { EXTRACT_LIMITS, ExtractServiceError, type ExtractClient } from '@ludy/extract-contract';
 import {
   TRANSCRIPT_EXTRACT_ERROR_CODES,
+  TRANSCRIPT_EXTRACT_MAX_PDF_PAGES,
   TRANSCRIPT_EXTRACT_REFUSE_AT,
   TRANSCRIPT_EXTRACT_TEXT_MAX,
   zTranscriptExtractStoredResult,
   type TranscriptExtractErrorCode,
+  type TranscriptExtractKind,
 } from '@ludy/kernel-contract';
 import { BlobNotFoundError, DomainError, contentGeneration, sha256Hex, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 import { transcriptExtractBlobKey } from '@ludy/mod-meetings';
@@ -18,6 +20,7 @@ import { MEETINGS_TRANSCRIPT_EXTRACT_RETRY_LIMIT, runMeetingsTranscriptExtractJo
 
 const ORG_ID = '00000000-0000-7000-8000-000000000001';
 const DOCX = new Uint8Array([0x50, 0x4b, 0x03, 0x04, ...Array.from({ length: 64 }, () => 7)]);
+const PDF = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, ...Array.from({ length: 64 }, () => 9)]);
 const TEXT = 'Lan: Xin chào các bạn\nMinh: Chào chị Lan, mình bắt đầu họp nhé\n';
 
 function memoryStore(): BlobStore & { blobs: Map<string, Uint8Array>; putCalls: string[] } {
@@ -42,13 +45,14 @@ function memoryStore(): BlobStore & { blobs: Map<string, Uint8Array>; putCalls: 
   };
 }
 
-function setup(options: { bytes?: Uint8Array; stage?: boolean; appOn?: boolean | Error } = {}) {
-  const bytes = options.bytes ?? DOCX;
+function setup(options: { bytes?: Uint8Array; kind?: TranscriptExtractKind; stage?: boolean; appOn?: boolean | Error } = {}) {
+  const kind: TranscriptExtractKind = options.kind ?? 'docx';
+  const bytes = options.bytes ?? (kind === 'pdf' ? PDF : DOCX);
   const sha256 = sha256Hex(bytes);
   const store = memoryStore();
   if (options.stage !== false) store.blobs.set(transcriptExtractBlobKey(ORG_ID, sha256), bytes);
   const jobId = randomUUID();
-  const job: MeetingsTranscriptExtractJob = { orgId: ORG_ID, jobId, storageKey: transcriptExtractBlobKey(ORG_ID, sha256), kind: 'docx', sha256, sizeBytes: bytes.byteLength };
+  const job: MeetingsTranscriptExtractJob = { orgId: ORG_ID, jobId, storageKey: transcriptExtractBlobKey(ORG_ID, sha256), kind, sha256, sizeBytes: bytes.byteLength };
   const execute = vi.fn(async (_name: string, _input?: unknown, _opts?: unknown) => ({ ok: true }));
   const appOn = vi.fn(async () => {
     if (options.appOn instanceof Error) throw options.appOn;
@@ -61,6 +65,7 @@ function setup(options: { bytes?: Uint8Array; stage?: boolean; appOn?: boolean |
 const answering = (answer: Awaited<ReturnType<ExtractClient['extract']>> | (() => Promise<never>)) =>
   ({ extract: vi.fn(async () => (typeof answer === 'function' ? answer() : answer)) }) as unknown as ExtractClient & { extract: ReturnType<typeof vi.fn> };
 const readsText = (text: string) => answering({ ok: true, kind: 'docx_text', text });
+const readsPdf = (text: string, pages = 1) => answering({ ok: true, kind: 'pdf_text', text, pages });
 const refuses = (code: 'too_large' | 'timeout' | 'memory' | 'invalid', message = 'không đọc được') => answering({ ok: false, code, message });
 
 function completion(execute: ReturnType<typeof setup>['execute']) {
@@ -246,6 +251,97 @@ describe('runMeetingsTranscriptExtractJob (#7688)', () => {
       const { job, store, runtime, execute } = setup();
       execute.mockRejectedValue(new Error('db connection reset'));
       await expect(runMeetingsTranscriptExtractJob({ runtime, store, extract: refuses('invalid') }, job)).rejects.toThrow('db connection reset');
+    });
+  });
+
+  describe('PDF transcript extraction (#7688 slice 2)', () => {
+    it('reads staged PDF bytes through pdf_text, stores result with kind=pdf and pages, and records counts only in audit', async () => {
+      const { job, store, runtime, execute } = setup({ kind: 'pdf' });
+      const extract = readsPdf(TEXT, 4);
+      const done = await runMeetingsTranscriptExtractJob({ runtime, store, extract }, job);
+
+      expect(extract.extract).toHaveBeenCalledTimes(1);
+      expect(extract.extract).toHaveBeenCalledWith('pdf_text', PDF);
+      expect(done.status).toBe('completed');
+      if (done.status !== 'completed') return;
+      expect(done.chars).toBe(TEXT.length);
+      expect(done.lines).toBe(2);
+      expect(done.pages).toBe(4);
+
+      const blob = store.blobs.get(transcriptExtractBlobKey(ORG_ID, done.resultSha256))!;
+      expect(zTranscriptExtractStoredResult.parse(JSON.parse(new TextDecoder().decode(blob)))).toMatchObject({
+        ok: true,
+        jobId: job.jobId,
+        kind: 'pdf',
+        text: TEXT,
+        chars: TEXT.length,
+        lines: 2,
+        pages: 4,
+      });
+
+      const [, input] = completion(execute);
+      expect(input).toEqual({ jobId: job.jobId, ok: true, resultSha256: done.resultSha256, chars: TEXT.length, lineCount: 2, pages: 4 });
+      expect(JSON.stringify(input)).not.toContain('Xin chào');
+    });
+
+    it('refuses a password-protected PDF with TRANSCRIPT_EXTRACT_PDF_PASSWORD and stores no blob', async () => {
+      const { job, store, runtime, execute } = setup({ kind: 'pdf' });
+      const done = await runMeetingsTranscriptExtractJob(
+        { runtime, store, extract: refuses('invalid', 'Tệp PDF có mật khẩu bảo vệ') },
+        job,
+      );
+      expect(done).toEqual({ status: 'failed', errorCode: 'TRANSCRIPT_EXTRACT_PDF_PASSWORD' });
+      expect(store.putCalls).toEqual([]);
+      expect(completion(execute)[1]).toEqual({ jobId: job.jobId, ok: false, resultSha256: null, errorCode: 'TRANSCRIPT_EXTRACT_PDF_PASSWORD' });
+    });
+
+    it('refuses a scanned or empty PDF with TRANSCRIPT_EXTRACT_PDF_NO_TEXT and stores no blob', async () => {
+      for (const text of ['', '   ', '\n\t\n']) {
+        const { job, store, runtime, execute } = setup({ kind: 'pdf' });
+        const done = await runMeetingsTranscriptExtractJob({ runtime, store, extract: readsPdf(text, 2) }, job);
+        expect(done).toEqual({ status: 'failed', errorCode: 'TRANSCRIPT_EXTRACT_PDF_NO_TEXT' });
+        expect(store.putCalls).toEqual([]);
+        expect(completion(execute)[1]).toEqual({ jobId: job.jobId, ok: false, resultSha256: null, errorCode: 'TRANSCRIPT_EXTRACT_PDF_NO_TEXT' });
+      }
+    });
+
+    it('refuses a PDF with more than 300 pages and accepts 300 pages', async () => {
+      const over = setup({ kind: 'pdf' });
+      const overDone = await runMeetingsTranscriptExtractJob(
+        { runtime: over.runtime, store: over.store, extract: readsPdf(TEXT, TRANSCRIPT_EXTRACT_MAX_PDF_PAGES + 1) },
+        over.job,
+      );
+      expect(overDone).toEqual({ status: 'failed', errorCode: 'TRANSCRIPT_EXTRACT_PDF_TOO_MANY_PAGES' });
+      expect(over.store.putCalls).toEqual([]);
+      expect(completion(over.execute)[1]).toEqual({ jobId: over.job.jobId, ok: false, resultSha256: null, errorCode: 'TRANSCRIPT_EXTRACT_PDF_TOO_MANY_PAGES' });
+
+      const atCap = setup({ kind: 'pdf' });
+      const atCapDone = await runMeetingsTranscriptExtractJob(
+        { runtime: atCap.runtime, store: atCap.store, extract: readsPdf(TEXT, TRANSCRIPT_EXTRACT_MAX_PDF_PAGES) },
+        atCap.job,
+      );
+      expect(atCapDone).toMatchObject({ status: 'completed', pages: TRANSCRIPT_EXTRACT_MAX_PDF_PAGES });
+    });
+
+    it('refuses PDF text at or near the 200,000-char cap without storing any result blob', async () => {
+      for (const length of [EXTRACT_LIMITS.maxTextChars, TRANSCRIPT_EXTRACT_REFUSE_AT]) {
+        const { job, store, runtime, execute } = setup({ kind: 'pdf' });
+        const done = await runMeetingsTranscriptExtractJob({ runtime, store, extract: readsPdf('a'.repeat(length), 50) }, job);
+        expect(done).toEqual({ status: 'failed', errorCode: 'TRANSCRIPT_EXTRACT_TEXT_TOO_LONG' });
+        expect(store.putCalls).toEqual([]);
+        expect(completion(execute)[1]).toEqual({ jobId: job.jobId, ok: false, resultSha256: null, errorCode: 'TRANSCRIPT_EXTRACT_TEXT_TOO_LONG' });
+      }
+    });
+
+    it('retries PDF timeout/memory once and maps other invalid PDF errors to TRANSCRIPT_EXTRACT_INVALID', async () => {
+      const first = setup({ kind: 'pdf' });
+      await expect(runMeetingsTranscriptExtractJob({ runtime: first.runtime, store: first.store, extract: refuses('timeout') }, first.job, 0)).rejects.toBeInstanceOf(ExtractServiceError);
+
+      const broken = setup({ kind: 'pdf' });
+      expect(await runMeetingsTranscriptExtractJob({ runtime: broken.runtime, store: broken.store, extract: refuses('invalid', 'Không đọc được tệp PDF') }, broken.job)).toEqual({
+        status: 'failed',
+        errorCode: 'TRANSCRIPT_EXTRACT_INVALID',
+      });
     });
   });
 

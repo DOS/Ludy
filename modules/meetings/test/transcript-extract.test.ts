@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// What an uploaded transcript file is, decided from its bytes, name and declared type without opening it (Meetings #7688, slice 1: .docx). The file is untrusted: a name or a type is never enough, a macro-enabled or
+// What an uploaded transcript file is, decided from its bytes, name and declared type without opening it (Meetings #7688, slice 1: .docx, slice 2: .pdf). The file is untrusted: a name or a type is never enough, a macro-enabled or
 // old-format Word file is refused on its own code, and a file whose bytes disagree with its name is refused, never guessed.
 import { describe, expect, it } from 'vitest';
 import { TRANSCRIPT_EXTRACT_MAX_BYTES } from '@ludy/kernel-contract';
@@ -7,6 +7,7 @@ import { DomainError, tmpKey } from '@ludy/kernel-runtime';
 import { classifyTranscriptUpload, transcriptExtractBlobKey, transcriptExtractCommands, transcriptExtractQueries } from '../src/transcript-extract.ts';
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const PDF_MIME = 'application/pdf';
 const zip = (extra = 0) => new Uint8Array([0x50, 0x4b, 0x03, 0x04, ...Array.from({ length: 8 + extra }, () => 1)]);
 const ole2 = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0]);
 const pdf = new TextEncoder().encode('%PDF-1.7\n%âãÏÓ\n');
@@ -58,16 +59,27 @@ describe('classifyTranscriptUpload (#7688)', () => {
     expect(refusal(ole2, 'hop.txt', 'text/plain')).toMatchObject({ code: 'TRANSCRIPT_EXTRACT_MACRO_OR_OLD' });
   });
 
-  it('refuses a PDF with its own code until slice 2 reads it, whatever the name says', () => {
-    expect(refusal(pdf, 'hop.pdf', 'application/pdf')).toMatchObject({ code: 'TRANSCRIPT_EXTRACT_PDF_UNSUPPORTED', status: 415 });
-    expect(refusal(pdf, 'hop.docx', DOCX_MIME)).toMatchObject({ code: 'TRANSCRIPT_EXTRACT_PDF_UNSUPPORTED' });
+  it('takes the %PDF magic with a .pdf name and an empty, binary or application/pdf type, in any case', () => {
+    for (const mime of ['', null, undefined, 'application/octet-stream', PDF_MIME, `${PDF_MIME}; charset=binary`, PDF_MIME.toUpperCase()]) {
+      expect(classifyTranscriptUpload(pdf, 'Biên bản họp.pdf', mime), String(mime)).toEqual({ kind: 'pdf', contentType: PDF_MIME });
+    }
+    expect(classifyTranscriptUpload(pdf, 'HOP.PDF', '').kind).toBe('pdf');
+    expect(classifyTranscriptUpload(pdf, 'C:\\Users\\lan\\hop.pdf', '').kind).toBe('pdf');
+    const overPdf = new Uint8Array(TRANSCRIPT_EXTRACT_MAX_BYTES + 1);
+    overPdf.set([0x25, 0x50, 0x44, 0x46]);
+    expect(refusal(overPdf, 'hop.pdf', PDF_MIME)).toMatchObject({ code: 'TRANSCRIPT_EXTRACT_TOO_LARGE', status: 413 });
   });
 
   it('refuses a file whose bytes, name and type disagree or name another kind', () => {
-    // A ZIP that is not named .docx (an archive, a .xlsx, a .doc name over ZIP bytes, a template).
-    for (const name of ['hop.zip', 'hop.xlsx', 'hop.doc', 'hop.dotx', 'hop.txt', 'hop', 'hop.docx.exe', '.docx.bak']) {
+    // A ZIP that is not named .docx (an archive, a .xlsx, a .doc name over ZIP bytes, a template, a .pdf name over ZIP bytes).
+    for (const name of ['hop.zip', 'hop.xlsx', 'hop.doc', 'hop.dotx', 'hop.pdf', 'hop.txt', 'hop', 'hop.docx.exe', '.docx.bak']) {
       expect(refusal(zip(), name, ''), name).toMatchObject({ code: 'TRANSCRIPT_EXTRACT_UNSUPPORTED', status: 415 });
     }
+    // A %PDF that is not named .pdf, or has a disallowed MIME type.
+    expect(refusal(pdf, 'hop.docx', DOCX_MIME)).toMatchObject({ code: 'TRANSCRIPT_EXTRACT_UNSUPPORTED', status: 415 });
+    expect(refusal(pdf, 'hop.pdf', 'text/html')).toMatchObject({ code: 'TRANSCRIPT_EXTRACT_UNSUPPORTED', status: 415 });
+    // Plain text or non-PDF bytes named .pdf.
+    expect(refusal(text, 'hop.pdf', PDF_MIME)).toMatchObject({ code: 'TRANSCRIPT_EXTRACT_UNSUPPORTED', status: 415 });
     // A .docx name over bytes that are not a ZIP (text, a renamed program, an image).
     expect(refusal(text, 'hop.docx', DOCX_MIME)).toMatchObject({ code: 'TRANSCRIPT_EXTRACT_UNSUPPORTED' });
     expect(refusal(new Uint8Array([0x4d, 0x5a, 0x90, 0x00, 1, 2, 3]), 'hop.docx', '')).toMatchObject({ code: 'TRANSCRIPT_EXTRACT_UNSUPPORTED' });
@@ -80,7 +92,7 @@ describe('classifyTranscriptUpload (#7688)', () => {
 
   it('answers every refusal in Vietnamese without the file name or any of its bytes', () => {
     const marker = 'BI-MAT-ten-tep';
-    for (const error of [refusal(zip(), `${marker}.zip`, ''), refusal(zip(), `${marker}.docm`, ''), refusal(pdf, `${marker}.pdf`, ''), refusal(new Uint8Array(), `${marker}.docx`, '')]) {
+    for (const error of [refusal(zip(), `${marker}.zip`, ''), refusal(zip(), `${marker}.docm`, ''), refusal(pdf, `${marker}.docx`, ''), refusal(new Uint8Array(), `${marker}.docx`, '')]) {
       expect(error.message).not.toContain(marker);
       expect(error.message).toMatch(/tệp/i);
     }

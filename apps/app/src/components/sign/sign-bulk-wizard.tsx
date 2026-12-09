@@ -930,35 +930,37 @@ export function SignBulkWizard({
               <p className="text-sm text-muted-foreground">{t('step2Hint')}</p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label={t('step2Title')}>
-              <Button
-                type="button"
-                role="tab"
-                aria-selected={sourceMode === 'file'}
-                variant={sourceMode === 'file' ? 'default' : 'outline'}
-                className="min-h-11"
-                onClick={() => setSourceMode('file')}
-                data-testid="sign-bulk-source-tab-file"
-              >
-                {t('sourceTabFile')}
-              </Button>
-              <Button
-                type="button"
-                role="tab"
-                aria-selected={sourceMode === 'crm'}
-                variant={sourceMode === 'crm' ? 'default' : 'outline'}
-                className="min-h-11"
-                onClick={() => {
-                  if (isParsingFile) {
-                    fileReadSeqRef.current += 1;
-                    setIsParsingFile(false);
-                  }
-                  setSourceMode('crm');
-                }}
-                data-testid="sign-bulk-source-tab-crm"
-              >
-                {t('sourceTabCrm')}
-              </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label={t('step2Title')}>
+                <Button
+                  type="button"
+                  role="tab"
+                  aria-selected={sourceMode === 'file'}
+                  variant={sourceMode === 'file' ? 'default' : 'outline'}
+                  className="min-h-11"
+                  onClick={() => setSourceMode('file')}
+                  data-testid="sign-bulk-source-tab-file"
+                >
+                  {t('sourceTabFile')}
+                </Button>
+                <Button
+                  type="button"
+                  role="tab"
+                  aria-selected={sourceMode === 'crm'}
+                  variant={sourceMode === 'crm' ? 'default' : 'outline'}
+                  className="min-h-11"
+                  onClick={() => {
+                    if (isParsingFile) {
+                      fileReadSeqRef.current += 1;
+                      setIsParsingFile(false);
+                    }
+                    setSourceMode('crm');
+                  }}
+                  data-testid="sign-bulk-source-tab-crm"
+                >
+                  {t('sourceTabCrm')}
+                </Button>
+              </div>
               <Button
                 type="button"
                 variant="outline"

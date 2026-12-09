@@ -10,6 +10,7 @@ import {
   PROJECT_COMMS_THREAD_TITLE_MAX,
   normalizeCommsChannelSlug,
   tableWrite,
+  zProjectCommsAiDigestSourceInput,
   zProjectCommsChannelCreateInput,
   zProjectCommsChannelListInput,
   zProjectCommsChannelUpdateInput,
@@ -44,7 +45,8 @@ import { DomainError, defineCommand, defineQuery, type CommandContext } from '@l
 import { loadProjectColumns, resolveTaskColumnId } from './columns.ts';
 import { allocateProjectTaskNumber } from './github.ts';
 import { projectsManifest } from './manifest.ts';
-import { READERS, WRITERS, assertNotArchived, loadProject, userOf, type Trx } from './shared.ts';
+import { loadProjectsAiMeta } from './roadmap.ts';
+import { READERS, WRITERS, assertNotArchived, loadProject, memberProfilesMap, userOf, type Trx } from './shared.ts';
 
 const TABLES = projectsManifest.tables;
 const CHANNEL_LIST_MAX = 100;
@@ -1447,6 +1449,117 @@ export const projectCommsThreadMarkRead = defineCommand({
   },
 });
 
+export interface ProjectCommsAiDigestSource {
+  projectId: string;
+  projectName: string;
+  threadId: string;
+  channelName: string;
+  threadTitle: string;
+  threadStatus: ProjectCommsThreadStatus;
+  messages: Array<{
+    id: string;
+    authorName: string;
+    body: string;
+    createdAt: string;
+    linkedTaskId: string | null;
+  }>;
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+}
+
+const COMMS_AI_DIGEST_MESSAGES_LIMIT = 40;
+const COMMS_AI_DIGEST_BODY_CAP = 1000;
+
+export const projectCommsAiDigestSource = defineQuery({
+  name: 'projects.comms.ai_digest_source',
+  input: zProjectCommsAiDigestSourceInput,
+  access: WRITERS,
+  handler: async (ctx, input): Promise<ProjectCommsAiDigestSource> => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    assertNotArchived(project);
+
+    const { rows: threadRows } = await sql<{
+      id: string;
+      title: string;
+      status: ProjectCommsThreadStatus;
+      channel_name: string;
+    }>`
+      SELECT t.id,
+             t.title,
+             t.status,
+             c.name AS channel_name
+        FROM ludy_projects.project_comms_thread t
+        JOIN ludy_projects.project_comms_channel c
+          ON c.org_id = t.org_id
+         AND c.id = t.channel_id
+       WHERE t.org_id = ${ctx.orgId}::uuid
+         AND t.project_id = ${project.id}::uuid
+         AND t.id = ${input.threadId}::uuid
+       LIMIT 1`.execute(ctx.trx);
+
+    const thread = threadRows[0];
+    if (!thread) throw threadNotFound();
+
+    const [msgRowsRes, aiMeta] = await Promise.all([
+      sql<{
+        id: string;
+        author_user_id: string | null;
+        body: string;
+        linked_task_id: string | null;
+        created_at: Date | string;
+      }>`
+        SELECT m.id,
+               m.author_user_id,
+               m.body,
+               m.linked_task_id,
+               m.created_at
+          FROM ludy_projects.project_comms_message m
+         WHERE m.org_id = ${ctx.orgId}::uuid
+           AND m.project_id = ${project.id}::uuid
+           AND m.thread_id = ${thread.id}::uuid
+           AND m.deleted_at IS NULL
+         ORDER BY m.created_at DESC, m.id DESC
+         LIMIT ${COMMS_AI_DIGEST_MESSAGES_LIMIT}`.execute(ctx.trx),
+      loadProjectsAiMeta(ctx.trx, ctx.orgId),
+    ]);
+
+    const chronological = [...msgRowsRes.rows].reverse();
+    const authorIds = chronological
+      .map((r) => r.author_user_id)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
+    const profiles = await memberProfilesMap(ctx.trx, authorIds);
+
+    const messages = chronological
+      .map((r) => {
+        const trimmed = r.body.trim();
+        const capped = trimmed.length <= COMMS_AI_DIGEST_BODY_CAP ? trimmed : trimmed.slice(0, COMMS_AI_DIGEST_BODY_CAP);
+        const profile = r.author_user_id ? profiles.get(r.author_user_id) : undefined;
+        const displayName = profile?.displayName?.trim();
+        return {
+          id: r.id,
+          authorName: displayName && displayName.length > 0 ? displayName : 'Thành viên',
+          body: capped,
+          createdAt: iso(r.created_at),
+          linkedTaskId: r.linked_task_id,
+        };
+      })
+      .filter((m) => m.body.length > 0);
+
+    return {
+      projectId: project.id,
+      projectName: project.name,
+      threadId: thread.id,
+      channelName: thread.channel_name,
+      threadTitle: thread.title,
+      threadStatus: thread.status,
+      messages,
+      aiStopped: aiMeta.aiStopped,
+      aiBudgetSpent: aiMeta.aiBudgetSpent,
+    };
+  },
+});
+
 export const projectCommsCommands = [
   projectCommsChannelCreate,
   projectCommsChannelUpdate,
@@ -1460,6 +1573,7 @@ export const projectCommsCommands = [
 ];
 
 export const projectCommsQueries = [
+  projectCommsAiDigestSource,
   projectCommsChannelList,
   projectCommsThreadList,
   projectCommsThreadGet,

@@ -66,6 +66,7 @@ vi.mock('../src/lib/api.ts', async () => {
     queryClient: queryClientState.current,
     errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
     uploadMeetingMedia: vi.fn(),
+    extractMeetingTranscriptDocx: vi.fn(),
   };
 });
 

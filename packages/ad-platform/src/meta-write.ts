@@ -3,7 +3,7 @@
 // Graph API docs. It works with the token of a write connection (`metawrite_ads`, ADR-0025: sealed apart from the read token, opened by the worker
 // alone) and, for the revoke only, with the token of a read connection that holds a spend permission. Every call carries the token in the
 // Authorization header with `appsecret_proof` (the shared Graph client does it), so a token copied out of Ludy is useless without the app secret
-// when the Meta app has "Require App Secret" on; every request goes to graph.facebook.com over https and nowhere else (`graphHostOnly`).
+// when the Meta app has "Require App Secret" on; every request goes to graph.facebook.com (or graph-video.facebook.com for advideos uploads) over https and nowhere else (`graphOrVideoHostOnly`).
 //
 // Which methods exist is pinned by a test (the class's own methods and every Graph endpoint its source names), and none deletes an ad object. W2-1 gave
 // it `verify` (two GETs) and `revokeToken` (the one call that is not about an ad object: it removes the app's permissions for the person at Meta). W2-3
@@ -26,31 +26,55 @@
 // (the person removed the app) has nothing left to revoke: `already_invalid`. Any other refusal of the token (463, 467, 460, 102, a 190 with no subcode) leaves
 // the grant possibly standing, so it is a `token_expired` error and never reported as revoked.
 import type { Fetch } from '@ludy/channel';
-import { Graph, GraphError, META_DEFAULT_GRAPH_VERSION } from '@ludy/channel';
+import { Graph, GraphError, META_DEFAULT_GRAPH_VERSION, META_GRAPH_HOST, META_VIDEO_HOST } from '@ludy/channel';
 import { AdPlatformError } from './index.ts';
-import { ACT_ID, graphHostOnly, hasMetaWriteTask, metaAdsError } from './meta.ts';
+import { ACT_ID, hasMetaWriteTask, metaAdsError } from './meta.ts';
 import { META_BUDGET_CURRENCIES, metaMinorUnits } from './meta-currency.ts';
 import { META_WRITE_PROVIDER, META_WRITE_SCOPES } from './meta-write-connector.ts';
-import type {
-  AdCreateAd,
-  AdCreateAdSet,
-  AdCreateCampaign,
-  AdCreateCreative,
-  AdFoundObject,
-  AdObjectLevel,
-  AdTargeting,
-  AdTargetingQuery,
-  AdTargetingResolution,
-  AdWriter,
-  AdWriterAccount,
-  AdWriterCallToAction,
-  AdWriterCapabilities,
-  AdWriterRevocation,
-  AdWriterVerification,
+import {
+  adMediaKind,
+  adMediaMaxBytes,
+  normalizeAdMediaMime,
+  type AdCreateAd,
+  type AdCreateAdSet,
+  type AdCreateCampaign,
+  type AdCreateCreative,
+  type AdCreativeMedia,
+  type AdFoundObject,
+  type AdObjectLevel,
+  type AdTargeting,
+  type AdTargetingQuery,
+  type AdTargetingResolution,
+  type AdWriter,
+  type AdWriterAccount,
+  type AdWriterCallToAction,
+  type AdWriterCapabilities,
+  type AdWriterRevocation,
+  type AdWriterVerification,
 } from './writer.ts';
 
 // How long one call may take before it is given up on and left to the caller's retry.
 const CALL_TIMEOUT_MS = 20_000;
+// Media uploads (adimages and advideos) may take longer than a metadata call; still bounded well under the launch job's 90 s step timeout.
+const MEDIA_UPLOAD_TIMEOUT_MS = 60_000;
+const MEDIA_NAME = /^[A-Za-z0-9._-]{1,128}$/;
+const IMAGE_HASH = /^[A-Za-z0-9_-]{8,128}$/;
+
+// The write adapter reaches graph.facebook.com for Marketing API calls and graph-video.facebook.com for advideos uploads, over https with no credentials and no redirects.
+function graphOrVideoHostOnly(fetchImpl?: Fetch): Fetch {
+  const send: Fetch = fetchImpl ?? ((input, init) => fetch(input, init));
+  return async (input, init) => {
+    let url: URL;
+    try {
+      url = new URL(input);
+    } catch {
+      throw new AdPlatformError('unknown', 'HOST_NOT_ALLOWED');
+    }
+    const allowed = url.host === META_GRAPH_HOST || url.host === META_VIDEO_HOST;
+    if (url.protocol !== 'https:' || !allowed || url.username !== '' || url.password !== '') throw new AdPlatformError('unknown', 'HOST_NOT_ALLOWED');
+    return send(input, init);
+  };
+}
 
 // What Meta's objects are called and sent as. Traffic is the one objective whose parameters are written (the others join after the live check): a campaign's
 // objective, and the ad set's optimization goal, billing event and destination for it [U].
@@ -116,13 +140,13 @@ function pageOf(pageId: string): string {
 
 export class MetaAdWriter implements AdWriter {
   readonly provider = META_WRITE_PROVIDER;
-  // Traffic only, in the currencies whose offset is verified, and no media file (W2-3).
-  readonly capabilities: AdWriterCapabilities = Object.freeze({ objectives: Object.freeze(Object.keys(META_OBJECTIVES)) as AdWriterCapabilities['objectives'], currencies: META_BUDGET_CURRENCIES, media: false });
+  // Traffic only, in the currencies whose offset is verified, with adimages/advideos media upload (#2557).
+  readonly capabilities: AdWriterCapabilities = Object.freeze({ objectives: Object.freeze(Object.keys(META_OBJECTIVES)) as AdWriterCapabilities['objectives'], currencies: META_BUDGET_CURRENCIES, media: true });
   private readonly graph: Graph;
   private readonly now: () => Date;
 
   constructor(options: MetaAdWriterOptions) {
-    this.graph = new Graph(options.appSecret, options.graphVersion ?? META_DEFAULT_GRAPH_VERSION, graphHostOnly(options.fetch));
+    this.graph = new Graph(options.appSecret, options.graphVersion ?? META_DEFAULT_GRAPH_VERSION, graphOrVideoHostOnly(options.fetch));
     this.now = options.now ?? (() => new Date());
   }
 
@@ -218,6 +242,73 @@ export class MetaAdWriter implements AdWriter {
     });
   }
 
+  // Uploads an image (POST act_<id>/adimages) or video (POST act_<id>/advideos on graph-video.facebook.com), reconciling by deterministic asset name first so retries and
+  // multiple creative variants of the same launch reuse the existing hash or video id instead of duplicating uploads.
+  private async uploadMedia(token: string, account: AdWriterAccount, media: AdCreativeMedia): Promise<{ kind: 'image'; hash: string } | { kind: 'video'; videoId: string }> {
+    if (!ACT_ID.test(account.externalAccountId)) throw new AdPlatformError('bad_request', 'BAD_ACCOUNT');
+    if (!MEDIA_NAME.test(media.name)) throw new AdPlatformError('bad_request', 'BAD_MEDIA_NAME');
+    const kind = adMediaKind(media.contentType);
+    if (!kind) throw new AdPlatformError('bad_request', 'MEDIA_UNSUPPORTED_MIME');
+    if (media.bytes.byteLength === 0) throw new AdPlatformError('bad_request', 'MEDIA_EMPTY');
+    if (media.bytes.byteLength > adMediaMaxBytes(kind)) throw new AdPlatformError('bad_request', 'MEDIA_TOO_LARGE');
+    const mime = normalizeAdMediaMime(media.contentType);
+
+    if (kind === 'image') {
+      try {
+        const existing = await this.graph.call<{ data?: Array<{ hash?: unknown; name?: unknown }> }>('GET', `${account.externalAccountId}/adimages`, {
+          token,
+          params: { fields: 'hash,name', limit: '100' },
+          timeoutMs: CALL_TIMEOUT_MS,
+        });
+        for (const item of existing.data ?? []) {
+          if (item.name === media.name && typeof item.hash === 'string' && IMAGE_HASH.test(item.hash)) {
+            return { kind: 'image', hash: item.hash };
+          }
+        }
+        const body = new FormData();
+        body.set('filename', new Blob([new Uint8Array(media.bytes)], { type: mime }), media.name);
+        const uploaded = await this.graph.call<{ images?: Record<string, { hash?: unknown }> }>('POST', `${account.externalAccountId}/adimages`, {
+          token,
+          multipart: body,
+          timeoutMs: MEDIA_UPLOAD_TIMEOUT_MS,
+        });
+        const entries = uploaded.images && typeof uploaded.images === 'object' ? Object.values(uploaded.images) : [];
+        const rawHash = uploaded.images?.[media.name]?.hash ?? (entries.length === 1 ? entries[0]?.hash : undefined);
+        if (typeof rawHash !== 'string' || !IMAGE_HASH.test(rawHash)) throw new AdPlatformError('unknown', 'NO_IMAGE_HASH');
+        return { kind: 'image', hash: rawHash };
+      } catch (error) {
+        if (error instanceof AdPlatformError) throw error;
+        throw metaAdsError(error, this.now);
+      }
+    }
+
+    try {
+      const existing = await this.graph.call<{ data?: Array<{ id?: unknown; title?: unknown }> }>('GET', `${account.externalAccountId}/advideos`, {
+        token,
+        params: { fields: 'id,title', limit: '100' },
+        timeoutMs: CALL_TIMEOUT_MS,
+      });
+      for (const item of existing.data ?? []) {
+        if (item.title === media.name && typeof item.id === 'string' && OBJECT_ID.test(item.id)) {
+          return { kind: 'video', videoId: item.id };
+        }
+      }
+      const body = new FormData();
+      body.set('title', media.name);
+      body.set('source', new Blob([new Uint8Array(media.bytes)], { type: mime }), media.name);
+      const uploaded = await this.graph.call<{ id?: unknown }>('POST', `${account.externalAccountId}/advideos`, {
+        token,
+        multipart: body,
+        video: true,
+        timeoutMs: MEDIA_UPLOAD_TIMEOUT_MS,
+      });
+      return { kind: 'video', videoId: idOf(uploaded).id };
+    } catch (error) {
+      if (error instanceof AdPlatformError) throw error;
+      throw metaAdsError(error, this.now);
+    }
+  }
+
   async createCreative(secret: string, account: AdWriterAccount, input: AdCreateCreative): Promise<{ id: string }> {
     let link: URL;
     try {
@@ -226,10 +317,29 @@ export class MetaAdWriter implements AdWriter {
       throw new AdPlatformError('bad_request', 'BAD_LINK');
     }
     if (link.protocol !== 'https:') throw new AdPlatformError('bad_request', 'BAD_LINK');
-    const story = {
-      page_id: pageOf(input.pageId),
-      link_data: { link: link.toString(), message: input.primaryText, name: input.headline, call_to_action: { type: CALLS_TO_ACTION[input.callToAction], value: { link: link.toString() } } },
-    };
+    const pageId = pageOf(input.pageId);
+    const cta = { type: CALLS_TO_ACTION[input.callToAction], value: { link: link.toString() } };
+    let story: Record<string, unknown>;
+    if (input.media) {
+      const token = tokenOf(secret);
+      const uploaded = await this.uploadMedia(token, account, input.media);
+      if (uploaded.kind === 'image') {
+        story = {
+          page_id: pageId,
+          link_data: { link: link.toString(), message: input.primaryText, name: input.headline, image_hash: uploaded.hash, call_to_action: cta },
+        };
+      } else {
+        story = {
+          page_id: pageId,
+          video_data: { video_id: uploaded.videoId, title: input.headline, message: input.primaryText, call_to_action: cta },
+        };
+      }
+    } else {
+      story = {
+        page_id: pageId,
+        link_data: { link: link.toString(), message: input.primaryText, name: input.headline, call_to_action: cta },
+      };
+    }
     return this.create(secret, account, 'creative', { name: input.name, object_story_spec: JSON.stringify(story) });
   }
 

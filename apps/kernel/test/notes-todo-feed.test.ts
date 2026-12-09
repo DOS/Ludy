@@ -73,24 +73,40 @@ describe('notes todo feed renderer (#6752)', () => {
       'DESCRIPTION:Mở trong Ludy: https://app.ludy.vn/o/van-phong/my-work',
       'STATUS:CONFIRMED',
       'URL:https://app.ludy.vn/o/van-phong/my-work',
+      'BEGIN:VALARM',
+      'ACTION:DISPLAY',
+      'TRIGGER:-PT10M',
+      'DESCRIPTION:Bận - Việc cá nhân',
+      'END:VALARM',
       'END:VEVENT',
     ]);
   });
 
   it('includes escaped single-line titles only when includeTitles is true and supports English fallback', () => {
     const ics = renderTodoFeedIcs({ ...baseFeed, includeTitles: true }, 'https://app.ludy.vn', NOW, 'Ludy');
+    for (const line of ics.split('\r\n')) expect(octets(line)).toBeLessThanOrEqual(75);
     const lines = unfold(ics).split('\r\n');
     expect(lines).toContain('SUMMARY:Gọi khách hàng A\\; ký hợp đồng\\, gửi bản nháp');
     expect(lines).toContain('SUMMARY:Soát sổ cái tháng 11\\, quý IV\\; kiểm tra \\\\ hóa đơn');
 
+    // Timed event emits VALARM with escaped title when includeTitles is true; all-day event emits no VALARM.
+    expect(lines.filter((l) => l === 'BEGIN:VALARM')).toHaveLength(1);
+    expect(lines).toContain('TRIGGER:-PT10M');
+    expect(lines).toContain('DESCRIPTION:Soát sổ cái tháng 11\\, quý IV\\; kiểm tra \\\\ hóa đơn');
+
     const enMasked = renderTodoFeedIcs(
-      { ...baseFeed, includeTitles: false, events: [baseFeed.events[0]!] },
+      { ...baseFeed, includeTitles: false },
       'https://app.ludy.vn',
       NOW,
       'Ludy',
       'en',
     );
-    expect(unfold(enMasked)).toContain('SUMMARY:Busy - Personal to-do\r\n');
+    const enLines = unfold(enMasked).split('\r\n');
+    expect(enLines).toContain('SUMMARY:Busy - Personal to-do');
+    expect(enLines.filter((l) => l === 'BEGIN:VALARM')).toHaveLength(1);
+    expect(enLines).toContain('DESCRIPTION:Busy - Personal to-do');
+    expect(enMasked).not.toContain('Soát sổ cái');
+    expect(enMasked).not.toContain('Gọi khách hàng');
   });
 
   it('skips events with malformed dueOn or dueAt values cleanly', () => {
