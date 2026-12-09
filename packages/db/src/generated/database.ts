@@ -4609,6 +4609,7 @@ export interface KernelConversationIdentityTable {
   erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   profile_checked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   profile_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  account_scope: ColumnType<string, string | undefined, NotGranted>;
 }
 
 /** ludy_kernel.conversation_message */

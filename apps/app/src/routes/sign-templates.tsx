@@ -43,6 +43,7 @@ import type {
   SignIntakeCheckResult,
   SignPricingTableConfig,
   SignQuoteTableRowInput,
+  SignTemplateSuggestedField,
 } from '@ludy/kernel-contract';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
@@ -1559,6 +1560,12 @@ export function SignTemplatesPage() {
     envelopeId: string;
     links: Array<{ signerId: string; token: string; signerName: string | null; roleLabel: string | null }>;
   } | null>(null);
+  const [vySuggestedFields, setVySuggestedFields] = useState<{
+    templateId: string;
+    source: 'ai' | 'deterministic';
+    fields: SignTemplateSuggestedField[];
+  } | null>(null);
+  const [quickDirectFormPending, setQuickDirectFormPending] = useState(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -1597,6 +1604,8 @@ export function SignTemplatesPage() {
     draftTracker.clearLoaded();
     setSelectedId(null);
     setFreshDirectUrl(null);
+    setVySuggestedFields(null);
+    setQuickDirectFormPending(false);
     setCreateOpen(false);
     setCreateInspecting(false);
     setCreateFile(null);
@@ -2085,6 +2094,238 @@ export function SignTemplatesPage() {
     },
     onError: (err) => toast(errorMessage(err), 'error'),
   });
+
+  const vySuggestFieldsMutation = useMutation({
+    mutationFn: (input: { templateId: string; language: 'vi' | 'en' }) =>
+      signApi.suggestTemplateFields(input),
+    onSuccess: (res, vars) => {
+      setVySuggestedFields({
+        templateId: vars.templateId,
+        source: res.source,
+        fields: res.fields,
+      });
+    },
+    onError: (err) => toast(errorMessage(err), 'error'),
+  });
+
+  const buildStarterFormFields = (pageCount: number, isEn: boolean) => {
+    const lastPage = Math.max(1, pageCount || 1);
+    return [
+      {
+        fieldKey: 'full_name',
+        fieldType: 'text' as const,
+        pageNumber: 1,
+        xNorm: 0.08,
+        yNorm: 0.22,
+        wNorm: 0.4,
+        hNorm: 0.045,
+        label: isEn ? 'Full name' : 'Họ và tên',
+        required: true,
+        fontSizePt: null,
+      },
+      {
+        fieldKey: 'phone',
+        fieldType: 'text' as const,
+        pageNumber: 1,
+        xNorm: 0.52,
+        yNorm: 0.22,
+        wNorm: 0.38,
+        hNorm: 0.045,
+        label: isEn ? 'Phone number' : 'Số điện thoại',
+        required: true,
+        fontSizePt: null,
+      },
+      {
+        fieldKey: 'cccd',
+        fieldType: 'text' as const,
+        pageNumber: 1,
+        xNorm: 0.08,
+        yNorm: 0.29,
+        wNorm: 0.4,
+        hNorm: 0.045,
+        label: isEn ? 'National ID' : 'Số CCCD / CMND',
+        required: false,
+        fontSizePt: null,
+      },
+      {
+        fieldKey: 'date',
+        fieldType: 'date' as const,
+        pageNumber: lastPage,
+        xNorm: 0.08,
+        yNorm: 0.76,
+        wNorm: 0.26,
+        hNorm: 0.045,
+        label: isEn ? 'Signing date' : 'Ngày ký',
+        required: true,
+        fontSizePt: null,
+      },
+      {
+        fieldKey: 'signature',
+        fieldType: 'signature' as const,
+        pageNumber: lastPage,
+        xNorm: 0.56,
+        yNorm: 0.74,
+        wNorm: 0.32,
+        hNorm: 0.11,
+        label: isEn ? 'Signature' : 'Chữ ký',
+        required: true,
+        fontSizePt: null,
+      },
+    ];
+  };
+
+  const handleApplyVySuggestedFields = async (currentDetail: SignTemplateDetail) => {
+    if (!canWriteSign || !vySuggestedFields || vySuggestedFields.templateId !== currentDetail.template.id) return;
+    const capturedSlug = slug;
+    const templateId = currentDetail.template.id;
+    const rolesRev = draftTracker.getRolesRevision(templateId);
+    const fieldsRev = draftTracker.getFieldsRevision(templateId);
+    let rolesUpdated = false;
+    try {
+      let targetRole = currentDetail.roles.find((r) => r.signerRole !== 'cc' && !r.fixedUserId) ?? null;
+      if (!targetRole) {
+        const savedRoles = await signApi.setTemplateRoles(templateId, [
+          {
+            roleKey: 'r1',
+            signerRole: 'signer',
+            roleLabel: t('twoWayGuestDefaultLabel'),
+            routingOrder: 1,
+            deliveryMode: 'link',
+            requireEmailOtp: false,
+            fixedUserId: null,
+          },
+        ]);
+        rolesUpdated = true;
+        targetRole = savedRoles.roles.find((r) => r.signerRole !== 'cc' && !r.fixedUserId) ?? null;
+      }
+      if (!targetRole) return;
+      const payload = vySuggestedFields.fields.map((f) => ({
+        templateRoleId: targetRole.id,
+        fieldKey: f.fieldKey,
+        fieldType: f.fieldType,
+        pageNumber: f.pageNumber,
+        xNorm: f.xNorm,
+        yNorm: f.yNorm,
+        wNorm: f.wNorm,
+        hNorm: f.hNorm,
+        label: f.label,
+        required: f.required,
+        fontSizePt: null,
+      }));
+      await signApi.setTemplateFields(templateId, payload);
+      if (!isSameActiveOrgContext(capturedSlug)) return;
+      draftTracker.markFieldsSavedClean(templateId, fieldsRev);
+      setVySuggestedFields(null);
+      await invalidateTemplates(templateId);
+      const fresh = queryClient.getQueryData<SignTemplateDetail>(['sign', 'templates', 'detail', templateId]);
+      if (fresh) {
+        if (rolesUpdated && draftTracker.acceptSavedRoles(templateId, rolesRev, fresh.template.version)) {
+          setRolesDraft(toEditableRoles(fresh.roles));
+          const nonCc = fresh.roles.filter((r) => r.signerRole !== 'cc');
+          const nonCcIds = new Set(nonCc.map((r) => r.id));
+          setActiveRoleId((prev) => (prev && nonCcIds.has(prev) ? prev : (nonCc[0]?.id ?? '')));
+        }
+        if (draftTracker.acceptSavedFields(templateId, fieldsRev, fresh.template.version)) {
+          const nextFields = toDraftFields(fresh.fields);
+          setFieldsDraft(nextFields);
+          setSelectedFieldId((prev) => (prev && nextFields.some((f) => f.localId === prev) ? prev : null));
+        }
+      }
+      toast(t('vySuggestFieldsApplied', { count: String(payload.length) }));
+    } catch (err) {
+      if (isSameActiveOrgContext(capturedSlug)) {
+        toast(errorMessage(err), 'error');
+      }
+    }
+  };
+
+  const handleQuickDirectForm = async (currentDetail: SignTemplateDetail) => {
+    if (!canWriteSign || quickDirectFormPending) return;
+    const capturedSlug = slug;
+    const templateId = currentDetail.template.id;
+    const rolesRev = draftTracker.getRolesRevision(templateId);
+    const fieldsRev = draftTracker.getFieldsRevision(templateId);
+    let rolesUpdated = false;
+    let fieldsUpdated = false;
+    setQuickDirectFormPending(true);
+    try {
+      const nonCcRoles = currentDetail.roles.filter((r) => r.signerRole !== 'cc');
+      const unfixedRoles = nonCcRoles.filter((r) => !r.fixedUserId);
+      let externalRole = unfixedRoles.length === 1 && nonCcRoles.length <= 2 ? unfixedRoles[0] : null;
+      if (!externalRole) {
+        const savedRoles = await signApi.setTemplateRoles(templateId, [
+          {
+            roleKey: 'r1',
+            signerRole: 'signer',
+            roleLabel: t('twoWayGuestDefaultLabel'),
+            routingOrder: 1,
+            deliveryMode: 'link',
+            requireEmailOtp: false,
+            fixedUserId: null,
+          },
+        ]);
+        rolesUpdated = true;
+        externalRole = savedRoles.roles.find((r) => r.signerRole !== 'cc' && !r.fixedUserId) ?? null;
+      }
+      if (!externalRole) return;
+
+      const hasExternalFields = currentDetail.fields.some((f) => f.templateRoleId === externalRole.id);
+      if (!hasExternalFields) {
+        const starter = buildStarterFormFields(currentDetail.template.pageCount ?? 1, locale === 'en');
+        await signApi.setTemplateFields(
+          templateId,
+          starter.map((f) => ({ ...f, templateRoleId: externalRole.id })),
+        );
+        fieldsUpdated = true;
+      }
+
+      if (currentDetail.template.status === 'draft') {
+        await signApi.updateTemplate({ templateId, status: 'active' });
+      }
+
+      const dl = await signApi.setTemplateDirectLink({
+        templateId,
+        enabled: true,
+        requireEmailOtp: false,
+      });
+
+      if (!isSameActiveOrgContext(capturedSlug)) return;
+      if (fieldsUpdated) {
+        draftTracker.markFieldsSavedClean(templateId, fieldsRev);
+      }
+      if (dl.token) {
+        const directUrl = buildDirectSigningUrl(dl.token);
+        setFreshDirectUrl(directUrl);
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText(directUrl).catch(() => undefined);
+        }
+      }
+      await invalidateTemplates(templateId);
+      const fresh = queryClient.getQueryData<SignTemplateDetail>(['sign', 'templates', 'detail', templateId]);
+      if (fresh) {
+        if (rolesUpdated && draftTracker.acceptSavedRoles(templateId, rolesRev, fresh.template.version)) {
+          setRolesDraft(toEditableRoles(fresh.roles));
+          const nonCc = fresh.roles.filter((r) => r.signerRole !== 'cc');
+          const nonCcIds = new Set(nonCc.map((r) => r.id));
+          setActiveRoleId((prev) => (prev && nonCcIds.has(prev) ? prev : (nonCc[0]?.id ?? '')));
+        }
+        if (fieldsUpdated && draftTracker.acceptSavedFields(templateId, fieldsRev, fresh.template.version)) {
+          const nextFields = toDraftFields(fresh.fields);
+          setFieldsDraft(nextFields);
+          setSelectedFieldId((prev) => (prev && nextFields.some((f) => f.localId === prev) ? prev : null));
+        }
+      }
+      toast(t('quickDirectFormDone'));
+    } catch (err) {
+      if (isSameActiveOrgContext(capturedSlug)) {
+        toast(errorMessage(err), 'error');
+      }
+    } finally {
+      if (isSameActiveOrgContext(capturedSlug)) {
+        setQuickDirectFormPending(false);
+      }
+    }
+  };
 
   const hasMeQuery = Boolean((orpc as { me?: { get?: { queryOptions?: () => unknown } } }).me?.get?.queryOptions);
   const meQuery = useQuery(
@@ -2761,6 +3002,23 @@ export function SignTemplatesPage() {
                             {t('bulkSendButton')}
                           </Link>
                         ) : null}
+                        {canWriteSign &&
+                        detail.template.status === 'draft' &&
+                        detail.template.inspectStatus === 'passed' &&
+                        (detail.template.mergeVariables?.length ?? 0) === 0 &&
+                        (detail.documents?.length ?? 1) <= 1 &&
+                        (detail.approvers?.length ?? 0) === 0 ? (
+                          <Button
+                            type="button"
+                            className="min-h-11"
+                            loading={quickDirectFormPending}
+                            disabled={quickDirectFormPending || updateMutation.isPending}
+                            onClick={() => void handleQuickDirectForm(detail)}
+                            data-testid="template-quick-direct-form-btn"
+                          >
+                            {quickDirectFormPending ? t('quickDirectFormRunning') : t('quickDirectFormBtn')}
+                          </Button>
+                        ) : null}
                         {detail.template.status === 'draft' ? (
                           <Button
                             type="button"
@@ -3077,25 +3335,89 @@ export function SignTemplatesPage() {
                   <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-3">
                     <CardTitle className="text-base">{t('fieldsSectionTitle', { count: String(fieldsDraft.length) })}</CardTitle>
                     {editable ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        loading={fieldsSaving}
-                        disabled={nonCcSavedRoles.length === 0}
-                        onClick={() =>
-                          fieldsMutation.mutate({
-                            templateId: detail.template.id,
-                            fieldsRev: draftTracker.getFieldsRevision(detail.template.id),
-                            fields: toTemplateFieldsSetPayload(fieldsDraft),
-                          })
-                        }
-                        data-testid="sign-tpl-save-fields-btn"
-                      >
-                        {t('saveFieldsButton')}
-                      </Button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {canWriteSign ? (
+                          <AiActionButton
+                            aiModule="sign"
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            loading={vySuggestFieldsMutation.isPending}
+                            disabled={detail.template.inspectStatus !== 'passed' || vySuggestFieldsMutation.isPending}
+                            onClick={() =>
+                              vySuggestFieldsMutation.mutate({
+                                templateId: detail.template.id,
+                                language: locale === 'en' ? 'en' : 'vi',
+                              })
+                            }
+                            data-testid="template-vy-suggest-fields-btn"
+                          >
+                            {vySuggestFieldsMutation.isPending ? t('vySuggestFieldsRunning') : t('vySuggestFieldsBtn')}
+                          </AiActionButton>
+                        ) : null}
+                        <Button
+                          type="button"
+                          size="sm"
+                          loading={fieldsSaving}
+                          disabled={nonCcSavedRoles.length === 0}
+                          onClick={() =>
+                            fieldsMutation.mutate({
+                              templateId: detail.template.id,
+                              fieldsRev: draftTracker.getFieldsRevision(detail.template.id),
+                              fields: toTemplateFieldsSetPayload(fieldsDraft),
+                            })
+                          }
+                          data-testid="sign-tpl-save-fields-btn"
+                        >
+                          {t('saveFieldsButton')}
+                        </Button>
+                      </div>
                     ) : null}
                   </CardHeader>
                   <CardContent className="space-y-3">
+                    {editable &&
+                    canWriteSign &&
+                    vySuggestedFields?.templateId === detail.template.id &&
+                    vySuggestedFields.fields.length > 0 ? (
+                      <div
+                        className="flex flex-col gap-2.5 rounded-md border border-border bg-muted/30 p-3 sm:flex-row sm:items-center sm:justify-between"
+                        data-testid="template-vy-suggest-fields-panel"
+                      >
+                        <div className="min-w-0 space-y-1.5">
+                          <p className="text-xs font-medium text-foreground">
+                            {vySuggestedFields.source === 'ai'
+                              ? t('vySuggestFieldsReady', { count: String(vySuggestedFields.fields.length) })
+                              : t('vySuggestFieldsDeterministic', { count: String(vySuggestedFields.fields.length) })}
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {vySuggestedFields.fields.map((f) => (
+                              <Badge key={f.fieldKey} variant="secondary" className="text-xs">
+                                {f.label}
+                              </Badge>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 flex-wrap gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() => void handleApplyVySuggestedFields(detail)}
+                            data-testid="template-vy-suggest-fields-apply-btn"
+                          >
+                            {t('vySuggestFieldsApply')}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setVySuggestedFields(null)}
+                            data-testid="template-vy-suggest-fields-dismiss-btn"
+                          >
+                            {t('vySuggestFieldsDismiss')}
+                          </Button>
+                        </div>
+                      </div>
+                    ) : null}
                     <SignPacketTabs
                       items={bundleDocuments.map((doc) => ({
                         key: String(doc.docIndex),

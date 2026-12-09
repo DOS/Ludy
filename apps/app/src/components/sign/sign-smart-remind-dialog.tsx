@@ -69,6 +69,9 @@ export interface SignSmartRemindDialogProps {
     message: string | null;
   }) => Promise<unknown>;
   onRemindViaZalo?: ((signerId?: string) => void) | undefined;
+  onCopyZaloReminder?:
+    | ((input: { signerId?: string | undefined; customNote: string | null }) => Promise<void> | void)
+    | undefined;
   onDraftOverride?: ((input: SignInviteDraftInput) => Promise<SignInviteDraftResult>) | undefined;
   initialDraftResult?: SignInviteDraftResult | null | undefined;
 }
@@ -84,6 +87,7 @@ export function SignSmartRemindDialog({
   sendError,
   onSend,
   onRemindViaZalo,
+  onCopyZaloReminder,
   onDraftOverride,
   initialDraftResult = null,
 }: SignSmartRemindDialogProps) {
@@ -180,6 +184,23 @@ export function SignSmartRemindDialog({
               </AlertDescription>
             </Alert>
             <DialogFooter className="gap-2 pt-1">
+              {onCopyZaloReminder ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="min-h-11"
+                  onClick={() => {
+                    void onCopyZaloReminder({
+                      ...(initialSignerId ? { signerId: initialSignerId } : {}),
+                      customNote: null,
+                    });
+                    onOpenChange(false);
+                  }}
+                  data-testid="smart-remind-copy-zalo-btn"
+                >
+                  {t('smartRemind.copyZaloReminderButton')}
+                </Button>
+              ) : null}
               {onRemindViaZalo ? (
                 <Button
                   type="button"
@@ -313,6 +334,26 @@ export function SignSmartRemindDialog({
             />
 
             <DialogFooter className="flex-wrap gap-2 pt-1">
+              {onCopyZaloReminder ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="min-h-11"
+                  disabled={sending}
+                  onClick={() => {
+                    const targetId =
+                      targetSignerId !== SMART_REMIND_ALL_TARGET ? targetSignerId : (initialSignerId ?? undefined);
+                    void onCopyZaloReminder({
+                      ...(targetId ? { signerId: targetId } : {}),
+                      customNote: trimmedMessage.length > 0 ? trimmedMessage : null,
+                    });
+                    onOpenChange(false);
+                  }}
+                  data-testid="smart-remind-copy-zalo-btn"
+                >
+                  {t('smartRemind.copyZaloReminderButton')}
+                </Button>
+              ) : null}
               {onRemindViaZalo ? (
                 <Button
                   type="button"
