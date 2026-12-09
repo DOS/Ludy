@@ -349,7 +349,7 @@ suite('eSign Slice 23 sign.ai.attachment_checklist_source on PostgreSQL 17 (#778
     );
     await adminReplica(
       `UPDATE ludy_sign.envelope
-       SET source_kind = 'meeting_minutes', source_id = $1::uuid, source_revision = 'legacy', retained_org_visible = false
+       SET source_kind = 'meeting_minutes', source_id = $1::uuid, source_revision = 'legacy'
        WHERE org_id = $2::uuid AND id = $3::uuid`,
       [randomUUID(), orgA, mmEnv.envelopeId],
     );

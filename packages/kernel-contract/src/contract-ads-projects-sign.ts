@@ -632,6 +632,10 @@ import {
   zSignEnvelopeLineageResult,
   zSignEnvelopeListInput,
   zSignEnvelopeListResult,
+  zSignEnvelopePulseInput,
+  zSignEnvelopePulseResult,
+  zSignPipelinePulseBriefInput,
+  zSignPipelinePulseBriefResult,
   zSignEnvelopeRemindInput,
   zSignEnvelopeRemindResult,
   zSignEnvelopeReminderScheduleSetInput,
@@ -1459,6 +1463,7 @@ export const projectsContract = {
 export const signContract = {
   envelope: {
     list: oc.input(zSignEnvelopeListInput).output(zSignEnvelopeListResult),
+    pulse: oc.input(zSignEnvelopePulseInput).output(zSignEnvelopePulseResult),
     get: oc.input(z.strictObject({ envelopeId: zId })).output(zSignEnvelopeDetail),
     by_source: oc.input(zSignEnvelopeBySourceInput).output(zSignEnvelopeBySourceResult),
     events: oc.input(z.strictObject({ envelopeId: zId })).output(zSignEnvelopeEventsResult),
@@ -1521,6 +1526,7 @@ export const signContract = {
     check_attachment_checklist: oc
       .input(zSignAttachmentChecklistCheckInput)
       .output(zSignAttachmentChecklistCheckResult),
+    pipeline_pulse_brief: oc.input(zSignPipelinePulseBriefInput).output(zSignPipelinePulseBriefResult),
   },
   acceptance: {
     draft_summary: oc.input(zSignAcceptanceDraftInput).output(zSignAcceptanceDraftResult),

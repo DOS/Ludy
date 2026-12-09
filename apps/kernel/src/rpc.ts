@@ -307,6 +307,7 @@ import {
   checkSignIntake,
   suggestSignEnvelopeFolder,
   checkSignAttachmentChecklist,
+  getSignPipelinePulseBrief,
   getSignRenewalBrief,
   suggestSignTemplateFields,
   checkSignSignatureKit,
@@ -9458,6 +9459,7 @@ export function createRpcHandler(
     sign: {
       envelope: {
         list: os.sign.envelope.list.handler(signQuery('sign.envelope.list')),
+        pulse: os.sign.envelope.pulse.handler(signQuery('sign.envelope.pulse')),
         get: os.sign.envelope.get.handler(({ context, input }) =>
           inSign(context, async (orgId, actor) => {
             type SignEnvelopeDetail = z.infer<typeof zSignEnvelopeDetail>;
@@ -9642,6 +9644,19 @@ export function createRpcHandler(
         check_attachment_checklist: os.sign.ai.check_attachment_checklist.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             checkSignAttachmentChecklist({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
+        pipeline_pulse_brief: os.sign.ai.pipeline_pulse_brief.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            getSignPipelinePulseBrief({
               ai: signCoworker,
               runtime,
               orgId,

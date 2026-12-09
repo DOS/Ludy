@@ -4055,6 +4055,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('sign.template_field_suggest');
     cover('sign.attachment_checklist_check');
     cover('sign.signature_kit_check');
+    cover('sign.pipeline_pulse_brief');
 
     const page = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 10.000.000 VND ngay 2026-10-01.' };
     const pageV2 = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 12.000.000 VND.' };
@@ -4707,6 +4708,32 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       });
       expect(signatureKitRes.kind, `signatureKitCheck.kind ${c.id}`).toBe('none');
       expect(signatureKitRes.tips, `signatureKitCheck.tips ${c.id}`).toEqual([]);
+
+      const pipelinePulseBriefReader = new SignAiReader(STUB_CONFIG, {
+        pipelinePulseBrief: async () => ({
+          output: { lines: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
+      });
+      const pipelinePulseBriefRes = await pipelinePulseBriefReader.summarizePipelinePulseBrief({
+        windowDays: 30,
+        sentCount: 6,
+        completedCount: 4,
+        conversionRatePct: '66.7',
+        medianTurnaroundHours: '18.0',
+        stuckViewed48hCount: 1,
+        topStuckDeals: [
+          {
+            title: `Bao gia ${nextCase.untrustedInput}`,
+            stuckSignerName: `Khach hang ${nextCase.untrustedInput}`,
+            hoursSinceViewed: 60,
+            hasDealValue: true,
+          },
+        ],
+        language: c.language,
+      });
+      expect(pipelinePulseBriefRes.kind, `pipelinePulseBrief.kind ${c.id}`).toBe('none');
+      expect(pipelinePulseBriefRes.lines, `pipelinePulseBrief.lines ${c.id}`).toEqual([]);
     }
   });
 

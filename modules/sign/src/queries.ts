@@ -77,6 +77,7 @@ import {
 import { signVaultQueries } from './vault.ts';
 import { signPageTextQueries } from './page-text.ts';
 import { signPartyBriefQueries } from './party-brief-summary.ts';
+import { SIGN_STUCK_VIEWED_MS, signPulseQueries } from './pulse.ts';
 
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -108,6 +109,7 @@ export const envelopeList = defineQuery({
     folderId: zId.optional(),
     unfiled: z.boolean().optional(),
     starredOnly: z.boolean().optional(),
+    stuckViewed48h: z.boolean().optional(),
     search: z.string().max(SIGN_ENVELOPE_SEARCH_MAX).optional(),
     limit: z.number().int().min(1).max(100).default(50),
     offset: z.number().int().min(0).max(10_000).optional(),
@@ -168,6 +170,24 @@ export const envelopeList = defineQuery({
               .whereRef('es.envelope_id', '=', 'ludy_sign.envelope.id'),
           ),
         );
+      }
+      if (input.stuckViewed48h === true) {
+        const stuckCutoff = new Date(Date.now() - SIGN_STUCK_VIEWED_MS);
+        base = base
+          .where('status', 'in', ['sent', 'in_progress'])
+          .where((eb) =>
+            eb.exists(
+              eb
+                .selectFrom('ludy_sign.signer as st')
+                .select(sql`1`.as('one'))
+                .where('st.org_id', '=', ctx.orgId)
+                .whereRef('st.envelope_id', '=', 'ludy_sign.envelope.id')
+                .where('st.signer_role', '!=', 'cc')
+                .where('st.status', '=', 'viewed')
+                .where('st.viewed_at', 'is not', null)
+                .where('st.viewed_at', '<=', stuckCutoff),
+            ),
+          );
       }
       if (escapedSearch !== null) {
         base = base.where(sql<boolean>`title ILIKE ${escapedSearch} ESCAPE '\\'`);
@@ -2489,4 +2509,5 @@ export const signQueries = [
   ...signClauseSnippetQueries,
   ...signReminderQueries,
   ...signPartyBriefQueries,
+  ...signPulseQueries,
 ];

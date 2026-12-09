@@ -1048,6 +1048,7 @@ export const zSignEnvelopeListInput = z.strictObject({
   folderId: zId.optional(),
   unfiled: z.boolean().optional(),
   starredOnly: z.boolean().optional(),
+  stuckViewed48h: z.boolean().optional(),
   search: z.string().max(SIGN_ENVELOPE_SEARCH_MAX).optional(),
   limit: z.number().int().min(1).max(100).optional(),
   offset: z.number().int().min(0).max(10_000).optional(),
@@ -1057,6 +1058,57 @@ export const zSignEnvelopeListResult = z.strictObject({
   totalCount: z.number().int().min(0).optional(),
   hasMore: z.boolean().optional(),
 });
+
+export const SIGN_PULSE_WINDOWS = [30, 90] as const;
+export type SignPulseWindowDays = (typeof SIGN_PULSE_WINDOWS)[number];
+
+export const zSignEnvelopePulseInput = z.strictObject({
+  windowDays: z.union([z.literal(30), z.literal(90)]).optional(),
+});
+export type SignEnvelopePulseInput = z.infer<typeof zSignEnvelopePulseInput>;
+
+export const zSignPulseStuckDeal = z.strictObject({
+  envelopeId: zId,
+  title: z.string(),
+  status: zSignEnvelopeStatus,
+  sourceKind: zSignSourceKind,
+  dealValue: z.string().nullable(),
+  currency: z.string(),
+  oldestViewedAt: z.string(),
+  hoursSinceViewed: z.number().int().nonnegative(),
+  stuckSignerName: z.string(),
+  expiresAt: z.string().nullable(),
+});
+export type SignPulseStuckDeal = z.infer<typeof zSignPulseStuckDeal>;
+
+export const zSignEnvelopePulseResult = z.strictObject({
+  windowDays: z.union([z.literal(30), z.literal(90)]),
+  sentCount: z.number().int().nonnegative(),
+  completedCount: z.number().int().nonnegative(),
+  conversionRatePct: z.string().nullable(),
+  medianTurnaroundHours: z.string().nullable(),
+  avgTurnaroundHours: z.string().nullable(),
+  stuckViewed48hCount: z.number().int().nonnegative(),
+  topStuckDeals: z.array(zSignPulseStuckDeal).max(10),
+});
+export type SignEnvelopePulseResult = z.infer<typeof zSignEnvelopePulseResult>;
+
+export const zSignPipelinePulseBriefInput = z.strictObject({
+  windowDays: z.union([z.literal(30), z.literal(90)]).optional(),
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type SignPipelinePulseBriefInput = z.infer<typeof zSignPipelinePulseBriefInput>;
+
+export const zSignPipelinePulseBriefResult = z.strictObject({
+  ai: z.enum(['used', 'off', 'budget', 'busy', 'failed']),
+  source: z.enum(['ai', 'deterministic']),
+  tainted: z.literal(true),
+  proposedByAi: z.boolean(),
+  lines: z.array(z.string()).min(1).max(3),
+  language: z.enum(['vi', 'en']),
+  windowDays: z.union([z.literal(30), z.literal(90)]),
+});
+export type SignPipelinePulseBriefResult = z.infer<typeof zSignPipelinePulseBriefResult>;
 
 export const zSignEnvelopeBySourceInput = z.strictObject({
   sourceKind: zSignSourceKind,
