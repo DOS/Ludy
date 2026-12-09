@@ -1128,6 +1128,17 @@ export const signApi = {
       idempotencyKey: crypto.randomUUID(),
     });
   },
+  archiveExternalEnvelope: (input: {
+    title: string;
+    sourceFileId: string;
+    signedAt?: string | null;
+    folderId?: string | null;
+    notes?: string | null;
+  }) =>
+    client.sign.envelope.archive_external({
+      ...input,
+      idempotencyKey: crypto.randomUUID(),
+    }),
   updateEnvelope: (input: {
     envelopeId: string;
     expectedVersion?: number;
@@ -1422,7 +1433,14 @@ export const signApi = {
     title?: string;
     subject?: string | null;
     message?: string | null;
-    sourceKind?: 'standalone' | 'crm_quote' | 'crm_order' | 'hr_contract' | 'project_acceptance' | 'meeting_minutes';
+    sourceKind?:
+      | 'standalone'
+      | 'crm_quote'
+      | 'crm_order'
+      | 'hr_contract'
+      | 'project_acceptance'
+      | 'meeting_minutes'
+      | 'external_archived';
     sourceId?: string | null;
     expiresAt?: string | null;
     autoSend?: boolean;
