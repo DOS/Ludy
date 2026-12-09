@@ -90,6 +90,11 @@ export interface CalendarAgendaEvent {
 // scope: the grant lacks the events-read permission (the member untick it, or connected before it existed).
 // truncated: true when the provider had more pages or more than EVENTS_MAX items, so callers must not infer deletions from absence.
 export type CalendarEventsResult = { events: CalendarAgendaEvent[]; truncated?: true } | { refused: string } | { scope: true } | { failed: string };
+export type CalendarOwnedEventLookup =
+  | { externalId: string; status: 'found'; startAt: string; endAt: string }
+  | { externalId: string; status: 'deleted' }
+  | { externalId: string; status: 'skipped'; reason: string };
+export type CalendarOwnedEventsResult = { items: CalendarOwnedEventLookup[] } | { refused: string } | { failed: string };
 export type CalendarRefreshResult = { secret: string; expiresAt: Date | null } | { refused: string } | { failed: string };
 
 // What one outside calendar provider offers the kernel: the connect dialog, a renewed token, and busy times.
@@ -111,6 +116,9 @@ export interface CalendarAdapter {
   revoke(secret: string): Promise<{ revoked: true } | { revoked: false; reason: string } | { failed: string }>;
   // The member's own events from `from` to `to` (B1): timed events only, no cancelled one, none the member declined. At most 300; a longer list is cut and says so by its length.
   events(secret: string, from: Date, to: Date, timeoutMs?: number): Promise<CalendarEventsResult>;
+  // Optional XML-free single-resource lookup of Ludy-owned events (CalDAV GET ludy-<externalId>.ics) for 2-way
+  // inbound sync without ever listing or reading non-Ludy private events (#7763).
+  fetchOwnedEvents?(secret: string, externalIds: readonly string[], timeoutMs?: number): Promise<CalendarOwnedEventsResult>;
   // Write-back: make the booking's event exist as given (insert, or change it when it is there), and take it away. Both
   // idempotent by the event's id; a conference asked for is made once, by a request named after the event's id.
   writeEvent(secret: string, event: CalendarEventWrite): Promise<CalendarWriteResult>;

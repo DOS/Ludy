@@ -8,7 +8,7 @@
 // leaves the connection active with the reason noted, and the next sweep, 15 minutes later, tries again. The blocks of
 // a failing connection stay: a stale block withholds a slot, it never frees one that may be busy.
 import { CALENDAR_SYNC_DAYS, calendarBinding, type CalendarProvider } from '@ludy/kernel-contract';
-import type { CalendarAdapter, CalendarAgendaEvent } from '@ludy/channel';
+import { CALDAV_OWNED_EVENTS_MAX, type CalendarAdapter, type CalendarAgendaEvent } from '@ludy/channel';
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import { CredentialError, DomainError, type CredentialBroker, type Runtime, type SystemActor } from '@ludy/kernel-runtime';
@@ -394,6 +394,9 @@ export async function runCalendarSync(deps: CalendarSyncDeps, job: CalendarSyncJ
   // The member's own meetings (B1, #3165) and 2-way inbound to-do timeblock sync (#7086), only when readEvents is on and the grant carries its scope: after the busy times, with a token that has just worked. A failure here
   // never costs the member their busy times; it is named by a code and the next sweep reads again.
   if (state.readEvents) await readAgendaAndInboundTodos(deps, job, state, adapter, secret, now(), outboundWriteBackOk, options);
+  else if (state.provider === 'caldav' && state.writeBackTodos) {
+    await reconcileCaldavInboundTodos(deps, job, adapter, secret, now(), outboundWriteBackOk, options);
+  }
   return { outcome: 'synced', added: done.added, removed: done.removed };
 }
 
@@ -555,6 +558,125 @@ async function reconcileInboundTodoEvents(
         options,
       );
     }
+  }
+}
+
+// XML-free 2-way inbound reschedule and delete sync for CalDAV connections (#7763): fetches ONLY known Ludy-created
+// ludy-<externalId>.ics resources for active kind='todo' links in [-1d, +7d] (capped at CALDAV_OWNED_EVENTS_MAX),
+// never listing or reading non-Ludy user events. Failures never cost the member their busy times.
+async function reconcileCaldavInboundTodos(
+  deps: CalendarSyncDeps,
+  job: CalendarSyncJob,
+  adapter: CalendarAdapter,
+  secret: string,
+  at: Date,
+  outboundWriteBackOk: boolean,
+  options: { actor: SystemActor; orgId: string },
+): Promise<void> {
+  const fetchOwnedEvents = adapter.fetchOwnedEvents?.bind(adapter);
+  if (!fetchOwnedEvents) return;
+  try {
+    if (!(await deps.runtime.appOn(options.orgId, 'notes'))) return;
+    const candidateLinks = await deps.runtime.query<InboundTodoLink[]>('kernel.calendar.inbound_todo_links', { connectionId: job.connectionId }, options);
+    if (candidateLinks.length === 0) return;
+
+    const fromMs = at.getTime() - AGENDA_BACK_MS;
+    const toMs = at.getTime() + AGENDA_AHEAD_MS;
+    const windowLinks = candidateLinks
+      .filter((link) => {
+        const startMs = Date.parse(link.startsAt);
+        const endMs = Date.parse(link.endsAt);
+        return Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= fromMs && startMs <= toMs;
+      })
+      .slice(0, CALDAV_OWNED_EVENTS_MAX);
+    if (windowLinks.length === 0) return;
+
+    const lookup = await fetchOwnedEvents(
+      secret,
+      windowLinks.map((link) => link.externalId),
+    );
+    if (!('items' in lookup)) {
+      console.error(
+        `[calendar-sync] connection ${job.connectionId.slice(0, 8)} caldav inbound todo lookup failed: ${'refused' in lookup ? lookup.refused : lookup.failed}`,
+      );
+      return;
+    }
+
+    const candidateHashByEventId = new Map(windowLinks.map((link) => [link.eventId, link.syncedHash]));
+    const byExternalId = new Map(lookup.items.map((item) => [item.externalId, item]));
+
+    await withConnectionLock(deps, job.connectionId, async () => {
+      const currentLinks = await deps.runtime.query<InboundTodoLink[]>('kernel.calendar.inbound_todo_links', { connectionId: job.connectionId }, options);
+      for (const link of currentLinks) {
+        if (candidateHashByEventId.get(link.eventId) !== link.syncedHash) continue;
+        const item = byExternalId.get(link.externalId);
+        if (!item || item.status === 'skipped') continue;
+        if (item.status === 'found') {
+          const extStartMs = Date.parse(item.startAt);
+          const extEndMs = Date.parse(item.endAt);
+          if (!Number.isFinite(extStartMs) || !Number.isFinite(extEndMs) || extEndMs <= extStartMs) continue;
+          const rawMinutes = Math.round((extEndMs - extStartMs) / MINUTE_MS);
+          const durationMinutes = Math.min(TODO_DURATION_MAX, Math.max(TODO_DURATION_MIN, rawMinutes));
+          const effectiveEndMs = extStartMs + durationMinutes * MINUTE_MS;
+          if (extStartMs === Date.parse(link.startsAt) && effectiveEndMs === Date.parse(link.endsAt)) continue;
+          const res = await deps.runtime.execute<TodoInboundReconcileResult>(
+            'notes.todo.calendar_inbound_reconcile',
+            {
+              connectionId: job.connectionId,
+              eventId: link.eventId,
+              action: 'reschedule',
+              startsAt: new Date(extStartMs).toISOString(),
+              durationMinutes,
+            },
+            options,
+          );
+          if (res.reconciled && res.startsAt !== null && res.endsAt !== null) {
+            const summary = res.writeBackTitle ?? TODO_WRITEBACK_GENERIC_SUMMARY;
+            const syncedHash = writeBackHash(new Date(res.startsAt), new Date(res.endsAt), summary);
+            await deps.runtime.execute(
+              'kernel.calendar.link.record',
+              {
+                connectionId: job.connectionId,
+                eventId: link.eventId,
+                externalId: link.externalId,
+                state: 'written',
+                syncedHash,
+              },
+              options,
+            );
+          }
+          continue;
+        }
+        // External 404/410/STATUS:CANCELLED: clear timeblock without deleting the personal to-do.
+        if (!outboundWriteBackOk) continue;
+        const res = await deps.runtime.execute<TodoInboundReconcileResult>(
+          'notes.todo.calendar_inbound_reconcile',
+          {
+            connectionId: job.connectionId,
+            eventId: link.eventId,
+            action: 'untimeblock',
+          },
+          options,
+        );
+        if (res.reconciled) {
+          await deps.runtime.execute(
+            'kernel.calendar.link.record',
+            {
+              connectionId: job.connectionId,
+              eventId: link.eventId,
+              externalId: link.externalId,
+              state: 'removed',
+              syncedHash: 'deleted',
+            },
+            options,
+          );
+        }
+      }
+    });
+  } catch (error: unknown) {
+    console.error(
+      `[calendar-sync] connection ${job.connectionId.slice(0, 8)} caldav inbound todo sync failed: ${error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error'}`,
+    );
   }
 }
 

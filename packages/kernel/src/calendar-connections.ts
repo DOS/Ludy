@@ -1517,8 +1517,9 @@ export interface InboundTodoLink {
   syncedHash: string;
 }
 
-// Active written kind = 'todo' links on a Google or Microsoft connection with both write_back_todos and read_events
-// enabled, used by the worker's 2-way inbound calendar sync pass (#7086).
+// Active written kind = 'todo' links on an active connection opted into 2-way inbound todo sync:
+// - Google/Microsoft (#7086): write_back_todos + read_events + matching write/read scopes;
+// - CalDAV (#7763): write_back_todos + caldav.write scope (XML-free GET ludy-<externalId>.ics only).
 const INBOUND_TODO_LINKS_LIMIT = 200;
 const calendarInboundTodoLinks = defineQuery({
   name: 'kernel.calendar.inbound_todo_links',
@@ -1534,12 +1535,14 @@ const calendarInboundTodoLinks = defineQuery({
     if (
       !conn ||
       conn.status !== 'active' ||
-      (conn.provider !== 'google' && conn.provider !== 'microsoft') ||
       !conn.write_back_todos ||
-      !conn.read_events ||
-      !canWriteBackWith(conn.provider, conn.scopes) ||
-      !canReadEventsWith(conn.provider, conn.scopes)
+      !canWriteBackWith(conn.provider, conn.scopes)
     ) {
+      return [];
+    }
+    if (conn.provider === 'google' || conn.provider === 'microsoft') {
+      if (!conn.read_events || !canReadEventsWith(conn.provider, conn.scopes)) return [];
+    } else if (conn.provider !== 'caldav') {
       return [];
     }
     const notesAppOn = (await sql<{ on: boolean }>`SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'notes') AS on`.execute(ctx.trx)).rows[0]?.on === true;
