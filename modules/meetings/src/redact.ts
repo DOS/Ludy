@@ -927,7 +927,20 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
     // A note made from this meeting's text goes with the redaction as the private Vy results do: a procedure Vy drafted from the transcript and the recorder saved (#5888), and an org note saved from the
     // summary by any reader (#6036, source_kind 'summary'). The notes and their versions are deleted by the recorder-only function (refused for anyone else), whatever their kind. The recorder may write
     // a procedure again from the redacted transcript, and a reader may save the summary again.
-    const droppedNotes = Number((await sql<{ n: number }>`SELECT ludy_meetings.procedure_notes_erase(${input.meetingId}::uuid) AS n`.execute(ctx.trx)).rows[0]?.n ?? 0);
+    // The recorder is told only how many of them are their own (#7693, the rule of the other members' Vy results, #6038): the definer deletes the notes and to-dos of every member, and a count of the others' would tell
+    // the recorder that another member saved a private note (a private note and a to-do are no one else's to know of, ADR-0067). The recorder's own are counted first, under their own row security (a private note and a
+    // to-do show only to their author and owner); the rest, the definer's total less those, goes to the audit row alone. The dialog says as a rule, with no number, that every member's go.
+    const ownNotes = Number(
+      (
+        await sql<{ n: number }>`SELECT (
+            (SELECT pg_catalog.count(*) FROM ludy_notes.note n WHERE n.org_id = ${ctx.orgId}::uuid AND n.source_meeting_id = ${input.meetingId}::uuid AND n.author_user_id = ${userId}::uuid)
+            + (SELECT pg_catalog.count(*) FROM ludy_notes.todo t WHERE t.org_id = ${ctx.orgId}::uuid AND t.source_meeting_id = ${input.meetingId}::uuid AND t.owner_user_id = ${userId}::uuid)
+          )::integer AS n`.execute(ctx.trx)
+      ).rows[0]?.n ?? 0,
+    );
+    const notesTotal = Number((await sql<{ n: number }>`SELECT ludy_meetings.procedure_notes_erase(${input.meetingId}::uuid) AS n`.execute(ctx.trx)).rows[0]?.n ?? 0);
+    const droppedOwnNotes = Math.min(ownNotes, notesTotal);
+    const droppedOtherNotes = notesTotal - droppedOwnNotes;
 
     // The quote of a roadmap signal, the title and description of a triage item (#6037), and the unedited deal-update note kept as a task description (#6245) made from this meeting's text go with the redaction too: a value redacted here would stay in them. The recorder's
     // own definer clears them (the signal and the item stay, with their votes, statuses and counts; the task keeps its title and status) and says how many rows it changed, never what they held.
@@ -1143,7 +1156,8 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       cancelledVyRuns: droppedVy.cancelled,
       droppedTranslations,
       clearedLiveLines,
-      droppedNotes,
+      droppedOwnNotes,
+      droppedOtherNotes,
       clearedCopies,
       mailPayloads,
       droppedQueuedMails,
@@ -1166,7 +1180,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       cancelledVyRuns: droppedVy.cancelled,
       droppedTranslations,
       droppedQueuedMails,
-      droppedNotes,
+      droppedOwnNotes,
       clearedCopies,
       tasksKeepTitle,
       taskIds: visibleTaskIds.slice(0, REDACTION_TASK_LINKS_MAX),

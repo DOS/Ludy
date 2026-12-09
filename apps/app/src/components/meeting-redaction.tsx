@@ -351,7 +351,7 @@ export function RedactionNudge({
               {lastRedacted.cancelledVyRuns > 0 && <p>{t('doneVyCancelled', { count: lastRedacted.cancelledVyRuns })}</p>}
               {lastRedacted.droppedTranslations > 0 && <p>{t('doneTranslations', { count: lastRedacted.droppedTranslations })}</p>}
               {lastRedacted.droppedQueuedMails > 0 && <p>{t('doneMails', { count: lastRedacted.droppedQueuedMails })}</p>}
-              {lastRedacted.droppedNotes > 0 && <p data-testid="redaction-done-notes">{t('doneNotes', { count: lastRedacted.droppedNotes })}</p>}
+              {lastRedacted.droppedOwnNotes > 0 && <p data-testid="redaction-done-notes">{t('doneNotes', { count: lastRedacted.droppedOwnNotes })}</p>}
               {lastRedacted.clearedCopies > 0 && <p data-testid="redaction-done-copies">{t('doneCopies', { count: lastRedacted.clearedCopies })}</p>}
               {lastRedacted.tasksKeepTitle > 0 && <p>{t('doneTasks', { count: lastRedacted.tasksKeepTitle })}</p>}
               {taskSlug && lastRedacted.taskIds.length > 0 && (

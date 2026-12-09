@@ -355,7 +355,7 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       cancelledVyRuns: 0,
       droppedTranslations: 0,
       droppedQueuedMails: 0,
-      droppedNotes: 0,
+      droppedOwnNotes: 0,
       clearedCopies: 0,
       tasksKeepTitle: 0,
       taskIds: [],
@@ -369,7 +369,7 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
     }
   });
 
-  it('says in vi and en how many notes were deleted and how many copies in Projects and tasks were cleared, only when there are some (#7693)', () => {
+  it('says in vi and en how many of their own notes were deleted and how many copies in Projects and tasks were cleared, only when there are some (#7693)', () => {
     const base: TranscriptRedacted = {
       meetingId: UUID_MEETING,
       redactedCount: 1,
@@ -378,7 +378,7 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       cancelledVyRuns: 0,
       droppedTranslations: 0,
       droppedQueuedMails: 0,
-      droppedNotes: 0,
+      droppedOwnNotes: 0,
       clearedCopies: 0,
       tasksKeepTitle: 0,
       taskIds: [],
@@ -390,17 +390,17 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       expect(html(base, locale)).not.toContain('redaction-done-notes');
       expect(html(base, locale)).not.toContain('redaction-done-copies');
     }
-    expect(html({ ...base, droppedNotes: 1 }, 'en')).toContain('1 note or personal to-do made from this meeting');
-    expect(html({ ...base, droppedNotes: 2 }, 'en')).toContain('2 notes and personal to-dos made from this meeting');
-    expect(html({ ...base, droppedNotes: 2 }, 'vi')).toContain('Đã xóa 2 ghi chú và việc cá nhân');
+    expect(html({ ...base, droppedOwnNotes: 1 }, 'en')).toContain('1 of your notes or personal to-dos made from this meeting');
+    expect(html({ ...base, droppedOwnNotes: 2 }, 'en')).toContain('2 of your notes and personal to-dos made from this meeting');
+    expect(html({ ...base, droppedOwnNotes: 2 }, 'vi')).toContain('Đã xóa 2 ghi chú và việc cá nhân');
     expect(html({ ...base, clearedCopies: 3 }, 'en')).toContain('3 items');
     expect(html({ ...base, clearedCopies: 3 }, 'vi')).toContain('3 mục');
   });
 
   it('tells the recorder in vi and en, before the click, that notes made from the meeting and copies in Projects and tasks go too (#7693)', () => {
     expect(viMessages.meetings.redaction.disclosureDropsNotes).toContain('ghi chú');
-    expect(viMessages.meetings.redaction.disclosureDropsNotes).toContain('bất kỳ ai');
-    expect(en.meetings.redaction.disclosureDropsNotes).toContain('whoever wrote it');
+    expect(viMessages.meetings.redaction.disclosureDropsNotes).toContain('của mọi thành viên');
+    expect(en.meetings.redaction.disclosureDropsNotes).toContain('of every member');
     expect(en.meetings.redaction.disclosureDropsNotes).toContain('triage items');
     expect(en.meetings.redaction.disclosureDropsNotes).toContain('personal to-do');
     expect(en.meetings.redaction.disclosureDropsNotes).toContain('client update drafts');
@@ -417,7 +417,7 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       cancelledVyRuns: 0,
       droppedTranslations: 0,
       droppedQueuedMails: 0,
-      droppedNotes: 0,
+      droppedOwnNotes: 0,
       clearedCopies: 0,
       tasksKeepTitle: 0,
       taskIds: [],
@@ -441,7 +441,7 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       cancelledVyRuns: 0,
       droppedTranslations: 0,
       droppedQueuedMails: 0,
-      droppedNotes: 0,
+      droppedOwnNotes: 0,
       clearedCopies: 0,
       tasksKeepTitle: 3,
       taskIds: [UUID_MEETING, '11111111-1111-4111-8111-111111111111'],
