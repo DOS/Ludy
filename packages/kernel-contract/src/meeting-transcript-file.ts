@@ -414,3 +414,12 @@ export const zMeetingTranscriptFileImported = z.strictObject({
   estimatedTimes: z.boolean(),
 });
 export type MeetingTranscriptFileImported = z.infer<typeof zMeetingTranscriptFileImported>;
+
+// The click on "Thêm tệp chép lời" on a meeting that already exists (Meetings #7678, a remainder of #6177): the recorder's file is parsed by the same parser and its lines become the meeting's draft, tainted,
+// `source` `file`. The meeting keeps its own consent record, language, visibility and retention, so none of them is asked again. The answer is the import's own.
+export const zMeetingTranscriptAttach = z.strictObject({
+  meetingId: zId,
+  format: z.enum(TRANSCRIPT_FILE_FORMATS),
+  text: z.string().min(1).max(TRANSCRIPT_FILE_TEXT_MAX),
+});
+export type MeetingTranscriptAttach = z.infer<typeof zMeetingTranscriptAttach>;

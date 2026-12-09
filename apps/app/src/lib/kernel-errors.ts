@@ -200,9 +200,10 @@ export const KERNEL_ERROR_CODES = [
   'DEAL_CLOSED',
   'DEAL_UPDATE_AUDIENCE_UNCONFIRMED',
   'DEAL_UPDATE_DATE_INVALID',
-  // The next meeting from the minutes (#6186): a day the minutes do not give, a time that has passed, minutes not published.
+  // The next meeting from the minutes (#6186): a day the minutes do not give, a time that has passed, minutes not published, a time busy on the recorder's own calendar (#7679).
   'NEXT_MEETING_DATE_INVALID',
   'NEXT_MEETING_PAST',
+  'NEXT_MEETING_SLOT_BUSY',
   'NEXT_MEETING_NO_MINUTES',
   'DEAL_UPDATE_EMPTY',
   'DEAL_UPDATE_TEXT_INVALID',
@@ -1040,6 +1041,10 @@ export const KERNEL_ERROR_CODES = [
   // A transcript file the recorder imported is refused (#6177): the reason is in the details; the app parses the file first and words each reason itself.
   'TRANSCRIPT_FILE_INVALID',
   'TRANSCRIPT_FILE_DATE',
+  // A transcript file attached to a meeting that already exists (#7678): refused when it already has a transcript, a platform transcript is waiting to be imported, or its recording is still going.
+  'TRANSCRIPT_EXISTS',
+  'IMPORT_PENDING',
+  'MEETING_IN_PROGRESS',
   // A strict org accepts only a written consent method (A2, #3160).
   'CONSENT_METHOD_NOT_ALLOWED',
   // A second capture of a call that is already being recorded (ADR-0055 slice 1, #4123); the recorder words it with the kind and time in its details.

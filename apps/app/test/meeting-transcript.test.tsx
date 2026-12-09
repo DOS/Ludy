@@ -181,6 +181,18 @@ describe('MeetingTranscript', () => {
     const html = render({ meetingId: 'm1', isRecorder: true, stage: 'none', segments: [] });
     expect(html).toContain('No transcript yet');
     expect(html).toContain('work without one');
+    // The recorder of a meeting with no line is offered the file they may already have (#7678), in words, with the file input; no reader and no meeting with lines is.
+    expect(html).toContain('data-testid="transcript-attach"');
+    expect(html).toContain('Add a transcript file');
+    expect(html).toContain('Choose a transcript file (.vtt, .srt, .txt)');
+    expect(html).toContain('accept=".vtt,.srt,.txt,text/vtt,text/plain"');
+    expect(html).toContain('Add to this meeting');
+    expect(render({ meetingId: 'm1', isRecorder: false, stage: 'none', segments: [] })).not.toContain('transcript-attach');
+    expect(render(draft)).not.toContain('transcript-attach');
+    const vi = render({ meetingId: 'm1', isRecorder: true, stage: 'none', segments: [] }, 'vi');
+    expect(vi).toContain('Thêm tệp chép lời');
+    expect(vi).toContain('Thêm vào cuộc họp này');
+    expect(vi).not.toMatch(/[–—]/);
   });
 
   it('is worded in Vietnamese too', () => {

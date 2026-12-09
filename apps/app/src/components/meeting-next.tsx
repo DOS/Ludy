@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The next meeting, proposed from the published minutes (Meetings #6186): the recorder of a meeting whose published action items give a day for a meeting sees the day, a time and a length (this meeting's own,
 // editable) and the still-open items as an agenda. "Thêm vào lịch của tôi" adds ONE block to their own Ludy calendar (it blocks their booking slots); Ludy invites nobody and sends nothing, so the agenda is copied
-// as text for an invite they send themselves. The day is only ever one an item of the minutes gave, shown here and never typed. The card is absent when nothing qualifies, and needs no AI.
+// as text for an invite they send themselves. The day is only ever one an item of the minutes gave, shown here and never typed. When no item gave a day, the card offers up to three free days from the recorder's own
+// calendar instead (#7679), each labelled as a suggestion; nothing is saved until the click. The card is absent when nothing qualifies, and needs no AI.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -33,24 +34,29 @@ export function nextMeetingAgendaText(input: { title: string; dayText: string; m
 
 export function MeetingNextMeeting({ meetingId }: { meetingId: string }) {
   const status = useQuery({ ...orpc.meetings.next.status.queryOptions({ input: { meetingId } }), ...FRESH });
-  if (!status.data || status.data.candidates.length === 0) return null;
+  if (!status.data || (status.data.candidates.length === 0 && status.data.suggestions.length === 0)) return null;
   return <NextMeetingCard meetingId={meetingId} status={status.data} refresh={() => void status.refetch()} />;
 }
 
 function NextMeetingCard({ meetingId, status, refresh }: { meetingId: string; status: NextMeetingStatus; refresh: () => void }) {
   const t = useTranslations('meetings.next');
   const locale = useLocale();
-  const [pickedDay, setDay] = useState(status.candidates[0]?.day ?? '');
+  // The days the minutes gave, or (none given) the recorder's own free days as suggestions.
+  const suggested = status.candidates.length === 0;
+  const options: Array<{ day: string; added: boolean; itemTitle: string | null; startMinute: number | null }> = suggested
+    ? status.suggestions.map((s) => ({ day: s.day, added: s.added, itemTitle: null, startMinute: s.startMinute }))
+    : status.candidates.map((c) => ({ day: c.day, added: c.added, itemTitle: c.itemTitle, startMinute: null }));
+  const [pickedDay, setDay] = useState(options[0]?.day ?? '');
   // The days are read again after a refusal or a click: a day that is no longer offered gives way to the first one, so the select and what is sent never differ.
-  const day = status.candidates.some((c) => c.day === pickedDay) ? pickedDay : (status.candidates[0]?.day ?? '');
-  const [time, setTime] = useState(toTime(status.startMinute));
+  const day = options.some((o) => o.day === pickedDay) ? pickedDay : (options[0]?.day ?? '');
+  const [time, setTime] = useState(toTime(options[0]?.startMinute ?? status.startMinute));
   const [length, setLength] = useState(status.lengthMinutes);
   const [done, setDone] = useState<NextMeetingConfirmed | null>(null);
   const [copied, setCopied] = useState<'ok' | 'failed' | null>(null);
   const minute = toMinute(time);
   const lengths = LENGTHS.includes(length as (typeof LENGTHS)[number]) ? LENGTHS : ([...LENGTHS, length] as number[]).sort((a, b) => a - b);
   const dayText = (d: string): string => new Intl.DateTimeFormat(locale, { dateStyle: 'full', timeZone: 'UTC' }).format(new Date(`${d}T00:00:00Z`));
-  const chosen = status.candidates.find((c) => c.day === day);
+  const chosen = options.find((o) => o.day === day);
 
   const add = useMutation({
     mutationFn: () => orpc.meetings.next.confirm.call({ meetingId, day, startMinute: minute as number, lengthMinutes: length, confirmed: true }),
@@ -62,7 +68,8 @@ function NextMeetingCard({ meetingId, status, refresh }: { meetingId: string; st
     },
     onError: (error: Error) => {
       // An item redacted or unpublished since the card was shown: the days are read again.
-      if ((error as { code?: string } | null)?.code === 'NEXT_MEETING_DATE_INVALID') refresh();
+      const code = (error as { code?: string } | null)?.code;
+      if (code === 'NEXT_MEETING_DATE_INVALID' || code === 'NEXT_MEETING_SLOT_BUSY') refresh();
     },
   });
 
@@ -89,7 +96,7 @@ function NextMeetingCard({ meetingId, status, refresh }: { meetingId: string; st
     <section className="space-y-3 rounded-lg border p-3" data-testid="meeting-next" aria-label={t('title')}>
       <div className="space-y-1">
         <h3 className="text-sm font-semibold">{t('title')}</h3>
-        <p className="text-xs text-muted-foreground">{t('desc')}</p>
+        <p className="text-xs text-muted-foreground">{suggested ? t('descSuggested') : t('desc')}</p>
       </div>
       <div className="grid gap-3 sm:grid-cols-3">
         <div className="space-y-1">
@@ -102,12 +109,15 @@ function NextMeetingCard({ meetingId, status, refresh }: { meetingId: string; st
             value={day}
             onChange={(e) => {
               setDay(e.target.value);
+              // A suggested day comes with the start of its own free slot.
+              const startMinute = options.find((o) => o.day === e.target.value)?.startMinute ?? null;
+              if (startMinute !== null) setTime(toTime(startMinute));
               edited();
             }}
           >
-            {status.candidates.map((c) => (
-              <NativeSelectOption key={c.day} value={c.day}>
-                {dayText(c.day)}
+            {options.map((o) => (
+              <NativeSelectOption key={o.day} value={o.day}>
+                {suggested ? t('suggestedDay', { day: dayText(o.day) }) : dayText(o.day)}
               </NativeSelectOption>
             ))}
           </NativeSelect>
@@ -151,9 +161,14 @@ function NextMeetingCard({ meetingId, status, refresh }: { meetingId: string; st
           </NativeSelect>
         </div>
       </div>
-      {chosen && (
+      {chosen && chosen.itemTitle !== null && (
         <p className="text-xs text-muted-foreground" data-testid="next-item">
           {t('fromItem', { item: chosen.itemTitle })}
+        </p>
+      )}
+      {suggested && (
+        <p className="text-xs text-muted-foreground" data-testid="next-suggested">
+          {t('suggestedNote')}
         </p>
       )}
       <p className="text-xs text-muted-foreground">{t('calendarTitle', { title: status.title })}</p>
