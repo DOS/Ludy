@@ -139,7 +139,11 @@ export function HrPreboardingAiPanel({
               <p className="text-xs font-medium text-muted-foreground">{t('aliasesHeading')}</p>
               <div className="flex flex-wrap gap-1.5" data-testid="hr-preboarding-ai-aliases">
                 {result.invites.slice(0, 20).map((item) => (
-                  <Badge key={item.inviteId} variant="outline" className="text-xs font-normal">
+                  <Badge
+                    key={item.inviteId}
+                    variant="outline"
+                    className="max-w-full whitespace-normal text-left text-xs font-normal"
+                  >
                     {item.alias}: {item.displayName ?? t('unnamedCandidate')}
                   </Badge>
                 ))}

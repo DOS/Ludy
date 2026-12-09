@@ -144,15 +144,33 @@ export const preboardingAiReadinessSource = defineQuery({
       Number(countRow?.cnt ?? inviteRows.length),
     );
 
+    const STRUCTURAL_PROMPT_TOKENS = new Set([
+      'pending',
+      'submitted',
+      'approved',
+      'rejected',
+      'revoked',
+      'expired',
+      'cccd',
+      'mst',
+      'bhxh',
+      'pdpl',
+      'none',
+      'hr',
+    ]);
     const forbiddenSet = new Set<string>();
-    const addForbidden = (raw: string | null | undefined) => {
+    const addForbidden = (raw: string | null | undefined, minLength = 2) => {
       const trimmed = raw?.trim();
-      if (trimmed && trimmed.length > 1) {
+      if (
+        trimmed &&
+        trimmed.length >= minLength &&
+        !STRUCTURAL_PROMPT_TOKENS.has(trimmed.toLowerCase())
+      ) {
         forbiddenSet.add(trimmed);
       }
     };
     for (const ent of entityRows) {
-      addForbidden(ent.name);
+      addForbidden(ent.name, 3);
     }
 
     const counts: HrPreboardingAiReadinessCounts = {

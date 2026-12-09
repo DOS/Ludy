@@ -272,7 +272,7 @@ test('Stage 17 Zalo OA opt-in, public Pre-boarding portal, MFA approve, Ly readi
     expect(createdEmp).toBeTruthy();
     approvedEmployeeId = createdEmp!.id;
 
-    await page.goto(`/o/${slug}/hr/payroll`);
+    await page.goto(`/o/${slug}/hr/employees`);
     await expect(page.getByText('Nguyễn Thị Tiếp Nhận')).toBeVisible();
   });
 
@@ -284,6 +284,7 @@ test('Stage 17 Zalo OA opt-in, public Pre-boarding portal, MFA approve, Ly readi
     expect(linkRes.status, `hr/payroll/employees/linkMember failed: ${linkRes.text}`).toBe(200);
 
     await page.goto(`/o/${slug}/hr/my`);
+    await page.getByTestId('hr-my-tab-profile').click();
     const selfCard = page.getByTestId('hr-self-chat-link-card');
     await expect(selfCard).toBeVisible();
     await expect(selfCard).toContainText('Chưa liên kết');
@@ -300,6 +301,9 @@ test('Stage 17 Zalo OA opt-in, public Pre-boarding portal, MFA approve, Ly readi
 
   await test.step('5. 375x812 mobile viewport overflow and WCAG 2.2 AA AxeBuilder scan', async () => {
     await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto(`/o/${slug}/hr/my`);
+    await page.getByTestId('hr-my-tab-profile').click();
+    await expect(page.getByTestId('hr-self-chat-link-card')).toBeVisible();
 
     const myIssues = await scanPanelA11y(page, 'hr-self-chat-link-card', '/hr/my Zalo OA opt-in');
     expect(myIssues).toEqual([]);
