@@ -106,18 +106,38 @@ export function canonicalGithubItemUrl(
   return `https://github.com/${normalizedRepo}/${segment}/${externalNumber}`;
 }
 
-export function sanitizeGithubDetailsUrl(rawUrl: string | null | undefined): string | null {
+const GIT_DETAILS_HOSTS = {
+  github: 'github.com',
+  gitlab: 'gitlab.com',
+  bitbucket: 'bitbucket.org',
+} as const;
+
+export function sanitizeGitDetailsUrl(
+  rawUrl: string | null | undefined,
+  provider: 'github' | 'gitlab' | 'bitbucket',
+): string | null {
   if (!rawUrl) return null;
   const cleaned = stripControlChars(rawUrl.replace(/\p{Cf}/gu, '')).trim();
   if (!cleaned || cleaned.length > 2048 || /\s/.test(cleaned)) return null;
-  if (!cleaned.startsWith('https://github.com/')) return null;
+  const expectedHost = GIT_DETAILS_HOSTS[provider];
+  if (!cleaned.startsWith(`https://${expectedHost}/`)) return null;
   try {
     const parsed = new URL(cleaned);
-    if (parsed.protocol !== 'https:' || parsed.hostname !== 'github.com' || parsed.username || parsed.password) {
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.hostname !== expectedHost ||
+      parsed.port !== '' ||
+      parsed.username ||
+      parsed.password
+    ) {
       return null;
     }
     return cleaned;
   } catch {
     return null;
   }
+}
+
+export function sanitizeGithubDetailsUrl(rawUrl: string | null | undefined): string | null {
+  return sanitizeGitDetailsUrl(rawUrl, 'github');
 }
