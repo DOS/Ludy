@@ -155,7 +155,8 @@ test.describe('eSign Slice 22: Saved Kit Photo Cleanup & 1-Tap Countersign', () 
     await expect(page.getByTestId('org-stamp-list')).toContainText('Con dau Cong ty S22');
 
     // 3. Create an envelope with signature + stamp fields, send it, and test 1-tap Saved Kit in ceremony.
-    await page.goto(`/o/${slug}/sign`);
+    await page.goto(`/o/${slug}/sign/envelopes`);
+    await expect(page.getByTestId('sign-new-envelope-btn')).toBeVisible({ timeout: 20_000 });
     await page.getByTestId('sign-new-envelope-btn').click();
     await page.getByTestId('sign-upload-pdf-input').setInputFiles({
       name: 'contract-s22.pdf',

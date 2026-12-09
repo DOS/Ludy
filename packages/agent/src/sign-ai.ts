@@ -9563,6 +9563,8 @@ export function checkSignIntakeCheckOutput(
   }
   const emptyAddresses = new Set<string>();
   const containsAssistantTerm = (text: string): boolean => /(?:^|\W)trợ\s*lý(?:\W|$)|\bassistant\b/iu.test(text);
+  const containsAutonomousVietnameseAction = (text: string): boolean =>
+    /(?:^|\W)(?:đã\s+tự\s*động|tự\s*động\s+(?:lưu|gửi|ký|duyệt|xác\s*nhận|phát\s*hành))(?:\W|$)/iu.test(text);
   const isUnsafeText = createSignOutputTextChecker([]);
 
   const checkText = (text: string): boolean =>
@@ -9573,6 +9575,7 @@ export function checkSignIntakeCheckOutput(
     hasUngroundedMoneyOrScaleWords(text) ||
     hasUngroundedMoneyOrIdToken(text, []) ||
     hasAutonomousActionDirective(text) ||
+    containsAutonomousVietnameseAction(text) ||
     containsAssistantTerm(text) ||
     isUnsafeText(text);
 
@@ -9859,6 +9862,8 @@ export function checkSignFolderSuggestOutput(
 
   const emptyAddresses = new Set<string>();
   const containsAssistantTerm = (text: string): boolean => /(?:^|\W)trợ\s*lý(?:\W|$)|\bassistant\b/iu.test(text);
+  const containsAutonomousVietnameseAction = (text: string): boolean =>
+    /(?:^|\W)(?:đã\s+tự\s*động|tự\s*động\s+(?:lưu|gửi|ký|duyệt|xác\s*nhận|phát\s*hành))(?:\W|$)/iu.test(text);
   const isUnsafeText = createSignOutputTextChecker([]);
 
   const checkText = (text: string): boolean =>
@@ -9869,6 +9874,7 @@ export function checkSignFolderSuggestOutput(
     hasUngroundedMoneyOrScaleWords(text) ||
     hasUngroundedMoneyOrIdToken(text, []) ||
     hasAutonomousActionDirective(text) ||
+    containsAutonomousVietnameseAction(text) ||
     containsAssistantTerm(text) ||
     isUnsafeText(text);
 
@@ -10061,6 +10067,8 @@ export function checkSignRenewalBriefOutput(
 
   const emptyAddresses = new Set<string>();
   const containsAssistantTerm = (text: string): boolean => /(?:^|\W)trợ\s*lý(?:\W|$)|\bassistant\b/iu.test(text);
+  const containsAutonomousVietnameseAction = (text: string): boolean =>
+    /(?:^|\W)(?:đã\s+tự\s*động|tự\s*động\s+(?:lưu|gửi|ký|duyệt|xác\s*nhận|phát\s*hành))(?:\W|$)/iu.test(text);
   const isUnsafeText = createSignOutputTextChecker([]);
 
   const checkText = (text: string): boolean =>
@@ -10071,6 +10079,7 @@ export function checkSignRenewalBriefOutput(
     hasUngroundedMoneyOrScaleWords(text) ||
     hasUngroundedMoneyOrIdToken(text, []) ||
     hasAutonomousActionDirective(text) ||
+    containsAutonomousVietnameseAction(text) ||
     containsAssistantTerm(text) ||
     isUnsafeText(text);
 
@@ -10597,6 +10606,8 @@ export function checkSignSignatureKitOutput(
 
   const emptyAddresses = new Set<string>();
   const containsAssistantTerm = (text: string): boolean => /(?:^|\W)trợ\s*lý(?:\W|$)|\bassistant\b/iu.test(text);
+  const containsAutonomousVietnameseAction = (text: string): boolean =>
+    /(?:^|\W)(?:đã\s+tự\s*động|tự\s*động\s+(?:lưu|gửi|ký|duyệt|xác\s*nhận|phát\s*hành))(?:\W|$)/iu.test(text);
   const isUnsafeText = createSignOutputTextChecker([]);
 
   const checkText = (text: string): boolean =>
@@ -10607,6 +10618,7 @@ export function checkSignSignatureKitOutput(
     hasUngroundedMoneyOrScaleWords(text) ||
     hasUngroundedMoneyOrIdToken(text, []) ||
     hasAutonomousActionDirective(text) ||
+    containsAutonomousVietnameseAction(text) ||
     containsAssistantTerm(text) ||
     isUnsafeText(text);
 

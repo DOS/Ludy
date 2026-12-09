@@ -1005,7 +1005,7 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
                                 assetKind: kind,
                                 label: kind === 'signature' ? t('mySignatureLabel') : t('myInitialsLabel'),
                                 pngDataUrl: rawBase64ToPngDataUrl(saved.signaturePngBase64),
-                                includeAi: signAiAvailability.status === 'available',
+                                includeAi: signAiAvailability.status === 'ready',
                               })
                             }
                             data-testid={`member-signature-clarity-vy-${kind}`}
@@ -1230,7 +1230,7 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
                               label: stampTitle.trim() || t('stampsSectionTitle'),
                               pngDataUrl: previewUrl,
                               cachedMetrics: stampSourceTab === 'upload' ? uploadedStampMetrics : null,
-                              includeAi: signAiAvailability.status === 'available',
+                              includeAi: signAiAvailability.status === 'ready',
                             });
                           }}
                           data-testid="org-stamp-clarity-vy-btn"

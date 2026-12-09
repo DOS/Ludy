@@ -36,6 +36,39 @@ vi.mock('../src/components/sign/pdf-canvas-viewer.tsx', async () => {
   };
 });
 
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  return {
+    orpc: {
+      ai: {
+        meter: {
+          queryOptions: () => ({
+            queryKey: ['ai', 'meter'],
+            queryFn: () => Promise.reject(new Error('not fetched in static render')),
+          }),
+        },
+      },
+      org: {
+        get: {
+          queryOptions: () => ({
+            queryKey: ['org', 'get'],
+            queryFn: () => Promise.reject(new Error('not fetched in static render')),
+          }),
+        },
+      },
+    },
+    queryClient: new QC(),
+    client: {},
+    clientForOrg: vi.fn(),
+    orglessClient: { me: { get: vi.fn() } },
+    getCurrentOrg: () => 'acme',
+    uploadFiles: vi.fn(),
+    fetchFile: vi.fn(),
+    errorMessage: (e: unknown) => String(e),
+    isStepUpRequired: () => false,
+  };
+});
+
 const TINY_PNG =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
