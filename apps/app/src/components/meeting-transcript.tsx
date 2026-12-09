@@ -21,7 +21,7 @@ import {
   type TranslationTarget,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -54,10 +54,35 @@ export function clock(seconds: number): string {
   return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
 }
 
+// Precomputed idle row button class strings (#7712): avoids calling cva/twMerge thousands of times per 5,000-line render
+// while keeping identical classes, focus rings and 44px mobile touch targets as <Button>.
+const ROW_ACTION_BUTTON_CLASS = buttonVariants({ size: 'sm', variant: 'ghost', className: 'max-md:min-h-11' });
+const ROW_SHOW_IN_CONTEXT_BUTTON_CLASS = buttonVariants({ size: 'xs', variant: 'ghost', className: 'ml-auto max-md:min-h-11' });
+const ROW_MARK_BUTTON_AUTO_CLASS = buttonVariants({ size: 'xs', variant: 'ghost', className: 'ml-auto' });
+const ROW_MARK_BUTTON_CLASS = buttonVariants({ size: 'xs', variant: 'ghost' });
+
+// Placeholder substituted with the formatted clock time so IntlMessageFormat runs once per transcript instead of per row (#7712).
+const TIME_PLACEHOLDER = '__LUDY_TIME__';
+
 // What a line's highlight props and hoisted callbacks look like (#4819, #6546).
 type TranscriptTranslator = ReturnType<typeof useTranslations<'meetings.transcript'>>;
 type HighlightsTranslator = ReturnType<typeof useTranslations<'meetings.highlights'>>;
 type TranslationPart = Parameters<typeof TranslatedLine>[0]['part'];
+
+export interface TranscriptRowLabels {
+  edit: string;
+  mergeUp: string;
+  corrected: string;
+  mark: string;
+  marked: string;
+  markHint: string;
+  showInContext: string;
+  seekToTemplate: string;
+  editLineTemplate: string;
+  mergeUpLineTemplate: string;
+  markLineTemplate: string;
+  unmarkLineTemplate: string;
+}
 
 export interface SaveLineInput {
   segmentId: string;
@@ -85,8 +110,102 @@ export interface LineProps {
   onMergeUp?: ((firstSegmentId: string, secondSegmentId: string, confirmDifferentSpeaker: boolean) => Promise<void>) | undefined;
   translationPart?: TranslationPart | undefined;
   translationTo?: string | undefined;
+  labels?: TranscriptRowLabels | undefined;
   t: TranscriptTranslator;
   th: HighlightsTranslator;
+}
+
+interface TranscriptLineEditorProps {
+  segment: TranscriptSegment;
+  time: string;
+  onSeek?: ((second: number) => void) | undefined;
+  onShow?: ((segmentId: string) => void) | undefined;
+  onSave: (input: SaveLineInput) => Promise<void>;
+  onClose: () => void;
+  labels?: TranscriptRowLabels | undefined;
+  t: TranscriptTranslator;
+}
+
+// Mounted only while a single line is actively being edited (#7712), keeping idle rows free of editing state and effects.
+function TranscriptLineEditor({ segment, time, onSeek, onShow, onSave, onClose, labels, t }: TranscriptLineEditorProps) {
+  const [text, setText] = useState(segment.text);
+  const [speaker, setSpeaker] = useState(segment.speakerLabel);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<unknown>(null);
+  const prevServerRef = useRef({ text: segment.text, speakerLabel: segment.speakerLabel });
+  useEffect(() => {
+    if (prevServerRef.current.text !== segment.text || prevServerRef.current.speakerLabel !== segment.speakerLabel) {
+      prevServerRef.current = { text: segment.text, speakerLabel: segment.speakerLabel };
+      setText(segment.text);
+      setSpeaker(segment.speakerLabel);
+    }
+  }, [segment.text, segment.speakerLabel]);
+
+  const unchanged = text.trim() === segment.text && speaker.trim() === segment.speakerLabel;
+
+  const handleSave = async () => {
+    if (saving) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      await onSave({
+        segmentId: segment.id,
+        beforeText: segment.text,
+        ...(text.trim() !== segment.text ? { text: text.trim() } : {}),
+        ...(speaker.trim() !== segment.speakerLabel ? { speakerLabel: speaker.trim() } : {}),
+      });
+      onClose();
+    } catch (err) {
+      setSaveError(err);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        {onSeek ? (
+          <button
+            type="button"
+            className="rounded px-1 font-mono underline-offset-2 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-md:min-h-11"
+            aria-label={labels ? labels.seekToTemplate.replace(TIME_PLACEHOLDER, time) : t('seekTo', { time })}
+            onClick={() => onSeek(segment.startSeconds)}
+            data-testid="transcript-seek"
+          >
+            {time}
+          </button>
+        ) : (
+          <span className="font-mono">{time}</span>
+        )}
+        <Input aria-label={t('speaker')} value={speaker} maxLength={80} onChange={(e) => setSpeaker(e.target.value)} className="h-7 w-44 text-xs" />
+        {segment.corrected && <Badge variant="outline">{labels ? labels.corrected : t('corrected')}</Badge>}
+        {onShow && (
+          <button
+            type="button"
+            data-slot="button"
+            className={ROW_SHOW_IN_CONTEXT_BUTTON_CLASS}
+            data-testid="transcript-show-in-context"
+            onClick={() => onShow(segment.id)}
+          >
+            {labels ? labels.showInContext : t('filters.showInContext')}
+          </button>
+        )}
+      </div>
+      <div className="space-y-2">
+        <Textarea aria-label={t('text')} value={text} maxLength={4000} onChange={(e) => setText(e.target.value)} rows={3} />
+        {saveError !== null && <ErrorText>{errorMessage(saveError)}</ErrorText>}
+        <div className="flex gap-2">
+          <Button size="sm" loading={saving} disabled={unchanged || text.trim() === '' || speaker.trim() === ''} onClick={() => void handleSave()}>
+            {t('save')}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={onClose}>
+            {t('cancel')}
+          </Button>
+        </div>
+      </div>
+    </>
+  );
 }
 
 export const TranscriptLine = memo(function Line({
@@ -108,32 +227,16 @@ export const TranscriptLine = memo(function Line({
   onMergeUp,
   translationPart,
   translationTo,
+  labels,
   t,
   th,
 }: LineProps) {
   const [editing, setEditing] = useState(false);
-  const [text, setText] = useState(segment.text);
-  const [speaker, setSpeaker] = useState(segment.speakerLabel);
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<unknown>(null);
-  const [confirmMergeUp, setConfirmMergeUp] = useState(false);
-  const [mergeError, setMergeError] = useState<unknown>(null);
-  useEffect(() => {
-    setConfirmMergeUp(false);
-    setMergeError(null);
-  }, [segment.id, previousSegmentId]);
-  const prevServerRef = useRef({ text: segment.text, speakerLabel: segment.speakerLabel });
-  useEffect(() => {
-    if (prevServerRef.current.text !== segment.text || prevServerRef.current.speakerLabel !== segment.speakerLabel) {
-      prevServerRef.current = { text: segment.text, speakerLabel: segment.speakerLabel };
-      setText(segment.text);
-      setSpeaker(segment.speakerLabel);
-    } else if (!editing) {
-      setText(segment.text);
-      setSpeaker(segment.speakerLabel);
-    }
-  }, [editing, segment.text, segment.speakerLabel]);
-  const unchanged = text.trim() === segment.text && speaker.trim() === segment.speakerLabel;
+  const [mergeState, setMergeState] = useState<{ key: string; confirm: boolean; error: unknown } | null>(null);
+  const mergeKey = `${segment.id}:${previousSegmentId ?? ''}`;
+  const activeMerge = mergeState !== null && mergeState.key === mergeKey ? mergeState : null;
+  const confirmMergeUp = activeMerge?.confirm ?? false;
+  const mergeError = activeMerge?.error ?? null;
   // The line a search hit opened the page at: scrolled to the middle once and marked.
   const ref = useRef<HTMLLIElement | null>(null);
   // `focusToken` moves on every chapter click, so a click on the chapter of the line already marked scrolls to it again.
@@ -141,24 +244,7 @@ export const TranscriptLine = memo(function Line({
     if (focused) ref.current?.scrollIntoView?.({ block: 'center' });
   }, [focused, focusToken]);
 
-  const handleSave = async () => {
-    if (saving) return;
-    setSaving(true);
-    setSaveError(null);
-    try {
-      await onSave({
-        segmentId: segment.id,
-        beforeText: segment.text,
-        ...(text.trim() !== segment.text ? { text: text.trim() } : {}),
-        ...(speaker.trim() !== segment.speakerLabel ? { speakerLabel: speaker.trim() } : {}),
-      });
-      setEditing(false);
-    } catch (err) {
-      setSaveError(err);
-    } finally {
-      setSaving(false);
-    }
-  };
+  const time = clock(segment.startSeconds);
 
   return (
     <li
@@ -168,124 +254,154 @@ export const TranscriptLine = memo(function Line({
       {...(focused ? { 'aria-current': 'location' as const, 'data-focused': 'true' } : {})}
       {...(markCovered ? { 'data-highlighted': 'true' } : {})}
     >
-      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        {onSeek ? (
-          // The time of a line goes to the start of the line in the recording (#4816); it only moves the player, playing stays the person's own click.
-          <button type="button" className="rounded px-1 font-mono underline-offset-2 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-md:min-h-11" aria-label={t('seekTo', { time: clock(segment.startSeconds) })} onClick={() => onSeek(segment.startSeconds)} data-testid="transcript-seek">
-            {clock(segment.startSeconds)}
-          </button>
-        ) : (
-          <span className="font-mono">{clock(segment.startSeconds)}</span>
-        )}
-        {editing ? (
-          <Input aria-label={t('speaker')} value={speaker} maxLength={80} onChange={(e) => setSpeaker(e.target.value)} className="h-7 w-44 text-xs" />
-        ) : (
-          <span className="font-medium text-foreground">{segment.speakerLabel}</span>
-        )}
-        {segment.corrected && <Badge variant="outline">{t('corrected')}</Badge>}
-        {onShow && (
-          // In a filtered view (#4954): back to the full transcript at this line.
-          <Button size="xs" variant="ghost" className="ml-auto max-md:min-h-11" data-testid="transcript-show-in-context" onClick={() => onShow(segment.id)}>
-            {t('filters.showInContext')}
-          </Button>
-        )}
-        {markable && !editing && (
-          <Button
-            size="xs"
-            variant="ghost"
-            className={onShow ? undefined : 'ml-auto'}
-            data-testid="transcript-highlight"
-            aria-pressed={markPressed}
-            aria-label={markPressed ? th('unmarkLine', { time: clock(segment.startSeconds) }) : th('markLine', { time: clock(segment.startSeconds) })}
-            title={th('markHint')}
-            disabled={markBusy}
-            onClick={(e) => onMarkClick(segment.startSeconds, e.shiftKey)}
-          >
-            {markPressed ? th('marked') : th('mark')}
-          </Button>
-        )}
-      </div>
       {editing ? (
-        <div className="space-y-2">
-          <Textarea aria-label={t('text')} value={text} maxLength={4000} onChange={(e) => setText(e.target.value)} rows={3} />
-          {saveError !== null && <ErrorText>{errorMessage(saveError)}</ErrorText>}
-          <div className="flex gap-2">
-            <Button size="sm" loading={saving} disabled={unchanged || text.trim() === '' || speaker.trim() === ''} onClick={() => void handleSave()}>
-              {t('save')}
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                setText(segment.text);
-                setSpeaker(segment.speakerLabel);
-                setEditing(false);
-                setSaveError(null);
-              }}
-            >
-              {t('cancel')}
-            </Button>
-          </div>
-        </div>
+        <TranscriptLineEditor
+          segment={segment}
+          time={time}
+          onSeek={onSeek}
+          onShow={onShow}
+          onSave={onSave}
+          onClose={() => setEditing(false)}
+          labels={labels}
+          t={t}
+        />
       ) : (
-        <div className="space-y-1">
-          <div className="flex items-start justify-between gap-3">
-            <p className="whitespace-pre-wrap">{segment.text}</p>
-            {editable && segment.stage === 'draft' && (
-              <div className="flex shrink-0 flex-wrap items-center gap-1">
-                {previousSegmentId !== undefined && onMergeUp !== undefined && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="max-md:min-h-11"
-                    loading={Boolean(mergingUp)}
-                    disabled={Boolean(mergingUp)}
-                    aria-label={t('mergeUpLine', { time: clock(segment.startSeconds) })}
-                    data-testid="transcript-merge-up"
-                    onClick={() => {
-                      setMergeError(null);
-                      if (previousSpeakerLabel !== undefined && previousSpeakerLabel !== segment.speakerLabel) {
-                        setConfirmMergeUp(true);
-                        return;
-                      }
-                      void onMergeUp(previousSegmentId, segment.id, false).catch((err) => setMergeError(err));
-                    }}
+        <>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            {onSeek ? (
+              // The time of a line goes to the start of the line in the recording (#4816); it only moves the player, playing stays the person's own click.
+              <button
+                type="button"
+                className="rounded px-1 font-mono underline-offset-2 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-md:min-h-11"
+                aria-label={labels ? labels.seekToTemplate.replace(TIME_PLACEHOLDER, time) : t('seekTo', { time })}
+                onClick={() => onSeek(segment.startSeconds)}
+                data-testid="transcript-seek"
+              >
+                {time}
+              </button>
+            ) : (
+              <span className="font-mono">{time}</span>
+            )}
+            <span className="font-medium text-foreground">{segment.speakerLabel}</span>
+            {segment.corrected && <Badge variant="outline">{labels ? labels.corrected : t('corrected')}</Badge>}
+            {onShow && (
+              // In a filtered view (#4954): back to the full transcript at this line.
+              <button
+                type="button"
+                data-slot="button"
+                className={ROW_SHOW_IN_CONTEXT_BUTTON_CLASS}
+                data-testid="transcript-show-in-context"
+                onClick={() => onShow(segment.id)}
+              >
+                {labels ? labels.showInContext : t('filters.showInContext')}
+              </button>
+            )}
+            {markable && (
+              <button
+                type="button"
+                data-slot="button"
+                className={onShow ? ROW_MARK_BUTTON_CLASS : ROW_MARK_BUTTON_AUTO_CLASS}
+                data-testid="transcript-highlight"
+                aria-pressed={markPressed}
+                aria-label={
+                  markPressed
+                    ? labels
+                      ? labels.unmarkLineTemplate.replace(TIME_PLACEHOLDER, time)
+                      : th('unmarkLine', { time })
+                    : labels
+                      ? labels.markLineTemplate.replace(TIME_PLACEHOLDER, time)
+                      : th('markLine', { time })
+                }
+                title={labels ? labels.markHint : th('markHint')}
+                disabled={markBusy}
+                onClick={(e) => onMarkClick(segment.startSeconds, e.shiftKey)}
+              >
+                {markPressed ? (labels ? labels.marked : th('marked')) : labels ? labels.mark : th('mark')}
+              </button>
+            )}
+          </div>
+          <div className="space-y-1">
+            <div className="flex items-start justify-between gap-3">
+              <p className="whitespace-pre-wrap">{segment.text}</p>
+              {editable && segment.stage === 'draft' && (
+                <div className="flex shrink-0 flex-wrap items-center gap-1">
+                  {previousSegmentId !== undefined && onMergeUp !== undefined && (
+                    mergingUp ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="max-md:min-h-11"
+                        loading
+                        disabled
+                        aria-label={labels ? labels.mergeUpLineTemplate.replace(TIME_PLACEHOLDER, time) : t('mergeUpLine', { time })}
+                        data-testid="transcript-merge-up"
+                      >
+                        {labels ? labels.mergeUp : t('mergeUp')}
+                      </Button>
+                    ) : (
+                      <button
+                        type="button"
+                        data-slot="button"
+                        className={ROW_ACTION_BUTTON_CLASS}
+                        aria-label={labels ? labels.mergeUpLineTemplate.replace(TIME_PLACEHOLDER, time) : t('mergeUpLine', { time })}
+                        data-testid="transcript-merge-up"
+                        onClick={() => {
+                          if (previousSpeakerLabel !== undefined && previousSpeakerLabel !== segment.speakerLabel) {
+                            setMergeState({ key: mergeKey, confirm: true, error: null });
+                            return;
+                          }
+                          setMergeState(null);
+                          void onMergeUp(previousSegmentId, segment.id, false).catch((err) => setMergeState({ key: mergeKey, confirm: false, error: err }));
+                        }}
+                      >
+                        {labels ? labels.mergeUp : t('mergeUp')}
+                      </button>
+                    )
+                  )}
+                  <button
+                    type="button"
+                    data-slot="button"
+                    className={ROW_ACTION_BUTTON_CLASS}
+                    aria-label={labels ? labels.editLineTemplate.replace(TIME_PLACEHOLDER, time) : t('editLine', { time })}
+                    onClick={() => setEditing(true)}
                   >
-                    {t('mergeUp')}
-                  </Button>
-                )}
-                <Button size="sm" variant="ghost" className="max-md:min-h-11" aria-label={t('editLine', { time: clock(segment.startSeconds) })} onClick={() => setEditing(true)}>
-                  {t('edit')}
+                    {labels ? labels.edit : t('edit')}
+                  </button>
+                </div>
+              )}
+            </div>
+            {confirmMergeUp && previousSegmentId !== undefined && onMergeUp !== undefined && (
+              <div className="flex flex-wrap items-center gap-2 rounded border border-border bg-muted/40 p-2 text-xs" role="group" aria-label={t('mergeUpConfirm')} data-testid="transcript-merge-up-confirm">
+                <span>{t('mergeUpDifferentSpeaker', { prevSpeaker: previousSpeakerLabel ?? segment.speakerLabel })}</span>
+                <Button
+                  size="sm"
+                  className="max-md:min-h-11"
+                  loading={Boolean(mergingUp)}
+                  disabled={Boolean(mergingUp)}
+                  onClick={() => {
+                    setMergeState({ key: mergeKey, confirm: true, error: null });
+                    void onMergeUp(previousSegmentId, segment.id, true)
+                      .then(() => setMergeState(null))
+                      .catch((err) => setMergeState({ key: mergeKey, confirm: true, error: err }));
+                  }}
+                >
+                  {t('mergeUpConfirm')}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="max-md:min-h-11"
+                  onClick={() => setMergeState((curr) => (curr && curr.key === mergeKey ? { ...curr, confirm: false } : null))}
+                >
+                  {t('cancel')}
                 </Button>
               </div>
             )}
+            {mergeError !== null && <ErrorText>{errorMessage(mergeError)}</ErrorText>}
           </div>
-          {confirmMergeUp && previousSegmentId !== undefined && onMergeUp !== undefined && (
-            <div className="flex flex-wrap items-center gap-2 rounded border border-border bg-muted/40 p-2 text-xs" role="group" aria-label={t('mergeUpConfirm')} data-testid="transcript-merge-up-confirm">
-              <span>{t('mergeUpDifferentSpeaker', { prevSpeaker: previousSpeakerLabel ?? segment.speakerLabel })}</span>
-              <Button
-                size="sm"
-                className="max-md:min-h-11"
-                loading={Boolean(mergingUp)}
-                disabled={Boolean(mergingUp)}
-                onClick={() => {
-                  setMergeError(null);
-                  void onMergeUp(previousSegmentId, segment.id, true)
-                    .then(() => setConfirmMergeUp(false))
-                    .catch((err) => setMergeError(err));
-                }}
-              >
-                {t('mergeUpConfirm')}
-              </Button>
-              <Button size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setConfirmMergeUp(false)}>
-                {t('cancel')}
-              </Button>
-            </div>
-          )}
-          {mergeError !== null && <ErrorText>{errorMessage(mergeError)}</ErrorText>}
-        </div>
+          {translationPart && translationTo !== undefined && <TranslatedLine part={translationPart} to={translationTo} />}
+        </>
       )}
-      {translationPart && translationTo !== undefined && !editing && <TranslatedLine part={translationPart} to={translationTo} />}
     </li>
   );
 });
@@ -985,6 +1101,23 @@ export function MeetingTranscript({
       setMergingSegmentId((curr) => (curr === secondSegmentId ? null : curr));
     }
   }, []);
+  const rowLabels = useMemo<TranscriptRowLabels>(
+    () => ({
+      edit: t('edit'),
+      mergeUp: t('mergeUp'),
+      corrected: t('corrected'),
+      mark: th('mark'),
+      marked: th('marked'),
+      markHint: th('markHint'),
+      showInContext: t('filters.showInContext'),
+      seekToTemplate: t('seekTo', { time: TIME_PLACEHOLDER }),
+      editLineTemplate: t('editLine', { time: TIME_PLACEHOLDER }),
+      mergeUpLineTemplate: t('mergeUpLine', { time: TIME_PLACEHOLDER }),
+      markLineTemplate: th('markLine', { time: TIME_PLACEHOLDER }),
+      unmarkLineTemplate: th('unmarkLine', { time: TIME_PLACEHOLDER }),
+    }),
+    [t, th],
+  );
   if (query.isPending) return null;
   if (query.error) return <ErrorText>{errorMessage(query.error)}</ErrorText>;
   const transcript = query.data;
@@ -1118,6 +1251,7 @@ export function MeetingTranscript({
                 onMergeUp={transcript.isRecorder && draft ? handleMergeUp : undefined}
                 translationPart={translationPart}
                 translationTo={translationPart ? translated.to : undefined}
+                labels={rowLabels}
                 t={t}
                 th={th}
               />
