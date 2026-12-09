@@ -34,7 +34,7 @@ import {
 import { isSignAiStoppedOnTrx } from './ai.ts';
 import { canAccessEnvelopeRow } from './hr-visibility.ts';
 import { SIGN_ENVELOPE_INSTALLMENT_TABLE, signManifest } from './manifest.ts';
-import { canAccessMeetingMinutesEnvelope } from './meeting-visibility.ts';
+import { canAccessMeetingMinutesEnvelopeRow } from './meeting-visibility.ts';
 
 const MEMBER_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -386,7 +386,7 @@ export const signInstallmentList = defineQuery({
     if (!env || !canAccessEnvelopeRow(ctx, env)) {
       throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
     }
-    if (!(await canAccessMeetingMinutesEnvelope(ctx, env))) {
+    if (!(await canAccessMeetingMinutesEnvelopeRow(ctx, env))) {
       throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
     }
 
@@ -445,7 +445,7 @@ export const signInstallmentReplace = defineCommand({
     if (!env || !canAccessEnvelopeRow(ctx, env)) {
       throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
     }
-    if (!(await canAccessMeetingMinutesEnvelope(ctx, env))) {
+    if (!(await canAccessMeetingMinutesEnvelopeRow(ctx, env))) {
       throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
     }
     if (env.source_kind === 'hr_contract' || env.source_kind === 'meeting_minutes') {
@@ -620,7 +620,7 @@ export const signInstallmentMarkPaid = defineCommand({
     if (!env || !canAccessEnvelopeRow(ctx, env)) {
       throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
     }
-    if (!(await canAccessMeetingMinutesEnvelope(ctx, env))) {
+    if (!(await canAccessMeetingMinutesEnvelopeRow(ctx, env))) {
       throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
     }
     if (env.source_kind === 'hr_contract' || env.source_kind === 'meeting_minutes') {
@@ -718,7 +718,7 @@ export const signInstallmentWaive = defineCommand({
     if (!env || !canAccessEnvelopeRow(ctx, env)) {
       throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
     }
-    if (!(await canAccessMeetingMinutesEnvelope(ctx, env))) {
+    if (!(await canAccessMeetingMinutesEnvelopeRow(ctx, env))) {
       throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
     }
     if (env.source_kind === 'hr_contract' || env.source_kind === 'meeting_minutes') {
@@ -819,7 +819,7 @@ export const signInstallmentExtractSource = defineQuery({
     if (!env || !canAccessEnvelopeRow(ctx, env)) {
       throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
     }
-    if (!(await canAccessMeetingMinutesEnvelope(ctx, env))) {
+    if (!(await canAccessMeetingMinutesEnvelopeRow(ctx, env))) {
       throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
     }
     if (env.source_kind === 'hr_contract' || env.source_kind === 'meeting_minutes') {

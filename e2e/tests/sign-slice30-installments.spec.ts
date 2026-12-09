@@ -3,7 +3,7 @@
 // Multi-installment payment schedule presets (50/50, 30/40/30, 30/70), per-milestone VietQR
 // toggle + CK-<code> code, and 1-click mark-paid flow.
 import { expect, test } from '@playwright/test';
-import { createOrg, signInNewUser } from '../lib/session.ts';
+import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
 function minimalPdfBytes(): Buffer {
   const body =
@@ -17,11 +17,11 @@ function minimalPdfBytes(): Buffer {
 }
 
 test('eSign Slice 30: applies 50/50 preset, shows VietQR, and marks milestone paid', async ({ page }) => {
-  await signInNewUser(page);
-  const { slug } = await createOrg(page, `Installment E2E ${Date.now()}`);
+  await signInNewUser(page, newEmail('sign-inst'));
+  const slug = await createOrg(page, `Installment E2E ${Date.now()}`);
 
   // Configure default VietQR bank profile in eSign Settings first.
-  await page.goto(`/${slug}/sign/settings`);
+  await page.goto(`/o/${slug}/sign/settings`);
   const bankCard = page.getByTestId('sign-deposit-profile-card');
   if (await bankCard.isVisible().catch(() => false)) {
     const accountInput = bankCard.locator('input').nth(1);
@@ -31,7 +31,7 @@ test('eSign Slice 30: applies 50/50 preset, shows VietQR, and marks milestone pa
   }
 
   // Create a new signing envelope from /sign/envelopes.
-  await page.goto(`/${slug}/sign/envelopes`);
+  await page.goto(`/o/${slug}/sign/envelopes`);
   await page.getByTestId('sign-new-envelope-button').click();
   await page.getByTestId('sign-upload-pdf-input').setInputFiles({
     name: 'installment-contract.pdf',
@@ -39,7 +39,7 @@ test('eSign Slice 30: applies 50/50 preset, shows VietQR, and marks milestone pa
     buffer: minimalPdfBytes(),
   });
   await page.getByTestId('sign-create-envelope-submit').click();
-  await page.waitForURL(new RegExp(`/${slug}/sign/envelopes/[0-9a-f-]+`));
+  await page.waitForURL(new RegExp(`/o/${slug}/sign/envelopes/[0-9a-f-]+`));
 
   const card = page.getByTestId('sign-installments-card');
   await expect(card).toBeVisible();

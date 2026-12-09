@@ -250,8 +250,9 @@ export function InstallmentScheduleCard({
             <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span>{t('bankMissingHint')}</span>
               <Link
-                to="/$org/sign/settings"
-                params={{ org: slug }}
+                to="/o/$slug/sign/settings"
+                params={{ slug }}
+                hash="sign-deposit-profile"
                 className="font-medium underline underline-offset-2"
               >
                 {t('openBankSettings')}
