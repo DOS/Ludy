@@ -124,6 +124,24 @@ describe('stageTranscript', () => {
     ]);
   });
 
+  it('strips Unicode tag, bidi override, zero-width and variation selector characters from speaker and text, turns embedded tabs/newlines into spaces, falls back to UNKNOWN_SPEAKER and drops invisible-only lines (#7694)', () => {
+    const bytes = stageTranscript(
+      transcript([
+        entry({
+          speaker: 'Lan\u{E0041}\u{E0042}\u202E\u200B\u{E0101}',
+          text: 'Xin\u{E0041}\u{E0042}\u202E\u200B\u{E0101}\nch\u00E0o\tm\u1ECDi\r\nng\u01B0\u1EDDi',
+        }),
+        entry({ speaker: '\u{E0041}\u{E0042}\u202E\u200B\u{E0101}', text: 'V\u1EABn c\u00F2n l\u1EDDi' }),
+        entry({ speaker: 'Minh', text: '\u{E0041}\u{E0042}\u202E\u200B\u{E0101}\t\n' }),
+      ]),
+    );
+    const { segments } = JSON.parse(new TextDecoder().decode(bytes)) as { segments: Array<{ speakerLabel: string; text: string }> };
+    expect(segments.map(({ speakerLabel, text }) => ({ speakerLabel, text }))).toEqual([
+      { speakerLabel: 'Lan', text: 'Xin ch\u00E0o m\u1ECDi ng\u01B0\u1EDDi' },
+      { speakerLabel: UNKNOWN_SPEAKER, text: 'V\u1EABn c\u00F2n l\u1EDDi' },
+    ]);
+  });
+
   it('reads at most as many lines as a draft holds, and refuses a transcript with no usable line or one too big to stage', () => {
     const many = Array.from({ length: TRANSCRIPT_SEGMENTS_MAX + 10 }, (_, i) => entry({ startSeconds: i, endSeconds: i + 1, text: `dòng ${i}` }));
     expect((JSON.parse(new TextDecoder().decode(stageTranscript(transcript(many)))) as { segments: unknown[] }).segments).toHaveLength(TRANSCRIPT_SEGMENTS_MAX);
@@ -149,7 +167,7 @@ describe('a transcript that was cut (#3922)', () => {
 
   it('is whole when the lines past a draft\'s cap are all empty or invalid, since none was lost', () => {
     const lines = Array.from({ length: TRANSCRIPT_SEGMENTS_MAX }, (_, i) => entry({ startSeconds: i, endSeconds: i + 1, text: `dòng ${i}` }));
-    const extra = [entry({ text: '   ' }), entry({ text: '\u0000' }), entry({ startSeconds: Number.NaN, text: 'không có giờ' })];
+    const extra = [entry({ text: '   ' }), entry({ text: '\u0000' }), entry({ text: '\u{E0041}\u{E0042}\u202E\u200B\u{E0101}' }), entry({ startSeconds: Number.NaN, text: 'không có giờ' })];
     const out = read(stageTranscript(transcript([...lines, ...extra])));
     expect(out.truncated).toBeUndefined();
     expect(out.segments).toHaveLength(TRANSCRIPT_SEGMENTS_MAX);
