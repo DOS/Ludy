@@ -274,8 +274,12 @@ suite('A note made from a meeting transcript goes with the meeting (#5888)', () 
     };
     expect(await failure(exec('attendee', 't7693.procedure_notes_own_count', { meetingId }))).toBe('FORBIDDEN');
     expect(await failure(exec('owner', 't7693.procedure_notes_own_count', { meetingId }))).toBe('FORBIDDEN');
-    // Nothing was deleted by counting.
+    // A user of another org, with the meeting's id, is refused the same way.
+    const otherOrg = (await createOrg(runtime, asUser('outsider'), 'Own Count Other Org')).orgId;
+    expect(await failure(runtime.execute('t7693.procedure_notes_own_count', { meetingId }, { actor: asUser('outsider'), orgId: otherOrg }))).toBe('FORBIDDEN');
+    // Nothing was deleted by counting: both notes and both to-dos of the meeting are still there.
     expect((await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_notes.note WHERE org_id = $1 AND source_meeting_id = $2', [orgId, meetingId])).rows[0]?.n).toBe('2');
+    expect((await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_notes.todo WHERE org_id = $1 AND source_meeting_id = $2', [orgId, meetingId])).rows[0]?.n).toBe('2');
   });
 
   it('removes the note when the unpublished draft lines it was written from expire (meetings.retention.shred, kind draft) while the meeting stays', async () => {

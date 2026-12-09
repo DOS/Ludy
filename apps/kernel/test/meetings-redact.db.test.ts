@@ -616,10 +616,12 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
       meetingId,
       confirmed: true,
       items: onText.map((c) => ({ surface: c.surface, targetId: c.targetId, decisionIndex: null, kind: c.kind, startPos: c.startPos, version: c.version })),
-    })) as { droppedOwnNotes: number; clearedCopies: number };
+    })) as { droppedOwnNotes: number };
     // The note of this meeting is gone; the other meeting's note stays. The answer says how many of the recorder's own notes went, so the screen can tell them (#7693).
     expect(await left()).toEqual([noteIds[1]]);
-    expect(result).toMatchObject({ droppedOwnNotes: 1, clearedCopies: 0 });
+    expect(result).toMatchObject({ droppedOwnNotes: 1 });
+    // The number of copies cleared in other modules is not in the answer (#7693), only in the audit row.
+    expect(result).not.toHaveProperty('clearedCopies');
     expect(await redactAudit(meetingId)).toMatchObject({ droppedOwnNotes: 1, droppedOtherNotes: 0 });
   });
 

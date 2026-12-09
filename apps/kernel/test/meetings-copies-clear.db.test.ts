@@ -231,9 +231,10 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
       meetingId: redacted,
       confirmed: true,
       items: scan.candidates.map((c) => ({ surface: c.surface, targetId: c.targetId, decisionIndex: c.decisionIndex, kind: c.kind, startPos: c.startPos, version: c.version })),
-    })) as { clearedCopies: number; droppedOwnNotes: number };
-    // The answer says how many rows of other modules were cleared (a number only, #7693), so the screen can tell the recorder.
-    expect(result).toMatchObject({ clearedCopies: 3, droppedOwnNotes: 0 });
+    })) as { droppedOwnNotes: number };
+    // The answer does not say how many rows of other modules were cleared (#7693: the definer counts rows in private projects and other legal entities too, so a number would tell the recorder that they exist); the audit row does.
+    expect(result).toMatchObject({ droppedOwnNotes: 0 });
+    expect(result).not.toHaveProperty('clearedCopies');
     await expectCopiesGone(copies);
     expect((await signal(otherCopies.signalId))?.quote_excerpt).toContain(CANARY);
     const rows = await audit('meetings.transcript.redact', redacted);

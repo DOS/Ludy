@@ -1179,7 +1179,6 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       droppedTranslations,
       droppedQueuedMails,
       droppedOwnNotes,
-      clearedCopies,
       tasksKeepTitle,
       taskIds: visibleTaskIds.slice(0, REDACTION_TASK_LINKS_MAX),
       tasksOpenable: visibleTaskIds.length,

@@ -124,19 +124,18 @@ describe('meetings redaction contracts and definitions (#4001 Slice 2)', () => {
         droppedTranslations: 1,
         droppedQueuedMails: 0,
         droppedOwnNotes: 1,
-        clearedCopies: 2,
         tasksKeepTitle: 0,
         taskIds: [],
         tasksOpenable: 0,
       }).success,
     ).toBe(true);
-    // The two counts are part of the answer (#7693): one missing or negative is refused.
-    const full = { meetingId: UUID_A, redactedCount: 1, countsByKind: { email: 0, phone: 1, national_id: 0, tax_code: 0, bank_account: 0 }, droppedVyResults: 0, cancelledVyRuns: 0, droppedTranslations: 0, droppedQueuedMails: 0, droppedOwnNotes: 0, clearedCopies: 0, tasksKeepTitle: 0, taskIds: [], tasksOpenable: 0 };
+    // The own-notes count is part of the answer (#7693): missing or negative is refused.
+    const full = { meetingId: UUID_A, redactedCount: 1, countsByKind: { email: 0, phone: 1, national_id: 0, tax_code: 0, bank_account: 0 }, droppedVyResults: 0, cancelledVyRuns: 0, droppedTranslations: 0, droppedQueuedMails: 0, droppedOwnNotes: 0, tasksKeepTitle: 0, taskIds: [], tasksOpenable: 0 };
     expect(zTranscriptRedacted.safeParse(full).success).toBe(true);
     const { droppedOwnNotes: _n, ...noNotes } = full;
-    const { clearedCopies: _c, ...noCopies } = full;
     expect(zTranscriptRedacted.safeParse(noNotes).success).toBe(false);
-    expect(zTranscriptRedacted.safeParse(noCopies).success).toBe(false);
+    // The count of copies cleared in other modules is not part of the answer (it would tell the recorder that copies in private projects exist): a strict object refuses it.
+    expect(zTranscriptRedacted.safeParse({ ...full, clearedCopies: 2 }).success).toBe(false);
     expect(zTranscriptRedacted.safeParse({ ...full, droppedOwnNotes: -1 }).success).toBe(false);
   });
 

@@ -954,8 +954,7 @@ export const zTranscriptRedacted = z.strictObject({
   // The recorder's OWN notes and personal to-dos made from this meeting's text (a procedure Vy drafted from the transcript, a note saved from the summary, a to-do made from its action items) that were deleted with the redaction (#7693).
   // The same redaction deletes those of every member, but how many belong to others is in the audit row only, never here: a count would tell the recorder that another member saved a private note (the rule of #6038 for the other members' Vy results).
   droppedOwnNotes: z.number().int().min(0),
-  // The copies of the meeting's text in other modules that were cleared (a roadmap signal's quote, a triage item's title and description, an unedited deal-update task description, a client-portal update draft; `meeting_copies_clear`): a number only, never what they held (#7693).
-  clearedCopies: z.number().int().min(0),
+  // How many copies of the meeting's text in other modules were cleared (roadmap signals, triage items, deal-update tasks, client update drafts; `meeting_copies_clear`) is NOT here: the definer counts rows in private projects and other legal entities too, so a number would tell the recorder that they exist. It is in the audit row only (#7693).
   // Redacted action items that already have a task: the task was made from the title as it was and keeps it, whatever is redacted here (#6071). The screen says so.
   tasksKeepTitle: z.number().int().min(0),
   // Those tasks the recorder may open (their own row security decides, so a task of a private project or another legal entity they are not part of is not here), at most REDACTION_TASK_LINKS_MAX, for the screen to

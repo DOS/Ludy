@@ -11353,7 +11353,6 @@ export const en = {
       doneTranslations: 'Removed {count, plural, one {# draft translation} other {# draft translations}}.',
       doneMails: '{count, plural, one {# follow-up mail was not sent yet: it will not go out} other {# follow-up mails were not sent yet: they will not go out}}.',
       doneNotes: '{count, plural, one {# of your notes or personal to-dos made from this meeting\'s text was deleted} other {# of your notes and personal to-dos made from this meeting\'s text were deleted}}.',
-      doneCopies: 'Cleared the meeting\'s text copied into {count, plural, one {# item} other {# items}} in Projects and tasks (a roadmap signal\'s quote, a triage item\'s title and description, a deal-update task note, a client update draft).',
       doneTasks: '{count, plural, one {# task made from a redacted action item keeps the title it had: edit it in the task.} other {# tasks made from redacted action items keep the titles they had: edit them in the tasks.}}',
       doneTaskLink: 'Open task {n} (opens in a new tab)',
       doneTasksMore: 'and {count, plural, one {# more task you can open} other {# more tasks you can open}}: look for them in your tasks.',

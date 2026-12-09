@@ -11354,7 +11354,6 @@ export const vi = {
       doneTranslations: 'Đã xóa {count, plural, other {# bản dịch nháp}} của bạn.',
       doneMails: '{count, plural, other {# thư theo dõi}} chưa gửi đi và sẽ không được gửi nữa.',
       doneNotes: 'Đã xóa {count, plural, other {# ghi chú và việc cá nhân}} của bạn làm từ nội dung cuộc họp này.',
-      doneCopies: 'Đã xóa nội dung cuộc họp chép trong {count, plural, other {# mục}} ở Dự án và Việc cần làm (trích dẫn tín hiệu lộ trình, tiêu đề và mô tả của mục phân loại, ghi chú cập nhật cơ hội, bản nháp cập nhật cho khách).',
       doneTasks: '{count, plural, other {# việc}} đã tạo từ các việc vừa ẩn vẫn giữ tiêu đề như cũ: hãy sửa trong chính việc đó.',
       doneTaskLink: 'Mở việc {n} (mở trong thẻ mới)',
       doneTasksMore: 'và {count, plural, other {# việc nữa}} bạn mở được: hãy tìm trong danh sách việc của bạn.',

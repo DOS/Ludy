@@ -352,7 +352,6 @@ export function RedactionNudge({
               {lastRedacted.droppedTranslations > 0 && <p>{t('doneTranslations', { count: lastRedacted.droppedTranslations })}</p>}
               {lastRedacted.droppedQueuedMails > 0 && <p>{t('doneMails', { count: lastRedacted.droppedQueuedMails })}</p>}
               {lastRedacted.droppedOwnNotes > 0 && <p data-testid="redaction-done-notes">{t('doneNotes', { count: lastRedacted.droppedOwnNotes })}</p>}
-              {lastRedacted.clearedCopies > 0 && <p data-testid="redaction-done-copies">{t('doneCopies', { count: lastRedacted.clearedCopies })}</p>}
               {lastRedacted.tasksKeepTitle > 0 && <p>{t('doneTasks', { count: lastRedacted.tasksKeepTitle })}</p>}
               {taskSlug && lastRedacted.taskIds.length > 0 && (
                 <ul className="list-inside list-disc" data-testid="redaction-task-links">

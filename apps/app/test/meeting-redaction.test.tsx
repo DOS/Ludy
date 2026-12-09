@@ -356,7 +356,6 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       droppedTranslations: 0,
       droppedQueuedMails: 0,
       droppedOwnNotes: 0,
-      clearedCopies: 0,
       tasksKeepTitle: 0,
       taskIds: [],
       tasksOpenable: 0,
@@ -369,7 +368,7 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
     }
   });
 
-  it('says in vi and en how many of their own notes were deleted and how many copies in Projects and tasks were cleared, only when there are some (#7693)', () => {
+  it('says in vi and en how many of their own notes were deleted, only when there are some, and never a count of copies in Projects and tasks (#7693)', () => {
     const base: TranscriptRedacted = {
       meetingId: UUID_MEETING,
       redactedCount: 1,
@@ -379,7 +378,6 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       droppedTranslations: 0,
       droppedQueuedMails: 0,
       droppedOwnNotes: 0,
-      clearedCopies: 0,
       tasksKeepTitle: 0,
       taskIds: [],
       tasksOpenable: 0,
@@ -388,13 +386,10 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       render(<RedactionNudge count={0} truncated={false} onOpen={() => undefined} testId="n" lastRedacted={redacted} showDone />, locale);
     for (const locale of ['vi', 'en'] as const) {
       expect(html(base, locale)).not.toContain('redaction-done-notes');
-      expect(html(base, locale)).not.toContain('redaction-done-copies');
     }
     expect(html({ ...base, droppedOwnNotes: 1 }, 'en')).toContain('1 of your notes or personal to-dos made from this meeting');
     expect(html({ ...base, droppedOwnNotes: 2 }, 'en')).toContain('2 of your notes and personal to-dos made from this meeting');
     expect(html({ ...base, droppedOwnNotes: 2 }, 'vi')).toContain('Đã xóa 2 ghi chú và việc cá nhân');
-    expect(html({ ...base, clearedCopies: 3 }, 'en')).toContain('3 items');
-    expect(html({ ...base, clearedCopies: 3 }, 'vi')).toContain('3 mục');
   });
 
   it('tells the recorder in vi and en, before the click, that notes made from the meeting and copies in Projects and tasks go too (#7693)', () => {
@@ -418,7 +413,6 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       droppedTranslations: 0,
       droppedQueuedMails: 0,
       droppedOwnNotes: 0,
-      clearedCopies: 0,
       tasksKeepTitle: 0,
       taskIds: [],
       tasksOpenable: 0,
@@ -442,7 +436,6 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       droppedTranslations: 0,
       droppedQueuedMails: 0,
       droppedOwnNotes: 0,
-      clearedCopies: 0,
       tasksKeepTitle: 3,
       taskIds: [UUID_MEETING, '11111111-1111-4111-8111-111111111111'],
       tasksOpenable: 2,
