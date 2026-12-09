@@ -29791,7 +29791,6 @@ export const vi = {
           reject: 'Từ chối hồ sơ tiếp nhận do ứng viên gửi',
           revoke: 'Thu hồi liên kết tiếp nhận nhân viên chưa sử dụng',
         },
-        public_submit: 'Ứng viên tự gửi hồ sơ tiếp nhận nhân viên kèm đồng ý PDPL qua liên kết 1 lần',
       },
       overtime: {
         approve_final: 'Duyệt chính thức đơn làm thêm giờ và đồng bộ bảng lương nháp',

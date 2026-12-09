@@ -29787,7 +29787,6 @@ export const en = {
           reject: 'Reject a submitted pre-boarding form',
           revoke: 'Revoke an unused pending pre-boarding link',
         },
-        public_submit: 'Candidate submits pre-boarding profile with explicit PDPL consent via 1-time link',
       },
       overtime: {
         approve_final: 'Final-approve an overtime request and roll it into draft payroll runs',

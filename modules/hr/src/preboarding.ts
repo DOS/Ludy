@@ -651,6 +651,9 @@ export const preboardingInviteApprove = defineCommand({
       if (!emp || emp.erased_at !== null) {
         throw new DomainError('HR_EMPLOYEE_NOT_FOUND', 404, 'Không tìm thấy hồ sơ nhân viên liên kết');
       }
+      if (emp.status !== 'active') {
+        throw new DomainError('HR_EMPLOYEE_ENDED', 409, 'Không thể duyệt tiếp nhận cho nhân viên đã nghỉ việc');
+      }
 
       const patch: {
         display_name: string;

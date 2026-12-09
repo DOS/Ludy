@@ -455,7 +455,7 @@ suite('HR Stage 17B public pre-boarding portal (#7795)', () => {
       openingId: opening.openingId,
       displayName: 'Tran Thi Candidate',
       email: 'cand.erase@hr.test',
-      phone: '0900000002',
+      phone: '0900000003',
     });
 
     const inviteA = await o.exec<HrPreboardingInviteCreated>(o.admin, 'hr.preboarding.invite.create', {

@@ -391,6 +391,15 @@ export function HrPreboardingPanel({
                 {isRevealing && detailQuery.error && !isStepUpRequired(detailQuery.error) && (
                   <ErrorText message={errorMessage(detailQuery.error)} />
                 )}
+                {revokeMutation.error && revokeMutation.variables === item.id && (
+                  <ErrorText message={errorMessage(revokeMutation.error)} />
+                )}
+                {approveMutation.error && approveMutation.variables === item.id && (
+                  <ErrorText message={errorMessage(approveMutation.error)} />
+                )}
+                {rejectMutation.error && rejectMutation.variables === item.id && (
+                  <ErrorText message={errorMessage(rejectMutation.error)} />
+                )}
 
                 {isRevealing && activeDetail && activeDetail.id === item.id && (
                   <div className="grid grid-cols-1 gap-2 rounded-md bg-muted/40 p-3 text-xs sm:grid-cols-2">
