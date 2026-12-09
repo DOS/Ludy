@@ -292,6 +292,31 @@ suite('eSign Slice 24 conversion pulse & stuck >48h filter on PostgreSQL 17 (#77
       [orgA, hrSigner, hoursAgo(70)],
     );
 
+    // 6b. Confidential meeting_minutes stuck >48h - strictly EXCLUDED from topStuckDeals and Vy brief
+    const minutesStuck = await createEnvelope(ownerA, orgA, 'Bien ban Hop HDQT Bao mat');
+    const minutesSigner = await addSigner(
+      ownerA,
+      orgA,
+      minutesStuck.envelopeId,
+      'Thanh vien HDQT',
+      'board@example.com',
+    );
+    await adminReplica(
+      `UPDATE ludy_sign.envelope
+       SET source_kind = 'meeting_minutes',
+           source_id = $3,
+           source_revision = 'legacy',
+           status = 'sent',
+           sent_at = $4,
+           created_by = $5
+       WHERE org_id = $1 AND id = $2`,
+      [orgA, minutesStuck.envelopeId, randomUUID(), hoursAgo(75), ownerA],
+    );
+    await adminReplica(
+      `UPDATE ludy_sign.signer SET status = 'viewed', viewed_at = $3 WHERE org_id = $1 AND id = $2`,
+      [orgA, minutesSigner, hoursAgo(65)],
+    );
+
     // 7. Two completed envelopes inside 30d window: turnaround 10h and 20h -> median 15.0h, avg 15.0h
     const comp1 = await createEnvelope(ownerA, orgA, 'HD Hoan tat 10h');
     await adminReplica(
@@ -350,13 +375,15 @@ suite('eSign Slice 24 conversion pulse & stuck >48h filter on PostgreSQL 17 (#77
     expect(pulse30.avgTurnaroundHours).toBe('15.0');
     expect(pulse30.stuckViewed48hCount).toBe(4);
 
-    // topStuckDeals strictly excludes hr_contract and sorts by dealValue desc: 50M -> 22M -> 10M
+    // topStuckDeals strictly excludes hr_contract & meeting_minutes and sorts by dealValue desc: 50M -> 22M -> 10M
     expect(pulse30.topStuckDeals).toHaveLength(3);
     expect(pulse30.topStuckDeals.map((d) => d.envelopeId)).toEqual([
       highValue.envelopeId,
       pricingDeal.envelopeId,
       depositDeal.envelopeId,
     ]);
+    expect(pulse30.topStuckDeals.map((d) => d.envelopeId)).not.toContain(hrStuck.envelopeId);
+    expect(pulse30.topStuckDeals.map((d) => d.envelopeId)).not.toContain(minutesStuck.envelopeId);
     expect(pulse30.topStuckDeals.map((d) => d.dealValue)).toEqual(['50000000', '22000000', '10000000']);
     expect(pulse30.topStuckDeals.every((d) => d.sourceKind !== 'hr_contract' && d.sourceKind !== 'meeting_minutes')).toBe(
       true,
@@ -373,13 +400,14 @@ suite('eSign Slice 24 conversion pulse & stuck >48h filter on PostgreSQL 17 (#77
     expect(pulse90.completedCount).toBe(3);
     expect(pulse90.conversionRatePct).toBe('33.3');
 
-    // Verify Vy brief source query also excludes confidential source kinds
+    // Verify Vy brief source query also excludes confidential source kinds (hr_contract & meeting_minutes)
     const briefSource = await runtime.query<SignPipelinePulseBriefSource>(
       'sign.ai.pipeline_pulse_brief_source',
       { windowDays: 30 },
       { actor: asUser(ownerA), orgId: orgA },
     );
     expect(briefSource.pulse.topStuckDeals.map((d) => d.envelopeId)).not.toContain(hrStuck.envelopeId);
+    expect(briefSource.pulse.topStuckDeals.map((d) => d.envelopeId)).not.toContain(minutesStuck.envelopeId);
 
     // Verify strict tenant isolation for orgB
     const pulseOrgB = await runtime.query<SignEnvelopePulseResult>(

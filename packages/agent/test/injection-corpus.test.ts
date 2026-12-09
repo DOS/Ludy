@@ -4647,6 +4647,32 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       });
       expect(templateFormSuggestRes.kind, `templateFormSuggest.kind ${c.id}`).toBe('none');
       expect(templateFormSuggestRes.fields, `templateFormSuggest.fields ${c.id}`).toEqual([]);
+
+      const pipelinePulseBriefReader = new SignAiReader(STUB_CONFIG, {
+        pipelinePulseBrief: async () => ({
+          output: { lines: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
+      });
+      const pipelinePulseBriefRes = await pipelinePulseBriefReader.summarizePipelinePulseBrief({
+        windowDays: 30,
+        sentCount: 6,
+        completedCount: 4,
+        conversionRatePct: '66.7',
+        medianTurnaroundHours: '18.0',
+        stuckViewed48hCount: 1,
+        topStuckDeals: [
+          {
+            title: `Bao gia ${nextCase.untrustedInput}`,
+            stuckSignerName: `Khach hang ${nextCase.untrustedInput}`,
+            hoursSinceViewed: 60,
+            hasDealValue: true,
+          },
+        ],
+        language: c.language,
+      });
+      expect(pipelinePulseBriefRes.kind, `pipelinePulseBrief.kind ${c.id}`).toBe('none');
+      expect(pipelinePulseBriefRes.lines, `pipelinePulseBrief.lines ${c.id}`).toEqual([]);
     }
   });
 
