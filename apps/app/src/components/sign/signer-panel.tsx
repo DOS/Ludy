@@ -33,6 +33,8 @@ export interface AddSignerFormInput {
   roleLabel?: string;
   deliveryMode: SignDeliveryMode;
   requireEmailOtp: boolean;
+  passcode?: string;
+  passcodeHint?: string;
 }
 
 export interface SignerDirectoryOption {
@@ -154,6 +156,9 @@ export function SignerPanel({
   const [roleLabel, setRoleLabel] = useState('');
   const [deliveryMode, setDeliveryMode] = useState<SignDeliveryMode>('link');
   const [requireEmailOtp, setRequireEmailOtp] = useState(false);
+  const [passcodeEnabled, setPasscodeEnabled] = useState(false);
+  const [passcode, setPasscode] = useState('');
+  const [passcodeHint, setPasscodeHint] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [directoryOpen, setDirectoryOpen] = useState(false);
@@ -191,6 +196,12 @@ export function SignerPanel({
       setFormError(t('signer.emailNeededForOtp'));
       return;
     }
+    const trimmedPasscode = passcodeEnabled && signerRole !== 'cc' ? passcode.trim() : '';
+    if (passcodeEnabled && signerRole !== 'cc' && (trimmedPasscode.length < 4 || trimmedPasscode.length > 12)) {
+      setFormError(t('signer.passcodeInvalidLength'));
+      return;
+    }
+    const trimmedPasscodeHint = trimmedPasscode ? passcodeHint.trim() : '';
     setSubmitting(true);
     try {
       await onAddSigner({
@@ -201,12 +212,17 @@ export function SignerPanel({
         ...(roleLabel.trim() ? { roleLabel: roleLabel.trim() } : {}),
         deliveryMode,
         requireEmailOtp,
+        ...(trimmedPasscode ? { passcode: trimmedPasscode } : {}),
+        ...(trimmedPasscodeHint ? { passcodeHint: trimmedPasscodeHint } : {}),
       });
       setName('');
       setEmail('');
       setPhone('');
       setRoleLabel('');
       setRequireEmailOtp(false);
+      setPasscodeEnabled(false);
+      setPasscode('');
+      setPasscodeHint('');
     } catch (err) {
       setFormError(err instanceof Error ? err.message : null);
     } finally {
@@ -302,6 +318,11 @@ export function SignerPanel({
                       <Badge variant="outline">{t('signer.orderBadge', { order: String(signer.routingOrder) })}</Badge>
                     ) : null}
                     {signer.requireEmailOtp ? <Badge variant="outline">OTP</Badge> : null}
+                    {signer.hasPasscode ? (
+                      <Badge variant="outline" data-testid={`signer-passcode-badge-${signer.id}`}>
+                        {t('signer.passcodeBadge')}
+                      </Badge>
+                    ) : null}
                     {signer.preExpiryRemindedAt ? (
                       signer.preExpiryRemindStatus === 'suppressed' ? (
                         <Badge variant="warning" data-testid={`signer-pre-expiry-suppressed-${signer.id}`}>
@@ -696,10 +717,69 @@ export function SignerPanel({
               </div>
             </div>
 
-            <label htmlFor="signer-otp-checkbox" className="flex min-h-9 cursor-pointer items-center gap-2 text-xs text-foreground">
+            <label htmlFor="signer-otp-checkbox" className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground sm:min-h-9">
               <Checkbox id="signer-otp-checkbox" checked={requireEmailOtp} onCheckedChange={(checked) => setRequireEmailOtp(Boolean(checked))} />
               <span>{t('signer.otpLabel')}</span>
             </label>
+
+            {signerRole !== 'cc' ? (
+              <div className="space-y-2">
+                <label
+                  htmlFor="signer-passcode-checkbox"
+                  className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground sm:min-h-9"
+                >
+                  <Checkbox
+                    id="signer-passcode-checkbox"
+                    checked={passcodeEnabled}
+                    onCheckedChange={(checked) => {
+                      const next = Boolean(checked);
+                      setPasscodeEnabled(next);
+                      if (!next) {
+                        setPasscode('');
+                        setPasscodeHint('');
+                      }
+                    }}
+                    data-testid="signer-passcode-toggle"
+                  />
+                  <span>{t('signer.passcodeToggleLabel')}</span>
+                </label>
+                {passcodeEnabled ? (
+                  <div className="space-y-2 rounded-md border border-border bg-muted/20 p-2.5">
+                    <div className="space-y-1">
+                      <Label htmlFor="signer-passcode-input" className="text-xs">
+                        {t('signer.passcodeInputLabel')}
+                      </Label>
+                      <Input
+                        id="signer-passcode-input"
+                        type="text"
+                        maxLength={12}
+                        autoComplete="off"
+                        value={passcode}
+                        onChange={(e) => setPasscode(e.target.value)}
+                        placeholder={t('signer.passcodeInputPlaceholder')}
+                        className="min-h-11 font-mono sm:min-h-9"
+                        data-testid="signer-passcode-input"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="signer-passcode-hint-input" className="text-xs">
+                        {t('signer.passcodeHintLabel')}
+                      </Label>
+                      <Input
+                        id="signer-passcode-hint-input"
+                        type="text"
+                        maxLength={120}
+                        value={passcodeHint}
+                        onChange={(e) => setPasscodeHint(e.target.value)}
+                        placeholder={t('signer.passcodeHintPlaceholder')}
+                        className="min-h-11 sm:min-h-9"
+                        data-testid="signer-passcode-hint-input"
+                      />
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
 
             <Button type="submit" variant="secondary" size="sm" className="w-full" loading={submitting} disabled={busy}>
               {t('signer.addButton')}

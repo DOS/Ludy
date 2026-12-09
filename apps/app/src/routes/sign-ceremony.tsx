@@ -781,6 +781,11 @@ export function SignCeremonyPage() {
   const [otpVerifying, setOtpVerifying] = useState(false);
   const [otpError, setOtpError] = useState<string | null>(null);
 
+  const [passcodeInput, setPasscodeInput] = useState('');
+  const [passcodeVerifying, setPasscodeVerifying] = useState(false);
+  const [passcodeError, setPasscodeError] = useState<string | null>(null);
+  const [passcodeLockedUntil, setPasscodeLockedUntil] = useState<string | null>(null);
+
   const [pageNumber, setPageNumber] = useState(1);
   const [scale, setScale] = useState(0.95);
   const [answers, setAnswers] = useState<Record<string, CeremonyFieldAnswer>>({});
@@ -1266,6 +1271,35 @@ export function SignCeremonyPage() {
       setOtpError(t('otpInvalid'));
     } finally {
       setOtpVerifying(false);
+    }
+  };
+
+  const handleVerifyPasscode = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!token) return;
+    const trimmed = passcodeInput.trim();
+    if (trimmed.length < 4 || trimmed.length > 12) return;
+    setPasscodeVerifying(true);
+    setPasscodeError(null);
+    try {
+      const res = await publicSignApi.verifyPasscode(token, trimmed);
+      if (res.verified) {
+        setPasscodeInput('');
+        setPasscodeError(null);
+        setPasscodeLockedUntil(null);
+        await loadView(token);
+        return;
+      }
+      if (res.locked) {
+        setPasscodeLockedUntil(res.lockedUntil);
+        setPasscodeError(t('passcodeLocked'));
+        return;
+      }
+      setPasscodeError(t('passcodeWrong', { remaining: String(res.remainingAttempts) }));
+    } catch {
+      setPasscodeError(t('passcodeError'));
+    } finally {
+      setPasscodeVerifying(false);
     }
   };
 
@@ -1774,6 +1808,61 @@ export function SignCeremonyPage() {
               <CeremonyStatusIcon kind="clock" tone="warning" />
               <CardTitle className="text-lg">{t('expiredTitle')}</CardTitle>
             </CardHeader>
+          </Card>
+        ) : viewState?.state === 'passcode_required' ? (
+          <Card className="mx-auto max-w-md" data-testid="sign-ceremony-passcode">
+            <CardHeader className="pt-6 text-center">
+              <CeremonyStatusIcon kind="shield" tone="brand" />
+              <CardTitle className="text-lg">{t('passcodeTitle')}</CardTitle>
+              <CardDescription>{t('passcodeSubtitle')}</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {viewState.passcodeHint ? (
+                <p
+                  className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground"
+                  data-testid="passcode-hint"
+                >
+                  {t('passcodeHintPrefix', { hint: viewState.passcodeHint })}
+                </p>
+              ) : null}
+              {passcodeError || viewState.passcodeLockedUntil || passcodeLockedUntil ? (
+                <div data-testid="passcode-error">
+                  <ErrorText>
+                    {passcodeError ?? t('passcodeLocked')}
+                  </ErrorText>
+                </div>
+              ) : null}
+              <form onSubmit={(e) => void handleVerifyPasscode(e)} className="space-y-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="sign-passcode-input">{t('passcodeInputLabel')}</Label>
+                  <Input
+                    id="sign-passcode-input"
+                    type="password"
+                    autoComplete="off"
+                    maxLength={12}
+                    value={passcodeInput}
+                    onChange={(e) => setPasscodeInput(e.target.value)}
+                    placeholder={t('passcodeInputPlaceholder')}
+                    className="min-h-11 text-center font-mono text-lg tracking-widest"
+                    data-testid="passcode-input"
+                  />
+                </div>
+                <Button
+                  type="submit"
+                  className={cn('min-h-11 w-full', otpCtaBrand.className)}
+                  style={otpCtaBrand.style}
+                  {...(otpCtaBrand['data-sign-branded-cta'] ? { 'data-sign-branded-cta': otpCtaBrand['data-sign-branded-cta'] } : {})}
+                  disabled={
+                    passcodeInput.trim().length < 4 ||
+                    Boolean(viewState.passcodeLockedUntil || passcodeLockedUntil)
+                  }
+                  loading={passcodeVerifying}
+                  data-testid="passcode-unlock-btn"
+                >
+                  {t('passcodeUnlockButton')}
+                </Button>
+              </form>
+            </CardContent>
           </Card>
         ) : viewState?.state === 'otp_required' ? (
           <Card className="mx-auto max-w-md" data-testid="sign-ceremony-otp">

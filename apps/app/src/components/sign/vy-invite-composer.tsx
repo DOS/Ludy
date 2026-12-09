@@ -24,9 +24,12 @@ import { ErrorText } from '../ui.tsx';
 
 export interface VyInviteComposerProps {
   envelopeId?: string | undefined;
+  signerId?: string | undefined;
   docTitle?: string | undefined;
   recipientRoleLabel?: string | undefined;
   recipientName?: string | undefined;
+  hasPasscode?: boolean | undefined;
+  passcodeHint?: string | null | undefined;
   disabled?: boolean | undefined;
   showReminderToggle?: boolean | undefined;
   defaultIsReminder?: boolean | undefined;
@@ -39,9 +42,12 @@ export interface VyInviteComposerProps {
 
 export function VyInviteComposer({
   envelopeId,
+  signerId,
   docTitle,
   recipientRoleLabel,
   recipientName,
+  hasPasscode,
+  passcodeHint,
   disabled = false,
   showReminderToggle = true,
   defaultIsReminder = false,
@@ -106,9 +112,12 @@ export function VyInviteComposer({
     if (!canDraft || disabled || draftMutation.isPending) return;
     draftMutation.mutate({
       ...(envelopeId ? { envelopeId } : {}),
+      ...(signerId ? { signerId } : {}),
       ...(cleanDocTitle ? { docTitle: cleanDocTitle.slice(0, 300) } : {}),
       ...(cleanRoleLabel ? { recipientRoleLabel: cleanRoleLabel.slice(0, 120) } : {}),
       ...(cleanRecipientName ? { recipientName: cleanRecipientName.slice(0, 200) } : {}),
+      ...(hasPasscode !== undefined ? { hasPasscode } : {}),
+      ...(hasPasscode && passcodeHint?.trim() ? { passcodeHint: passcodeHint.trim().slice(0, 120) } : {}),
       tone,
       language,
       isReminder,
@@ -224,11 +233,27 @@ export function VyInviteComposer({
               </p>
             </div>
             <div className="min-w-0 space-y-0.5 border-t border-border pt-2">
-              <p className="font-medium text-muted-foreground">{t('previewMessageLabel')}</p>
+              <p className="font-medium text-muted-foreground">
+                {result.passcodeBubble ? t('bubble1Label') : t('previewMessageLabel')}
+              </p>
               <p className="whitespace-pre-line text-foreground [overflow-wrap:anywhere]" data-testid={`${testIdPrefix}-message`}>
                 {result.message}
               </p>
             </div>
+            {result.passcodeBubble ? (
+              <div
+                className="min-w-0 space-y-1 border-t border-border pt-2"
+                data-testid={`${testIdPrefix}-passcode-bubble-card`}
+              >
+                <p className="font-medium text-muted-foreground">{t('bubble2Label')}</p>
+                <p
+                  className="whitespace-pre-line rounded bg-muted/40 p-2 font-mono text-xs text-foreground [overflow-wrap:anywhere]"
+                  data-testid={`${testIdPrefix}-passcode-bubble`}
+                >
+                  {result.passcodeBubble}
+                </p>
+              </div>
+            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -245,6 +270,38 @@ export function VyInviteComposer({
             >
               {t('applyButton')}
             </Button>
+            {result.passcodeBubble ? (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(result.message);
+                    toast(t('copiedBubble1Toast'));
+                  }}
+                  data-testid={`${testIdPrefix}-copy-bubble1-btn`}
+                >
+                  {t('copyBubble1')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11"
+                  onClick={() => {
+                    if (result.passcodeBubble) {
+                      void navigator.clipboard?.writeText(result.passcodeBubble);
+                      toast(t('copiedBubble2Toast'));
+                    }
+                  }}
+                  data-testid={`${testIdPrefix}-copy-bubble2-btn`}
+                >
+                  {t('copyBubble2')}
+                </Button>
+              </>
+            ) : null}
             <Button
               type="button"
               size="sm"

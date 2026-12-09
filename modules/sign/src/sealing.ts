@@ -95,6 +95,13 @@ export function hashSigningToken(rawToken: string): string {
   return sha256Hex(rawToken);
 }
 
+export function hashSignPasscode(rawPasscode: string): string {
+  const trimmed = rawPasscode.trim();
+  const salt = randomBytes(16).toString('hex');
+  const digest = sha256Hex(`ludy:sign:passcode:v1:${salt}:${trimmed}`);
+  return `v1:${salt}:${digest}`;
+}
+
 export function generateCertificateCode(envelopeId: string, completedAtIso: string, tipHash: string): string {
   const digest = sha256Hex(`${envelopeId}|${completedAtIso}|${tipHash}`).toUpperCase();
   return `CS-${digest.slice(0, 4)}-${digest.slice(4, 8)}-${digest.slice(8, 12)}`;

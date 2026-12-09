@@ -193,4 +193,63 @@ describe('draftSignInviteMessage (#6410)', () => {
       language: 'vi',
     });
   });
+
+  it('produces 2-bubble Zalo output when hasPasscode is true and never sends any raw PIN to the LLM (#7839)', async () => {
+    const aiOff: SignAi = { reader: null, budget: new DraftBudget() };
+    const viRes = await draftSignInviteMessage({
+      ai: aiOff,
+      runtime: makeRuntime(),
+      orgId: ORG_ID,
+      actor: ACTOR,
+      input: {
+        docTitle: 'Hợp đồng dịch vụ 2026',
+        recipientRoleLabel: 'Đối tác',
+        hasPasscode: true,
+        passcodeHint: '4 số cuối SĐT',
+        tone: 'friendly',
+        language: 'vi',
+        isReminder: false,
+      },
+      meter: NOOP_METER,
+    });
+    expect(viRes.ai).toBe('off');
+    expect(viRes.message).toContain('4 số cuối SĐT');
+    expect(viRes.passcodeBubble).toContain('[MÃ PIN]');
+    expect(viRes.passcodeBubble).toContain('4 số cuối SĐT');
+
+    const llmSpy = vi.fn(async (req: unknown) => {
+      // Raw PIN must never be present in the LLM request payload
+      expect(JSON.stringify(req)).not.toContain('passcode');
+      return {
+        output: {
+          subject: 'Please sign: Service Agreement 2026',
+          message: 'Hi there, please review and sign the agreement via the link below.',
+        },
+        usage: { inputTokens: 10, outputTokens: 12 },
+      };
+    });
+    const usedReader = new SignAiReader(STUB_CONFIG, {
+      inviteDraft: llmSpy,
+    });
+    const enRes = await draftSignInviteMessage({
+      ai: { reader: usedReader, budget: new DraftBudget() },
+      runtime: makeRuntime(),
+      orgId: ORG_ID,
+      actor: ACTOR,
+      input: {
+        envelopeId: ENVELOPE_ID,
+        hasPasscode: true,
+        passcodeHint: 'Last 4 digits of phone',
+        tone: 'formal',
+        language: 'en',
+        isReminder: false,
+      },
+      meter: NOOP_METER,
+    });
+    expect(llmSpy).toHaveBeenCalledTimes(1);
+    expect(enRes.ai).toBe('used');
+    expect(enRes.message).toContain('Last 4 digits of phone');
+    expect(enRes.passcodeBubble).toContain('[PIN CODE]');
+    expect(enRes.passcodeBubble).toContain('Last 4 digits of phone');
+  });
 });

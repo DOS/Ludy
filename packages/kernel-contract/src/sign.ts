@@ -153,6 +153,28 @@ export const zSignPublicOtpVerifyInput = z.strictObject({
   code: z.string().trim().regex(SIGN_OTP_CODE_PATTERN, 'OTP code must be 6 digits'),
 });
 
+export const SIGN_PASSCODE_MIN = 4;
+export const SIGN_PASSCODE_MAX = 12;
+export const SIGN_PASSCODE_HINT_MAX = 120;
+
+export const zSignPublicPasscodeVerifyInput = z.strictObject({
+  token: zSignToken,
+  passcode: z
+    .string()
+    .trim()
+    .min(SIGN_PASSCODE_MIN, 'Passcode must be 4 to 12 characters')
+    .max(SIGN_PASSCODE_MAX, 'Passcode must be 4 to 12 characters')
+    .refine(hasNoNul, 'NUL characters are not permitted'),
+});
+export type SignPublicPasscodeVerifyInput = z.infer<typeof zSignPublicPasscodeVerifyInput>;
+
+export interface SignPublicPasscodeVerifyResult {
+  verified: boolean;
+  locked: boolean;
+  lockedUntil: string | null;
+  remainingAttempts: number;
+}
+
 export const zSignFieldSubmission = z.strictObject({
   fieldId: zId,
   valueText: z.string().max(SIGN_FIELD_TEXT_MAX).optional(),
@@ -428,6 +450,16 @@ export type SignPublicView =
       title: string;
     }
   | {
+      state: 'passcode_required';
+      passcodeRequired: true;
+      orgName: string;
+      branding?: SignPublicBranding | null;
+      title: string;
+      passcodeHint: string | null;
+      passcodeLockedUntil: string | null;
+      inPerson?: boolean;
+    }
+  | {
       state: 'otp_required';
       orgName: string;
       branding?: SignPublicBranding | null;
@@ -590,6 +622,16 @@ export const zSignDirectStartInput = z.strictObject({
 
 export type SignDirectView =
   | {
+      state: 'passcode_required';
+      passcodeRequired: true;
+      orgName: string;
+      branding?: SignPublicBranding | null;
+      title: string;
+      passcodeHint: string | null;
+      passcodeLockedUntil: string | null;
+      inPerson?: boolean;
+    }
+  | {
       state: 'otp_required';
       orgName: string;
       branding?: SignPublicBranding | null;
@@ -736,6 +778,8 @@ export const SIGN_EVENT_TYPES = [
   'signer_delegated',
   'signer_viewed',
   'signer_otp_verified',
+  'signer_passcode_verified',
+  'signer_passcode_failed',
   'attachment_uploaded',
   'comment_added',
   'comment_replied',
@@ -1416,6 +1460,8 @@ export const zSignEnvelopeDetail = z.strictObject({
       userId: zId.nullable().optional(),
       deliveryMode: zSignDeliveryMode,
       requireEmailOtp: z.boolean(),
+      hasPasscode: z.boolean().optional(),
+      passcodeHint: z.string().nullable().optional(),
       status: zSignSignerStatus,
       tokenLastRemindedAt: z.string().nullable(),
       preExpiryRemindedAt: z.string().nullable().optional(),
@@ -1662,6 +1708,22 @@ export const zSignSignerAddInput = z.strictObject({
   phone: z.string().trim().min(6).max(32).nullable().optional(),
   deliveryMode: zSignDeliveryMode.default('link'),
   requireEmailOtp: z.boolean().default(false),
+  passcode: z
+    .string()
+    .trim()
+    .min(SIGN_PASSCODE_MIN, 'Passcode must be 4 to 12 characters')
+    .max(SIGN_PASSCODE_MAX, 'Passcode must be 4 to 12 characters')
+    .refine(hasNoNul, 'NUL characters are not permitted')
+    .nullable()
+    .optional(),
+  passcodeHint: z
+    .string()
+    .trim()
+    .min(1)
+    .max(SIGN_PASSCODE_HINT_MAX)
+    .refine(hasNoNul, 'NUL characters are not permitted')
+    .nullable()
+    .optional(),
   idempotencyKey: zId.optional(),
 });
 export const zSignSignerAddResult = z.strictObject({
@@ -4098,7 +4160,9 @@ export const zSignApiKeyListResult = z.strictObject({
 });
 export type SignApiKeyListResult = z.infer<typeof zSignApiKeyListResult>;
 
-const hasNoNul = (value: string): boolean => !value.includes('\u0000');
+function hasNoNul(value: string): boolean {
+  return !value.includes('\u0000');
+}
 
 export const zSignApiKeyCreateInput = z.strictObject({
   name: z.string().trim().min(1).max(120).refine(hasNoNul, 'NUL characters are not permitted'),
@@ -4675,9 +4739,12 @@ export const zSignInviteDraftTone = z.enum(SIGN_INVITE_DRAFT_TONES);
 export const zSignInviteDraftInput = z
   .strictObject({
     envelopeId: zId.optional(),
+    signerId: zId.optional(),
     docTitle: z.string().trim().min(1).max(300).refine(hasNoNul, 'NUL characters are not permitted').optional(),
     recipientRoleLabel: z.string().trim().min(1).max(120).refine(hasNoNul, 'NUL characters are not permitted').optional(),
     recipientName: z.string().trim().min(1).max(200).refine(hasNoNul, 'NUL characters are not permitted').optional(),
+    hasPasscode: z.boolean().optional(),
+    passcodeHint: z.string().trim().min(1).max(SIGN_PASSCODE_HINT_MAX).refine(hasNoNul, 'NUL characters are not permitted').nullable().optional(),
     tone: zSignInviteDraftTone.default('formal'),
     language: z.enum(['vi', 'en']).default('vi'),
     isReminder: z.boolean().default(false),
@@ -4692,6 +4759,7 @@ export const zSignInviteDraftResult = z.strictObject({
   tainted: z.literal(true),
   subject: z.string(),
   message: z.string(),
+  passcodeBubble: z.string().nullable().optional(),
   tone: zSignInviteDraftTone,
   language: z.enum(['vi', 'en']),
 });

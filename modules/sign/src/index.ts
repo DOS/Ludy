@@ -225,6 +225,7 @@ export {
   buildPdfSealSigners,
   generateCertificateCode,
   generateRawSigningToken,
+  hashSignPasscode,
   hashSigningToken,
   maskEmail,
   type CanonicalCertificateArtifactInput,

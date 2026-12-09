@@ -491,14 +491,17 @@ function SignZaloHandoffInner({
               </NativeSelect>
             </div>
 
-            {effectiveMode === 'remind' && selectedSigner ? (
+            {(effectiveMode === 'remind' || (effectiveMode === 'invite' && selectedSigner?.hasPasscode)) && selectedSigner ? (
               <VyInviteComposer
                 envelopeId={envelope.id}
+                signerId={selectedSigner.id}
                 docTitle={envelope.title}
                 recipientRoleLabel={selectedSigner.roleLabel ?? undefined}
                 recipientName={selectedSigner.name}
+                hasPasscode={selectedSigner.hasPasscode}
+                passcodeHint={selectedSigner.passcodeHint}
                 disabled={opening}
-                defaultIsReminder
+                defaultIsReminder={effectiveMode === 'remind'}
                 showReminderToggle={false}
                 triggerTestId="sign-zalo-vy-btn"
                 testIdPrefix="sign-zalo-vy"

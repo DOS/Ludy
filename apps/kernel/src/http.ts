@@ -343,6 +343,7 @@ import {
   SIGN_DEPOSIT_QR_PER_MINUTE,
   SIGN_OTP_REQUESTS_PER_MINUTE,
   SIGN_OTP_VERIFIES_PER_MINUTE,
+  SIGN_PASSCODE_VERIFIES_PER_MINUTE,
   SIGN_PDF_READS_MAX,
   SIGN_PDFS_PER_MINUTE,
   SIGN_SUBMITS_PER_MINUTE,
@@ -353,6 +354,7 @@ import {
   SIGN_TOKEN_DEPOSIT_QR_PER_MINUTE,
   SIGN_TOKEN_OTP_REQUESTS_PER_MINUTE,
   SIGN_TOKEN_OTP_VERIFIES_PER_MINUTE,
+  SIGN_TOKEN_PASSCODE_VERIFIES_PER_MINUTE,
   SIGN_TOKEN_PDFS_PER_MINUTE,
   SIGN_TOKEN_SUBMITS_PER_MINUTE,
   SIGN_TOKEN_VIEWS_PER_MINUTE,
@@ -369,6 +371,7 @@ import {
   runSignDepositNotice,
   runSignOtpRequest,
   runSignOtpVerify,
+  runSignPasscodeVerify,
   runSignSubmit,
   runSignVerify,
   runSignView,
@@ -2601,6 +2604,8 @@ export function createHttpApp(deps: HttpDeps) {
     const signTokenOtpReqLimit = deps.signLimits?.tokenOtpRequest ?? new RateLimiter({ perMinute: SIGN_TOKEN_OTP_REQUESTS_PER_MINUTE });
     const signOtpVerifyLimit = deps.signLimits?.otpVerify ?? new RateLimiter({ perMinute: SIGN_OTP_VERIFIES_PER_MINUTE });
     const signTokenOtpVerifyLimit = deps.signLimits?.tokenOtpVerify ?? new RateLimiter({ perMinute: SIGN_TOKEN_OTP_VERIFIES_PER_MINUTE });
+    const signPasscodeVerifyLimit = new RateLimiter({ perMinute: SIGN_PASSCODE_VERIFIES_PER_MINUTE });
+    const signTokenPasscodeVerifyLimit = new RateLimiter({ perMinute: SIGN_TOKEN_PASSCODE_VERIFIES_PER_MINUTE });
     const signSubmitLimit = deps.signLimits?.submit ?? new RateLimiter({ perMinute: SIGN_SUBMITS_PER_MINUTE });
     const signTokenSubmitLimit = deps.signLimits?.tokenSubmit ?? new RateLimiter({ perMinute: SIGN_TOKEN_SUBMITS_PER_MINUTE });
     const signDelegateLimit = deps.signLimits?.delegate ?? new RateLimiter({ perMinute: SIGN_DELEGATES_PER_MINUTE });
@@ -2670,6 +2675,9 @@ export function createHttpApp(deps: HttpDeps) {
         const lookup = await resolvePublicPdf(runtime, signBilling, await c.req.json().catch(() => null), (hash) => signTokenPdfLimit.take(hash));
         if (lookup.status === 'not_found') return signOpaqueNotFound(c);
         if (lookup.status === 'rate_limited') return signRateLimited(c, lookup.retryAfterSeconds);
+        if (lookup.status === 'passcode_required') {
+          return c.json({ code: 'PASSCODE_REQUIRED', message: 'Passcode verification is required before viewing document' }, 403);
+        }
         if (lookup.status === 'otp_required') {
           return c.json({ code: 'OTP_REQUIRED', message: 'Email OTP verification is required before viewing document' }, 403);
         }
@@ -2726,6 +2734,26 @@ export function createHttpApp(deps: HttpDeps) {
         if (res.status === 'rate_limited') return signRateLimited(c, res.retryAfterSeconds);
         if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
         if (res.result.ok) return c.json(res.result, 200);
+        if (res.result.locked) return c.json(res.result, 423);
+        return c.json(res.result, 401);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/sign/passcode-verify', signEdgeGuard(signPasscodeVerifyLimit), signBodyLimit(2048), async (c) => {
+      try {
+        const res = await runSignPasscodeVerify(
+          runtime,
+          signBilling,
+          await c.req.json().catch(() => null),
+          signMeta(c),
+          (hash) => signTokenPasscodeVerifyLimit.take(hash),
+        );
+        if (res.status === 'not_found') return signOpaqueNotFound(c);
+        if (res.status === 'rate_limited') return signRateLimited(c, res.retryAfterSeconds);
+        if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        if (res.result.verified) return c.json(res.result, 200);
         if (res.result.locked) return c.json(res.result, 423);
         return c.json(res.result, 401);
       } catch (error) {
@@ -2872,6 +2900,9 @@ export function createHttpApp(deps: HttpDeps) {
         );
         if (lookup.status === 'not_found') return signOpaqueNotFound(c);
         if (lookup.status === 'rate_limited') return signRateLimited(c, lookup.retryAfterSeconds);
+        if (lookup.status === 'passcode_required') {
+          return c.json({ code: 'PASSCODE_REQUIRED', message: 'Passcode verification is required before viewing deposit QR' }, 403);
+        }
         if (lookup.status === 'otp_required') {
           return c.json({ code: 'OTP_REQUIRED', message: 'Email OTP verification is required before viewing deposit QR' }, 403);
         }

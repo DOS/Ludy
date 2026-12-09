@@ -618,6 +618,8 @@ export const envelopeGet = defineQuery({
         'phone',
         'delivery_mode',
         'require_email_otp',
+        'passcode_hash',
+        'passcode_hint',
         'status',
         'token_last_reminded_at',
         'pre_expiry_reminded_at',
@@ -861,6 +863,8 @@ export const envelopeGet = defineQuery({
         userId: s.user_id ?? null,
         deliveryMode: s.delivery_mode,
         requireEmailOtp: s.require_email_otp,
+        hasPasscode: s.passcode_hash !== null,
+        passcodeHint: s.passcode_hint ?? null,
         status: s.status,
         tokenLastRemindedAt: isoOrNull(s.token_last_reminded_at),
         preExpiryRemindedAt: isoOrNull(s.pre_expiry_reminded_at),
@@ -1290,6 +1294,8 @@ export const envelopeSealJobData = defineQuery({
         'email',
         'delivery_mode',
         'require_email_otp',
+        'passcode_hash',
+        'passcode_hint',
         'status',
         'signed_at',
         'otp_verified_at',
@@ -1799,12 +1805,15 @@ export interface SignInviteDraftSource {
   orgName: string;
   docTitle: string | null;
   defaultRoleLabel: string | null;
+  hasPasscode: boolean;
+  passcodeHint: string | null;
 }
 
 export const signAiInviteDraftSource = defineQuery({
   name: 'sign.ai.invite_draft_source',
   input: z.strictObject({
     envelopeId: zId.optional(),
+    signerId: zId.optional(),
   }),
   access: SIGN_WRITERS,
   handler: async (ctx, input): Promise<SignInviteDraftSource> => {
@@ -1831,6 +1840,8 @@ export const signAiInviteDraftSource = defineQuery({
         orgName,
         docTitle: null,
         defaultRoleLabel: null,
+        hasPasscode: false,
+        passcodeHint: null,
       };
     }
     const envelope = await ctx.trx
@@ -1845,21 +1856,31 @@ export const signAiInviteDraftSource = defineQuery({
     assertCanAccessEnvelopeRow(ctx, envelope);
     await assertCanAccessMeetingMinutesEnvelopeRow(ctx, envelope);
 
-    const firstSigner = await ctx.trx
-      .selectFrom('ludy_sign.signer')
-      .select(['role_label'])
-      .where('org_id', '=', ctx.orgId)
-      .where('envelope_id', '=', envelope.id)
-      .where('signer_role', '<>', 'cc')
-      .orderBy('routing_order', 'asc')
-      .orderBy('created_at', 'asc')
-      .executeTakeFirst();
+    const targetSigner = input.signerId
+      ? await ctx.trx
+          .selectFrom('ludy_sign.signer')
+          .select(['role_label', 'passcode_hash', 'passcode_hint'])
+          .where('org_id', '=', ctx.orgId)
+          .where('envelope_id', '=', envelope.id)
+          .where('id', '=', input.signerId)
+          .executeTakeFirst()
+      : await ctx.trx
+          .selectFrom('ludy_sign.signer')
+          .select(['role_label', 'passcode_hash', 'passcode_hint'])
+          .where('org_id', '=', ctx.orgId)
+          .where('envelope_id', '=', envelope.id)
+          .where('signer_role', '<>', 'cc')
+          .orderBy('routing_order', 'asc')
+          .orderBy('created_at', 'asc')
+          .executeTakeFirst();
 
     return {
       aiStopped,
       orgName,
       docTitle: envelope.title,
-      defaultRoleLabel: firstSigner?.role_label ?? null,
+      defaultRoleLabel: targetSigner?.role_label ?? null,
+      hasPasscode: targetSigner ? targetSigner.passcode_hash !== null : false,
+      passcodeHint: targetSigner?.passcode_hint ?? null,
     };
   },
 });
