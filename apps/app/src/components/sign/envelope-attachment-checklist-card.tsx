@@ -69,7 +69,7 @@ export function EnvelopeAttachmentChecklistCard({
       setDraftMessage(data.requestMessage ?? '');
     },
     onError: (err) => {
-      setCheckError(errorMessage(err, t('checkFailed')));
+      setCheckError(errorMessage(err) || t('checkFailed'));
     },
   });
 
