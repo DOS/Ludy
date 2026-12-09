@@ -104,6 +104,7 @@ test.describe('eSign Slice 22: Saved Kit Photo Cleanup & 1-Tap Countersign', () 
 
     // 1. Upload & clean personal signature photo on /o/$slug/sign/settings.
     await page.goto(`/o/${slug}/sign/settings`);
+    await page.getByTestId('sign-settings-tab-profiles').click();
     await expect(page.getByTestId('sign-settings-member-signatures-card')).toBeVisible({ timeout: 20_000 });
 
     await page.getByTestId('member-signature-edit-signature').click();
@@ -204,7 +205,7 @@ test.describe('eSign Slice 22: Saved Kit Photo Cleanup & 1-Tap Countersign', () 
     expect((await createLinkResp).status()).toBe(200);
     const linkCard = page.getByTestId('minted-zalo-links-card');
     await expect(linkCard).toBeVisible();
-    const signingUrl = await linkCard.locator('[data-testid^="zalo-link-input-"]').first().inputValue();
+    const signingUrl = await linkCard.locator('[data-slot="copy-field"] input').first().inputValue();
     expect(signingUrl).toContain('/-/sign#');
 
     // Open ceremony in the authenticated session -> 1-tap Saved Kit bar must appear.

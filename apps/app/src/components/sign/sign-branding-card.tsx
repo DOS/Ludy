@@ -271,7 +271,7 @@ export function SignBrandingView({
                         </span>
                       ) : null}
                     </div>
-                    <span className="shrink-0 text-[11px] text-muted-foreground">{t('previewSecureBadge')}</span>
+                    <span className="shrink-0 text-xs text-muted-foreground">{t('previewSecureBadge')}</span>
                   </div>
                   <div className="space-y-2 rounded-md border border-border bg-card p-2.5">
                     <p className="truncate text-xs font-medium text-foreground">{t('previewDocTitle')}</p>
@@ -288,7 +288,7 @@ export function SignBrandingView({
                     </span>
                   </div>
                   {(previewFooter || !shown.hideLudyBadge) ? (
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2 text-[11px] text-muted-foreground">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2 text-xs text-muted-foreground">
                       <span className="min-w-0 [overflow-wrap:anywhere]">
                         {previewFooter ?? ''}
                       </span>
@@ -342,7 +342,7 @@ export function SignBrandingView({
                     </span>
                   </div>
                   {(previewFooter || !shown.hideLudyBadge) ? (
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2 text-[11px] text-muted-foreground">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2 text-xs text-muted-foreground">
                       <span className="min-w-0 [overflow-wrap:anywhere]">
                         {previewFooter ?? ''}
                       </span>

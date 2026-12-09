@@ -450,7 +450,7 @@ export function ContractVaultBar({
                               key={`${item.envelopeId}-snip-${idx}`}
                               className="flex flex-wrap items-baseline gap-1.5 text-xs text-muted-foreground"
                             >
-                              <Badge variant="outline" className="text-[11px]">
+                              <Badge variant="outline" className="text-xs">
                                 {t(`vault.snippetKind.${snip.kind}`)}
                               </Badge>
                               {snip.docIndex !== null &&

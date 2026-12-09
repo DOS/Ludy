@@ -711,7 +711,7 @@ test.describe('eSign Slice 6a-6d E2E', () => {
     await expect(page.getByText('Đã gửi', { exact: true }).first()).toBeVisible({ timeout: 20_000 });
 
     const linkCard = page.getByTestId('minted-zalo-links-card');
-    const urlInput = linkCard.locator('[data-testid^="zalo-link-input-"]').first();
+    const urlInput = linkCard.locator('[data-slot="copy-field"] input').first();
     const prevUrl = (await urlInput.count()) > 0 ? await urlInput.inputValue() : '';
     const mintResp = page.waitForResponse(
       (res) => res.url().includes('/api/rpc/sign/signer/create_link') && res.request().method() === 'POST',
@@ -769,6 +769,7 @@ test.describe('eSign Slice 6a-6d E2E', () => {
     // 5. Verify unified SHA-256 sealing, sealed PDF digest, and certificate.json documents on host detail.
     await expect(page.getByText('Đã niêm phong SHA-256', { exact: true }).first()).toBeVisible({ timeout: 60_000 });
 
+    await page.getByTestId('sign-detail-tab-audit').click();
     const evidenceCard = page.getByTestId('sign-evidence-card');
     await expect(evidenceCard).toBeVisible();
     await expect(evidenceCard).toContainText('SHA-256 bản niêm phong', { timeout: 20_000 });
@@ -854,6 +855,7 @@ test.describe('eSign Slice 6a-6d E2E', () => {
     await page.getByRole('link', { name: 'Chữ ký số & con dấu', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/settings`));
 
+    await page.getByTestId('sign-settings-tab-deposit').click();
     const depositProfileCard = page.getByTestId('sign-deposit-profile-card');
     await expect(depositProfileCard).toBeVisible({ timeout: 30_000 });
     const depositProfileForm = page.getByTestId('sign-deposit-profile-form');
@@ -879,6 +881,7 @@ test.describe('eSign Slice 6a-6d E2E', () => {
     await expect(depositProfileForm.getByTestId('sign-deposit-profile-clear-btn')).toBeVisible({ timeout: 15_000 });
 
     await page.reload();
+    await page.getByTestId('sign-settings-tab-deposit').click();
     const reloadedForm = page.getByTestId('sign-deposit-profile-form');
     await expect(reloadedForm).toBeVisible({ timeout: 30_000 });
     await expect(reloadedForm.getByTestId('hr-bank-select')).toHaveValue('VCB');
@@ -929,6 +932,7 @@ test.describe('eSign Slice 6a-6d E2E', () => {
     await saveFieldsBtn.click();
     await expect(saveFieldsBtn).toBeDisabled({ timeout: 15_000 });
 
+    await page.getByTestId('sign-detail-tab-actions').click();
     await page.getByTestId('sign-deposit-enable-btn').click();
     await expect(page.getByTestId('sign-envelope-deposit-form')).toBeVisible();
     await page.getByTestId('sign-deposit-amount-input').fill('1500000');
@@ -982,6 +986,7 @@ test.describe('eSign Slice 6a-6d E2E', () => {
     });
     expect(rotateProfileRes.status(), await rotateProfileRes.text()).toBe(200);
     await page.reload();
+    await page.getByTestId('sign-detail-tab-actions').click();
     await expect(snapshotCard).toBeVisible({ timeout: 20_000 });
     await expect(snapshotMemoLocator).toHaveText(depositMemo);
     await expect(snapshotCard).toContainText('0123456789');
@@ -989,6 +994,7 @@ test.describe('eSign Slice 6a-6d E2E', () => {
     await expect(snapshotCard).not.toContainText('9988776655');
 
     // 3. Slice 6a QR verification: in-person counter QR modal, Zalo link QR modal, and desktop-to-mobile QR handoff.
+    await page.getByTestId('sign-detail-tab-documents').click();
     const origin = new URL(page.url()).origin;
     await page.locator('[data-testid^="signer-in-person-btn-"]').first().click();
     const inPersonDialog = page.getByTestId('in-person-handoff-dialog');
@@ -1015,7 +1021,7 @@ test.describe('eSign Slice 6a-6d E2E', () => {
 
     // Mint a fresh standard remote signing link (revoking the unused in-person token so post-sign deposit card is shown).
     const linkCard = page.getByTestId('minted-zalo-links-card');
-    const urlInput = linkCard.locator('[data-testid^="zalo-link-input-"]').first();
+    const urlInput = linkCard.locator('[data-slot="copy-field"] input').first();
     const prevUrl = (await urlInput.count()) > 0 ? await urlInput.inputValue() : '';
     const mintResp = page.waitForResponse(
       (res) => res.url().includes('/api/rpc/sign/signer/create_link') && res.request().method() === 'POST',

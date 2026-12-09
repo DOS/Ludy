@@ -217,7 +217,7 @@ test('eSign Slice 8b: template -> bulk send wizard -> CSV import -> AI-off check
     );
     await mintBtn1.click();
     expect((await mintPromise).status()).toBe(200);
-    await expect(page.getByTestId('sign-bulk-minted-link-input')).toHaveValue(/\/-\/sign#/);
+    await expect(page.getByTestId('sign-bulk-minted-link-box').locator('input')).toHaveValue(/\/-\/sign#/);
 
     await page.setViewportSize({ width: 375, height: 812 });
     await assertNoHorizontalOverflow(page);

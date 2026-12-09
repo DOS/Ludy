@@ -240,7 +240,7 @@ test('Slice 7b-2: conditional fields, server-side decimal.js VAT formula, hidden
     await expect(page.getByText('Đã gửi', { exact: true }).first()).toBeVisible({ timeout: 20_000 });
 
     const linkCard = page.getByTestId('minted-zalo-links-card');
-    const urlInput = linkCard.locator('[data-testid^="zalo-link-input-"]').first();
+    const urlInput = linkCard.locator('[data-slot="copy-field"] input').first();
     const prevUrl = (await urlInput.count()) > 0 ? await urlInput.inputValue() : '';
     const mintRespPromise = page.waitForResponse(
       (res) => res.url().includes('/api/rpc/sign/signer/create_link') && res.request().method() === 'POST',
@@ -371,6 +371,7 @@ test('Slice 7b-2: conditional fields, server-side decimal.js VAT formula, hidden
       currency: 'VND',
     });
 
+    await page.getByTestId('sign-detail-tab-audit').click();
     const evidenceCard = page.getByTestId('sign-evidence-card');
     await expect(evidenceCard).toBeVisible();
     await expect(evidenceCard).toContainText('SHA-256 bản niêm phong', { timeout: 20_000 });

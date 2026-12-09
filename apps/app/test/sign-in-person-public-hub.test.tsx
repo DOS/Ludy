@@ -366,7 +366,7 @@ describe('eSign Slice 4d in-person ceremony and public template hub UI (#3820)',
       );
       assertPairedLabels(html);
       expect(html).toContain('data-testid="sign-tpl-direct-public-hub-checkbox"');
-      expect(html).toContain('data-testid="sign-tpl-public-hub-url-input"');
+      expect(html).toContain('data-slot="copy-field"');
       expect(html).toContain('https://app.ludy.vn/-/sign/p/cong-ty-sao-mai');
       expect(html).not.toContain('token_sha256');
     }

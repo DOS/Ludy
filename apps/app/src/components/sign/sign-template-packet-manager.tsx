@@ -184,7 +184,7 @@ export function SignTemplatePacketManager({
                     <p className="truncate font-medium text-foreground">
                       {t('docTabLabel', { index: String(doc.docIndex), title: doc.title })}
                     </p>
-                    <p className="text-[11px] text-muted-foreground">
+                    <p className="text-xs text-muted-foreground">
                       {doc.pageCount !== null ? t('pagesCount', { count: String(doc.pageCount) }) : t('inspectPending')}
                       {doc.sizeBytes !== null ? ` · ${formatMegabytes(doc.sizeBytes, locale)} MB` : ''}
                       {fieldsInDoc > 0 ? ` · ${t('docFieldsCount', { count: String(fieldsInDoc) })}` : ''}
@@ -200,7 +200,7 @@ export function SignTemplatePacketManager({
                   ) : null}
                 </button>
                 {doc.inspectStatus === 'failed' && doc.inspectError ? (
-                  <p className="mt-1 text-[11px] text-destructive">{doc.inspectError}</p>
+                  <p className="mt-1 text-xs text-destructive">{doc.inspectError}</p>
                 ) : null}
                 {canEdit && documents.length > 1 ? (
                   <div className="mt-1.5 flex flex-wrap gap-1 border-t border-border/60 pt-1.5">
