@@ -13,14 +13,6 @@ import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { readTranscriptFile, type PickedTranscriptFile, type TranscriptFileProblem } from '../lib/transcript-file.ts';
 
-const ATTACH_CODES = ['TRANSCRIPT_EXISTS', 'TRANSCRIBE_RUNNING', 'IMPORT_PENDING', 'MEETING_IN_PROGRESS', 'MEETING_NOT_FOUND'] as const;
-
-// The words for a refusal of the command: its own code when it has words here, else the message the server sent.
-export function attachRefusalCode(error: unknown): (typeof ATTACH_CODES)[number] | null {
-  const code = (error as { code?: unknown } | null)?.code;
-  return ATTACH_CODES.find((c) => c === code) ?? null;
-}
-
 export function TranscriptAttach({ meetingId }: { meetingId: string }) {
   const t = useTranslations('meetings');
   const { locale } = useLocaleSetting();
@@ -53,7 +45,6 @@ export function TranscriptAttach({ meetingId }: { meetingId: string }) {
       setReading(false);
     }
   }
-  const refusal = attach.error === null ? null : attachRefusalCode(attach.error);
   return (
     <section className="space-y-2 text-sm" aria-labelledby={`${inputId}-title`} data-testid="transcript-attach">
       <h3 id={`${inputId}-title`} className="text-xs font-medium text-muted-foreground">
@@ -85,7 +76,7 @@ export function TranscriptAttach({ meetingId }: { meetingId: string }) {
         )}
         {attach.isSuccess && <p data-testid="transcript-attach-done">{t('transcript.attach.done')}</p>}
       </div>
-      {attach.isError && <ErrorText>{refusal !== null ? t(`transcript.attach.codes.${refusal}`) : errorMessage(attach.error)}</ErrorText>}
+      {attach.isError && <ErrorText>{errorMessage(attach.error)}</ErrorText>}
       <Button size="sm" loading={attach.isPending} disabled={picked === null || reading || attach.isSuccess} onClick={() => picked !== null && attach.mutate(picked)}>
         {t('transcript.attach.submit')}
       </Button>
