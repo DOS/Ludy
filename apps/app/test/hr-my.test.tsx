@@ -209,15 +209,21 @@ describe('HR self-service portal UI (#4300)', () => {
 
     const html = wrap(<HrSelfServicePage />, 'vi');
     expect(html).toContain('Nguyễn Văn Tự Phục Vụ');
-    expect(html).toContain('data-testid="hr-my-remaining-days"');
-    expect(html).toContain('data-testid="hr-my-leave-form"');
-    expect(html).toContain('data-testid="hr-my-request-row"');
-    expect(html).toContain('data-testid="hr-my-cancel"');
-    expect(html).toContain('data-testid="hr-my-team-queue"');
-    expect(html).toContain('Lê Thị Nhân Viên');
-    expect(html).toContain('data-testid="hr-my-l1-approve"');
-    expect(html).toContain('data-testid="hr-my-payslip-row"');
-    expect(html).toContain('2026-10');
+    expect(html).toContain('data-testid="hr-my-tabs"');
+    expect(html).toContain('data-testid="hr-my-stat-strip"');
+
+    const htmlAttendance = wrap(<HrSelfServicePage initialTab="attendance" />, 'vi');
+    expect(htmlAttendance).toContain('data-testid="hr-my-remaining-days"');
+    expect(htmlAttendance).toContain('data-testid="hr-my-leave-form"');
+    expect(htmlAttendance).toContain('data-testid="hr-my-request-row"');
+    expect(htmlAttendance).toContain('data-testid="hr-my-cancel"');
+    expect(htmlAttendance).toContain('data-testid="hr-my-team-queue"');
+    expect(htmlAttendance).toContain('Lê Thị Nhân Viên');
+    expect(htmlAttendance).toContain('data-testid="hr-my-l1-approve"');
+
+    const htmlPay = wrap(<HrSelfServicePage initialTab="pay" />, 'vi');
+    expect(htmlPay).toContain('data-testid="hr-my-payslip-row"');
+    expect(htmlPay).toContain('2026-10');
 
     const payslip: HrPayslip = {
       lineId: LINE_ID,
@@ -270,11 +276,11 @@ describe('HR self-service portal UI (#4300)', () => {
     cache.current.setQueryData(['hr', 'self', 'payslips', 'get', { lineId: LINE_ID }], payslip);
     const detailVi = wrap(<SelfPayslipDetail lineId={LINE_ID} onClose={() => {}} />, 'vi');
     expect(detailVi).toContain('data-testid="hr-my-payslip-detail"');
-    expect(detailVi).toContain('<div class="mt-4 overflow-x-auto"><table class="w-full text-sm">');
+    expect(detailVi).toContain('data-slot="table"');
     expect(detailVi).toMatch(/<button[^>]*aria-expanded="false"[^>]*data-testid="hr-my-payslip-explain"/);
-    expect(detailVi).toContain('<thead>');
-    expect(detailVi).toContain(`<th scope="col" class="py-1.5 pr-6 text-left font-medium">${viMessages.hrMy.payslips.itemCol}</th>`);
-    expect(detailVi).toContain(`<th scope="col" class="py-1.5 text-right font-medium">${viMessages.hrMy.payslips.amountCol}</th>`);
+    expect(detailVi).toContain('data-slot="table-header"');
+    expect(detailVi).toMatch(new RegExp(`<th[^>]*scope="col"[^>]*>${viMessages.hrMy.payslips.itemCol}</th>`));
+    expect(detailVi).toMatch(new RegExp(`<th[^>]*scope="col"[^>]*text-right[^>]*>${viMessages.hrMy.payslips.amountCol}</th>`));
     expect(detailVi).not.toContain('data-testid="hr-my-payslip-explanation"');
 
     const detailEn = wrap(<SelfPayslipDetail lineId={LINE_ID} onClose={() => {}} initialExplained />, 'en');

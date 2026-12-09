@@ -22,6 +22,7 @@ import { bankByCode } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -505,11 +506,10 @@ export function HrSelfProfileLettersCard({
               htmlFor="hr-my-letter-include-salary"
               className="flex min-h-11 cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-xs text-foreground"
             >
-              <input
+              <Checkbox
                 id="hr-my-letter-include-salary"
-                type="checkbox"
                 checked={includeSalary}
-                onChange={(ev) => setIncludeSalary(ev.target.checked)}
+                onCheckedChange={(checked) => setIncludeSalary(Boolean(checked))}
                 data-testid="hr-my-letter-include-salary"
               />
               <span>{t('includeSalaryLabel')}</span>

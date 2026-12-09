@@ -29,6 +29,7 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -318,12 +319,11 @@ function RecognitionDisciplineForm({
           </div>
           {hasBonus && (
             <div className="flex items-center gap-2 sm:col-span-2">
-              <label className={`flex items-center gap-2 text-xs text-foreground ${PHONE_TARGET}`}>
-                <input
+              <label className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground">
+                <Checkbox
                   id={`hr-rd-adj-check-${formId}`}
-                  type="checkbox"
                   checked={createPayrollAdjustment}
-                  onChange={(ev) => setCreatePayrollAdjustment(ev.target.checked)}
+                  onCheckedChange={(checked) => setCreatePayrollAdjustment(Boolean(checked))}
                   data-testid="hr-rd-create-adjustment"
                 />
                 <span>{t('createPayrollAdjustmentLabel')}</span>

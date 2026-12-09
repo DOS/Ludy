@@ -25,9 +25,11 @@ import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { ErrorText } from './ui.tsx';
 import { client, errorMessage } from '../lib/api.ts';
 import { readFirstSheet } from '../lib/xlsx.ts';
@@ -496,39 +498,39 @@ export function HrEmployeeBulkModal({
                 </ul>
               )}
 
-              <div className="overflow-x-auto rounded-md border">
-                <table className="w-full min-w-[640px] border-collapse text-left text-xs">
-                  <thead>
-                    <tr className="border-b bg-muted/40 text-muted-foreground">
-                      <th scope="col" className="px-2 py-1.5 font-medium">{t('colRow')}</th>
-                      <th scope="col" className="px-2 py-1.5 font-medium">{t('colName')}</th>
-                      <th scope="col" className="px-2 py-1.5 font-medium">{t('colEntity')}</th>
-                      <th scope="col" className="px-2 py-1.5 font-medium">{t('colDepartment')}</th>
-                      <th scope="col" className="px-2 py-1.5 font-medium">{t('colContract')}</th>
-                      <th scope="col" className="px-2 py-1.5 font-medium">{t('colWage')}</th>
-                      <th scope="col" className="px-2 py-1.5 font-medium">{t('colId')}</th>
-                      <th scope="col" className="px-2 py-1.5 font-medium">{t('colStatus')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
+              <div className="rounded-md border">
+                <Table className="min-w-[640px] text-xs">
+                  <TableHeader>
+                    <TableRow className="bg-muted/40">
+                      <TableHead scope="col">{t('colRow')}</TableHead>
+                      <TableHead scope="col">{t('colName')}</TableHead>
+                      <TableHead scope="col">{t('colEntity')}</TableHead>
+                      <TableHead scope="col">{t('colDepartment')}</TableHead>
+                      <TableHead scope="col">{t('colContract')}</TableHead>
+                      <TableHead scope="col" className="text-right">{t('colWage')}</TableHead>
+                      <TableHead scope="col">{t('colId')}</TableHead>
+                      <TableHead scope="col">{t('colStatus')}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
                     {preview.previewRows.map((row) => (
-                      <tr key={row.rowNumber} className="border-b last:border-b-0" data-testid="hr-bulk-preview-row">
-                        <td className="px-2 py-1.5">{row.rowNumber}</td>
-                        <td className="px-2 py-1.5 font-medium text-foreground">{row.displayName || '-'}</td>
-                        <td className="px-2 py-1.5">{row.legalEntityName ?? '-'}</td>
-                        <td className="px-2 py-1.5">{row.departmentName ?? '-'}</td>
-                        <td className="px-2 py-1.5">{row.contractType ?? '-'}</td>
-                        <td className="px-2 py-1.5">{row.baseWage ?? '-'}</td>
-                        <td className="px-2 py-1.5">{row.identityMasked ?? '-'}</td>
-                        <td className="px-2 py-1.5">
+                      <TableRow key={row.rowNumber} data-testid="hr-bulk-preview-row">
+                        <TableCell className="tabular-nums">{row.rowNumber}</TableCell>
+                        <TableCell className="font-medium text-foreground">{row.displayName || '-'}</TableCell>
+                        <TableCell>{row.legalEntityName ?? '-'}</TableCell>
+                        <TableCell>{row.departmentName ?? '-'}</TableCell>
+                        <TableCell>{row.contractType ?? '-'}</TableCell>
+                        <TableCell className="text-right tabular-nums">{row.baseWage ?? '-'}</TableCell>
+                        <TableCell className="tabular-nums">{row.identityMasked ?? '-'}</TableCell>
+                        <TableCell>
                           <Badge variant={row.valid ? 'success' : 'destructive'}>
                             {row.valid ? t('statusValid') : t('statusInvalid')}
                           </Badge>
-                        </td>
-                      </tr>
+                        </TableCell>
+                      </TableRow>
                     ))}
-                  </tbody>
-                </table>
+                  </TableBody>
+                </Table>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -624,14 +626,12 @@ export function HrEmployeeBulkModal({
                 return (
                   <label
                     key={col}
-                    className="flex min-h-[44px] cursor-pointer items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs text-foreground"
+                    className="flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs text-foreground"
                   >
                     <span className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        className="h-4 w-4"
+                      <Checkbox
                         checked={checked}
-                        onChange={() => toggleExportColumn(col)}
+                        onCheckedChange={() => toggleExportColumn(col)}
                         data-testid={`hr-bulk-col-${col}`}
                       />
                       {t(`columns.${col}`)}

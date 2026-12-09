@@ -2510,7 +2510,8 @@ export const vi = {
   // The HR app's declaration lists (#2533): to print, save as a PDF or download as xlsx. Ludy files and signs nothing.
   hrDeclarations: {
     title: 'Bảng kê khai báo',
-    subtitle: 'Các bảng kê để bạn tự khai báo với cơ quan bảo hiểm xã hội và cơ quan thuế. Ludy không nộp và không ký thay bạn. Chỉ chủ và quản trị viên xem được; mỗi lần mở đều được ghi lại.',
+    subtitle: 'Xuất bảng kê BHXH và thuế TNCN để tự khai báo.',
+    subtitleInfo: 'Các bảng kê để bạn tự khai báo với cơ quan bảo hiểm xã hội và cơ quan thuế. Ludy không nộp và không ký thay bạn. Chỉ chủ và quản trị viên xem được; mỗi lần mở đều được ghi lại.',
     kind: 'Loại bảng kê',
     kinds: {
       d02lt: 'D02-LT: tăng, giảm, điều chỉnh bảo hiểm xã hội (theo tháng)',
@@ -2602,7 +2603,7 @@ export const vi = {
     noRows: 'Chưa có dòng nào trong bảng này',
     pitFinalization: {
       title: 'Danh sách ủy quyền quyết toán thuế TNCN (08/UQ-QTT-TNCN) & chứng từ 03/TNCN',
-      subtitle: 'Kiểm tra điều kiện ủy quyền theo năm tính thuế, thu thập cam kết một nguồn thu nhập từ nhân viên, gửi ký số 08/UQ-QTT-TNCN qua Ludy Ký kết hoặc xác nhận thủ công, và đánh dấu cấp chứng từ 03/TNCN cho người tự quyết toán.',
+      subtitle: 'Kiểm tra ủy quyền quyết toán TNCN năm, thu cam kết 08/UQ-QTT-TNCN (ký số/thủ công) và theo dõi chứng từ 03/TNCN.',
       yearLabel: 'Năm tính thuế',
       statusFilterLabel: 'Trạng thái ủy quyền',
       filterAll: 'Tất cả',
@@ -2751,7 +2752,8 @@ export const vi = {
   },
   hrPayroll: {
     title: 'Bảng lương',
-    subtitle: 'Bảng lương từng tháng. Chỉ chủ và quản trị viên xem được; mỗi lần mở dữ liệu này đều được ghi lại.',
+    subtitle: 'Tính lương, khấu trừ BHXH, thuế TNCN và duyệt chi từng tháng.',
+    subtitleInfo: 'Bảng lương từng tháng. Chỉ chủ và quản trị viên xem được; mỗi lần mở dữ liệu này đều được ghi lại.',
     tabs: {
       label: 'Phân hệ bảng lương',
       payroll: 'Bảng lương tháng',
@@ -3087,11 +3089,11 @@ export const vi = {
     workingDays: 'Ngày công chuẩn',
     recalculate: 'Tính lại cả bảng',
     approveTitle: 'Duyệt tháng',
-    approveHint: 'Duyệt xong là khóa bảng lương: không sửa được nữa, chỉ điều chỉnh ở tháng sau. Cần xác thực hai bước vừa rồi. Chỉ người mới duyệt được, AI không duyệt.',
+    approveHint: 'Duyệt xong sẽ khóa bảng lương tháng này (cần xác thực 2 bước; điều chỉnh vào tháng sau). Chỉ con người mới được duyệt.',
     acceptFlags: 'Tôi đã xem các dòng có cảnh báo',
     approve: 'Duyệt bảng lương',
     settleTitle: 'Hạch toán và chi trả',
-    settleHint: 'Xin ghi sổ bút toán của tháng trước, rồi xin ghi chi lương và từng khoản phải nộp sau khi đã hạch toán. Chủ sở hữu hoặc quản trị viên duyệt từng khoản trong Hộp thư, có xác thực hai lớp. Ludy không bao giờ tự chuyển tiền: chứng từ chi chỉ ghi lại khoản bạn đã chi.',
+    settleHint: 'Gửi đề nghị hạch toán và chi lương vào Hộp thư (chủ/quản trị duyệt với MFA). Ludy chỉ ghi nhận chứng từ, không tự chuyển tiền.',
     settlePosting: 'Ghi sổ bút toán của tháng',
     settlePost: 'Xin ghi sổ',
     settlePending: 'Đang chờ duyệt trong Hộp thư',
@@ -3111,7 +3113,7 @@ export const vi = {
     paySubmit: 'Gửi để duyệt',
     payCancel: 'Hủy',
     bankFileTitle: 'File chuyển lương cho ngân hàng',
-    bankFileHint: 'Mỗi file dành cho MỘT ngân hàng: chỉ gồm những người trong bảng lương tháng này mà hồ sơ ghi ngân hàng đó. Người ở ngân hàng khác nằm trong file của ngân hàng của họ; tải lần lượt từng ngân hàng. Mẫu đã lưu (màn "Mẫu file lương") quy định các cột, tiêu đề và nội dung chuyển khoản; không chọn mẫu thì dùng cột mặc định. Nếu có người chưa có ngân hàng hoặc số tài khoản, Ludy không xuất file nào cho tới khi bổ sung. Ludy không tự chuyển tiền: bạn tải file lên ngân hàng và tự xác nhận ở đó. File có tên và số tài khoản, không được lưu lại.',
+    bankFileHint: 'Xuất file chuyển lương riêng cho từng ngân hàng theo mẫu đã lưu. Cần đủ STK mọi người; Ludy chỉ tạo file, không tự chuyển tiền.',
     bankFileBank: 'Ngân hàng nhận tiền',
     bankFileTemplate: 'Mẫu file',
     bankFileTemplateGeneric: 'Mẫu chung (cột mặc định)',
@@ -3169,7 +3171,7 @@ export const vi = {
     adjustRun: 'Tháng được sửa',
     adjustGross: 'Chênh lệch thu nhập',
     adjustFunds: 'Chia bảo hiểm theo từng quỹ',
-    adjustFundsHint: 'Nhập chênh lệch của từng quỹ (số âm nếu hoàn lại), phần người lao động và phần doanh nghiệp. Tổng các phần này là bảo hiểm của dòng điều chỉnh, và bút toán được lập từ đó.',
+    adjustFundsHint: 'Nhập chênh lệch từng quỹ (số âm nếu hoàn lại) cho phần NLĐ và DN; tổng chênh lệch dùng để lập bút toán điều chỉnh.',
     adjustFundEmployee: 'Phần người lao động',
     adjustFundEmployer: 'Phần doanh nghiệp',
     adjustFundsTotal: 'Bảo hiểm của dòng điều chỉnh: người lao động {employee}, doanh nghiệp {employer}',
@@ -3312,7 +3314,7 @@ export const vi = {
     timekeeping: {
       toggle: 'Nhập bảng chấm công',
       title: 'Nhập bảng chấm công',
-      hint: 'Dán dữ liệu từ Excel/CSV/TSV hoặc chọn file (.csv, .tsv, .txt). Hệ thống ghép theo mã nhân viên hoặc họ tên chính xác và giữ nguyên thưởng, phụ cấp, tạm ứng, khấu trừ hiện có.',
+      hint: 'Dán hoặc tải tệp Excel/CSV/TSV; ghép theo mã NV hoặc họ tên và giữ nguyên thưởng, phụ cấp, khấu trừ hiện có.',
       fileLabel: 'Chọn file chấm công (.csv, .tsv, .txt)',
       textLabel: 'Hoặc dán bảng chấm công',
       placeholder: 'Họ tên\tNghỉ không lương\tNgày chưa làm\tGiờ làm đêm\tLàm thêm ngày thường',
@@ -3359,7 +3361,7 @@ export const vi = {
     thirteenthMonth: {
       toggle: 'Lương tháng 13',
       title: 'Tính lương tháng 13 theo tỷ lệ',
-      hint: 'Tính theo lương cơ bản hiện hành và số tháng làm việc trong năm (mặc định tính tháng có từ 15 ngày trở lên). Khoản này đưa vào mục Thưởng để tính thuế TNCN trong tháng chi trả và không tính vào mức đóng bảo hiểm bắt buộc.',
+      hint: 'Tính theo lương cơ bản và số tháng làm việc (>= 15 ngày/tháng). Đưa vào Thưởng chịu thuế TNCN, không tính đóng BHXH.',
       year: 'Năm tính',
       mode: 'Cách gán vào mục Thưởng',
       modes: {
@@ -3488,7 +3490,7 @@ export const vi = {
     },
     payslipEmail: {
       title: 'Gửi thông báo phiếu lương qua email (chỉ gắn liên kết)',
-      hint: 'Gửi email chỉ gồm kỳ lương, tên đơn vị và liên kết bảo mật tới /hr/my theo quy định PDPL. Không bao giờ đưa số tiền lương, thuế, bảo hiểm hay số tài khoản ngân hàng vào email.',
+      hint: 'Email chỉ gửi kỳ lương, tên đơn vị và liên kết tới /hr/my theo PDPL; không chứa số tiền lương, thuế hay số tài khoản.',
       noticeKindLabel: 'Loại thông báo',
       noticeKinds: {
         payslip: 'Thông báo phiếu lương tháng',
@@ -3638,7 +3640,8 @@ export const vi = {
   // The HR app's staff list (#2530): the people payroll is run for. Short copy; the identity number and the account number are sealed under the person's own key.
   hrBankTemplates: {
     title: 'Mẫu file lương',
-    subtitle: 'Mỗi ngân hàng có cách sắp xếp cột riêng. Lưu một lần ở đây, lần xuất file lương sau chỉ cần chọn mẫu. Ludy chỉ tạo file, không chuyển tiền.',
+    subtitle: 'Lưu bố cục cột chuyển khoản theo từng ngân hàng.',
+    subtitleInfo: 'Mỗi ngân hàng có cách sắp xếp cột riêng. Lưu một lần ở đây, lần xuất file lương sau chỉ cần chọn mẫu. Ludy chỉ tạo file, không chuyển tiền.',
     new: 'Thêm mẫu',
     formTitle: 'Mẫu file lương',
     newTitle: 'Mẫu mới',
@@ -3698,7 +3701,8 @@ export const vi = {
   },
   hrRecruiting: {
     title: 'Tuyển dụng',
-    subtitle: 'Quản lý vị trí mở, ứng viên, đặt lịch phỏng vấn theo lịch làm việc và nhận việc một chạm sang hồ sơ nhân viên.',
+    subtitle: 'Quản lý vị trí mở, ứng viên và nhận việc sang Nhân viên.',
+    subtitleInfo: 'Quản lý vị trí mở, ứng viên, đặt lịch phỏng vấn theo lịch làm việc và nhận việc một chạm sang hồ sơ nhân viên.',
     newOpening: 'Tạo vị trí',
     newCandidate: 'Thêm ứng viên',
     openingsTitle: 'Vị trí đang tuyển',
@@ -4264,7 +4268,15 @@ export const vi = {
   },
   hrEmployees: {
     title: 'Nhân viên',
-    subtitle: 'Những người bạn trả lương. Chỉ chủ và quản trị viên xem được; mỗi lần mở dữ liệu này đều được ghi lại.',
+    subtitle: 'Quản lý hồ sơ, hợp đồng, phép năm và phê duyệt nhân sự.',
+    subtitleInfo: 'Những người bạn trả lương. Chỉ chủ và quản trị viên xem được; mỗi lần mở dữ liệu này đều được ghi lại.',
+    tabs: {
+      label: 'Danh mục nhân sự',
+      directory: 'Danh sách',
+      records: 'Hồ sơ & Hợp đồng',
+      approvals: 'Hàng đợi duyệt',
+      settings: 'Cài đặt & Chính sách',
+    },
     new: 'Thêm nhân viên',
     newTitle: 'Nhân viên mới',
     empty: 'Chưa có nhân viên',
@@ -4276,7 +4288,7 @@ export const vi = {
     save: 'Lưu',
     cancel: 'Hủy',
     edit: 'Sửa thông tin',
-    editHint: 'Chỉ điền ô nào cần đổi. Mã số thuế và số sổ BHXH gồm 10 hoặc 12 chữ số. Người đã nghỉ việc chỉ bổ sung được ngày sinh, mã số thuế và số sổ BHXH.',
+    editHint: 'Chỉ điền ô cần đổi (MST và số sổ BHXH gồm 10 hoặc 12 số). Người đã nghỉ chỉ bổ sung ngày sinh, MST, BHXH.',
     clearStored: 'Xóa giá trị đã lưu',
     birthDate: 'Ngày sinh',
     taxCode: 'Mã số thuế cá nhân',
@@ -4420,7 +4432,7 @@ export const vi = {
     bankSearch: 'Tìm ngân hàng',
     bankChoose: 'Chọn ngân hàng',
     bankNone: 'Không có ngân hàng nào khớp trong danh sách {total} ngân hàng. Thử mã hoặc tên khác.',
-    sealedHint: 'Số căn cước, số tài khoản, mã số thuế, số sổ BHXH và số giấy phép lao động được mã hóa bằng khóa riêng của người này. Ảnh giấy tờ không được lưu.',
+    sealedHint: 'CCCD, số tài khoản, MST, số sổ BHXH và giấy phép lao động được mã hóa bằng khóa riêng của từng người; không lưu ảnh giấy tờ.',
     isForeignWorker: 'Lao động nước ngoài',
     isForeignOptions: {
       foreign: 'Có (lao động nước ngoài)',
@@ -4599,7 +4611,7 @@ export const vi = {
     endAssetOverrideLabel: 'Lý do ngoại lệ bàn giao tài sản',
     endAssetOverridePlaceholder: 'Ví dụ: Bồi thường khấu trừ lương tháng cuối / đang chờ chuyển phát trả thiết bị...',
     erase: 'Xóa hồ sơ theo yêu cầu',
-    eraseHint: 'Sau thời hạn lưu trữ, chủ có thể xóa hồ sơ người đã nghỉ: tên, địa chỉ và khóa mã hóa bị xóa, các dòng lương ở lại mà không gắn với ai. Việc này không hoàn tác được.',
+    eraseHint: 'Hết thời hạn lưu trữ, chủ có thể xóa hồ sơ người đã nghỉ (xóa tên, địa chỉ, khóa mã hóa; giữ dòng lương ẩn danh). Không hoàn tác.',
     eraseConfirm: 'Xóa hồ sơ này',
     severance: {
       toggle: 'Tính trợ cấp thôi việc',
@@ -4682,7 +4694,7 @@ export const vi = {
     leave: {
       toggle: 'Phép năm',
       title: 'Bảng theo dõi phép năm',
-      hint: 'Số dư phép năm theo Điều 113-114 Bộ luật Lao động 2019 (chỉ phép năm đã duyệt mới trừ vào số dư; nghỉ không lương và chỉ các khoản nghỉ ốm đau, thai sản hưởng BHXH đã duyệt mới đồng bộ sang bảng lương nháp, và vẫn giữ nguyên số liệu đã chỉnh tay trên bảng lương kể cả 0).',
+      hint: 'Phép năm theo Điều 113-114 BLLĐ 2019. Chỉ phép đã duyệt mới trừ số dư và đồng bộ bảng lương nháp (giữ nguyên số đã sửa tay).',
       year: 'Năm',
       category: 'Nhóm công việc',
       categories: {
@@ -5940,7 +5952,15 @@ export const vi = {
   },
   hrMy: {
     title: 'Cổng nhân viên tự phục vụ',
-    subtitle: 'Thông tin nhân sự của bạn, số dư phép năm, đơn xin nghỉ phép và phiếu lương đã duyệt.',
+    subtitle: 'Hồ sơ cá nhân, chấm công, phép năm và phiếu lương của bạn.',
+    subtitleInfo: 'Thông tin nhân sự của bạn, số dư phép năm, đơn xin nghỉ phép và phiếu lương đã duyệt.',
+    tabs: {
+      label: 'Danh mục tự phục vụ',
+      overview: 'Tổng quan',
+      attendance: 'Chấm công & Nghỉ phép',
+      pay: 'Lương & Thuế',
+      profile: 'Hồ sơ & Yêu cầu',
+    },
     unlinkedTitle: 'Tài khoản chưa liên kết hồ sơ nhân viên',
     unlinkedHint: 'Hãy liên hệ chủ sở hữu hoặc quản trị viên để liên kết tài khoản của bạn trong phần Nhân viên trước khi xem phép năm và phiếu lương.',
     profile: {
@@ -6831,7 +6851,8 @@ export const vi = {
   },
   hrAttendance: {
     title: 'Chấm công & bảng công tháng',
-    subtitle: 'Quản lý mã QR văn phòng, kiểm tra bất thường chấm công và tổng hợp ngày công sang bảng lương nháp.',
+    subtitle: 'Mã QR chấm công, kiểm tra bất thường và tổng hợp công tháng.',
+    subtitleInfo: 'Quản lý mã QR văn phòng, kiểm tra bất thường chấm công và tổng hợp ngày công sang bảng lương nháp.',
     forbidden: 'Chỉ chủ sở hữu hoặc quản trị viên mới có quyền truy cập màn hình quản trị chấm công.',
     entityLabel: 'Pháp nhân',
     monthLabel: 'Tháng',
@@ -6948,7 +6969,7 @@ export const vi = {
     },
     approvalHub: {
       title: 'Hộp duyệt nhanh vận hành HR',
-      subtitle: 'Gộp đơn nghỉ phép, tăng ca, giải trình công, đổi ca, công tác, đổi liên hệ và giấy xác nhận việc làm. Chỉ chọn hàng loạt các đơn vận hành sạch.',
+      subtitle: 'Gộp đơn nghỉ phép, tăng ca, công, đổi ca, công tác và giấy xác nhận. Chỉ duyệt hàng loạt đơn vận hành sạch.',
       countTotal: 'Tổng {count, number}',
       countClean: 'Sạch: {count, number}',
       countReview: 'Cần rà soát: {count, number}',
@@ -7184,7 +7205,7 @@ export const vi = {
       openBtn: 'Nhập file máy chấm công (Excel/CSV)',
       closeBtn: 'Đóng',
       title: 'Nhập dữ liệu máy chấm công (Ronald Jack / ZKTeco / MISA)',
-      subtitle: 'Tải lên tệp .xlsx hoặc .csv từ máy chấm công để xem trước đối soát theo ID nhân viên, email tài khoản liên kết hoặc họ tên duy nhất trước khi ghi nhận.',
+      subtitle: 'Tải tệp .xlsx/.csv máy chấm công để đối soát trước theo mã NV, email hoặc họ tên duy nhất trước khi ghi nhận.',
       biometricFreeNote: 'Không thu thập và từ chối mọi cột dữ liệu sinh trắc học (vân tay, khuôn mặt) theo Luật 91/2025/QH15.',
       vendorLabel: 'Định dạng máy chấm công',
       fileLabel: 'Chọn tệp Excel (.xlsx) hoặc CSV (.csv)',

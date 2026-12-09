@@ -85,6 +85,12 @@ export function HrRecordMinutesPanel(props: HrRecordMinutesPanelProps) {
                   )}
                 </div>
                 <ConfirmDialog
+                  title={t('removeAction')}
+                  description={t('removeConfirmText')}
+                  confirm={t('removeConfirmButton')}
+                  cancel={t('cancel')}
+                  destructive
+                  onConfirm={() => remove.mutate(item.id)}
                   render={
                     <Button
                       type="button"
@@ -95,12 +101,6 @@ export function HrRecordMinutesPanel(props: HrRecordMinutesPanelProps) {
                       data-testid={`hr-record-minutes-remove-${item.id}`}
                     />
                   }
-                  title={t('removeAction')}
-                  description={t('removeConfirmText')}
-                  confirm={t('removeConfirmButton')}
-                  cancel={t('cancel')}
-                  destructive
-                  onConfirm={() => remove.mutate(item.id)}
                 >
                   {t('removeAction')}
                 </ConfirmDialog>

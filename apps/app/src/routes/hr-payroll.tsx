@@ -29,9 +29,12 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { BankSelect } from '../components/bank-select.tsx';
 import { HrContractorsWorkspace } from '../components/hr-contractors-workspace.tsx';
@@ -49,7 +52,7 @@ import {
 } from '../components/hr-stage8c-panels.tsx';
 import { TimekeepingImportPanel } from '../components/hr-timekeeping-panel.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
-import { DataTable, Empty, ErrorText, LoadError, Notice, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, Notice, PageCanvas, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { expenseReimbursementOf, splitBonusAndRetroPay } from '../lib/hr-payslip.ts';
@@ -302,8 +305,8 @@ export function InputsForm({ line, onDone }: { line: HrLineView; onDone: () => v
                 </NativeSelectOption>
               ))}
             </NativeSelect>
-            <label className="flex items-center gap-1 text-xs max-md:min-h-11">
-              <input type="checkbox" checked={o.night} onChange={(e) => setS({ ...s, overtime: s.overtime.map((x, j) => (j === i ? { ...x, night: e.target.checked } : x)) })} />
+            <label className="flex min-h-11 cursor-pointer items-center gap-1.5 text-xs">
+              <Checkbox checked={o.night} onCheckedChange={(checked) => setS({ ...s, overtime: s.overtime.map((x, j) => (j === i ? { ...x, night: Boolean(checked) } : x)) })} />
               {t('in.night')}
             </label>
             <Input aria-label={t('in.hours')} className="w-24" value={o.hours} inputMode="decimal" onChange={(e) => setS({ ...s, overtime: s.overtime.map((x, j) => (j === i ? { ...x, hours: normalizePayrollNumericInput(e.target.value) } : x)) })} />
@@ -329,8 +332,8 @@ export function InputsForm({ line, onDone }: { line: HrLineView; onDone: () => v
                 </NativeSelectOption>
               ))}
             </NativeSelect>
-            <label className="flex items-center gap-1 text-xs max-md:min-h-11">
-              <input type="checkbox" checked={a.namedInContract} onChange={(e) => setS({ ...s, allowances: s.allowances.map((x, j) => (j === i ? { ...x, namedInContract: e.target.checked } : x)) })} />
+            <label className="flex min-h-11 cursor-pointer items-center gap-1.5 text-xs">
+              <Checkbox checked={a.namedInContract} onCheckedChange={(checked) => setS({ ...s, allowances: s.allowances.map((x, j) => (j === i ? { ...x, namedInContract: Boolean(checked) } : x)) })} />
               {t('in.named')}
             </label>
             <Button variant="ghost" size="sm" onClick={() => setS({ ...s, allowances: s.allowances.filter((_, j) => j !== i) })}>
@@ -486,10 +489,10 @@ export function Payslip({ lineId, onClose }: { lineId: string; onClose: () => vo
   const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount = '0' } = splitBonusAndRetroPay(b, p.inputs);
   const reimbursementAmount = expenseReimbursementOf(b, p.inputs);
   const line = (label: string, value: string, key: string, testId?: string) => (
-    <tr key={key} data-testid={testId}>
-      <td className="py-1 pr-6">{label}</td>
-      <td className="py-1 text-right tabular-nums">{f.money(value, 'VND')}</td>
-    </tr>
+    <TableRow key={key} data-testid={testId}>
+      <TableCell>{label}</TableCell>
+      <TableCell className={NUM}>{f.money(value, 'VND')}</TableCell>
+    </TableRow>
   );
   return (
     <Card className="mb-6 block p-6 print:border-0 print:shadow-none" aria-label={t('payslip')} data-testid="hr-payslip">
@@ -519,9 +522,9 @@ export function Payslip({ lineId, onClose }: { lineId: string; onClose: () => vo
       <p className="text-sm text-muted-foreground">{t('payslipPeriod', { month: p.month })}</p>
       <p className="mt-2 text-sm">{t('payslipFor', { name: p.employeeName })}</p>
       {p.status === 'draft' && <p className="mt-2 text-xs text-subtle-foreground print:hidden">{t('payslipDraft')}</p>}
-      <div className="mt-4 overflow-x-auto">
-        <table className="w-full text-sm">
-          <tbody>
+      <div className="mt-4">
+        <Table>
+          <TableBody>
             {line(t('bd.baseWage'), b.pay.baseWage, 'base')}
             {b.pay.allowances.map((a, i) => line(a.label, a.paid, `a${i}`))}
             {b.pay.overtime.map((o, i) => line(t('bd.overtime', { kind: t(`dayKind.${o.dayKind}`), hours: o.hours }), o.pay, `o${i}`))}
@@ -538,12 +541,12 @@ export function Payslip({ lineId, onClose }: { lineId: string; onClose: () => vo
             {line(t('bd.damage'), b.deductions.damage, 'damage')}
             {line(t('bd.other'), b.deductions.other, 'other')}
             {money(reimbursementAmount).greaterThan(0) && line(t('bd.expenseReimbursement'), reimbursementAmount, 'expenseReimbursement', 'hr-payslip-expense-reimbursement')}
-            <tr className="border-t font-semibold">
-              <td className="py-2 pr-6">{t('net')}</td>
-              <td className="py-2 text-right tabular-nums">{f.money(p.figures.net, 'VND')}</td>
-            </tr>
-          </tbody>
-        </table>
+            <TableRow className="border-t font-semibold">
+              <TableCell>{t('net')}</TableCell>
+              <TableCell className={NUM}>{f.money(p.figures.net, 'VND')}</TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
       </div>
       {b.tax.mode === 'non_resident_flat' && <p className="mt-2 text-xs text-muted-foreground">{t('bd.taxModeNonResident')}</p>}
       {b.insurance.suspended === 'sickness_leave' && <p className="mt-1 text-xs text-muted-foreground">{t('bd.insuranceSuspendedSickness')}</p>}
@@ -1571,8 +1574,8 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
           <div className="mt-4 border-t pt-4">
             <p className="text-sm text-muted-foreground">{t('approveHint')}</p>
             {flagged && (
-              <label className="mt-2 flex items-center gap-2 text-sm max-md:min-h-11">
-                <input type="checkbox" checked={accept} onChange={(e) => setAccept(e.target.checked)} data-testid="hr-accept-flags" />
+              <label className="mt-2 flex min-h-11 cursor-pointer items-center gap-2 text-sm">
+                <Checkbox checked={accept} onCheckedChange={(checked) => setAccept(Boolean(checked))} data-testid="hr-accept-flags" />
                 {t('acceptFlags')}
               </label>
             )}
@@ -1606,16 +1609,18 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
       {!draft && <HrPayslipPublishPanel runId={runId} runStatus={s.run.status} canManage={true} />}
       {!draft && <HrPayslipEmailPanel runId={runId} />}
       {s.rules.length > 0 && (
-        <details className="mt-6 text-xs text-muted-foreground">
-          <summary className="inline-flex cursor-pointer items-center max-md:min-h-11">{t('rulesUsed', { count: String(s.rules.length) })}</summary>
-          <ul className="mt-2 space-y-1">
+        <DisclosureCard
+          className="mt-6"
+          title={t('rulesUsed', { count: String(s.rules.length) })}
+        >
+          <ul className="space-y-1 text-xs text-muted-foreground">
             {s.rules.map((r) => (
               <li key={r.id}>
                 <span className="font-mono">{r.id}</span> {t(`ruleStatus.${r.status}`)} - {r.cite}
               </li>
             ))}
           </ul>
-        </details>
+        </DisclosureCard>
       )}
     </>
   );
@@ -1640,9 +1645,10 @@ export function HrPayrollContent() {
   const approvedRuns = rows.filter((r) => r.status !== 'draft' && (sheetMonth === undefined || r.month < sheetMonth)).map((r) => ({ id: r.id, month: r.month }));
   const matchingMonthRuns = rows.filter((r) => r.month === month);
   const selectedMonthRunId = matchingMonthRuns.length === 1 ? matchingMonthRuns[0]?.id : undefined;
+  const latestRun = rows[0];
   return (
-    <>
-      <PageHeader title={t('title')} subtitle={t('subtitle')} />
+    <PageCanvas>
+      <PageHeader title={t('title')} subtitle={t('subtitle')} info={t('subtitleInfo')} />
       <div className="mb-6 flex flex-wrap gap-2 print:hidden" role="tablist" aria-label={t('tabs.label')}>
         <Button
           id="hr-payroll-tab-payroll"
@@ -1684,7 +1690,15 @@ export function HrPayrollContent() {
           {open ? (
             <Sheet key={open} runId={open} approvedRuns={approvedRuns} onBack={() => setOpen(null)} />
           ) : (
-            <>
+            <div className="space-y-6">
+              {latestRun && (
+                <StatStrip columns={4} data-testid="hr-payroll-stat-strip">
+                  <StatCard label={t('month')} value={latestRun.month} />
+                  <StatCard label={t('people')} value={f.number(latestRun.lines)} />
+                  <StatCard label={t('net')} value={f.money(latestRun.totals.net, 'VND')} />
+                  <StatCard label={t('statusLabel')} value={t(`status.${latestRun.status}`)} />
+                </StatStrip>
+              )}
               <HrExecutiveDashboard />
               <HrDepartmentCostPanel />
               <HrRaiseSimulatorPanel />
@@ -1731,11 +1745,11 @@ export function HrPayrollContent() {
                 </DataTable>
               )}
               <HrPolicyPublishPanel />
-            </>
+            </div>
           )}
         </div>
       )}
-    </>
+    </PageCanvas>
   );
 }
 
