@@ -1009,10 +1009,6 @@ export function VatPage() {
                   ))}
                 </DataTable>
               </section>
-            </TabsContent>
-
-            <TabsContent value="invoices" className="space-y-8 pt-4">
-              <PaymentChecks data={data} canMark={canMarkPayment(org.data?.role)} legalEntityId={entity.legalEntityId} />
 
               <section>
                 <h2 className="mb-2 text-base font-semibold text-foreground">{t('outputTitle', { count: f.number(data.output.documents.length) })}</h2>
@@ -1025,14 +1021,6 @@ export function VatPage() {
                 )}
               </section>
 
-              <LateSummary data={data} legalEntityId={entity.legalEntityId} ready={entity.ready} version={report.dataUpdatedAt} />
-
-              <SupplementaryItems data={data} />
-
-              <LateSales data={data} />
-
-              <SalesNumberGaps period={period} legalEntityId={entity.legalEntityId} enabled={entity.ready && data.output.available} />
-
               <section>
                 <h2 className="mb-2 text-base font-semibold text-foreground">{t('inputTitle', { count: f.number(data.input.documents.length) })}</h2>
                 {data.input.documents.length === 0 ? (
@@ -1041,6 +1029,18 @@ export function VatPage() {
                   <InvoiceTable invoices={data.input.documents} partyLabel={t('columns.seller')} />
                 )}
               </section>
+            </TabsContent>
+
+            <TabsContent value="invoices" className="space-y-8 pt-4">
+              <PaymentChecks data={data} canMark={canMarkPayment(org.data?.role)} legalEntityId={entity.legalEntityId} />
+
+              <LateSummary data={data} legalEntityId={entity.legalEntityId} ready={entity.ready} version={report.dataUpdatedAt} />
+
+              <SupplementaryItems data={data} />
+
+              <LateSales data={data} />
+
+              <SalesNumberGaps period={period} legalEntityId={entity.legalEntityId} enabled={entity.ready && data.output.available} />
             </TabsContent>
 
             <TabsContent value="rules" className="space-y-4 pt-4">

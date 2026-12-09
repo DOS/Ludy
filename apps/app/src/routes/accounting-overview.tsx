@@ -139,7 +139,7 @@ function ResultsChart({ months }: { months: FinanceOverview['months'] }) {
               ))}
             </div>
             <div className="sr-only">
-              <Table>
+              <Table container={{ className: 'overflow-visible' }}>
                 <caption>{t('results.title')}</caption>
                 <TableHeader>
                   <TableRow>

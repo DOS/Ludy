@@ -16238,7 +16238,7 @@ export const vi = {
     subtitle: 'Bảng kê hóa đơn và tờ khai thuế 01/GTGT theo kỳ.',
     subtitleInfo:
       'Bảng kê hóa đơn bán ra, mua vào của một tháng hoặc một quý, tổng theo thuế suất và các chỉ tiêu của tờ khai 01/GTGT. Kế toán kiểm tra trước khi nộp.',
-    tabs: { return: 'Khấu trừ & Tờ khai', invoices: 'Hóa đơn kiểm tra', rules: 'Quy tắc & Căn cứ' },
+    tabs: { return: 'Tờ khai & Bảng kê', invoices: 'Kiểm tra & Bổ sung', rules: 'Quy tắc & Căn cứ' },
     export: 'Xuất Excel',
     exportFile: '{brandSlug}-gtgt-{period}-{org}.xlsx',
     exportXml: 'Xuất XML cho HTKK',

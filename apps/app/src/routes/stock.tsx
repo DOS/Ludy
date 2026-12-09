@@ -872,6 +872,7 @@ export function StockPage() {
             </DataTable>
           )}
           {setActive.error && <ErrorText>{errorMessage(setActive.error)}</ErrorText>}
+          <MarketplaceOrders legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} />
         </TabsContent>
 
         <TabsContent value="movements" className="pt-4">
@@ -887,7 +888,6 @@ export function StockPage() {
           />
           {/* Keyed by the entity: the open card is dropped when the entity on screen changes. */}
           <ReportSection key={entity.legalEntityId ?? 'all'} legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} warehouses={activeWarehouses} />
-          <MarketplaceOrders legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} />
         </TabsContent>
 
         <TabsContent value="warehouses" className="pt-4">

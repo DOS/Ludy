@@ -16239,7 +16239,7 @@ export const en = {
     subtitle: 'Sales, purchase invoices and 01/GTGT return by period.',
     subtitleInfo:
       'Sales and purchase invoices of a month or a quarter, totals by VAT rate and the indicators of form 01/GTGT. Your accountant checks them before filing.',
-    tabs: { return: 'Return & Indicators', invoices: 'Invoices & Checks', rules: 'Rules & Basis' },
+    tabs: { return: 'Return & Invoices', invoices: 'Checks & Adjustments', rules: 'Rules & Basis' },
     export: 'Export to Excel',
     exportFile: '{brandSlug}-vat-{period}-{org}.xlsx',
     exportXml: 'Export XML for HTKK',
