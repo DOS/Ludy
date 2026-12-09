@@ -40,6 +40,7 @@ import type {
   SignFieldCondition,
   SignFieldFormula,
   SignIntakeCheckResult,
+  SignPricingTableConfig,
   SignQuoteTableRowInput,
 } from '@ludy/kernel-contract';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
@@ -2022,7 +2023,7 @@ export function SignTemplatesPage() {
         label: string | null;
         required: boolean;
         fontSizePt: number | null;
-        options?: string[] | null;
+        options?: string[] | SignPricingTableConfig | null;
         fieldKey?: string | null;
         condition?: SignFieldCondition | null;
         formula?: SignFieldFormula | null;

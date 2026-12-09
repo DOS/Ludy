@@ -2878,10 +2878,10 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                         return <p className="text-xs text-muted-foreground">{fieldLabel}</p>;
                       }
                       const matchedDepositPercent =
-                        view.depositPreview?.amountMode === 'formula' &&
+                        viewState.depositPreview?.amountMode === 'formula' &&
                         field.fieldKey &&
-                        view.depositPreview.formulaFieldKey === field.fieldKey
-                          ? view.depositPreview.depositPercent
+                        viewState.depositPreview.formulaFieldKey === field.fieldKey
+                          ? viewState.depositPreview.depositPercent
                           : null;
                       return (
                         <CeremonyPricingTableField
