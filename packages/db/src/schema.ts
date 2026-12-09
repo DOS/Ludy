@@ -2927,6 +2927,24 @@ export type SignEnvelopeTable = Refine<
   }
 >;
 
+export const SIGN_CLAUSE_SNIPPET_CATEGORIES = [
+  'payment',
+  'penalty',
+  'confidentiality',
+  'termination',
+  'warranty',
+  'dispute',
+  'custom',
+] as const;
+export type SignClauseSnippetCategory = (typeof SIGN_CLAUSE_SNIPPET_CATEGORIES)[number];
+
+export type SignClauseSnippetTable = Refine<
+  G.SignClauseSnippetTable,
+  {
+    category: SignClauseSnippetCategory;
+  }
+>;
+
 export const SIGN_FOLDER_COLORS = ['slate', 'violet', 'blue', 'emerald', 'amber', 'rose'] as const;
 export type SignFolderColor = (typeof SIGN_FOLDER_COLORS)[number];
 
@@ -3227,6 +3245,7 @@ type Refined = Tables<{
   'ludy_sign.bulk_send': SignBulkSendTable;
   'ludy_sign.bulk_send_recipient': SignBulkSendRecipientTable;
   'ludy_sign.ca_signing_request': SignCaSigningRequestTable;
+  'ludy_sign.clause_snippet': SignClauseSnippetTable;
   'ludy_sign.deposit_profile': G.SignDepositProfileTable;
   'ludy_sign.envelope': SignEnvelopeTable;
   'ludy_sign.envelope_approval_step': SignEnvelopeApprovalStepTable;
