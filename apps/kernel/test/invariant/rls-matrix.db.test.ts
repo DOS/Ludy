@@ -197,6 +197,8 @@ const PENDING_TABLES = new Set<string>([
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
+  // #7721 (eSign Slice 20, step 0 of 2; Refs #3318): per-org reusable contract clause snippets. Lands before its table.
+  'ludy_sign.clause_snippet',
   // #7358 Step 0 -> #7353 (eSign Slice 15a; Refs #3318): ludy_sign.envelope_folder, ludy_sign.envelope_star, and ludy_sign.folder graduated to active RLS checks.
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
@@ -411,6 +413,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_sign.brand_settings', () => 'false'], // Per-org custom branding settings for signing pages and invite emails (#6410 Slice 10a); user or system context only, agent reads none.
   ['ludy_sign.bulk_send', () => 'false'], // Bulk send batch header from one template (#6296 Slice 8a); user or system context only, agent reads none.
   ['ludy_sign.bulk_send_recipient', () => 'false'], // Bulk send per-recipient fan-out rows (#6296 Slice 8a); user or system context only, agent reads none.
+  ['ludy_sign.clause_snippet', () => 'false'], // Per-org reusable contract clause snippet (#7721 Slice 20); user or system context only, agent reads none.
   ['ludy_sign.deposit_profile', () => 'false'], // Org deposit VietQR bank settings (#4723); user or system context only, agent reads none.
   ['ludy_sign.envelope_approval_step', () => 'false'], // Pre-send internal approval step on a draft envelope (#6346 Slice 9a); user or system context only, agent reads none.
   ['ludy_sign.envelope_comment', () => 'false'], // Signer-side clause Q&A thread comments (#6022 Slice 7c-2); user or system context only, agent reads none.
@@ -7306,6 +7309,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // eSign Slice 20 (#7721, step 0; Refs #3318): per-org reusable contract clause snippet; user or system context only, agent reads none.
+  'ludy_sign.clause_snippet': {
+    update: { set: 'body = body' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        title: `RLS matrix clause snippet ${tag()}`,
+        category: 'payment',
+        body: 'Standard payment clause body.',
+        created_by: o.owner,
+        updated_by: o.owner,
+      },
+    }),
   },
   // eSign Slice 6d (#4723, step 0): org-level default/backup VietQR bank profile managed by owners/admins; readable by org members and system, agent reads none. is_default='false' avoids partial unique default index collisions across matrix rows.
   'ludy_sign.deposit_profile': {
