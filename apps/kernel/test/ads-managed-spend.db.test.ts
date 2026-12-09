@@ -266,7 +266,14 @@ suite('ads.spend.managed & GET /api/orgs/:orgId/ads/managed-spend (#7749)', () =
   });
 
   it('serves GET /api/orgs/:orgId/ads/managed-spend?month=YYYY-MM with auth, member scope, and strict month validation', async () => {
-    const viewerApp = createRouteApp({ userId: viewerA, aal: 'aal2', sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
+    const viewerApp = createRouteApp({
+      userId: viewerA,
+      email: 'viewer-a@managed-spend.test',
+      name: null,
+      aal: 'aal2',
+      sessionId: randomUUID(),
+      mfaAt: Math.floor(Date.now() / 1000),
+    });
     const okRes = await viewerApp.request(`/api/orgs/${orgA}/ads/managed-spend?month=2026-12`);
     expect(okRes.status).toBe(200);
     expect(okRes.headers.get('cache-control')).toBe('no-store');
@@ -297,12 +304,33 @@ suite('ads.spend.managed & GET /api/orgs/:orgId/ads/managed-spend (#7749)', () =
     expect(badMonthRes.status).toBe(422);
 
     // Non-member returns 403.
-    const outsiderApp = createRouteApp({ userId: ownerB, aal: 'aal2', sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
+    const outsiderApp = createRouteApp({
+      userId: ownerB,
+      email: 'owner-b@managed-spend.test',
+      name: null,
+      aal: 'aal2',
+      sessionId: randomUUID(),
+      mfaAt: Math.floor(Date.now() / 1000),
+    });
     const forbiddenRes = await outsiderApp.request(`/api/orgs/${orgA}/ads/managed-spend?month=2026-12`);
     expect(forbiddenRes.status).toBe(403);
 
     // Extension token returns 403.
-    const extApp = createRouteApp({ userId: ownerA, aal: 'aal2', sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000), extension: true });
+    const extApp = createRouteApp({
+      userId: ownerA,
+      email: 'owner-a@managed-spend.test',
+      name: null,
+      aal: 'aal2',
+      sessionId: '',
+      mfaAt: null,
+      extension: {
+        tokenId: randomUUID(),
+        orgId: orgA,
+        userId: ownerA,
+        scopes: [],
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+    });
     const extRes = await extApp.request(`/api/orgs/${orgA}/ads/managed-spend?month=2026-12`);
     expect(extRes.status).toBe(403);
   });

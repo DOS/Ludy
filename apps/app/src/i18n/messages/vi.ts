@@ -26975,6 +26975,7 @@ export const vi = {
       ADS_SYNC_TOO_SOON: 'Vừa mới làm mới tài khoản này, hãy thử lại sau ít phút',
       ADS_SYNC_ON_HOLD: 'Nền tảng đang giới hạn tần suất truy vấn tài khoản này; hệ thống sẽ tự thử lại khi hết giới hạn',
       ADS_RANGE_INVALID: 'Khoảng ngày không hợp lệ: ngày bắt đầu phải trước ngày kết thúc và tối đa 400 ngày',
+      ADS_MONTH_INVALID: 'Tháng không hợp lệ: cần đúng định dạng YYYY-MM',
       ADS_SANDBOX_DISABLED: 'Nền tảng quảng cáo thử nghiệm chưa được bật trên máy chủ này',
       ADS_ROWS_INVALID: 'Số liệu quảng cáo nhận về không hợp lệ nên chưa được ghi',
       ADS_WRITE_OFF: 'Tổ chức này chưa bật chạy quảng cáo.',
@@ -28192,6 +28193,7 @@ export const vi = {
         change: 'Xem đề nghị về chạy quảng cáo thay đổi gì',
       },
       spend: {
+        managed: 'Xem phân bổ chi tiêu quảng cáo chạy qua Ludy và ngoài Ludy theo tháng',
         summary: 'Xem chi tiêu và kết quả quảng cáo',
       },
       sync: {
