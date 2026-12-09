@@ -15761,6 +15761,17 @@ export const vi = {
       error: 'Chưa đọc được số đã cam kết.',
       retry: 'Thử lại',
     },
+    managedSpend: {
+      title: 'Phân bổ chi tiêu tháng {month}',
+      ludyManaged: 'Chi tiêu chạy qua Ludy',
+      external: 'Chi tiêu ngoài Ludy',
+      total: 'Tổng chi tiêu tháng',
+      campaigns: '{count, plural, =0 {0 chiến dịch} other {# chiến dịch}}',
+      empty: 'Chưa có chi tiêu chiến dịch nào được ghi nhận trong tháng {month}.',
+      selfHostNote: 'Chỉ tính các chiến dịch tạo và chạy trực tiếp từ Ludy vào mục Chi tiêu chạy qua Ludy. Phiên bản Ludy tự vận hành (mã nguồn mở) thu 0 VND phí quản lý.',
+      error: 'Chưa đọc được phân bổ chi tiêu tháng này.',
+      retry: 'Thử lại',
+    },
     books: {
       title: 'So với sổ sách',
       tabTitle: 'Đối chiếu sổ sách',
@@ -27359,6 +27370,7 @@ export const vi = {
       ADS_SYNC_TOO_SOON: 'Vừa mới làm mới tài khoản này, hãy thử lại sau ít phút',
       ADS_SYNC_ON_HOLD: 'Nền tảng đang giới hạn tần suất truy vấn tài khoản này; hệ thống sẽ tự thử lại khi hết giới hạn',
       ADS_RANGE_INVALID: 'Khoảng ngày không hợp lệ: ngày bắt đầu phải trước ngày kết thúc và tối đa 400 ngày',
+      ADS_MONTH_INVALID: 'Tháng không hợp lệ: cần đúng định dạng YYYY-MM',
       ADS_SANDBOX_DISABLED: 'Nền tảng quảng cáo thử nghiệm chưa được bật trên máy chủ này',
       ADS_ROWS_INVALID: 'Số liệu quảng cáo nhận về không hợp lệ nên chưa được ghi',
       ADS_WRITE_OFF: 'Tổ chức này chưa bật chạy quảng cáo.',
@@ -28576,6 +28588,7 @@ export const vi = {
         change: 'Xem đề nghị về chạy quảng cáo thay đổi gì',
       },
       spend: {
+        managed: 'Xem phân bổ chi tiêu quảng cáo chạy qua Ludy và ngoài Ludy theo tháng',
         summary: 'Xem chi tiêu và kết quả quảng cáo',
       },
       sync: {

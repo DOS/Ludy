@@ -15762,6 +15762,17 @@ export const en = {
       error: 'The committed spend could not be read.',
       retry: 'Try again',
     },
+    managedSpend: {
+      title: 'Spend attribution for {month}',
+      ludyManaged: 'Ludy-managed spend',
+      external: 'External spend',
+      total: 'Total monthly spend',
+      campaigns: '{count, plural, =0 {0 campaigns} =1 {1 campaign} other {# campaigns}}',
+      empty: 'No campaign spend recorded for {month} yet.',
+      selfHostNote: 'Only campaigns created and launched through Ludy count as Ludy-managed spend. Self-hosted open-source Ludy charges 0 VND management fee.',
+      error: 'The monthly spend attribution could not be read.',
+      retry: 'Try again',
+    },
     books: {
       title: 'Compared with the books',
       tabTitle: 'Books reconciliation',
@@ -27355,6 +27366,7 @@ export const en = {
       ADS_SYNC_TOO_SOON: 'This account was just refreshed; try again in about a minute.',
       ADS_SYNC_ON_HOLD: 'The platform is limiting how often this account is read; the system will try again when the limit ends.',
       ADS_RANGE_INVALID: 'The date range is not valid: it must start before it ends and cover at most 400 days.',
+      ADS_MONTH_INVALID: 'The month is not valid: it must use the YYYY-MM format.',
       ADS_SANDBOX_DISABLED: 'The test ad platform is not turned on for this server.',
       ADS_ROWS_INVALID: 'The figures received from the ad platform were not valid, so they were not stored.',
       ADS_CURRENCY_CHANGED: 'The platform reported a different currency from the one recorded for this account, so its figures were not stored.',
@@ -28572,6 +28584,7 @@ export const en = {
         change: 'Read what a request about running ads changes',
       },
       spend: {
+        managed: 'Read monthly Ludy-managed vs external ad spend attribution',
         summary: 'Read ad spend and results',
       },
       sync: {

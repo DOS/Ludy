@@ -28,6 +28,7 @@ import { AdsFlagSettingsCard } from '../components/ads-flag-settings.tsx';
 import { AdsRunStatus } from '../components/ads-run-status.tsx';
 import { AdsCommittedStrip } from '../components/ads-committed.tsx';
 import { AdsFlagsCard } from '../components/ads-flags.tsx';
+import { AdsManagedSpendCard } from '../components/ads-managed-spend.tsx';
 import { AdsWeeklyNoteCard } from '../components/ads-weekly-note.tsx';
 import { AdsRevokeNotice, AdsWriteCard } from '../components/ads-write.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
@@ -80,6 +81,7 @@ const refreshAccounts = () => queryClient.invalidateQueries({ queryKey: orpc.ads
 const refreshFigures = () =>
   Promise.all([
     queryClient.invalidateQueries({ queryKey: orpc.ads.summary.key() }),
+    queryClient.invalidateQueries({ queryKey: orpc.ads.managedSpend.key() }),
     queryClient.invalidateQueries({ queryKey: orpc.ads.syncRuns.key() }),
     queryClient.invalidateQueries({ queryKey: orpc.ads.flags.key() }),
     queryClient.invalidateQueries({ queryKey: orpc.ads.weeklyNote.key() }),
@@ -821,6 +823,7 @@ function AccountPanel({
           ) : (
             <>
               <Totals summary={summary.data} currency={currency} canManage={canManage} period={{ kind: range, from: days.from, to: days.to }} {...(onOpenSettings ? { onChooseResult: onOpenSettings } : {})} />
+              <AdsManagedSpendCard month={range === 'lastMonth' ? days.from.slice(0, 7) : todayIn(account.timeZone, now).slice(0, 7)} />
               {canManage && <AdsCommittedStrip account={account} month={todayIn(account.timeZone, now).slice(0, 7)} />}
               {summary.data.days.length === 0 ? (
                 <Empty title={t('noSpend')} hint={t('noSpendHint')} />
