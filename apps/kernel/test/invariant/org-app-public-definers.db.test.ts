@@ -46,7 +46,41 @@ interface PendingEntry {
 // Two-step escape hatches (docs/security/invariant-suite.md): pre-register an upcoming definer here in step 1
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
+  {
+    fn: 'ludy_hr.public_preboarding_resolve_org(text)',
+    app: 'hr',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'hr-preboarding-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#7793 / #7795 (Stage 17B Step 0): orgless lookup for public pre-boarding invite token hash enforcing org_app_on(org_id, hr)',
+    expires: '2027-02-28',
+  },
+  {
+    fn: 'ludy_hr.public_preboarding_view(text)',
+    app: 'hr',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'hr-preboarding-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#7793 / #7795 (Stage 17B Step 0): public pre-boarding portal view enforcing org_app_on(org_id, hr) with zero PII leakage',
+    expires: '2027-02-28',
+  },
+  {
+    fn: 'ludy_hr.public_preboarding_submit(text,jsonb)',
+    app: 'hr',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'hr-preboarding-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#7793 / #7795 (Stage 17B Step 0): public pre-boarding portal submission enforcing org_app_on(org_id, hr) and PDPL consent',
+    expires: '2027-02-28',
+  },
+];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
 // enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
@@ -1314,6 +1348,9 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
         } else if (entry.callerFile === 'hr-interview-booking-http.ts') {
           expect(src).toMatch(appOnRe);
           blockGateRe = bareName === 'public_interview_booking_resolve' ? /\bisHrAllowedForOrg\s*\(/ : /\bresolveBookingOrg\s*\(/;
+        } else if (entry.callerFile === 'hr-preboarding-http.ts') {
+          expect(src).toMatch(appOnRe);
+          blockGateRe = bareName === 'public_preboarding_resolve_org' ? /\bisHrAllowedForOrg\s*\(/ : /\bresolvePreboardingOrg\s*\(/;
         } else if (entry.callerFile === 'projects-github-webhook.ts') {
           expect(src).toMatch(appOnRe);
           blockGateRe = appOnRe;
