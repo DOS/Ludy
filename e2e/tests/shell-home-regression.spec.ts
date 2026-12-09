@@ -69,7 +69,7 @@ function shellRoutes(slug: string): RouteTarget[] {
       path: `/o/${slug}/settings`,
       hasSecondaryNav: true,
       ready: async (page) => {
-        await expect(page.getByRole('heading', { name: 'Cài đặt', exact: true })).toBeVisible();
+        await expect(page.getByRole('heading', { name: 'Tổ chức', exact: true })).toBeVisible();
         await expect(page.getByText(slug, { exact: true })).toBeVisible();
       },
     },

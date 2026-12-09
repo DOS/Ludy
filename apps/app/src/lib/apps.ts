@@ -129,13 +129,13 @@ export interface SettingsNavItem {
 }
 
 const SETTINGS_SUB_PAGES: ReadonlyArray<{ path: SettingsPath; label: SettingsLabel; group: SettingsGroupId }> = [
-  { path: 'settings/security', label: 'settingsSecurity', group: 'personal' },
   { path: 'settings', label: 'org', group: 'organization' },
   { path: 'settings/members', label: 'settingsMembers', group: 'organization' },
   { path: 'settings/apps', label: 'settingsApps', group: 'organization' },
   { path: 'settings/sales', label: 'settingsSales', group: 'organization' },
   { path: 'settings/accounting', label: 'settingsAccounting', group: 'organization' },
   { path: 'settings/connections', label: 'settingsConnections', group: 'organization' },
+  { path: 'settings/security', label: 'settingsSecurity', group: 'personal' },
   { path: 'settings/data', label: 'settingsData', group: 'organization' },
 ];
 
