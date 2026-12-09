@@ -730,6 +730,8 @@ DECLARE
   v_deposit jsonb;
   v_deposit_preview jsonb := NULL;
   v_dep_values jsonb := '{}'::jsonb;
+  v_installments jsonb := '[]'::jsonb;
+  v_installment_bank jsonb := NULL;
 BEGIN
   IF p_token_sha256 IS NULL OR p_token_sha256 !~ '^[0-9a-f]{64}$' THEN
     RETURN NULL;
@@ -796,6 +798,47 @@ BEGIN
   v_in_person := v_tok.in_person_host_user_id IS NOT NULL;
   v_otp_verified := ludy_sign.public_otp_verified_at_for_token(v_lookup.org_id, v_signer.id, v_tok.id) IS NOT NULL;
 
+  IF v_env.source_kind NOT IN ('hr_contract', 'meeting_minutes') THEN
+    SELECT COALESCE(
+      pg_catalog.jsonb_agg(
+        pg_catalog.jsonb_build_object(
+          'seq', i.seq,
+          'label', i.label,
+          'amount', pg_catalog.trunc(i.amount)::text,
+          'currency', i.currency,
+          'percent', CASE WHEN i.percent IS NOT NULL THEN pg_catalog.trim_scale(i.percent)::text ELSE NULL END,
+          'dueDate', CASE WHEN i.due_date IS NOT NULL THEN pg_catalog.to_char(i.due_date, 'YYYY-MM-DD') ELSE NULL END,
+          'dueTrigger', i.due_trigger,
+          'paymentCode', i.memo_token,
+          'status', i.status,
+          'paidAt', CASE WHEN i.paid_at IS NOT NULL
+            THEN pg_catalog.to_char(i.paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+            ELSE NULL END
+        )
+        ORDER BY i.seq ASC, i.id ASC
+      ),
+      '[]'::jsonb
+    )
+    INTO v_installments
+    FROM ludy_sign.envelope_installment i
+    WHERE i.org_id = v_lookup.org_id
+      AND i.envelope_id = v_env.id;
+
+    IF pg_catalog.jsonb_array_length(v_installments) > 0 THEN
+      SELECT pg_catalog.jsonb_build_object(
+        'bankCode', dp.bank_code,
+        'bankName', dp.bank_name,
+        'accountNumber', dp.account_number,
+        'accountHolder', dp.account_holder
+      )
+      INTO v_installment_bank
+      FROM ludy_sign.deposit_profile dp
+      WHERE dp.org_id = v_lookup.org_id
+        AND dp.is_default = true
+      LIMIT 1;
+    END IF;
+  END IF;
+
   -- Direct-link .docx merge handshake before document inspection passes.
   IF v_env.direct_link_id IS NOT NULL
      AND v_env.status = 'draft'
@@ -846,7 +889,7 @@ BEGIN
      AND v_env.status IN ('sent', 'in_progress', 'completed')
      AND v_env.source_kind NOT IN ('hr_contract', 'meeting_minutes') THEN
     v_deposit := ludy_sign.deposit_public_summary_json(v_lookup.org_id, v_env.id);
-    IF v_deposit IS NULL THEN
+    IF v_deposit IS NULL AND pg_catalog.jsonb_array_length(v_installments) = 0 THEN
       RETURN NULL;
     END IF;
     IF v_signer.passcode_hash IS NOT NULL AND v_signer.passcode_verified_at IS NULL THEN
@@ -875,7 +918,9 @@ BEGIN
       'title', v_env.title,
       'status', v_env.status,
       'signerRole', CASE WHEN v_signer.signer_role = 'approver' THEN 'approver' ELSE 'signer' END,
-      'deposit', v_deposit
+      'deposit', v_deposit,
+      'installments', v_installments,
+      'installmentBank', v_installment_bank
     );
   END IF;
 
@@ -1139,6 +1184,8 @@ BEGIN
     'depositPreview', v_deposit_preview,
     'commentsEnabled', v_comments_enabled,
     'comments', v_comments,
+    'installments', v_installments,
+    'installmentBank', v_installment_bank,
     'sharedSummary', CASE
       WHEN v_env.share_summary_with_signers AND v_env.shared_summary_json IS NOT NULL THEN v_env.shared_summary_json
       ELSE NULL
