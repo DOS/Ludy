@@ -224,7 +224,7 @@ suite('eSign Slice 29 archive externally signed paper PDFs on PostgreSQL 17 (#78
         },
         { actor: asUser(viewerA), orgId: orgA },
       ),
-    ).rejects.toThrow(/FORBIDDEN|role|permission/i);
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
     // owner archives external PDF with folder + signedAt + notes
     const archived = await runtime.execute<SignEnvelopeArchiveExternalResult>(
