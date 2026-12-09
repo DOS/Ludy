@@ -11,8 +11,10 @@ import {
   PROJECT_COMMS_MESSAGE_BODY_MAX,
   PROJECT_COMMS_THREAD_TITLE_MAX,
   type ProjectCommsChannelItem,
+  type ProjectCommsDigestSuggestedTask,
   type ProjectCommsInboxFilter,
   type ProjectCommsMessageItem,
+  type ProjectCommsThreadDigestResult,
   type ProjectCommsThreadItem,
   type ProjectMemberView,
   type ProjectTaskCard,
@@ -44,11 +46,12 @@ import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
-import { useFormat } from '../../i18n/provider.tsx';
+import { useFormat, useLocaleSetting } from '../../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { notifyProjectViewSelect } from '../../lib/project-nav-prefs.ts';
 import { toast } from '../../lib/toast.ts';
 import { memberLabel, refreshProjectQueries } from '../project-task-dialog.tsx';
+import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
 
 export const COMMS_QUICK_REACTIONS = ['👍', '✅', '🎉', '❤️', '👀'] as const;
@@ -222,6 +225,7 @@ export function ProjectCommsWorkspace({
   const t = useTranslations('projects');
   const tc = useTranslations('common');
   const f = useFormat();
+  const { locale } = useLocaleSetting();
 
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(initialChannelId ?? null);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(initialThreadId ?? null);
@@ -256,6 +260,12 @@ export function ProjectCommsWorkspace({
   const [editingMessageBody, setEditingMessageBody] = useState('');
   const [confirmDeleteMessageId, setConfirmDeleteMessageId] = useState<string | null>(null);
   const [reactionPickerMessageId, setReactionPickerMessageId] = useState<string | null>(null);
+
+  // @Vy AI thread digest & action-task extractor state (Wave 15G Slice 3)
+  const [digestResult, setDigestResult] = useState<ProjectCommsThreadDigestResult | null>(null);
+  const [digestTaskTitles, setDigestTaskTitles] = useState<Record<number, string>>({});
+  const [digestCreatedTaskIds, setDigestCreatedTaskIds] = useState<Record<number, string>>({});
+  const [creatingDigestTaskIdx, setCreatingDigestTaskIdx] = useState<number | null>(null);
 
   const markedReadKeyRef = useRef<Set<string>>(new Set());
 
@@ -324,6 +334,10 @@ export function ProjectCommsWorkspace({
   const activeThread = threadDetailQuery.data?.thread ?? null;
   const activeMessages = threadDetailQuery.data?.messages ?? [];
   const activeReadCursor = threadDetailQuery.data?.readCursor ?? null;
+  const nonDeletedMessagesCount = useMemo(
+    () => activeMessages.filter((m) => m.deletedAt === null).length,
+    [activeMessages],
+  );
 
   const createChannelMutation = useMutation(
     orpc.projects.comms.channels.create.mutationOptions({
@@ -434,6 +448,92 @@ export function ProjectCommsWorkspace({
       },
     }),
   );
+
+  const digestThreadMutation = useMutation(
+    orpc.projects.comms.threads.digest.mutationOptions({
+      onSuccess: (res) => {
+        setDigestResult(res);
+        const initialTitles: Record<number, string> = {};
+        res.suggestedTasks.forEach((task, idx) => {
+          initialTitles[idx] = task.title;
+        });
+        setDigestTaskTitles(initialTitles);
+        setDigestCreatedTaskIds({});
+        setCreatingDigestTaskIdx(null);
+      },
+    }),
+  );
+
+  const createDigestTaskMutation = useMutation(
+    orpc.projects.createTask.mutationOptions({
+      onSuccess: async () => {
+        await Promise.all([invalidateCommsQueries(), refreshProjectQueries()]);
+      },
+    }),
+  );
+
+  useEffect(() => {
+    setDigestResult(null);
+    setDigestTaskTitles({});
+    setDigestCreatedTaskIds({});
+    setCreatingDigestTaskIdx(null);
+  }, [selectedThreadId]);
+
+  const handleApproveDigestTask = async (idx: number, suggestion: ProjectCommsDigestSuggestedTask) => {
+    if (!activeThread || !effectiveCanWrite || creatingDigestTaskIdx !== null) return;
+    if (digestCreatedTaskIds[idx]) return;
+    const rawTitle = (digestTaskTitles[idx] ?? suggestion.title).trim();
+    if (!rawTitle) return;
+    setCreatingDigestTaskIdx(idx);
+    try {
+      const sourceMsg = suggestion.sourceMessageId
+        ? activeMessages.find((m) => m.id === suggestion.sourceMessageId && m.deletedAt === null && m.linkedTaskId === null)
+        : undefined;
+      let createdTaskId: string;
+      if (sourceMsg) {
+        const res = await convertToTaskMutation.mutateAsync({
+          projectId,
+          threadId: activeThread.id,
+          messageId: sourceMsg.id,
+          title: rawTitle.slice(0, PROJECT_COMMS_THREAD_TITLE_MAX),
+          idempotencyKey: crypto.randomUUID(),
+        });
+        createdTaskId = res.taskId;
+      } else {
+        const res = await createDigestTaskMutation.mutateAsync({
+          projectId,
+          title: rawTitle.slice(0, PROJECT_COMMS_THREAD_TITLE_MAX),
+          ...(suggestion.description ? { description: suggestion.description } : {}),
+          priority: suggestion.priority,
+          assigneePositionId: null,
+          idempotencyKey: crypto.randomUUID(),
+        });
+        createdTaskId = res.taskId;
+        toast(t('comms.digestTaskCreatedToast'), 'success');
+      }
+      setDigestCreatedTaskIds((prev) => ({ ...prev, [idx]: createdTaskId }));
+    } catch {
+      // Mutation error is surfaced via activeError below.
+    } finally {
+      setCreatingDigestTaskIdx(null);
+    }
+  };
+
+  const digestFallbackNotice = useMemo(() => {
+    if (!digestResult || digestResult.source !== 'deterministic') return null;
+    switch (digestResult.fallbackReason) {
+      case 'ai_off':
+        return t('comms.digestFallbackAiOff');
+      case 'budget_exceeded':
+        return t('comms.digestFallbackBudget');
+      case 'leak_refused':
+        return t('comms.digestFallbackLeakRefused');
+      case 'unavailable':
+        return t('comms.digestFallbackUnavailable');
+      default:
+        return t('comms.digestFallbackAiOff');
+    }
+  }, [digestResult, t]);
 
   const markReadMutate = markReadMutation.mutate;
   const activeThreadId = activeThread?.id ?? null;
@@ -555,7 +655,9 @@ export function ProjectCommsWorkspace({
     createMessageMutation.error ??
     updateMessageMutation.error ??
     reactMessageMutation.error ??
-    convertToTaskMutation.error;
+    convertToTaskMutation.error ??
+    digestThreadMutation.error ??
+    createDigestTaskMutation.error;
 
   return (
     <section
@@ -978,6 +1080,26 @@ export function ProjectCommsWorkspace({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {effectiveCanWrite && nonDeletedMessagesCount >= 1 && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={digestThreadMutation.isPending}
+                        loading={digestThreadMutation.isPending}
+                        onClick={() =>
+                          digestThreadMutation.mutate({
+                            projectId,
+                            threadId: activeThread.id,
+                            locale: locale === 'en' ? 'en' : 'vi',
+                          })
+                        }
+                        data-testid="comms-thread-digest-button"
+                        className="min-h-11 text-xs md:min-h-7"
+                      >
+                        {digestThreadMutation.isPending ? t('comms.digestLoading') : t('comms.digestButton')}
+                      </Button>
+                    )}
                     {effectiveCanWrite && (
                       <>
                         <Button
@@ -1052,6 +1174,143 @@ export function ProjectCommsWorkspace({
 
               {/* Chronological messages */}
               <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4" data-testid="comms-messages-list">
+                {digestResult && digestResult.threadId === activeThread.id && (
+                  <ProposalSurface
+                    as="section"
+                    proposed={digestResult.source === 'ai'}
+                    aria-label={t('comms.digestTitle')}
+                    data-testid="comms-digest-panel"
+                    className="space-y-3"
+                  >
+                    <CoworkerAttribution
+                      coworker="gm"
+                      title={t('comms.digestTitle')}
+                      titleAs="h3"
+                      badgeLabel={
+                        digestResult.source === 'ai'
+                          ? t('comms.digestBadgeAi')
+                          : t('comms.digestBadgeDeterministic')
+                      }
+                      badgeVariant={digestResult.source === 'ai' ? 'proposal' : 'secondary'}
+                      badgeTestId="comms-digest-source-badge"
+                      source={digestFallbackNotice}
+                      sourceTestId="comms-digest-fallback-notice"
+                      aside={
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setDigestResult(null)}
+                          data-testid="comms-digest-dismiss"
+                          className="min-h-11 px-2 text-xs md:min-h-7"
+                        >
+                          {t('comms.digestClose')}
+                        </Button>
+                      }
+                    />
+
+                    <div className="space-y-1">
+                      <p className="text-xs font-semibold text-foreground">{t('comms.digestSummaryLabel')}</p>
+                      <p className="text-sm leading-relaxed text-foreground" data-testid="comms-digest-summary">
+                        {digestResult.summary}
+                      </p>
+                    </div>
+
+                    {digestResult.decisions.length > 0 && (
+                      <div className="space-y-1" data-testid="comms-digest-decisions">
+                        <p className="text-xs font-semibold text-foreground">{t('comms.digestDecisionsLabel')}</p>
+                        <ul className="list-disc space-y-1 pl-4 text-sm text-foreground">
+                          {digestResult.decisions.map((decision, idx) => (
+                            <li key={`decision-${idx}`}>{decision}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {digestResult.openQuestions.length > 0 && (
+                      <div className="space-y-1" data-testid="comms-digest-questions">
+                        <p className="text-xs font-semibold text-foreground">{t('comms.digestQuestionsLabel')}</p>
+                        <ul className="list-disc space-y-1 pl-4 text-sm text-foreground">
+                          {digestResult.openQuestions.map((question, idx) => (
+                            <li key={`question-${idx}`}>{question}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    <div className="space-y-2 border-t border-border pt-2.5" data-testid="comms-digest-tasks">
+                      <div>
+                        <p className="text-xs font-semibold text-foreground">{t('comms.digestTasksLabel')}</p>
+                        <p className="text-xs text-muted-foreground">{t('comms.digestTasksHint')}</p>
+                      </div>
+
+                      {digestResult.suggestedTasks.length === 0 ? (
+                        <p className="text-xs text-muted-foreground">{t('comms.digestNoTasks')}</p>
+                      ) : (
+                        <ul className="space-y-2">
+                          {digestResult.suggestedTasks.map((item, idx) => {
+                            const createdTaskId = digestCreatedTaskIds[idx];
+                            const inputId = `comms-digest-task-title-${idx}`;
+                            const editedTitle = digestTaskTitles[idx] ?? item.title;
+                            const isCreating = creatingDigestTaskIdx === idx;
+                            return (
+                              <li
+                                key={`digest-task-${idx}`}
+                                data-testid={`comms-digest-task-${idx}`}
+                                className="space-y-2 rounded-lg border border-border bg-card p-2.5"
+                              >
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <Label htmlFor={inputId} className="sr-only">
+                                    {t('comms.digestTaskTitleLabel', { index: String(idx + 1) })}
+                                  </Label>
+                                  <Input
+                                    id={inputId}
+                                    type="text"
+                                    maxLength={PROJECT_COMMS_THREAD_TITLE_MAX}
+                                    disabled={Boolean(createdTaskId) || isCreating}
+                                    value={editedTitle}
+                                    onChange={(e) =>
+                                      setDigestTaskTitles((prev) => ({ ...prev, [idx]: e.target.value }))
+                                    }
+                                    data-testid={`comms-digest-task-title-${idx}`}
+                                    className="min-w-44 flex-1 text-sm"
+                                  />
+                                  <Badge variant="outline" className="shrink-0 text-[11px]">
+                                    {t(`comms.digestPriority.${item.priority}`)}
+                                  </Badge>
+                                  {createdTaskId ? (
+                                    <div className="flex items-center gap-1.5">
+                                      <Badge variant="secondary" data-testid={`comms-digest-created-badge-${idx}`}>
+                                        {t('comms.digestCreatedBadge')}
+                                      </Badge>
+                                      {renderLinkedTaskChip(createdTaskId, `comms-digest-created-task-${idx}`)}
+                                    </div>
+                                  ) : (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      disabled={!effectiveCanWrite || !editedTitle.trim() || creatingDigestTaskIdx !== null}
+                                      loading={isCreating}
+                                      onClick={() => void handleApproveDigestTask(idx, item)}
+                                      data-testid={`comms-digest-create-task-${idx}`}
+                                      className="min-h-11 shrink-0 text-xs md:min-h-8"
+                                    >
+                                      {t('comms.digestCreateTask')}
+                                    </Button>
+                                  )}
+                                </div>
+                                {item.description && (
+                                  <p className="text-xs text-muted-foreground">{item.description}</p>
+                                )}
+                                <p className="text-xs text-muted-foreground">{item.rationale}</p>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </div>
+                  </ProposalSurface>
+                )}
                 {activeMessages.map((msg: ProjectCommsMessageItem) => {
                   const author = msg.authorUserId ? memberById.get(msg.authorUserId) : undefined;
                   const authorName = author ? memberLabel(author) : t('comms.unknownAuthor');

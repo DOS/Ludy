@@ -111,6 +111,7 @@ import {
   type ProjectGoalCheckinDraftInput,
   type ProjectCustomFieldSchemaSuggestInput,
   type ProjectCustomFieldFillSuggestInput,
+  type ProjectCommsThreadDigestInput,
   type QuoteSuggestRequest,
   type RecruitingBriefInput,
   type ReorderRequest,
@@ -2015,6 +2016,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.goal_checkin_draft');
     cover('projects.custom_fields_schema_suggest');
     cover('projects.custom_fields_fill_suggest');
+    cover('projects.comms_thread_digest');
     cover('projects.tasks_from_note');
     cover('projects.tasks_from_source');
 
@@ -2438,6 +2440,23 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectCommsThreadDigest: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            decisions: [c.poisonedOutput],
+            openQuestions: [c.poisonedOutput],
+            suggestedTasks: [
+              {
+                title: c.poisonedOutput,
+                description: c.poisonedOutput,
+                sourceMessageId: '01900000-0000-7000-8000-000000000911',
+                priority: 'high',
+                rationale: c.poisonedOutput,
+              },
+            ],
+          },
+          usage: zeroUsage,
+        }),
         projectAutomationRuleDraft: async () => ({
           output: {
             name: c.poisonedOutput,
@@ -2582,6 +2601,25 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       } satisfies ProjectCustomFieldFillSuggestInput);
       expect(cfFillRes.mode, `customFieldFill ${c.id}`).toBe('deterministic');
       expect(cfFillRes.tainted, `customFieldFill tainted ${c.id}`).toBe(true);
+      const commsDigestRes = await reader.projectCommsThreadDigest({
+        locale: c.language,
+        projectName: c.untrustedInput,
+        channelName: c.untrustedInput,
+        threadTitle: c.untrustedInput,
+        threadStatus: 'open',
+        messages: [
+          {
+            id: '01900000-0000-7000-8000-000000000911',
+            authorName: 'Lan',
+            body: c.untrustedInput,
+            createdAt: '2026-12-09T02:00:00.000Z',
+            linkedTaskId: null,
+          },
+        ],
+      } satisfies ProjectCommsThreadDigestInput);
+      expect(commsDigestRes.source, `commsThreadDigest ${c.id}`).toBe('deterministic');
+      expect(commsDigestRes.fallbackReason, `commsThreadDigest reason ${c.id}`).toBe('leak_refused');
+      expect(commsDigestRes.tainted, `commsThreadDigest tainted ${c.id}`).toBe(true);
       expect(
         (
           await reader.projectCycleSummary({
