@@ -2,16 +2,16 @@
 // Calm dialog for archiving externally signed paper PDFs into Contract Vault (Slice 29, #7833).
 import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
+import { useTranslations } from 'use-intl';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
 import type { SignFolderSummary } from '@ludy/kernel-contract';
 import { FormDialog } from '../form-dialog.tsx';
-import { ErrorText } from '../error-text.tsx';
-import { useT } from '../../i18n/index.ts';
+import { ErrorText } from '../ui.tsx';
+import { errorMessage } from '../../lib/api.ts';
 import { signApi, uploadSignPdf } from '../../lib/sign-api.ts';
-import { errorMessage } from '../../lib/error-message.ts';
 
 function stripPdfExtension(filename: string): string {
   return filename.replace(/\.pdf$/i, '').trim();
@@ -34,7 +34,7 @@ export function ArchiveExternalDialog({
   onClose,
   onArchived,
 }: ArchiveExternalDialogProps) {
-  const t = useT('sign');
+  const t = useTranslations('sign');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [title, setTitle] = useState('');
   const [signedDate, setSignedDate] = useState('');
@@ -124,7 +124,7 @@ export function ArchiveExternalDialog({
       onClose={onClose}
       onSubmit={handleSubmit}
     >
-      {formError ? <ErrorText data-testid="sign-archive-external-error">{formError}</ErrorText> : null}
+      {formError ? <ErrorText id="sign-archive-external-error">{formError}</ErrorText> : null}
 
       <div className="space-y-1.5">
         <Label htmlFor="sign-archive-external-pdf">{t('externalArchive.pdfLabel')}</Label>
