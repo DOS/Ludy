@@ -23,7 +23,9 @@ import {
   SIGN_APPROVAL_MODES,
   SIGN_WEBHOOK_EVENT_TYPES,
   sanitizeSignPublicBranding,
+  zSignPricingTableConfig,
   type contract,
+  type SignPricingTableConfig,
   type SignApiKeyRecord,
   type SignApiKeyScope,
   type SignAiSuggestLogicResult,
@@ -423,7 +425,7 @@ export interface SignFieldRecord {
   required: boolean;
   proposedByAi: boolean;
   fontSizePt: number | null;
-  options?: string[] | null | undefined;
+  options?: string[] | SignPricingTableConfig | null | undefined;
   condition?: SignFieldCondition | null | undefined;
   formula?: SignFieldFormula | null | undefined;
   valueText: string | null;
@@ -600,7 +602,7 @@ export interface PublicSignField {
   required: boolean;
   fontSizePt?: number | null | undefined;
   valueText?: string | null | undefined;
-  options?: readonly string[] | null | undefined;
+  options?: readonly string[] | SignPricingTableConfig | null | undefined;
   condition?: SignFieldCondition | null | undefined;
   formula?: SignFieldFormula | null | undefined;
   attachment?: PublicSignFieldAttachment | null | undefined;
@@ -630,6 +632,11 @@ export type PublicSignViewState =
       inPerson?: boolean;
       fields: readonly PublicSignField[];
       dependencyValues?: Readonly<Record<string, SignDependencyFieldValue>> | undefined;
+      depositPreview?: {
+        amountMode: 'formula';
+        formulaFieldKey: string;
+        depositPercent: number;
+      } | null | undefined;
       sharedSummary?: SignSharedSummary | null;
       commentsEnabled?: boolean;
       comments?: readonly SignPublicCommentItem[];
@@ -1193,7 +1200,7 @@ export const signApi = {
       required: boolean;
       proposedByAi: boolean;
       fontSizePt?: number;
-      options?: string[] | null;
+      options?: string[] | SignPricingTableConfig | null;
       condition?: SignFieldCondition | null;
       formula?: SignFieldFormula | null;
     }>,
@@ -1348,7 +1355,7 @@ export const signApi = {
       label?: string | null;
       required: boolean;
       fontSizePt?: number | null;
-      options?: string[] | null;
+      options?: string[] | SignPricingTableConfig | null;
       condition?: SignFieldCondition | null;
       formula?: SignFieldFormula | null;
     }>,
@@ -2141,7 +2148,7 @@ export interface SignTemplateFieldRecord {
   label: string | null;
   required: boolean;
   fontSizePt: number | null;
-  options?: string[] | null | undefined;
+  options?: string[] | SignPricingTableConfig | null | undefined;
   condition?: SignFieldCondition | null | undefined;
   formula?: SignFieldFormula | null | undefined;
 }
@@ -2309,7 +2316,9 @@ function normalizePublicField(raw: Record<string, unknown>): PublicSignField {
     valueText: typeof raw.valueText === 'string' ? raw.valueText : null,
     options: Array.isArray(raw.options)
       ? raw.options.filter((opt): opt is string => typeof opt === 'string')
-      : null,
+      : raw.fieldType === 'pricing_table' && raw.options && typeof raw.options === 'object'
+        ? (zSignPricingTableConfig.safeParse(raw.options).data ?? null)
+        : null,
     condition:
       raw.condition && typeof raw.condition === 'object' ? (raw.condition as SignFieldCondition) : null,
     formula:
@@ -2428,6 +2437,19 @@ export const publicSignApi = {
         fields: rawFields.map(normalizePublicField),
         ...(raw.dependencyValues && typeof raw.dependencyValues === 'object'
           ? { dependencyValues: raw.dependencyValues as Record<string, SignDependencyFieldValue> }
+          : {}),
+        ...(raw.depositPreview &&
+        typeof raw.depositPreview === 'object' &&
+        (raw.depositPreview as Record<string, unknown>).amountMode === 'formula' &&
+        typeof (raw.depositPreview as Record<string, unknown>).formulaFieldKey === 'string' &&
+        typeof (raw.depositPreview as Record<string, unknown>).depositPercent === 'number'
+          ? {
+              depositPreview: {
+                amountMode: 'formula' as const,
+                formulaFieldKey: (raw.depositPreview as Record<string, unknown>).formulaFieldKey as string,
+                depositPercent: (raw.depositPreview as Record<string, unknown>).depositPercent as number,
+              },
+            }
           : {}),
         ...(sharedSummary ? { sharedSummary } : {}),
         ...(typeof raw.commentsEnabled === 'boolean' ? { commentsEnabled: raw.commentsEnabled } : {}),
