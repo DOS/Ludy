@@ -88,6 +88,7 @@ export * from './payslip-email.ts';
 export * from './payslip-email-mail.ts';
 export * from './payroll-run.ts';
 export * from './payroll-vietqr.ts';
+export { contractorVietQrGet } from './contractor-vietqr.ts';
 export * from './payroll-preview.ts';
 export {
   evaluateExpenseDuplicates,
