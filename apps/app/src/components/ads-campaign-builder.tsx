@@ -671,7 +671,15 @@ function LaunchObjectsList({ launch, title, root }: { launch: AdsLaunchView; tit
             <div>
               {launchObjectLevelText(o.level, root)}: <span className="font-medium text-foreground">{o.name}</span>
               {/* The platform's own id is for support and for finding the object in its manager: behind a disclosure, not in the line (AD-11, #3659). */}
-              <DisclosureCard className="mt-1" title={t('campaigns.launchObjectDetails')} aria-label={t('campaigns.launchObjectDetailsOf', { name: o.name })}>
+              <DisclosureCard
+                className="mt-1"
+                title={
+                  <>
+                    <span aria-hidden="true">{t('campaigns.launchObjectDetails')}</span>
+                    <span className="sr-only">{t('campaigns.launchObjectDetailsOf', { name: o.name })}</span>
+                  </>
+                }
+              >
                 <span className="block font-mono">{t('campaigns.launchObjectId', { id: o.externalId })}</span>
               </DisclosureCard>
             </div>

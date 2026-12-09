@@ -87,7 +87,7 @@ export function TeamReport() {
               <TableBody>
                 {data.members.map((m) => (
                   <TableRow key={m.userId}>
-                    <TableHead scope="row" className="text-left font-normal">
+                    <TableHead scope="row" className="text-left text-sm font-normal">
                       {m.left ? (
                         <span className="flex flex-wrap items-center gap-2">
                           <span className="text-muted-foreground">{t('leftName', { id: m.userId.slice(0, 8) })}</span>

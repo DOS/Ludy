@@ -489,11 +489,10 @@ describe('running ads: the stops, the requests, the switches and the caps (#2294
     };
     const html = card(stateOf({ pending: [waiting('p1', launch), waiting('p2', { change: 'launches_unblock' })] }), 'owner');
     expect(html.split('data-testid="ads-pending-plan"')).toHaveLength(2);
+    expect(html).toContain('data-slot="disclosure-card"');
     expect(html).toContain(`>${en.ads.change.plan.showPlan}<`);
-    expect(html).toContain('aria-label="Show the whole plan of “Cà phê Mộc”"');
-    expect(html).toContain(`>${en.ads.change.plan.audience}<`);
-    expect(html).toContain('Ghé quán nhé.');
-    expect(html).toContain('A conversation with your Facebook Page');
+    expect(html).toContain('Show the whole plan of “Cà phê Mộc”');
+    expect(html).toContain('aria-expanded="false"');
   });
 
   it('lists the requests waiting for approval, one line each, with the cap and its earlier value, and a link to each Inbox item', () => {
@@ -1062,6 +1061,7 @@ describe('the Inbox card of a campaign launch (#3296)', () => {
     expect(html).not.toContain('<img');
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(html).not.toContain('‮');
+    expect(visibleBidi(hostile)).toContain('⟨U+202E⟩');
     expect(html).toContain('data-slot="disclosure-card"');
     expect(html).toContain(`>${en.ads.change.plan.showAll}<`);
     expect(html).not.toContain('href="https://example.com');

@@ -153,7 +153,7 @@ export function SocialMetrics({ slug, names, labelId, action }: { slug: string; 
                     .join(' · ');
                   return (
                     <TableRow key={item.kind === 'ludy' ? item.row.variantId : `outside-${item.row.id}`}>
-                      <TableCell className="max-w-md">
+                      <TableCell className="max-w-md whitespace-normal">
                         {item.kind === 'ludy' ? (
                           <>
                             <Link to="/o/$slug/social/$id" params={{ slug, id: item.row.postId }} className="line-clamp-1 text-foreground hover:underline">

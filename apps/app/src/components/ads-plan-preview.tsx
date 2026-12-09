@@ -45,7 +45,15 @@ function Clamped({ text, label, className }: { text: ClampedText; label: string;
         {text.shown}
       </p>
       {text.full !== null && (
-        <DisclosureCard title={t('showAll')} aria-label={`${t('showAll')}: ${label}`} className="mt-1">
+        <DisclosureCard
+          title={
+            <>
+              <span aria-hidden="true">{t('showAll')}</span>
+              <span className="sr-only">{`${t('showAll')}: ${label}`}</span>
+            </>
+          }
+          className="mt-1"
+        >
           <p className="whitespace-pre-line break-words" dir="auto">
             {text.full}
           </p>

@@ -251,8 +251,16 @@ function PendingRow({ p, slug }: { p: AdsWriteState['pending'][number]; slug: st
         <DisclosureCard
           className="mt-2"
           data-testid="ads-pending-plan"
-          title={root('ads.change.plan.showPlan')}
-          aria-label={p.change.change === 'campaign_launch' ? root('ads.change.plan.showPlanOf', { name: visibleBidi(p.change.plan.name) }) : undefined}
+          title={
+            p.change.change === 'campaign_launch' ? (
+              <>
+                <span aria-hidden="true">{root('ads.change.plan.showPlan')}</span>
+                <span className="sr-only">{root('ads.change.plan.showPlanOf', { name: visibleBidi(p.change.plan.name) })}</span>
+              </>
+            ) : (
+              root('ads.change.plan.showPlan')
+            )
+          }
         >
           <AdsPlanPreview plan={plan} nested />
         </DisclosureCard>
