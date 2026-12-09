@@ -160,7 +160,7 @@ async function evaluateRemindersPlan(
       .selectFrom('ludy_hr.member_chat_link')
       .select(['id', 'user_id', 'channel_id', 'consent_given_at', 'revoked_at', 'created_at'])
       .where('org_id', '=', orgId)
-      .where('kind', '=', 'telegram')
+      .where('kind', 'in', ['telegram', 'zalo_oa'])
       .where('revoked_at', 'is', null)
       .orderBy('created_at', 'desc')
       .orderBy('id', 'desc')
@@ -194,16 +194,18 @@ async function evaluateRemindersPlan(
     const saverRole = roleByUserId.get(c.saved_by);
     return saverRole === 'owner' || saverRole === 'admin';
   });
-  const standingTelegramIds = new Set(
-    standingChannels.filter((c) => c.kind === 'telegram').map((c) => c.id),
+  const standingPersonalIds = new Set(
+    standingChannels.filter((c) => c.kind === 'telegram' || c.kind === 'zalo_oa').map((c) => c.id),
   );
   const orgDigestChannel =
-    standingChannels.find((c) => c.kind === 'slack') ?? standingChannels[0] ?? null;
+    standingChannels.find((c) => c.kind === 'slack') ??
+    standingChannels.find((c) => c.kind === 'telegram') ??
+    null;
 
   const personalTelegramByUser = new Map<string, string>();
   for (const link of linkRows) {
     if (!link.consent_given_at || link.revoked_at !== null) continue;
-    if (!standingTelegramIds.has(link.channel_id)) continue;
+    if (!standingPersonalIds.has(link.channel_id)) continue;
     if (!personalTelegramByUser.has(link.user_id)) {
       personalTelegramByUser.set(link.user_id, link.channel_id);
     }

@@ -1793,7 +1793,7 @@ export type HrBhxhC12ReconcileTable = Refine<
   },
   'legal_entity_id'
 >;
-export const HR_CHAT_CHANNEL_KINDS = ['telegram', 'slack'] as const;
+export const HR_CHAT_CHANNEL_KINDS = ['telegram', 'slack', 'zalo_oa'] as const;
 export type HrChatChannelKind = (typeof HR_CHAT_CHANNEL_KINDS)[number];
 export type HrChatChannelTable = Refine<
   G.HrChatChannelTable,
@@ -1805,7 +1805,7 @@ export type HrChatDeliveryTable = Refine<
   G.HrChatDeliveryTable,
   { status: Generated<HrChatDeliveryStatus> }
 >;
-export const HR_MEMBER_CHAT_LINK_KINDS = ['telegram'] as const;
+export const HR_MEMBER_CHAT_LINK_KINDS = ['telegram', 'zalo_oa'] as const;
 export type HrMemberChatLinkKind = (typeof HR_MEMBER_CHAT_LINK_KINDS)[number];
 export type HrMemberChatLinkTable = Refine<
   G.HrMemberChatLinkTable,

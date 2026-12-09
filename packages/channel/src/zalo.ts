@@ -45,20 +45,24 @@ const ZNS_PHONE_ERRORS = new Set([-105, -109]);
 const ZNS_RATE_ERRORS = new Set([-32, -119, -132]);
 // Zalo's error codes for a token it no longer accepts; -220 is "access_token is expired or removed" in the OA error
 // table (developers.zalo.me, "Mã lỗi Official Account API").
-const TOKEN_ERRORS = new Set([-216, -220, -124, -118]);
+export const ZALO_TOKEN_ERRORS = new Set([-216, -220, -124, -118]);
+const TOKEN_ERRORS = ZALO_TOKEN_ERRORS;
 // The same table's rate limits, of the app or of the OA.
-const RATE_LIMITED = -32;
+export const ZALO_RATE_LIMITED = -32;
+const RATE_LIMITED = ZALO_RATE_LIMITED;
 // "Article is being processed": asked again later.
 const ARTICLE_PROCESSING = -214;
 // "<data_field> is invalid!" in the OA error table: for article/remove and article/getdetail, whose one parameter is the
 // article id, the sign of an id Zalo does not know.
-const INVALID_PARAM = -201;
+export const ZALO_INVALID_PARAM = -201;
+const INVALID_PARAM = ZALO_INVALID_PARAM;
 // Errors of the OA or the app themselves (the OA disabled or missing, the app inactive, removed or not granted the
 // API, the OA unverified or without the service package, the OA's type): the article's presence cannot be read
 // through them, so a takedown refused with one is never taken for an article already gone.
 // (-223 is read as a quota by the conversation replies [S] and as an access error by the publishing calls below: the live check of the
 // conversation core settles which it is, row 9 of docs/runbooks/zalo-conversations-live-check.md.)
-const ACCESS_ERRORS = new Set([-204, -205, -209, -212, -219, -221, -223, -224, -235]);
+export const ZALO_ACCESS_ERRORS = new Set([-204, -205, -209, -212, -219, -221, -223, -224, -235]);
+const ACCESS_ERRORS = ZALO_ACCESS_ERRORS;
 // An article id as Zalo gives it.
 const ARTICLE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 // How long an edit waits for Zalo to process the updated article; with the update and the last check (15 s each at
@@ -431,6 +435,61 @@ function articleOf(input: ArticleInput, images: readonly ArticleImage[], default
 
 // The most characters one customer care message holds [S]; the conversation core checks it before it asks.
 export const ZALO_REPLY_MAX = 2000;
+
+export interface ZaloOaCsTarget {
+  oaAccessToken: string;
+  recipientId: string;
+  oaId?: string;
+}
+
+// Sends one customer-care text message via Zalo OA v3.0 oa/message/cs through an allowlisted/guarded fetch.
+// Throws ZaloError when Zalo returns an HTTP error or negative JSON error code.
+export async function sendZaloOaCsText(
+  target: ZaloOaCsTarget,
+  text: string,
+  fetchImpl?: Fetch,
+): Promise<{ messageId: string | null }> {
+  const token = target.oaAccessToken.trim();
+  if (token.length < 10 || /\s/.test(token)) {
+    throw new ZaloError(400, ZALO_INVALID_PARAM, 'invalid Zalo OA access token');
+  }
+  const recipientId = target.recipientId.trim();
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(recipientId)) {
+    throw new ZaloError(400, ZALO_INVALID_PARAM, 'invalid Zalo recipient user_id');
+  }
+  if (text.length === 0 || text.length > ZALO_REPLY_MAX) {
+    throw new ZaloError(400, ZALO_INVALID_PARAM, 'Zalo OA message text is empty or too long');
+  }
+  const guarded = allowlistedFetch(ZALO_HOSTS, fetchImpl, 15_000);
+  const response = await guarded(`${API_V3}/oa/message/cs`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      access_token: token,
+      accept: 'application/json',
+    },
+    body: JSON.stringify({
+      recipient: { user_id: recipientId },
+      message: { text },
+    }),
+  });
+  const json = (await response.json().catch(() => null)) as {
+    error?: unknown;
+    message?: unknown;
+    data?: { message_id?: unknown } | null;
+  } | null;
+  const code = typeof json?.error === 'number' ? json.error : undefined;
+  if (!response.ok || !json || (code !== undefined && code !== 0)) {
+    throw new ZaloError(
+      response.status,
+      code,
+      typeof json?.message === 'string' ? json.message : `Zalo answered ${response.status}`,
+    );
+  }
+  const messageId =
+    typeof json.data?.message_id === 'string' && json.data.message_id ? json.data.message_id : null;
+  return { messageId };
+}
 
 // A reply to a customer who wrote to the OA, through the customer care message API (`oa/message/cs`, v3.0) [S]: the OA answers inside
 // 48 hours of the customer's last message, a window the core checks before it asks (CONVERSATION_PROVIDER_RULES), and Zalo's own

@@ -46,18 +46,19 @@ export function HrSelfChatLinkCard() {
         externalChatId: externalChatId.trim(),
         consentAccepted: true,
       }),
-    onSuccess: async () => {
+    onSuccess: async (saved) => {
       setExternalChatId('');
       setConsentAccepted(false);
-      setFeedback(t('savedNotice'));
+      setFeedback(saved.activeLink?.kind === 'zalo_oa' ? t('savedZaloNotice') : t('savedNotice'));
       await refresh();
     },
   });
 
   const revokeM = useMutation({
-    mutationFn: (id?: string) => client.hr.self.chatLink.revoke(id ? { channelId: id } : {}),
-    onSuccess: async () => {
-      setFeedback(t('revokedNotice'));
+    mutationFn: (vars: { channelId?: string; kind?: 'telegram' | 'zalo_oa' }) =>
+      client.hr.self.chatLink.revoke(vars.channelId ? { channelId: vars.channelId } : {}),
+    onSuccess: async (_data, vars) => {
+      setFeedback(vars.kind === 'zalo_oa' ? t('revokedZaloNotice') : t('revokedNotice'));
       await refresh();
     },
   });
@@ -81,6 +82,9 @@ export function HrSelfChatLinkCard() {
 
   const activeLink = state.activeLink;
   const activeError = saveM.error ?? revokeM.error;
+  const selectedChannel = state.channels.find((ch) => ch.id === channelId) ?? state.channels[0] ?? null;
+  const isZaloSelected = selectedChannel?.kind === 'zalo_oa';
+  const isZaloActive = activeLink?.kind === 'zalo_oa';
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -109,7 +113,9 @@ export function HrSelfChatLinkCard() {
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/70 p-3">
           <div className="space-y-0.5 text-sm">
             <p className="font-medium text-foreground">
-              {t('linkedSummary', { chatId: activeLink.externalChatId })}
+              {isZaloActive
+                ? t('linkedSummaryZalo', { chatId: String(activeLink.externalChatId) })
+                : t('linkedSummary', { chatId: String(activeLink.externalChatId) })}
             </p>
             <p className="text-xs text-muted-foreground">
               {t('consentedAt', { time: dateTime(activeLink.consentGivenAt) })}
@@ -123,10 +129,14 @@ export function HrSelfChatLinkCard() {
             disabled={revokeM.isPending}
             onClick={() => {
               setFeedback(null);
-              revokeM.mutate(activeLink.channelId);
+              revokeM.mutate({ channelId: activeLink.channelId, kind: activeLink.kind });
             }}
           >
-            {revokeM.isPending ? t('revokingBtn') : t('revokeBtn')}
+            {revokeM.isPending
+              ? t('revokingBtn')
+              : isZaloActive
+                ? t('revokeZaloBtn')
+                : t('revokeBtn')}
           </Button>
         </div>
       ) : state.channels.length === 0 ? (
@@ -144,24 +154,30 @@ export function HrSelfChatLinkCard() {
                 >
                   {state.channels.map((ch) => (
                     <NativeSelectOption key={ch.id} value={ch.id}>
-                      {ch.label}
+                      {`${ch.label} (${ch.kind === 'zalo_oa' ? t('channelKindZaloOa') : t('channelKindTelegram')})`}
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
               </div>
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="hr-self-telegram-id">{t('externalChatIdLabel')}</Label>
+              <Label htmlFor="hr-self-telegram-id">
+                {isZaloSelected ? t('externalChatIdZaloLabel') : t('externalChatIdLabel')}
+              </Label>
               <Input
                 id="hr-self-telegram-id"
                 className={PHONE_INPUT_TARGET}
                 value={externalChatId}
-                placeholder={t('externalChatIdPlaceholder')}
+                placeholder={isZaloSelected ? t('externalChatIdZaloPlaceholder') : t('externalChatIdPlaceholder')}
                 onChange={(e) => setExternalChatId(e.target.value)}
                 required
               />
             </div>
           </div>
+
+          {isZaloSelected && (
+            <p className="text-xs text-muted-foreground">{t('zaloFollowerHint')}</p>
+          )}
 
           <label
             htmlFor="hr-self-chat-consent"
@@ -175,7 +191,7 @@ export function HrSelfChatLinkCard() {
               onChange={(e) => setConsentAccepted(e.target.checked)}
               required
             />
-            <span>{t('consentLabel')}</span>
+            <span>{isZaloSelected ? t('consentZaloLabel') : t('consentLabel')}</span>
           </label>
 
           <div className="flex justify-end">
@@ -184,7 +200,11 @@ export function HrSelfChatLinkCard() {
               className={PHONE_TARGET}
               disabled={!consentAccepted || !channelId || saveM.isPending}
             >
-              {saveM.isPending ? t('savingBtn') : t('saveBtn')}
+              {saveM.isPending
+                ? t('savingBtn')
+                : isZaloSelected
+                  ? t('saveZaloBtn')
+                  : t('saveBtn')}
             </Button>
           </div>
         </form>

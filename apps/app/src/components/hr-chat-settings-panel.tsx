@@ -41,6 +41,8 @@ export function HrChatSettingsPanel({
   const [botToken, setBotToken] = useState('');
   const [chatId, setChatId] = useState('');
   const [webhookUrl, setWebhookUrl] = useState('');
+  const [oaAccessToken, setOaAccessToken] = useState('');
+  const [oaId, setOaId] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const channelsQ = useQuery({
@@ -70,10 +72,19 @@ export function HrChatSettingsPanel({
           chatId: chatId.trim(),
         });
       }
+      if (kind === 'slack') {
+        return client.hr.chat.save({
+          kind: 'slack',
+          label: label.trim(),
+          webhookUrl: webhookUrl.trim(),
+        });
+      }
+      const trimmedOaId = oaId.trim();
       return client.hr.chat.save({
-        kind: 'slack',
+        kind: 'zalo_oa',
         label: label.trim(),
-        webhookUrl: webhookUrl.trim(),
+        oaAccessToken: oaAccessToken.trim(),
+        ...(trimmedOaId ? { oaId: trimmedOaId } : {}),
       });
     },
     onSuccess: async () => {
@@ -81,6 +92,8 @@ export function HrChatSettingsPanel({
       setBotToken('');
       setChatId('');
       setWebhookUrl('');
+      setOaAccessToken('');
+      setOaId('');
       setFeedback(t('savedNotice'));
       await refresh();
     },
@@ -173,7 +186,11 @@ export function HrChatSettingsPanel({
                   <div className="space-y-0.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge variant="secondary">
-                        {ch.kind === 'telegram' ? t('kindTelegram') : t('kindSlack')}
+                        {ch.kind === 'telegram'
+                          ? t('kindTelegram')
+                          : ch.kind === 'slack'
+                            ? t('kindSlack')
+                            : t('kindZaloOa')}
                       </Badge>
                       <span className="text-sm font-medium text-foreground">{ch.label}</span>
                       <Badge variant={ch.enabled ? 'success' : 'outline'}>
@@ -293,6 +310,7 @@ export function HrChatSettingsPanel({
               >
                 <NativeSelectOption value="telegram">{t('kindTelegram')}</NativeSelectOption>
                 <NativeSelectOption value="slack">{t('kindSlack')}</NativeSelectOption>
+                <NativeSelectOption value="zalo_oa">{t('kindZaloOa')}</NativeSelectOption>
               </NativeSelect>
             </div>
           </div>
@@ -337,7 +355,7 @@ export function HrChatSettingsPanel({
               />
             </div>
           </div>
-        ) : (
+        ) : kind === 'slack' ? (
           <div className="space-y-1.5">
             <Label htmlFor="hr-chat-slack-url">{t('webhookUrlLabel')}</Label>
             <Input
@@ -350,6 +368,36 @@ export function HrChatSettingsPanel({
               onChange={(e) => setWebhookUrl(e.target.value)}
               required
             />
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="hr-chat-zalo-token">{t('oaAccessTokenLabel')}</Label>
+                <Input
+                  id="hr-chat-zalo-token"
+                  type="password"
+                  autoComplete="off"
+                  className={PHONE_INPUT_TARGET}
+                  value={oaAccessToken}
+                  placeholder={t('oaAccessTokenPlaceholder')}
+                  onChange={(e) => setOaAccessToken(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="hr-chat-zalo-oa-id">{t('oaIdLabel')}</Label>
+                <Input
+                  id="hr-chat-zalo-oa-id"
+                  className={PHONE_INPUT_TARGET}
+                  value={oaId}
+                  maxLength={64}
+                  placeholder={t('oaIdPlaceholder')}
+                  onChange={(e) => setOaId(e.target.value)}
+                />
+              </div>
+            </div>
+            <p className="text-xs text-muted-foreground">{t('zaloHelpHint')}</p>
           </div>
         )}
 
