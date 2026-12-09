@@ -108,6 +108,25 @@ describe('checkSentence', () => {
     expect(checkSentence(sentence('Liên hệ chị Hoa qua hoa@congty.example.', [1]), withContact)).not.toBeNull();
     expect(checkSentence(sentence('Số của chị Hoa là 0912 345 678.', [1]), withContact)).not.toBeNull();
   });
+
+  // #7692: the digit check cannot see a figure spelled out in words or a weekday or a relative day, so a wrong one used to pass beside a real citation chip.
+  it('needs a figure written in words and a weekday or relative date to be in a cited line, as the digits are (#7692)', () => {
+    const lines = [line('Giao hàng trong hai ngày, chiết khấu 5%'), line('Anh Nam gọi khách vào thứ Sáu tuần sau'), line('It takes twenty days')];
+    // A figure in words: the cited line's own is kept, another is dropped, and so is one that a line writes in digits only.
+    expect(checkSentence(sentence('Giao hàng trong hai ngày.', [1]), lines)).not.toBeNull();
+    expect(checkSentence(sentence('Giao hàng trong ba ngày.', [1]), lines)).toBeNull();
+    expect(checkSentence(sentence('Giao hàng trong hai ngày.', [2]), lines)).toBeNull();
+    expect(checkSentence(sentence('It takes twenty days.', [3]), lines)).not.toBeNull();
+    expect(checkSentence(sentence('It takes thirty days.', [3]), lines)).toBeNull();
+    // A weekday or a relative date: the same.
+    expect(checkSentence(sentence('Anh Nam gọi khách vào thứ Sáu.', [2]), lines)).not.toBeNull();
+    expect(checkSentence(sentence('Anh Nam gọi khách vào thứ Hai.', [2]), lines)).toBeNull();
+    expect(checkSentence(sentence('Anh Nam gọi khách vào tuần sau.', [2]), lines)).not.toBeNull();
+    expect(checkSentence(sentence('Anh Nam gọi khách vào ngày mai.', [2]), lines)).toBeNull();
+    // A line that is cited makes it right, an uncited one does not, and the question is no source.
+    expect(checkSentence(sentence('Giao hàng trong hai ngày, gọi khách vào thứ Sáu.', [1, 2]), lines)).not.toBeNull();
+    expect(checkSentence(sentence('Giao hàng trong hai ngày, gọi khách vào thứ Sáu.', [1]), lines, ['Anh Nam gọi khách vào thứ Sáu chứ?'])).toBeNull();
+  });
 });
 
 describe('hasBareLink', () => {
