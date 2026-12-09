@@ -10,6 +10,7 @@ import type { CalendarConnectionView, CalendarOAuthProvider } from '@ludy/kernel
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { FormDialog } from '../components/form-dialog.tsx';
@@ -21,14 +22,13 @@ import { client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/a
 import { adminConsentLink, oauthProviderOf, offersWriteBack, rememberAdminLink } from '../lib/calendar-oauth.ts';
 import { rememberOAuthAttempt } from '../lib/oauth.ts';
 
-// The longer words of an option, folded behind "Tìm hiểu thêm" (#3650): one short line shows, the permissions and what is kept are one click away.
+// The longer words of an option, tucked into InfoPopover (#3650, Wave 1C-finish): one short line shows, permissions and details stay one click away.
 function More({ children }: { children: React.ReactNode }) {
   const t = useTranslations('workingHours');
   return (
-    <details className="mt-0.5 text-xs text-muted-foreground">
-      <summary className="cursor-pointer text-link">{t('externalMore')}</summary>
-      <div className="mt-1 space-y-1">{children}</div>
-    </details>
+    <InfoPopover label={t('externalMore')} align="start">
+      <div className="space-y-1 text-xs">{children}</div>
+    </InfoPopover>
   );
 }
 
@@ -154,26 +154,26 @@ function ConnectionRow({
       {writeBackTodos.error && <ErrorText>{errorMessage(writeBackTodos.error)}</ErrorText>}
       {offerReadEvents &&
         (connection.canReadEvents ? (
-          <div className="mt-1">
-            <label className="flex items-start gap-2 text-xs text-muted-foreground">
+          <div className="mt-1 flex items-center gap-1">
+            <label className="flex items-start gap-2 text-xs text-muted-foreground max-md:min-h-11 max-md:items-center">
               <Checkbox checked={connection.readEvents} disabled={readEvents.isPending} onCheckedChange={(on) => readEvents.mutate({ connectionId: connection.id, enabled: on === true })} data-testid="calendar-read-events" />
               <span className="font-medium text-foreground">{t('externalReadEvents')}</span>
             </label>
-            <div className="ml-6">
-              <p className="text-xs text-muted-foreground">{microsoft ? t('externalReadEventsHintMicrosoft') : t('externalReadEventsHint')}</p>
+            <More>
+              <p>{microsoft ? t('externalReadEventsHintMicrosoft') : t('externalReadEventsHint')}</p>
+              <p>{microsoft ? t('externalReadEventsDetailMicrosoft') : t('externalReadEventsDetail')}</p>
+            </More>
+          </div>
+        ) : (
+          <div className="mt-1 space-y-1 text-xs text-muted-foreground">
+            <div className="flex items-center gap-1">
+              <p className="font-medium text-foreground">{t('externalReadEvents')}</p>
               <More>
+                <p>{microsoft ? t('externalReadEventsHintMicrosoft') : t('externalReadEventsHint')}</p>
                 <p>{microsoft ? t('externalReadEventsDetailMicrosoft') : t('externalReadEventsDetail')}</p>
               </More>
             </div>
-          </div>
-        ) : (
-          <div className="mt-1 text-xs text-muted-foreground">
-            <p className="font-medium text-foreground">{t('externalReadEvents')}</p>
-            <p>{microsoft ? t('externalReadEventsHintMicrosoft') : t('externalReadEventsHint')}</p>
-            <More>
-              <p>{microsoft ? t('externalReadEventsDetailMicrosoft') : t('externalReadEventsDetail')}</p>
-            </More>
-            <Button type="button" variant="outline" size="sm" className="mt-1 max-md:min-h-11" onClick={onAllowReadEvents} data-testid="calendar-allow-read-events">
+            <Button type="button" variant="outline" size="sm" className="max-md:min-h-11" onClick={onAllowReadEvents} data-testid="calendar-allow-read-events">
               {t('externalAllowReadEvents')}
             </Button>
           </div>
@@ -273,7 +273,7 @@ function AppleCalendarGuide({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-xs font-semibold text-foreground">{t('appleCalendarTitle')}</h3>
-        <Badge variant="outline" className="text-[11px]">
+        <Badge variant="outline" className="text-xs">
           {t('appleCalendarBadge')}
         </Badge>
       </div>

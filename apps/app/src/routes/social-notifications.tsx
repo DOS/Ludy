@@ -7,8 +7,9 @@ import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { cn } from '@ludy/ui/lib/utils';
-import { Empty, ErrorText, LoadError, PageHeader, Spinner } from '../components/ui.tsx';
+import { Empty, ErrorText, LoadError, PageCanvas, PageHeader, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { providerName } from '../lib/social.ts';
@@ -108,38 +109,31 @@ function Settings({ muted, mailOff }: { muted: readonly NotificationKind[]; mail
   const useful = NOTIFICATION_KINDS.filter((k) => USEFUL_KINDS.includes(k));
   const others = NOTIFICATION_KINDS.filter((k) => !USEFUL_KINDS.includes(k));
   return (
-    <Card className="block p-4">
-      <details className="group" data-testid="notification-settings">
-        <summary className="flex min-h-11 cursor-pointer flex-col justify-center select-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none">
-          <span className="text-sm font-medium text-foreground">{t('settings')}</span>
-          <span className="text-xs text-subtle-foreground">{t('settingsHint')}</span>
-        </summary>
-        <div className="mt-3 space-y-3">
-      <div className="grid gap-2 sm:grid-cols-2">{useful.map(kindBox)}</div>
-      <details>
-        <summary className="min-h-8 cursor-pointer text-xs font-medium text-muted-foreground select-none">{t('moreKinds')}</summary>
-        <div className="mt-2 grid gap-2 sm:grid-cols-2">{others.map(kindBox)}</div>
-      </details>
-      <label className="flex items-start gap-2 border-t pt-3 text-sm text-muted-foreground">
-        <Checkbox checked={mailOn} disabled={mail.isPending} onCheckedChange={(checked) => mail.mutate(checked === true)} />
-        <span>
-          <span className="block text-foreground">{t('mail')}</span>
-          <span className="block text-xs text-subtle-foreground">{t('mailHint')}</span>
-        </span>
-      </label>
-      {/* The weekly digest (#1104): a mail, so it needs the mail switch on too. */}
-      <label className="flex items-start gap-2 text-sm text-muted-foreground">
-        <Checkbox checked={mailOn && digestOn} disabled={mute.isPending || !mailOn} onCheckedChange={(checked) => mute.mutate({ kind: DIGEST_KIND, muted: checked !== true })} />
-        <span>
-          <span className="block text-foreground">{t('digest')}</span>
-          <span className="block text-xs text-subtle-foreground">{mailOn ? t('digestHint') : t('digestMailOff')}</span>
-        </span>
-      </label>
-      {(mute.error ?? mail.error) && <ErrorText>{errorMessage(mute.error ?? mail.error)}</ErrorText>}
-      <PushSetting />
-        </div>
-      </details>
-    </Card>
+    <DisclosureCard title={t('settings')} summary={t('settingsHint')} data-testid="notification-settings">
+      <div className="space-y-3">
+        <div className="grid gap-2 sm:grid-cols-2">{useful.map(kindBox)}</div>
+        <DisclosureCard title={t('moreKinds')}>
+          <div className="grid gap-2 sm:grid-cols-2">{others.map(kindBox)}</div>
+        </DisclosureCard>
+        <label className="flex items-start gap-2 border-t pt-3 text-sm text-muted-foreground">
+          <Checkbox checked={mailOn} disabled={mail.isPending} onCheckedChange={(checked) => mail.mutate(checked === true)} />
+          <span>
+            <span className="block text-foreground">{t('mail')}</span>
+            <span className="block text-xs text-subtle-foreground">{t('mailHint')}</span>
+          </span>
+        </label>
+        {/* The weekly digest (#1104): a mail, so it needs the mail switch on too. */}
+        <label className="flex items-start gap-2 text-sm text-muted-foreground">
+          <Checkbox checked={mailOn && digestOn} disabled={mute.isPending || !mailOn} onCheckedChange={(checked) => mute.mutate({ kind: DIGEST_KIND, muted: checked !== true })} />
+          <span>
+            <span className="block text-foreground">{t('digest')}</span>
+            <span className="block text-xs text-subtle-foreground">{mailOn ? t('digestHint') : t('digestMailOff')}</span>
+          </span>
+        </label>
+        {(mute.error ?? mail.error) && <ErrorText>{errorMessage(mute.error ?? mail.error)}</ErrorText>}
+        <PushSetting />
+      </div>
+    </DisclosureCard>
   );
 }
 
@@ -166,7 +160,7 @@ export function SocialNotificationsPage() {
   };
   const items = list.data?.items ?? [];
   return (
-    <div className="space-y-4">
+    <PageCanvas>
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
@@ -211,6 +205,6 @@ export function SocialNotificationsPage() {
       )}
       {read.error && <ErrorText>{errorMessage(read.error)}</ErrorText>}
       {list.data && <Settings muted={list.data.muted} mailOff={list.data.mailOff} />}
-    </div>
+    </PageCanvas>
   );
 }

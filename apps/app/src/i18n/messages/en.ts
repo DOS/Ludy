@@ -14614,7 +14614,7 @@ export const en = {
     },
     templates: {
       title: 'Email templates',
-      subtitle: 'Customize transactional templates by slot or build marketing campaign templates. When off or unpublished, built-in defaults are used.',
+      subtitle: 'Customize transactional or marketing email templates.',
       newButton: '+ Create template',
       createTitle: 'New email template',
       kindLabel: 'Template kind',
@@ -14693,7 +14693,7 @@ export const en = {
     },
     messages: {
       title: 'Message log',
-      subtitle: 'Inspect delivery status per message and search by address (full email matches purged rows; partial matches retained addresses).',
+      subtitle: 'Track delivery status per message and search by address.',
       searchLabel: 'Search recipient',
       searchPlaceholder: 'Full email (including purged) or partial address…',
       statusLabel: 'Status',
@@ -14734,7 +14734,7 @@ export const en = {
     audiences: {
       newButton: '+ Create audience',
       createTitle: 'Create audience',
-      subtitle: 'Build a static recipient list or a dynamic contact segment. Sends are narrowed to topic subscribers minus suppressions at dispatch time.',
+      subtitle: 'Build a static recipient list or dynamic contact segment.',
       kindLabel: 'Audience type',
       kinds: {
         list: 'Static list',
@@ -14824,7 +14824,7 @@ export const en = {
       editTitle: 'Edit campaign draft',
       createTitle: 'Draft marketing campaign',
       newButton: '+ Create campaign',
-      subtitle: 'Draft copy, send a test to org members, submit for human approval, and schedule throttled sending (max 3 marketing emails per address per 24h).',
+      subtitle: 'Draft copy, send a test, submit for approval, and schedule.',
       newDraftButton: 'New draft',
       verifiedDomainMissingNotice: 'No marketing-ready verified sender domain with SPF/DKIM and DMARC yet. Verify a domain under Sender domains before scheduling.',
       nameLabel: 'Campaign name',

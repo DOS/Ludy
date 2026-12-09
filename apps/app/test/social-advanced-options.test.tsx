@@ -14,12 +14,12 @@ const html = (filled: boolean) =>
 describe('AdvancedOptions (#3656)', () => {
   it('is closed by default and names the channel in its summary', () => {
     const closed = html(false);
-    expect(closed).toContain('<summary');
+    expect(closed).toContain('data-slot="disclosure-card"');
     expect(closed).toContain('Tùy chọn nâng cao cho Trang A');
-    expect(closed).not.toMatch(/<details[^>]* open/);
+    expect(closed).not.toContain('data-open=');
   });
 
   it('is open when a rule is already set, so a rule that is on is never hidden', () => {
-    expect(html(true)).toMatch(/<details[^>]* open/);
+    expect(html(true)).toContain('data-open=');
   });
 });

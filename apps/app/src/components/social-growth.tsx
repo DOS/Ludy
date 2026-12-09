@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { Card } from '@ludy/ui/components/card';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import { ErrorText, Spinner } from './ui.tsx';
 import { comparableRate, engagementRateOfBases, type EngagementRate, type RateBases } from '@ludy/mod-social/contract';
@@ -133,12 +134,12 @@ export function EngagementRateCell({ current, previous, against }: { current: Ra
   const now = engagementRateOfBases([current]);
   const then = comparableRate(now, previous ? engagementRateOfBases([previous]) : null);
   return (
-    <td className="px-3 py-2 text-right tabular-nums">
+    <TableCell className="text-right tabular-nums">
       <span className="block text-foreground">
         <RateValue rate={now} />
       </span>
       <ChangeChip current={now?.rate} previous={then?.rate} against={against} format={(rate) => text({ rate })} />
-    </td>
+    </TableCell>
   );
 }
 
@@ -160,10 +161,10 @@ export function ChannelTotals({ current, previous, days, names }: { current: rea
   const against = t('change.days', { days: String(days) });
   const before = new Map(previous.map((c) => [c.connectionId, c] as const));
   const cell = (now: number | undefined, then: number | undefined) => (
-    <td className="px-3 py-2 text-right tabular-nums">
+    <TableCell className="text-right tabular-nums">
       <span className="block text-foreground">{now === undefined ? (then === undefined ? '-' : f.number(0)) : f.number(now)}</span>
       <ChangeChip current={now} previous={then} against={against} />
-    </td>
+    </TableCell>
   );
   return (
     <Card className="block space-y-3 p-4">
@@ -172,34 +173,34 @@ export function ChannelTotals({ current, previous, days, names }: { current: rea
         <p className="text-xs text-subtle-foreground">{t('byChannelHint', { days: String(days) })}</p>
       </div>
       <div className="overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead className="text-xs text-subtle-foreground">
-            <tr>
-              <th className="px-3 py-2 text-left font-medium">{t('channel')}</th>
-              <th className="px-3 py-2 text-right font-medium">{t('posts')}</th>
-              <th className="px-3 py-2 text-right font-medium">{t('reachColumn')}</th>
-              <th className="px-3 py-2 text-right font-medium">{t('engagementColumn')}</th>
-              <th className="px-3 py-2 text-right font-medium">{tr('label')}</th>
-            </tr>
-          </thead>
-          <tbody>
+        <Table>
+          <TableHeader className="text-xs text-subtle-foreground">
+            <TableRow>
+              <TableHead className="text-left font-medium">{t('channel')}</TableHead>
+              <TableHead className="text-right font-medium">{t('posts')}</TableHead>
+              <TableHead className="text-right font-medium">{t('reachColumn')}</TableHead>
+              <TableHead className="text-right font-medium">{t('engagementColumn')}</TableHead>
+              <TableHead className="text-right font-medium">{tr('label')}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {current.map((c) => {
               const then = before.get(c.connectionId);
               return (
-                <tr key={c.connectionId} className="border-t align-top">
-                  <td className="px-3 py-2">
+                <TableRow key={c.connectionId} className="align-top">
+                  <TableCell>
                     <span className="block truncate text-foreground">{names.get(c.connectionId) ?? providerName(c.provider)}</span>
                     <span className="block text-xs text-subtle-foreground">{providerName(c.provider)}</span>
-                  </td>
+                  </TableCell>
                   {cell(c.posts, then?.posts)}
                   {cell(c.metrics.reach, then?.metrics.reach)}
                   {cell(engagementOf(c.metrics), then ? engagementOf(then.metrics) : undefined)}
                   <EngagementRateCell current={c.rateBases} previous={then?.rateBases} against={against} />
-                </tr>
+                </TableRow>
               );
             })}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
       </div>
     </Card>
   );

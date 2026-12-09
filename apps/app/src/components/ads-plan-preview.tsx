@@ -5,6 +5,7 @@
 import { useMemo } from 'react';
 import { useTranslations } from 'use-intl';
 import type { AdsChange } from '@ludy/kernel-contract';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { adsChangePlan, type AdsPlanView, type ClampedText } from '../lib/ads-change.ts';
 
@@ -44,14 +45,19 @@ function Clamped({ text, label, className }: { text: ClampedText; label: string;
         {text.shown}
       </p>
       {text.full !== null && (
-        <details className="mt-1">
-          <summary className="cursor-pointer text-link hover:underline" aria-label={`${t('showAll')}: ${label}`}>
-            {t('showAll')}
-          </summary>
-          <p className="mt-1 whitespace-pre-line break-words" dir="auto">
+        <DisclosureCard
+          title={
+            <>
+              <span aria-hidden="true">{t('showAll')}</span>
+              <span className="sr-only">{`${t('showAll')}: ${label}`}</span>
+            </>
+          }
+          className="mt-1"
+        >
+          <p className="whitespace-pre-line break-words" dir="auto">
             {text.full}
           </p>
-        </details>
+        </DisclosureCard>
       )}
     </div>
   );
