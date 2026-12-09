@@ -512,7 +512,7 @@ function WorkspaceVerifyNoteCard({
         language: locale === 'en' ? 'en' : 'vi',
       }),
     onSuccess: (res, code) => {
-      const summary = res.ai === 'ok' ? res.summaryText?.trim() : '';
+      const summary = res.ai === 'used' ? res.summaryText?.trim() : '';
       if (summary) {
         setVySummary({ code, text: summary });
         toast(t('vyNoteReadyToast'));
@@ -538,7 +538,7 @@ function WorkspaceVerifyNoteCard({
 
   const handleCopyNote = async () => {
     const ok = await copyTextToClipboard(fullNote);
-    toast(ok ? t('partnerNoteCopied') : t('partnerNoteCopyFailed'), ok ? 'info' : 'error');
+    toast(ok ? t('partnerNoteCopied') : t('partnerNoteCopyFailed'), ok ? 'success' : 'error');
   };
 
   return (
@@ -647,7 +647,7 @@ export function SignPublicVerifyPage() {
 
   return (
     <div className="flex min-h-screen flex-col bg-background" data-testid="sign-public-verify-page">
-      <ScreenTitle title={t('publicPageTitle')} />
+      <ScreenTitle name={t('publicPageTitle')} />
       <SignBrandedHeader
         badgeContent={<Badge variant="outline">{t('publicBadge')}</Badge>}
         rightContent={<LocaleSwitcher />}
