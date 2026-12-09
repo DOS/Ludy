@@ -1296,37 +1296,73 @@ export const depositMatchCandidates = defineQuery({
   input: z.strictObject({}),
   access: MEMBER_ROLES,
   handler: async (ctx): Promise<SignDepositMatchCandidate[]> => {
-    const rows = await ctx.trx
-      .selectFrom('ludy_sign.envelope_deposit as ed')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 'ed.org_id').onRef('e.id', '=', 'ed.envelope_id'),
-      )
-      .select([
-        'ed.envelope_id as envelope_id',
-        'e.title as title',
-        'e.completed_at as completed_at',
-        'ed.amount as amount',
-        'ed.memo_token as memo_token',
-        'ed.snapshot_finance_bank_account as snapshot_finance_bank_account',
-        'ed.signer_notice_at as signer_notice_at',
-      ])
-      .where('ed.org_id', '=', ctx.orgId)
-      .where('ed.snapshot_frozen_at', 'is not', null)
-      .where('ed.amount', 'is not', null)
-      .where('e.status', '=', 'completed')
-      .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
-      .where('e.completed_at', 'is not', null)
-      .orderBy('e.completed_at', 'desc')
-      .orderBy('e.id', 'desc')
-      .limit(DEPOSIT_MATCH_LIMIT)
-      .execute();
+    const [rows, installmentRows, defaultProfile] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_sign.envelope_deposit as ed')
+        .innerJoin('ludy_sign.envelope as e', (join) =>
+          join.onRef('e.org_id', '=', 'ed.org_id').onRef('e.id', '=', 'ed.envelope_id'),
+        )
+        .select([
+          'ed.envelope_id as envelope_id',
+          'e.title as title',
+          'e.completed_at as completed_at',
+          'ed.amount as amount',
+          'ed.memo_token as memo_token',
+          'ed.snapshot_finance_bank_account as snapshot_finance_bank_account',
+          'ed.signer_notice_at as signer_notice_at',
+        ])
+        .where('ed.org_id', '=', ctx.orgId)
+        .where('ed.snapshot_frozen_at', 'is not', null)
+        .where('ed.amount', 'is not', null)
+        .where('e.status', '=', 'completed')
+        .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
+        .where('e.completed_at', 'is not', null)
+        .orderBy('e.completed_at', 'desc')
+        .orderBy('e.id', 'desc')
+        .limit(DEPOSIT_MATCH_LIMIT)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_sign.envelope_installment as ei')
+        .innerJoin('ludy_sign.envelope as e', (join) =>
+          join.onRef('e.org_id', '=', 'ei.org_id').onRef('e.id', '=', 'ei.envelope_id'),
+        )
+        .select([
+          'ei.envelope_id as envelope_id',
+          'ei.label as label',
+          'ei.amount as amount',
+          'ei.memo_token as memo_token',
+          'ei.created_at as created_at',
+          'e.title as title',
+          'e.completed_at as completed_at',
+          'e.sent_at as sent_at',
+        ])
+        .where('ei.org_id', '=', ctx.orgId)
+        .where('ei.status', '=', 'pending')
+        .where('e.status', 'in', ['sent', 'in_progress', 'completed'])
+        .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
+        .orderBy('ei.due_date', 'asc')
+        .orderBy('ei.created_at', 'desc')
+        .orderBy('ei.id', 'asc')
+        .limit(DEPOSIT_MATCH_LIMIT)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_sign.deposit_profile')
+        .select(['finance_bank_account'])
+        .where('org_id', '=', ctx.orgId)
+        .where('is_default', '=', true)
+        .executeTakeFirst(),
+    ]);
 
     const resolvedRows = rows.filter((row): row is typeof row & { amount: string } => row.amount !== null);
-    if (resolvedRows.length === 0) {
+    if (resolvedRows.length === 0 && installmentRows.length === 0) {
       return [];
     }
 
-    const envelopeIds = resolvedRows.map((r) => r.envelope_id);
+    const envelopeIdSet = new Set<string>();
+    for (const r of resolvedRows) envelopeIdSet.add(r.envelope_id);
+    for (const r of installmentRows) envelopeIdSet.add(r.envelope_id);
+    const envelopeIds = Array.from(envelopeIdSet);
+
     const signerRows = await ctx.trx
       .selectFrom('ludy_sign.signer')
       .select(['envelope_id', 'name', 'routing_order'])
@@ -1344,17 +1380,43 @@ export const depositMatchCandidates = defineQuery({
       }
     }
 
-    return resolvedRows.map((row) => ({
-      envelopeId: row.envelope_id,
-      title: row.title,
-      completedAt: isoString(row.completed_at as Date | string),
-      amount: trimDepositDecimalString(row.amount),
-      currency: 'VND',
-      memoToken: row.memo_token,
-      financeBankAccount: row.snapshot_finance_bank_account,
-      signerName: firstSignerByEnvelope.get(row.envelope_id) ?? null,
-      signerNoticeAt: isoOrNull(row.signer_notice_at),
-    }));
+    const candidates: SignDepositMatchCandidate[] = [];
+    const seenMemoTokens = new Set<string>();
+
+    for (const row of resolvedRows) {
+      seenMemoTokens.add(row.memo_token);
+      candidates.push({
+        envelopeId: row.envelope_id,
+        title: row.title,
+        completedAt: isoString(row.completed_at as Date | string),
+        amount: trimDepositDecimalString(row.amount),
+        currency: 'VND',
+        memoToken: row.memo_token,
+        financeBankAccount: row.snapshot_finance_bank_account,
+        signerName: firstSignerByEnvelope.get(row.envelope_id) ?? null,
+        signerNoticeAt: isoOrNull(row.signer_notice_at),
+      });
+    }
+
+    const defaultFinanceAccount = defaultProfile?.finance_bank_account ?? null;
+    for (const row of installmentRows) {
+      if (seenMemoTokens.has(row.memo_token)) continue;
+      seenMemoTokens.add(row.memo_token);
+      const refTime = row.completed_at ?? row.sent_at ?? row.created_at;
+      candidates.push({
+        envelopeId: row.envelope_id,
+        title: `${row.title} - ${row.label}`.slice(0, 300),
+        completedAt: isoString(refTime as Date | string),
+        amount: trimDepositDecimalString(row.amount),
+        currency: 'VND',
+        memoToken: row.memo_token,
+        financeBankAccount: defaultFinanceAccount,
+        signerName: firstSignerByEnvelope.get(row.envelope_id) ?? null,
+        signerNoticeAt: null,
+      });
+    }
+
+    return candidates.slice(0, DEPOSIT_MATCH_LIMIT);
   },
 });
 

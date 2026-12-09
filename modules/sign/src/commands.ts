@@ -107,6 +107,7 @@ import {
   type IssuedSigningLink,
 } from './shared.ts';
 import { signDepositCommands } from './deposit.ts';
+import { signInstallmentCommands } from './installments.ts';
 import { signBulkCommands } from './bulk-send.ts';
 import { signCaCommands } from './ca.ts';
 import { signCommentCommands } from './comments.ts';
@@ -3329,6 +3330,7 @@ export const signCommands = [
   ...signDocxConvertCommands,
   ...signEnvelopeDocumentCommands,
   ...signDepositCommands,
+  ...signInstallmentCommands,
   ...signDossierCommands,
   ...signPageTextCommands,
   ...signCommentCommands,

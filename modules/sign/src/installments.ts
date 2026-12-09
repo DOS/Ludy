@@ -1,0 +1,832 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// eSign Wave 4B Slice 30 (#7840, Refs #3318, #3319, #7829):
+// Multi-installment payment schedules per envelope with per-milestone EMVCo NAPAS 247 VietQR
+// codes (CK-<code>), decimal.js arithmetic, and human-approved mark-paid / waive flows.
+import { randomInt } from 'node:crypto';
+import type { MemberRole } from '@ludy/db';
+import {
+  SIGN_DEPOSIT_MEMO_TOKEN_PATTERN,
+  SIGN_INSTALLMENT_MAX_ITEMS,
+  tableWrite,
+  zSignInstallmentListInput,
+  zSignInstallmentMarkPaidInput,
+  zSignInstallmentReplaceInput,
+  zSignInstallmentWaiveInput,
+  type SignEnvelopeInstallmentRecordContract,
+  type SignInstallmentBankSummaryContract,
+  type SignInstallmentDraftItemInput,
+  type SignInstallmentListResult,
+  type SignInstallmentPreset,
+} from '@ludy/kernel-contract';
+import {
+  DomainError,
+  defineCommand,
+  defineQuery,
+  type CommandContext,
+  type QueryContext,
+} from '@ludy/kernel-runtime';
+import { Decimal, bankByCode, vietQrBinOf } from '@ludy/l10n-vn';
+import {
+  buildVietQrEmvcoPayload,
+  parseDepositAmountDecimal,
+  trimDepositDecimalString,
+} from './deposit.ts';
+import { isSignAiStoppedOnTrx } from './ai.ts';
+import { canAccessEnvelopeRow } from './hr-visibility.ts';
+import { SIGN_ENVELOPE_INSTALLMENT_TABLE, signManifest } from './manifest.ts';
+import { canAccessMeetingMinutesEnvelope } from './meeting-visibility.ts';
+
+const MEMBER_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member'];
+const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+const MEMO_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const MEMO_CODE_LEN = 8;
+const MEMO_MAX_ATTEMPTS = 16;
+const YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+const INSTALLMENT_WRITE = tableWrite(
+  signManifest,
+  'ludy_sign',
+  'envelope_installment',
+  Object.keys(SIGN_ENVELOPE_INSTALLMENT_TABLE),
+);
+
+interface InstallmentRow {
+  org_id: string;
+  id: string;
+  envelope_id: string;
+  seq: number;
+  label: string;
+  amount: string;
+  currency: string;
+  percent: string | null;
+  due_date: Date | string | null;
+  due_trigger: string | null;
+  memo_token: string;
+  status: 'pending' | 'paid' | 'waived';
+  paid_at: Date | string | null;
+  paid_by: string | null;
+  paid_note: string | null;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+interface DefaultBankProfile {
+  bank_code: string;
+  bank_name: string;
+  account_number: string;
+  account_holder: string;
+  finance_bank_account: string | null;
+}
+
+function actorUserId(ctx: Pick<CommandContext, 'actor'>): string | null {
+  return ctx.actor.type === 'user' ? ctx.actor.userId : null;
+}
+
+function isoString(value: Date | string): string {
+  return (value instanceof Date ? value : new Date(value)).toISOString();
+}
+
+function isoOrNull(value: Date | string | null): string | null {
+  return value ? isoString(value) : null;
+}
+
+function dateYmdOrNull(value: Date | string | null): string | null {
+  if (!value) return null;
+  if (typeof value === 'string') {
+    return value.slice(0, 10);
+  }
+  const y = value.getUTCFullYear();
+  const m = String(value.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(value.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function validateYmdDate(raw: string): string {
+  const trimmed = raw.trim();
+  const match = YMD_RE.exec(trimmed);
+  if (!match) {
+    throw new DomainError('SIGN_INSTALLMENT_INVALID_DATE', 422, 'Due date must be YYYY-MM-DD');
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() !== month - 1 ||
+    dt.getUTCDate() !== day
+  ) {
+    throw new DomainError('SIGN_INSTALLMENT_INVALID_DATE', 422, 'Due date is not a valid calendar date');
+  }
+  return trimmed;
+}
+
+function parsePercentDecimalOrNull(raw: string | null | undefined): string | null {
+  if (raw === null || raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const d = new Decimal(trimmed);
+  if (!d.isFinite() || d.lte(0) || d.gt(100)) {
+    throw new DomainError('SIGN_INSTALLMENT_INVALID_PERCENT', 422, 'Percent must be between 0.01 and 100');
+  }
+  return trimDepositDecimalString(d.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2));
+}
+
+function cleanText(raw: string, fieldName: string, maxLen: number): string {
+  const trimmed = raw.trim();
+  if (trimmed.length < 1 || trimmed.length > maxLen || hasControlChar(trimmed)) {
+    throw new DomainError('SIGN_INSTALLMENT_INVALID_TEXT', 422, `Invalid ${fieldName}`);
+  }
+  return trimmed;
+}
+
+function cleanOptionalText(raw: string | null | undefined, fieldName: string, maxLen: number): string | null {
+  if (raw === null || raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > maxLen || hasControlChar(trimmed)) {
+    throw new DomainError('SIGN_INSTALLMENT_INVALID_TEXT', 422, `Invalid ${fieldName}`);
+  }
+  return trimmed;
+}
+
+function computeEmvcoForInstallment(
+  bank: DefaultBankProfile | null,
+  amount: string,
+  memoToken: string,
+  status: string,
+): string | null {
+  if (!bank || status !== 'pending') return null;
+  const normalizedCode = bank.bank_code.trim().toUpperCase();
+  const bankInfo = bankByCode(normalizedCode);
+  return buildVietQrEmvcoPayload({
+    bankCode: bank.bank_code,
+    accountNumber: bank.account_number,
+    amount: trimDepositDecimalString(amount),
+    memoToken,
+    napasBin: bankInfo?.napasBin ?? vietQrBinOf(normalizedCode) ?? null,
+  });
+}
+
+export function formatInstallmentRow(
+  row: InstallmentRow,
+  bank: DefaultBankProfile | null,
+): SignEnvelopeInstallmentRecordContract {
+  const amount = trimDepositDecimalString(row.amount);
+  return {
+    id: row.id,
+    orgId: row.org_id,
+    envelopeId: row.envelope_id,
+    seq: row.seq,
+    label: row.label,
+    amount,
+    currency: 'VND',
+    percent: row.percent !== null ? trimDepositDecimalString(row.percent) : null,
+    dueDate: dateYmdOrNull(row.due_date),
+    dueTrigger: row.due_trigger,
+    paymentCode: row.memo_token,
+    status: row.status,
+    paidAt: isoOrNull(row.paid_at),
+    paidBy: row.paid_by,
+    paidNote: row.paid_note,
+    emvcoPayload: computeEmvcoForInstallment(bank, amount, row.memo_token, row.status),
+    createdBy: row.created_by,
+    updatedBy: row.updated_by,
+    createdAt: isoString(row.created_at),
+    updatedAt: isoString(row.updated_at),
+  };
+}
+
+export function buildInstallmentPresetItems(
+  preset: SignInstallmentPreset,
+  totalAmountRaw: string,
+): SignInstallmentDraftItemInput[] {
+  const totalStr = parseDepositAmountDecimal(totalAmountRaw);
+  const total = new Decimal(totalStr);
+
+  const specs: ReadonlyArray<{ label: string; percent: number; dueTrigger: string }> =
+    preset === '50_50'
+      ? [
+          { label: 'Dot 1 - Dat coc 50%', percent: 50, dueTrigger: 'Khi ky hop dong' },
+          { label: 'Dot 2 - Thanh toan 50%', percent: 50, dueTrigger: 'Khi nghiem thu ban giao' },
+        ]
+      : preset === '30_40_30'
+        ? [
+            { label: 'Dot 1 - Dat coc 30%', percent: 30, dueTrigger: 'Khi ky hop dong' },
+            { label: 'Dot 2 - Ban giao 40%', percent: 40, dueTrigger: 'Khi ban giao san pham' },
+            { label: 'Dot 3 - Nghiem thu 30%', percent: 30, dueTrigger: 'Khi nghiem thu thanh ly' },
+          ]
+        : [
+            { label: 'Dot 1 - Dat coc 30%', percent: 30, dueTrigger: 'Khi ky hop dong' },
+            { label: 'Dot 2 - Thanh toan 70%', percent: 70, dueTrigger: 'Khi hoan thanh ban giao' },
+          ];
+
+  if (total.lt(specs.length)) {
+    throw new DomainError(
+      'SIGN_DEPOSIT_INVALID_AMOUNT',
+      422,
+      'Total amount is too small to split across installments',
+    );
+  }
+
+  let running = new Decimal(0);
+  const items: SignInstallmentDraftItemInput[] = [];
+  for (let i = 0; i < specs.length; i += 1) {
+    const spec = specs[i]!;
+    const isLast = i === specs.length - 1;
+    let part = isLast
+      ? total.minus(running)
+      : total.mul(spec.percent).div(100).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+    if (part.lte(0)) {
+      part = new Decimal(1);
+    }
+    running = running.plus(part);
+    items.push({
+      label: spec.label,
+      amount: part.toFixed(0),
+      percent: String(spec.percent),
+      dueDate: null,
+      dueTrigger: spec.dueTrigger,
+    });
+  }
+  return items;
+}
+
+function generateMemoCandidate(): string {
+  let code = '';
+  for (let i = 0; i < MEMO_CODE_LEN; i += 1) {
+    code += MEMO_ALPHABET[randomInt(0, MEMO_ALPHABET.length)]!;
+  }
+  return `CK-${code}`;
+}
+
+export async function generateUniqueInstallmentMemoToken(
+  ctx: CommandContext,
+  usedInBatch: Set<string>,
+): Promise<string> {
+  for (let attempt = 0; attempt < MEMO_MAX_ATTEMPTS; attempt += 1) {
+    const candidate = generateMemoCandidate();
+    if (usedInBatch.has(candidate)) continue;
+    const [existingInst, existingDep] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_sign.envelope_installment')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('memo_token', '=', candidate)
+        .limit(1)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_sign.envelope_deposit')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('memo_token', '=', candidate)
+        .limit(1)
+        .executeTakeFirst(),
+    ]);
+    if (!existingInst && !existingDep) {
+      usedInBatch.add(candidate);
+      return candidate;
+    }
+  }
+  throw new DomainError(
+    'SIGN_INSTALLMENT_MEMO_CONFLICT',
+    409,
+    'Could not allocate unique installment transfer memo token',
+  );
+}
+
+async function loadDefaultBankProfile(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+): Promise<DefaultBankProfile | null> {
+  const row = await ctx.trx
+    .selectFrom('ludy_sign.deposit_profile')
+    .select(['bank_code', 'bank_name', 'account_number', 'account_holder', 'finance_bank_account'])
+    .where('org_id', '=', ctx.orgId)
+    .where('is_default', '=', true)
+    .executeTakeFirst();
+  return row ?? null;
+}
+
+function toBankSummary(bank: DefaultBankProfile | null): SignInstallmentBankSummaryContract | null {
+  if (!bank) return null;
+  return {
+    bankCode: bank.bank_code,
+    bankName: bank.bank_name,
+    accountNumber: bank.account_number,
+    accountHolder: bank.account_holder,
+    financeBankAccount: bank.finance_bank_account,
+  };
+}
+
+function summarizeInstallments(
+  envelopeId: string,
+  rows: readonly InstallmentRow[],
+  bank: DefaultBankProfile | null,
+): SignInstallmentListResult {
+  let total = new Decimal(0);
+  let paid = new Decimal(0);
+  let pending = new Decimal(0);
+  let waived = new Decimal(0);
+
+  const items = rows.map((row) => {
+    const formatted = formatInstallmentRow(row, bank);
+    const amt = new Decimal(formatted.amount);
+    total = total.plus(amt);
+    if (formatted.status === 'paid') {
+      paid = paid.plus(amt);
+    } else if (formatted.status === 'waived') {
+      waived = waived.plus(amt);
+    } else {
+      pending = pending.plus(amt);
+    }
+    return formatted;
+  });
+
+  return {
+    envelopeId,
+    items,
+    bank: toBankSummary(bank),
+    totalAmount: total.toFixed(0),
+    paidAmount: paid.toFixed(0),
+    pendingAmount: pending.toFixed(0),
+    waivedAmount: waived.toFixed(0),
+  };
+}
+
+export const signInstallmentList = defineQuery({
+  name: 'sign.installment.list',
+  input: zSignInstallmentListInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<SignInstallmentListResult> => {
+    const env = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select([
+        'id',
+        'source_kind',
+        'source_id',
+        'created_by',
+        'status',
+        'retained_org_visible',
+        'retained_reader_ids',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .executeTakeFirst();
+
+    if (!env || !canAccessEnvelopeRow(ctx, env)) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    if (!(await canAccessMeetingMinutesEnvelope(ctx, env))) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+
+    if (env.source_kind === 'hr_contract' || env.source_kind === 'meeting_minutes') {
+      return {
+        envelopeId: env.id,
+        items: [],
+        bank: null,
+        totalAmount: '0',
+        paidAmount: '0',
+        pendingAmount: '0',
+        waivedAmount: '0',
+      };
+    }
+
+    const [rows, bank] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_sign.envelope_installment')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', env.id)
+        .orderBy('seq', 'asc')
+        .orderBy('id', 'asc')
+        .execute(),
+      loadDefaultBankProfile(ctx),
+    ]);
+
+    return summarizeInstallments(env.id, rows as InstallmentRow[], bank);
+  },
+});
+
+export const signInstallmentReplace = defineCommand({
+  name: 'sign.installment.replace',
+  input: zSignInstallmentReplaceInput,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: MEMBER_ROLES,
+  writes: [INSTALLMENT_WRITE],
+  handler: async (ctx, input): Promise<SignInstallmentListResult> => {
+    const env = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select(['id', 'status', 'source_kind', 'created_by'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!env || !canAccessEnvelopeRow(ctx, env)) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    if (env.source_kind === 'hr_contract' || env.source_kind === 'meeting_minutes') {
+      throw new DomainError(
+        'SIGN_CONFIDENTIAL_INSTALLMENT_FORBIDDEN',
+        403,
+        'Installment schedules are not permitted on HR contract or meeting minutes envelopes',
+      );
+    }
+    if (env.status === 'voided' || env.status === 'declined' || env.status === 'expired') {
+      throw new DomainError(
+        'SIGN_INSTALLMENT_ENVELOPE_CLOSED',
+        409,
+        'Installment schedule cannot be modified on a voided, declined, or expired envelope',
+      );
+    }
+
+    const existingRows = await ctx.trx
+      .selectFrom('ludy_sign.envelope_installment')
+      .select(['id', 'memo_token', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', env.id)
+      .forUpdate()
+      .execute();
+
+    if (existingRows.some((r) => r.status === 'paid')) {
+      throw new DomainError(
+        'SIGN_INSTALLMENT_HAS_PAID_ROWS',
+        409,
+        'Cannot replace an installment schedule that already has paid milestones',
+      );
+    }
+
+    const draftItems = input.preset
+      ? buildInstallmentPresetItems(input.preset, input.totalAmount ?? '0')
+      : (input.items ?? []);
+
+    if (draftItems.length > SIGN_INSTALLMENT_MAX_ITEMS) {
+      throw new DomainError(
+        'SIGN_INSTALLMENT_TOO_MANY',
+        422,
+        `At most ${SIGN_INSTALLMENT_MAX_ITEMS} installments are supported per envelope`,
+      );
+    }
+
+    const existingTokensOnEnvelope = new Set(existingRows.map((r) => r.memo_token));
+
+    await ctx.trx
+      .deleteFrom('ludy_sign.envelope_installment')
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', env.id)
+      .execute();
+
+    const userId = actorUserId(ctx);
+    const usedInBatch = new Set<string>();
+    const inserted: InstallmentRow[] = [];
+
+    for (let i = 0; i < draftItems.length; i += 1) {
+      const item = draftItems[i]!;
+      const label = cleanText(item.label, 'label', 200);
+      const amount = parseDepositAmountDecimal(item.amount);
+      const percent = parsePercentDecimalOrNull(item.percent);
+      const dueDate = item.dueDate ? validateYmdDate(item.dueDate) : null;
+      const dueTrigger = cleanOptionalText(item.dueTrigger, 'dueTrigger', 200);
+
+      let memoToken: string;
+      if (item.paymentCode) {
+        const normalized = item.paymentCode.trim().toUpperCase();
+        if (!SIGN_DEPOSIT_MEMO_TOKEN_PATTERN.test(normalized)) {
+          throw new DomainError('SIGN_INSTALLMENT_INVALID_CODE', 422, 'Payment code must match CK-<6-12 chars>');
+        }
+        if (usedInBatch.has(normalized)) {
+          throw new DomainError('SIGN_INSTALLMENT_MEMO_CONFLICT', 409, 'Duplicate payment code in schedule');
+        }
+        if (!existingTokensOnEnvelope.has(normalized)) {
+          const [conflictInst, conflictDep] = await Promise.all([
+            ctx.trx
+              .selectFrom('ludy_sign.envelope_installment')
+              .select('id')
+              .where('org_id', '=', ctx.orgId)
+              .where('memo_token', '=', normalized)
+              .limit(1)
+              .executeTakeFirst(),
+            ctx.trx
+              .selectFrom('ludy_sign.envelope_deposit')
+              .select('id')
+              .where('org_id', '=', ctx.orgId)
+              .where('memo_token', '=', normalized)
+              .limit(1)
+              .executeTakeFirst(),
+          ]);
+          if (conflictInst || conflictDep) {
+            throw new DomainError('SIGN_INSTALLMENT_MEMO_CONFLICT', 409, 'Payment code is already in use');
+          }
+        }
+        usedInBatch.add(normalized);
+        memoToken = normalized;
+      } else {
+        memoToken = await generateUniqueInstallmentMemoToken(ctx, usedInBatch);
+      }
+
+      const row = await ctx.trx
+        .insertInto('ludy_sign.envelope_installment')
+        .values({
+          org_id: ctx.orgId,
+          envelope_id: env.id,
+          seq: i + 1,
+          label,
+          amount,
+          currency: 'VND',
+          percent,
+          due_date: dueDate,
+          due_trigger: dueTrigger,
+          memo_token: memoToken,
+          status: 'pending',
+          created_by: userId,
+          updated_by: userId,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+
+      inserted.push(row as InstallmentRow);
+    }
+
+    const bank = await loadDefaultBankProfile(ctx);
+    const result = summarizeInstallments(env.id, inserted, bank);
+
+    ctx.audit({
+      envelope_id: env.id,
+      preset: input.preset ?? null,
+      count: result.items.length,
+      total_amount: result.totalAmount,
+    });
+
+    await ctx.activity(
+      'sign.envelope',
+      env.id,
+      'sign.installment.replaced',
+      `Updated installment payment schedule (${result.items.length} milestones)`,
+    );
+
+    return result;
+  },
+});
+
+export const signInstallmentMarkPaid = defineCommand({
+  name: 'sign.installment.mark_paid',
+  input: zSignInstallmentMarkPaidInput,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: MEMBER_ROLES,
+  writes: [INSTALLMENT_WRITE],
+  handler: async (ctx, input): Promise<SignEnvelopeInstallmentRecordContract> => {
+    const env = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select(['id', 'source_kind', 'created_by'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!env || !canAccessEnvelopeRow(ctx, env)) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    if (env.source_kind === 'hr_contract' || env.source_kind === 'meeting_minutes') {
+      throw new DomainError(
+        'SIGN_CONFIDENTIAL_INSTALLMENT_FORBIDDEN',
+        403,
+        'Installment schedules are not permitted on HR contract or meeting minutes envelopes',
+      );
+    }
+
+    const row = await ctx.trx
+      .selectFrom('ludy_sign.envelope_installment')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', env.id)
+      .where('id', '=', input.installmentId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!row) {
+      throw new DomainError('SIGN_INSTALLMENT_NOT_FOUND', 404, 'Installment not found');
+    }
+    if (row.status !== 'pending') {
+      throw new DomainError(
+        'SIGN_INSTALLMENT_ALREADY_SETTLED',
+        409,
+        'Installment is already paid or waived',
+      );
+    }
+
+    const userId = actorUserId(ctx);
+    const paidAt = input.paidAt ? new Date(input.paidAt) : ctx.now;
+    const paidNote = cleanOptionalText(input.paidNote, 'paidNote', 300);
+
+    const updated = await ctx.trx
+      .updateTable('ludy_sign.envelope_installment')
+      .set({
+        status: 'paid',
+        paid_at: paidAt,
+        paid_by: userId,
+        paid_note: paidNote,
+        updated_by: userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({
+      envelope_id: env.id,
+      installment_id: updated.id,
+      seq: updated.seq,
+      amount: trimDepositDecimalString(updated.amount),
+      memo_token: updated.memo_token,
+      status: 'paid',
+    });
+
+    await ctx.activity(
+      'sign.envelope',
+      env.id,
+      'sign.installment.marked_paid',
+      `Marked installment #${updated.seq} (${updated.memo_token}) as paid`,
+    );
+
+    const bank = await loadDefaultBankProfile(ctx);
+    return formatInstallmentRow(updated as InstallmentRow, bank);
+  },
+});
+
+export const signInstallmentWaive = defineCommand({
+  name: 'sign.installment.waive',
+  input: zSignInstallmentWaiveInput,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: MEMBER_ROLES,
+  writes: [INSTALLMENT_WRITE],
+  handler: async (ctx, input): Promise<SignEnvelopeInstallmentRecordContract> => {
+    const env = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select(['id', 'source_kind', 'created_by'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!env || !canAccessEnvelopeRow(ctx, env)) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    if (env.source_kind === 'hr_contract' || env.source_kind === 'meeting_minutes') {
+      throw new DomainError(
+        'SIGN_CONFIDENTIAL_INSTALLMENT_FORBIDDEN',
+        403,
+        'Installment schedules are not permitted on HR contract or meeting minutes envelopes',
+      );
+    }
+
+    const row = await ctx.trx
+      .selectFrom('ludy_sign.envelope_installment')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', env.id)
+      .where('id', '=', input.installmentId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!row) {
+      throw new DomainError('SIGN_INSTALLMENT_NOT_FOUND', 404, 'Installment not found');
+    }
+    if (row.status !== 'pending') {
+      throw new DomainError(
+        'SIGN_INSTALLMENT_ALREADY_SETTLED',
+        409,
+        'Installment is already paid or waived',
+      );
+    }
+
+    const userId = actorUserId(ctx);
+    const paidNote = cleanOptionalText(input.paidNote, 'paidNote', 300);
+
+    const updated = await ctx.trx
+      .updateTable('ludy_sign.envelope_installment')
+      .set({
+        status: 'waived',
+        paid_at: null,
+        paid_by: userId,
+        paid_note: paidNote,
+        updated_by: userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({
+      envelope_id: env.id,
+      installment_id: updated.id,
+      seq: updated.seq,
+      amount: trimDepositDecimalString(updated.amount),
+      memo_token: updated.memo_token,
+      status: 'waived',
+    });
+
+    await ctx.activity(
+      'sign.envelope',
+      env.id,
+      'sign.installment.waived',
+      `Waived installment #${updated.seq} (${updated.memo_token})`,
+    );
+
+    const bank = await loadDefaultBankProfile(ctx);
+    return formatInstallmentRow(updated as InstallmentRow, bank);
+  },
+});
+
+export interface SignInstallmentExtractSource {
+  envelopeId: string;
+  title: string;
+  contractText: string;
+  aiStopped: boolean;
+}
+
+export const signInstallmentExtractSource = defineQuery({
+  name: 'sign.installment.extract_source',
+  input: zSignInstallmentListInput,
+  access: MEMBER_ROLES,
+  handler: async (ctx, input): Promise<SignInstallmentExtractSource> => {
+    const env = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select([
+        'id',
+        'title',
+        'source_kind',
+        'source_id',
+        'created_by',
+        'status',
+        'retained_org_visible',
+        'retained_reader_ids',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .executeTakeFirst();
+
+    if (!env || !canAccessEnvelopeRow(ctx, env)) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    if (!(await canAccessMeetingMinutesEnvelope(ctx, env))) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    if (env.source_kind === 'hr_contract' || env.source_kind === 'meeting_minutes') {
+      throw new DomainError(
+        'SIGN_CONFIDENTIAL_INSTALLMENT_FORBIDDEN',
+        403,
+        'Installment extraction is not permitted on HR contract or meeting minutes envelopes',
+      );
+    }
+
+    const [pageRows, aiStopped] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_sign.envelope_page_text')
+        .select(['page_text'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', env.id)
+        .orderBy('global_page_number', 'asc')
+        .limit(40)
+        .execute(),
+      isSignAiStoppedOnTrx(ctx.trx, ctx.orgId),
+    ]);
+
+    const contractText = pageRows
+      .map((r) => r.page_text)
+      .join('\n')
+      .slice(0, 12_000);
+
+    return {
+      envelopeId: env.id,
+      title: env.title,
+      contractText,
+      aiStopped,
+    };
+  },
+});
+
+export const signInstallmentCommands = [
+  signInstallmentReplace,
+  signInstallmentMarkPaid,
+  signInstallmentWaive,
+];
+
+export const signInstallmentQueries = [signInstallmentList, signInstallmentExtractSource];

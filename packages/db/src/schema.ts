@@ -3076,6 +3076,16 @@ export type SignCaSigningRequestTable = Refine<
     sub_filter: SignCaSubFilter | null;
   }
 >;
+export const SIGN_INSTALLMENT_STATUSES = ['pending', 'paid', 'waived'] as const;
+export type SignInstallmentStatus = (typeof SIGN_INSTALLMENT_STATUSES)[number];
+
+export type SignEnvelopeInstallmentTable = Refine<
+  G.SignEnvelopeInstallmentTable,
+  {
+    status: Generated<SignInstallmentStatus>;
+  }
+>;
+
 export type SignEnvelopeDepositTable = Refine<
   G.SignEnvelopeDepositTable,
   { currency: Generated<SignDepositCurrency>; amount_mode: Generated<SignDepositAmountMode> }
@@ -3298,6 +3308,7 @@ type Refined = Tables<{
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
   'ludy_sign.envelope_document': SignEnvelopeDocumentTable;
   'ludy_sign.envelope_folder': G.SignEnvelopeFolderTable;
+  'ludy_sign.envelope_installment': SignEnvelopeInstallmentTable;
   'ludy_sign.envelope_obligation': SignEnvelopeObligationTable;
   'ludy_sign.envelope_page_text': SignEnvelopePageTextTable;
   'ludy_sign.envelope_star': G.SignEnvelopeStarTable;

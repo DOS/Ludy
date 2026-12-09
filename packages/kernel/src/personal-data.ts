@@ -1589,6 +1589,76 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'not_personal',
     reason: 'Internal org member user_account UUID foreign key owning a per-user starred eSign envelope bookmark (#7353); ON DELETE CASCADE',
   },
+  'ludy_sign.envelope_installment.seq': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Integer milestone sequence number in an envelope installment schedule (#7840); contains no personal data',
+  },
+  'ludy_sign.envelope_installment.label': {
+    kind: 'other',
+    handling: 'keep_org',
+    reason: 'Contract payment milestone label in an envelope installment schedule (#7840); deleted with the envelope or on org purge',
+  },
+  'ludy_sign.envelope_installment.amount': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Numeric VND milestone payment amount (#7840); business contract value, not personal data',
+  },
+  'ludy_sign.envelope_installment.currency': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'ISO currency code (VND) for contract installment milestone (#7840); contains no personal data',
+  },
+  'ludy_sign.envelope_installment.percent': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Optional percentage share of contract value for installment milestone (#7840); contains no personal data',
+  },
+  'ludy_sign.envelope_installment.due_date': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Optional calendar due date for contract installment milestone (#7840); contains no personal data',
+  },
+  'ludy_sign.envelope_installment.due_trigger': {
+    kind: 'other',
+    handling: 'keep_org',
+    reason: 'Optional milestone trigger description in an envelope installment schedule (#7840); deleted with the envelope or on org purge',
+  },
+  'ludy_sign.envelope_installment.memo_token': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Random CK-<code> bank transfer matching token for an installment milestone (#7840); contains no personal data',
+  },
+  'ludy_sign.envelope_installment.status': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Installment payment lifecycle state (pending/paid/waived) (#7840); contains no personal data',
+  },
+  'ludy_sign.envelope_installment.paid_at': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Timestamp when an installment milestone was marked paid (#7840); contains no personal data',
+  },
+  'ludy_sign.envelope_installment.paid_by': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Internal org member user_account UUID who marked an installment paid or waived (#7840)',
+  },
+  'ludy_sign.envelope_installment.paid_note': {
+    kind: 'other',
+    handling: 'keep_org',
+    reason: 'Optional internal payment reconciliation note on an installment milestone (#7840); deleted with the envelope or on org purge',
+  },
+  'ludy_sign.envelope_installment.created_by': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Internal org member user_account UUID who created an installment milestone (#7840)',
+  },
+  'ludy_sign.envelope_installment.updated_by': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Internal org member user_account UUID who last updated an installment milestone (#7840)',
+  },
   'ludy_email.campaign.recipient_snapshot_done': {
     kind: 'other',
     handling: 'not_personal',

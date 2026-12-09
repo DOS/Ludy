@@ -59,6 +59,7 @@ import { SignPacketManager } from '../components/sign/sign-packet-manager.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { PostSealBridgeCard } from '../components/sign/post-seal-bridge-card.tsx';
 import { SignDepositConfigCard } from '../components/sign/sign-deposit-config-card.tsx';
+import { InstallmentScheduleCard } from '../components/sign/installment-schedule-card.tsx';
 import { SignEnvelopeCadenceCard } from '../components/sign/sign-envelope-cadence-card.tsx';
 import { SignExtendExpiryDialog } from '../components/sign/sign-extend-expiry-dialog.tsx';
 import { SignSmartRemindDialog } from '../components/sign/sign-smart-remind-dialog.tsx';
@@ -3534,6 +3535,23 @@ export function SignEnvelopeDetailPage() {
                 deposit={detailQuery.data?.deposit ?? null}
                 fields={draftFields}
                 onDownloadFile={(fileId, filename) => handleDownload(fileId, filename)}
+              />
+            </DetailSidebarSection>
+          ) : null}
+
+          {envelope.sourceKind !== 'hr_contract' && envelope.sourceKind !== 'meeting_minutes' ? (
+            <DetailSidebarSection
+              key={`${envelope.id}-installments`}
+              title={t('installments.sectionTitle')}
+              defaultOpen
+              testId="sign-detail-installments-section"
+            >
+              <InstallmentScheduleCard
+                slug={slug}
+                envelopeId={envelope.id}
+                envelopeStatus={envelope.status}
+                sourceKind={envelope.sourceKind}
+                canEdit={hasWriterRole}
               />
             </DetailSidebarSection>
           ) : null}

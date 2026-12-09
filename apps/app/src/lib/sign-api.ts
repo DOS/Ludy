@@ -115,6 +115,16 @@ import {
   type SignEnvelopeCreateRevisionResult,
   type SignEnvelopeDuplicateResult,
   type SignEnvelopeDepositRecordContract,
+  type SignEnvelopeInstallmentRecordContract,
+  type SignInstallmentBankSummaryContract,
+  type SignInstallmentDraftItemInput,
+  type SignInstallmentExtractDraftItemContract,
+  type SignInstallmentExtractInput,
+  type SignInstallmentExtractResult,
+  type SignInstallmentListResult,
+  type SignInstallmentPreset,
+  type SignPublicInstallmentBank,
+  type SignPublicInstallmentItem,
   type SignEnvelopeDepositSetInput,
   type SignEnvelopeDocumentSummary,
   type SignEnvelopeExtendExpiryInput,
@@ -278,6 +288,16 @@ export type {
   SignDrafterProposeResult,
   SignDrafterRenderPdfResult,
   SignEnvelopeDepositRecordContract,
+  SignEnvelopeInstallmentRecordContract,
+  SignInstallmentBankSummaryContract,
+  SignInstallmentDraftItemInput,
+  SignInstallmentExtractDraftItemContract,
+  SignInstallmentExtractInput,
+  SignInstallmentExtractResult,
+  SignInstallmentListResult,
+  SignInstallmentPreset,
+  SignPublicInstallmentBank,
+  SignPublicInstallmentItem,
   SignEnvelopeDepositSetInput,
   SignEnvelopeDocumentSummary,
   SignEnvelopeRecipientSummary,
@@ -1746,6 +1766,50 @@ export const signApi = {
     client.sign.ai.pipeline_pulse_brief({
       windowDays: input.windowDays ?? 30,
       language: input.language ?? 'vi',
+    }),
+  listInstallments: (envelopeId: string): Promise<SignInstallmentListResult> =>
+    client.sign.installment.list({ envelopeId }),
+  replaceInstallments: (input: {
+    envelopeId: string;
+    preset?: SignInstallmentPreset;
+    totalAmount?: string;
+    items?: SignInstallmentDraftItemInput[];
+  }): Promise<SignInstallmentListResult> =>
+    client.sign.installment.replace({
+      envelopeId: input.envelopeId,
+      ...(input.preset ? { preset: input.preset } : {}),
+      ...(input.totalAmount ? { totalAmount: input.totalAmount } : {}),
+      ...(input.items ? { items: input.items } : {}),
+      idempotencyKey: crypto.randomUUID(),
+    }),
+  markInstallmentPaid: (input: {
+    envelopeId: string;
+    installmentId: string;
+    paidNote?: string | null;
+  }): Promise<SignEnvelopeInstallmentRecordContract> =>
+    client.sign.installment.mark_paid({
+      envelopeId: input.envelopeId,
+      installmentId: input.installmentId,
+      ...(input.paidNote !== undefined ? { paidNote: input.paidNote } : {}),
+      idempotencyKey: crypto.randomUUID(),
+    }),
+  waiveInstallment: (input: {
+    envelopeId: string;
+    installmentId: string;
+    paidNote?: string | null;
+  }): Promise<SignEnvelopeInstallmentRecordContract> =>
+    client.sign.installment.waive({
+      envelopeId: input.envelopeId,
+      installmentId: input.installmentId,
+      ...(input.paidNote !== undefined ? { paidNote: input.paidNote } : {}),
+      idempotencyKey: crypto.randomUUID(),
+    }),
+  extractInstallments: (input: SignInstallmentExtractInput): Promise<SignInstallmentExtractResult> =>
+    client.sign.ai.installment_extract({
+      envelopeId: input.envelopeId,
+      ...(input.totalAmount !== undefined ? { totalAmount: input.totalAmount } : {}),
+      language: input.language ?? 'vi',
+      ...(input.includeAi === undefined ? {} : { includeAi: input.includeAi }),
     }),
   suggestTemplateFields: (input: SignTemplateSuggestFieldsInput): Promise<SignTemplateSuggestFieldsResult> =>
     client.sign.template.suggest_fields(input),

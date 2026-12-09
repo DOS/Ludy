@@ -24,6 +24,7 @@ import {
   deterministicPrefillTemplateVariables,
   evaluateDeterministicBulkList,
   evaluateDeterministicSignatureKit,
+  extractSignInstallmentsDeterministic,
   withAiScope,
   type AiMeter,
   type SignAiPageInput,
@@ -61,6 +62,8 @@ import {
   type SignApprovalBriefResult,
   type SignAuditReadinessAiInput,
   type SignAuditReadinessAiResult,
+  type SignInstallmentExtractInput,
+  type SignInstallmentExtractResult,
   type SignBulkCheckListInput,
   type SignBulkCheckListResult,
   type SignCommentDraftReplyInput,
@@ -153,6 +156,7 @@ import {
   type SignPacketConsistencySource,
   type SignPlaybookSource,
   type SignPostSealSource,
+  type SignInstallmentExtractSource,
   type SignTemplateAiSource,
 } from '@ludy/mod-sign';
 import type { DraftBudget } from './ai-draft-limit.ts';
@@ -186,6 +190,7 @@ export type SignAiReaderPort = Pick<SignAiReader, 'proposeFields' | 'summarizeRi
       | 'checkAttachmentChecklist'
       | 'checkSignatureKit'
       | 'summarizePipelinePulseBrief'
+      | 'extractInstallments'
     >
   >;
 
@@ -4313,6 +4318,124 @@ export async function getSignPipelinePulseBrief(params: {
       throw error;
     }
     console.error('[sign-ai] pipeline pulse brief failed', error instanceof Error ? error.name : typeof error);
+    return buildResult('failed');
+  } finally {
+    ticket.release();
+  }
+}
+
+export async function extractSignInstallments(params: {
+  ai: SignAi;
+  runtime: Pick<Runtime, 'query'>;
+  orgId: string;
+  actor: Actor;
+  input: SignInstallmentExtractInput;
+  meter: 'runtime' | AiMeter;
+  meterOptions?: Parameters<typeof memberMeter>[2];
+}): Promise<SignInstallmentExtractResult> {
+  const { ai, runtime, orgId, actor, input } = params;
+  if (actor.type !== 'user') {
+    throw new DomainError('FORBIDDEN', 403, 'Workspace user context required');
+  }
+
+  const language = input.language ?? 'vi';
+  const source = await runtime.query<SignInstallmentExtractSource>(
+    'sign.installment.extract_source',
+    { envelopeId: input.envelopeId },
+    { actor, orgId },
+  );
+
+  const request = {
+    envelopeTitle: source.title,
+    contractText: source.contractText,
+    totalAmountHint: input.totalAmount ?? null,
+    language,
+  };
+  const fallback = extractSignInstallmentsDeterministic(request);
+
+  const buildResult = (
+    aiStatus: SignInstallmentExtractResult['ai'],
+    data: {
+      totalAmount: string | null;
+      items: SignInstallmentExtractResult['items'];
+      note: string | null;
+    } = fallback,
+    proposedByAi = false,
+  ): SignInstallmentExtractResult => ({
+    envelopeId: source.envelopeId,
+    ai: aiStatus,
+    source: proposedByAi ? 'ai' : 'deterministic',
+    tainted: true,
+    proposedByAi,
+    totalAmount: data.totalAmount,
+    items: data.items,
+    note: data.note,
+    language,
+  });
+
+  if (input.includeAi === false || !ai.reader?.extractInstallments || source.aiStopped) {
+    return buildResult('off');
+  }
+  if (!source.contractText.trim()) {
+    return buildResult('no_text');
+  }
+
+  const ticket = ai.budget.take(orgId, actorRateKey(actor));
+  if (!ticket.allowed) {
+    return buildResult('busy');
+  }
+
+  const isAiStopped = async (): Promise<boolean> => {
+    const latest = await runtime.query<SignInstallmentExtractSource>(
+      'sign.installment.extract_source',
+      { envelopeId: input.envelopeId },
+      { actor, orgId },
+    );
+    return latest.aiStopped;
+  };
+
+  const baseMeter =
+    params.meter === 'runtime'
+      ? memberMeter(runtime as Runtime, actor, params.meterOptions ?? {})
+      : params.meter;
+  const guardedMeter = guardAiMeter(baseMeter, {
+    isStopped: isAiStopped,
+    stoppedError: () => new SignAiStoppedError(),
+  });
+
+  try {
+    const runExtract = ai.reader.extractInstallments.bind(ai.reader);
+    const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () => runExtract(request));
+
+    if (await isAiStopped()) {
+      return buildResult('off');
+    }
+    if (aiRes.kind === 'none' || aiRes.items.length === 0) {
+      return buildResult('failed');
+    }
+    return buildResult(
+      'used',
+      {
+        totalAmount: aiRes.totalAmount,
+        items: aiRes.items,
+        note: aiRes.note,
+      },
+      true,
+    );
+  } catch (error: unknown) {
+    if (error instanceof SignAiStoppedError) {
+      return buildResult('off');
+    }
+    if (error instanceof AiBudgetExhaustedError) {
+      return buildResult('budget');
+    }
+    if (error instanceof AiMeterMissingError) {
+      throw error;
+    }
+    if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
+      throw error;
+    }
+    console.error('[sign-ai] installment extract failed', error instanceof Error ? error.name : typeof error);
     return buildResult('failed');
   } finally {
     ticket.release();

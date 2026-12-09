@@ -786,6 +786,14 @@ import {
   zSignInviteDraftResult,
   zSignIntakeCheckInput,
   zSignIntakeCheckResult,
+  zSignInstallmentExtractInput,
+  zSignInstallmentExtractResult,
+  zSignInstallmentListInput,
+  zSignInstallmentListResult,
+  zSignInstallmentMarkPaidInput,
+  zSignInstallmentReplaceInput,
+  zSignInstallmentWaiveInput,
+  zSignEnvelopeInstallmentRecord,
   zSignFolderSuggestInput,
   zSignFolderSuggestResult,
   zSignAttachmentChecklistCheckInput,
@@ -1527,6 +1535,13 @@ export const signContract = {
       .input(zSignAttachmentChecklistCheckInput)
       .output(zSignAttachmentChecklistCheckResult),
     pipeline_pulse_brief: oc.input(zSignPipelinePulseBriefInput).output(zSignPipelinePulseBriefResult),
+    installment_extract: oc.input(zSignInstallmentExtractInput).output(zSignInstallmentExtractResult),
+  },
+  installment: {
+    list: oc.input(zSignInstallmentListInput).output(zSignInstallmentListResult),
+    replace: oc.input(zSignInstallmentReplaceInput).output(zSignInstallmentListResult),
+    mark_paid: oc.input(zSignInstallmentMarkPaidInput).output(zSignEnvelopeInstallmentRecord),
+    waive: oc.input(zSignInstallmentWaiveInput).output(zSignEnvelopeInstallmentRecord),
   },
   acceptance: {
     draft_summary: oc.input(zSignAcceptanceDraftInput).output(zSignAcceptanceDraftResult),

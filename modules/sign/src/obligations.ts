@@ -1288,18 +1288,31 @@ export async function loadRadarDeposits(
     .selectFrom('ludy_sign.envelope')
     .select(['id', 'title', 'completed_at', 'source_kind', 'created_by'])
     .where('org_id', '=', ctx.orgId)
-    .where('status', '=', 'completed')
+    .where('status', 'in', ['sent', 'in_progress', 'completed'])
     .where('source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
     .where((eb) =>
-      eb.exists(
-        eb
-          .selectFrom('ludy_sign.envelope_deposit as d')
-          .select(sql`1`.as('one'))
-          .whereRef('d.org_id', '=', 'ludy_sign.envelope.org_id')
-          .whereRef('d.envelope_id', '=', 'ludy_sign.envelope.id')
-          .where('d.snapshot_frozen_at', 'is not', null)
-          .where('d.amount', 'is not', null),
-      ),
+      eb.or([
+        eb.and([
+          eb('status', '=', 'completed'),
+          eb.exists(
+            eb
+              .selectFrom('ludy_sign.envelope_deposit as d')
+              .select(sql`1`.as('one'))
+              .whereRef('d.org_id', '=', 'ludy_sign.envelope.org_id')
+              .whereRef('d.envelope_id', '=', 'ludy_sign.envelope.id')
+              .where('d.snapshot_frozen_at', 'is not', null)
+              .where('d.amount', 'is not', null),
+          ),
+        ]),
+        eb.exists(
+          eb
+            .selectFrom('ludy_sign.envelope_installment as ei')
+            .select(sql`1`.as('one'))
+            .whereRef('ei.org_id', '=', 'ludy_sign.envelope.org_id')
+            .whereRef('ei.envelope_id', '=', 'ludy_sign.envelope.id')
+            .where('ei.status', '=', 'pending'),
+        ),
+      ]),
     );
   envQ = applyEnvelopeVisibilityFilter(envQ, ctx);
   envQ = applyMeetingMinutesVisibilityFilter(envQ, ctx);
@@ -1313,7 +1326,7 @@ export async function loadRadarDeposits(
   const envMap = new Map(visibleEnvs.map((e) => [e.id, e]));
   const envIds = visibleEnvs.map((e) => e.id);
 
-  const [depositRows, signerRows] = await Promise.all([
+  const [depositRows, installmentRows, defaultProfile, signerRows] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_sign.envelope_deposit')
       .select([
@@ -1331,6 +1344,21 @@ export async function loadRadarDeposits(
       .where('snapshot_frozen_at', 'is not', null)
       .where('amount', 'is not', null)
       .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.envelope_installment')
+      .select(['envelope_id', 'label', 'amount', 'currency', 'memo_token', 'due_date'])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', 'in', envIds)
+      .where('status', '=', 'pending')
+      .orderBy('due_date', 'asc')
+      .orderBy('seq', 'asc')
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.deposit_profile')
+      .select(['finance_bank_account'])
+      .where('org_id', '=', ctx.orgId)
+      .where('is_default', '=', true)
+      .executeTakeFirst(),
     ctx.trx
       .selectFrom('ludy_sign.signer')
       .select(['envelope_id', 'name', 'routing_order'])
@@ -1378,6 +1406,37 @@ export async function loadRadarDeposits(
       signerNoticeAt: isoOrNull(d.signer_notice_at),
       financeBankAccount: d.snapshot_finance_bank_account ?? null,
       signerName: firstSignerByEnv.get(d.envelope_id) ?? null,
+    });
+  }
+
+  const defaultFinanceAccount = defaultProfile?.finance_bank_account ?? null;
+  for (const inst of installmentRows) {
+    const env = envMap.get(inst.envelope_id);
+    if (!env) continue;
+    let dueDate: string | null = null;
+    let daysUntilDue: number | null = null;
+    if (inst.due_date !== null) {
+      const dueYmd =
+        typeof inst.due_date === 'string'
+          ? inst.due_date.slice(0, 10)
+          : vietnamToday(new Date(inst.due_date));
+      dueDate = dueYmd;
+      daysUntilDue = dayEpochDays(dueYmd) - todayEpoch;
+    }
+    const rawCurrency = typeof inst.currency === 'string' ? inst.currency.trim().toUpperCase() : '';
+    items.push({
+      envelopeId: inst.envelope_id,
+      title: cleanLine(`${env.title} - ${inst.label}`, 300),
+      amount: trimDepositDecimalString(String(inst.amount)),
+      currency: /^[A-Z]{3}$/.test(rawCurrency) ? rawCurrency : 'VND',
+      memoToken: inst.memo_token,
+      dueDays: null,
+      dueDate,
+      daysUntilDue,
+      completedAt: isoOrNull(env.completed_at),
+      signerNoticeAt: null,
+      financeBankAccount: defaultFinanceAccount,
+      signerName: firstSignerByEnv.get(inst.envelope_id) ?? null,
     });
   }
 

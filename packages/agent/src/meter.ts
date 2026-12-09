@@ -354,6 +354,8 @@ export const AI_FEATURES = {
   'sign.signature_kit_check': 'sign',
   // Vy (the general manager) writing a 3-line weekly signing conversion pulse & stuck >48h deals brief (#7786, Slice 24): zero tools, strictly excludes hr_contract & meeting_minutes, <<< >>> fenced titles/names only, 100% deterministic fallback when AI is off.
   'sign.pipeline_pulse_brief': 'sign',
+  // Vy (the general manager) extracting multi-installment payment milestones from contract text (#7840, Slice 30): zero tools, strictly excludes hr_contract & meeting_minutes, <<< >>> fenced contract text, full injection guards on RAW output, 100% deterministic fallback when AI is off, human confirms before saving.
+  'sign.installment_extract': 'sign',
   // Member-scoped Vy summarizing one readable note (notes N8, #1677, ADR-0049): stores a private member_vy_result until the author explicitly accepts it.
   'notes.summary': 'notes',
   // Member-scoped Vy suggesting personal to-dos from one readable note (notes N8, #1677, ADR-0049): stores private suggestions until the reader explicitly confirms them.

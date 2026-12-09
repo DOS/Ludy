@@ -1306,6 +1306,17 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      installmentExtract: async () => ({
+        output: {
+          totalAmount: '10000000',
+          note: 'Da trich xuat 2 dot thanh toan tu hop dong.',
+          items: [
+            { label: 'Dot 1 - Dat coc', amount: '5000000', percent: '50', dueDate: null, dueTrigger: 'Khi ky hop dong' },
+            { label: 'Dot 2 - Nghiem thu', amount: '5000000', percent: '50', dueDate: null, dueTrigger: 'Khi nghiem thu' },
+          ],
+        },
+        usage: zeroUsage,
+      }),
     }),
     signAcceptance: new SignAcceptanceReader(STUB_CONFIG, async () => ({
       output: { bullets: [{ text: 'Ban giao ma nguon trang chu cho Du an Website.', taskIds: ['task-1'] }] },

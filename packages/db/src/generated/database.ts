@@ -419,6 +419,7 @@ export interface LudySignSchema {
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
   'ludy_sign.envelope_document': SignEnvelopeDocumentTable;
   'ludy_sign.envelope_folder': SignEnvelopeFolderTable;
+  'ludy_sign.envelope_installment': SignEnvelopeInstallmentTable;
   'ludy_sign.envelope_obligation': SignEnvelopeObligationTable;
   'ludy_sign.envelope_page_text': SignEnvelopePageTextTable;
   'ludy_sign.envelope_star': SignEnvelopeStarTable;
@@ -7159,6 +7160,29 @@ export interface SignEnvelopeFolderTable {
   folder_id: string;
   assigned_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_sign.envelope_installment */
+export interface SignEnvelopeInstallmentTable {
+  org_id: string;
+  id: Generated<string>;
+  envelope_id: string;
+  seq: number;
+  label: string;
+  amount: string;
+  currency: Generated<string>;
+  percent: string | null;
+  due_date: string | null;
+  due_trigger: string | null;
+  memo_token: string;
+  status: Generated<string>;
+  paid_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  paid_by: string | null;
+  paid_note: string | null;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_sign.envelope_obligation */

@@ -42,6 +42,7 @@ import {
   renderStarterContractPdf,
 } from './contract-drafter.ts';
 import { formatEnvelopeDeposit, signDepositQueries } from './deposit.ts';
+import { signInstallmentQueries } from './installments.ts';
 import { signCommentQueries } from './comments.ts';
 import { signDocxConvertQueries } from './docx-convert.ts';
 import { signDossierQueries } from './dossier.ts';
@@ -2499,6 +2500,7 @@ export const signQueries = [
   ...signDocxConvertQueries,
   ...signEnvelopeDocumentQueries,
   ...signDepositQueries,
+  ...signInstallmentQueries,
   ...signSignalQueries,
   ...signDossierQueries,
   ...signCommentQueries,
