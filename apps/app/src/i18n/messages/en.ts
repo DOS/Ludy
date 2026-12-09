@@ -27869,6 +27869,7 @@ export const en = {
       SIGN_BRAND_LOGO_TOO_LARGE: 'Logo image must be 64 KB or smaller after decoding.',
       SIGN_BRAND_TEXT_TOO_LONG: 'Branding text exceeds the allowed character length.',
       SIGN_FOLDER_DUPLICATE: 'A folder with this name already exists.',
+      SIGN_DUPLICATE_UNSUPPORTED: 'HR contracts and meeting minutes cannot be duplicated.',
       SIGN_FOLDER_NAME_INVALID: 'Folder name must be between 1 and 80 characters.',
       SIGN_FOLDER_NOT_FOUND: 'Folder not found.',
       SIGN_REMINDER_NOTE_TOO_LONG: 'Reminder note or subject exceeds the allowed character length.',

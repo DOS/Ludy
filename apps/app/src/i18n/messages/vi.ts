@@ -27873,6 +27873,7 @@ export const vi = {
       SIGN_BRAND_LOGO_TOO_LARGE: 'Dung lượng ảnh logo sau giải mã không được vượt quá 64 KB.',
       SIGN_BRAND_TEXT_TOO_LONG: 'Nội dung chữ trong cấu hình thương hiệu vượt quá độ dài cho phép.',
       SIGN_FOLDER_DUPLICATE: 'Đã có thư mục trùng tên này.',
+      SIGN_DUPLICATE_UNSUPPORTED: 'Không thể nhân bản hợp đồng nhân sự hoặc biên bản cuộc họp.',
       SIGN_FOLDER_NAME_INVALID: 'Tên thư mục phải dài từ 1 đến 80 ký tự.',
       SIGN_FOLDER_NOT_FOUND: 'Không tìm thấy thư mục.',
       SIGN_REMINDER_NOTE_TOO_LONG: 'Tiêu đề hoặc ghi chú nhắc ký vượt quá độ dài cho phép.',
