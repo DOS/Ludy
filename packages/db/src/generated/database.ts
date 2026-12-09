@@ -212,6 +212,7 @@ export interface LudyHrSchema {
   'ludy_hr.payslip_receipt': HrPayslipReceiptTable;
   'ludy_hr.pit_finalization_item': HrPitFinalizationItemTable;
   'ludy_hr.policy_acknowledgement': HrPolicyAcknowledgementTable;
+  'ludy_hr.preboarding_invite': HrPreboardingInviteTable;
   'ludy_hr.probation_review': HrProbationReviewTable;
   'ludy_hr.pulse_survey': HrPulseSurveyTable;
   'ludy_hr.record_minutes': HrRecordMinutesTable;
@@ -419,6 +420,7 @@ export interface LudySignSchema {
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
   'ludy_sign.envelope_document': SignEnvelopeDocumentTable;
   'ludy_sign.envelope_folder': SignEnvelopeFolderTable;
+  'ludy_sign.envelope_installment': SignEnvelopeInstallmentTable;
   'ludy_sign.envelope_obligation': SignEnvelopeObligationTable;
   'ludy_sign.envelope_page_text': SignEnvelopePageTextTable;
   'ludy_sign.envelope_star': SignEnvelopeStarTable;
@@ -4021,6 +4023,40 @@ export interface HrPolicyAcknowledgementTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_hr.preboarding_invite */
+export interface HrPreboardingInviteTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  candidate_id: ColumnType<string | null, string | null, NotGranted>;
+  job_offer_id: ColumnType<string | null, string | null, NotGranted>;
+  employee_id: string | null;
+  token_hash: ColumnType<string, string, NotGranted>;
+  status: Generated<string>;
+  expires_at: ColumnType<Date, Date | string, NotGranted>;
+  welcome_note: ColumnType<string | null, string | null, NotGranted>;
+  expected_start_date: ColumnType<string | null, string | null, NotGranted>;
+  display_name: string | null;
+  email: string | null;
+  phone: string | null;
+  address: string | null;
+  birth_date: string | null;
+  bank_code: string | null;
+  national_id_sealed: string | null;
+  tax_code_sealed: string | null;
+  insurance_number_sealed: string | null;
+  bank_account_sealed: string | null;
+  dependents_json: ColumnType<unknown, string | null | undefined, string | null>;
+  pdpl_consent_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  pdpl_notice_version: ColumnType<string | null, string | null, NotGranted>;
+  submitted_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  reviewed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  reviewed_by: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_hr.probation_review */
 export interface HrProbationReviewTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -7159,6 +7195,29 @@ export interface SignEnvelopeFolderTable {
   folder_id: string;
   assigned_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_sign.envelope_installment */
+export interface SignEnvelopeInstallmentTable {
+  org_id: string;
+  id: Generated<string>;
+  envelope_id: string;
+  seq: number;
+  label: string;
+  amount: string;
+  currency: Generated<string>;
+  percent: string | null;
+  due_date: string | null;
+  due_trigger: string | null;
+  memo_token: string;
+  status: Generated<string>;
+  paid_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  paid_by: string | null;
+  paid_note: string | null;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_sign.envelope_obligation */

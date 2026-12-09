@@ -401,7 +401,7 @@ export function computeDossierReadiness(input: ComputeDossierReadinessInput): Si
       detail: `Trang thai ho so hien tai la "${input.status}", chua hoan tat ky`,
     });
     missingItems.push('Chua hoan tat ky');
-  } else if (input.sealStatus !== 'sealed') {
+  } else if (input.sourceKind !== 'external_archived' && input.sealStatus !== 'sealed') {
     issues.push({
       code: 'not_sealed',
       severity: 'critical',

@@ -430,6 +430,10 @@ export const EXPORT_TABLES = {
     from: '(SELECT ef.* FROM ludy_sign.envelope_folder ef WHERE ludy_sign.is_exportable_envelope_id(ef.org_id, ef.envelope_id))',
     omit: [],
   },
+  'sign.envelope_installment': {
+    from: '(SELECT ei.* FROM ludy_sign.envelope_installment ei WHERE ludy_sign.is_exportable_envelope_id(ei.org_id, ei.envelope_id))',
+    omit: [],
+  },
   'sign.envelope_obligation': {
     from: '(SELECT o.* FROM ludy_sign.envelope_obligation o WHERE ludy_sign.is_exportable_envelope_id(o.org_id, o.envelope_id))',
     omit: [],

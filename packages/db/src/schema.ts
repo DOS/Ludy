@@ -1588,6 +1588,8 @@ export type HrCandidateEmailDeliveryTable = Refine<
 >;
 export const HR_INTERVIEW_BOOKING_LINK_STATUSES = ['active', 'booked', 'cancelled', 'expired'] as const;
 export type HrInterviewBookingLinkStatus = (typeof HR_INTERVIEW_BOOKING_LINK_STATUSES)[number];
+export const HR_PREBOARDING_INVITE_STATUSES = ['pending', 'submitted', 'approved', 'rejected', 'revoked'] as const;
+export type HrPreboardingInviteStatus = (typeof HR_PREBOARDING_INVITE_STATUSES)[number];
 // Departments per legal entity (#3412): optional team structure with default pay_function.
 export type HrDepartmentTable = Refine<
   G.HrDepartmentTable,
@@ -1623,6 +1625,14 @@ export type HrInterviewBookingLinkTable = Refine<
   {
     legal_entity_id: LegalEntityColumn;
     status: Generated<HrInterviewBookingLinkStatus>;
+  },
+  'legal_entity_id'
+>;
+export type HrPreboardingInviteTable = Refine<
+  G.HrPreboardingInviteTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    status: Generated<HrPreboardingInviteStatus>;
   },
   'legal_entity_id'
 >;
@@ -2806,6 +2816,7 @@ export const SIGN_SOURCE_KINDS = [
   'hr_contract',
   'project_acceptance',
   'meeting_minutes',
+  'external_archived',
 ] as const;
 export type SignSourceKind = (typeof SIGN_SOURCE_KINDS)[number];
 export const SIGN_RELATIONSHIP_KINDS = ['renewal', 'addendum', 'termination', 'revision'] as const;
@@ -3078,6 +3089,17 @@ export type SignCaSigningRequestTable = Refine<
     sub_filter: SignCaSubFilter | null;
   }
 >;
+export const SIGN_INSTALLMENT_STATUSES = ['pending', 'paid', 'waived'] as const;
+export type SignInstallmentStatus = (typeof SIGN_INSTALLMENT_STATUSES)[number];
+
+export type SignEnvelopeInstallmentTable = Refine<
+  G.SignEnvelopeInstallmentTable,
+  {
+    currency: Generated<SignDepositCurrency>;
+    status: Generated<SignInstallmentStatus>;
+  }
+>;
+
 export type SignEnvelopeDepositTable = Refine<
   G.SignEnvelopeDepositTable,
   { currency: Generated<SignDepositCurrency>; amount_mode: Generated<SignDepositAmountMode> }
@@ -3223,6 +3245,7 @@ type Refined = Tables<{
   'ludy_hr.payslip_receipt': HrPayslipReceiptTable;
   'ludy_hr.pit_finalization_item': HrPitFinalizationItemTable;
   'ludy_hr.policy_acknowledgement': HrPolicyAcknowledgementTable;
+  'ludy_hr.preboarding_invite': HrPreboardingInviteTable;
   'ludy_hr.probation_review': HrProbationReviewTable;
   'ludy_hr.pulse_survey': HrPulseSurveyTable;
   'ludy_hr.record_minutes': HrRecordMinutesTable;
@@ -3300,6 +3323,7 @@ type Refined = Tables<{
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
   'ludy_sign.envelope_document': SignEnvelopeDocumentTable;
   'ludy_sign.envelope_folder': G.SignEnvelopeFolderTable;
+  'ludy_sign.envelope_installment': SignEnvelopeInstallmentTable;
   'ludy_sign.envelope_obligation': SignEnvelopeObligationTable;
   'ludy_sign.envelope_page_text': SignEnvelopePageTextTable;
   'ludy_sign.envelope_star': G.SignEnvelopeStarTable;
