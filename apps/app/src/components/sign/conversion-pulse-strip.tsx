@@ -220,7 +220,8 @@ export function SignConversionPulseStrip({
                     ? t('pulse.briefAiBadge')
                     : t('pulse.briefDeterministicBadge')}
                 </Badge>
-                {canAskVy && aiAvailability.data && !aiAvailability.data.usable ? (
+                {canAskVy &&
+                (aiAvailability.status === 'off' || aiAvailability.status === 'budgetStop') ? (
                   <span className="text-xs text-muted-foreground">{t('pulse.briefAiOffHint')}</span>
                 ) : null}
               </div>

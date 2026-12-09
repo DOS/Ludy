@@ -218,12 +218,18 @@ suite('eSign Slice 24 conversion pulse & stuck >48h filter on PostgreSQL 17 (#77
       [orgA, pricingSigner, hoursAgo(80)],
     );
     await adminReplica(
-      `INSERT INTO ludy_sign.field (org_id, envelope_id, signer_id, field_type, page_number, x_norm, y_norm, w_norm, h_norm, value_text)
-       VALUES ($1, $2, $3, 'pricing_table', 1, 0.1, 0.2, 0.4, 0.2, $4)`,
+      `INSERT INTO ludy_sign.field (org_id, envelope_id, signer_id, field_type, page_number, x_norm, y_norm, w_norm, h_norm, options_json, value_text)
+       VALUES ($1, $2, $3, 'pricing_table', 1, 0.1, 0.2, 0.4, 0.2, $4::jsonb, $5)`,
       [
         orgA,
         pricingDeal.envelopeId,
         pricingSigner,
+        JSON.stringify({
+          currency: 'VND',
+          vatRate: '10',
+          packages: [{ id: 'pro', name: 'Pro', unitPrice: '20000000', defaultSelected: true }],
+          addons: [],
+        }),
         JSON.stringify({
           packageId: 'pro',
           packageName: 'Pro',
