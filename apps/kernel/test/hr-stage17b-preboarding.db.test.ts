@@ -238,11 +238,11 @@ suite('HR Stage 17B public pre-boarding portal (#7795)', () => {
   it('runs end-to-end preboarding: token lifecycle, PDPL consent, OCR auth-by-token, SubjectVault sealing, 5m MFA unseal, and 1-click approve', async () => {
     const o = await setupOrg();
     const otherOrg = await setupOrg();
-    const extractSpy = vi.fn<ExtractClient['extract']>(async () => ({
-      ok: true,
-      kind: 'hr_id_ocr',
-      format: 'png',
-      documentKind: 'cccd',
+    const extractSpy = vi.fn(async (_kind: string, _bytes: Uint8Array) => ({
+      ok: true as const,
+      kind: 'hr_id_ocr' as const,
+      format: 'png' as const,
+      documentKind: 'cccd' as const,
       textDetected: true,
       extractedChars: 92,
       displayName: 'Nguyen Van Preboard',
@@ -251,7 +251,9 @@ suite('HR Stage 17B public pre-boarding portal (#7795)', () => {
       address: 'Quan 1, TP Ho Chi Minh',
       socialInsuranceNo: null,
     }));
-    const mockExtract: ExtractClient = { extract: extractSpy };
+    const mockExtract = {
+      extract: (async (kind, bytes) => extractSpy(kind, bytes)) as ExtractClient['extract'],
+    } satisfies ExtractClient;
     const { postView, postSubmit, postOcr } = makeHttp(o, { extract: mockExtract });
 
     const opening = await o.exec<HrOpeningWritten>(o.owner, 'hr.recruiting.opening.add', {
@@ -498,7 +500,7 @@ suite('HR Stage 17B public pre-boarding portal (#7795)', () => {
     // Candidate move to rejected & erase -> revokes inviteB and clears PII.
     await o.exec(o.admin, 'hr.recruiting.candidate.move_stage', {
       candidateId: cand.candidateId,
-      stage: 'rejected',
+      toStage: 'rejected',
     });
     await o.exec(o.owner, 'hr.recruiting.candidate.erase', { candidateId: cand.candidateId }, asMfa(o.owner));
     expect((await postView({ token: inviteB.token })).status).toBe(404);
