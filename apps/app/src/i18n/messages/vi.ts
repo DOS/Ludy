@@ -30522,6 +30522,12 @@ export const vi = {
         take_transcript: 'Ghi bản chép lời của nền tảng họp vào cuộc họp đã nhập, thành bản nháp để người ghi đọc lại',
         transcript_file: 'Nhập các dòng của tệp bản chép lời thành bản nháp của một cuộc họp mới, để người ghi đọc lại',
       },
+      transcript_extract: {
+        authorize: 'Kiểm tra bạn có được nhờ đọc tệp Word bản chép lời không',
+        complete: 'Ghi lại việc đọc tệp Word bản chép lời đã kết thúc ra sao (chỉ các con số)',
+        request: 'Nhờ bộ đọc tách biệt đọc một tệp Word bản chép lời',
+        status: 'Xem việc đọc tệp Word bản chép lời của bạn đang đến đâu',
+      },
       next: {
         confirm: 'Thêm cuộc họp tiếp theo vào lịch riêng của người ghi, vào ngày mà biên bản đã công bố nêu',
         status: 'Đọc các ngày mà biên bản đã công bố nêu cho cuộc họp tiếp theo, dành cho người ghi',
