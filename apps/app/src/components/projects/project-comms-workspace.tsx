@@ -260,14 +260,14 @@ export function ProjectCommsWorkspace({
   const markedReadKeyRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    if (initialChannelId !== undefined && initialChannelId !== null) {
-      setSelectedChannelId(initialChannelId);
+    if (initialChannelId !== undefined) {
+      setSelectedChannelId(initialChannelId ?? null);
     }
   }, [initialChannelId]);
 
   useEffect(() => {
-    if (initialThreadId !== undefined && initialThreadId !== null) {
-      setSelectedThreadId(initialThreadId);
+    if (initialThreadId !== undefined) {
+      setSelectedThreadId(initialThreadId ?? null);
     }
   }, [initialThreadId]);
 
@@ -1199,7 +1199,7 @@ export function ProjectCommsWorkspace({
                                   data-testid={`comms-message-edit-save-${msg.id}`}
                                   className="min-h-11 md:min-h-7"
                                 >
-                                  {tc('save')}
+                                  {t('comms.save')}
                                 </Button>
                                 <Button
                                   type="button"
@@ -1546,7 +1546,7 @@ export function ProjectCommsWorkspace({
                   disabled={!editChannelName.trim()}
                   className="max-md:min-h-11"
                 >
-                  {tc('save')}
+                  {t('comms.save')}
                 </Button>
               </DialogFooter>
             </form>

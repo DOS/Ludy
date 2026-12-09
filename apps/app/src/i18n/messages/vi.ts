@@ -19756,6 +19756,7 @@ export const vi = {
         all: 'Mở tab Thảo luận trong bất kỳ dự án nào để bắt đầu trao đổi cùng nhóm.',
       },
       taskLinkedThreadsTitle: 'Thảo luận liên kết',
+      save: 'Lưu',
     },
     timeline: {
       zoomLabel: 'Mức thu phóng dòng thời gian',

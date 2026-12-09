@@ -19753,6 +19753,7 @@ export const en = {
         all: 'Open the Discussions tab inside any project to start a topic thread.',
       },
       taskLinkedThreadsTitle: 'Linked discussions',
+      save: 'Save',
     },
     timeline: {
       zoomLabel: 'Timeline zoom',
