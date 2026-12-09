@@ -30548,6 +30548,12 @@ export const en = {
         take_transcript: "Store a meeting platform's own transcript as a draft of the imported meeting, for the recorder to read",
         transcript_file: 'Import the lines of a transcript file as a draft of a new meeting, for the recorder to read',
       },
+      transcript_extract: {
+        authorize: 'Check that you may have a Word transcript file read',
+        complete: 'Record how the reading of a Word transcript file ended (counts only)',
+        request: 'Ask for a Word transcript file to be read by the sandboxed reader',
+        status: 'Read how the reading of your Word transcript file stands',
+      },
       next: {
         confirm: "Add the next meeting to the recorder's own calendar, on a day the published minutes name",
         status: 'Read the days the published minutes name for a next meeting, for the recorder',
