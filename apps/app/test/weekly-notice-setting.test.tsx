@@ -56,8 +56,9 @@ describe('WeeklyNoticeSetting', () => {
     expect(html).toContain('value="08:00"');
     expect(html).toMatch(/<input[^>]*disabled/);
     expect(html).not.toContain('Asia/Ho_Chi_Minh');
-    // The switch is described by the hint, which says what it holds and what it does not.
-    expect(describedBy(html, /<span[^>]*role="checkbox"[^>]*>/)[0]).toContain('no title and no text of a decision');
+    // The switch is described by the concise hint, with full details in the adjacent InfoPopover.
+    expect(describedBy(html, /<span[^>]*role="checkbox"[^>]*>/)[0]).toContain('numbers only, no content');
+    expect(html).toContain('Weekly meeting summary details');
     expect(/<input[^>]*type="time"[^>]*>/.exec(html)?.[0]).not.toContain('aria-describedby');
   });
 

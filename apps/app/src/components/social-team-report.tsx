@@ -11,6 +11,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Label } from '@ludy/ui/components/label';
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { DateInput } from './date-input.tsx';
 import { ErrorText, Spinner } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -66,27 +67,27 @@ export function TeamReport() {
       {data && (
         <>
           <div className="overflow-x-auto rounded-xl border">
-            <table className="w-full text-sm">
-              <caption className="sr-only">{t('caption', { from: f.date(data.from), to: f.date(new Date(Date.parse(data.to) - 1).toISOString()) })}</caption>
-              <thead className="bg-muted text-xs text-subtle-foreground">
-                <tr>
-                  <th scope="col" className="px-3 py-2 text-left font-medium">
+            <Table>
+              <TableCaption className="sr-only">{t('caption', { from: f.date(data.from), to: f.date(new Date(Date.parse(data.to) - 1).toISOString()) })}</TableCaption>
+              <TableHeader className="bg-muted text-xs text-subtle-foreground">
+                <TableRow>
+                  <TableHead scope="col" className="text-left font-medium">
                     {t('column.member')}
-                  </th>
+                  </TableHead>
                   {COUNTS.map((c) => (
-                    <th key={c} scope="col" className="px-3 py-2 text-right font-medium">
+                    <TableHead key={c} scope="col" className="text-right font-medium">
                       {t(`column.${c}`)}
-                    </th>
+                    </TableHead>
                   ))}
-                  <th scope="col" className="px-3 py-2 text-right font-medium">
+                  <TableHead scope="col" className="text-right font-medium">
                     {t('column.decisionTime')}
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {data.members.map((m) => (
-                  <tr key={m.userId} className="border-t">
-                    <th scope="row" className="px-3 py-2 text-left font-normal">
+                  <TableRow key={m.userId}>
+                    <TableHead scope="row" className="text-left text-sm font-normal">
                       {m.left ? (
                         <span className="flex flex-wrap items-center gap-2">
                           <span className="text-muted-foreground">{t('leftName', { id: m.userId.slice(0, 8) })}</span>
@@ -95,17 +96,17 @@ export function TeamReport() {
                       ) : (
                         <span className="text-foreground">{m.name}</span>
                       )}
-                    </th>
+                    </TableHead>
                     {COUNTS.map((c) => (
-                      <td key={c} className={`px-3 py-2 text-right tabular-nums ${c === 'overdue' && m.overdue > 0 ? 'text-destructive' : 'text-foreground'}`}>
+                      <TableCell key={c} className={`text-right tabular-nums ${c === 'overdue' && m.overdue > 0 ? 'text-destructive' : 'text-foreground'}`}>
                         {f.number(m[c])}
-                      </td>
+                      </TableCell>
                     ))}
-                    <td className="px-3 py-2 text-right text-foreground tabular-nums">{duration(m.decisionSeconds)}</td>
-                  </tr>
+                    <TableCell className="text-right text-foreground tabular-nums">{duration(m.decisionSeconds)}</TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
           </div>
           <p className="text-sm text-muted-foreground">
             {data.client.answers === 0

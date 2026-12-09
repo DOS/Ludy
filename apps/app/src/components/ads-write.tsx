@@ -17,6 +17,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@ludy/ui/components/dialog';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { useFormat } from '../i18n/provider.tsx';
@@ -247,14 +248,22 @@ function PendingRow({ p, slug }: { p: AdsWriteState['pending'][number]; slug: st
         </span>
       </div>
       {plan && (
-        <details className="mt-2" data-testid="ads-pending-plan">
-          <summary className="cursor-pointer text-link hover:underline" aria-label={p.change.change === 'campaign_launch' ? root('ads.change.plan.showPlanOf', { name: visibleBidi(p.change.plan.name) }) : undefined}>
-            {root('ads.change.plan.showPlan')}
-          </summary>
-          <div className="mt-2">
-            <AdsPlanPreview plan={plan} nested />
-          </div>
-        </details>
+        <DisclosureCard
+          className="mt-2"
+          data-testid="ads-pending-plan"
+          title={
+            p.change.change === 'campaign_launch' ? (
+              <>
+                <span aria-hidden="true">{root('ads.change.plan.showPlan')}</span>
+                <span className="sr-only">{root('ads.change.plan.showPlanOf', { name: visibleBidi(p.change.plan.name) })}</span>
+              </>
+            ) : (
+              root('ads.change.plan.showPlan')
+            )
+          }
+        >
+          <AdsPlanPreview plan={plan} nested />
+        </DisclosureCard>
       )}
     </li>
   );

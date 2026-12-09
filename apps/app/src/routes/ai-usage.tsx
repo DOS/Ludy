@@ -3,7 +3,7 @@
 // Ludy AI app beside the team's chart and the connections of other AI tools. Owners and admins read them; the budgets are set by owners (the same permissions as before).
 import { useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
-import { Empty, ListSkeleton, LoadError, PageHeader } from '../components/ui.tsx';
+import { Empty, ListSkeleton, LoadError, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { agentPermissions } from '../lib/agents.ts';
 import { orpc } from '../lib/api.ts';
 import { AiUse, Budgets } from './agents.tsx';
@@ -14,7 +14,7 @@ export function AiUsagePage() {
   const chart = useQuery(orpc.chart.get.queryOptions());
   const perms = agentPermissions(org.data?.role);
   return (
-    <div>
+    <PageCanvas>
       <PageHeader title={t('title')} subtitle={t('subtitle')} />
       {org.isPending || chart.isPending ? (
         <ListSkeleton />
@@ -28,6 +28,6 @@ export function AiUsagePage() {
           <Budgets agents={chart.data.agents} perms={perms} />
         </>
       )}
-    </div>
+    </PageCanvas>
   );
 }

@@ -12,6 +12,7 @@ test('the agents screen asks for a second factor in place, then does what was as
   await page.getByRole('navigation').getByRole('link', { name: 'Ludy AI', exact: true }).click();
   await page.getByRole('navigation').getByRole('link', { name: 'Đồng nghiệp AI' }).click();
   await expect(page.getByRole('heading', { name: 'Đội ngũ AI' })).toBeVisible();
+  await page.getByRole('tab', { name: 'Sơ đồ & Quyền hạn' }).click();
 
   await page.getByTestId('template').first().getByRole('button', { name: 'Cài', exact: true }).click();
   await expect(page.getByText('Việc này cần xác thực hai lớp. Bật xác thực hai lớp cho tài khoản, Ludy sẽ thực hiện lại ngay sau đó.')).toBeVisible();

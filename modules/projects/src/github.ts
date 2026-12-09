@@ -1741,6 +1741,7 @@ export interface ProjectGithubPrSummarySource {
   taskTitle: string;
   taskTainted: boolean;
   githubEnabled: boolean;
+  provider?: GitProvider | null | undefined;
   links: GithubTaskLinkView[];
   aiStopped: boolean;
   aiBudgetSpent: boolean;
@@ -1758,9 +1759,10 @@ export interface ProjectGithubIssueMatchSource {
   provider: GithubProviderId | null;
   gitProvider: GitProvider | null;
   externalAccountId: string | null;
-  repos: ReadonlyArray<{ repoFullName: string }>;
+  repos: ReadonlyArray<{ provider: GitProvider; repoFullName: string }>;
   existingLinkKeys: readonly string[];
   cachedIssues: ReadonlyArray<{
+    provider: GitProvider;
     repoFullName: string;
     externalNumber: number;
     externalUrl: string;
@@ -1993,7 +1995,7 @@ export const projectGithubAiPrSummarySource = defineQuery({
 
     const binding = await ctx.trx
       .selectFrom('ludy_projects.github_project_binding')
-      .select(['github_enabled', 'task_key_prefix'])
+      .select(['github_enabled', 'task_key_prefix', 'provider'])
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
       .executeTakeFirst();
@@ -2008,6 +2010,7 @@ export const projectGithubAiPrSummarySource = defineQuery({
         taskTitle: visibleTask.title,
         taskTainted: Boolean(visibleTask.tainted),
         githubEnabled: false,
+        provider: null,
         links: [],
         ...aiFlags,
       };
@@ -2032,6 +2035,7 @@ export const projectGithubAiPrSummarySource = defineQuery({
       taskTitle: visibleTask.title,
       taskTainted: Boolean(visibleTask.tainted),
       githubEnabled: true,
+      provider: binding.provider,
       links: links.map(toLinkView),
       ...aiFlags,
     };
@@ -2088,14 +2092,15 @@ export const projectGithubAiIssueMatchSource = defineQuery({
       .filter((l) => l.kind === 'issue')
       .map((l) => `${l.repo_full_name.toLowerCase()}#${l.external_number}`);
 
-    const repoNamesLower = new Set(binding.repos.map((r) => r.repoFullName.toLowerCase()));
+    const repoProviderKeys = new Set(binding.repos.map((r) => `${r.provider}:${r.repoFullName.toLowerCase()}`));
     const existingSet = new Set(existingKeys);
 
     const projectLinks = await ctx.trx
       .selectFrom('ludy_projects.github_task_link')
-      .select(['repo_full_name', 'external_number', 'external_url', 'external_title', 'author_login', 'last_synced_at'])
+      .select(['provider', 'repo_full_name', 'external_number', 'external_url', 'external_title', 'author_login', 'last_synced_at'])
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
+      .where('provider', '=', binding.gitProvider)
       .where('kind', '=', 'issue')
       .where('external_state', '=', 'open')
       .orderBy('last_synced_at', 'desc')
@@ -2105,12 +2110,14 @@ export const projectGithubAiIssueMatchSource = defineQuery({
     const seenCached = new Set<string>();
     const cachedIssues: ProjectGithubIssueMatchSource['cachedIssues'][number][] = [];
     for (const row of projectLinks) {
+      const repoProviderKey = `${row.provider}:${row.repo_full_name.toLowerCase()}`;
       const key = `${row.repo_full_name.toLowerCase()}#${row.external_number}`;
-      if (!repoNamesLower.has(row.repo_full_name.toLowerCase()) || existingSet.has(key) || seenCached.has(key)) {
+      if (!repoProviderKeys.has(repoProviderKey) || existingSet.has(key) || seenCached.has(key)) {
         continue;
       }
       seenCached.add(key);
       cachedIssues.push({
+        provider: row.provider,
         repoFullName: row.repo_full_name,
         externalNumber: row.external_number,
         externalUrl: row.external_url,
@@ -2132,7 +2139,7 @@ export const projectGithubAiIssueMatchSource = defineQuery({
       provider: binding.provider,
       gitProvider: binding.gitProvider,
       externalAccountId: binding.externalAccountId,
-      repos: binding.repos.map((r) => ({ repoFullName: r.repoFullName })),
+      repos: binding.repos.map((r) => ({ provider: r.provider, repoFullName: r.repoFullName })),
       existingLinkKeys: existingKeys,
       cachedIssues,
       ...aiFlags,

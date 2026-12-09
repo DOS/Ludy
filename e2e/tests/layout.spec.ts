@@ -297,6 +297,7 @@ test('the agents screen with its legal-entity pickers passes the 360px and axe w
   await add.getByRole('button', { name: 'Thêm', exact: true }).click();
   await expect(page.getByRole('main').getByText('Chi nhánh Đà Nẵng').first()).toBeVisible();
   await page.goto(`/o/${slug}/agents`);
+  await page.getByRole('tab', { name: 'Sơ đồ & Quyền hạn' }).click();
   // Add position is a dialog behind a button (#3608); its options hold the entity picker.
   await page.getByRole('main').getByRole('button', { name: 'Thêm vị trí' }).click();
   const addPosition = page.getByRole('dialog', { name: 'Thêm vị trí' });

@@ -179,7 +179,7 @@ describe('AgentsPage', () => {
     expect(html).toContain('>Dy<');
     expect(html).toContain('>Uy<');
     expect(html).not.toContain('>Hy<');
-    expect(html).toContain(en.agents.stopHint);
+    expect(html).toContain(en.agents.stopInfoLabel);
     expect(html).not.toContain(`role="alertdialog" aria-label="${en.agents.stopTitle}"`);
     expect(html).not.toContain('Kế toán trưởng');
     expect(html).not.toContain('Điều phối lịch hẹn');

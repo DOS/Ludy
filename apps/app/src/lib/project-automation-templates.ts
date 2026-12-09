@@ -102,12 +102,12 @@ export const PROJECT_AUTOMATION_STARTER_TEMPLATES: readonly ProjectAutomationSta
     triggerEvent: 'github.pr_merged',
     tier: 1,
     name: {
-      vi: 'Tự động hoàn thành khi gộp PR',
-      en: 'Auto-complete task on PR merge',
+      vi: 'Tự động hoàn thành khi gộp PR / MR',
+      en: 'Auto-complete task on PR / MR merge',
     },
     description: {
-      vi: 'Chuyển trạng thái công việc sang Hoàn thành ngay khi PR GitHub được gộp.',
-      en: 'Move the linked task to Done as soon as its GitHub pull request is merged.',
+      vi: 'Chuyển trạng thái công việc sang Hoàn thành ngay khi PR / MR (GitHub, GitLab, Bitbucket) được gộp.',
+      en: 'Move the linked task to Done as soon as its PR / MR (GitHub, GitLab, Bitbucket) is merged.',
     },
   },
   {

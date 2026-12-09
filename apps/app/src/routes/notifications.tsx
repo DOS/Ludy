@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent a
 import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { Sheet, SheetBody, SheetContent, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { cn } from '@ludy/ui/lib/utils';
@@ -22,7 +23,7 @@ import {
   useNotificationTitle,
   type WorkNotification,
 } from '../components/notification-detail.tsx';
-import { Empty, ErrorText, ListSkeleton } from '../components/ui.tsx';
+import { Empty, ErrorText, ListSkeleton, PageCanvas } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { hasBlockingOverlayForPeek, isPeekNavInputTarget } from '../lib/list-peek-nav.ts';
@@ -329,6 +330,13 @@ export function NotificationsPage() {
             {unreadBadge}
           </Badge>
         )}
+        {compact && (
+          <span data-testid="notifications-shortcuts-hint">
+            <InfoPopover label={t('shortcutsLabel')} side="bottom" align="start">
+              <p className="text-xs">{t('shortcutsHint')}</p>
+            </InfoPopover>
+          </span>
+        )}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {/* The preferences are a card of Settings (NT-1, #3592), the tab "Thông báo của tôi". */}
@@ -551,39 +559,38 @@ export function NotificationsPage() {
 
   if (isDesktop) {
     return (
-      <div className="space-y-3" data-testid="notifications-master-detail">
-        <div className="grid overflow-hidden rounded-xl border border-border bg-card lg:h-[max(32rem,calc(100dvh-9rem))] lg:grid-cols-[minmax(320px,400px)_minmax(0,1fr)]">
-          <section aria-label={t('feedLabel')} className="flex min-h-0 min-w-0 flex-col lg:border-r lg:border-border" data-testid="notifications-feed-pane">
-            <div className="space-y-3 border-b border-border p-4">
-              {headerControls(true)}
-              {filterBar}
-            </div>
-            <div ref={feedScrollRef} className="min-h-0 flex-1 overflow-y-auto" data-testid="notifications-feed-scroll">
-              {feedRowsContent}
-            </div>
-            <p className="border-t border-border px-4 py-2 text-xs text-subtle-foreground" data-testid="notifications-shortcuts-hint">
-              {t('shortcutsHint')}
-            </p>
-          </section>
-          <section
-            ref={detailPaneRef}
-            tabIndex={-1}
-            aria-label={t('detail.regionLabel')}
-            data-testid="notification-detail-pane"
-            className="min-h-0 min-w-0 overflow-y-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
-          >
-            <NotificationDetailPane
-              slug={slug}
-              row={activeRow}
-              cappedAtEnd={activeRow !== null && isCappedRow(activeRow)}
-              onMarkSingleRead={(id) => markSingleRead(id, true)}
-              onMarkGroupRead={markGroupRead}
-              markPending={isRowMarkPending(activeRow)}
-            />
-          </section>
+      <PageCanvas className="space-y-3">
+        <div className="space-y-3" data-testid="notifications-master-detail">
+          <div className="grid overflow-hidden rounded-xl border border-border bg-card lg:h-[max(32rem,calc(100dvh-9rem))] lg:grid-cols-[minmax(320px,400px)_minmax(0,1fr)]">
+            <section aria-label={t('feedLabel')} className="flex min-h-0 min-w-0 flex-col lg:border-r lg:border-border" data-testid="notifications-feed-pane">
+              <div className="space-y-3 border-b border-border p-4">
+                {headerControls(true)}
+                {filterBar}
+              </div>
+              <div ref={feedScrollRef} className="min-h-0 flex-1 overflow-y-auto" data-testid="notifications-feed-scroll">
+                {feedRowsContent}
+              </div>
+            </section>
+            <section
+              ref={detailPaneRef}
+              tabIndex={-1}
+              aria-label={t('detail.regionLabel')}
+              data-testid="notification-detail-pane"
+              className="min-h-0 min-w-0 overflow-y-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
+            >
+              <NotificationDetailPane
+                slug={slug}
+                row={activeRow}
+                cappedAtEnd={activeRow !== null && isCappedRow(activeRow)}
+                onMarkSingleRead={(id) => markSingleRead(id, true)}
+                onMarkGroupRead={markGroupRead}
+                markPending={isRowMarkPending(activeRow)}
+              />
+            </section>
+          </div>
+          {read.error && <ErrorText>{errorMessage(read.error)}</ErrorText>}
         </div>
-        {read.error && <ErrorText>{errorMessage(read.error)}</ErrorText>}
-      </div>
+      </PageCanvas>
     );
   }
 

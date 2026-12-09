@@ -427,6 +427,24 @@ export function buildPdfSealSigners(
   });
 }
 
+export function buildSignVerifyUrl(publicUrl: string | undefined, certificateCode: string): string | undefined {
+  const rawOrigin = publicUrl?.trim();
+  if (!rawOrigin) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawOrigin);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return undefined;
+  }
+  const cleanCode = encodeURIComponent(certificateCode.trim());
+  if (!cleanCode) return undefined;
+  const candidate = `${parsed.origin.replace(/\/+$/, '')}/-/sign/verify#code=${cleanCode}`;
+  return candidate.length <= 240 ? candidate : undefined;
+}
+
 export function buildPdfSealCertificate(input: {
   certificateCode: string;
   envelopeTitle: string;
@@ -437,6 +455,7 @@ export function buildPdfSealCertificate(input: {
   signers: readonly SignSignerForSeal[];
   events?: ReadonlyArray<{ signer_id: string | null; event_type: string }>;
   fields?: readonly SignFieldForSeal[];
+  publicUrl?: string | undefined;
 }): PdfSealCertificate {
   const correctedSignerIds = new Set<string>();
   for (const ev of input.events ?? []) {
@@ -444,12 +463,14 @@ export function buildPdfSealCertificate(input: {
       correctedSignerIds.add(ev.signer_id);
     }
   }
+  const verifyUrl = buildSignVerifyUrl(input.publicUrl, input.certificateCode);
   return {
     certificateCode: input.certificateCode,
     envelopeTitle: input.envelopeTitle.trim().slice(0, 300) || 'Document',
     sourceSha256: input.sourceSha256,
     completedAtIso: input.completedAtIso,
     eventChainTipHash: input.eventChainTipHash,
+    ...(verifyUrl ? { verifyUrl } : {}),
     ...(input.documents && input.documents.length > 0 ? { documents: [...input.documents] } : {}),
     signers: buildPdfSealSigners(input.signers, {
       correctedSignerIds,

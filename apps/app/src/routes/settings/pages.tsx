@@ -51,7 +51,7 @@ export function SettingsOrgPage() {
       {({ org, canManage, modules }) => (
         <>
           <Card className="block p-4">
-            <p className="text-sm font-medium text-muted-foreground">{t('org')}</p>
+            <p className="text-sm font-semibold text-foreground">{t('org')}</p>
             <dl className="mt-3 space-y-3 text-sm">
               <div>
                 <dt className="text-subtle-foreground">{t('name')}</dt>
@@ -85,7 +85,7 @@ export function SettingsOrgPage() {
           {modules.includes('finance') && (
           <Anchor id={SETTINGS_CARD.taxProfile}>
             <Card className="block p-4">
-              <p className="text-sm font-medium text-muted-foreground">{t('taxProfile')}</p>
+              <h2 className="text-sm font-semibold text-foreground">{t('taxProfile')}</h2>
               <dl className="mt-3 space-y-3 text-sm">
                 <TaxCodeField key={`tax-code:${org.slug}:${org.taxCode ?? ''}`} taxCode={org.taxCode ?? null} canManage={canManage} name={org.name} address={org.address ?? null} />
                 <VatFilingPeriodField key={`vat-filing-period:${org.slug}:${org.vatFilingPeriod ?? ''}`} period={org.vatFilingPeriod ?? null} canManage={canManage} />
@@ -264,7 +264,7 @@ export function SettingsConnectionsPage() {
             <Anchor id={SETTINGS_CARD.signSettings}>
               <Card className="flex-row flex-wrap items-center justify-between gap-3 p-4" data-testid="settings-sign-card">
                 <div className="min-w-0 flex-1 space-y-1">
-                  <p className="text-sm font-medium text-muted-foreground">{root('nav.apps.sign')}</p>
+                  <h2 className="text-sm font-semibold text-foreground">{root('nav.apps.sign')}</h2>
                   <p className="text-sm text-subtle-foreground">{t('signSettingsHint')}</p>
                 </div>
                 <Link
@@ -282,7 +282,7 @@ export function SettingsConnectionsPage() {
           {aiConnectionsVisible(getConfig().mcpEnabled) && (
             <Card className="flex-row flex-wrap items-center justify-between gap-3 p-4" data-testid="settings-ai-connections-card">
               <div className="min-w-0 flex-1 space-y-1">
-                <p className="text-sm font-medium text-muted-foreground">{root('nav.apps.ai')}</p>
+                <h2 className="text-sm font-semibold text-foreground">{root('nav.apps.ai')}</h2>
                 <p className="text-sm text-subtle-foreground">{t('aiConnectionsHint')}</p>
               </div>
               <Link
@@ -359,7 +359,7 @@ export function SettingsDataPage() {
         <>
           {canManage && (
             <Card className="block p-4">
-              <p className="text-sm font-medium text-muted-foreground">{t('dataRecords')}</p>
+              <h2 className="text-sm font-semibold text-foreground">{t('dataRecords')}</h2>
               <p className="mt-1 text-sm text-subtle-foreground">{t('dataRecordsHint')}</p>
               <div className="mt-3 flex flex-wrap gap-2">
                 <Link to="/o/$slug/personal-data" params={{ slug: org.slug }} className={buttonVariants({ variant: 'outline', size: 'lg' })}>

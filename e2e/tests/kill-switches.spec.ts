@@ -79,6 +79,7 @@ test('the org switch on the Agents page and the deployment ai switch refuse agen
     await page.getByRole('navigation').getByRole('link', { name: 'Ludy AI', exact: true }).click();
     await page.getByRole('navigation').getByRole('link', { name: 'Đồng nghiệp AI' }).click();
     await expect(page.getByRole('heading', { name: 'Đội ngũ AI' })).toBeVisible();
+    await page.getByRole('tab', { name: 'Sơ đồ & Quyền hạn' }).click();
     await page.getByTestId('template').first().getByRole('button', { name: 'Cài', exact: true }).click();
     await page.getByRole('button', { name: 'Bật xác thực hai lớp' }).click();
     const secret = (await page.getByLabel('Khóa thiết lập').textContent())?.trim() ?? '';

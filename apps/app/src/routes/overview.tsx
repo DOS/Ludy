@@ -11,6 +11,7 @@ import { COWORKER_ROSTER, type HomeBlockId, type HomeLayoutSaveInput, type TaxDu
 import { Link, useParams } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { NavIcon, type NavIconName } from '@ludy/ui/components/nav-icon';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
@@ -23,7 +24,7 @@ import {
   HrPendingBlock,
   TeamworkMyWorkBlock,
 } from '../components/home-blocks.tsx';
-import { HomeCreateBar, HomeCreateRow } from '../components/home-create-bar.tsx';
+import { HomeCreateBar } from '../components/home-create-bar.tsx';
 import { HomeCustomizePanel } from '../components/home-customize-panel.tsx';
 import { HomeVyBar } from '../components/home-vy-bar.tsx';
 import { MoneyTiles } from '../components/money-tiles.tsx';
@@ -35,7 +36,7 @@ import { TodayList } from '../components/today-list.tsx';
 import { weeklyTiles } from '../components/today-weekly.tsx';
 import { DueWhen, TONE_CLASS, usePeriodLabel } from '../components/tax-due.tsx';
 import { useChosenEntity, useLegalEntity } from '../components/entity-switcher.tsx';
-import { CardSkeleton, DataTable, Empty, ErrorText, PageHeader, Spinner } from '../components/ui.tsx';
+import { CardSkeleton, DataTable, Empty, ErrorText, PageCanvas, PageHeader, Spinner } from '../components/ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, clientForOrg, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { OPEN_TASK_STATUSES, agentPermissions } from '../lib/agents.ts';
@@ -568,7 +569,12 @@ export function OverviewPage() {
               </DataTable>
             ))
           )}
-          <p className="mt-2 text-xs text-subtle-foreground">{tt('unconfirmed')}</p>
+          <div className="mt-2 flex items-center gap-1 text-xs text-subtle-foreground">
+            <span>{tt('unconfirmedShort')}</span>
+            <InfoPopover label={tt('legalBasisLabel')} side="top" align="start">
+              <p>{tt('unconfirmed')}</p>
+            </InfoPopover>
+          </div>
         </div>
 
         {financeOn && (
@@ -640,7 +646,7 @@ export function OverviewPage() {
   };
 
   return (
-    <div>
+    <PageCanvas>
       <div role="status" aria-live="polite" className="sr-only" data-testid="home-customize-status">
         {layoutAnnouncement}
       </div>
@@ -663,9 +669,6 @@ export function OverviewPage() {
           </Button>
         }
       />
-
-      {/* The jobs of Home on a desktop: the first five that apply (the phone has its thumb row at the foot). */}
-      <HomeCreateRow slug={slug} items={createItems} />
 
       {/* Row 1: Anchored "Hôm nay cần bạn" queue + compact inline Vy prompt bar (#2383, #4644, #4928), then Day-1 start card (#4783). */}
       <TodayList slug={slug} />
@@ -786,6 +789,6 @@ export function OverviewPage() {
       {notesOn && <OrgNotesPanel slug={slug} />}
 
       <HomeCreateBar slug={slug} items={createItems} />
-    </div>
+    </PageCanvas>
   );
 }

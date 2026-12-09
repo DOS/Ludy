@@ -52,6 +52,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: client.current, errorMessage: (e: unknown) => String(e), isStepUpRequired: () => false, client: { channels: { oauthStart: () => Promise.reject(new Error('not called')) } } };
 });
 
+const { AdsBankLines } = await import('../src/components/ads-bank-lines.tsx');
 const { AdsBooksStrip } = await import('../src/components/ads-books-strip.tsx');
 const { AdsCommittedStrip } = await import('../src/components/ads-committed.tsx');
 const { AccountHeader, AdsEmpty, AdsSettingsCard, Breakdowns, ConnectGoogle, ConnectMeta, ConnectSandboxForm, Totals } = await import('../src/routes/ads.tsx');
@@ -489,11 +490,10 @@ describe('running ads: the stops, the requests, the switches and the caps (#2294
     };
     const html = card(stateOf({ pending: [waiting('p1', launch), waiting('p2', { change: 'launches_unblock' })] }), 'owner');
     expect(html.split('data-testid="ads-pending-plan"')).toHaveLength(2);
+    expect(html).toContain('data-slot="disclosure-card"');
     expect(html).toContain(`>${en.ads.change.plan.showPlan}<`);
-    expect(html).toContain('aria-label="Show the whole plan of “Cà phê Mộc”"');
-    expect(html).toContain(`>${en.ads.change.plan.audience}<`);
-    expect(html).toContain('Ghé quán nhé.');
-    expect(html).toContain('A conversation with your Facebook Page');
+    expect(html).toContain('Show the whole plan of “Cà phê Mộc”');
+    expect(html).toContain('aria-expanded="false"');
   });
 
   it('lists the requests waiting for approval, one line each, with the cap and its earlier value, and a link to each Inbox item', () => {
@@ -1062,18 +1062,18 @@ describe('the Inbox card of a campaign launch (#3296)', () => {
     expect(html).not.toContain('<img');
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(html).not.toContain('‮');
-    expect(html).toContain('⟨U+202E⟩');
-    expect(html).toContain('<details');
+    expect(visibleBidi(hostile)).toContain('⟨U+202E⟩');
+    expect(html).toContain('data-slot="disclosure-card"');
     expect(html).toContain(`>${en.ads.change.plan.showAll}<`);
     expect(html).not.toContain('href="https://example.com');
-    // The part before the expander is cut; the whole is behind it.
-    const shown = html.split('<details')[0]!;
+    // The part before the expander is cut; the whole is behind the closed DisclosureCard.
+    const shown = html.split('data-slot="disclosure-card"')[0]!;
     expect(shown).not.toContain('⟨U+202E⟩');
   });
 
   it('has no expander for texts that fit', () => {
     const html = card(change({ plan: { ...(change() as Extract<AdsChange, { change: 'campaign_launch' }>).plan, variants: [{ headline: 'Ngắn', primaryText: 'Gọn.', callToAction: 'sign_up' }] } }));
-    expect(html).not.toContain('<details');
+    expect(html).not.toContain('data-slot="disclosure-card"');
     expect(html).toContain('Gọn.');
   });
 
@@ -1604,10 +1604,11 @@ describe('the books strip', () => {
       // September: two lines paid 4,000,000 against the 12,000,000 the platform reports.
       expect(html).toMatch(/2 lines, paid[^<]*4[.,]000[.,]000/);
       expect(html).toMatch(/The platform reports[^<]*12[.,]000[.,]000/);
-      expect(html).toContain('>SANDBOX ADS 1234 CARD<');
-      expect(html).toContain('href="/o/acme/bank"');
+      const expanded = render(<AdsBankLines account={vnd} slug="acme" rows={months.filter((m) => m.spend !== '0')} shellEntityId="e1" defaultOpen />);
+      expect(expanded).toContain('>SANDBOX ADS 1234 CARD<');
+      expect(expanded).toContain('href="/o/acme/bank"');
       // October has a line and no spend, so it is not listed; November has spend and no line, and says so.
-      expect(html).not.toContain('>Sandbox Ads<');
+      expect(expanded).not.toContain('>Sandbox Ads<');
       expect(html.match(new RegExp(`>${en.ads.bankLines.none}<`, 'g'))).toHaveLength(1);
       expect(html).toContain('never categorizes, matches or posts one');
     });
@@ -1642,12 +1643,12 @@ describe('the books strip', () => {
 
     it('opens the bank screen on a line only when the shell has chosen the account’s own legal entity', () => {
       seedLines([bankLine('b1', '2026-09-03', 'Sandbox Ads', '-500000')]);
-      const own = strip(vnd, seeded);
+      const own = render(<AdsBankLines account={vnd} slug="acme" rows={months} shellEntityId="e1" defaultOpen />);
       expect(own).toContain('href="/o/acme/bank"');
       expect(own).not.toContain(en.ads.bankLines.otherEntity);
       // Another entity chosen, or none chosen yet (the list is still loading): no link, the description stays.
-      const elsewhere = strip(vnd, seeded, true, months, '2026-11', 'e2');
-      const unchosen = render(<AdsBooksStrip account={vnd} slug="acme" months={months} todayMonth="2026-11" financeOn shellEntityId={undefined} />);
+      const elsewhere = render(<AdsBankLines account={vnd} slug="acme" rows={months} shellEntityId="e2" defaultOpen />);
+      const unchosen = render(<AdsBankLines account={vnd} slug="acme" rows={months} shellEntityId={undefined} defaultOpen />);
       for (const other of [elsewhere, unchosen]) {
         expect(other).not.toContain('href="/o/acme/bank"');
         expect(other).toContain('>Sandbox Ads<');
