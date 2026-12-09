@@ -466,12 +466,17 @@ suite('HR Stage 16B contractor payouts, 10%/20% PIT, VietQR & TT133/TT99 ledger 
     );
     const branchEntityId = extraEntityRes.rows[0]!.id;
     const adminDb = createDb(adminPool);
-    const makeScopedCtx = (trx: Parameters<typeof contractorVietQrGet.handler>[0]['trx']) => ({
+    const makeScopedCtx = (
+      trx: Parameters<typeof contractorVietQrGet.handler>[0]['trx'],
+    ): Parameters<typeof contractorVietQrGet.handler>[0] => ({
       trx,
       orgId: o1.orgId,
       actor: asMfa(o1.admin),
       role: 'admin' as const,
       query: async () => ({ status: 'not_installed' as const, module: 'hr' }),
+      reviserOf: () => null,
+      agent: null,
+      memberVy: null,
       installed: () => true,
       command: () => null,
       open: async () => ({ erased: true as const }),
