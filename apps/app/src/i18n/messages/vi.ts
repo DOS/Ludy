@@ -10113,8 +10113,8 @@ export const vi = {
       emptyRecorder: 'Chưa có bản ghi lời. Ghi âm và nghe lại vẫn dùng được khi không có.',
       attach: {
         title: 'Thêm tệp chép lời',
-        label: 'Chọn tệp chép lời (.vtt, .srt, .txt)',
-        hint: 'Dùng khi bạn đã có bản chép lời từ Zoom, Google Meet, Teams hoặc một ứng dụng ghi âm. Ludy chỉ đọc chữ trong tệp và không giữ tệp. Các dòng là bản nháp, chỉ mình bạn đọc được cho đến khi bạn công bố. Không dùng AI và không gửi gì đi đâu.',
+        label: 'Chọn tệp chép lời (.vtt, .srt, .txt, .docx, .pdf)',
+        hint: 'Dùng khi bạn đã có bản chép lời từ Zoom, Google Meet, Teams hoặc một ứng dụng ghi âm (.vtt, .srt, .txt, .docx hoặc .pdf). Ludy chỉ đọc chữ trong tệp và không giữ tệp. Tối đa khoảng 800 KB cho tệp văn bản và 10 MB cho tệp .docx hoặc .pdf (tối đa 300 trang). Các dòng là bản nháp, chỉ mình bạn đọc được cho đến khi bạn công bố. Không dùng AI và không gửi gì đi đâu.',
         submit: 'Thêm vào cuộc họp này',
         done: 'Đã thêm các dòng. Hãy đọc lại trước khi công bố.',
       },
