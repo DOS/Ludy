@@ -637,8 +637,9 @@ export function ProjectTaskGithubLinks({
                   {aiIssueMatch.data.candidates.map((cand) => {
                     const safeHref = safeGitItemUrl(cand.externalUrl);
                     const parsedCand = parseGitItemUrl(cand.externalUrl);
-                    const candLabel = parsedCand
-                      ? `${gitProviderDisplayName(parsedCand.provider)} ${t('linkTypeIssue')} #${cand.externalNumber}`
+                    const candProvider = cand.provider ?? parsedCand?.provider;
+                    const candLabel = candProvider
+                      ? `${gitProviderDisplayName(candProvider)} ${t('linkTypeIssue')} #${cand.externalNumber}`
                       : `${t('linkTypeIssue')} #${cand.externalNumber}`;
                     return (
                       <li
