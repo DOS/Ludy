@@ -2308,8 +2308,9 @@ suite('meetings module database integration tests (#2576)', () => {
     const cutAudit = await admin(async (c) => (await c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE command = 'meetings.import.take_transcript' AND detail->>'meetingId' = $1`, [cutOne.meetingId])).rows[0]?.detail);
     expect(cutAudit).toMatchObject({ meetingId: cutOne.meetingId, stored: 2, source: 'google_meet', cut: true });
     expect(JSON.stringify(cutAudit)).not.toContain('120 triệu');
-    // The note does not outlive the partial draft: the recorder's own transcription replaces it and clears the flag.
-    await runtime.execute('meetings.transcript.draft_store', { meetingId: cutOne.meetingId, segments: [{ startSeconds: 0, endSeconds: 2, speakerLabel: 'Lan', text: 'Bản mới.' }] }, { actor: asUser('recorder'), orgId });
+    // Hand-written text into a platform-import meeting is refused (IMPORT_ONLY, #7701); clearing the partial draft (empty list) is allowed and clears the flag.
+    expect(await refusedWith(runtime.execute('meetings.transcript.draft_store', { meetingId: cutOne.meetingId, segments: [{ startSeconds: 0, endSeconds: 2, speakerLabel: 'Lan', text: 'Bản mới.' }] }, { actor: asUser('recorder'), orgId }))).toBe('IMPORT_ONLY');
+    await runtime.execute('meetings.transcript.draft_store', { meetingId: cutOne.meetingId, segments: [] }, { actor: asUser('recorder'), orgId });
     expect(await cutFlag(cutOne.meetingId)).toBe(false);
     for (const notTrue of ['true', 1, null]) {
       const loose = await begin();

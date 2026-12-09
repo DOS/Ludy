@@ -22,6 +22,7 @@ import {
   type TranscriptionMaker,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, sha256Hex, type QueryContext } from '@ludy/kernel-runtime';
+import { lockMeetingMedia, meetingImportState } from './media-record.ts';
 import { dayText, vnDay } from './retention.ts';
 
 export const ROLES: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -144,6 +145,14 @@ export const transcriptDraftStore = defineCommand({
     const userId = userOf(ctx.actor);
     const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
     if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can store its transcript');
+    // Text the recorder wrote by hand is not part of what a platform import consented to (#7701, the rule of `meetingImportState`): a meeting made by an import holds that recording alone, so it takes no lines of the
+    // recorder's own, as it takes no upload or file (IMPORT_ONLY). Clearing the draft (no line) is not writing text and stays. The import's own claimed recording passes, as it does for recording a media (and
+    // meetings.import.take_transcript writes through replaceDraft, not this command). The media lock comes first, as for every writer of a meeting's media, so a claim that finishes cannot slip a hand-written draft in after it.
+    if (input.segments.length > 0) {
+      await lockMeetingMedia(ctx, input.meetingId);
+      const made = await meetingImportState(ctx, input.meetingId, userId);
+      if (made.imported && !made.claimed) throw new DomainError('IMPORT_ONLY', 403, 'This meeting holds only the recording imported from its meeting platform');
+    }
     await replaceDraft(ctx, input.meetingId, input.segments);
     ctx.audit({ meetingId: input.meetingId, stored: input.segments.length });
     return { meetingId: input.meetingId, stored: input.segments.length };
