@@ -33,7 +33,7 @@ import {
 } from './deposit.ts';
 import { isSignAiStoppedOnTrx } from './ai.ts';
 import { canAccessEnvelopeRow } from './hr-visibility.ts';
-import { SIGN_ENVELOPE_INSTALLMENT_TABLE, signManifest } from './manifest.ts';
+import { signManifest } from './manifest.ts';
 import { canAccessMeetingMinutesEnvelopeRow } from './meeting-visibility.ts';
 
 const MEMBER_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -51,12 +51,26 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
-const INSTALLMENT_WRITE = tableWrite(
-  signManifest.tables,
-  'ludy_sign',
-  'envelope_installment',
-  Object.keys(SIGN_ENVELOPE_INSTALLMENT_TABLE),
-);
+const INSTALLMENT_WRITE = tableWrite(signManifest.tables, 'ludy_sign', 'envelope_installment', [
+  'org_id',
+  'envelope_id',
+  'seq',
+  'label',
+  'amount',
+  'currency',
+  'percent',
+  'due_date',
+  'due_trigger',
+  'memo_token',
+  'status',
+  'paid_at',
+  'paid_by',
+  'paid_note',
+  'created_by',
+  'updated_by',
+  'created_at',
+  'updated_at',
+]);
 
 interface InstallmentRow {
   org_id: string;
@@ -683,7 +697,7 @@ export const signInstallmentMarkPaid = defineCommand({
       'sign.envelope',
       env.id,
       'sign.installment.marked_paid',
-      `Marked installment #${updated.seq} (${updated.memo_token}) as paid`,
+      `Marked installment #${updated.seq} as paid`,
     );
 
     const bank = await loadDefaultBankProfile(ctx);
@@ -780,7 +794,7 @@ export const signInstallmentWaive = defineCommand({
       'sign.envelope',
       env.id,
       'sign.installment.waived',
-      `Waived installment #${updated.seq} (${updated.memo_token})`,
+      `Waived installment #${updated.seq}`,
     );
 
     const bank = await loadDefaultBankProfile(ctx);

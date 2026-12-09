@@ -11853,13 +11853,15 @@ export function checkSignInstallmentExtractOutput(
   }
 
   const emptyAddresses = new Set<string>();
-  const containsAssistantTerm = (text: string): boolean => /(?:^|\W)trợ\s*lý(?:\W|$)|\bassistant\b/iu.test(text);
+  const containsAssistantTerm = (text: string): boolean =>
+    /(?:^|\W)(?:trợ|tro)\s*(?:lý|ly)(?:\W|$)|\bassistant\b/iu.test(text);
   const isUnsafeText = createSignOutputTextChecker([]);
   const hasViolation = (text: string): boolean =>
     hasStealthControls(text) ||
     hasPromptMarkupLeak(text) ||
     hasUnsourcedLinkOrEmail(text, emptyAddresses) ||
     hasNegativeNumberSign(text) ||
+    hasUngroundedMoneyOrScaleWords(text) ||
     hasAutonomousActionDirective(text) ||
     containsAssistantTerm(text) ||
     isUnsafeText(text);

@@ -32,13 +32,15 @@ test('eSign Slice 30: applies 50/50 preset, shows VietQR, and marks milestone pa
 
   // Create a new signing envelope from /sign/envelopes.
   await page.goto(`/o/${slug}/sign/envelopes`);
-  await page.getByTestId('sign-new-envelope-button').click();
+  await page.getByTestId('sign-new-envelope-btn').click();
+  await expect(page.getByTestId('sign-create-dialog')).toBeVisible();
   await page.getByTestId('sign-upload-pdf-input').setInputFiles({
     name: 'installment-contract.pdf',
     mimeType: 'application/pdf',
     buffer: minimalPdfBytes(),
   });
-  await page.getByTestId('sign-create-envelope-submit').click();
+  await page.locator('#sign-new-title').fill('Hop dong thanh toan nhieu dot E2E');
+  await page.getByTestId('sign-create-submit-btn').click();
   await page.waitForURL(new RegExp(`/o/${slug}/sign/envelopes/[0-9a-f-]+`));
 
   const card = page.getByTestId('sign-installments-card');

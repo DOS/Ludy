@@ -84,37 +84,51 @@ suite('eSign Slice 30 multi-installment schedules & VietQR on PostgreSQL 17 (#78
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
   beforeAll(async () => {
-    const base = new URL(ADMIN!);
-    const rootPool = createPool(base.toString());
+    const rootPool = createPool({ connectionString: ADMIN as string, max: 1 });
     await rootPool.query(`CREATE DATABASE ${dbName}`);
     await rootPool.end();
 
+    const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
-    adminPool = createPool(adminUrl);
-    await migrate(adminPool, MIGRATIONS);
 
+    await migrate({ adminUrl, dir: MIGRATIONS });
     const appPw = 'test_app_pw_slice30';
-    await setRolePasswords(adminPool, { ludy_app: appPw });
+    await setRolePasswords(adminUrl, { ludy_app: appPw, ludy_worker: 'test_worker_pw_slice30' });
+
     const appUrl = new URL(adminUrl);
     appUrl.username = 'ludy_app';
     appUrl.password = appPw;
-    appPool = createPool(appUrl.toString());
+    adminPool = createPool({ connectionString: adminUrl, max: 3 });
+    appPool = createPool({ connectionString: appUrl.toString(), max: 6 });
 
+    const manifests = [kernelManifest.tables, signManifest.tables];
     const db = createDb(appPool);
-    runtime = new Runtime({
-      db,
-      modules: [kernelManifest, signManifest],
-      commands: [...kernelCommands, ...signCommands],
-      queries: [...kernelQueries, ...signQueries],
+    runtime = new Runtime(db, { manifests })
+      .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
+      .register({ commands: signCommands, queries: signQueries });
+
+    ownerA = await upsertIdentity(db, {
+      issuer: 's30',
+      subject: `owner-a-${randomUUID()}`,
+      email: `owner-a-${randomUUID()}@example.com`,
+      name: 'Owner A',
+    });
+    viewerA = await upsertIdentity(db, {
+      issuer: 's30',
+      subject: `viewer-a-${randomUUID()}`,
+      email: `viewer-a-${randomUUID()}@example.com`,
+      name: 'Viewer A',
+    });
+    ownerB = await upsertIdentity(db, {
+      issuer: 's30',
+      subject: `owner-b-${randomUUID()}`,
+      email: `owner-b-${randomUUID()}@example.com`,
+      name: 'Owner B',
     });
 
-    ownerA = (await upsertIdentity(db, { provider: 'email', subject: `owner-a-${randomUUID()}@example.com`, email: `owner-a-${randomUUID()}@example.com`, name: 'Owner A' })).id;
-    viewerA = (await upsertIdentity(db, { provider: 'email', subject: `viewer-a-${randomUUID()}@example.com`, email: `viewer-a-${randomUUID()}@example.com`, name: 'Viewer A' })).id;
-    ownerB = (await upsertIdentity(db, { provider: 'email', subject: `owner-b-${randomUUID()}@example.com`, email: `owner-b-${randomUUID()}@example.com`, name: 'Owner B' })).id;
-
-    orgA = (await createOrg(db, { name: 'Synthetic Org A', slug: `syn-a-${randomUUID().slice(0, 8)}`, ownerUserId: ownerA })).orgId;
-    orgB = (await createOrg(db, { name: 'Synthetic Org B', slug: `syn-b-${randomUUID().slice(0, 8)}`, ownerUserId: ownerB })).orgId;
+    orgA = (await createOrg(runtime, asUser(ownerA), 'Synthetic Org A')).orgId;
+    orgB = (await createOrg(runtime, asUser(ownerB), 'Synthetic Org B')).orgId;
 
     await adminPool.query(
       `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'viewer')`,
@@ -172,7 +186,7 @@ suite('eSign Slice 30 multi-installment schedules & VietQR on PostgreSQL 17 (#78
     await appPool?.end();
     await adminPool?.end();
     if (ADMIN) {
-      const rootPool = createPool(ADMIN);
+      const rootPool = createPool({ connectionString: ADMIN, max: 1 });
       await rootPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
       await rootPool.end();
     }
@@ -244,8 +258,8 @@ suite('eSign Slice 30 multi-installment schedules & VietQR on PostgreSQL 17 (#78
       {},
       { actor: asUser(ownerA), orgId: orgA },
     );
-    expect(radar.deposits.some((d) => d.memoToken === firstCode)).toBe(true);
-    expect(radar.summary.overdueDepositCount).toBeGreaterThanOrEqual(1);
+    expect(radar.deposits?.some((d) => d.memoToken === firstCode)).toBe(true);
+    expect(radar.summary?.overdueDepositCount).toBeGreaterThanOrEqual(1);
 
     // 4. public_record_view projects read-only installments array
     const tokenSha = createHash('sha256').update(signerTokenPlainA).digest('hex');
