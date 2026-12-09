@@ -49,6 +49,21 @@ suite('eSign Slice 23 sign.ai.attachment_checklist_source on PostgreSQL 17 (#778
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
   const asSystem = (component: string) => ({ type: 'system' as const, component });
 
+  async function adminReplica(queryText: string, params: unknown[]) {
+    const client = await adminPool!.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SET LOCAL session_replication_role = replica');
+      await client.query(queryText, params);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async function ingestPdf(actorUserId: string, orgId: string, tag: string) {
     const bytes = Uint8Array.from(
       Buffer.from(
@@ -332,7 +347,7 @@ suite('eSign Slice 23 sign.ai.attachment_checklist_source on PostgreSQL 17 (#778
       },
       { actor: asUser(ownerA), orgId: orgA },
     );
-    await adminPool!.query(
+    await adminReplica(
       `UPDATE ludy_sign.envelope
        SET source_kind = 'meeting_minutes', source_id = $1::uuid, source_revision = 'legacy', retained_org_visible = false
        WHERE org_id = $2::uuid AND id = $3::uuid`,
