@@ -288,7 +288,7 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
          source_file_id, source_storage_key, source_generation, source_sha256,
          inspect_status, created_by
        ) VALUES (
-         $1::uuid, $2::uuid, 'Meeting Minutes Secret', 'draft', 'sequential', 'meeting_minutes', $3::uuid, 'legacy',
+         $1::uuid, $2::uuid, 'Meeting Minutes Secret', 'completed', 'sequential', 'meeting_minutes', $3::uuid, 'legacy',
          $4::uuid, $5, $6, $7, 'passed', $8::uuid
        )`,
       [orgA, minutesEnvId, randomUUID(), minutesPdf.fileId, minutesPdf.storageKey, minutesPdf.generation, minutesPdf.sha256, ownerA],
@@ -531,7 +531,7 @@ suite('eSign Slice 18 viewed status, signer directory & envelope duplicate on Po
          source_file_id, source_storage_key, source_generation, source_sha256,
          inspect_status, created_by
        ) VALUES (
-         $1::uuid, $2::uuid, 'Meeting Minutes No Duplicate', 'draft', 'sequential', 'meeting_minutes', $3::uuid, 'legacy',
+         $1::uuid, $2::uuid, 'Meeting Minutes No Duplicate', 'completed', 'sequential', 'meeting_minutes', $3::uuid, 'legacy',
          $4::uuid, $5, $6, $7, 'passed', $8::uuid
        )`,
       [orgA, minutesEnvId, randomUUID(), minutesPdf.fileId, minutesPdf.storageKey, minutesPdf.generation, minutesPdf.sha256, ownerA],
