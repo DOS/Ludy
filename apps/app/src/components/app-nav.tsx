@@ -14,6 +14,7 @@ import {
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import { Sheet, SheetClose, SheetContent } from '@ludy/ui/components/sheet';
 import { cn } from '@ludy/ui/lib/utils';
 import { LocaleSwitcher } from '../i18n/provider.tsx';
 import { APP_ICON, menuIcon } from '../lib/menu-icons.ts';
@@ -74,6 +75,7 @@ import {
   useEngageSidebarGroupExpanded,
 } from '../lib/engage-nav-prefs.ts';
 import type { ProjectViewMode } from '../lib/projects.ts';
+import { AppSidebarTree } from './app-sidebar-tree.tsx';
 import { ProjectNavCustomizeDialog } from './project-nav-customize-dialog.tsx';
 import { StatusLink } from './status-link.tsx';
 import { SupportLink } from './support-link.tsx';
@@ -169,7 +171,7 @@ export interface ShellNavProps {
 }
 
 const railItemClass = (selected: boolean) =>
-  `relative flex min-h-14 w-[72px] flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-10 md:py-0.5 md:text-[10.5px] md:leading-[1.15] ${selected ? 'bg-primary/15 font-medium text-primary hover:text-primary' : 'text-muted-foreground hover:text-foreground'}`;
+  `relative flex min-h-14 w-14 flex-col items-center justify-center gap-0.5 rounded-lg px-0.5 py-1.5 text-center text-[10px] leading-tight hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-10 md:py-0.5 md:leading-[1.15] ${selected ? 'bg-primary/15 font-medium text-primary hover:text-primary' : 'text-muted-foreground hover:text-foreground'}`;
 
 // What the desktop sidebar and mobile phone drawer hold (#1245, #1528, #4926):
 // Desktop (>= md) rail holds strictly navigation destinations (`Tổng quan` + active org Apps) with constant md:py-3 padding,
@@ -371,141 +373,33 @@ export function ShellNav({
         { key: 'today', label: t('myWorkSidebar.today'), icon: 'calendar' },
         { key: 'upcoming', label: t('myWorkSidebar.upcoming'), icon: 'clock' },
       ];
-      return (
-        <li key={item.to}>
-          <div className="flex items-center gap-0.5">
-            <Link
-              to={item.to}
-              params={{ slug }}
-              onClick={onNavigate}
-              className={`flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-3 py-1.5 text-sm hover:bg-sidebar-accent hover:text-foreground md:min-h-0 md:py-0.5 ${isCurrent && !hasActiveNestedChild ? 'bg-primary/15 text-foreground' : isCurrent && hasActiveNestedChild ? 'font-medium text-foreground' : 'text-muted-foreground'}`}
-              activeOptions={{ exact: true }}
-              {...(isCurrent && !activeProjectId && !hasActiveMyWorkChild && !hasActiveNotesChild ? { 'aria-current': 'page' as const } : {})}
-            >
-              <NavIcon name={menuIcon(item.label)} />
-              <span className="min-w-0 flex-1 truncate">{t(IN_MENU_LABEL[item.label as NavLabel] ?? item.label)}</span>
-              {badge ? <span className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">{badge}</span> : null}
-            </Link>
-            {isMyWorkRoot && (
-              <button
-                type="button"
-                aria-expanded={myWorkExpanded}
-                aria-controls={nestedMyWorkId}
-                aria-label={t('myWorkSidebar.toggleList')}
-                onClick={() => setMyWorkExpanded(!myWorkExpanded)}
-                data-testid="sidebar-my-work-toggle"
-                className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:size-6 md:min-h-0 md:min-w-0"
-              >
-                <NavIcon
-                  name="expand"
-                  className={cn(
-                    'size-3.5 transition-transform motion-reduce:transition-none',
-                    !myWorkExpanded && '-rotate-90',
-                  )}
-                />
-              </button>
-            )}
-            {isNotesRoot && (
-              <button
-                type="button"
-                aria-expanded={notesExpanded}
-                aria-controls={nestedNotesId}
-                aria-label={t('notesSidebar.toggleList')}
-                onClick={() => setNotesExpanded(!notesExpanded)}
-                data-testid="sidebar-notes-toggle"
-                className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:size-6 md:min-h-0 md:min-w-0"
-              >
-                <NavIcon
-                  name="expand"
-                  className={cn(
-                    'size-3.5 transition-transform motion-reduce:transition-none',
-                    !notesExpanded && '-rotate-90',
-                  )}
-                />
-              </button>
-            )}
-            {nestedProjects && (
-              <button
-                type="button"
-                aria-expanded={projectsExpanded}
-                aria-controls={nestedListId}
-                aria-label={t('projectNavCustomize.toggleProjectsList')}
-                onClick={() => setProjectsExpanded(!projectsExpanded)}
-                data-testid="sidebar-projects-toggle"
-                className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:size-6 md:min-h-0 md:min-w-0"
-              >
-                <NavIcon
-                  name="expand"
-                  className={cn(
-                    'size-3.5 transition-transform motion-reduce:transition-none',
-                    !projectsExpanded && '-rotate-90',
-                  )}
-                />
-              </button>
-            )}
-            {isEngageInboxRoot && (
-              <button
-                type="button"
-                aria-expanded={engageInboxExpanded}
-                aria-controls={nestedEngageInboxId}
-                aria-label={t('engageSidebar.toggleInbox')}
-                onClick={() => setEngageInboxExpanded(!engageInboxExpanded)}
-                data-testid="sidebar-engage-inbox-toggle"
-                className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:size-6 md:min-h-0 md:min-w-0"
-              >
-                <NavIcon
-                  name="expand"
-                  className={cn(
-                    'size-3.5 transition-transform motion-reduce:transition-none',
-                    !engageInboxExpanded && '-rotate-90',
-                  )}
-                />
-              </button>
-            )}
-            {isEngageContactsRoot && (
-              <button
-                type="button"
-                aria-expanded={engageContactsExpanded}
-                aria-controls={nestedEngageContactsId}
-                aria-label={t('engageSidebar.toggleContacts')}
-                onClick={() => setEngageContactsExpanded(!engageContactsExpanded)}
-                data-testid="sidebar-engage-contacts-toggle"
-                className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:size-6 md:min-h-0 md:min-w-0"
-              >
-                <NavIcon
-                  name="expand"
-                  className={cn(
-                    'size-3.5 transition-transform motion-reduce:transition-none',
-                    !engageContactsExpanded && '-rotate-90',
-                  )}
-                />
-              </button>
-            )}
-            {isEngageSocialRoot && (
-              <button
-                type="button"
-                aria-expanded={engageSocialExpanded}
-                aria-controls={nestedEngageSocialId}
-                aria-label={t('engageSidebar.toggleSocial')}
-                onClick={() => setEngageSocialExpanded(!engageSocialExpanded)}
-                data-testid="sidebar-engage-social-toggle"
-                className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:size-6 md:min-h-0 md:min-w-0"
-              >
-                <NavIcon
-                  name="expand"
-                  className={cn(
-                    'size-3.5 transition-transform motion-reduce:transition-none',
-                    !engageSocialExpanded && '-rotate-90',
-                  )}
-                />
-              </button>
-            )}
-          </div>
-          {isEngageInboxRoot && engageInboxExpanded && (
-            <ul
-              id={nestedEngageInboxId}
-              data-testid="sidebar-engage-inbox-list"
-              className="mt-0.5 ml-4 flex flex-col gap-0.5 border-l border-sidebar-border pl-2"
+      const rootLink = (
+        <Link
+          to={item.to}
+          params={{ slug }}
+          onClick={onNavigate}
+          className={`flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-3 py-1.5 text-sm hover:bg-sidebar-accent hover:text-foreground md:min-h-0 md:py-0.5 ${isCurrent && !hasActiveNestedChild ? 'bg-primary/15 text-foreground' : isCurrent && hasActiveNestedChild ? 'font-medium text-foreground' : 'text-muted-foreground'}`}
+          activeOptions={{ exact: true }}
+          {...(isCurrent && !activeProjectId && !hasActiveMyWorkChild && !hasActiveNotesChild ? { 'aria-current': 'page' as const } : {})}
+        >
+          <NavIcon name={menuIcon(item.label)} />
+          <span className="min-w-0 flex-1 truncate">{t(IN_MENU_LABEL[item.label as NavLabel] ?? item.label)}</span>
+          {badge ? <span className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">{badge}</span> : null}
+        </Link>
+      );
+
+      if (isEngageInboxRoot) {
+        return (
+          <li key={item.to}>
+            <AppSidebarTree
+              treeId="engage:inbox"
+              expanded={engageInboxExpanded}
+              onExpandedChange={setEngageInboxExpanded}
+              toggleLabel={t('engageSidebar.toggleInbox')}
+              toggleTestId="sidebar-engage-inbox-toggle"
+              listTestId="sidebar-engage-inbox-list"
+              listId={nestedEngageInboxId}
+              trigger={rootLink}
             >
               {engageInboxItems.map((bucket) => {
                 const isBucketActive = activeEngageInbox === bucket.key;
@@ -543,13 +437,23 @@ export function ShellNav({
                   </li>
                 );
               })}
-            </ul>
-          )}
-          {isEngageContactsRoot && engageContactsExpanded && (
-            <ul
-              id={nestedEngageContactsId}
-              data-testid="sidebar-engage-contacts-list"
-              className="mt-0.5 ml-4 flex flex-col gap-0.5 border-l border-sidebar-border pl-2"
+            </AppSidebarTree>
+          </li>
+        );
+      }
+
+      if (isEngageContactsRoot) {
+        return (
+          <li key={item.to}>
+            <AppSidebarTree
+              treeId="engage:contacts"
+              expanded={engageContactsExpanded}
+              onExpandedChange={setEngageContactsExpanded}
+              toggleLabel={t('engageSidebar.toggleContacts')}
+              toggleTestId="sidebar-engage-contacts-toggle"
+              listTestId="sidebar-engage-contacts-list"
+              listId={nestedEngageContactsId}
+              trigger={rootLink}
             >
               {engageContactItems.map((entry) => {
                 const isEntryActive = activeEngageContacts === entry.key;
@@ -584,13 +488,23 @@ export function ShellNav({
                   </li>
                 );
               })}
-            </ul>
-          )}
-          {isEngageSocialRoot && engageSocialExpanded && (
-            <ul
-              id={nestedEngageSocialId}
-              data-testid="sidebar-engage-social-list"
-              className="mt-0.5 ml-4 flex flex-col gap-0.5 border-l border-sidebar-border pl-2"
+            </AppSidebarTree>
+          </li>
+        );
+      }
+
+      if (isEngageSocialRoot) {
+        return (
+          <li key={item.to}>
+            <AppSidebarTree
+              treeId="engage:social"
+              expanded={engageSocialExpanded}
+              onExpandedChange={setEngageSocialExpanded}
+              toggleLabel={t('engageSidebar.toggleSocial')}
+              toggleTestId="sidebar-engage-social-toggle"
+              listTestId="sidebar-engage-social-list"
+              listId={nestedEngageSocialId}
+              trigger={rootLink}
             >
               {engageSocialItems.map((entry) => {
                 const isEntryActive = activeEngageSocial === entry.key;
@@ -621,13 +535,23 @@ export function ShellNav({
                   </li>
                 );
               })}
-            </ul>
-          )}
-          {isMyWorkRoot && myWorkExpanded && (
-            <ul
-              id={nestedMyWorkId}
-              data-testid="sidebar-my-work-list"
-              className="mt-0.5 ml-4 flex flex-col gap-0.5 border-l border-sidebar-border pl-2"
+            </AppSidebarTree>
+          </li>
+        );
+      }
+
+      if (isMyWorkRoot) {
+        return (
+          <li key={item.to}>
+            <AppSidebarTree
+              treeId="teamwork:my-work"
+              expanded={myWorkExpanded}
+              onExpandedChange={setMyWorkExpanded}
+              toggleLabel={t('myWorkSidebar.toggleList')}
+              toggleTestId="sidebar-my-work-toggle"
+              listTestId="sidebar-my-work-list"
+              listId={nestedMyWorkId}
+              trigger={rootLink}
             >
               {myWorkSmartBuckets.map((bucket) => {
                 const isBucketActive = onMyWorkRoute && activeMyWorkNav?.bucket === bucket.key;
@@ -703,13 +627,23 @@ export function ShellNav({
                   })}
                 </>
               )}
-            </ul>
-          )}
-          {isNotesRoot && notesExpanded && (
-            <ul
-              id={nestedNotesId}
-              data-testid="sidebar-notes-list"
-              className="mt-0.5 ml-4 flex flex-col gap-0.5 border-l border-sidebar-border pl-2"
+            </AppSidebarTree>
+          </li>
+        );
+      }
+
+      if (isNotesRoot) {
+        return (
+          <li key={item.to}>
+            <AppSidebarTree
+              treeId="teamwork:notes"
+              expanded={notesExpanded}
+              onExpandedChange={setNotesExpanded}
+              toggleLabel={t('notesSidebar.toggleList')}
+              toggleTestId="sidebar-notes-toggle"
+              listTestId="sidebar-notes-list"
+              listId={nestedNotesId}
+              trigger={rootLink}
             >
               {notesSmartBuckets.map((bucket) => {
                 const isBucketActive = onNotesRoute && activeNotesNav?.view === bucket.key;
@@ -783,134 +717,140 @@ export function ShellNav({
                   })}
                 </>
               )}
-            </ul>
-          )}
-          {nestedProjects && projectsExpanded && (
-            <ul
-              id={nestedListId}
-              data-testid="sidebar-projects-list"
-              className="mt-0.5 ml-4 flex flex-col gap-0.5 border-l border-sidebar-border pl-2"
+            </AppSidebarTree>
+          </li>
+        );
+      }
+
+      if (nestedProjects) {
+        return (
+          <li key={item.to}>
+            <AppSidebarTree
+              treeId="teamwork:projects"
+              expanded={projectsExpanded}
+              onExpandedChange={setProjectsExpanded}
+              toggleLabel={t('projectNavCustomize.toggleProjectsList')}
+              toggleTestId="sidebar-projects-toggle"
+              listTestId="sidebar-projects-list"
+              listId={nestedListId}
+              trigger={rootLink}
             >
               {nestedProjects.map((proj) => {
                 const isProjActive = activeProjectId === proj.id;
                 const projExpanded = projectNavMode === 'accordion' && isProjectAccordionExpanded(proj.id);
                 const projSubListId = `${groupIdBase}-proj-${proj.id}`;
+                const projectTrigger = (
+                  <Link
+                    to="/o/$slug/projects/$id"
+                    params={{ slug, id: proj.id }}
+                    onClick={onNavigate}
+                    data-testid={`sidebar-project-item-${proj.id}`}
+                    className={cn(
+                      'flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground md:min-h-7 md:py-0.5',
+                      isProjActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
+                    )}
+                    {...(isProjActive ? { 'aria-current': 'page' as const } : {})}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        'size-1.5 shrink-0 rounded-full',
+                        isProjActive ? 'bg-primary' : 'bg-muted-foreground/50',
+                      )}
+                    />
+                    <span className="min-w-0 flex-1 truncate" title={proj.name}>
+                      {proj.name}
+                    </span>
+                    {(proj.unreadCommsCount ?? 0) > 0 && (
+                      <span
+                        data-testid={`sidebar-project-unread-${proj.id}`}
+                        className="shrink-0 rounded-full bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary tabular-nums"
+                      >
+                        {proj.unreadCommsCount}
+                      </span>
+                    )}
+                  </Link>
+                );
                 return (
                   <li key={proj.id}>
-                    <div className="flex items-center gap-0.5">
-                      <Link
-                        to="/o/$slug/projects/$id"
-                        params={{ slug, id: proj.id }}
-                        onClick={onNavigate}
-                        data-testid={`sidebar-project-item-${proj.id}`}
-                        className={cn(
-                          'flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground md:min-h-7 md:py-0.5',
-                          isProjActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
-                        )}
-                        {...(isProjActive ? { 'aria-current': 'page' as const } : {})}
-                      >
-                        <span
-                          aria-hidden="true"
-                          className={cn(
-                            'size-1.5 shrink-0 rounded-full',
-                            isProjActive ? 'bg-primary' : 'bg-muted-foreground/50',
-                          )}
-                        />
-                        <span className="min-w-0 flex-1 truncate" title={proj.name}>
-                          {proj.name}
-                        </span>
-                        {(proj.unreadCommsCount ?? 0) > 0 && (
-                          <span
-                            data-testid={`sidebar-project-unread-${proj.id}`}
-                            className="shrink-0 rounded-full bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary tabular-nums"
-                          >
-                            {proj.unreadCommsCount}
-                          </span>
-                        )}
-                      </Link>
-                      {projectNavMode === 'accordion' && (
-                        <button
-                          type="button"
-                          aria-expanded={projExpanded}
-                          aria-controls={projSubListId}
-                          aria-label={t('projectNavCustomize.toggleProjectSections', { name: proj.name })}
-                          onClick={() => toggleProjectAccordion(proj.id)}
-                          data-testid={`sidebar-project-accordion-toggle-${proj.id}`}
-                          className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:size-6 md:min-h-0 md:min-w-0"
-                        >
-                          <NavIcon
-                            name="expand"
-                            className={cn(
-                              'size-3 transition-transform motion-reduce:transition-none',
-                              !projExpanded && '-rotate-90',
-                            )}
-                          />
-                        </button>
-                      )}
-                    </div>
-                    {projectNavMode === 'accordion' && projExpanded && (
-                      <ul
-                        id={projSubListId}
-                        data-testid={`sidebar-project-accordion-${proj.id}`}
-                        className="mt-0.5 ml-3 flex flex-col gap-0.5 border-l border-sidebar-border pl-2"
-                      >
-                        {accordionTabs.map((tab) => {
-                          const tabActive = isProjActive && tab.isActive(activeProjectView);
-                          const tabHref = `/o/${encodeURIComponent(slug)}/projects/${encodeURIComponent(proj.id)}${tab.key === 'board' ? '' : `?view=${tab.key}`}`;
-                          return (
-                            <li key={tab.key}>
-                              <a
-                                href={tabHref}
-                                onClick={(event) => {
-                                  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) {
-                                    return;
+                    <AppSidebarTree
+                      treeId={`teamwork:project:${proj.id}`}
+                      expanded={projExpanded}
+                      onExpandedChange={() => toggleProjectAccordion(proj.id)}
+                      collapsible={projectNavMode === 'accordion'}
+                      toggleLabel={t('projectNavCustomize.toggleProjectSections', { name: proj.name })}
+                      toggleTestId={`sidebar-project-accordion-toggle-${proj.id}`}
+                      listTestId={`sidebar-project-accordion-${proj.id}`}
+                      listId={projSubListId}
+                      chevronClassName="size-3"
+                      listClassName="ml-3"
+                      trigger={projectTrigger}
+                    >
+                      {accordionTabs.map((tab) => {
+                        const tabActive = isProjActive && tab.isActive(activeProjectView);
+                        const tabHref = `/o/${encodeURIComponent(slug)}/projects/${encodeURIComponent(proj.id)}${tab.key === 'board' ? '' : `?view=${tab.key}`}`;
+                        return (
+                          <li key={tab.key}>
+                            <a
+                              href={tabHref}
+                              onClick={(event) => {
+                                if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) {
+                                  return;
+                                }
+                                event.preventDefault();
+                                if (isProjActive) {
+                                  if (typeof window !== 'undefined') {
+                                    window.history.pushState(window.history.state, '', tabHref);
                                   }
-                                  event.preventDefault();
-                                  if (isProjActive) {
-                                    if (typeof window !== 'undefined') {
-                                      window.history.pushState(window.history.state, '', tabHref);
-                                    }
-                                    notifyProjectViewSelect(proj.id, tab.key);
-                                  } else {
-                                    setPendingProjectView(proj.id, tab.key);
-                                    void navigate({ to: '/o/$slug/projects/$id', params: { slug, id: proj.id } });
-                                  }
-                                  onNavigate?.();
-                                }}
-                                data-testid={`sidebar-project-tab-${proj.id}-${tab.key}`}
-                                className={cn(
-                                  'flex min-h-11 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground md:min-h-6 md:py-0.5',
-                                  tabActive ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground',
-                                )}
-                              >
-                                {tab.icon === 'comms' ? (
-                                  <NavIcon name="comments" className="size-3.5 shrink-0" />
-                                ) : (
-                                  <ProjectIcon name={tab.icon} className="size-3.5 shrink-0" />
-                                )}
-                                <span className="min-w-0 flex-1 truncate">{tab.label}</span>
-                                {tab.key === 'comms' && (proj.unreadCommsCount ?? 0) > 0 && (
-                                  <span
-                                    data-testid={`sidebar-project-tab-unread-${proj.id}-comms`}
-                                    className="shrink-0 rounded-full bg-primary/15 px-1.5 text-[10px] font-medium text-primary tabular-nums"
-                                  >
-                                    {proj.unreadCommsCount}
-                                  </span>
-                                )}
-                              </a>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    )}
+                                  notifyProjectViewSelect(proj.id, tab.key);
+                                } else {
+                                  setPendingProjectView(proj.id, tab.key);
+                                  void navigate({ to: '/o/$slug/projects/$id', params: { slug, id: proj.id } });
+                                }
+                                onNavigate?.();
+                              }}
+                              data-testid={`sidebar-project-tab-${proj.id}-${tab.key}`}
+                              className={cn(
+                                'flex min-h-11 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground md:min-h-6 md:py-0.5',
+                                tabActive ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground',
+                              )}
+                            >
+                              {tab.icon === 'comms' ? (
+                                <NavIcon name="comments" className="size-3.5 shrink-0" />
+                              ) : (
+                                <ProjectIcon name={tab.icon} className="size-3.5 shrink-0" />
+                              )}
+                              <span className="min-w-0 flex-1 truncate">{tab.label}</span>
+                              {tab.key === 'comms' && (proj.unreadCommsCount ?? 0) > 0 && (
+                                <span
+                                  data-testid={`sidebar-project-tab-unread-${proj.id}-comms`}
+                                  className="shrink-0 rounded-full bg-primary/15 px-1.5 text-[10px] font-medium text-primary tabular-nums"
+                                >
+                                  {proj.unreadCommsCount}
+                                </span>
+                              )}
+                            </a>
+                          </li>
+                        );
+                      })}
+                    </AppSidebarTree>
                   </li>
                 );
               })}
-            </ul>
-          )}
+            </AppSidebarTree>
+          </li>
+        );
+      }
+
+      return (
+        <li key={item.to}>
+          <div className="flex items-center gap-0.5">{rootLink}</div>
         </li>
       );
     });
+  const resolvedSettingsItems = settingsItems ?? installedItems(installedModules(), SETTINGS_ITEMS);
+  const settingsPersonalItems = resolvedSettingsItems.filter((item) => item.group === 'personal');
+  const settingsOrgItems = resolvedSettingsItems.filter((item) => item.group !== 'personal');
   const menuTitle = current ? t(`appNames.${current.id}`) : settingsSelected ? t('settings') : null;
   const menuGroups: ReadonlyArray<{ id: string; heading: HeadedGroupId | null; ariaLabel?: string; items: readonly (NavItem | SettingsNavItem)[] }> = current
     ? current.groups.map((group) => {
@@ -922,9 +862,7 @@ export function ShellNav({
           items: group.items,
         };
       })
-    : settingsSelected
-      ? [{ id: 'settings', heading: null, ariaLabel: t('settings'), items: settingsItems ?? installedItems(installedModules(), SETTINGS_ITEMS) }]
-      : [];
+    : [];
   const railLink = (item: NavItem, name: string, badge?: string | number | null) => (
     <li key={item.to}>
       <Link
@@ -948,7 +886,7 @@ export function ShellNav({
     // up the row vanishes (`contents`) and the sidebar keeps constant md:py-3 vertical padding across all routes (#4926).
     <nav aria-label={t('menu')} className="flex min-h-0 min-w-0 flex-1 max-md:items-start max-md:overflow-y-auto">
       <div className="flex min-w-0 flex-1 max-md:min-h-full md:contents">
-        <div className={cn('flex shrink-0 flex-col py-3 md:py-3', railOnly ? 'w-full' : 'w-20 border-r')}>
+        <div className={cn('flex shrink-0 flex-col py-3 md:py-3', railOnly ? 'w-full' : 'w-16 border-r')}>
           <ul aria-label={t('appsLabel')} className="flex flex-col items-center gap-1 md:gap-0.5">
             {TOP_ITEMS.map((item) => railLink(item, t(item.label)))}
             {apps.map((a) => {
@@ -1047,35 +985,52 @@ export function ShellNav({
               {menuTitle && (
                 <p className="px-3 pb-1.5 text-sm font-semibold text-foreground">{menuTitle}</p>
               )}
-              {menuGroups.map((group, index) => {
-                const labelId = `${groupIdBase}-${group.id}`;
-                const sectionClass = index === 0 ? '' : 'mt-3 md:mt-2';
-                // An app whose only group is "Thêm" has nothing else to fold it under: its items show, no toggle.
-                if (group.id === MORE_GROUP && menuGroups.length > 1) {
-                  // Keyed by app, so switching apps starts the next app's group folded.
+              {settingsSelected ? (
+                <section aria-label={t('settings')}>
+                  {settingsPersonalItems.length > 0 && (
+                    <div>
+                      <p className="px-3 pb-1 text-xs font-medium text-subtle-foreground">{t('settingsGroups.personal')}</p>
+                      <ul className="flex flex-col gap-0.5">{itemRows(settingsPersonalItems)}</ul>
+                    </div>
+                  )}
+                  {settingsOrgItems.length > 0 && (
+                    <div className={settingsPersonalItems.length > 0 ? 'mt-3 md:mt-2' : ''}>
+                      <p className="px-3 pb-1 text-xs font-medium text-subtle-foreground">{t('settingsGroups.organization')}</p>
+                      <ul className="flex flex-col gap-0.5">{itemRows(settingsOrgItems)}</ul>
+                    </div>
+                  )}
+                </section>
+              ) : (
+                menuGroups.map((group, index) => {
+                  const labelId = `${groupIdBase}-${group.id}`;
+                  const sectionClass = index === 0 ? '' : 'mt-3 md:mt-2';
+                  // An app whose only group is "Thêm" has nothing else to fold it under: its items show, no toggle.
+                  if (group.id === MORE_GROUP && menuGroups.length > 1) {
+                    // Keyed by app, so switching apps starts the next app's group folded.
+                    return (
+                      <MoreGroup key={`${current?.id}-${group.id}`} id={labelId} className={sectionClass} label={t('groups.more')} containsCurrent={group.items.some((item) => item.to === currentTo)} hasBadge={hasBadge(group.items as readonly NavItem[])}>
+                        {itemRows(group.items)}
+                      </MoreGroup>
+                    );
+                  }
+                  const heading = group.id === MORE_GROUP ? null : group.heading;
                   return (
-                    <MoreGroup key={`${current?.id}-${group.id}`} id={labelId} className={sectionClass} label={t('groups.more')} containsCurrent={group.items.some((item) => item.to === currentTo)} hasBadge={hasBadge(group.items as readonly NavItem[])}>
-                      {itemRows(group.items)}
-                    </MoreGroup>
+                    <section
+                      key={group.id}
+                      className={sectionClass}
+                      {...(heading ? { 'aria-labelledby': labelId } : { 'aria-label': group.ariaLabel })}
+                    >
+                      {heading && (
+                        // A label, not a heading: the page's own heading stays the only one with a screen's name ("Khách hàng").
+                        <p id={labelId} className="px-3 pb-1 text-xs font-medium text-subtle-foreground">
+                          {t(`groups.${heading}`)}
+                        </p>
+                      )}
+                      <ul className="flex flex-col gap-0.5">{itemRows(group.items)}</ul>
+                    </section>
                   );
-                }
-                const heading = group.id === MORE_GROUP ? null : group.heading;
-                return (
-                  <section
-                    key={group.id}
-                    className={sectionClass}
-                    {...(heading ? { 'aria-labelledby': labelId } : { 'aria-label': group.ariaLabel })}
-                  >
-                    {heading && (
-                      // A label, not a heading: the page's own heading stays the only one with a screen's name ("Khách hàng").
-                      <p id={labelId} className="px-3 pb-1 text-xs font-medium text-subtle-foreground">
-                        {t(`groups.${heading}`)}
-                      </p>
-                    )}
-                    <ul className="flex flex-col gap-0.5">{itemRows(group.items)}</ul>
-                  </section>
-                );
-              })}
+                })
+              )}
             </div>
             {showProjectsCustomize && (
               <div className="border-t border-sidebar-border pt-2">
@@ -1381,48 +1336,32 @@ export function AccountPopover({
   );
 }
 
-// The phone's menu (issue #1245): a modal drawer from the left with the same content as the sidebar. Esc and a click
-// on the backdrop close it; the browser returns focus to the menu button.
+// The phone's menu (issue #1245, #7771): a left-aligned Base UI Sheet with the same content as the sidebar.
+// Escape and backdrop click close it and return focus to the menu button.
 export function NavDrawer({ open, onOpenChange, children }: { open: boolean; onOpenChange: (open: boolean) => void; children: ReactNode }) {
   const t = useTranslations('nav');
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const el = dialog.current;
-    if (!el) return;
-    if (open && !el.open) el.showModal();
-    else if (!open && el.open) el.close();
-  }, [open]);
-  // Leaving the org layout with the drawer open closes it first, so the browser ends the modal state cleanly.
-  useEffect(() => {
-    const el = dialog.current;
-    return () => {
-      if (el?.open) el.close();
-    };
-  }, []);
   return (
-    <dialog
-      ref={dialog}
-      aria-label={t('menu')}
-      onClose={() => onOpenChange(false)}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onOpenChange(false);
-      }}
-      className="m-0 h-dvh max-h-none w-[min(20rem,90vw)] max-w-none overflow-hidden bg-sidebar p-0 text-foreground backdrop:bg-foreground/30"
-    >
-      <div className="flex h-full flex-col px-3 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]">
-        <div className="mb-4 flex items-center justify-between px-2">
-          <Logo />
-          <button
-            type="button"
-            onClick={() => onOpenChange(false)}
-            className="grid size-11 place-items-center rounded-lg text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
-            aria-label={t('closeMenu')}
-          >
-            <NavIcon name="close" className="size-5" />
-          </button>
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent
+        side="left"
+        showCloseButton={false}
+        closeLabel={t('closeMenu')}
+        aria-label={t('menu')}
+        className="w-[min(20rem,90vw)] max-w-none overflow-hidden bg-sidebar p-0 text-foreground sm:max-w-none"
+      >
+        <div className="flex h-full flex-col px-3 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]">
+          <div className="mb-4 flex items-center justify-between px-2">
+            <Logo />
+            <SheetClose
+              aria-label={t('closeMenu')}
+              className="grid size-11 place-items-center rounded-lg text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+            >
+              <NavIcon name="close" className="size-5" />
+            </SheetClose>
+          </div>
+          {open && children}
         </div>
-        {open && children}
-      </div>
-    </dialog>
+      </SheetContent>
+    </Sheet>
   );
 }

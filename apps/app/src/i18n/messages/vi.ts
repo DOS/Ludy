@@ -263,6 +263,8 @@ export const vi = {
     adsCampaigns: 'Chiến dịch',
     email: 'Email',
     // The tabs of a menu item and the screens Ctrl K finds that are no item (#3225).
+    aiCoworkersMenu: 'Đồng nghiệp AI',
+    aiBudgetMenu: 'Ngân sách',
     aiUsage: 'Ngân sách AI',
     aiConnections: 'Kết nối AI',
     documentsAll: 'Tất cả chứng từ',
@@ -298,6 +300,10 @@ export const vi = {
       reports: 'Báo cáo',
       // The foot of an app's menu: items a small business opens less than monthly (#4790).
       more: 'Thêm',
+    },
+    settingsGroups: {
+      personal: 'Cá nhân',
+      organization: 'Tổ chức',
     },
     notMember: 'Bạn không thuộc tổ chức này.',
     support: 'Góp ý / Hỗ trợ',

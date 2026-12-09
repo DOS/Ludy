@@ -28,16 +28,9 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@ludy/ui/components/table';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../../i18n/provider.tsx';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
@@ -404,23 +397,22 @@ function PricingInvoiceDraftDialog({
               {t('pricingLinesHeading', { count: String(mappedLines.length) })}
             </p>
             <div className="overflow-x-auto rounded-md border border-border">
-              <Table className="w-full text-left text-xs" data-testid="post-seal-pricing-lines-table">
+              <Table className="text-xs" data-testid="post-seal-pricing-lines-table">
                 <TableHeader>
-                  <TableRow className="border-b border-border bg-muted/30 text-muted-foreground">
-                    <TableHead className="px-2.5 py-2 font-medium">{t('pricingColDescription')}</TableHead>
-                    <TableHead className="px-2 py-2 text-right font-medium">{t('pricingColQty')}</TableHead>
-                    <TableHead className="px-2 py-2 text-right font-medium">{t('pricingColUnitPrice')}</TableHead>
-                    <TableHead className="px-2 py-2 text-right font-medium">{t('pricingColVat')}</TableHead>
+                  <TableRow className="bg-muted/30 hover:bg-muted/30">
+                    <TableHead className="px-2.5 py-2 text-xs">{t('pricingColDescription')}</TableHead>
+                    <TableHead className="px-2 py-2 text-right text-xs">{t('pricingColQty')}</TableHead>
+                    <TableHead className="px-2 py-2 text-right text-xs">{t('pricingColUnitPrice')}</TableHead>
+                    <TableHead className="px-2 py-2 text-right text-xs">{t('pricingColVat')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {mappedLines.map((line, idx) => (
                     <TableRow
                       key={`${line.description}-${idx}`}
-                      className="border-b border-border/60 last:border-b-0"
                       data-testid={`post-seal-pricing-line-${idx}`}
                     >
-                      <TableCell className="px-2.5 py-2 text-foreground">
+                      <TableCell className="px-2.5 py-2 whitespace-normal text-foreground">
                         <span className="font-medium">{line.description}</span>
                         {line.unit ? <span className="ml-1 text-muted-foreground">({line.unit})</span> : null}
                       </TableCell>

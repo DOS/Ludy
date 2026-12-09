@@ -440,20 +440,22 @@ describe('the Nhân sự menu: Nhân viên, Chấm công, Bảng lương, Cổng
   });
 });
 
-// Ludy AI (lean nav F8, #4798): one item, Đội ngũ AI; Ngân sách AI is its second tab (managers only), and Kết nối AI is a card of Settings > Kết nối.
-describe('the Ludy AI menu: Đội ngũ AI alone', () => {
+// Ludy AI (#7771): 3 direct sidebar links (Đồng nghiệp AI, Ngân sách for managers, Kết nối AI when MCP is enabled).
+describe('the Ludy AI menu: 3 direct sidebar links (#7771)', () => {
   const menuNames = (html: string) => [...html.matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]);
   const manager = { manager: true, hrMember: true, showAiConnections: true };
   const member = { manager: false, hrMember: true, showAiConnections: false };
   const labelsFor = (visibility: { manager: boolean; hrMember: boolean; showAiConnections: boolean }) => ALL_NAV.filter((item) => !isShellItemHidden(item, visibility)).map((item) => item.label as string);
 
-  it('draws one item, with the budget and the connections no menu items, and keeps their addresses and app', () => {
-    expect(menuNames(shell('/o/acme/agents'))).toEqual(['Đội ngũ AI']);
-    expect(shell('/o/acme/agents')).not.toContain('href="/o/acme/ai-usage"');
-    expect(shell('/o/acme/agents')).not.toContain('href="/o/acme/ai-connections"');
+  it('draws 3 direct sidebar links and maps each route to its own menu item in the ai app', () => {
+    expect(menuNames(shell('/o/acme/agents'))).toEqual(['Đồng nghiệp AI', 'Ngân sách', 'Kết nối AI']);
+    expect(shell('/o/acme/agents')).toContain('href="/o/acme/ai-usage"');
+    expect(shell('/o/acme/agents')).toContain('href="/o/acme/ai-connections"');
     for (const path of ['agents', 'ai-usage', 'ai-connections']) expect(appOfPath(`/o/acme/${path}`), path).toBe('ai');
-    for (const path of ['agents', 'ai-usage']) expect(currentMenuItem(`/o/acme/${path}`), path).toBe('/o/$slug/agents');
-    expect(TAB_GROUPS.find((g) => g.menu === 'agents')?.tabs.map((tab) => tab.path)).toEqual(['agents', 'ai-usage']);
+    expect(currentMenuItem('/o/acme/agents')).toBe('/o/$slug/agents');
+    expect(currentMenuItem('/o/acme/ai-usage')).toBe('/o/$slug/ai-usage');
+    expect(currentMenuItem('/o/acme/ai-connections')).toBe('/o/$slug/ai-connections');
+    expect(TAB_GROUPS.find((g) => g.menu === 'agents')).toBeUndefined();
   });
 
   it('keeps the role and deployment rules: the budget tab is for managers, Kết nối AI follows the MCP setting', () => {

@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate, useParams, useRouter, useRouterState } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { COWORKER_ROSTER } from '@ludy/kernel-contract';
+import { TooltipProvider } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import {
   NavDrawer,
@@ -623,6 +624,7 @@ export function OrgLayout() {
   );
 
   return (
+    <TooltipProvider>
     <div className="flex min-h-full flex-col bg-background">
       {/* The first stop of the keyboard (WCAG 2.4.1, #2115): fixed, so the sticky top bar / phone header never covers it. */}
       <a
@@ -686,7 +688,7 @@ export function OrgLayout() {
           data-collapsed={sidebarCollapsed ? 'true' : 'false'}
           className={cn(
             'sticky top-12 hidden h-[calc(100dvh-3rem)] shrink-0 border-r bg-sidebar md:flex print:hidden',
-            sidebarCollapsed ? 'w-20' : 'w-72',
+            sidebarCollapsed ? 'w-16' : 'w-72',
           )}
         >
           {shellNav({ mode: 'sidebar' })}
@@ -751,5 +753,6 @@ export function OrgLayout() {
         </div>
       </div>
     </div>
+    </TooltipProvider>
   );
 }

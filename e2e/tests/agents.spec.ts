@@ -10,7 +10,7 @@ test('the agents screen asks for a second factor in place, then does what was as
   await signUp(page, newEmail('agents'));
   await createOrg(page, 'Công ty Đội ngũ AI');
   await page.getByRole('navigation').getByRole('link', { name: 'Ludy AI', exact: true }).click();
-  await page.getByRole('navigation').getByRole('link', { name: 'Đội ngũ AI' }).click();
+  await page.getByRole('navigation').getByRole('link', { name: 'Đồng nghiệp AI' }).click();
   await expect(page.getByRole('heading', { name: 'Đội ngũ AI' })).toBeVisible();
 
   await page.getByTestId('template').first().getByRole('button', { name: 'Cài', exact: true }).click();
