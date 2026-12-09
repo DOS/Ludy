@@ -31,7 +31,7 @@ export function HrContractorAiPanel({
   legalEntityId,
   initialResultOverride,
 }: {
-  legalEntityId?: string;
+  legalEntityId?: string | undefined;
   initialResultOverride?: HrContractorAiCheckResult | null | undefined;
 }) {
   const t = useTranslations('hrPayroll.contractors.aiCheck');

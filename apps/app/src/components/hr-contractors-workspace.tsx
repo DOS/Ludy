@@ -923,7 +923,10 @@ export function HrContractorsWorkspace({
         </DataTable>
       )}
 
-      <HrContractorAiPanel legalEntityId={aiLegalEntityId} initialResultOverride={initialAiOverride} />
+      <HrContractorAiPanel
+        {...(aiLegalEntityId ? { legalEntityId: aiLegalEntityId } : {})}
+        initialResultOverride={initialAiOverride}
+      />
     </div>
   );
 }
