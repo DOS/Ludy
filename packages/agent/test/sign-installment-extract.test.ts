@@ -9,11 +9,10 @@ import {
   checkSignInstallmentExtractOutput,
   extractSignInstallmentsDeterministic,
   generateSignInstallmentExtract,
-  type AgentConfig,
 } from '../src/index.ts';
 
-const STUB_CONFIG: AgentConfig = {
-  baseUrl: 'http://127.0.0.1:0/v1',
+const STUB_CONFIG = {
+  baseURL: 'http://127.0.0.1:0/v1',
   apiKey: 'stub-key',
   model: 'stub-model',
   timeoutMs: 5_000,

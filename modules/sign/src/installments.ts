@@ -52,7 +52,7 @@ function hasControlChar(value: string): boolean {
 }
 
 const INSTALLMENT_WRITE = tableWrite(
-  signManifest,
+  signManifest.tables,
   'ludy_sign',
   'envelope_installment',
   Object.keys(SIGN_ENVELOPE_INSTALLMENT_TABLE),
