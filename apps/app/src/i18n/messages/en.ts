@@ -9897,6 +9897,13 @@ export const en = {
       platformCutKnown: 'The {platform} transcript was longer than Ludy can import, so only the first part is here.',
       platformCut: 'The {platform} transcript has exactly {max, number} lines, the most Ludy imports. If the meeting ran longer, the rest is not here.',
       emptyRecorder: 'No transcript yet. The recording and its playback work without one.',
+      attach: {
+        title: 'Add a transcript file',
+        label: 'Choose a transcript file (.vtt, .srt, .txt)',
+        hint: 'Use it when you already have the transcript from Zoom, Google Meet, Teams or a recording app. Ludy reads only the text of the file and does not keep the file. The lines are a draft that only you read until you publish. No AI is used and nothing is sent anywhere.',
+        submit: 'Add to this meeting',
+        done: 'The lines were added. Read them before you publish.',
+      },
       vy: {
         title: 'Vy transcribes this meeting',
         desc: 'Vy listens to the recording and writes it down for you only. It uses your AI budget, takes a few minutes, and nothing is shared until you decide.',
@@ -26547,6 +26554,9 @@ export const en = {
       MEETING_PLATFORM_STATE: 'This recording cannot be imported in its current state (already imported, importing or skipped).',
       TRANSCRIPT_FILE_INVALID: 'This transcript file could not be imported. Check that it is a text file in UTF-8 with the format its extension says, and try again.',
       TRANSCRIPT_FILE_DATE: 'The day of the meeting cannot be in the future or more than ten years ago.',
+      TRANSCRIPT_EXISTS: 'This meeting already has a transcript, and a file does not replace it.',
+      IMPORT_PENDING: 'A transcript from the meeting platform is waiting to be imported for this meeting.',
+      MEETING_IN_PROGRESS: 'This meeting is still being recorded. Add the file after the recording ends.',
       MEETING_SETTINGS_INVALID: 'A kept video cannot be kept longer than the audio.',
       FILE_TOO_LARGE: 'The uploaded meeting file exceeds the maximum allowed size (300 MB for audio, 2 GB for video).',
       TODO_NOT_FOUND: 'This to-do was not found.',
@@ -26697,7 +26707,7 @@ export const en = {
       PORTAL_FEEDBACK_LIMIT: 'This client portal link has reached the maximum number of client feedback items.',
       PORTAL_FEEDBACK_NOT_FOUND: 'This client feedback item was not found.',
       PORTAL_UPDATE_ALREADY_PUBLISHED: 'This status update has already been published.',
-      PORTAL_UPDATE_SOURCE_GONE: 'The meeting this draft was made from was deleted, edited or can no longer be read by you, so the draft cannot be published yet. Write the text again and save it before publishing.',
+      PORTAL_UPDATE_SOURCE_GONE: 'The meeting this draft was made from was deleted, edited or can no longer be read by you, so the draft cannot be published yet. If its text was cleared, write it again and save it. Otherwise ask the meeting\'s recorder to publish it, or delete the draft and start a new one from the meeting.',
       TIME_ZONE_NOT_SERVED: "The notice cannot be sent in your device's time zone yet, so it was not turned on; set the device to a common time zone near you and try again",
       PORTAL_UPDATE_LIMIT_REACHED: 'This client portal link has reached the maximum number of status updates.',
       PORTAL_UPDATE_NOT_FOUND: 'This client portal status update was not found.',
@@ -30782,6 +30792,7 @@ export const en = {
         correct: 'Correct a line of the draft transcript',
         download: 'Download the transcript of a meeting as a text or caption file',
         draft_store: 'Store the draft transcript of a meeting',
+        attach_file: 'Attach the lines of a transcript file to a meeting that has no transcript yet, as a draft for the recorder to read',
         get: 'Read the transcript of a meeting',
         merge_lines: 'Merge two adjacent draft transcript lines',
         redact: 'Hide confirmed personal data in the draft meeting text',
@@ -34592,6 +34603,23 @@ export const en = {
   },
 } as const satisfies CatalogShape<Messages>;
 
-// Names every English message whose arguments differ from the Vietnamese one.
-/** @public A compile-time check (see i18n/catalog.ts). */
-export type EnglishArgumentMismatches = AssertNone<ArgumentMismatches<Messages, typeof en>>;
+// Names every English message whose arguments differ from the Vietnamese one. The check runs over the sections of the catalog in five groups, by the first letter of the section's name, because one assertion over the whole
+// catalog reached TypeScript's limit on instantiations (TS2589, "excessively deep") once the catalog grew past it, and each statement gets its own budget. The last group takes every section the letter groups
+// leave out, so a section is checked whatever it is called. A message missing from English is still reported by `satisfies CatalogShape<Messages>` above.
+type SectionsStartingWith<L extends string> = Extract<keyof Messages, `${L}${string}`>;
+type SectionMismatches<K extends keyof Messages> = ArgumentMismatches<Pick<Messages, K>, Pick<typeof en, K & keyof typeof en>>;
+type SectionsAtoC = SectionsStartingWith<'a' | 'b' | 'c'>;
+type SectionsDtoH = SectionsStartingWith<'d' | 'e' | 'f' | 'g' | 'h'>;
+type SectionsItoM = SectionsStartingWith<'i' | 'j' | 'k' | 'l' | 'm'>;
+type SectionsNtoR = SectionsStartingWith<'n' | 'o' | 'p' | 'q' | 'r'>;
+type SectionsOthers = Exclude<keyof Messages, SectionsAtoC | SectionsDtoH | SectionsItoM | SectionsNtoR>;
+/** @public A compile-time check (see i18n/catalog.ts): sections a to c. */
+export type EnglishArgumentMismatchesAtoC = AssertNone<SectionMismatches<SectionsAtoC>>;
+/** @public A compile-time check (see i18n/catalog.ts): sections d to h. */
+export type EnglishArgumentMismatchesDtoH = AssertNone<SectionMismatches<SectionsDtoH>>;
+/** @public A compile-time check (see i18n/catalog.ts): sections i to m. */
+export type EnglishArgumentMismatchesItoM = AssertNone<SectionMismatches<SectionsItoM>>;
+/** @public A compile-time check (see i18n/catalog.ts): sections n to r. */
+export type EnglishArgumentMismatchesNtoR = AssertNone<SectionMismatches<SectionsNtoR>>;
+/** @public A compile-time check (see i18n/catalog.ts): every other section (s to z and any name the groups above leave out). */
+export type EnglishArgumentMismatchesOthers = AssertNone<SectionMismatches<SectionsOthers>>;

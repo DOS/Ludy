@@ -1041,6 +1041,10 @@ export const KERNEL_ERROR_CODES = [
   // A transcript file the recorder imported is refused (#6177): the reason is in the details; the app parses the file first and words each reason itself.
   'TRANSCRIPT_FILE_INVALID',
   'TRANSCRIPT_FILE_DATE',
+  // A transcript file attached to a meeting that already exists (#7678): refused when it already has a transcript, a platform transcript is waiting to be imported, or its recording is still going.
+  'TRANSCRIPT_EXISTS',
+  'IMPORT_PENDING',
+  'MEETING_IN_PROGRESS',
   // A strict org accepts only a written consent method (A2, #3160).
   'CONSENT_METHOD_NOT_ALLOWED',
   // A second capture of a call that is already being recorded (ADR-0055 slice 1, #4123); the recorder words it with the kind and time in its details.

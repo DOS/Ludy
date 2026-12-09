@@ -255,7 +255,7 @@ function cueDrafts(lines: string[], vtt: boolean): Draft[] {
   };
   for (let i = first; i < lines.length; i += 1) {
     const raw = lines[i] as string;
-    if (raw.trim() === '') flush();
+    if (clean(raw) === '') flush();
     else block.push({ text: raw, line: i + 1 });
   }
   flush();
@@ -273,7 +273,7 @@ function headerDrafts(lines: string[]): Draft[] | null {
   const heads: Array<{ line: number; label: string; start: number; body: Array<{ text: string; line: number }> }> = [];
   for (let i = 0; i < lines.length; i += 1) {
     const raw = (lines[i] as string).replace(SEPARATOR_RE, ' ').trim();
-    if (raw === '') continue;
+    if (clean(raw) === '') continue;
     const m = HEADER_RE.exec(raw);
     const label = m === null ? '' : clean((m[1] as string).replace(/\s*[-\u2013\u2014]$/, ''));
     const at = m === null ? null : seconds(m[2] as string);
@@ -414,3 +414,12 @@ export const zMeetingTranscriptFileImported = z.strictObject({
   estimatedTimes: z.boolean(),
 });
 export type MeetingTranscriptFileImported = z.infer<typeof zMeetingTranscriptFileImported>;
+
+// The click on "Thêm tệp chép lời" on a meeting that already exists (Meetings #7678, a remainder of #6177): the recorder's file is parsed by the same parser and its lines become the meeting's draft, tainted,
+// `source` `file`. The meeting keeps its own consent record, language, visibility and retention, so none of them is asked again. The answer is the import's own.
+export const zMeetingTranscriptAttach = z.strictObject({
+  meetingId: zId,
+  format: z.enum(TRANSCRIPT_FILE_FORMATS),
+  text: z.string().min(1).max(TRANSCRIPT_FILE_TEXT_MAX),
+});
+export type MeetingTranscriptAttach = z.infer<typeof zMeetingTranscriptAttach>;

@@ -75,6 +75,30 @@ describe('WebVTT', () => {
     expect(reasonOf('vtt', 'WEBVTT\n\nNOTE chỉ có ghi chú')).toBe('NO_CUES');
     expect(reasonOf('vtt', 'WEBVTTX\n')).toBe('NO_HEADER');
   });
+
+  it('ends a cue on a separator line made only of invisible characters (#7697)', () => {
+    for (const sep of ['\u200b', '\ufeff', ' \u200b ']) {
+      const text = [
+        'WEBVTT',
+        sep,
+        '00:00:01.000 --> 00:00:02.000',
+        'Lan: Xin chào',
+        sep,
+        '00:00:03.000 --> 00:00:04.500',
+        'Minh: Chào chị Lan',
+        sep,
+        '00:00:05.000 --> 00:00:06.000',
+        'Lan: Bắt đầu nhé',
+      ].join('\n');
+      const parsed = parseTranscriptFile('vtt', text);
+      expect(parsed.segments).toEqual([
+        { startSeconds: 1, endSeconds: 2, speakerLabel: 'Lan', text: 'Xin chào' },
+        { startSeconds: 3, endSeconds: 4.5, speakerLabel: 'Minh', text: 'Chào chị Lan' },
+        { startSeconds: 5, endSeconds: 6, speakerLabel: 'Lan', text: 'Bắt đầu nhé' },
+      ]);
+      for (const s of parsed.segments) expect(s.text).not.toContain('-->');
+    }
+  });
 });
 
 describe('SubRip', () => {
@@ -86,6 +110,31 @@ describe('SubRip', () => {
       { startSeconds: 1, endSeconds: 3, speakerLabel: 'Speaker', text: 'Xin chào' },
       { startSeconds: 4.5, endSeconds: 6, speakerLabel: 'Speaker', text: 'Tạm biệt' },
     ]);
+  });
+
+  it('ends a cue on a separator line made only of invisible characters (#7697)', () => {
+    for (const sep of ['\u200b', '\ufeff', ' \u200b ']) {
+      const text = [
+        '1',
+        '00:00:01,000 --> 00:00:03,000',
+        'Xin chào',
+        sep,
+        '2',
+        '00:00:04,500 --> 00:00:06,000',
+        'Tạm biệt',
+        sep,
+        '3',
+        '00:00:07,000 --> 00:00:08,000',
+        'Hẹn gặp lại',
+      ].join('\n');
+      const parsed = parseTranscriptFile('srt', text, { defaultSpeaker: 'Speaker' });
+      expect(parsed.segments).toEqual([
+        { startSeconds: 1, endSeconds: 3, speakerLabel: 'Speaker', text: 'Xin chào' },
+        { startSeconds: 4.5, endSeconds: 6, speakerLabel: 'Speaker', text: 'Tạm biệt' },
+        { startSeconds: 7, endSeconds: 8, speakerLabel: 'Speaker', text: 'Hẹn gặp lại' },
+      ]);
+      for (const s of parsed.segments) expect(s.text).not.toContain('-->');
+    }
   });
 });
 
@@ -255,6 +304,20 @@ describe('plain text with the speaker and the time on a header line (#7554)', ()
     const parsed = parseTranscriptFile('txt', turns);
     expect(parsed.segments).toHaveLength(3000);
     expect(Date.now() - started).toBeLessThan(3_000);
+  });
+
+  it('skips separator lines made only of invisible characters (#7697)', () => {
+    for (const sep of ['\u200b', '\ufeff', ' \u200b ']) {
+      const text = [sep, 'Lan 00:00:05', 'Xin chào', sep, 'Minh 00:00:10', 'Chào chị', sep, 'Lan 00:00:15', 'Cảm ơn'].join('\n');
+      const parsed = parseTranscriptFile('txt', text);
+      expect(parsed.labelled).toBe(true);
+      expect(parsed.estimatedTimes).toBe(false);
+      expect(parsed.segments.map((s) => [s.startSeconds, s.speakerLabel, s.text])).toEqual([
+        [5, 'Lan', 'Xin chào'],
+        [10, 'Minh', 'Chào chị'],
+        [15, 'Lan', 'Cảm ơn'],
+      ]);
+    }
   });
 });
 

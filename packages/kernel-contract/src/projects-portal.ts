@@ -436,8 +436,8 @@ export type ProjectPortalUpdateSaveDraftInput = z.input<typeof zProjectPortalUpd
 export const zProjectPortalUpdatePublishInput = z.strictObject({
   updateId: zId,
   // The `updatedAt` of the draft as the person saw it when they chose to publish (#7195): a draft edited since is refused (PORTAL_UPDATE_STALE) so text nobody opened is never made public.
-  // The portal panel always sends it. It is optional only because the invariant suite (a protected path) still publishes with `{ updateId }`; making it required waits for a two-step change of that test.
-  expectedUpdatedAt: z.string().min(1).max(40).optional(),
+  // Required (#7242): every caller names the version it looked at (the portal panel, and any MCP tool, Vy or automation publisher), so none publishes the latest text unguarded.
+  expectedUpdatedAt: z.string().min(1).max(40),
 });
 export type ProjectPortalUpdatePublishInput = z.infer<typeof zProjectPortalUpdatePublishInput>;
 
