@@ -19,7 +19,7 @@ import {
   type TodoSummary,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
 import { Input } from '@ludy/ui/components/input';
@@ -34,6 +34,7 @@ import { browserTimeZone, handOverDescription, todoRecurrenceEqual } from '../li
 import { parseTags } from '../lib/notes.ts';
 import { projectsInstalled } from '../lib/projects.ts';
 import { toast } from '../lib/toast.ts';
+import { buildGoogleCalendarTodoUrl, downloadSingleTodoIcs } from '../lib/todo-calendar-export.ts';
 import { DateInput } from './date-input.tsx';
 import { NoteLinks, RecordLinkAdder } from './note-links.tsx';
 import { refreshProjectQueries } from './project-task-dialog.tsx';
@@ -389,6 +390,18 @@ export function TodoDetailEditor({
   };
 
   const hasTimeblock = todo.dueTime !== null && todo.durationMinutes !== null;
+  const exportableTodo = {
+    id: todo.id,
+    title: title.trim() || todo.title,
+    dueOn: dueOn || null,
+    dueAt: dueOn === (todo.dueOn ?? '') && dueTime === (todo.dueTime ?? '') ? todo.dueAt : null,
+    dueTime: dueOn && dueTime ? dueTime : null,
+    durationMinutes: todo.durationMinutes,
+    timeZone: todo.timeZone,
+    details,
+  };
+  const openUrl = typeof window !== 'undefined' && window.location?.origin ? `${window.location.origin}/o/${slug}/my-work` : undefined;
+  const googleCalendarUrl = todo.deletedAt === null ? buildGoogleCalendarTodoUrl(exportableTodo, { openUrl }) : null;
 
   return (
     <div data-testid="todo-editor" className="min-w-0">
@@ -728,6 +741,36 @@ export function TodoDetailEditor({
               >
                 <ProjectIcon name="calendar" className="size-3.5" />
                 {hasTimeblock ? t('detailModal.editTimeblock') : t('timeblock.button')}
+              </Button>
+            </div>
+          )}
+
+          {googleCalendarUrl !== null && (
+            <div className="space-y-1.5 border-t border-border/60 pt-3" data-testid="todo-editor-calendar-export">
+              <span className="block text-xs text-subtle-foreground">{t('exportCalendar.label')}</span>
+              <a
+                href={googleCalendarUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="todo-export-google-calendar"
+                className={cn(
+                  buttonVariants({ variant: 'outline', size: 'sm' }),
+                  'w-full justify-start gap-1.5 max-md:min-h-11',
+                )}
+              >
+                <ProjectIcon name="calendar" className="size-3.5" />
+                {t('exportCalendar.google')}
+              </a>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="todo-export-ics"
+                className="w-full justify-start gap-1.5 max-md:min-h-11"
+                onClick={() => downloadSingleTodoIcs(exportableTodo, { openUrl })}
+              >
+                <ProjectIcon name="download" className="size-3.5" />
+                {t('exportCalendar.downloadIcs')}
               </Button>
             </div>
           )}
