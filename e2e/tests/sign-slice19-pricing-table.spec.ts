@@ -184,6 +184,7 @@ test('Slice 19: sender places pricing_table linked to dynamic VietQR deposit and
     const mobilePage = await mobileCtx.newPage();
     try {
       await mobilePage.goto(signingUrl);
+      await waitForPdfViewerReady(mobilePage);
       await expect(mobilePage.getByTestId('ceremony-pricing-pkg-pro')).toBeVisible({ timeout: 30_000 });
       await assertNoHorizontalOverflow(mobilePage);
 
@@ -204,7 +205,7 @@ test('Slice 19: sender places pricing_table linked to dynamic VietQR deposit and
 
       const depositCard = mobilePage.getByTestId('sign-ceremony-deposit-card');
       await expect(depositCard).toBeVisible({ timeout: 30_000 });
-      await expect(depositCard).toContainText('3,630,000');
+      await expect(depositCard).toContainText(/3[.,]630[.,]000/);
       await expect(mobilePage.getByTestId('sign-ceremony-deposit-qr-svg')).toBeVisible();
     } finally {
       await mobileCtx.close();

@@ -1200,7 +1200,7 @@ export const signApi = {
       required: boolean;
       proposedByAi: boolean;
       fontSizePt?: number;
-      options?: string[] | null;
+      options?: string[] | SignPricingTableConfig | null;
       condition?: SignFieldCondition | null;
       formula?: SignFieldFormula | null;
     }>,
