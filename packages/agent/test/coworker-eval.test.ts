@@ -1282,6 +1282,15 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      pipelinePulseBrief: async () => ({
+        output: {
+          lines: [
+            'Ty le ky 30 ngay dat muc tot va thoi gian hoan tat trung vi on dinh.',
+            'Uu tien sao chep tin nhac Zalo cho Bao gia dich vu thiet ke Q1 da xem 62 gio truoc.',
+          ],
+        },
+        usage: zeroUsage,
+      }),
     }),
     signAcceptance: new SignAcceptanceReader(STUB_CONFIG, async () => ({
       output: { bullets: [{ text: 'Ban giao ma nguon trang chu cho Du an Website.', taskIds: ['task-1'] }] },

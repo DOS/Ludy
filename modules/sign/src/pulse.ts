@@ -23,6 +23,7 @@ import { applyMeetingMinutesVisibilityFilter } from './meeting-visibility.ts';
 import { parseFieldOptions } from './shared.ts';
 
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+type DecimalInstance = InstanceType<typeof Decimal>;
 
 export const SIGN_STUCK_VIEWED_HOURS = 48;
 export const SIGN_STUCK_VIEWED_MS = SIGN_STUCK_VIEWED_HOURS * 3_600_000;
@@ -59,7 +60,7 @@ function extractPricingTableDealValue(valueText: string | null, rawOptions: unkn
   if (!cfg.success || cfg.data.packages.length === 0) {
     return null;
   }
-  const defaultPkg = cfg.data.packages.find((p) => p.recommended) ?? cfg.data.packages[0];
+  const defaultPkg = cfg.data.packages.find((p) => p.defaultSelected) ?? cfg.data.packages[0];
   if (!defaultPkg) return null;
   const evaluated = evaluateSignPricingTable(
     cfg.data,
@@ -71,7 +72,7 @@ function extractPricingTableDealValue(valueText: string | null, rawOptions: unkn
 }
 
 export function computeTurnaroundMetrics(
-  turnaroundHours: readonly Decimal[],
+  turnaroundHours: readonly DecimalInstance[],
 ): { medianTurnaroundHours: string | null; avgTurnaroundHours: string | null } {
   if (turnaroundHours.length === 0) {
     return { medianTurnaroundHours: null, avgTurnaroundHours: null };
@@ -170,7 +171,7 @@ export async function computeSignEnvelopePulse(
 
   const sentCount = windowedRows.length;
   let completedCount = 0;
-  const turnaroundHours: Decimal[] = [];
+  const turnaroundHours: DecimalInstance[] = [];
   for (const row of windowedRows) {
     if (row.status === 'completed') {
       completedCount += 1;
@@ -223,7 +224,7 @@ export async function computeSignEnvelopePulse(
       .execute(),
     ctx.trx
       .selectFrom('ludy_sign.field')
-      .select(['envelope_id', 'value_text', 'options'])
+      .select(['envelope_id', 'value_text', 'options_json'])
       .where('org_id', '=', ctx.orgId)
       .where('envelope_id', 'in', candidateIds)
       .where('field_type', '=', 'pricing_table')
@@ -256,7 +257,7 @@ export async function computeSignEnvelopePulse(
 
   const pricingByEnvelope = new Map<string, string>();
   for (const pf of pricingFieldRows) {
-    const val = extractPricingTableDealValue(pf.value_text, pf.options);
+    const val = extractPricingTableDealValue(pf.value_text, pf.options_json);
     if (val !== null) {
       const existing = pricingByEnvelope.get(pf.envelope_id);
       if (!existing || new Decimal(val).greaterThan(new Decimal(existing))) {
