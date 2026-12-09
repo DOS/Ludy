@@ -170,7 +170,7 @@ test('Stage 16 contractors: directory, 08/CK-TNCN, payouts, VietQR, ledger posti
     await expect(vietqrBody).toBeVisible();
     await expect(vietqrDrawer.getByTestId('hr-ctv-vietqr-memo')).toHaveText(/^CTV\d{6}$/);
     await expect(vietqrDrawer.getByTestId('hr-ctv-vietqr-svg')).toBeVisible();
-    await expect(vietqrDrawer.getByTestId('hr-ctv-vietqr-acct')).toHaveText('****');
+    await expect(vietqrDrawer.getByTestId('hr-ctv-vietqr-acct')).toHaveText('*********4568');
     await vietqrDrawer.getByTestId('hr-ctv-vietqr-reveal').click();
     await expect(vietqrDrawer.getByTestId('hr-ctv-vietqr-acct')).toContainText('0071001234568');
     await vietqrDrawer.getByTestId('hr-ctv-vietqr-close').click();
@@ -188,7 +188,7 @@ test('Stage 16 contractors: directory, 08/CK-TNCN, payouts, VietQR, ledger posti
 
     await payoutsPanel.getByTestId('hr-ctv-posting-submit').click();
     await expect(payoutsPanel.getByTestId('hr-ctv-posting-card')).toContainText(
-      'Khoản chi trả cộng tác viên đã có đề xuất hạch toán hoặc đã được ghi sổ',
+      'Tất cả khoản chi trả cộng tác viên trong tháng này đã có đề xuất hạch toán hoặc đã được ghi sổ',
     );
   });
 
