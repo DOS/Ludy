@@ -105,7 +105,7 @@ export function OauthConsentPage({ uid }: { uid: string }) {
                       <Checkbox className="mt-0.5" checked={ticked.includes(option.scope)} onCheckedChange={(checked) => toggle(option.scope, checked === true)} />
                       <span className="font-medium leading-snug">{t(option.option)}</span>
                     </label>
-                    <InfoPopover label={t('scopeDetailsLabel')} side="top" align="end">
+                    <InfoPopover label={`${t('scopeDetailsLabel')}: ${t(option.option)}`} side="top" align="end">
                       <p className="text-xs">{t(option.detail)}</p>
                     </InfoPopover>
                   </div>

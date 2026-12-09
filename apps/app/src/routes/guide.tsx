@@ -50,6 +50,10 @@ export function GuidePage() {
   useEffect(() => {
     if (window.location.hash.startsWith('#guide-crm')) setCrmOpen(true);
   }, []);
+  const openCrmAt = (id: string) => {
+    setCrmOpen(true);
+    requestAnimationFrame(() => document.getElementById(`guide-${id}`)?.scrollIntoView({ block: 'start' }));
+  };
   const quick = quickGuide(undefined, locale);
   const crm = hasCrm ? crmGuide(undefined, locale) : [];
 
@@ -68,14 +72,14 @@ export function GuidePage() {
         <div className="mt-2 grid gap-4 sm:grid-cols-2">
           {[
             { title: t('title'), steps: quick, onOpen: undefined },
-            ...(hasCrm ? [{ title: t('crmTitle'), steps: crm, onOpen: () => setCrmOpen(true) }] : []),
+            ...(hasCrm ? [{ title: t('crmTitle'), steps: crm, onOpen: openCrmAt }] : []),
           ].map((guide) => (
             <div key={guide.title}>
               <p className="text-xs text-subtle-foreground">{guide.title}</p>
               <ul className="mt-1 grid gap-1">
                 {guide.steps.map((step) => (
                   <li key={step.id}>
-                    <a href={`#guide-${step.id}`} onClick={guide.onOpen} className="text-link hover:underline">
+                    <a href={`#guide-${step.id}`} onClick={guide.onOpen ? () => guide.onOpen(step.id) : undefined} className="text-link hover:underline">
                       {step.title}
                     </a>
                   </li>
@@ -87,15 +91,18 @@ export function GuidePage() {
       </nav>
       <GuideCards steps={quick} />
       {hasCrm && (
-        <DisclosureCard
-          title={<h2 className="text-base font-semibold tracking-tight text-foreground">{t('crmTitle')}</h2>}
-          summary={t('crmSubtitle')}
-          open={crmOpen}
-          onOpenChange={setCrmOpen}
-          data-testid="guide-crm-disclosure"
-        >
-          <GuideCards steps={crm} level={3} />
-        </DisclosureCard>
+        <section className="space-y-3">
+          <h2 className="text-lg font-semibold tracking-tight text-foreground">{t('crmTitle')}</h2>
+          <DisclosureCard
+            title={t('crmTitle')}
+            summary={t('crmSubtitle')}
+            open={crmOpen}
+            onOpenChange={setCrmOpen}
+            data-testid="guide-crm-disclosure"
+          >
+            <GuideCards steps={crm} level={3} />
+          </DisclosureCard>
+        </section>
       )}
       {hasSupport && (
         <p className="text-sm text-muted-foreground">
