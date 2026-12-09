@@ -128,10 +128,11 @@ test('Wave 15H calendar sync bar, quick export, Notes Meetings Hub, and meeting-
     await expect(page.getByTestId('note-editor-meeting-badge')).toBeVisible();
 
     // Ensure inspector pane is open so NoteVyPanel and meeting follow-up controls are visible.
-    const vyPanel = page.getByTestId('note-vy-panel');
-    if (!(await vyPanel.isVisible())) {
-      await page.getByTestId('notes-inspector-toggle').click();
+    const inspectorToggle = page.getByTestId('notes-inspector-toggle');
+    if ((await inspectorToggle.getAttribute('aria-pressed')) !== 'true') {
+      await inspectorToggle.click();
     }
+    const vyPanel = page.getByTestId('note-vy-panel');
     await expect(vyPanel).toBeVisible();
 
     const followup = vyPanel.getByTestId('note-vy-meeting-followup');
@@ -156,10 +157,11 @@ test('Wave 15H calendar sync bar, quick export, Notes Meetings Hub, and meeting-
       .toBeGreaterThanOrEqual(1);
 
     // Deterministic follow-up recap draft & clipboard copy.
-    const recapBox = followup.getByTestId('note-vy-recap-box');
-    if (!(await recapBox.isVisible())) {
-      await followup.getByTestId('note-vy-draft-recap-btn').click();
+    const draftRecapBtn = followup.getByTestId('note-vy-draft-recap-btn');
+    if ((await draftRecapBtn.getAttribute('aria-expanded')) !== 'true') {
+      await draftRecapBtn.click();
     }
+    const recapBox = followup.getByTestId('note-vy-recap-box');
     await expect(recapBox).toBeVisible();
     const recapText = await recapBox.getByTestId('note-vy-recap-textarea').inputValue();
     expect(recapText).toContain('Họp đồng bộ lịch Wave 15H');
