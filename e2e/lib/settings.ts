@@ -22,6 +22,6 @@ export async function openSettingsTab(page: Page, tab: keyof typeof SETTINGS_TAB
 // starts open, and an address that names one of its cards opens it).
 export async function openSettingsSection(page: Page, id: 'sales' | 'quotes' | 'bookings' | 'security' | 'notifications'): Promise<void> {
   const section = page.getByTestId(`settings-section-${id}`);
-  if ((await section.getAttribute('open')) === null) await section.locator('summary').click();
-  await expect(section).toHaveAttribute('open', '');
+  if ((await section.getAttribute('data-open')) === null) await section.getByRole('button').first().click();
+  await expect(section).toHaveAttribute('data-open', '');
 }

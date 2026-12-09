@@ -62,10 +62,10 @@ export function SettingsFrame({ title, children }: { title?: string; children: (
   if (!org.data) return null;
   const canManage = org.data.role === 'owner' || org.data.role === 'admin';
   return (
-    <PageCanvas className="max-w-4xl">
+    <PageCanvas>
       <PageHeader title={pageTitle} subtitle={org.data.name} />
       {/* Sibling cards keyed by the org carry a key of their own: with one key shared, React loses a card when a slot before it renders nothing, and the old one stays in the page next to its new copy. */}
-      <div className="grid gap-6">{children({ org: org.data, me: me.data, canManage, isOwner: org.data.role === 'owner', modules: installedModules() })}</div>
+      <div className="grid max-w-4xl gap-6">{children({ org: org.data, me: me.data, canManage, isOwner: org.data.role === 'owner', modules: installedModules() })}</div>
     </PageCanvas>
   );
 }

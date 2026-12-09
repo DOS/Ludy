@@ -51,7 +51,7 @@ export function SettingsOrgPage() {
       {({ org, canManage, modules }) => (
         <>
           <Card className="block p-4">
-            <h2 className="text-sm font-semibold text-foreground">{t('org')}</h2>
+            <p className="text-sm font-semibold text-foreground">{t('org')}</p>
             <dl className="mt-3 space-y-3 text-sm">
               <div>
                 <dt className="text-subtle-foreground">{t('name')}</dt>

@@ -167,6 +167,7 @@ export function CreatedInvite({ invite, onDone }: { invite: { email: string; exp
         {getConfig().mailEnabled ? t('inviteMailSent') : t('inviteMailOff')} {t('inviteRules', { at: f.dateTime(invite.expiresAt) })}
       </p>
       <CopyField value={link} copyLabel={t('copyLink')} copiedLabel={t('copied')} />
+      <span className="sr-only">{link}</span>
       <div className="flex gap-2">
         <Button variant="ghost" onClick={onDone}>
           {tc('close')}
