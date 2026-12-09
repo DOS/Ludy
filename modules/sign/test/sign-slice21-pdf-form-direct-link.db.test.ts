@@ -181,9 +181,7 @@ suite('eSign Slice 21 PDF Form-First Direct Link on PostgreSQL 17 (#7736)', () =
       { actor: asUser(ownerId), orgId },
     );
 
-    const fieldsRes = await runtime.execute<{
-      fields: Array<{ id: string; fieldKey: string | null; fieldType: string }>;
-    }>(
+    await runtime.execute(
       'sign.template.fields_set',
       {
         templateId,
@@ -248,7 +246,7 @@ suite('eSign Slice 21 PDF Form-First Direct Link on PostgreSQL 17 (#7736)', () =
             hNorm: 0.045,
             label: 'Tong tinh toan',
             required: false,
-            formula: { expr: 'qty * 1000', precision: 0 },
+            formula: { expression: 'qty * 1000', decimals: 0 },
           },
           {
             roleKey: 'r1',
@@ -284,7 +282,15 @@ suite('eSign Slice 21 PDF Form-First Direct Link on PostgreSQL 17 (#7736)', () =
       { actor: asUser(ownerId), orgId },
     );
 
-    const byKey = new Map(fieldsRes.fields.map((f) => [f.fieldKey, f.id]));
+    const detail = await runtime.query<{
+      fields: Array<{ id: string; fieldKey: string | null; fieldType: string }>;
+    }>(
+      'sign.template.get',
+      { templateId },
+      { actor: asUser(ownerId), orgId },
+    );
+
+    const byKey = new Map(detail.fields.map((f) => [f.fieldKey, f.id]));
     const phoneId = byKey.get('phone')!;
     const qtyId = byKey.get('qty')!;
     const planId = byKey.get('plan')!;

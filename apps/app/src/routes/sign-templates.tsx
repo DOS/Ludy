@@ -2221,6 +2221,9 @@ export function SignTemplatesPage() {
       if (fresh) {
         if (rolesUpdated && draftTracker.acceptSavedRoles(templateId, rolesRev, fresh.template.version)) {
           setRolesDraft(toEditableRoles(fresh.roles));
+          const nonCc = fresh.roles.filter((r) => r.signerRole !== 'cc');
+          const nonCcIds = new Set(nonCc.map((r) => r.id));
+          setActiveRoleId((prev) => (prev && nonCcIds.has(prev) ? prev : (nonCc[0]?.id ?? '')));
         }
         if (draftTracker.acceptSavedFields(templateId, fieldsRev, fresh.template.version)) {
           const nextFields = toDraftFields(fresh.fields);
@@ -2302,6 +2305,9 @@ export function SignTemplatesPage() {
       if (fresh) {
         if (rolesUpdated && draftTracker.acceptSavedRoles(templateId, rolesRev, fresh.template.version)) {
           setRolesDraft(toEditableRoles(fresh.roles));
+          const nonCc = fresh.roles.filter((r) => r.signerRole !== 'cc');
+          const nonCcIds = new Set(nonCc.map((r) => r.id));
+          setActiveRoleId((prev) => (prev && nonCcIds.has(prev) ? prev : (nonCc[0]?.id ?? '')));
         }
         if (fieldsUpdated && draftTracker.acceptSavedFields(templateId, fieldsRev, fresh.template.version)) {
           const nextFields = toDraftFields(fresh.fields);
