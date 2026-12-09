@@ -3,6 +3,7 @@ import ExcelJS from 'exceljs';
 import { describe, expect, it } from 'vitest';
 import { HR_DECLARATION_KINDS, zHrDeclarationDocument, zHrDeclarationExport, zHrDeclarationQuery, zHrLaborCheckAsk, hrDeclarationPeriodOk, type HrDeclarationDocument } from '@ludy/kernel-contract';
 import { DECLARATION_KINDS, DECLARATION_LAYOUTS, build01Bhsb, build20Dkthtct, buildQuarterly, estimateBhxhBenefitReference } from '../src/declarations.ts';
+import { CONTRACTOR_DECLARATION_KINDS, QTT_05_2_LAYOUT, buildQtt052 } from '../src/contractor-declarations.ts';
 import { LABOR_REGISTER_KINDS } from '../src/labor-register.ts';
 import { amountCell, buildDeclarationWorkbook } from '../src/declaration-xlsx.ts';
 
@@ -82,7 +83,7 @@ describe('the declaration workbook (#2533)', () => {
 
 describe('the declaration contract matches the module', () => {
   it('names the same kinds, and checks the period by kind', () => {
-    expect([...HR_DECLARATION_KINDS]).toEqual([...DECLARATION_KINDS, ...LABOR_REGISTER_KINDS]);
+    expect([...HR_DECLARATION_KINDS]).toEqual([...DECLARATION_KINDS, ...LABOR_REGISTER_KINDS, ...CONTRACTOR_DECLARATION_KINDS]);
     expect(hrDeclarationPeriodOk('d02lt', '2026-09')).toBe(true);
     expect(hrDeclarationPeriodOk('d02lt', '2026-13')).toBe(false);
     expect(hrDeclarationPeriodOk('kk', '2026-Q4')).toBe(true);
@@ -188,5 +189,42 @@ describe('the declaration contract matches the module', () => {
     const wb20 = new ExcelJS.Workbook();
     await wb20.xlsx.load(bytes20.buffer.slice(bytes20.byteOffset, bytes20.byteOffset + bytes20.byteLength) as ArrayBuffer);
     expect(wb20.worksheets[0]?.name).toBe('20-DK-TH-TCT');
+
+    const doc052 = buildQtt052({
+      year: 2026,
+      employer: { name: INJECTIONS[0] as string, taxCode: '0100000000', address: null },
+      contractors: [
+        {
+          contractorId: 'c1',
+          name: INJECTIONS[1] as string,
+          erased: false,
+          residencyStatus: 'resident',
+          taxCode: INJECTIONS[3] as string,
+          identityNumber: '079092000001',
+          hasActiveCommitment08: false,
+          payoutCount: 2,
+          gross: '5000000',
+          withheldBase: '5000000',
+          pit: '500000',
+          net: '4500000',
+          splitWarningCount: 1,
+        },
+      ],
+    });
+    const parsed052 = zHrDeclarationDocument.parse({ ...doc052, used: { months: [] } });
+    expect(parsed052.layout).toEqual(QTT_05_2_LAYOUT);
+    expect(parsed052.draft).toContain('BẢN NHÁP');
+    expect(parsed052.sheets[1]?.totals?.pit).toBe('500000.00');
+    const bytes052 = await buildDeclarationWorkbook(parsed052, 'Ludy');
+    const wb052 = new ExcelJS.Workbook();
+    await wb052.xlsx.load(bytes052.buffer.slice(bytes052.byteOffset, bytes052.byteOffset + bytes052.byteLength) as ArrayBuffer);
+    wb052.worksheets.forEach((s) =>
+      s.eachRow((r) =>
+        r.eachCell((c) => {
+          expect(c.formula).toBeUndefined();
+          expect(c.type).not.toBe(ExcelJS.ValueType.Formula);
+        }),
+      ),
+    );
   });
 });

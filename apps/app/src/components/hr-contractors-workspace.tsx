@@ -7,6 +7,7 @@ import { useTranslations } from 'use-intl';
 import {
   HR_CONTRACTOR_RESIDENCY_STATUSES,
   vietnamToday,
+  type HrContractorAiCheckResult,
   type HrContractorDetail,
   type HrContractorResidencyStatus,
   type HrContractorSummary,
@@ -21,6 +22,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { BankSelect } from './bank-select.tsx';
+import { HrContractorAiPanel } from './hr-contractor-ai-panel.tsx';
 import { StepUpPrompt } from './two-factor.tsx';
 import { DataTable, Empty, ErrorText, Notice, TableSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -723,8 +725,10 @@ function ContractorDetailPanel({
 
 export function HrContractorsWorkspace({
   initialDetailOverride,
+  initialAiOverride,
 }: {
   initialDetailOverride?: HrContractorDetail | null | undefined;
+  initialAiOverride?: HrContractorAiCheckResult | null | undefined;
 } = {}) {
   const t = useTranslations('hrPayroll.contractors');
   const common = useTranslations('common');
@@ -889,6 +893,8 @@ export function HrContractorsWorkspace({
           ))}
         </DataTable>
       )}
+
+      <HrContractorAiPanel initialResultOverride={initialAiOverride} />
     </div>
   );
 }
