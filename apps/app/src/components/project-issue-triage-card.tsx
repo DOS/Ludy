@@ -344,11 +344,11 @@ export function ProjectIssueTriageCard({
                     <>
                       <span className="flex min-w-0 items-center gap-1.5">
                         {dup.taskKey && (
-                          <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{dup.taskKey}</span>
+                          <span className="shrink-0 font-mono text-xs text-muted-foreground">{dup.taskKey}</span>
                         )}
                         <span className="truncate font-medium">{displayTitle}</span>
                         {dup.tainted && (
-                          <Badge variant="warning" className="h-5 px-1.5 text-[11px]">
+                          <Badge variant="warning" className="h-5 px-1.5 text-xs">
                             {tp('task.tainted')}
                           </Badge>
                         )}

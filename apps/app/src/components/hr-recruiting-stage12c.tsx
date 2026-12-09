@@ -19,6 +19,7 @@ import { Alert } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -367,13 +368,12 @@ export function CandidateEmailPanel({
           {templateKind === 'interview_invite' && (
             <div className="space-y-2 rounded-md border border-border bg-muted/20 p-2.5">
               <label className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground">
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={includeBookingLink}
-                  onChange={(e) => {
-                    const checked = e.target.checked;
-                    setIncludeBookingLink(checked);
-                    applyTemplateDefaults(templateKind, lang, checked);
+                  onCheckedChange={(checked) => {
+                    const next = Boolean(checked);
+                    setIncludeBookingLink(next);
+                    applyTemplateDefaults(templateKind, lang, next);
                   }}
                   data-testid="hr-candidate-email-include-booking"
                 />

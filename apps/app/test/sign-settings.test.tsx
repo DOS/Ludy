@@ -19,6 +19,14 @@ vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   return {
     orpc: {
+      ai: {
+        meter: {
+          queryOptions: () => ({
+            queryKey: ['ai', 'meter'],
+            queryFn: () => Promise.reject(new Error('not fetched in static render')),
+          }),
+        },
+      },
       org: {
         get: {
           queryOptions: () => ({

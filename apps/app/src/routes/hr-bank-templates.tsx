@@ -12,7 +12,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
-import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { blankTemplateForm, formOfTemplate, moveColumn, templateInput, templateProblems, type TemplateForm } from '../lib/bank-template.ts';
 
@@ -99,10 +99,11 @@ export function HrBankTemplatesContent() {
   });
   const rows = list.data ?? [];
   return (
-    <>
+    <PageCanvas>
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
+        info={t('subtitleInfo')}
         actions={
           <Button disabled={editing !== null} onClick={() => setEditing({ template: null })} data-testid="hr-bank-new">
             {t('new')}
@@ -150,7 +151,7 @@ export function HrBankTemplatesContent() {
         </DataTable>
       )}
       {remove.error && <ErrorText>{errorMessage(remove.error)}</ErrorText>}
-    </>
+    </PageCanvas>
   );
 }
 

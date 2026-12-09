@@ -493,7 +493,7 @@ function StoryPointsChip({
   if (!editable) {
     if (!hasPoints) return null;
     return (
-      <Badge variant="outline" className="h-5 px-1.5 text-[11px] tabular-nums" data-testid="task-points-badge">
+      <Badge variant="outline" className="h-5 px-1.5 text-xs tabular-nums" data-testid="task-points-badge">
         {label}
       </Badge>
     );
@@ -512,7 +512,7 @@ function StoryPointsChip({
         }}
         aria-label={`${t('cycles.pointsInputLabel')}: ${label}`}
         data-testid="task-points-trigger"
-        className="inline-flex min-h-11 items-center rounded-md border border-border bg-muted/40 px-2 text-[11px] font-medium text-foreground tabular-nums hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
+        className="inline-flex min-h-11 items-center rounded-md border border-border bg-muted/40 px-2 text-xs font-medium text-foreground tabular-nums hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
       >
         {label}
       </button>
@@ -571,7 +571,7 @@ function StoryPointsChip({
         {t('cycles.pointsSave')}
       </Button>
       {invalid && (
-        <span role="alert" className="text-[11px] text-destructive">
+        <span role="alert" className="text-xs text-destructive">
           {t('cycles.pointsPlaceholder')}
         </span>
       )}
@@ -618,7 +618,7 @@ function TaskSoftwareMetaBadges({
       {hasParent && (
         <Badge
           variant="outline"
-          className="h-5 max-w-44 gap-1 px-1.5 text-[11px]"
+          className="h-5 max-w-44 gap-1 px-1.5 text-xs"
           title={parentTitle ?? t('softwareMeta.subIssues.parentBannerLabel')}
           data-testid="task-parent-ref-badge"
         >
@@ -633,7 +633,7 @@ function TaskSoftwareMetaBadges({
       {showPriority && (
         <Badge
           variant={PRIORITY_BADGE_VARIANT[priority]}
-          className="h-5 gap-1 px-1.5 text-[11px]"
+          className="h-5 gap-1 px-1.5 text-xs"
           aria-label={`${t('softwareMeta.priorityLabel')}: ${t(`softwareMeta.priorities.${priority}`)}`}
           data-testid="task-priority-badge"
         >
@@ -644,7 +644,7 @@ function TaskSoftwareMetaBadges({
       {issueType !== 'task' && (
         <Badge
           variant={ISSUE_TYPE_BADGE_VARIANT[issueType]}
-          className="h-5 gap-1 px-1.5 text-[11px]"
+          className="h-5 gap-1 px-1.5 text-xs"
           aria-label={`${t('softwareMeta.issueTypeLabel')}: ${t(`softwareMeta.issueTypes.${issueType}`)}`}
           data-testid="task-issue-type-badge"
         >
@@ -655,7 +655,7 @@ function TaskSoftwareMetaBadges({
       {hasMilestone && task.milestoneName && (
         <Badge
           variant="outline"
-          className="h-5 max-w-36 gap-1 px-1.5 text-[11px]"
+          className="h-5 max-w-36 gap-1 px-1.5 text-xs"
           title={task.milestoneName}
           data-testid="task-milestone-badge"
         >
@@ -667,7 +667,7 @@ function TaskSoftwareMetaBadges({
         <span
           key={lbl.id}
           data-testid="task-label-chip"
-          className={`inline-flex h-5 max-w-32 items-center gap-1 rounded-full border px-2 text-[11px] font-medium ${PROJECT_LABEL_TONE[lbl.colorToken]}`}
+          className={`inline-flex h-5 max-w-32 items-center gap-1 rounded-full border px-2 text-xs font-medium ${PROJECT_LABEL_TONE[lbl.colorToken]}`}
         >
           <span className={`size-1.5 shrink-0 rounded-full ${PROJECT_LABEL_SWATCH[lbl.colorToken]}`} aria-hidden="true" />
           <span className="truncate">{lbl.name}</span>
@@ -676,7 +676,7 @@ function TaskSoftwareMetaBadges({
       {overflowCount > 0 && (
         <Badge
           variant="outline"
-          className="h-5 px-1.5 text-[11px] tabular-nums"
+          className="h-5 px-1.5 text-xs tabular-nums"
           title={labels
             .slice(3)
             .map((l) => l.name)
@@ -689,7 +689,7 @@ function TaskSoftwareMetaBadges({
       {subIssueCount > 0 && (
         <Badge
           variant="outline"
-          className="h-5 gap-1 px-1.5 text-[11px] tabular-nums"
+          className="h-5 gap-1 px-1.5 text-xs tabular-nums"
           data-testid="task-sub-issues-badge"
         >
           <ProjectIcon name="folderTree" className="size-3" />
@@ -704,7 +704,7 @@ function TaskSoftwareMetaBadges({
       {attachmentCount > 0 && (
         <Badge
           variant="outline"
-          className="h-5 gap-1 px-1.5 text-[11px] tabular-nums"
+          className="h-5 gap-1 px-1.5 text-xs tabular-nums"
           data-testid="task-attachments-badge"
         >
           <ProjectIcon name="paperclip" className="size-3" />
@@ -752,7 +752,7 @@ function TaskMetaBadges({
       {displayPrefs.properties.assignee && (
         <span
           data-testid="task-assignee-chip"
-          className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground"
+          className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-xs font-medium text-foreground"
         >
           {seat.isAgent ? <ProjectIcon name="bot" className="size-3 text-primary" /> : <ProjectIcon name="user" className="size-3 text-muted-foreground" />}
           <span className="truncate">{seat.label}</span>
@@ -760,7 +760,7 @@ function TaskMetaBadges({
       )}
       <TaskSoftwareMetaBadges task={task} parentTitle={parentTitle} displayPrefs={displayPrefs} />
       {displayPrefs.properties.milestone && cyclesEnabled && cycleName && (
-        <Badge variant="outline" className="h-5 px-1.5 text-[11px]" data-testid="task-cycle-badge">
+        <Badge variant="outline" className="h-5 px-1.5 text-xs" data-testid="task-cycle-badge">
           {cycleName}
         </Badge>
       )}
@@ -768,7 +768,7 @@ function TaskMetaBadges({
       {displayPrefs.properties.dueDate && task.due && (
         <Badge
           variant={overdue ? 'destructive' : 'outline'}
-          className="h-5 gap-1 px-1.5 text-[11px] tabular-nums"
+          className="h-5 gap-1 px-1.5 text-xs tabular-nums"
           data-testid="task-due-badge"
         >
           <ProjectIcon name="calendar" className="size-3" />
@@ -776,18 +776,18 @@ function TaskMetaBadges({
         </Badge>
       )}
       {task.recurrence && (
-        <Badge variant="outline" className="h-5 gap-1 px-1.5 text-[11px]" data-testid="task-recurrence-badge">
+        <Badge variant="outline" className="h-5 gap-1 px-1.5 text-xs" data-testid="task-recurrence-badge">
           <ProjectIcon name="repeat" className="size-3" />
           <span>{formatRecurrenceBadgeLabel(task.recurrence, t)}</span>
         </Badge>
       )}
       {task.tainted && (
-        <Badge variant="warning" className="h-5 px-1.5 text-[11px]" title={t('task.taintedHint')}>
+        <Badge variant="warning" className="h-5 px-1.5 text-xs" title={t('task.taintedHint')}>
           {t('task.tainted')}
         </Badge>
       )}
       {task.checkedOut && (
-        <Badge variant="brand" className="h-5 gap-1 px-1.5 text-[11px]" title={t('task.checkedOutLocked')}>
+        <Badge variant="brand" className="h-5 gap-1 px-1.5 text-xs" title={t('task.checkedOutLocked')}>
           <ProjectIcon name="bot" className="size-3" />
           <span>{t('task.checkedOut')}</span>
         </Badge>
@@ -799,19 +799,19 @@ function TaskMetaBadges({
         formatDate={(iso) => f.date(iso)}
       />
       {(task.openBlockerCount ?? 0) > 0 && (
-        <Badge variant="warning" className="h-5 gap-1 px-1.5 text-[11px] tabular-nums" data-testid="task-blocked-by-badge">
+        <Badge variant="warning" className="h-5 gap-1 px-1.5 text-xs tabular-nums" data-testid="task-blocked-by-badge">
           <ProjectIcon name="link" className="size-3" />
           <span>{t('dependencies.cardBlockedByBadge', { count: task.openBlockerCount ?? 0 })}</span>
         </Badge>
       )}
       {(task.blockingCount ?? 0) > 0 && (
-        <Badge variant="outline" className="h-5 gap-1 px-1.5 text-[11px] tabular-nums" data-testid="task-blocking-badge">
+        <Badge variant="outline" className="h-5 gap-1 px-1.5 text-xs tabular-nums" data-testid="task-blocking-badge">
           <ProjectIcon name="arrowUp" className="size-3" />
           <span>{t('dependencies.cardBlockingBadge', { count: task.blockingCount ?? 0 })}</span>
         </Badge>
       )}
       {task.commentCount > 0 && (
-        <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] tabular-nums text-muted-foreground">
+        <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground">
           <NavIcon name="comments" className="size-3" />
           <span>{task.commentCount}</span>
         </span>
@@ -819,7 +819,7 @@ function TaskMetaBadges({
       {githubEnabled && (task.githubLinkCount ?? 0) > 0 && (
         <Badge
           variant="outline"
-          className="h-5 gap-1 px-1.5 text-[11px] tabular-nums"
+          className="h-5 gap-1 px-1.5 text-xs tabular-nums"
           data-testid="task-github-link-count"
         >
           <ProjectIcon name="link" className="size-3" />
@@ -836,7 +836,7 @@ function TaskMetaBadges({
       {githubEnabled && task.githubBranchName && (
         <Badge
           variant="secondary"
-          className="h-5 max-w-32 gap-1 px-1.5 font-mono text-[11px]"
+          className="h-5 max-w-32 gap-1 px-1.5 font-mono text-xs"
           title={task.githubBranchName}
           data-testid="task-git-branch-badge"
         >
@@ -851,7 +851,7 @@ function TaskMetaBadges({
           return (
             <Badge
               variant="outline"
-              className="h-5 px-1.5 font-mono text-[11px]"
+              className="h-5 px-1.5 font-mono text-xs"
               title={title}
               data-testid="task-git-commit-badge"
             >
@@ -863,7 +863,7 @@ function TaskMetaBadges({
       {githubEnabled && task.githubReviewState && (
         <Badge
           variant={githubReviewBadgeVariant(task.githubReviewState)}
-          className="h-5 px-1.5 text-[11px]"
+          className="h-5 px-1.5 text-xs"
           data-testid="task-github-review-badge"
         >
           {t(`github.${reviewStateMessageKey(task.githubReviewState)}`)}
@@ -882,14 +882,14 @@ function TaskMetaBadges({
               className="inline-flex min-h-11 items-center rounded focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
               data-testid="task-github-ci-badge"
             >
-              <Badge variant={githubCiBadgeVariant(task.githubCiState)} className="h-5 px-1.5 text-[11px]">
+              <Badge variant={githubCiBadgeVariant(task.githubCiState)} className="h-5 px-1.5 text-xs">
                 {label}
               </Badge>
             </a>
           ) : (
             <Badge
               variant={githubCiBadgeVariant(task.githubCiState)}
-              className="h-5 px-1.5 text-[11px]"
+              className="h-5 px-1.5 text-xs"
               data-testid="task-github-ci-badge"
             >
               {label}
@@ -1056,14 +1056,14 @@ function TaskBoardCard({
                   selected ? 'border-primary bg-primary text-primary-foreground' : 'border-input bg-background'
                 }`}
               >
-                {selected && <span className="text-[10px] leading-none font-bold">✓</span>}
+                {selected && <span className="text-xs leading-none font-bold">✓</span>}
               </span>
             </button>
           )}
           {displayPrefs.properties.id && githubEnabled && task.taskKey && (
             <Badge
               variant="outline"
-              className="h-5 shrink-0 px-1.5 font-mono text-[11px]"
+              className="h-5 shrink-0 px-1.5 font-mono text-xs"
               data-testid="task-github-key"
             >
               {task.taskKey}
@@ -1711,7 +1711,7 @@ export function ProjectBoardView({
                               : t('board.wipCountLabel', { count: String(items.length), limit: String(wipLimit) })
                             : undefined
                         }
-                        className="h-5 shrink-0 px-1.5 text-[11px] tabular-nums"
+                        className="h-5 shrink-0 px-1.5 text-xs tabular-nums"
                       >
                         {wipLimit !== null ? `${items.length}/${wipLimit}` : items.length}
                       </Badge>
@@ -1745,14 +1745,14 @@ export function ProjectBoardView({
                             ? t('board.wipExceededLabel', { count: String(items.length), limit: String(wipLimit) })
                             : t('board.wipCountLabel', { count: String(items.length), limit: String(wipLimit) })
                         }
-                        className="h-5 shrink-0 px-1.5 text-[11px] tabular-nums"
+                        className="h-5 shrink-0 px-1.5 text-xs tabular-nums"
                       >
                         {overWip
                           ? t('board.wipExceededText', { count: String(items.length), limit: String(wipLimit) })
                           : t('board.wipBadge', { count: String(items.length), limit: String(wipLimit) })}
                       </Badge>
                     ) : (
-                      <Badge variant="outline" className="h-5 shrink-0 px-1.5 text-[11px] tabular-nums">
+                      <Badge variant="outline" className="h-5 shrink-0 px-1.5 text-xs tabular-nums">
                         {items.length}
                       </Badge>
                     )}
@@ -1899,7 +1899,7 @@ export function ProjectBoardView({
             <div className="overflow-hidden rounded-xl border border-border bg-card">
               {activeCustomFields.length > 0 && (
                 <div
-                  className="hidden flex-wrap items-center gap-3 border-b border-border bg-muted/30 px-3.5 py-2 text-[11px] font-medium text-muted-foreground sm:flex"
+                  className="hidden flex-wrap items-center gap-3 border-b border-border bg-muted/30 px-3.5 py-2 text-xs font-medium text-muted-foreground sm:flex"
                   data-testid="list-custom-fields-header"
                 >
                   {activeCustomFields.map((cf) => (
@@ -1957,7 +1957,7 @@ export function ProjectBoardView({
                                   : 'border-input bg-background'
                               }`}
                             >
-                              {rowSelected && <span className="text-[10px] leading-none font-bold">✓</span>}
+                              {rowSelected && <span className="text-xs leading-none font-bold">✓</span>}
                             </span>
                           </button>
                         )}
@@ -1978,41 +1978,41 @@ export function ProjectBoardView({
                           {taskTitleText(task)}
                         </Link>
                         {displayPrefs.properties.id && githubEnabled && task.taskKey && (
-                          <Badge variant="outline" className="h-5 px-1.5 font-mono text-[11px]" data-testid="task-github-key">
+                          <Badge variant="outline" className="h-5 px-1.5 font-mono text-xs" data-testid="task-github-key">
                             {task.taskKey}
                           </Badge>
                         )}
                         {task.tainted && (
-                          <Badge variant="warning" className="h-5 px-1.5 text-[11px]" title={t('task.taintedHint')}>
+                          <Badge variant="warning" className="h-5 px-1.5 text-xs" title={t('task.taintedHint')}>
                             {t('task.tainted')}
                           </Badge>
                         )}
                         {task.checkedOut && (
-                          <Badge variant="brand" className="h-5 gap-1 px-1.5 text-[11px]" title={t('task.checkedOutLocked')}>
+                          <Badge variant="brand" className="h-5 gap-1 px-1.5 text-xs" title={t('task.checkedOutLocked')}>
                             <ProjectIcon name="bot" className="size-3" />
                             <span>{t('task.checkedOut')}</span>
                           </Badge>
                         )}
                         {task.recurrence && (
-                          <Badge variant="outline" className="h-5 gap-1 px-1.5 text-[11px]" data-testid="task-recurrence-badge">
+                          <Badge variant="outline" className="h-5 gap-1 px-1.5 text-xs" data-testid="task-recurrence-badge">
                             <ProjectIcon name="repeat" className="size-3" />
                             <span>{formatRecurrenceBadgeLabel(task.recurrence, t)}</span>
                           </Badge>
                         )}
                         {(task.openBlockerCount ?? 0) > 0 && (
-                          <Badge variant="warning" className="h-5 gap-1 px-1.5 text-[11px] tabular-nums" data-testid="task-blocked-by-badge">
+                          <Badge variant="warning" className="h-5 gap-1 px-1.5 text-xs tabular-nums" data-testid="task-blocked-by-badge">
                             <ProjectIcon name="link" className="size-3" />
                             <span>{t('dependencies.cardBlockedByBadge', { count: task.openBlockerCount ?? 0 })}</span>
                           </Badge>
                         )}
                         {(task.blockingCount ?? 0) > 0 && (
-                          <Badge variant="outline" className="h-5 gap-1 px-1.5 text-[11px] tabular-nums" data-testid="task-blocking-badge">
+                          <Badge variant="outline" className="h-5 gap-1 px-1.5 text-xs tabular-nums" data-testid="task-blocking-badge">
                             <ProjectIcon name="arrowUp" className="size-3" />
                             <span>{t('dependencies.cardBlockingBadge', { count: task.blockingCount ?? 0 })}</span>
                           </Badge>
                         )}
                         {displayPrefs.properties.milestone && cyclesEnabled && task.cycleId && cycleNamesById?.get(task.cycleId) && (
-                          <Badge variant="outline" className="h-5 px-1.5 text-[11px]" data-testid="task-cycle-badge">
+                          <Badge variant="outline" className="h-5 px-1.5 text-xs" data-testid="task-cycle-badge">
                             {cycleNamesById.get(task.cycleId)}
                           </Badge>
                         )}
@@ -2052,7 +2052,7 @@ export function ProjectBoardView({
                         {githubEnabled && (task.githubLinkCount ?? 0) > 0 && (
                           <Badge
                             variant="outline"
-                            className="h-5 gap-1 px-1.5 text-[11px] tabular-nums"
+                            className="h-5 gap-1 px-1.5 text-xs tabular-nums"
                             data-testid="task-github-link-count"
                           >
                             <ProjectIcon name="link" className="size-3" />
@@ -2073,7 +2073,7 @@ export function ProjectBoardView({
                             return (
                               <Badge
                                 variant="outline"
-                                className="h-5 px-1.5 font-mono text-[11px]"
+                                className="h-5 px-1.5 font-mono text-xs"
                                 title={title}
                                 data-testid="task-git-commit-badge"
                               >

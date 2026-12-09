@@ -250,14 +250,14 @@ describe('module screens against the router (#1652)', () => {
       ['hr', [['people', ['hr/employees', 'hr/attendance', 'hr/payroll', 'hr/my']], ['more', ['hr/recruiting']]]],
       // The eSign app (#3325, #3526, #3554, #7216): all 4 primary screens in the left sidebar.
       ['sign', [['sign', ['sign/envelopes', 'sign/templates', 'sign/verify', 'sign/settings']]]],
-      // Ludy AI (#3225, lean nav F8 #4798): the team of coworkers; the AI budget is its second tab (managers only) and the AI connections are a card of Settings > Kết nối.
-      ['ai', [['ai', ['agents']]]],
+      // Ludy AI (#3225, #7771): 3 direct sidebar links (coworkers, budgets for managers, AI connections when MCP is enabled).
+      ['ai', [['ai', ['agents', 'ai-usage', 'ai-connections']]]],
     ]);
     expect(TOP_ITEMS.map((i) => [i.to, i.label])).toEqual([['/o/$slug/overview', 'overview']]);
     expect(BELL_ITEM && [BELL_ITEM.to, BELL_ITEM.label]).toEqual(['/o/$slug/notifications', 'alerts']);
     expect(ADMIN_ITEMS.map((i) => [i.to, i.label])).toEqual([['/o/$slug/settings', 'settings']]);
     expect(ALL_NAV.map((i) => i.label)).toEqual([
-      'overview', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'agents', 'alerts', 'settings', 'inbox', 'aiUsage', 'aiConnections', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'documentsAll', 'vouchers', 'household', 'marketplace', 'fixedAssets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialNotifications', 'adsCampaigns', 'companies', 'myWork',
+      'overview', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'agents', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'documentsAll', 'vouchers', 'household', 'marketplace', 'fixedAssets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialNotifications', 'adsCampaigns', 'companies', 'myWork',
     ]);
   });
 

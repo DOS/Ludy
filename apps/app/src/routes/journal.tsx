@@ -12,7 +12,7 @@ import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { MisaCheckPanel } from '../components/misa-check-panel.tsx';
-import { Empty, ErrorText, ListSkeleton, LoadError, PageHeader } from '../components/ui.tsx';
+import { Empty, ErrorText, ListSkeleton, LoadError, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import { isZeroAmount } from '../lib/decimal.ts';
@@ -225,7 +225,7 @@ export function JournalPage() {
   }, [journal.data]);
 
   return (
-    <>
+    <PageCanvas>
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
@@ -414,6 +414,6 @@ export function JournalPage() {
           ))}
         </div>
       )}
-    </>
+    </PageCanvas>
   );
 }

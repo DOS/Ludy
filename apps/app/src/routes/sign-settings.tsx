@@ -5,15 +5,17 @@
 //   2. Member-private saved signature & initials profile (author-only RLS) and corporate/title PNG stamps.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { AiActionButton } from '../components/ai-action-button.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { PlaybookRulesCard } from '../components/sign/playbook-rules-card.tsx';
 import { SignBrandingCard } from '../components/sign/sign-branding-card.tsx';
@@ -24,6 +26,7 @@ import { SignWebhooksSection } from '../components/sign/sign-webhooks-card.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { Empty, ErrorText, ListSkeleton, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
+import { useAiAvailability } from '../lib/ai-availability.ts';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import {
   signApi,
@@ -37,10 +40,14 @@ import {
   type SignOrgStampItem,
 } from '../lib/sign-api.ts';
 import {
+  SIGNATURE_PHOTO_ACCEPT,
+  cleanupSignatureOrStampImageFile,
+  inspectPngDataUrlMetrics,
   rawBase64ToPngDataUrl,
   readPngFileAsDataUrl,
   stampTextToPngDataUrl,
   stripPngDataUrlPrefix,
+  type SignatureImageMetrics,
 } from '../lib/sign-signature.ts';
 import { toast } from '../lib/toast.ts';
 
@@ -641,8 +648,13 @@ export function SignSettingsView({
   );
 }
 
+type SignatureKitCheckDisplay = Awaited<ReturnType<typeof signApi.checkSignatureKit>>;
+
 export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | null }) {
   const t = useTranslations('sign.settings');
+  const locale = useLocale();
+  const language: 'vi' | 'en' = locale.startsWith('en') ? 'en' : 'vi';
+  const signAiAvailability = useAiAvailability('sign');
 
   const [editingKind, setEditingKind] = useState<'signature' | 'initials' | null>(null);
   const [deletingKind, setDeletingKind] = useState<'signature' | 'initials' | null>(null);
@@ -652,8 +664,13 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
   const [stampTitle, setStampTitle] = useState('');
   const [stampSubtitle, setStampSubtitle] = useState('');
   const [stampKind, setStampKind] = useState<'company' | 'title' | 'custom'>('company');
+  const [stampUploadFile, setStampUploadFile] = useState<File | null>(null);
+  const [stampRemoveBackground, setStampRemoveBackground] = useState(true);
   const [uploadedPngDataUrl, setUploadedPngDataUrl] = useState<string | null>(null);
+  const [uploadedStampMetrics, setUploadedStampMetrics] = useState<SignatureImageMetrics | null>(null);
   const [stampFormError, setStampFormError] = useState<string | null>(null);
+  const [kitChecks, setKitChecks] = useState<Record<string, SignatureKitCheckDisplay>>({});
+  const [checkingKitTarget, setCheckingKitTarget] = useState<string | null>(null);
 
   useEffect(() => {
     setEditingKind(null);
@@ -661,9 +678,51 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
     setArchivingStamp(null);
     setStampTitle('');
     setStampSubtitle('');
+    setStampUploadFile(null);
+    setStampRemoveBackground(true);
     setUploadedPngDataUrl(null);
+    setUploadedStampMetrics(null);
     setStampFormError(null);
+    setKitChecks({});
+    setCheckingKitTarget(null);
   }, [slug]);
+
+  useEffect(() => {
+    if (!stampUploadFile) return;
+    let cancelled = false;
+    setStampFormError(null);
+    void cleanupSignatureOrStampImageFile(stampUploadFile, {
+      mode: 'stamp',
+      removeBackground: stampRemoveBackground,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        setUploadedPngDataUrl(res.pngDataUrl);
+        setUploadedStampMetrics(res.metrics);
+        setKitChecks((prev) => {
+          const next = { ...prev };
+          delete next.stamp_draft;
+          return next;
+        });
+      })
+      .catch(async () => {
+        // Fallback to raw PNG read when cleanup fails in minimal environments.
+        try {
+          const rawUrl = await readPngFileAsDataUrl(stampUploadFile);
+          if (cancelled) return;
+          setUploadedPngDataUrl(rawUrl);
+          setUploadedStampMetrics(null);
+        } catch {
+          if (cancelled) return;
+          setUploadedPngDataUrl(null);
+          setUploadedStampMetrics(null);
+          setStampFormError(t('stampPngInvalid'));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [stampUploadFile, stampRemoveBackground, t]);
 
   const memberSigQuery = useQuery({
     queryKey: ['sign', 'member_signature', 'list', slug],
@@ -721,8 +780,15 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
     onSuccess: async () => {
       setStampTitle('');
       setStampSubtitle('');
+      setStampUploadFile(null);
       setUploadedPngDataUrl(null);
+      setUploadedStampMetrics(null);
       setStampFormError(null);
+      setKitChecks((prev) => {
+        const next = { ...prev };
+        delete next.stamp_draft;
+        return next;
+      });
       await queryClient.invalidateQueries({ queryKey: ['sign', 'stamp'] });
       toast(t('stampCreatedToast'));
     },
@@ -754,21 +820,75 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
     [stampTitle, stampSubtitle, stampKind],
   );
 
-  const handleUploadStampFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+  const handleUploadStampFile = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
     setStampFormError(null);
-    try {
-      const dataUrl = await readPngFileAsDataUrl(file);
-      setUploadedPngDataUrl(dataUrl);
-      if (!stampTitle.trim()) {
-        setStampTitle(file.name.replace(/\.png$/i, '').slice(0, 120));
-      }
-    } catch {
-      setUploadedPngDataUrl(null);
-      setStampFormError(t('stampPngInvalid'));
+    setStampUploadFile(file);
+    if (!stampTitle.trim()) {
+      setStampTitle(file.name.replace(/\.(png|jpe?g)$/i, '').slice(0, 120));
     }
+  };
+
+  const runClarityCheck = async (params: {
+    targetKey: string;
+    assetKind: 'signature' | 'initials' | 'company_stamp' | 'title_stamp' | 'custom_stamp';
+    label: string;
+    pngDataUrl: string;
+    cachedMetrics?: SignatureImageMetrics | null;
+    includeAi: boolean;
+  }) => {
+    setCheckingKitTarget(params.targetKey);
+    try {
+      const metrics = params.cachedMetrics ?? (await inspectPngDataUrlMetrics(params.pngDataUrl));
+      if (!metrics) {
+        toast(t('clarityCheckUnavailable'), 'error');
+        return;
+      }
+      const res = await signApi.checkSignatureKit({
+        assetKind: params.assetKind,
+        label: params.label.slice(0, 120),
+        metrics,
+        language,
+        includeAi: params.includeAi,
+      });
+      setKitChecks((prev) => ({ ...prev, [params.targetKey]: res }));
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    } finally {
+      setCheckingKitTarget((prev) => (prev === params.targetKey ? null : prev));
+    }
+  };
+
+  const renderClarityResult = (targetKey: string) => {
+    const result = kitChecks[targetKey];
+    if (!result) return null;
+    return (
+      <div
+        className="space-y-2 rounded-md border border-border bg-muted/30 p-3 text-xs"
+        data-testid={`clarity-check-result-${targetKey}`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge variant={result.readiness === 'ready' ? 'success' : 'warning'}>
+              {result.readiness === 'ready' ? t('clarityReadyBadge') : t('clarityNeedsAttentionBadge')}
+            </Badge>
+            <span className="font-medium text-foreground tabular-nums">
+              {t('clarityScoreLabel', { score: String(result.score) })}
+            </span>
+          </div>
+          <Badge variant="outline">
+            {result.proposedByAi ? t('claritySourceVy') : t('claritySourceDeterministic')}
+          </Badge>
+        </div>
+        <ul className="list-disc space-y-1 pl-4 text-muted-foreground">
+          {result.tips.map((tip, idx) => (
+            <li key={`${targetKey}-tip-${idx}`}>{tip}</li>
+          ))}
+        </ul>
+      </div>
+    );
   };
 
   const handleCreateStamp = (event: FormEvent) => {
@@ -840,27 +960,71 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
                       )}
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      type="button"
-                      variant={saved ? 'outline' : 'default'}
-                      className="min-h-11"
-                      onClick={() => setEditingKind(kind)}
-                      data-testid={`member-signature-edit-${kind}`}
-                    >
-                      {saved ? t('replaceButton') : t('createButton')}
-                    </Button>
-                    {saved ? (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Button
                         type="button"
-                        variant="destructive"
+                        variant={saved ? 'outline' : 'default'}
                         className="min-h-11"
-                        onClick={() => setDeletingKind(kind)}
-                        data-testid={`member-signature-delete-${kind}`}
+                        onClick={() => setEditingKind(kind)}
+                        data-testid={`member-signature-edit-${kind}`}
                       >
-                        {t('deleteSignatureButton')}
+                        {saved ? t('replaceButton') : t('createButton')}
                       </Button>
-                    ) : null}
+                      {saved ? (
+                        <>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="min-h-11"
+                            loading={checkingKitTarget === kind}
+                            onClick={() =>
+                              void runClarityCheck({
+                                targetKey: kind,
+                                assetKind: kind,
+                                label: kind === 'signature' ? t('mySignatureLabel') : t('myInitialsLabel'),
+                                pngDataUrl: rawBase64ToPngDataUrl(saved.signaturePngBase64),
+                                includeAi: false,
+                              })
+                            }
+                            data-testid={`member-signature-clarity-basic-${kind}`}
+                          >
+                            {t('clarityCheckBasicButton')}
+                          </Button>
+                          <AiActionButton
+                            aiModule="sign"
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="min-h-11"
+                            loading={checkingKitTarget === kind}
+                            onClick={() =>
+                              void runClarityCheck({
+                                targetKey: kind,
+                                assetKind: kind,
+                                label: kind === 'signature' ? t('mySignatureLabel') : t('myInitialsLabel'),
+                                pngDataUrl: rawBase64ToPngDataUrl(saved.signaturePngBase64),
+                                includeAi: signAiAvailability.status === 'ready',
+                              })
+                            }
+                            data-testid={`member-signature-clarity-vy-${kind}`}
+                          >
+                            {t('clarityCheckVyButton')}
+                          </AiActionButton>
+                          <Button
+                            type="button"
+                            variant="destructive"
+                            className="min-h-11"
+                            onClick={() => setDeletingKind(kind)}
+                            data-testid={`member-signature-delete-${kind}`}
+                          >
+                            {t('deleteSignatureButton')}
+                          </Button>
+                        </>
+                      ) : null}
+                    </div>
+                    {renderClarityResult(kind)}
                   </div>
                 </div>
               );
@@ -963,24 +1127,120 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
                         <Input
                           id="org-stamp-file-input"
                           type="file"
-                          accept="image/png"
+                          accept={SIGNATURE_PHOTO_ACCEPT}
                           className="min-h-11"
-                          onChange={(e) => void handleUploadStampFile(e)}
+                          onChange={handleUploadStampFile}
                           data-testid="org-stamp-file-input"
                         />
                         <p className="text-xs text-muted-foreground">{t('stampUploadHint')}</p>
                       </div>
+                      <label
+                        htmlFor="org-stamp-remove-bg"
+                        className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-foreground"
+                      >
+                        <Checkbox
+                          id="org-stamp-remove-bg"
+                          checked={stampRemoveBackground}
+                          onCheckedChange={(checked) => setStampRemoveBackground(Boolean(checked))}
+                          data-testid="org-stamp-remove-bg"
+                        />
+                        <span>{t('stampRemoveBackgroundToggle')}</span>
+                      </label>
                       {uploadedPngDataUrl ? (
-                        <div className="flex h-32 items-center justify-center rounded-md border border-field-border bg-image-surface p-2">
-                          <img
-                            src={uploadedPngDataUrl}
-                            alt={stampTitle || t('stampsSectionTitle')}
-                            className="max-h-full max-w-full object-contain"
-                          />
+                        <div className="space-y-2" data-testid="org-stamp-upload-preview">
+                          <div className="flex h-32 items-center justify-center rounded-md border border-field-border bg-image-surface p-2">
+                            <img
+                              src={uploadedPngDataUrl}
+                              alt={stampTitle || t('stampsSectionTitle')}
+                              className="max-h-full max-w-full object-contain"
+                            />
+                          </div>
+                          {uploadedStampMetrics ? (
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                              <Badge variant="outline">
+                                {uploadedStampMetrics.widthPx}x{uploadedStampMetrics.heightPx} px
+                              </Badge>
+                              <Badge variant="outline">
+                                {Math.max(1, Math.round(uploadedStampMetrics.byteLength / 1024))} KB
+                              </Badge>
+                              <Badge
+                                variant={uploadedStampMetrics.transparentRatio >= 0.25 ? 'success' : 'warning'}
+                              >
+                                {t('stampTransparentBgPercent', {
+                                  percent: String(Math.round(uploadedStampMetrics.transparentRatio * 100)),
+                                })}
+                              </Badge>
+                            </div>
+                          ) : null}
                         </div>
                       ) : null}
                     </TabsContent>
                   </Tabs>
+
+                  {(stampSourceTab === 'upload' ? uploadedPngDataUrl : generatedStampPreview) ? (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="min-h-11"
+                          loading={checkingKitTarget === 'stamp_draft'}
+                          onClick={() => {
+                            const previewUrl =
+                              stampSourceTab === 'upload' ? uploadedPngDataUrl : generatedStampPreview;
+                            if (!previewUrl) return;
+                            void runClarityCheck({
+                              targetKey: 'stamp_draft',
+                              assetKind:
+                                stampKind === 'company'
+                                  ? 'company_stamp'
+                                  : stampKind === 'title'
+                                    ? 'title_stamp'
+                                    : 'custom_stamp',
+                              label: stampTitle.trim() || t('stampsSectionTitle'),
+                              pngDataUrl: previewUrl,
+                              cachedMetrics: stampSourceTab === 'upload' ? uploadedStampMetrics : null,
+                              includeAi: false,
+                            });
+                          }}
+                          data-testid="org-stamp-clarity-basic-btn"
+                        >
+                          {t('clarityCheckBasicButton')}
+                        </Button>
+                        <AiActionButton
+                          aiModule="sign"
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="min-h-11"
+                          loading={checkingKitTarget === 'stamp_draft'}
+                          onClick={() => {
+                            const previewUrl =
+                              stampSourceTab === 'upload' ? uploadedPngDataUrl : generatedStampPreview;
+                            if (!previewUrl) return;
+                            void runClarityCheck({
+                              targetKey: 'stamp_draft',
+                              assetKind:
+                                stampKind === 'company'
+                                  ? 'company_stamp'
+                                  : stampKind === 'title'
+                                    ? 'title_stamp'
+                                    : 'custom_stamp',
+                              label: stampTitle.trim() || t('stampsSectionTitle'),
+                              pngDataUrl: previewUrl,
+                              cachedMetrics: stampSourceTab === 'upload' ? uploadedStampMetrics : null,
+                              includeAi: signAiAvailability.status === 'ready',
+                            });
+                          }}
+                          data-testid="org-stamp-clarity-vy-btn"
+                        >
+                          {t('clarityCheckVyButton')}
+                        </AiActionButton>
+                      </div>
+                      {renderClarityResult('stamp_draft')}
+                    </div>
+                  ) : null}
 
                   {stampFormError ? <ErrorText>{stampFormError}</ErrorText> : null}
 

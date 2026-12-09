@@ -14,6 +14,7 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -250,11 +251,10 @@ export function LeaveBalancePanel({ employeeId }: { employeeId: string }) {
                   data-testid="hr-leave-days"
                 />
               </div>
-              <label className="flex items-center gap-2 pb-2 text-sm max-md:min-h-11">
-                <input
-                  type="checkbox"
+              <label className="flex min-h-11 cursor-pointer items-center gap-2 pb-2 text-sm">
+                <Checkbox
                   checked={approved}
-                  onChange={(ev) => setApproved(ev.target.checked)}
+                  onCheckedChange={(checked) => setApproved(Boolean(checked))}
                   data-testid="hr-leave-approved"
                 />
                 {t('leave.approved')}

@@ -2082,7 +2082,7 @@ export function ProjectAutomationStudio({
                         >
                           <div className="flex min-w-0 items-center gap-1.5">
                             {item.key && (
-                              <Badge variant="outline" className="font-mono text-[11px]">
+                              <Badge variant="outline" className="font-mono text-xs">
                                 {item.key}
                               </Badge>
                             )}
@@ -2884,7 +2884,7 @@ export function ProjectAutomationStudio({
                               </p>
                             )}
                             {detailActions.length === 0 && detailReason === null && (
-                              <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-[11px] text-muted-foreground">
+                              <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-xs text-muted-foreground">
                                 {JSON.stringify(run.detail, null, 2)}
                               </pre>
                             )}

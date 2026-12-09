@@ -31,6 +31,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText, LoadError, TableSkeleton } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
@@ -644,36 +645,32 @@ export function HrEmployeeDocumentsWorkspace({
       {checklistData && checklistData.employees.length > 0 && (
         <div className="space-y-2 rounded-md border p-3" data-testid="hr-doc-checklist-matrix">
           <div className="text-xs font-medium text-foreground">{t('checklistHeading')}</div>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[540px] border-collapse text-left text-xs">
-              <thead>
-                <tr className="border-b text-subtle-foreground">
-                  <th scope="col" className="py-1.5 pr-3 font-medium">
-                    {t('colEmployee')}
-                  </th>
-                  {checklistData.mandatoryKinds.map((kind) => (
-                    <th key={kind} scope="col" className="py-1.5 pr-3 font-medium">
-                      {t(`kinds.${kind}`)}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {checklistData.employees.slice(0, 20).map((emp) => (
-                  <tr key={emp.employeeId} className="border-b last:border-b-0" data-testid="hr-doc-checklist-row">
-                    <td className="py-1.5 pr-3 font-medium text-foreground">{emp.employeeName}</td>
-                    {emp.items.map((item) => (
-                      <td key={item.documentKind} className="py-1.5 pr-3">
-                        <Badge variant={CHECKLIST_BADGE_VARIANT[item.state]}>
-                          {t(`checklistStates.${item.state}`)}
-                        </Badge>
-                      </td>
-                    ))}
-                  </tr>
+          <Table className="min-w-[540px] text-xs">
+            <TableHeader>
+              <TableRow>
+                <TableHead scope="col">{t('colEmployee')}</TableHead>
+                {checklistData.mandatoryKinds.map((kind) => (
+                  <TableHead key={kind} scope="col">
+                    {t(`kinds.${kind}`)}
+                  </TableHead>
                 ))}
-              </tbody>
-            </table>
-          </div>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {checklistData.employees.slice(0, 20).map((emp) => (
+                <TableRow key={emp.employeeId} data-testid="hr-doc-checklist-row">
+                  <TableCell className="font-medium text-foreground">{emp.employeeName}</TableCell>
+                  {emp.items.map((item) => (
+                    <TableCell key={item.documentKind}>
+                      <Badge variant={CHECKLIST_BADGE_VARIANT[item.state]}>
+                        {t(`checklistStates.${item.state}`)}
+                      </Badge>
+                    </TableCell>
+                  ))}
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
         </div>
       )}
 
@@ -686,153 +683,143 @@ export function HrEmployeeDocumentsWorkspace({
           {t('empty')}
         </p>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[640px] border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b text-subtle-foreground">
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t('colEmployee')}
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t('colDocument')}
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t('colDates')}
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t('colStatus')}
-                </th>
-                <th scope="col" className="py-2 text-right font-medium">
-                  {t('colActions')}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((item) => (
-                <tr key={item.id} className="border-b last:border-b-0" data-testid="hr-doc-row">
-                  <td className="py-2 pr-3">
-                    <div className="font-medium text-foreground">{item.employeeName}</div>
-                    {item.departmentName && <div className="text-subtle-foreground">{item.departmentName}</div>}
-                  </td>
-                  <td className="py-2 pr-3">
-                    <div className="font-medium text-foreground">{item.title}</div>
-                    <div className="text-subtle-foreground">
-                      {t(`kinds.${item.documentKind}`)}
-                      {item.issuer ? ` | ${item.issuer}` : ''}
-                    </div>
-                  </td>
-                  <td className="py-2 pr-3 text-subtle-foreground tabular-nums">
-                    {item.issuedOn && <div>{t('issuedInline', { date: f.date(item.issuedOn) })}</div>}
-                    <div>
-                      {item.expiresOn
-                        ? t('expiresInline', { date: f.date(item.expiresOn) })
-                        : t('noExpiryLabel')}
-                    </div>
-                  </td>
-                  <td className="py-2 pr-3">
-                    <DocumentExpiryMeta
-                      expiryState={item.expiryState}
-                      daysRemaining={item.daysRemaining}
-                      label={t(`expiryStates.${item.expiryState}`)}
-                      overdueText={
-                        item.daysRemaining !== null && item.daysRemaining < 0
-                          ? t('overdueInline', { days: Math.abs(item.daysRemaining) })
-                          : null
-                      }
-                      dueTodayText={t('dueTodayInline')}
-                      daysLeftText={
-                        item.daysRemaining !== null && item.daysRemaining > 0
-                          ? t('daysLeftInline', { days: item.daysRemaining })
-                          : null
-                      }
-                    />
-                  </td>
-                  <td className="py-2 text-right">
-                    {item.status !== 'revoked' && item.erasedAt === null && (
-                      <div className="flex flex-wrap justify-end gap-1.5">
-                        {item.status === 'pending_review' && (
-                          <>
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              className={PHONE_TARGET}
-                              loading={verifyMut.isPending && verifyMut.variables?.documentId === item.id}
-                              onClick={() => verifyMut.mutate({ documentId: item.id, decision: 'approve' })}
-                              data-testid="hr-doc-approve-btn"
-                            >
-                              {t('approveBtn')}
-                            </Button>
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="ghost"
-                              className={PHONE_TARGET}
-                              loading={verifyMut.isPending && verifyMut.variables?.documentId === item.id}
-                              onClick={() => verifyMut.mutate({ documentId: item.id, decision: 'reject' })}
-                              data-testid="hr-doc-reject-btn"
-                            >
-                              {t('rejectBtn')}
-                            </Button>
-                          </>
-                        )}
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="outline"
-                          className={PHONE_TARGET}
-                          onClick={() => {
-                            setActiveItem(item);
-                            setComposerOpen(true);
-                          }}
-                          data-testid="hr-doc-edit-btn"
-                        >
-                          {t('editBtn')}
-                        </Button>
-                        {confirmRevokeId === item.id ? (
-                          <>
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="destructive"
-                              className={PHONE_TARGET}
-                              loading={revokeMut.isPending && revokeMut.variables === item.id}
-                              onClick={() => revokeMut.mutate(item.id)}
-                              data-testid="hr-doc-revoke-confirm"
-                            >
-                              {t('confirmRevokeBtn')}
-                            </Button>
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="ghost"
-                              className={PHONE_TARGET}
-                              onClick={() => setConfirmRevokeId(null)}
-                              data-testid="hr-doc-revoke-cancel"
-                            >
-                              {t('cancelBtn')}
-                            </Button>
-                          </>
-                        ) : (
+        <Table className="min-w-[640px] text-xs">
+          <TableHeader>
+            <TableRow>
+              <TableHead scope="col">{t('colEmployee')}</TableHead>
+              <TableHead scope="col">{t('colDocument')}</TableHead>
+              <TableHead scope="col">{t('colDates')}</TableHead>
+              <TableHead scope="col">{t('colStatus')}</TableHead>
+              <TableHead scope="col" className="text-right">
+                {t('colActions')}
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {items.map((item) => (
+              <TableRow key={item.id} data-testid="hr-doc-row">
+                <TableCell className="whitespace-normal">
+                  <div className="font-medium text-foreground">{item.employeeName}</div>
+                  {item.departmentName && <div className="text-xs text-subtle-foreground">{item.departmentName}</div>}
+                </TableCell>
+                <TableCell className="whitespace-normal">
+                  <div className="font-medium text-foreground">{item.title}</div>
+                  <div className="text-xs text-subtle-foreground">
+                    {t(`kinds.${item.documentKind}`)}
+                    {item.issuer ? ` | ${item.issuer}` : ''}
+                  </div>
+                </TableCell>
+                <TableCell className="text-xs text-subtle-foreground tabular-nums">
+                  {item.issuedOn && <div>{t('issuedInline', { date: f.date(item.issuedOn) })}</div>}
+                  <div>
+                    {item.expiresOn
+                      ? t('expiresInline', { date: f.date(item.expiresOn) })
+                      : t('noExpiryLabel')}
+                  </div>
+                </TableCell>
+                <TableCell>
+                  <DocumentExpiryMeta
+                    expiryState={item.expiryState}
+                    daysRemaining={item.daysRemaining}
+                    label={t(`expiryStates.${item.expiryState}`)}
+                    overdueText={
+                      item.daysRemaining !== null && item.daysRemaining < 0
+                        ? t('overdueInline', { days: Math.abs(item.daysRemaining) })
+                        : null
+                    }
+                    dueTodayText={t('dueTodayInline')}
+                    daysLeftText={
+                      item.daysRemaining !== null && item.daysRemaining > 0
+                        ? t('daysLeftInline', { days: item.daysRemaining })
+                        : null
+                    }
+                  />
+                </TableCell>
+                <TableCell className="text-right">
+                  {item.status !== 'revoked' && item.erasedAt === null && (
+                    <div className="flex flex-wrap justify-end gap-1.5">
+                      {item.status === 'pending_review' && (
+                        <>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            className={PHONE_TARGET}
+                            loading={verifyMut.isPending && verifyMut.variables?.documentId === item.id}
+                            onClick={() => verifyMut.mutate({ documentId: item.id, decision: 'approve' })}
+                            data-testid="hr-doc-approve-btn"
+                          >
+                            {t('approveBtn')}
+                          </Button>
                           <Button
                             type="button"
                             size="xs"
                             variant="ghost"
                             className={PHONE_TARGET}
-                            onClick={() => setConfirmRevokeId(item.id)}
-                            data-testid="hr-doc-revoke-btn"
+                            loading={verifyMut.isPending && verifyMut.variables?.documentId === item.id}
+                            onClick={() => verifyMut.mutate({ documentId: item.id, decision: 'reject' })}
+                            data-testid="hr-doc-reject-btn"
                           >
-                            {t('revokeBtn')}
+                            {t('rejectBtn')}
                           </Button>
-                        )}
-                      </div>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                        </>
+                      )}
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        className={PHONE_TARGET}
+                        onClick={() => {
+                          setActiveItem(item);
+                          setComposerOpen(true);
+                        }}
+                        data-testid="hr-doc-edit-btn"
+                      >
+                        {t('editBtn')}
+                      </Button>
+                      {confirmRevokeId === item.id ? (
+                        <>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="destructive"
+                            className={PHONE_TARGET}
+                            loading={revokeMut.isPending && revokeMut.variables === item.id}
+                            onClick={() => revokeMut.mutate(item.id)}
+                            data-testid="hr-doc-revoke-confirm"
+                          >
+                            {t('confirmRevokeBtn')}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            className={PHONE_TARGET}
+                            onClick={() => setConfirmRevokeId(null)}
+                            data-testid="hr-doc-revoke-cancel"
+                          >
+                            {t('cancelBtn')}
+                          </Button>
+                        </>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          className={PHONE_TARGET}
+                          onClick={() => setConfirmRevokeId(item.id)}
+                          data-testid="hr-doc-revoke-btn"
+                        >
+                          {t('revokeBtn')}
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       )}
     </Card>
   );
@@ -1355,62 +1342,54 @@ export function HrSelfEmployeeDocumentsCard() {
           {t('empty')}
         </p>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[480px] border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b text-subtle-foreground">
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t('colDocument')}
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t('colDates')}
-                </th>
-                <th scope="col" className="py-2 font-medium">
-                  {t('colStatus')}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((item) => (
-                <tr key={item.id} className="border-b last:border-b-0" data-testid="hr-my-doc-row">
-                  <td className="py-2 pr-3">
-                    <div className="font-medium text-foreground">{item.title}</div>
-                    <div className="text-subtle-foreground">
-                      {t(`kinds.${item.documentKind}`)}
-                      {item.issuer ? ` | ${item.issuer}` : ''}
-                    </div>
-                  </td>
-                  <td className="py-2 pr-3 text-subtle-foreground tabular-nums">
-                    {item.issuedOn && <div>{t('issuedInline', { date: f.date(item.issuedOn) })}</div>}
-                    <div>
-                      {item.expiresOn
-                        ? t('expiresInline', { date: f.date(item.expiresOn) })
-                        : t('noExpiryLabel')}
-                    </div>
-                  </td>
-                  <td className="py-2">
-                    <DocumentExpiryMeta
-                      expiryState={item.expiryState}
-                      daysRemaining={item.daysRemaining}
-                      label={t(`expiryStates.${item.expiryState}`)}
-                      overdueText={
-                        item.daysRemaining !== null && item.daysRemaining < 0
-                          ? t('overdueInline', { days: Math.abs(item.daysRemaining) })
-                          : null
-                      }
-                      dueTodayText={t('dueTodayInline')}
-                      daysLeftText={
-                        item.daysRemaining !== null && item.daysRemaining > 0
-                          ? t('daysLeftInline', { days: item.daysRemaining })
-                          : null
-                      }
-                    />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <Table className="min-w-[480px] text-xs">
+          <TableHeader>
+            <TableRow>
+              <TableHead scope="col">{t('colDocument')}</TableHead>
+              <TableHead scope="col">{t('colDates')}</TableHead>
+              <TableHead scope="col">{t('colStatus')}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {items.map((item) => (
+              <TableRow key={item.id} data-testid="hr-my-doc-row">
+                <TableCell className="whitespace-normal">
+                  <div className="font-medium text-foreground">{item.title}</div>
+                  <div className="text-xs text-subtle-foreground">
+                    {t(`kinds.${item.documentKind}`)}
+                    {item.issuer ? ` | ${item.issuer}` : ''}
+                  </div>
+                </TableCell>
+                <TableCell className="text-xs text-subtle-foreground tabular-nums">
+                  {item.issuedOn && <div>{t('issuedInline', { date: f.date(item.issuedOn) })}</div>}
+                  <div>
+                    {item.expiresOn
+                      ? t('expiresInline', { date: f.date(item.expiresOn) })
+                      : t('noExpiryLabel')}
+                  </div>
+                </TableCell>
+                <TableCell>
+                  <DocumentExpiryMeta
+                    expiryState={item.expiryState}
+                    daysRemaining={item.daysRemaining}
+                    label={t(`expiryStates.${item.expiryState}`)}
+                    overdueText={
+                      item.daysRemaining !== null && item.daysRemaining < 0
+                        ? t('overdueInline', { days: Math.abs(item.daysRemaining) })
+                        : null
+                    }
+                    dueTodayText={t('dueTodayInline')}
+                    daysLeftText={
+                      item.daysRemaining !== null && item.daysRemaining > 0
+                        ? t('daysLeftInline', { days: item.daysRemaining })
+                        : null
+                    }
+                  />
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       )}
     </Card>
   );

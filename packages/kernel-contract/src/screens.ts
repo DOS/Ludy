@@ -21,9 +21,9 @@ const KERNEL_SCREENS = {
     { path: 'tasks' },
     { path: 'tasks/$id', app: 'teamwork' },
     { path: 'agents' },
-    // The AI budget is the second tab of Đội ngũ AI (lean nav F8, #4798), found with Ctrl K as "Ngân sách AI"; the connections of other AI tools are a card of Settings > Kết nối, and found with Ctrl K as "Kết nối AI".
-    { path: 'ai-usage', app: 'ai', find: 'aiUsage' },
-    { path: 'ai-connections', app: 'ai', find: 'aiConnections' },
+    // Ludy AI direct sidebar items (#7771): coworkers, monthly budgets (managers only), and MCP AI connections (when MCP is enabled).
+    { path: 'ai-usage' },
+    { path: 'ai-connections' },
     { path: 'settings' },
     // The other tabs of Settings (#3589), each with its own address; the first tab is `settings` itself. Ctrl K finds each by its tab name. The accounting tab opens where finance runs, the
     // connections tab (the bank feed, the e-invoice provider, the bank account numbers, and eSign setup #4797) where finance or sign runs. Since lean nav F9 (#4799) "Bán hàng" (`settings/sales`) also holds the quotes and the
@@ -53,6 +53,8 @@ const KERNEL_SCREENS = {
     // The Inbox is Finance's "Chứng từ" (its first tab is "Chờ duyệt"): shown where finance runs.
     { app: 'finance', group: 'books', path: 'inbox', label: 'documents', modules: ['finance'] },
     { app: 'ai', group: 'ai', path: 'agents', label: 'agents' },
+    { app: 'ai', group: 'ai', path: 'ai-usage', label: 'aiUsage' },
+    { app: 'ai', group: 'ai', path: 'ai-connections', label: 'aiConnections' },
     // The org's own screens, under every app.
     { app: null, rail: 'foot', path: 'settings', label: 'settings' },
   ],

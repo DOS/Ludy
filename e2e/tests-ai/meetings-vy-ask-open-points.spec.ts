@@ -30,6 +30,7 @@ test('ask this meeting: one click makes one run, the answer keeps the cited sent
 
   await test.step('opening the meeting shows the box, with the cost before the click, and runs nothing', async () => {
     await page.goto(`/o/${slug}/meetings/${good}`);
+    await page.getByTestId('meeting-detail-tab-transcript').click();
     await expect(box).toBeVisible();
     await expect(box.getByRole('button', { name: 'Hỏi Vy' })).toBeVisible();
     await expect(page.getByTestId('ask-this-answer')).toHaveCount(0);
@@ -57,6 +58,7 @@ test('ask this meeting: one click makes one run, the answer keeps the cited sent
 
   await test.step('an answer with every sentence dropped is told as "nothing found", and the run is stored without any text', async () => {
     await page.goto(`/o/${slug}/meetings/${empty}`);
+    await page.getByTestId('meeting-detail-tab-transcript').click();
     await ask(QUESTION);
     await expect(page.getByTestId('ask-this-none')).toContainText('Không thấy gì trong bản ghi của cuộc họp này');
     await expect(page.getByTestId('ask-this-sentence')).toHaveCount(0);
@@ -66,6 +68,7 @@ test('ask this meeting: one click makes one run, the answer keeps the cited sent
 
   await test.step('when the model service is down the box says so in words and shows no sentence', async () => {
     await page.goto(`/o/${slug}/meetings/${down}`);
+    await page.getByTestId('meeting-detail-tab-transcript').click();
     await ask(QUESTION);
     await expect(page.getByTestId('ask-this-failed')).toContainText('Vy chưa trả lời được lần này.');
     await expect(page.getByTestId('ask-this-sentence')).toHaveCount(0);
@@ -84,6 +87,7 @@ test('"Còn bỏ ngỏ": one click lists the questions and decisions the checks 
 
   await test.step('opening the meeting shows the button and runs nothing', async () => {
     await page.goto(`/o/${slug}/meetings/${good}`);
+    await page.getByTestId('meeting-detail-tab-followup').click();
     await expect(card).toBeVisible();
     await expect(run).toHaveText('Liệt kê những gì còn bỏ ngỏ');
     await expect(page.getByTestId('open-points-answer')).toHaveCount(0);
@@ -112,6 +116,7 @@ test('"Còn bỏ ngỏ": one click lists the questions and decisions the checks 
 
   await test.step('when every point is dropped the recorder is told there is no suggestion', async () => {
     await page.goto(`/o/${slug}/meetings/${empty}`);
+    await page.getByTestId('meeting-detail-tab-followup').click();
     await run.click();
     await expect(page.getByTestId('open-points-none')).toContainText('Lần này chưa có gợi ý.');
     await expect(page.getByTestId('open-points-line')).toHaveCount(0);
@@ -154,6 +159,7 @@ test('template suggestion by Vy: shown only when code cannot tell, one click ask
   });
 
   await test.step('taking the answer sets the template through the set-template command', async () => {
+    await page.getByTestId('meeting-detail-tab-summary').click();
     await page.getByTestId('template-suggest-vy-take').click();
     await expect(page.getByTestId('template-suggest')).toHaveCount(0);
     expect(templateOf(good)).toBe('customer');

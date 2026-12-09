@@ -7,6 +7,7 @@ import { HR_THIRTEENTH_MONTH_MODES, type HrThirteenthMonthMode, type HrThirteent
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -179,12 +180,11 @@ export function ThirteenthMonthPanel({
             {rows.map((r) => (
               <TableRow key={r.lineId} data-testid="hr-13th-month-row">
                 <TableCell>
-                  <label className="inline-flex cursor-pointer items-center justify-center max-md:min-h-11 max-md:min-w-11">
-                    <input
-                      type="checkbox"
+                  <label className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center">
+                    <Checkbox
                       aria-label={r.employeeName}
                       checked={r.checked}
-                      onChange={(e) => setSelected((prev) => ({ ...prev, [r.lineId]: e.target.checked }))}
+                      onCheckedChange={(checked) => setSelected((prev) => ({ ...prev, [r.lineId]: Boolean(checked) }))}
                       data-testid="hr-13th-month-select"
                     />
                   </label>

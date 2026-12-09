@@ -23,6 +23,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
@@ -491,7 +492,7 @@ function CycleMetricsSection({
         <div className="flex flex-wrap items-center gap-2">
           <h4 className="text-xs font-semibold text-foreground">{t('cycles.metrics.title')}</h4>
           {metrics.velocity.length > 0 && (
-            <span className="text-[11px] text-muted-foreground tabular-nums">
+            <span className="text-xs text-muted-foreground tabular-nums">
               {pointsEnabled
                 ? t('cycles.metrics.avgVelocity', {
                     tasks: metrics.averageVelocityTasks,
@@ -536,7 +537,7 @@ function CycleMetricsSection({
         <div className="rounded-lg border border-border bg-background/60 p-3">
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-foreground">{t('cycles.metrics.burndownTitle')}</span>
-            <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
+            <div className="flex items-center gap-3 text-xs text-muted-foreground">
               <span>{t('cycles.metrics.idealLegend')}</span>
               <span className="font-medium text-primary">{t('cycles.metrics.actualLegend')}</span>
             </div>
@@ -606,11 +607,11 @@ function CycleMetricsSection({
                 const ratio = Math.max(8, Math.round((value / maxVelocity) * 100));
                 return (
                   <div key={item.cycleId} className="flex min-w-0 flex-1 flex-col items-center gap-1">
-                    <span className="text-[11px] font-medium text-foreground tabular-nums">{value}</span>
+                    <span className="text-xs font-medium text-foreground tabular-nums">{value}</span>
                     <div className="flex h-16 w-full items-end rounded bg-muted/60 p-0.5">
                       <div className="w-full rounded-sm bg-primary" style={{ height: `${ratio}%` }} />
                     </div>
-                    <span className="truncate text-[11px] text-muted-foreground tabular-nums">{`#${item.number}`}</span>
+                    <span className="truncate text-xs text-muted-foreground tabular-nums">{`#${item.number}`}</span>
                   </div>
                 );
               })}
@@ -622,77 +623,83 @@ function CycleMetricsSection({
       {/* Unconditional semantic tables in the DOM (visually hidden unless expanded) so assistive tech always reaches all metrics. */}
       <div className={showTable ? 'space-y-3 overflow-x-auto' : 'sr-only'} data-testid="cycle-metrics-tables">
         {metrics.burndown.length > 0 && (
-          <table className="w-full border-collapse text-left text-xs">
-            <caption className="sr-only">{t('cycles.metrics.burndownTitle')}</caption>
-            <thead>
-              <tr className="border-b border-border text-muted-foreground">
-                <th scope="col" className="py-1.5 pr-3 font-medium">
+          <Table
+            className="text-left text-xs"
+            container={{ tabIndex: 0, role: 'region', 'aria-label': t('cycles.metrics.burndownTitle'), className: 'focus-visible:outline-2 focus-visible:outline-ring' }}
+          >
+            <TableCaption className="sr-only">{t('cycles.metrics.burndownTitle')}</TableCaption>
+            <TableHeader>
+              <TableRow className="text-muted-foreground">
+                <TableHead scope="col" className="h-auto py-1.5 pr-3 pl-0">
                   {t('cycles.metrics.colDate')}
-                </th>
-                <th scope="col" className="py-1.5 pr-3 font-medium">
+                </TableHead>
+                <TableHead scope="col" className="h-auto py-1.5 pr-3">
                   {t('cycles.metrics.colIdealTasks')}
-                </th>
-                <th scope="col" className="py-1.5 pr-3 font-medium">
+                </TableHead>
+                <TableHead scope="col" className="h-auto py-1.5 pr-3">
                   {t('cycles.metrics.colActualTasks')}
-                </th>
+                </TableHead>
                 {pointsEnabled && (
                   <>
-                    <th scope="col" className="py-1.5 pr-3 font-medium">
+                    <TableHead scope="col" className="h-auto py-1.5 pr-3">
                       {t('cycles.metrics.colIdealPoints')}
-                    </th>
-                    <th scope="col" className="py-1.5 font-medium">
+                    </TableHead>
+                    <TableHead scope="col" className="h-auto py-1.5 pr-0">
                       {t('cycles.metrics.colActualPoints')}
-                    </th>
+                    </TableHead>
                   </>
                 )}
-              </tr>
-            </thead>
-            <tbody>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {metrics.burndown.map((row) => (
-                <tr key={row.date} className="border-b border-border/50 tabular-nums">
-                  <td className="py-1 pr-3 text-foreground">{f.date(row.date)}</td>
-                  <td className="py-1 pr-3 text-muted-foreground">{row.idealRemainingTasks}</td>
-                  <td className="py-1 pr-3 text-foreground">{row.remainingTasks ?? '-'}</td>
+                <TableRow key={row.date} className="tabular-nums">
+                  <TableCell className="py-1 pr-3 pl-0 text-xs text-foreground">{f.date(row.date)}</TableCell>
+                  <TableCell className="py-1 pr-3 text-xs text-muted-foreground">{row.idealRemainingTasks}</TableCell>
+                  <TableCell className="py-1 pr-3 text-xs text-foreground">{row.remainingTasks ?? '-'}</TableCell>
                   {pointsEnabled && (
                     <>
-                      <td className="py-1 pr-3 text-muted-foreground">{row.idealRemainingPoints}</td>
-                      <td className="py-1 text-foreground">{row.remainingPoints ?? '-'}</td>
+                      <TableCell className="py-1 pr-3 text-xs text-muted-foreground">{row.idealRemainingPoints}</TableCell>
+                      <TableCell className="py-1 pr-0 text-xs text-foreground">{row.remainingPoints ?? '-'}</TableCell>
                     </>
                   )}
-                </tr>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         )}
 
         {metrics.velocity.length > 0 && (
-          <table className="w-full border-collapse text-left text-xs">
-            <caption className="sr-only">{t('cycles.metrics.velocityTitle')}</caption>
-            <thead>
-              <tr className="border-b border-border text-muted-foreground">
-                <th scope="col" className="py-1.5 pr-3 font-medium">
+          <Table
+            className="text-left text-xs"
+            container={{ tabIndex: 0, role: 'region', 'aria-label': t('cycles.metrics.velocityTitle'), className: 'focus-visible:outline-2 focus-visible:outline-ring' }}
+          >
+            <TableCaption className="sr-only">{t('cycles.metrics.velocityTitle')}</TableCaption>
+            <TableHeader>
+              <TableRow className="text-muted-foreground">
+                <TableHead scope="col" className="h-auto py-1.5 pr-3 pl-0">
                   {t('cycles.metrics.colCycle')}
-                </th>
-                <th scope="col" className="py-1.5 pr-3 font-medium">
+                </TableHead>
+                <TableHead scope="col" className="h-auto py-1.5 pr-3">
                   {t('cycles.metrics.colDoneTasks')}
-                </th>
+                </TableHead>
                 {pointsEnabled && (
-                  <th scope="col" className="py-1.5 font-medium">
+                  <TableHead scope="col" className="h-auto py-1.5 pr-0">
                     {t('cycles.metrics.colDonePoints')}
-                  </th>
+                  </TableHead>
                 )}
-              </tr>
-            </thead>
-            <tbody>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {metrics.velocity.map((row) => (
-                <tr key={row.cycleId} className="border-b border-border/50 tabular-nums">
-                  <td className="py-1 pr-3 text-foreground">{t('cycles.cycleLabel', { number: row.number, name: row.name })}</td>
-                  <td className="py-1 pr-3 text-foreground">{`${row.completedTasks}/${row.totalTasks}`}</td>
-                  {pointsEnabled && <td className="py-1 text-foreground">{`${row.completedPoints}/${row.committedPoints}`}</td>}
-                </tr>
+                <TableRow key={row.cycleId} className="tabular-nums">
+                  <TableCell className="py-1 pr-3 pl-0 text-xs text-foreground">{t('cycles.cycleLabel', { number: row.number, name: row.name })}</TableCell>
+                  <TableCell className="py-1 pr-3 text-xs text-foreground">{`${row.completedTasks}/${row.totalTasks}`}</TableCell>
+                  {pointsEnabled && <TableCell className="py-1 pr-0 text-xs text-foreground">{`${row.completedPoints}/${row.committedPoints}`}</TableCell>}
+                </TableRow>
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         )}
       </div>
     </div>
@@ -840,13 +847,13 @@ function CycleSummaryBlock({
         </Alert>
       )}
       {data && isSummaryStale && (
-        <p className="text-[11px] text-warning" data-testid="cycle-summary-stale">
+        <p className="text-xs text-warning" data-testid="cycle-summary-stale">
           {t('cycles.summary.staleNotice')}
         </p>
       )}
       {data && data.ai === 'used' && data.sentences.length > 0 && (
         <div className="space-y-1.5 rounded-lg border border-border bg-muted/25 p-3">
-          <p className="text-[11px] text-muted-foreground">{t('cycles.summary.byVy')}</p>
+          <p className="text-xs text-muted-foreground">{t('cycles.summary.byVy')}</p>
           <p className="text-xs leading-relaxed text-foreground" data-testid="cycle-summary-text">
             {data.sentences.join(' ')}
           </p>
@@ -858,10 +865,10 @@ function CycleSummaryBlock({
         </p>
       )}
       {data && data.hiddenByEntityCount > 0 && (
-        <p className="text-[11px] text-muted-foreground">{t('cycles.summary.hiddenNotice', { count: data.hiddenByEntityCount })}</p>
+        <p className="text-xs text-muted-foreground">{t('cycles.summary.hiddenNotice', { count: data.hiddenByEntityCount })}</p>
       )}
       {data && data.truncated && (
-        <p className="text-[11px] text-muted-foreground">{t('cycles.summary.truncatedNotice')}</p>
+        <p className="text-xs text-muted-foreground">{t('cycles.summary.truncatedNotice')}</p>
       )}
     </div>
   );

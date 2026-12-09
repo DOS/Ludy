@@ -74,7 +74,7 @@ export function ProjectTaskVyAssistPanel({
         </div>
         {suggestion && <AiWrittenBadge actorOrigin="mcp" tainted={suggestion.tainted} />}
       </div>
-      <p className="text-[11px] text-muted-foreground">{t('automations.vyAssist.hint')}</p>
+      <p className="text-xs text-muted-foreground">{t('automations.vyAssist.hint')}</p>
 
       <div className="flex flex-wrap items-center gap-2">
         <NativeSelect

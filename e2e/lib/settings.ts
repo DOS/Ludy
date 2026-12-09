@@ -3,13 +3,13 @@
 import { expect, type Page } from '@playwright/test';
 
 export const SETTINGS_TAB = {
+  security: 'Tài khoản của tôi',
   org: 'Tổ chức',
   members: 'Thành viên và quyền',
   apps: 'Ứng dụng',
   sales: 'Bán hàng',
   accounting: 'Kế toán và thuế',
   connections: 'Kết nối',
-  security: 'Tài khoản của tôi',
   data: 'Dữ liệu và xóa tổ chức',
 } as const;
 

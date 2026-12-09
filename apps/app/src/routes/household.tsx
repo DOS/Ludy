@@ -27,9 +27,11 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { DateInput } from '../components/date-input.tsx';
-import { CardSkeleton, DataTable, Empty, ErrorText, PageHeader } from '../components/ui.tsx';
+import { CardSkeleton, DataTable, Empty, ErrorText, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { cnkdAvailableFrom, cnkdDefaultMonth, cnkdDefaultPeriod, cnkdQuarterOpen, worksheetRequest } from '../lib/household-worksheet.ts';
@@ -1986,9 +1988,11 @@ export function HouseholdPage({ initialEntityId }: { initialEntityId?: string | 
   const cnkdIncome = view.data?.profile?.pitMethod === 'income';
   // The yearly finalization worksheet is for the income method alone (the percentage method files the quarterly 01/CNKD).
   const qttIncome = view.data?.profile?.pitMethod === 'income';
+  const profile = view.data?.profile ?? null;
+  const bookCount = view.data?.books.length ?? 0;
   return (
-    <>
-      <PageHeader title={t('title')} subtitle={t('subtitle')} />
+    <PageCanvas>
+      <PageHeader title={t('title')} subtitle={t('subtitle')} info={t('subtitleInfo')} />
       {entities.isLoading ? (
         <CardSkeleton />
       ) : entities.error ? (
@@ -2009,18 +2013,59 @@ export function HouseholdPage({ initialEntityId }: { initialEntityId?: string | 
               </NativeSelect>
             </div>
           )}
-          <ProfileCard key={entity.id} entityId={entity.id} canEdit={canEdit} />
-          <HouseholdCalendar key={`${entity.id}-calendar`} entityId={entity.id} />
-          {hasS1a && <S1aBook key={entity.id} entityId={entity.id} />}
-          {hasS2a && <S2aBook key={entity.id} entityId={entity.id} />}
-          {hasS2b && <S2aBook key={`${entity.id}-s2b`} entityId={entity.id} variant="S2b" />}
-          {hasS2c && <S2cBook key={entity.id} entityId={entity.id} />}
-          {hasS2d && <S2dBook key={`${entity.id}-s2d`} entityId={entity.id} />}
-          {hasS2e && <S2eBook key={`${entity.id}-s2e`} entityId={entity.id} />}
-          {cnkdTrades && <CnkdReturn key={`${entity.id}-${cnkdIncome ? 'income' : 'percentage'}`} entityId={entity.id} trades={cnkdTrades} income={cnkdIncome} />}
-          {qttIncome && <QttReturn key={`${entity.id}-qtt`} entityId={entity.id} canEdit={canEdit} />}
+          {profile && (
+            <StatStrip columns={3}>
+              <StatCard
+                label={t('taxGroup')}
+                value={
+                  <span className="text-base font-medium leading-snug">
+                    {profile.taxGroup >= 1 && profile.taxGroup <= 3 ? t(`groups.group${profile.taxGroup as 1 | 2 | 3}`) : String(profile.taxGroup)}
+                  </span>
+                }
+              />
+              <StatCard
+                label={t('pitMethod')}
+                value={<span className="text-base font-medium leading-snug">{profile.pitMethod ? t(`methods.${profile.pitMethod}`) : '-'}</span>}
+              />
+              <StatCard
+                label={t('booksTitle')}
+                value={t('stats.booksCount', { count: String(bookCount) })}
+              />
+            </StatStrip>
+          )}
+          <Tabs defaultValue="books">
+            <div className="-mb-1 overflow-x-auto pb-1">
+              <TabsList variant="line" className="w-max min-w-full justify-start border-b border-border">
+                <TabsTrigger value="books" className="flex-none px-3">
+                  {t('tabs.books')}
+                </TabsTrigger>
+                <TabsTrigger value="returns" className="flex-none px-3">
+                  {t('tabs.returns')}
+                </TabsTrigger>
+                <TabsTrigger value="profile" className="flex-none px-3">
+                  {t('tabs.profile')}
+                </TabsTrigger>
+              </TabsList>
+            </div>
+            <TabsContent value="books" keepMounted className="pt-4">
+              {hasS1a && <S1aBook key={entity.id} entityId={entity.id} />}
+              {hasS2a && <S2aBook key={entity.id} entityId={entity.id} />}
+              {hasS2b && <S2aBook key={`${entity.id}-s2b`} entityId={entity.id} variant="S2b" />}
+              {hasS2c && <S2cBook key={entity.id} entityId={entity.id} />}
+              {hasS2d && <S2dBook key={`${entity.id}-s2d`} entityId={entity.id} />}
+              {hasS2e && <S2eBook key={`${entity.id}-s2e`} entityId={entity.id} />}
+            </TabsContent>
+            <TabsContent value="returns" keepMounted className="pt-4">
+              {cnkdTrades && <CnkdReturn key={`${entity.id}-${cnkdIncome ? 'income' : 'percentage'}`} entityId={entity.id} trades={cnkdTrades} income={cnkdIncome} />}
+              {qttIncome && <QttReturn key={`${entity.id}-qtt`} entityId={entity.id} canEdit={canEdit} />}
+            </TabsContent>
+            <TabsContent value="profile" keepMounted className="pt-4">
+              <ProfileCard key={entity.id} entityId={entity.id} canEdit={canEdit} />
+              <HouseholdCalendar key={`${entity.id}-calendar`} entityId={entity.id} />
+            </TabsContent>
+          </Tabs>
         </>
       )}
-    </>
+    </PageCanvas>
   );
 }

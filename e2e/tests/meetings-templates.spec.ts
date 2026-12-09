@@ -91,7 +91,7 @@ test('an owner writes a template and uses it on a meeting; a member cannot write
     const orgRead = member.waitForResponse((r) => /\/org\/get/.test(r.url()));
     await member.goto(`/o/${slug}/settings/apps`);
     expect((await orgRead).ok()).toBe(true);
-    await expect(member.getByRole('heading', { name: 'Cài đặt', level: 1 })).toBeVisible();
+    await expect(member.getByRole('heading', { name: 'Ứng dụng', level: 1 })).toBeVisible();
     await member.waitForLoadState('networkidle');
     await expect(member.getByTestId('minutes-templates-card')).toHaveCount(0);
   });

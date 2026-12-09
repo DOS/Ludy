@@ -262,6 +262,7 @@ test('Stage 15 HR chat notifications & PDPL-safe link-only payslip publish (#712
       await signIn(memberPage, memberEmail);
       await expect(memberPage).toHaveURL(/\/o\/[^/]+\/overview$/);
       await memberPage.goto(`/o/${slug}/hr/my`);
+      await memberPage.getByTestId('hr-my-tab-profile').click();
 
       const card = memberPage.getByTestId('hr-self-chat-link-card');
       await expect(card).toBeVisible();
@@ -273,7 +274,7 @@ test('Stage 15 HR chat notifications & PDPL-safe link-only payslip publish (#712
       await card.locator('#hr-self-telegram-id').fill('987654321');
       await expect(saveBtn).toBeDisabled();
 
-      await card.locator('#hr-self-chat-consent').check();
+      await card.getByRole('checkbox').check();
       await expect(saveBtn).toBeEnabled();
       await saveBtn.click();
 
@@ -288,7 +289,7 @@ test('Stage 15 HR chat notifications & PDPL-safe link-only payslip publish (#712
       // Re-opt-in so employee receives the upcoming payslip publish notification
       await card.locator('#hr-self-chat-channel').selectOption(tgChannelId);
       await card.locator('#hr-self-telegram-id').fill('987654321');
-      await card.locator('#hr-self-chat-consent').check();
+      await card.getByRole('checkbox').check();
       await card.getByRole('button', { name: 'Bật thông báo Telegram', exact: true }).click();
       await expect(card).toContainText('Đã liên kết');
 

@@ -258,6 +258,7 @@ test('Stage 11A-D, 12A/B/D & 14A (#7050): /hr/attendance, /hr/my, /hr/employees 
 
   await test.step('Step 2 (/hr/my & /hr/employees): ESS profile/letter + PDF, kudos, doc vault, and Action Feed', async () => {
     await page.goto(`/o/${slug}/hr/my`);
+    await page.getByTestId('hr-my-tab-profile').click();
 
     // S11-3 (ESS submit): contact change + employment verification letter
     const profileCard = page.getByTestId('hr-my-profile-change-card');
@@ -299,6 +300,7 @@ test('Stage 11A-D, 12A/B/D & 14A (#7050): /hr/attendance, /hr/my, /hr/employees 
     await expect(myDocs.getByTestId('hr-my-doc-row').filter({ hasText: 'CCCD E2E Test' })).toBeVisible();
 
     // S11-4 (Self peer kudos): send kudos to linked peer employee
+    await page.getByTestId('hr-my-tab-overview').click();
     const myRd = page.getByTestId('hr-my-recognition-discipline');
     await expect(myRd).toBeVisible();
     await myRd.getByTestId('hr-my-kudos-toggle').click();
@@ -320,6 +322,7 @@ test('Stage 11A-D, 12A/B/D & 14A (#7050): /hr/attendance, /hr/my, /hr/employees 
     await expect(actionFeed.getByTestId('hr-action-feed-filter-all')).toHaveAttribute('aria-pressed', 'true');
 
     // S12-1 (Admin Document Vault): checklist matrix + uploaded row + approve + Ly gap summary (AI off)
+    await page.getByTestId('hr-employees-tab-records').click();
     const docsWorkspace = page.getByTestId('hr-employee-documents-workspace');
     await expect(docsWorkspace).toBeVisible();
     await expect(docsWorkspace.getByTestId('hr-doc-checklist-matrix')).toBeVisible();
@@ -341,6 +344,7 @@ test('Stage 11A-D, 12A/B/D & 14A (#7050): /hr/attendance, /hr/my, /hr/employees 
     await expect(rdWorkspace.getByTestId('hr-rd-row').filter({ hasText: 'Khen thưởng tháng E2E' })).toBeVisible();
 
     // S11-3 (Admin approval + verification letter PDF download)
+    await page.getByTestId('hr-employees-tab-approvals').click();
     const profileQueue = page.getByTestId('hr-employees-profile-change-queue');
     await expect(profileQueue).toBeVisible();
     const profileRow = profileQueue.getByTestId('hr-admin-profile-change-row').filter({ hasText: '0900000009' });
@@ -361,6 +365,7 @@ test('Stage 11A-D, 12A/B/D & 14A (#7050): /hr/attendance, /hr/my, /hr/employees 
 
     // Also verify self-service PDF download on /hr/my after issuance
     await page.goto(`/o/${slug}/hr/my`);
+    await page.getByTestId('hr-my-tab-profile').click();
     const myIssuedLetter = page
       .getByTestId('hr-my-letter-request-row')
       .filter({ hasText: 'Xác nhận công tác E2E' });
@@ -377,7 +382,7 @@ test('Stage 11A-D, 12A/B/D & 14A (#7050): /hr/attendance, /hr/my, /hr/employees 
 
     const mobileChecks = [
       { path: `/o/${slug}/hr/attendance`, testId: 'hr-attendance-holiday-calendar' },
-      { path: `/o/${slug}/hr/my`, testId: 'hr-my-profile-change-card' },
+      { path: `/o/${slug}/hr/my?tab=profile`, testId: 'hr-my-profile-change-card' },
       { path: `/o/${slug}/hr/employees`, testId: 'hr-action-feed-panel' },
     ] as const;
 

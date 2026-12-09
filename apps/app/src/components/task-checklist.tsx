@@ -47,7 +47,7 @@ export function TaskChecklistBadge({
   return (
     <span
       data-testid="task-checklist-badge"
-      className={className ?? 'inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] tabular-nums text-muted-foreground'}
+      className={className ?? 'inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground'}
       title={accessibleLabel}
       aria-label={accessibleLabel}
     >

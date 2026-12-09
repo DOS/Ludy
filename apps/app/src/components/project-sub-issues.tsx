@@ -113,7 +113,7 @@ export function ProjectSubIssuesPanel({
           <span>{t('softwareMeta.subIssues.heading')}</span>
         </h3>
         {parent === null && subIssueCount > 0 && (
-          <Badge variant="outline" className="h-5 px-2 text-[11px] tabular-nums" data-testid="sub-issues-progress-badge">
+          <Badge variant="outline" className="h-5 px-2 text-xs tabular-nums" data-testid="sub-issues-progress-badge">
             {t('softwareMeta.subIssues.progress', { done: String(subIssueDoneCount), total: String(subIssueCount) })}
           </Badge>
         )}
@@ -140,12 +140,12 @@ export function ProjectSubIssuesPanel({
         <div className="space-y-2" data-testid="sub-issue-parent-banner">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card px-3 py-2">
             <div className="min-w-0 flex-1 space-y-0.5">
-              <p className="text-[11px] font-medium text-muted-foreground">
+              <p className="text-xs font-medium text-muted-foreground">
                 {t('softwareMeta.subIssues.parentBannerLabel')}
               </p>
               <div className="flex flex-wrap items-center gap-1.5">
                 {parent.taskKey && (
-                  <Badge variant="outline" className="h-5 font-mono text-[11px]">
+                  <Badge variant="outline" className="h-5 font-mono text-xs">
                     {parent.taskKey}
                   </Badge>
                 )}
@@ -156,7 +156,7 @@ export function ProjectSubIssuesPanel({
                 >
                   {parent.title}
                 </Link>
-                <Badge variant={taskStatusVariant(parent.status)} className="h-5 text-[11px]">
+                <Badge variant={taskStatusVariant(parent.status)} className="h-5 text-xs">
                   {tt(`status.${parent.status}`)}
                 </Badge>
               </div>
@@ -219,7 +219,7 @@ export function ProjectSubIssuesPanel({
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           {sub.taskKey && (
-                            <Badge variant="outline" className="h-5 font-mono text-[11px]">
+                            <Badge variant="outline" className="h-5 font-mono text-xs">
                               {sub.taskKey}
                             </Badge>
                           )}
@@ -242,7 +242,7 @@ export function ProjectSubIssuesPanel({
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5">
-                      <Badge variant={taskStatusVariant(sub.status)} className="h-5 text-[11px]">
+                      <Badge variant={taskStatusVariant(sub.status)} className="h-5 text-xs">
                         {tt(`status.${sub.status}`)}
                       </Badge>
                       {canWrite && (

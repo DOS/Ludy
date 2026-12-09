@@ -12,9 +12,11 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import { BankSelect } from './bank-select.tsx';
 import { HrApprovalPeekSheet } from './hr-approval-peek.tsx';
@@ -170,42 +172,34 @@ export function HrSelfOnboardingCard() {
           }}
         />
         <div className="grid gap-2 sm:grid-cols-2">
-          <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-sm text-foreground">
-            <input
-              type="checkbox"
-              className="h-4 w-4"
+          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-foreground">
+            <Checkbox
               checked={contactConfirmed}
-              onChange={(e) => setContactConfirmed(e.target.checked)}
+              onCheckedChange={(checked) => setContactConfirmed(Boolean(checked))}
               data-testid="hr-my-onboarding-confirm-contact"
             />
             {t('confirmContact')}
           </label>
-          <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-sm text-foreground">
-            <input
-              type="checkbox"
-              className="h-4 w-4"
+          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-foreground">
+            <Checkbox
               checked={idConfirmed}
-              onChange={(e) => setIdConfirmed(e.target.checked)}
+              onCheckedChange={(checked) => setIdConfirmed(Boolean(checked))}
               data-testid="hr-my-onboarding-confirm-id"
             />
             {t('confirmId')}
           </label>
-          <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-sm text-foreground">
-            <input
-              type="checkbox"
-              className="h-4 w-4"
+          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-foreground">
+            <Checkbox
               checked={bankConfirmed}
-              onChange={(e) => setBankConfirmed(e.target.checked)}
+              onCheckedChange={(checked) => setBankConfirmed(Boolean(checked))}
               data-testid="hr-my-onboarding-confirm-bank"
             />
             {t('confirmBank')}
           </label>
-          <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-sm text-foreground">
-            <input
-              type="checkbox"
-              className="h-4 w-4"
+          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-foreground">
+            <Checkbox
               checked={handbookConfirmed}
-              onChange={(e) => setHandbookConfirmed(e.target.checked)}
+              onCheckedChange={(checked) => setHandbookConfirmed(Boolean(checked))}
               data-testid="hr-my-onboarding-confirm-handbook"
             />
             {t('confirmHandbook')}
@@ -331,30 +325,26 @@ export function HrSelfOnboardingCard() {
         {submissions.length === 0 ? (
           <p className="mt-1 text-xs text-subtle-foreground">{t('historyEmpty')}</p>
         ) : (
-          <div className="mt-2 overflow-x-auto">
-            <table className="w-full min-w-[520px] border-collapse text-left text-xs">
-              <thead>
-                <tr className="border-b text-subtle-foreground">
-                  <th scope="col" className="py-2 pr-3 font-medium">
-                    {t('submittedAtColumn')}
-                  </th>
-                  <th scope="col" className="py-2 pr-3 font-medium">
-                    {t('statusColumn')}
-                  </th>
-                  <th scope="col" className="py-2 text-right font-medium" />
-                </tr>
-              </thead>
-              <tbody>
+          <div className="mt-2">
+            <Table className="min-w-[520px] text-xs">
+              <TableHeader>
+                <TableRow>
+                  <TableHead scope="col">{t('submittedAtColumn')}</TableHead>
+                  <TableHead scope="col">{t('statusColumn')}</TableHead>
+                  <TableHead scope="col" className="text-right" />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {submissions.map((s) => (
-                  <tr key={s.id} className="border-b last:border-b-0" data-testid="hr-my-onboarding-row">
-                    <td className="py-2 pr-3">
-                      <div className="font-medium text-foreground">{f.date(s.createdAt)}</div>
-                      {s.decisionNote && <div className="text-subtle-foreground">{s.decisionNote}</div>}
-                    </td>
-                    <td className="py-2 pr-3">
+                  <TableRow key={s.id} data-testid="hr-my-onboarding-row">
+                    <TableCell className="whitespace-normal">
+                      <div className="font-medium text-foreground tabular-nums">{f.date(s.createdAt)}</div>
+                      {s.decisionNote && <div className="text-xs text-subtle-foreground">{s.decisionNote}</div>}
+                    </TableCell>
+                    <TableCell>
                       <Badge variant={STATUS_BADGE[s.status]}>{t(`statuses.${s.status}`)}</Badge>
-                    </td>
-                    <td className="py-2 text-right">
+                    </TableCell>
+                    <TableCell className="text-right">
                       {s.status === 'pending' && (
                         <Button
                           type="button"
@@ -368,11 +358,11 @@ export function HrSelfOnboardingCard() {
                           {t('cancel')}
                         </Button>
                       )}
-                    </td>
-                  </tr>
+                    </TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
           </div>
         )}
       </div>
@@ -593,12 +583,10 @@ export function HrSelfOvertimeCard({
             </div>
           </div>
 
-          <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-sm text-foreground">
-            <input
-              type="checkbox"
-              className="h-4 w-4"
+          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-foreground">
+            <Checkbox
               checked={isNight}
-              onChange={(e) => setIsNight(e.target.checked)}
+              onCheckedChange={(checked) => setIsNight(Boolean(checked))}
               data-testid="hr-my-ot-night"
             />
             {t('isNight')}
@@ -606,12 +594,10 @@ export function HrSelfOvertimeCard({
 
           {(dayType === 'weekend' || dayType === 'holiday') && (
             <div className="space-y-1">
-              <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-sm text-foreground">
-                <input
-                  type="checkbox"
-                  className="h-4 w-4"
+              <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-foreground">
+                <Checkbox
                   checked={creditToCompOff}
-                  onChange={(e) => setCreditToCompOff(e.target.checked)}
+                  onCheckedChange={(checked) => setCreditToCompOff(Boolean(checked))}
                   data-testid="hr-my-ot-credit-compoff"
                 />
                 {t('creditToCompOffLabel')}
@@ -714,40 +700,34 @@ export function HrSelfOvertimeCard({
           {requests.length === 0 ? (
             <p className="mt-1 text-xs text-subtle-foreground">{t('myRequestsEmpty')}</p>
           ) : (
-            <div className="mt-2 overflow-x-auto">
-              <table className="w-full min-w-[560px] border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b text-subtle-foreground">
-                    <th scope="col" className="py-2 pr-3 font-medium">
-                      {t('workDate')}
-                    </th>
-                    <th scope="col" className="py-2 pr-3 font-medium">
-                      {t('dayType')}
-                    </th>
-                    <th scope="col" className="py-2 pr-3 text-right font-medium">
+            <div className="mt-2">
+              <Table className="min-w-[560px] text-xs">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead scope="col">{t('workDate')}</TableHead>
+                    <TableHead scope="col">{t('dayType')}</TableHead>
+                    <TableHead scope="col" className="text-right">
                       {t('hours')}
-                    </th>
-                    <th scope="col" className="py-2 pr-3 font-medium">
-                      {t('statusColumn')}
-                    </th>
-                    <th scope="col" className="py-2 text-right font-medium" />
-                  </tr>
-                </thead>
-                <tbody>
+                    </TableHead>
+                    <TableHead scope="col">{t('statusColumn')}</TableHead>
+                    <TableHead scope="col" className="text-right" />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {requests.map((r) => (
-                    <tr key={r.id} className="border-b last:border-b-0" data-testid="hr-my-ot-row">
-                      <td className="py-2 pr-3 font-medium text-foreground">
-                        <div>{f.date(r.workDate)}</div>
-                        {r.reason && <div className="font-normal text-subtle-foreground">{r.reason}</div>}
-                      </td>
-                      <td className="py-2 pr-3">
+                    <TableRow key={r.id} data-testid="hr-my-ot-row">
+                      <TableCell className="whitespace-normal font-medium text-foreground">
+                        <div className="tabular-nums">{f.date(r.workDate)}</div>
+                        {r.reason && <div className="text-xs font-normal text-subtle-foreground">{r.reason}</div>}
+                      </TableCell>
+                      <TableCell className="whitespace-normal">
                         <div>{t(`dayTypes.${r.dayType}`)}</div>
-                        <div className="text-[11px] text-subtle-foreground">
+                        <div className="text-xs text-subtle-foreground">
                           {t('commentaryNote', { percent: String(r.multiplierPercent) })}
                         </div>
-                      </td>
-                      <td className="py-2 pr-3 text-right tabular-nums">{t('hoursUnit', { hours: r.hours })}</td>
-                      <td className="py-2 pr-3">
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">{t('hoursUnit', { hours: r.hours })}</TableCell>
+                      <TableCell>
                         <div className="flex flex-wrap items-center gap-1">
                           <Badge variant={STATUS_BADGE[r.status]}>{t(`statuses.${r.status}`)}</Badge>
                           {r.creditToCompOff && (
@@ -782,8 +762,8 @@ export function HrSelfOvertimeCard({
                             </Badge>
                           )}
                         </div>
-                      </td>
-                      <td className="py-2 text-right">
+                      </TableCell>
+                      <TableCell className="text-right">
                         {(r.status === 'pending_l1' || r.status === 'pending_final') && (
                           <Button
                             type="button"
@@ -797,11 +777,11 @@ export function HrSelfOvertimeCard({
                             {t('cancel')}
                           </Button>
                         )}
-                      </td>
-                    </tr>
+                      </TableCell>
+                    </TableRow>
                   ))}
-                </tbody>
-              </table>
+                </TableBody>
+              </Table>
             </div>
           )}
         </div>

@@ -21,6 +21,7 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -34,7 +35,6 @@ import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const PHONE_SELECT = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
-const PHONE_CHECKBOX = 'h-5 w-5 max-md:h-6 max-md:w-6 cursor-pointer';
 
 const CYCLE_BADGE: Record<HrReviewCycleStatus, 'warning' | 'default' | 'secondary'> = {
   draft: 'warning',
@@ -314,12 +314,10 @@ function ManagerAndFinalizeForms({
               <span className="text-xs font-medium text-muted-foreground">{t('linkOkrsLabel')}</span>
               <div className="space-y-1">
                 {p.evidence.okrs.map((o) => (
-                  <label key={o.objectiveId} className="flex items-center gap-2 text-xs max-md:min-h-11">
-                    <input
-                      type="checkbox"
-                      className={PHONE_CHECKBOX}
+                  <label key={o.objectiveId} className="flex min-h-11 cursor-pointer items-center gap-2 text-xs">
+                    <Checkbox
                       checked={linkedOkrs.includes(o.objectiveId)}
-                      onChange={() => toggleId(linkedOkrs, o.objectiveId, setLinkedOkrs)}
+                      onCheckedChange={() => toggleId(linkedOkrs, o.objectiveId, setLinkedOkrs)}
                     />
                     <span>
                       {o.title} ({o.progressPct}%)
@@ -337,12 +335,10 @@ function ManagerAndFinalizeForms({
               </span>
               <div className="space-y-1">
                 {p.evidence.recognitions.map((r) => (
-                  <label key={r.id} className="flex items-center gap-2 text-xs max-md:min-h-11">
-                    <input
-                      type="checkbox"
-                      className={PHONE_CHECKBOX}
+                  <label key={r.id} className="flex min-h-11 cursor-pointer items-center gap-2 text-xs">
+                    <Checkbox
                       checked={linkedRecogs.includes(r.id)}
-                      onChange={() => toggleId(linkedRecogs, r.id, setLinkedRecogs)}
+                      onCheckedChange={() => toggleId(linkedRecogs, r.id, setLinkedRecogs)}
                     />
                     <span>
                       {r.title} ({r.issuedOn})
@@ -742,12 +738,10 @@ export function HrAppraisalCyclesPanel({
             </div>
           )}
 
-          <label className="flex items-center gap-2 text-xs max-md:min-h-11">
-            <input
-              type="checkbox"
-              className={PHONE_CHECKBOX}
+          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-xs">
+            <Checkbox
               checked={openImmediately}
-              onChange={(ev) => setOpenImmediately(ev.target.checked)}
+              onCheckedChange={(checked) => setOpenImmediately(Boolean(checked))}
             />
             <span>{t('openImmediatelyLabel')}</span>
           </label>

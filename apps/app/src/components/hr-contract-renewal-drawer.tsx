@@ -39,6 +39,7 @@ import {
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -932,11 +933,10 @@ export function HrContractRenewalDrawer({
                 <div className="space-y-3 rounded-md border border-destructive/40 bg-destructive/5 p-3" data-testid="hr-renewal-art20-override-box">
                   <p className="text-xs font-medium text-destructive">{tr('art20BlockedHint')}</p>
                   <label className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={form.useArt20Exception}
                       disabled={busy || Boolean(createdEmployment)}
-                      onChange={(ev) => patchForm({ useArt20Exception: ev.target.checked })}
+                      onCheckedChange={(checked) => patchForm({ useArt20Exception: Boolean(checked) })}
                       data-testid="hr-renewal-art20-override-toggle"
                     />
                     <span>{tr('art20OverrideCheckbox')}</span>

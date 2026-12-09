@@ -521,3 +521,116 @@ export function planInitialAllPrecedingPages(input: {
     skippedPages,
   };
 }
+
+export const SIGN_ATTACHMENT_PRESET_KEYS = [
+  'idCardFront',
+  'idCardBack',
+  'businessLicense',
+  'powerOfAttorney',
+  'handoverPhoto',
+  'depositSlip',
+  'idCard',
+  'supportingDoc',
+] as const;
+export type SignAttachmentPresetKey = (typeof SIGN_ATTACHMENT_PRESET_KEYS)[number];
+
+export const SIGN_ATTACHMENT_CHECKLIST_PACKS = {
+  b2b: ['idCardFront', 'idCardBack', 'businessLicense', 'powerOfAttorney'],
+  cccdHandover: ['idCardFront', 'idCardBack', 'handoverPhoto'],
+  paymentProof: ['depositSlip', 'idCardFront'],
+} as const satisfies Record<string, readonly SignAttachmentPresetKey[]>;
+export type SignAttachmentChecklistPackKey = keyof typeof SIGN_ATTACHMENT_CHECKLIST_PACKS;
+
+export interface PlannedAttachmentChecklistPlacement extends NormalizedBox {
+  signerId: string;
+  fieldType: 'attachment';
+  pageNumber: number;
+  label: string;
+  required: true;
+  fieldKey: string;
+}
+
+function boxesOverlap(a: NormalizedBox, b: NormalizedBox): boolean {
+  return (
+    a.xNorm < b.xNorm + b.wNorm &&
+    a.xNorm + a.wNorm > b.xNorm &&
+    a.yNorm < b.yNorm + b.hNorm &&
+    a.yNorm + a.hNorm > b.yNorm
+  );
+}
+
+/**
+ * Plans a neatly stacked, non-overlapping set of required attachment fields for one signer on a page
+ * (Slice 23, #7785). Skips labels already present for the same signer on any page (case-insensitive)
+ * only when skipDuplicateLabels is true (default false so users can intentionally add packs freely,
+ * while never overlapping boxes on the target page).
+ */
+export function planAttachmentChecklistPack(input: {
+  signerId: string;
+  pageNumber: number;
+  labels: readonly string[];
+  existingFields: readonly Pick<
+    DraftFieldPlacement,
+    'pageNumber' | 'xNorm' | 'yNorm' | 'wNorm' | 'hNorm' | 'fieldKey'
+  >[];
+}): PlannedAttachmentChecklistPlacement[] {
+  const { wNorm, hNorm } = DEFAULT_FIELD_SIZE.attachment;
+  const gapY = 0.015;
+  const gapX = 0.02;
+  const startY = 0.08;
+  const maxY = 0.94 - hNorm;
+  const candidateCols = [0.68, 0.38, 0.08];
+
+  const occupied: NormalizedBox[] = input.existingFields
+    .filter((f) => f.pageNumber === input.pageNumber)
+    .map((f) => ({ xNorm: f.xNorm, yNorm: f.yNorm, wNorm: f.wNorm, hNorm: f.hNorm }));
+
+  const existingKeys = new Set<string>(
+    input.existingFields.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)),
+  );
+
+  const planned: PlannedAttachmentChecklistPlacement[] = [];
+
+  for (const rawLabel of input.labels) {
+    const label = rawLabel.trim();
+    if (!label) continue;
+
+    let chosen: NormalizedBox | null = null;
+    outer: for (const colX of candidateCols) {
+      for (let y = startY; y <= maxY + 1e-6; y = roundNorm(y + hNorm + gapY)) {
+        const candidate = clampFieldBox({ xNorm: colX, yNorm: y, wNorm, hNorm });
+        if (!occupied.some((box) => boxesOverlap(box, candidate))) {
+          chosen = candidate;
+          break outer;
+        }
+      }
+    }
+
+    if (!chosen) {
+      // Fallback cascade if page is densely populated: offset inside the right column.
+      const idx = planned.length;
+      chosen = clampFieldBox({
+        xNorm: 0.68 - (idx % 3) * (wNorm / 2 + gapX),
+        yNorm: Math.min(maxY, startY + idx * (hNorm + gapY)),
+        wNorm,
+        hNorm,
+      });
+    }
+
+    occupied.push(chosen);
+    const fieldKey = autoFieldKeyFromLabel(label, 'attachment', existingKeys);
+    existingKeys.add(fieldKey);
+
+    planned.push({
+      signerId: input.signerId,
+      fieldType: 'attachment',
+      pageNumber: input.pageNumber,
+      ...chosen,
+      label,
+      required: true,
+      fieldKey,
+    });
+  }
+
+  return planned;
+}

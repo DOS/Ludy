@@ -9,6 +9,7 @@ import {
   sanitizeBranchName,
   sanitizeCommitMessage,
   sanitizeCommitSha,
+  sanitizeGitDetailsUrl,
   sanitizeGithubLogin,
   sanitizeGithubMultilineSnippet,
   sanitizeGithubText,
@@ -21,9 +22,15 @@ export const BITBUCKET_ALLOWED_WEBHOOK_EVENTS = [
   'pullrequest:updated',
   'pullrequest:fulfilled',
   'pullrequest:rejected',
+  'pullrequest:approved',
+  'pullrequest:unapproved',
+  'pullrequest:changes_request_created',
+  'pullrequest:changes_request_removed',
   'issue:created',
   'issue:updated',
   'repo:push',
+  'repo:commit_status_created',
+  'repo:commit_status_updated',
 ] as const;
 
 export type BitbucketAllowedWebhookEvent = (typeof BITBUCKET_ALLOWED_WEBHOOK_EVENTS)[number];
@@ -165,6 +172,34 @@ export interface ParsedBitbucketPrWebhookEvent {
   readonly latestCommitMessage: string | null;
 }
 
+export interface ParsedBitbucketPrReviewWebhookEvent {
+  readonly provider: 'bitbucket';
+  readonly eventType: 'pull_request_review';
+  readonly action: 'submitted' | 'dismissed';
+  readonly externalRepoId: string;
+  readonly repoFullName: string;
+  readonly number: number;
+  readonly reviewState: 'pending' | 'approved' | 'changes_requested' | 'commented';
+  readonly branchName: string | null;
+  readonly externalUrl: string;
+  readonly authorLogin: string | null;
+  readonly submittedAt: string | null;
+}
+
+export interface ParsedBitbucketCommitStatusWebhookEvent {
+  readonly provider: 'bitbucket';
+  readonly eventType: 'check_suite';
+  readonly action: 'completed' | 'requested';
+  readonly externalRepoId: string;
+  readonly repoFullName: string;
+  readonly ciState: 'pending' | 'success' | 'failure' | 'neutral';
+  readonly ciDetailsUrl: string | null;
+  readonly headBranch: string | null;
+  readonly latestCommitSha: string | null;
+  readonly pullRequestNumbers: readonly number[];
+  readonly updatedAt: string | null;
+}
+
 export interface ParsedBitbucketPushWebhookEvent {
   readonly provider: 'bitbucket';
   readonly eventType: 'push';
@@ -181,6 +216,8 @@ export interface ParsedBitbucketPushWebhookEvent {
 export type ParsedBitbucketWebhookEvent =
   | ParsedBitbucketIssueWebhookEvent
   | ParsedBitbucketPrWebhookEvent
+  | ParsedBitbucketPrReviewWebhookEvent
+  | ParsedBitbucketCommitStatusWebhookEvent
   | ParsedBitbucketPushWebhookEvent;
 
 function cleanBitbucketUuid(raw: string | null | undefined, fallback: string): string {
@@ -221,6 +258,59 @@ const zBitbucketPrWebhook = z.object({
           })
           .optional(),
       })
+      .optional(),
+  }),
+});
+
+const zBitbucketPrReviewWebhook = z.object({
+  repository: zBitbucketRepoRef,
+  actor: zBitbucketActorRef.optional(),
+  approval: z
+    .object({
+      date: z.string().max(64).nullable().optional(),
+      user: zBitbucketActorRef.nullable().optional(),
+    })
+    .nullable()
+    .optional(),
+  changes_request: z
+    .object({
+      date: z.string().max(64).nullable().optional(),
+      user: zBitbucketActorRef.nullable().optional(),
+    })
+    .nullable()
+    .optional(),
+  pullrequest: z.object({
+    id: z.number().int().positive(),
+    updated_on: z.string().max(64).nullable().optional(),
+    links: z.object({ html: z.object({ href: z.string().max(500).optional() }).optional() }).optional(),
+    source: z
+      .object({
+        branch: z.object({ name: z.string().max(300).optional() }).optional(),
+      })
+      .optional(),
+  }),
+});
+
+const zBitbucketCommitStatusWebhook = z.object({
+  repository: zBitbucketRepoRef,
+  actor: zBitbucketActorRef.optional(),
+  commit: z
+    .object({
+      hash: z.string().max(64).nullable().optional(),
+    })
+    .nullable()
+    .optional(),
+  commit_status: z.object({
+    state: z.string().max(40),
+    refname: z.string().max(300).nullable().optional(),
+    url: z.string().max(4096).nullable().optional(),
+    created_on: z.string().max(64).nullable().optional(),
+    updated_on: z.string().max(64).nullable().optional(),
+    commit: z
+      .object({
+        hash: z.string().max(64).nullable().optional(),
+      })
+      .nullable()
       .optional(),
   }),
 });
@@ -334,6 +424,88 @@ export function parseBitbucketWebhookPayload(
       updatedAt: pr.updated_on ?? null,
       latestCommitSha: sanitizeCommitSha(pr.source?.commit?.hash),
       latestCommitMessage: sanitizeCommitMessage(pr.source?.commit?.message),
+    };
+  }
+
+  if (
+    eventType === 'pullrequest:approved' ||
+    eventType === 'pullrequest:unapproved' ||
+    eventType === 'pullrequest:changes_request_created' ||
+    eventType === 'pullrequest:changes_request_removed'
+  ) {
+    const parsed = zBitbucketPrReviewWebhook.safeParse(json);
+    if (!parsed.success) return null;
+    const d = parsed.data;
+    const repo = normalizeRepoFullName(d.repository.full_name);
+    if (!repo) return null;
+    const pr = d.pullrequest;
+    const externalUrl = canonicalBitbucketItemUrl(repo, 'pull_request', pr.id, pr.links?.html?.href);
+    if (!externalUrl) return null;
+
+    const action: 'submitted' | 'dismissed' =
+      eventType === 'pullrequest:approved' || eventType === 'pullrequest:changes_request_created'
+        ? 'submitted'
+        : 'dismissed';
+    const reviewState: 'pending' | 'approved' | 'changes_requested' | 'commented' =
+      eventType === 'pullrequest:approved'
+        ? 'approved'
+        : eventType === 'pullrequest:changes_request_created'
+          ? 'changes_requested'
+          : 'pending';
+
+    return {
+      provider: 'bitbucket',
+      eventType: 'pull_request_review',
+      action,
+      externalRepoId: cleanBitbucketUuid(d.repository.uuid, repo),
+      repoFullName: repo,
+      number: pr.id,
+      reviewState,
+      branchName: sanitizeBranchName(pr.source?.branch?.name),
+      externalUrl,
+      authorLogin: sanitizeGithubLogin(
+        d.approval?.user?.nickname ??
+          d.approval?.user?.username ??
+          d.changes_request?.user?.nickname ??
+          d.changes_request?.user?.username ??
+          d.actor?.nickname ??
+          d.actor?.username,
+      ),
+      submittedAt: d.approval?.date ?? d.changes_request?.date ?? pr.updated_on ?? null,
+    };
+  }
+
+  if (eventType === 'repo:commit_status_created' || eventType === 'repo:commit_status_updated') {
+    const parsed = zBitbucketCommitStatusWebhook.safeParse(json);
+    if (!parsed.success) return null;
+    const d = parsed.data;
+    const repo = normalizeRepoFullName(d.repository.full_name);
+    if (!repo) return null;
+    const cs = d.commit_status;
+    const stateUpper = cs.state.trim().toUpperCase();
+    let ciState: 'pending' | 'success' | 'failure' | 'neutral';
+    if (stateUpper === 'SUCCESSFUL') {
+      ciState = 'success';
+    } else if (stateUpper === 'FAILED' || stateUpper === 'STOPPED') {
+      ciState = 'failure';
+    } else if (stateUpper === 'INPROGRESS') {
+      ciState = 'pending';
+    } else {
+      return null;
+    }
+
+    return {
+      provider: 'bitbucket',
+      eventType: 'check_suite',
+      action: ciState === 'pending' ? 'requested' : 'completed',
+      externalRepoId: cleanBitbucketUuid(d.repository.uuid, repo),
+      repoFullName: repo,
+      ciState,
+      ciDetailsUrl: sanitizeGitDetailsUrl(cs.url ?? null, 'bitbucket'),
+      headBranch: sanitizeBranchName(cs.refname),
+      latestCommitSha: sanitizeCommitSha(cs.commit?.hash ?? d.commit?.hash),
+      pullRequestNumbers: [],
+      updatedAt: cs.updated_on ?? cs.created_on ?? null,
     };
   }
 

@@ -15,6 +15,7 @@ import { Decimal } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -239,11 +240,10 @@ export function HrDepartmentCostPanel({
             className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-foreground"
             data-testid="hr-dept-cost-draft-toggle-label"
           >
-            <input
-              type="checkbox"
+            <Checkbox
               checked={includeDraftRuns}
-              onChange={(e) => {
-                setIncludeDraftRuns(e.target.checked);
+              onCheckedChange={(checked) => {
+                setIncludeDraftRuns(Boolean(checked));
                 setExportNotice(null);
               }}
               data-testid="hr-dept-cost-include-drafts"

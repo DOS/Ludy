@@ -297,11 +297,13 @@ describe('HR recruiting UI (#3425)', () => {
     expect(lyHtml).toContain(viMessages.hrRecruiting.ly.run);
     expect(lyHtml).toContain('hr-recruiting-ly-include-notes');
     expect(lyHtml).toContain(viMessages.hrRecruiting.ly.includeNotes);
-    expect(lyHtml).not.toMatch(/checked=""[^>]*data-testid="hr-recruiting-ly-include-notes"|data-testid="hr-recruiting-ly-include-notes"[^>]*checked/);
+    expect(lyHtml).toMatch(/aria-checked="false"[^>]*data-testid="hr-recruiting-ly-include-notes"|data-testid="hr-recruiting-ly-include-notes"[^>]*aria-checked="false"/);
+    expect(lyHtml).not.toMatch(/aria-checked="true"[^>]*data-testid="hr-recruiting-ly-include-notes"|data-testid="hr-recruiting-ly-include-notes"[^>]*aria-checked="true"/);
 
     const lyHtmlEn = wrap(<RecruitingBriefPanel candidateId={CANDIDATE_ID} candidateVersion={NOW_ISO} />, 'en');
     expect(lyHtmlEn).toContain(en.hrRecruiting.ly.includeNotes);
-    expect(lyHtmlEn).not.toMatch(/checked=""[^>]*data-testid="hr-recruiting-ly-include-notes"|data-testid="hr-recruiting-ly-include-notes"[^>]*checked/);
+    expect(lyHtmlEn).toMatch(/aria-checked="false"[^>]*data-testid="hr-recruiting-ly-include-notes"|data-testid="hr-recruiting-ly-include-notes"[^>]*aria-checked="false"/);
+    expect(lyHtmlEn).not.toMatch(/aria-checked="true"[^>]*data-testid="hr-recruiting-ly-include-notes"|data-testid="hr-recruiting-ly-include-notes"[^>]*aria-checked="true"/);
   });
 
   it('paginates >200 candidates deterministically and renders Load more + overflow indicator in VI and EN (#3447)', () => {

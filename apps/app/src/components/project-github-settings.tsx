@@ -465,7 +465,7 @@ export function ProjectGithubSettingsDialog({
           className="min-h-11 max-w-48 font-mono uppercase sm:min-h-9"
           data-testid="github-task-prefix-input"
         />
-        <p id={fieldHintId(prefixInputId)} className="text-[11px] text-muted-foreground">{t('taskPrefixHint')}</p>
+        <p id={fieldHintId(prefixInputId)} className="text-xs text-muted-foreground">{t('taskPrefixHint')}</p>
         <FieldError id={prefixInputId}>{prefixError}</FieldError>
       </div>
       <label className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground">
@@ -721,7 +721,7 @@ export function ProjectGithubSettingsDialog({
                 {providerTab === 'gitlab' && (
                   <form onSubmit={handleConnectGitlab} className="space-y-3" data-testid="gitlab-connect-form">
                     <p className="text-xs text-muted-foreground">{t('gitlabHelpHint')}</p>
-                    <p className="text-[11px] text-muted-foreground">{t('gitlabHostNote')}</p>
+                    <p className="text-xs text-muted-foreground">{t('gitlabHostNote')}</p>
                     <div className="space-y-1.5">
                       <Label htmlFor={gitlabTokenInputId}>{t('gitlabTokenLabel')}</Label>
                       <Input
@@ -859,7 +859,7 @@ export function ProjectGithubSettingsDialog({
                     />
                     <span className="space-y-0.5">
                       <span className="block font-medium">{t('enabledLabel')}</span>
-                      <span className="block text-[11px] text-muted-foreground">{t('enabledHint')}</span>
+                      <span className="block text-xs text-muted-foreground">{t('enabledHint')}</span>
                     </span>
                   </label>
 
@@ -910,7 +910,7 @@ export function ProjectGithubSettingsDialog({
                       />
                       <span className="space-y-0.5">
                         <span className="block font-medium">{t('inboundReopenLabel')}</span>
-                        <span className="block text-[11px] text-muted-foreground">{t('inboundReopenHint')}</span>
+                        <span className="block text-xs text-muted-foreground">{t('inboundReopenHint')}</span>
                       </span>
                     </label>
                   </div>
@@ -934,7 +934,7 @@ export function ProjectGithubSettingsDialog({
                       />
                       <span className="space-y-0.5">
                         <span className="block font-medium">{t('outboundCloseIssueLabel')}</span>
-                        <span className="block text-[11px] text-muted-foreground">{t('outboundCloseIssueHint')}</span>
+                        <span className="block text-xs text-muted-foreground">{t('outboundCloseIssueHint')}</span>
                       </span>
                     </label>
 
@@ -942,7 +942,7 @@ export function ProjectGithubSettingsDialog({
                       <Alert className="border-warning/40 bg-warning/10" data-testid="github-outbound-confirm-box">
                         <AlertDescription className="space-y-2 text-xs text-foreground">
                           <p className="font-medium">{t('outboundConfirmBoxTitle')}</p>
-                          <p className="text-[11px] text-muted-foreground">{t('outboundConfirmBoxBody')}</p>
+                          <p className="text-xs text-muted-foreground">{t('outboundConfirmBoxBody')}</p>
                           <label className="flex min-h-11 cursor-pointer items-start gap-2.5 text-xs text-foreground">
                             <Checkbox
                               checked={outboundConfirmed}
@@ -1038,7 +1038,7 @@ export function ProjectGithubSettingsDialog({
                       <h3 className="text-xs font-semibold text-foreground">
                         {t('reposTitle', { count: repoCount, max: GITHUB_REPOS_PER_PROJECT_MAX })}
                       </h3>
-                      <p className="text-[11px] text-muted-foreground">{t('reposHint', { max: GITHUB_REPOS_PER_PROJECT_MAX })}</p>
+                      <p className="text-xs text-muted-foreground">{t('reposHint', { max: GITHUB_REPOS_PER_PROJECT_MAX })}</p>
                     </div>
                     {binding.provider === 'github_app' && (
                       <Button
@@ -1068,14 +1068,14 @@ export function ProjectGithubSettingsDialog({
                         >
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
-                              <Badge variant="outline" className="h-5 shrink-0 px-1.5 text-[10px]">
+                              <Badge variant="outline" className="h-5 shrink-0 px-1.5 text-xs">
                                 {gitProviderDisplayName(repo.provider)}
                               </Badge>
                               <p className="truncate font-mono font-medium text-foreground" title={repo.repoFullName}>
                                 {repo.repoFullName}
                               </p>
                             </div>
-                            <p className="text-[11px] text-muted-foreground">{repo.defaultBranch}</p>
+                            <p className="text-xs text-muted-foreground">{repo.defaultBranch}</p>
                           </div>
                           <Button
                             type="button"
@@ -1128,7 +1128,7 @@ export function ProjectGithubSettingsDialog({
 
                   {loadRepos.error && <ErrorText>{errorMessage(loadRepos.error)}</ErrorText>}
                   {repoLimitReached && (
-                    <p className="text-[11px] text-muted-foreground">
+                    <p className="text-xs text-muted-foreground">
                       {t('reposLimitReached', { max: GITHUB_REPOS_PER_PROJECT_MAX })}
                     </p>
                   )}
@@ -1212,12 +1212,12 @@ export function ProjectGithubSettingsDialog({
                           <li key={entry.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/70 px-2.5 py-1.5">
                             <div className="min-w-0 flex-1 space-y-0.5">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <Badge variant={syncStatusBadgeVariant(entry.status)} className="h-5 px-1.5 text-[11px]">
+                                <Badge variant={syncStatusBadgeVariant(entry.status)} className="h-5 px-1.5 text-xs">
                                   {t(statusKey)}
                                 </Badge>
-                                <span className="font-mono text-[11px] text-foreground">{entry.eventType}</span>
+                                <span className="font-mono text-xs text-foreground">{entry.eventType}</span>
                                 {entry.repoFullName && (
-                                  <span className="text-[11px] text-muted-foreground">
+                                  <span className="text-xs text-muted-foreground">
                                     {entry.repoFullName}
                                     {entry.externalNumber
                                       ? `${binding.gitProvider === 'gitlab' && entry.eventType.includes('merge_request') ? '!' : '#'}${entry.externalNumber}`
@@ -1226,7 +1226,7 @@ export function ProjectGithubSettingsDialog({
                                 )}
                               </div>
                               {entry.summary && (
-                                <p className="truncate text-[11px] text-muted-foreground">{entry.summary}</p>
+                                <p className="truncate text-xs text-muted-foreground">{entry.summary}</p>
                               )}
                             </div>
                           </li>
