@@ -253,7 +253,7 @@ describe('projects SSR screens & board (#2591)', () => {
     expect(boardHtml).toContain('data-status="done"');
     expect(boardHtml).toContain('Rà soát hóa đơn AI gửi');
     expect(boardHtml).toContain('Nội dung bên ngoài');
-    expect(boardHtml).toContain('Tác tử AI đang xử lý');
+    expect(boardHtml).toContain('Đồng nghiệp AI đang xử lý');
     expect(boardHtml).toContain('Quá hạn');
     expect(boardHtml).toContain('3');
     // Checked-out task locks status switch so only t2 select is enabled and t1 is disabled.

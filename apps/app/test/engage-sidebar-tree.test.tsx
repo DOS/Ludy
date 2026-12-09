@@ -322,7 +322,7 @@ describe('Engage secondary sidebar collapsible tree', () => {
     expect(enHtml).toContain('>New</span>');
     expect(enHtml).toContain('>Pending</span>');
     expect(enHtml).toContain('>Resolved</span>');
-    expect(enHtml).toContain('>Customers</span>');
+    expect(enHtml).toContain('>Contacts</span>');
     expect(enHtml).toContain('>Companies</span>');
     expect(enHtml).toContain('>Schedule</span>');
     expect(enHtml).toContain('>Connected channels</span>');

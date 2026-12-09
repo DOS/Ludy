@@ -355,7 +355,7 @@ describe('the Engage menu: Hội thoại, Liên hệ, Cơ hội, Bài đăng, an
       'Đang chờ',
       'Đã xong',
       'Liên hệ',
-      'Khách hàng',
+      'Người liên hệ',
       'Công ty',
       'Cơ hội',
       'Bài đăng',
