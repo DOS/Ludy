@@ -8,6 +8,7 @@ import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
@@ -71,9 +72,8 @@ export function ExtensionDevices() {
       </ul>
       {revoke.error && <ErrorText>{errorMessage(revoke.error)}</ErrorText>}
       {ended.length > 0 && (
-        <details className="text-sm">
-          <summary className="cursor-pointer text-xs text-subtle-foreground">{t('ended', { count: ended.length })}</summary>
-          <ul className="mt-1 divide-y">
+        <DisclosureCard title={t('ended', { count: ended.length })}>
+          <ul className="divide-y">
             {ended.map((r) => (
               <li key={r.id} className="flex items-center justify-between gap-3 py-2">
                 <span className="truncate text-foreground">
@@ -83,7 +83,7 @@ export function ExtensionDevices() {
               </li>
             ))}
           </ul>
-        </details>
+        </DisclosureCard>
       )}
     </Card>
   );

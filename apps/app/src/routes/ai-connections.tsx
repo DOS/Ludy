@@ -4,7 +4,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import { OrgMcpGrants } from '../components/org-mcp-grants.tsx';
-import { Empty, ListSkeleton, PageHeader } from '../components/ui.tsx';
+import { Empty, ListSkeleton, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { aiConnectionsVisible } from '../lib/agents.ts';
 import { orpc } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
@@ -13,7 +13,7 @@ export function AiConnectionsPage() {
   const t = useTranslations('aiConnectionsPage');
   const org = useQuery(orpc.org.get.queryOptions());
   return (
-    <div>
+    <PageCanvas>
       <PageHeader title={t('title')} subtitle={t('subtitle')} />
       {!aiConnectionsVisible(getConfig().mcpEnabled) ? (
         <Empty title={t('off')} hint={t('offHint')} />
@@ -22,6 +22,6 @@ export function AiConnectionsPage() {
       ) : (
         <OrgMcpGrants key={`org-mcp-grants:${org.data.slug}`} members={org.data.members} viewerRole={org.data.role} />
       )}
-    </div>
+    </PageCanvas>
   );
 }

@@ -3,9 +3,10 @@ import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Card } from '@ludy/ui/components/card';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { StatusLink } from '../components/status-link.tsx';
 import { SupportLink } from '../components/support-link.tsx';
-import { PageHeader } from '../components/ui.tsx';
+import { PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { getConfig } from '../lib/auth.ts';
 import { crmGuide } from '../lib/crm-guide.ts';
@@ -18,7 +19,7 @@ import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 function GuideCards({ steps, level = 2 }: { steps: readonly GuideStep[]; level?: 2 | 3 }) {
   const Heading = level === 2 ? 'h2' : 'h3';
   return (
-    <div className="grid max-w-3xl gap-4">
+    <div className="grid gap-4">
       {steps.map((step) => (
         <Card key={step.id} id={`guide-${step.id}`} className="block scroll-mt-20 p-5">
           <Heading className="text-base font-semibold text-foreground">{step.title}</Heading>
@@ -49,32 +50,36 @@ export function GuidePage() {
   useEffect(() => {
     if (window.location.hash.startsWith('#guide-crm')) setCrmOpen(true);
   }, []);
+  const openCrmAt = (id: string) => {
+    setCrmOpen(true);
+    requestAnimationFrame(() => document.getElementById(`guide-${id}`)?.scrollIntoView({ block: 'start' }));
+  };
   const quick = quickGuide(undefined, locale);
   const crm = hasCrm ? crmGuide(undefined, locale) : [];
 
   return (
-    <>
+    <PageCanvas variant="narrow">
       <Link to="/o/$slug/inbox" params={{ slug }} className="text-sm text-muted-foreground hover:text-foreground">
         {back('back')}
       </Link>
-      <div className="mt-3">
+      <div>
         <PageHeader title={t('title')} subtitle={t('subtitle')} />
       </div>
       {/* Contents (#1422): on a phone the guide is several screens tall; each line jumps to its card. */}
-      <nav aria-label={t('contents')} className="mb-6 max-w-3xl rounded-xl border bg-card p-4 text-sm">
+      <nav aria-label={t('contents')} className="rounded-xl border bg-card p-4 text-sm">
         <p className="font-medium text-foreground">{t('contents')}</p>
         {/* One group per guide: both number their steps from 1. */}
         <div className="mt-2 grid gap-4 sm:grid-cols-2">
           {[
             { title: t('title'), steps: quick, onOpen: undefined },
-            ...(hasCrm ? [{ title: t('crmTitle'), steps: crm, onOpen: () => setCrmOpen(true) }] : []),
+            ...(hasCrm ? [{ title: t('crmTitle'), steps: crm, onOpen: openCrmAt }] : []),
           ].map((guide) => (
             <div key={guide.title}>
               <p className="text-xs text-subtle-foreground">{guide.title}</p>
               <ul className="mt-1 grid gap-1">
                 {guide.steps.map((step) => (
                   <li key={step.id}>
-                    <a href={`#guide-${step.id}`} onClick={guide.onOpen} className="text-link hover:underline">
+                    <a href={`#guide-${step.id}`} onClick={guide.onOpen ? () => guide.onOpen(step.id) : undefined} className="text-link hover:underline">
                       {step.title}
                     </a>
                   </li>
@@ -86,27 +91,29 @@ export function GuidePage() {
       </nav>
       <GuideCards steps={quick} />
       {hasCrm && (
-        <details open={crmOpen} onToggle={(event) => setCrmOpen(event.currentTarget.open)} className="mt-8 max-w-3xl">
-          {/* The heading is the summary: an h2 of the same page, and the one control that opens the guide. */}
-          <summary className="cursor-pointer rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
-            <h2 className="inline text-lg font-semibold tracking-tight text-foreground">{t('crmTitle')}</h2>
-            <span className="mt-1 block text-sm text-muted-foreground">{t('crmSubtitle')}</span>
-          </summary>
-          <div className="mt-4">
+        <section className="space-y-3">
+          <h2 className="text-lg font-semibold tracking-tight text-foreground">{t('crmTitle')}</h2>
+          <DisclosureCard
+            title={t('crmTitle')}
+            summary={t('crmSubtitle')}
+            open={crmOpen}
+            onOpenChange={setCrmOpen}
+            data-testid="guide-crm-disclosure"
+          >
             <GuideCards steps={crm} level={3} />
-          </div>
-        </details>
+          </DisclosureCard>
+        </section>
       )}
       {hasSupport && (
-        <p className="mt-6 text-sm text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           {t('supportHint')} <SupportLink className="text-link hover:underline" />.
         </p>
       )}
       {getConfig().statusPage && (
-        <p className="mt-2 text-sm text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           {t('statusHint')} <StatusLink className="text-link hover:underline" />.
         </p>
       )}
-    </>
+    </PageCanvas>
   );
 }

@@ -53,7 +53,8 @@ describe('tax code lookup switch card (#7280)', () => {
     expect(html).toContain('data-testid="tax-lookup-switch-card"');
     expect(html).toContain('data-testid="tax-lookup-switch"');
     expect(html).toContain('aria-label="Turn on the tax code lookup"');
-    expect(html).toContain('sent to an outside lookup service');
+    expect(html).toContain('outside lookup service');
+    expect(html).toContain(en.settings.taxLookupSwitch.infoLabel);
   });
 
   const tagOf = (html: string): string => {
@@ -77,7 +78,8 @@ describe('tax code lookup switch card (#7280)', () => {
   it('speaks Vietnamese', () => {
     const html = render(true, false, 'vi');
     expect(html).toContain('Bật tra cứu mã số thuế');
-    expect(html).toContain('gửi tới một dịch vụ tra cứu bên ngoài');
+    expect(html).toContain('dịch vụ tra cứu ngoài');
+    expect(html).toContain(viMessages.settings.taxLookupSwitch.infoLabel);
   });
 
   it('has the labels in both languages', () => {
