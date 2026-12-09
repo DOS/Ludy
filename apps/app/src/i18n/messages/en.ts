@@ -26543,7 +26543,7 @@ export const en = {
       MEDIA_ALREADY_RECORDED: 'This meeting already has its recording; the one that arrived first is kept and the later one is refused.',
       MEDIA_JOINED_IN_USE: 'The recording joined from the live pieces was already used for a transcript or a summary, so the complete recording that arrived late cannot replace it and is refused.',
       IMPORT_NOT_CLAIMED: 'This transcript is no longer waiting to be imported (it was imported, or the import was cancelled). Try importing it again from the list of recordings.',
-      IMPORT_ONLY: 'This meeting holds only the recording imported from its meeting platform; no other audio can be added to it.',
+      IMPORT_ONLY: 'This meeting holds only the recording imported from its meeting platform; no other audio or text can be added to it.',
       MEETING_PLATFORM_BUSY: 'A recording from this platform is still being imported. Wait for it to finish or fail, then disconnect.',
       MEETING_PLATFORM_NOT_ACTIVE: 'The connection to this meeting platform is no longer valid. Connect again.',
       MEETING_PLATFORM_NOT_FOUND: 'This meeting platform connection or recording was not found.',
