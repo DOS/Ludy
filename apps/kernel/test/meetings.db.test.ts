@@ -1548,6 +1548,26 @@ suite('meetings module database integration tests (#2576)', () => {
     expect((await createWith('recorder', 'platform_notice', 'Pretend import')).status).toBe(400);
   });
 
+  it('27b. C1: meetings.import.start cleans invisible, bidi, Unicode tag and variation selector characters from recording.title and input.title and falls back when empty (#7694)', async () => {
+    const titleOf = async (meetingId: string) => (await admin(async (c) => (await c.query<{ title: string }>('SELECT title FROM ludy_meetings.meeting WHERE id = $1', [meetingId])).rows[0]))?.title;
+
+    const dirtyRecording = await suggest('recorder', { title: 'H\u1ECDp\u200B\u202E\u{E0041}\u{E0101}\nkh\u00E1ch\th\u00E0ng' });
+    const fromRecording = await startImport('recorder', { recordingId: dirtyRecording, language: 'vi' });
+    expect(await titleOf(fromRecording.meetingId)).toBe('H\u1ECDp kh\u00E1ch h\u00E0ng');
+
+    const invisibleRecording = await suggest('recorder', { title: '\u200B\u202E\u{E0041}\u{E0101}' });
+    const fallbackEn = await startImport('recorder', { recordingId: invisibleRecording, language: 'en' });
+    expect(await titleOf(fallbackEn.meetingId)).toBe('Imported meeting');
+
+    const withInputTitle = await suggest('recorder', { title: 'Ignored' });
+    const fromInput = await startImport('recorder', { recordingId: withInputTitle, language: 'vi', title: 'T\u00EAn\u200B\u202E\u{E0041}\u{E0101}\nm\u1EDBi\tnh\u1EA5t' });
+    expect(await titleOf(fromInput.meetingId)).toBe('T\u00EAn m\u1EDBi nh\u1EA5t');
+
+    const withInvisibleInput = await suggest('recorder', { title: 'Ignored' });
+    const fallbackVi = await startImport('recorder', { recordingId: withInvisibleInput, language: 'vi', title: '\u200B\u202E\u{E0041}\u{E0101}' });
+    expect(await titleOf(fallbackVi.meetingId)).toBe('Cu\u1ED9c h\u1ECDp \u0111\u00E3 nh\u1EADp');
+  });
+
   it('28. C1: a strict org refuses the platform notice as it refuses any unwritten method, and the row stays a suggestion', async () => {
     const recordingId = await suggest('recorder');
     expect((await rpc('meetings/consentPolicy/set', 'owner', { policy: 'strict' })).status).toBe(200);

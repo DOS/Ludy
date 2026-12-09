@@ -14,6 +14,7 @@ import {
   SIGN_BY_SOURCE_MAX,
   SIGN_ENVELOPE_SEARCH_MAX,
   SIGN_SIGNER_DIRECTORY_LIMIT_DEFAULT,
+  parseSignPricingTableComputed,
   vietnamToday,
   zId,
   zSignDrafterRenderPdfInput,
@@ -1848,7 +1849,7 @@ export interface SignIntakeCheckSource {
   title: string;
   mergeVariables: string[];
   roles: Array<{ roleKey: string; roleLabel: string; signerRole: string }>;
-  submittedValues: Array<{ key: string; label: string | null; value: string }>;
+  submittedValues: Array<{ key: string; label: string | null; value: string; isPricingTable?: boolean }>;
 }
 
 function parseJsonStringArray(raw: unknown): string[] {
@@ -1990,13 +1991,25 @@ export const signAiIntakeCheckSource = defineQuery({
         .execute(),
     ]);
 
-    const submittedValues: Array<{ key: string; label: string | null; value: string }> = [];
+    const submittedValues: Array<{ key: string; label: string | null; value: string; isPricingTable?: boolean }> = [];
     for (const pair of parseJsonStringRecord(envelope.pending_merge_values_json)) {
       submittedValues.push({ key: pair.key, label: null, value: pair.value });
     }
     for (const field of fieldRows) {
       const val = field.value_text?.trim() ?? '';
       if (!val) continue;
+      if (field.field_type === 'pricing_table') {
+        const computed = parseSignPricingTableComputed(val);
+        if (computed) {
+          submittedValues.push({
+            key: field.field_key?.trim() || 'pricing_table',
+            label: field.label?.trim() || 'Pricing table',
+            value: computed.summaryText,
+            isPricingTable: true,
+          });
+          continue;
+        }
+      }
       submittedValues.push({
         key: field.field_key?.trim() || field.label?.trim() || field.field_type,
         label: field.label?.trim() || null,

@@ -17,6 +17,8 @@ import {
   SIGN_NUMERIC_VALUE_PATTERN,
   SIGN_SIGNATURE_PNG_MAX_BYTES,
   evaluateSignFieldLogic,
+  parseSignPricingTableComputed,
+  serializeSignPricingTableComputed,
   zSignPublicCommentInput,
   zSignPublicDeclineInput,
   zSignPublicDelegateInput,
@@ -585,6 +587,7 @@ export async function runSignSubmit(
     required: boolean;
     valueText: string | null;
     valueChecked: boolean | null;
+    options?: unknown;
     condition: SignFieldCondition | null;
     formula: SignFieldFormula | null;
     hasAttachment: boolean;
@@ -643,6 +646,7 @@ export async function runSignSubmit(
     dependencyHash: string;
     hiddenFieldIds: string[];
     computedFormulas: Record<string, string>;
+    computedPricingTables?: Record<string, string>;
     formulaDeposit?: {
       targetHash: string;
       amount: string | null;
@@ -678,6 +682,7 @@ export async function runSignSubmit(
 
     let serverEval: ServerEvalPayload | null = null;
     let hiddenSet = new Set<string>();
+    let computedPricingTotals: Record<string, string> = {};
 
     if (submitCtx.hasLogic) {
       const answersById: Record<string, SignFieldAnswerInput> = {};
@@ -702,6 +707,10 @@ export async function runSignSubmit(
         dependencyValues: submitCtx.dependencyValues ?? {},
         Decimal,
       });
+      const firstPricingErr = Object.entries(evalRes.pricingTableErrors)[0];
+      if (firstPricingErr) {
+        return { ok: false, message: firstPricingErr[1] };
+      }
       const firstErr = Object.entries(evalRes.formulaErrors)[0];
       if (firstErr) {
         const [, errCode] = firstErr;
@@ -717,10 +726,19 @@ export async function runSignSubmit(
         return { ok: false, message: 'Formula evaluation failed' };
       }
       hiddenSet = new Set(evalRes.hiddenFieldIds);
+      const serializedPricingTables: Record<string, string> = {};
+      computedPricingTotals = {};
+      for (const [fieldId, computed] of Object.entries(evalRes.computedPricingTables)) {
+        serializedPricingTables[fieldId] = serializeSignPricingTableComputed(computed);
+        computedPricingTotals[fieldId] = computed.grandTotal;
+      }
       serverEval = {
         dependencyHash: submitCtx.dependencyHash,
         hiddenFieldIds: evalRes.hiddenFieldIds,
         computedFormulas: evalRes.computedFormulas,
+        ...(Object.keys(serializedPricingTables).length > 0
+          ? { computedPricingTables: serializedPricingTables }
+          : {}),
       };
     }
 
@@ -732,6 +750,8 @@ export async function runSignSubmit(
           if (!hiddenSet.has(fd.targetField.id)) {
             if (fd.targetField.fieldType === 'formula') {
               rawTargetValue = serverEval?.computedFormulas[fd.targetField.id] ?? null;
+            } else if (fd.targetField.fieldType === 'pricing_table') {
+              rawTargetValue = computedPricingTotals[fd.targetField.id] ?? null;
             } else if (fd.targetField.fieldType === 'number') {
               const submittedText = submittedById.get(fd.targetField.id)?.valueText?.trim();
               rawTargetValue =
@@ -741,7 +761,11 @@ export async function runSignSubmit(
             }
           }
         } else if (fd.targetField.filled && fd.targetField.valueText) {
-          rawTargetValue = fd.targetField.valueText.trim();
+          if (fd.targetField.fieldType === 'pricing_table') {
+            rawTargetValue = parseSignPricingTableComputed(fd.targetField.valueText)?.grandTotal ?? null;
+          } else {
+            rawTargetValue = fd.targetField.valueText.trim();
+          }
         }
       }
 
@@ -778,6 +802,7 @@ export async function runSignSubmit(
         dependencyHash: serverEval?.dependencyHash ?? submitCtx.dependencyHash,
         hiddenFieldIds: serverEval?.hiddenFieldIds ?? [],
         computedFormulas: serverEval?.computedFormulas ?? {},
+        ...(serverEval?.computedPricingTables ? { computedPricingTables: serverEval.computedPricingTables } : {}),
         formulaDeposit: {
           targetHash: fd.targetHash,
           amount: depositAmount,
@@ -790,7 +815,7 @@ export async function runSignSubmit(
       .filter((entry) => {
         if (hiddenSet.has(entry.fieldId)) return false;
         const meta = ctxFieldById.get(entry.fieldId);
-        if (meta?.fieldType === 'formula') return false;
+        if (meta?.fieldType === 'formula' || meta?.fieldType === 'pricing_table') return false;
         return true;
       })
       .map((entry) => {
