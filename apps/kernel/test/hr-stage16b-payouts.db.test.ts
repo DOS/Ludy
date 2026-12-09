@@ -349,9 +349,12 @@ suite('HR Stage 16B contractor payouts, 10%/20% PIT, VietQR & TT133/TT99 ledger 
       }),
     ).rejects.toMatchObject({ code: 'HR_CONTRACTOR_PAYOUT_INVALID_STATE' });
 
-    // Cannot create VietQR before approve
+    // Cannot create VietQR for draft or void payout
     await expect(
       o1.query(o1.admin, 'hr.contractor.vietqr.get', { payoutId: pTenPct.payoutId }, asMfa(o1.admin)),
+    ).rejects.toMatchObject({ code: 'HR_CONTRACTOR_PAYOUT_NOT_APPROVED' });
+    await expect(
+      o1.query(o1.admin, 'hr.contractor.vietqr.get', { payoutId: pToVoid.payoutId }, asMfa(o1.admin)),
     ).rejects.toMatchObject({ code: 'HR_CONTRACTOR_PAYOUT_NOT_APPROVED' });
 
     // Approve payouts with fresh MFA
@@ -430,13 +433,20 @@ suite('HR Stage 16B contractor payouts, 10%/20% PIT, VietQR & TT133/TT99 ledger 
     expect(JSON.stringify(qrAuditRows)).not.toContain('1020304050');
     expect(JSON.stringify(qrAuditRows)).not.toContain('Nguyen Van Hung');
 
-    // Mark pTenPct as paid; cannot void once paid
+    // Mark pTenPct as paid; cannot void once paid, and VietQR remains available for paid payouts
     const paidRes = await o1.exec<HrContractorPayoutWriteResult>(o1.admin, 'hr.contractor.payout.mark_paid', {
       payoutId: pTenPct.payoutId,
       paidOn: '2026-03-26',
       paymentMethod: 'bank',
     });
     expect(paidRes.status).toBe('paid');
+    const paidQr = await o1.query<HrContractorVietQrResult>(
+      o1.admin,
+      'hr.contractor.vietqr.get',
+      { payoutId: pTenPct.payoutId },
+      asMfa(o1.admin),
+    );
+    expect(paidQr).toMatchObject({ payoutId: pTenPct.payoutId, status: 'ready', memo: 'CTV202603' });
     await expect(
       o1.exec(o1.admin, 'hr.contractor.payout.void', { payoutId: pTenPct.payoutId }),
     ).rejects.toMatchObject({ code: 'HR_CONTRACTOR_PAYOUT_INVALID_STATE' });

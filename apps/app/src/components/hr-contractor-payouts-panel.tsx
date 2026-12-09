@@ -149,11 +149,21 @@ export function HrContractorPayoutsPanel({
     enabled: !initialPayoutsOverride && formOpen && Boolean(resolvedContractorId) && previewTargetMonth !== '',
   });
 
-  const previewSourcePayouts = initialPayoutsOverride ?? previewPayoutsQ.data ?? payouts;
-  const previewUsesFilteredList =
+  const canUseUnfilteredTableList =
     !initialPayoutsOverride &&
-    previewPayoutsQ.data === undefined &&
-    (statusFilter !== 'all' || (monthFilter !== '' && monthFilter !== previewTargetMonth));
+    payoutsQ.data !== undefined &&
+    statusFilter === 'all' &&
+    (monthFilter === '' || monthFilter === previewTargetMonth);
+  const previewSourcePayouts =
+    initialPayoutsOverride ??
+    previewPayoutsQ.data ??
+    (canUseUnfilteredTableList ? payouts : null);
+  const previewLoadingUnfiltered =
+    !initialPayoutsOverride &&
+    previewSourcePayouts === null &&
+    Boolean(selectedContractor) &&
+    isPositiveWholeVnd(grossAmount) &&
+    previewTargetMonth !== '';
 
   const refreshPayouts = async () => {
     await queryClient.invalidateQueries({ queryKey: orpc.hr.contractors.key() });
@@ -165,7 +175,12 @@ export function HrContractorPayoutsPanel({
   );
 
   const livePreview = useMemo(() => {
-    if (!selectedContractor || !isPositiveWholeVnd(grossAmount) || !/^\d{4}-\d{2}-\d{2}$/.test(payoutDate)) {
+    if (
+      !selectedContractor ||
+      !isPositiveWholeVnd(grossAmount) ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(payoutDate) ||
+      previewSourcePayouts === null
+    ) {
       return null;
     }
     const targetMonth = payoutDate.slice(0, 7);
@@ -463,6 +478,15 @@ export function HrContractorPayoutsPanel({
               />
             </div>
 
+            {previewLoadingUnfiltered && (
+              <div
+                className="rounded-lg border border-border bg-muted/30 p-3 text-xs text-muted-foreground sm:col-span-2"
+                data-testid="hr-ctv-payout-preview-loading"
+              >
+                {t('payouts.previewLoadingUnfiltered')}
+              </div>
+            )}
+
             {livePreview && (
               <div
                 className="rounded-lg border border-border bg-muted/30 p-3 text-xs sm:col-span-2"
@@ -502,11 +526,6 @@ export function HrContractorPayoutsPanel({
                     {t('payouts.splitWarningHint', {
                       cumulative: f.money(livePreview.monthlyCumulativeGross, 'VND'),
                     })}
-                  </p>
-                )}
-                {previewUsesFilteredList && (
-                  <p className="mt-2 text-muted-foreground" data-testid="hr-ctv-payout-preview-filtered-note">
-                    {t('payouts.previewServerAuthoritativeNote')}
                   </p>
                 )}
               </div>
@@ -780,18 +799,20 @@ export function HrContractorPayoutsPanel({
                       </Button>
                     </>
                   )}
+                  {(p.status === 'approved' || p.status === 'paid') && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className={PHONE_TARGET}
+                      onClick={() => openVietQr(p.id)}
+                      data-testid={`hr-ctv-payout-vietqr-${p.id}`}
+                    >
+                      VietQR
+                    </Button>
+                  )}
                   {p.status === 'approved' && (
                     <>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className={PHONE_TARGET}
-                        onClick={() => openVietQr(p.id)}
-                        data-testid={`hr-ctv-payout-vietqr-${p.id}`}
-                      >
-                        VietQR
-                      </Button>
                       <Button
                         type="button"
                         size="sm"

@@ -157,6 +157,37 @@ const SAMPLE_PAYOUTS: HrContractorPayoutSummary[] = [
     notes: null,
     createdAt: '2026-03-20T09:00:00.000Z',
   },
+  {
+    id: '00000000-0000-7000-8000-000000000303',
+    legalEntityId: ENTITIES[0]!.id,
+    contractorId: SAMPLE_CONTRACTOR.id,
+    contractorName: SAMPLE_CONTRACTOR.displayName,
+    contractorResidencyStatus: 'resident',
+    contractorBankCode: 'VCB',
+    contractorBankAccountMasked: '****',
+    contractorHasBankAccount: true,
+    contractorHasTaxCode: true,
+    contractorErased: false,
+    payoutMonth: '2026-03',
+    payoutDate: '2026-03-22',
+    description: 'Hoan thien bo tai lieu da chi',
+    costFunction: 'admin',
+    grossAmount: '2500000',
+    pitRate: '0.1000',
+    pitAmount: '250000',
+    netAmount: '2250000',
+    exemptionCommitmentId: null,
+    splitPaymentWarning: false,
+    status: 'paid',
+    approvedBy: '00000000-0000-7000-8000-000000000010',
+    approvedAt: '2026-03-22T10:00:00.000Z',
+    paidOn: '2026-03-23',
+    paymentMethod: 'bank',
+    financeProposalId: null,
+    financeProposalStatus: null,
+    notes: null,
+    createdAt: '2026-03-22T09:00:00.000Z',
+  },
 ];
 
 const SAMPLE_VIETQR: HrContractorVietQrResult = {
@@ -299,6 +330,9 @@ describe('HR Stage 16B contractor payouts, VietQR & ledger posting UI (#7407)', 
     expect(populatedVi).toContain('Thiet ke giao dien mobile Q1');
     expect(populatedVi).toContain(formatDate('2026-03-15', 'vi'));
     expect(populatedVi).toContain(`hr-ctv-payout-split-badge-${SAMPLE_PAYOUTS[1]!.id}`);
+    expect(populatedVi).toContain(`hr-ctv-payout-vietqr-${SAMPLE_PAYOUTS[0]!.id}`);
+    expect(populatedVi).toContain(`hr-ctv-payout-vietqr-${SAMPLE_PAYOUTS[2]!.id}`);
+    expect(populatedVi).not.toContain(`hr-ctv-payout-mark-paid-${SAMPLE_PAYOUTS[2]!.id}`);
     expect(populatedVi).toContain('hr-ctv-vietqr-svg');
     expect(populatedVi).toContain('CTV202603');
     expect(populatedVi).toContain('hr-ctv-posting-result');

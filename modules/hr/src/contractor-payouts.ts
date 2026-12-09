@@ -130,11 +130,13 @@ export const contractorPayoutCreate = defineCommand({
     const taxYear = Number(input.payoutDate.slice(0, 4));
 
     // Parent contractor row is already locked FOR UPDATE above via lockContractorErasure + loadContractorForWrite,
-    // which serializes concurrent payout.create calls for the same contractor before summing existing monthly payouts.
+    // which serializes concurrent payout.create calls for this contractor before summing existing monthly payouts
+    // scoped to the contractor's legal entity (TT111/2013 Art. 25).
     const existingMonthlyRows = await ctx.trx
       .selectFrom('ludy_hr.contractor_payout')
       .select(['gross_amount'])
       .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', contractor.legal_entity_id)
       .where('contractor_id', '=', input.contractorId)
       .where('payout_month', '=', payoutMonth)
       .where('status', '!=', 'void')

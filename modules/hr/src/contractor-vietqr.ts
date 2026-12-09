@@ -50,11 +50,11 @@ export const contractorVietQrGet = defineQuery({
 
     await assertLegalEntityAllowed(ctx, payout.legal_entity_id);
 
-    if (payout.status !== 'approved') {
+    if (payout.status !== 'approved' && payout.status !== 'paid') {
       throw new DomainError(
         'HR_CONTRACTOR_PAYOUT_NOT_APPROVED',
         409,
-        'Chỉ khoản chi trả cộng tác viên đã được duyệt mới tạo được mã VietQR',
+        'Chỉ khoản chi trả cộng tác viên đã duyệt hoặc đã chi mới tạo được mã VietQR',
       );
     }
 
