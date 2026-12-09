@@ -623,7 +623,10 @@ function CycleMetricsSection({
       {/* Unconditional semantic tables in the DOM (visually hidden unless expanded) so assistive tech always reaches all metrics. */}
       <div className={showTable ? 'space-y-3 overflow-x-auto' : 'sr-only'} data-testid="cycle-metrics-tables">
         {metrics.burndown.length > 0 && (
-          <Table className="text-left text-xs">
+          <Table
+            className="text-left text-xs"
+            container={{ tabIndex: 0, role: 'region', 'aria-label': t('cycles.metrics.burndownTitle'), className: 'focus-visible:outline-2 focus-visible:outline-ring' }}
+          >
             <TableCaption className="sr-only">{t('cycles.metrics.burndownTitle')}</TableCaption>
             <TableHeader>
               <TableRow className="text-muted-foreground">
@@ -667,7 +670,10 @@ function CycleMetricsSection({
         )}
 
         {metrics.velocity.length > 0 && (
-          <Table className="text-left text-xs">
+          <Table
+            className="text-left text-xs"
+            container={{ tabIndex: 0, role: 'region', 'aria-label': t('cycles.metrics.velocityTitle'), className: 'focus-visible:outline-2 focus-visible:outline-ring' }}
+          >
             <TableCaption className="sr-only">{t('cycles.metrics.velocityTitle')}</TableCaption>
             <TableHeader>
               <TableRow className="text-muted-foreground">

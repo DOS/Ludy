@@ -17,8 +17,10 @@ const CARDS = ['[data-testid="title-suggest"]', '[data-testid="meeting-commitmen
 // Opens the meeting and has Vy answer the three features, one click each, so every result is on screen.
 async function answersOnScreen(page: Page, slug: string, meetingId: string): Promise<void> {
   await page.goto(`/o/${slug}/meetings/${meetingId}`);
+  await page.getByTestId('meeting-detail-tab-transcript').click();
   await page.getByTestId('title-suggest-run').click();
   await expect(page.getByTestId('title-candidate')).toHaveCount(2);
+  await page.getByTestId('meeting-detail-tab-followup').click();
   await page.getByTestId('commitments-run').click();
   await expect(page.getByTestId('commitments-answer')).toBeVisible();
   await page.getByTestId('adherence-typed').fill(AGENDA.join('\n'));
@@ -50,7 +52,9 @@ async function scanAt(page: Page, slug: string, meetingId: string, width: number
     await page.evaluate((value) => localStorage.setItem('ludy-theme', value), theme);
     await answersOnScreen(page, slug, meetingId);
     await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b)/);
-    problems.push(...(await problemsOf(page, `${theme} ${width}px`)));
+    problems.push(...(await problemsOf(page, `${theme} ${width}px`, ['[data-testid="meeting-commitments"]', '[data-testid="meeting-adherence"]'])));
+    await page.getByTestId('meeting-detail-tab-transcript').click();
+    problems.push(...(await problemsOf(page, `${theme} ${width}px`, ['[data-testid="title-suggest"]'])));
   }
   return problems;
 }
@@ -79,6 +83,7 @@ test('names, descriptions, announcements and focus of the Vy results: pick butto
   const run = page.getByTestId('title-suggest-run');
 
   await test.step('title dialog: each "use" button is described by its candidate, and the count is said in the live region (D1, D2)', async () => {
+    await page.getByTestId('meeting-detail-tab-transcript').click();
     const picks = page.getByTestId('title-pick');
     await expect(picks).toHaveCount(2);
     await expect(picks.nth(0)).toHaveAccessibleDescription('Chốt giá cũ cho khách A');
@@ -105,6 +110,7 @@ test('names, descriptions, announcements and focus of the Vy results: pick butto
   });
 
   await test.step('commitments: the count is said, and each time button is named by what it does, contains its time and is not smaller than 24px (C1 to C3)', async () => {
+    await page.getByTestId('meeting-detail-tab-followup').click();
     const card = page.getByTestId('meeting-commitments');
     // Three lines from two speakers (the answer the commitments spec pins).
     await expect(card.getByRole('status')).toContainText('3 dòng của 2 người');

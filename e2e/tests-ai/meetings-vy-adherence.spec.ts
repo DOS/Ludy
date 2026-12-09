@@ -21,6 +21,7 @@ test('Vy checks the typed agenda against the transcript on a click: nothing runs
 
   await test.step('with no agenda line the button is off and nothing runs', async () => {
     await page.goto(`/o/${slug}/meetings/${meetingId}`);
+    await page.getByTestId('meeting-detail-tab-followup').click();
     await expect(page.getByTestId('meeting-adherence')).toBeVisible();
     await expect(check).toBeVisible();
     await expect(check).toBeDisabled();

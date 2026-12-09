@@ -33,7 +33,7 @@ export function MeetingSpeakingStyle({ meetingId }: { meetingId: string }) {
         <CardDescription className="text-xs text-muted-foreground">{t('desc')}</CardDescription>
       </CardHeader>
       <CardContent>
-        <Table>
+        <Table container={{ tabIndex: 0, role: 'region', 'aria-label': t('title'), className: 'focus-visible:outline-2 focus-visible:outline-ring' }}>
           <TableHeader>
             <TableRow className="text-muted-foreground">
               <TableHead scope="col" className="py-1 pr-3 pl-0">

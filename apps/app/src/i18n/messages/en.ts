@@ -10056,7 +10056,7 @@ export const en = {
       withVideo: 'Record video too',
       liveNotes: 'Live notes',
       liveNotesHint: 'Vy takes notes during the meeting. Audio is sent to the server while recording; this may use extra transcription minutes.',
-      hint: 'Audio only by default; recording starts only after you confirm participant notice.',
+      hint: 'Audio only by default; starts after participant notice; recording works with AI off.',
       hintInfo: 'Audio only unless you tick video. Nothing is recorded or uploaded before you confirm the participants were told. Nothing on this screen uses AI, so recording works with AI off.',
       recording: 'Recording',
       paused: 'Paused',

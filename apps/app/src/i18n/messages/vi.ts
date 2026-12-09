@@ -10057,7 +10057,7 @@ export const vi = {
       withVideo: 'Ghi cả video',
       liveNotes: 'Ghi chú trực tiếp',
       liveNotesHint: 'Vy ghi chú ngay trong lúc họp. Âm thanh được gửi lên máy chủ khi đang ghi; có thể tốn thêm phút phiên âm.',
-      hint: 'Mặc định chỉ ghi âm; chỉ bắt đầu sau khi bạn xác nhận đã thông báo.',
+      hint: 'Mặc định chỉ ghi âm; chỉ bắt đầu sau khi bạn xác nhận thông báo. Vẫn chạy khi tắt AI.',
       hintInfo: 'Chỉ ghi âm nếu bạn không chọn video. Không có gì được ghi hoặc tải lên trước khi bạn xác nhận đã thông báo cho người tham dự. Màn hình này không dùng AI, nên ghi âm vẫn chạy khi AI tắt.',
       recording: 'Đang ghi',
       paused: 'Đang tạm dừng',

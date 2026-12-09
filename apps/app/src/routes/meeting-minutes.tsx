@@ -113,7 +113,10 @@ export function MinutesSheet({ model, company, title, place, template }: { model
             {m.actions.length === 0 ? (
               <p>{t('minutes.noActions')}</p>
             ) : (
-              <Table className="border-collapse border border-foreground">
+              <Table
+                className="border-collapse border border-foreground"
+                container={{ tabIndex: 0, role: 'region', 'aria-label': t('minutes.actions'), className: 'focus-visible:outline-2 focus-visible:outline-ring' }}
+              >
                 <TableHeader>
                   <TableRow className="border-b-0 hover:bg-transparent">
                     <TableHead scope="col" className="h-auto w-10 border border-foreground px-2 py-1 text-center font-bold sm:w-12">{t('minutes.colNo')}</TableHead>

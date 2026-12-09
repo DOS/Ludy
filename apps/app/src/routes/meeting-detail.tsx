@@ -358,7 +358,7 @@ export function MeetingDetailPage() {
       <ScreenTitle name={meeting.title} />
       <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as MeetingDetailTab)} className="gap-0">
         <EntityHeaderBar
-          className="-mx-4 mb-6 md:-mx-8"
+          className="static z-auto mb-6 rounded-xl border border-border px-4 md:px-6"
           back={
             <Link to="/o/$slug/meetings" params={{ slug }} className={`inline-flex items-center gap-1 text-sm text-link underline ${PHONE_TARGET}`}>
               <span aria-hidden="true">&larr;</span> {t('detail.back')}
@@ -374,17 +374,17 @@ export function MeetingDetailPage() {
             </div>
           }
           tabs={
-            <TabsList variant="line" className="h-auto max-w-full flex-wrap justify-start" aria-label={t('detail.tabs.label')}>
-              <TabsTrigger value="summary" data-testid="meeting-detail-tab-summary">
+            <TabsList variant="line" className="h-auto w-full max-w-full flex-wrap justify-start" aria-label={t('detail.tabs.label')}>
+              <TabsTrigger value="summary" data-testid="meeting-detail-tab-summary" className="max-sm:whitespace-normal">
                 {t('detail.tabs.summary')}
               </TabsTrigger>
-              <TabsTrigger value="transcript" data-testid="meeting-detail-tab-transcript">
+              <TabsTrigger value="transcript" data-testid="meeting-detail-tab-transcript" className="max-sm:whitespace-normal">
                 {t('detail.tabs.transcript')}
               </TabsTrigger>
-              <TabsTrigger value="followup" data-testid="meeting-detail-tab-followup">
+              <TabsTrigger value="followup" data-testid="meeting-detail-tab-followup" className="max-sm:whitespace-normal">
                 {t('detail.tabs.followup')}
               </TabsTrigger>
-              <TabsTrigger value="settings" data-testid="meeting-detail-tab-settings">
+              <TabsTrigger value="settings" data-testid="meeting-detail-tab-settings" className="max-sm:whitespace-normal">
                 {t('detail.tabs.settings')}
               </TabsTrigger>
             </TabsList>

@@ -84,7 +84,10 @@ export function MeetingLoad({ slug }: { slug: string }) {
               {t('noMembers')}
             </p>
           ) : (
-            <Table data-testid="load-members">
+            <Table
+              data-testid="load-members"
+              container={{ tabIndex: 0, role: 'region', 'aria-label': t('week'), className: 'focus-visible:outline-2 focus-visible:outline-ring' }}
+            >
               <TableHeader>
                 <TableRow className="text-muted-foreground">
                   <TableHead scope="col" className="py-1 pr-3 pl-0">
