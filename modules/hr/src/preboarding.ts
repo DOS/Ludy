@@ -11,6 +11,7 @@ import { sql } from 'kysely';
 import {
   HR_PREBOARDING_PAGE_PATH,
   HR_RELATIONS,
+  tableWrite,
   zHrPreboardingInviteApprove,
   zHrPreboardingInviteCreate,
   zHrPreboardingInviteList,
@@ -27,7 +28,6 @@ import {
   defineCommand,
   defineQuery,
   hasFreshMfa,
-  tableWrite,
   type CommandContext,
   type QueryContext,
 } from '@ludy/kernel-runtime';

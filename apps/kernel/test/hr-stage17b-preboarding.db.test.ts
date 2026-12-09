@@ -16,7 +16,7 @@ import type { ExtractClient } from '@ludy/extract-contract';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
   HrCandidateWritten,
-  HrEmployeeDetail,
+  HrEmployee,
   HrOpeningWritten,
   HrPreboardingInviteActionResult,
   HrPreboardingInviteApproveResult,
@@ -433,13 +433,13 @@ suite('HR Stage 17B public pre-boarding portal (#7795)', () => {
       createdEmployee: true,
     });
 
-    const emp = await o.query<HrEmployeeDetail>(
+    const emp = await o.query<HrEmployee>(
       o.admin,
       'hr.payroll.employee.get',
       { employeeId: approved.employeeId },
       asMfa(o.admin),
     );
-    expect(emp.nationalId).toBe('079092000001');
+    expect(emp.identityNumber).toBe('079092000001');
     expect(emp.taxCode).toBe('8234567123');
     expect(emp.insuranceNumber).toBe('7909200001');
     expect(emp.accountNumber).toBe('0011001234567');

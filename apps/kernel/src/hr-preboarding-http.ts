@@ -21,11 +21,11 @@ import {
   DomainError,
   SUBJECT_WRAP_INFO,
   SubjectVault,
+  type CredentialBroker,
   type Runtime,
 } from '@ludy/kernel-runtime';
 import { bankByCode } from '@ludy/l10n-vn';
 import { ACCOUNT_PLACE, IDENTITY_PLACE, INSURANCE_PLACE, TAX_CODE_PLACE } from '@ludy/mod-hr';
-import type { CredentialBroker } from './credentials.ts';
 import { decodeBase64Strict, getRuntimeExtractClient, matchesMimeMagic } from './hr-id-ocr.ts';
 
 export const PREBOARDING_VIEWS_PER_MINUTE = 30;
