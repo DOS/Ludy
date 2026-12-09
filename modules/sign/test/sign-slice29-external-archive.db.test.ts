@@ -317,7 +317,7 @@ suite('eSign Slice 29 archive externally signed paper PDFs on PostgreSQL 17 (#78
     // Contract Vault FTS finds the indexed paper PDF
     const vaultSearch = await runtime.query<SignVaultSearchResult>(
       'sign.vault.search',
-      { query: 'VAN PHONG 120000000' },
+      { question: 'VAN PHONG 120000000' },
       { actor: asUser(ownerA), orgId: orgA },
     );
     expect(vaultSearch.items.some((item) => item.envelopeId === archived.envelopeId)).toBe(true);
@@ -377,10 +377,10 @@ suite('eSign Slice 29 archive externally signed paper PDFs on PostgreSQL 17 (#78
     // Cross-tenant isolation: Org B cannot read Org A's archived envelope or Vault FTS hit
     await expect(
       runtime.query('sign.envelope.get', { envelopeId: archived.envelopeId }, { actor: asUser(ownerB), orgId: orgB }),
-    ).rejects.toThrow(/NOT_FOUND|404/i);
+    ).rejects.toMatchObject({ code: 'SIGN_ENVELOPE_NOT_FOUND' });
     const vaultOrgB = await runtime.query<SignVaultSearchResult>(
       'sign.vault.search',
-      { query: 'VAN PHONG 120000000' },
+      { question: 'VAN PHONG 120000000' },
       { actor: asUser(ownerB), orgId: orgB },
     );
     expect(vaultOrgB.items.some((item) => item.envelopeId === archived.envelopeId)).toBe(false);
