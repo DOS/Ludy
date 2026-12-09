@@ -31,6 +31,7 @@ import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtim
 import { isSignAiStoppedOnTrx } from './ai.ts';
 import { listEnvelopeApprovalStepsWithNames, signApprovalQueries } from './approval.ts';
 import { signBrandingQueries } from './branding.ts';
+import { signClauseSnippetQueries } from './clause-snippets.ts';
 import { computeRecipientInitials, signFolderQueries } from './folders.ts';
 import { signReminderQueries } from './reminders.ts';
 import { signSignalQueries } from './signals.ts';
@@ -2337,6 +2338,7 @@ export const signQueries = [
   ...signApprovalQueries,
   ...signBrandingQueries,
   ...signFolderQueries,
+  ...signClauseSnippetQueries,
   ...signReminderQueries,
   ...signPartyBriefQueries,
 ];

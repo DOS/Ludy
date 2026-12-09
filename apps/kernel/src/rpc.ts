@@ -10318,6 +10318,12 @@ export function createRpcHandler(
         rename: os.sign.folder.rename.handler(signCommand('sign.folder.rename')),
         delete: os.sign.folder.delete.handler(signCommand('sign.folder.delete')),
       },
+      clause_snippet: {
+        list: os.sign.clause_snippet.list.handler(signQuery('sign.clause_snippet.list')),
+        upsert: os.sign.clause_snippet.upsert.handler(signCommand('sign.clause_snippet.upsert')),
+        delete: os.sign.clause_snippet.delete.handler(signCommand('sign.clause_snippet.delete')),
+        seed_defaults: os.sign.clause_snippet.seed_defaults.handler(signCommand('sign.clause_snippet.seed_defaults')),
+      },
       reminderSettings: {
         get: os.sign.reminderSettings.get.handler(({ context }) =>
           inSign(context, (orgId, actor) => runtime.query('sign.reminder_settings.get', {}, { actor, orgId })),

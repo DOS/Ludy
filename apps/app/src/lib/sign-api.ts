@@ -46,6 +46,12 @@ import {
   type SignEnvelopeFolderSetResult,
   type SignEnvelopeRecipientSummary,
   type SignEnvelopeStarSetResult,
+  type SignClauseSnippetCategory,
+  type SignClauseSnippetDeleteResult,
+  type SignClauseSnippetListInput,
+  type SignClauseSnippetListResult,
+  type SignClauseSnippetRecord,
+  type SignClauseSnippetSeedDefaultsResult,
   type SignFolderColor,
   type SignFolderCreateResult,
   type SignFolderDeleteResult,
@@ -267,6 +273,9 @@ export type {
   SignEnvelopeDuplicateResult,
   SignSignerDirectoryItem,
   SignSignerDirectoryResult,
+  SignClauseSnippetCategory,
+  SignClauseSnippetListResult,
+  SignClauseSnippetRecord,
   SignFolderColor,
   SignFolderListResult,
   SignFolderSuggestResult,
@@ -1684,6 +1693,20 @@ export const signApi = {
     client.sign.ai.folder_suggest({ ...input, language: input.language ?? 'vi' }),
   getRenewalBrief: (input: { language?: 'vi' | 'en' } = {}): Promise<SignRenewalBriefResult> =>
     client.sign.obligation.renewal_brief({ language: input.language ?? 'vi' }),
+  listClauseSnippets: (input: SignClauseSnippetListInput = {}): Promise<SignClauseSnippetListResult> =>
+    client.sign.clause_snippet.list(input),
+  upsertClauseSnippet: (input: {
+    snippetId?: string;
+    title: string;
+    category: SignClauseSnippetCategory;
+    body: string;
+    templateKinds?: SignStarterTemplateKind[];
+  }): Promise<SignClauseSnippetRecord> =>
+    client.sign.clause_snippet.upsert({ ...input, idempotencyKey: crypto.randomUUID() }),
+  deleteClauseSnippet: (snippetId: string): Promise<SignClauseSnippetDeleteResult> =>
+    client.sign.clause_snippet.delete({ snippetId, idempotencyKey: crypto.randomUUID() }),
+  seedDefaultClauseSnippets: (): Promise<SignClauseSnippetSeedDefaultsResult> =>
+    client.sign.clause_snippet.seed_defaults({ idempotencyKey: crypto.randomUUID() }),
 };
 
 export const signBulkKeys = {

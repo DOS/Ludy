@@ -421,6 +421,7 @@ export const EXPORT_TABLES = {
     omit: [],
   },
   'sign.folder': { from: 'ludy_sign.folder', omit: [] },
+  'sign.clause_snippet': { from: 'ludy_sign.clause_snippet', omit: [] },
   'sign.envelope_folder': {
     from: '(SELECT ef.* FROM ludy_sign.envelope_folder ef WHERE ludy_sign.is_exportable_envelope_id(ef.org_id, ef.envelope_id))',
     omit: [],
