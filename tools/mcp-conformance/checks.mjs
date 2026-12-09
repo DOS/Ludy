@@ -14,11 +14,13 @@
 //   tools.hints-match-tier           a proposal tool (R2 and R3) is neither read only nor destructive
 //   proposals.no-execution           a proposal tool answers a pending proposal, never the effect
 //   pairing.code                     the pairing-code path: a code is traded once for an lpt_ token that opens /mcp, every other case is one generic 400, the token is refused on /api
+//   member.*                         a member-bound grant (V11): refused while the org's switch is off, read only, own grants only, ended by a revoke and by the switch
 //   wake.*                           a sample receiver verifies the signature and refuses a stale timestamp and a repeated event id
 import { randomBytes, randomUUID } from 'node:crypto';
 import { CookieJar, pkce, readJwt, request, verifyEs256 } from './http.mjs';
 import { sampleOf } from './sample-args.mjs';
 import { VECTORS, createReceiver, sendSamples, verifyWake, signWake } from './wake.mjs';
+import { totpCode } from './totp.mjs';
 
 const PROTOCOL_VERSION = '2025-11-25';
 const REDIRECT_URI = 'http://127.0.0.1:8976/callback';
@@ -39,6 +41,13 @@ const CHECK_NAMES = [
   'tools.hints-match-tier',
   'proposals.no-execution',
   'pairing.code',
+  'member.switch-off-refuses',
+  'member.consent',
+  'member.tools',
+  'member.write-refused',
+  'member.grants-own',
+  'member.revoke-ends',
+  'member.switch-off-ends',
   'wake.vectors',
   'wake.valid-accepted',
   'wake.window-accepted',
@@ -278,21 +287,28 @@ export async function runConformance(options) {
   });
 
   // The consent page needs a signed-in owner or admin: the caller's token, or a throwaway account made with --sign-up.
+  /** A throwaway account on the instance (--sign-up only). @returns {Promise<{ email: string, access_token: string }>} */
+  async function signUpAccount() {
+    const email = `mcp-conformance-${Date.now()}-${randomBytes(3).toString('hex')}@example.com`;
+    const signup = await request(`${base}/auth/v1/signup`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password: randomBytes(18).toString('base64url') }) });
+    const session = /** @type {any} */ (signup.json);
+    if (signup.status >= 300 || typeof session?.access_token !== 'string') throw fail(`--sign-up: the sign-up answered ${signup.status} (a throwaway instance with auto-confirmed sign-up is needed)`);
+    return { email, access_token: session.access_token };
+  }
+
   /** @type {Promise<string | null> | null} */
   let consent = null;
   const consentToken = () => (consent ??= makeConsentToken());
   async function makeConsentToken() {
     if (options.token) return options.token;
     if (!options.signUp) return null;
-    const email = `mcp-conformance-${Date.now()}-${randomBytes(3).toString('hex')}@example.com`;
-    const signup = await request(`${base}/auth/v1/signup`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password: randomBytes(18).toString('base64url') }) });
-    const session = /** @type {any} */ (signup.json);
-    if (signup.status >= 300 || typeof session?.access_token !== 'string') throw fail(`--sign-up: the sign-up answered ${signup.status} (a throwaway instance with auto-confirmed sign-up is needed)`);
+    const session = await signUpAccount();
     const made = await request(`${base}/api/rpc/org/create`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${session.access_token}` },
       body: JSON.stringify({ json: { name: 'MCP conformance', idempotencyKey: randomUUID() } }),
     });
+    if (made.status < 300 && typeof (/** @type {any} */ (made.json))?.json?.orgId === 'string') state.orgId = /** @type {any} */ (made.json).json.orgId;
     if (made.status >= 300) throw fail(`--sign-up: creating the throwaway org answered ${made.status} ${made.text.slice(0, 160)}`);
     const slug = /** @type {any} */ (made.json)?.json?.slug;
     if (typeof slug === 'string') state.orgSlug = slug;
@@ -316,6 +332,7 @@ export async function runConformance(options) {
     if (details.status !== 200 || !Array.isArray(detailsDoc?.orgs) || detailsDoc.orgs.length === 0) throw fail(`the consent page details answered ${details.status} ${details.text.slice(0, 160)}: the account must be an owner or admin of an org`);
     const org = options.org ? detailsDoc.orgs.find((/** @type {any} */ o) => o.orgId === options.org || o.slug === options.org) : detailsDoc.orgs[0];
     if (org && typeof org.slug === 'string') state.orgSlug ??= org.slug;
+    if (org && typeof org.orgId === 'string') state.orgId ??= org.orgId;
     if (!org) throw fail(`--org ${options.org} is not among the orgs this account may connect (${detailsDoc.orgs.map((/** @type {any} */ o) => o.slug).join(', ')}); nothing was approved`);
     const consent = await request(`${base}/oauth/interaction/${uid}/consent`, {
       method: 'POST',
@@ -500,6 +517,199 @@ export async function runConformance(options) {
     const onApi = await request(`${base}/api/rpc/mcp/grant/list`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${paired.access_token}`, ...(state.orgSlug ? { 'x-ludy-org': state.orgSlug } : {}) }, body: '{}' });
     if (onApi.status !== 401) throw fail(`the pairing token on /api answered ${onApi.status}, it must be refused 401 (it is for /mcp only)`);
     return `${source} gave an lpt_ token (${READ_SCOPE}, ${doc.result.tools.length} tools); a used, a malformed and an unknown code were each the same 400; the token is refused on /api. The grant is named "${label}" in Settings: disconnect it`;
+  });
+
+  // --- the member-bound grant (V11, #7641) ---------------------------------------------------------------------------------------------------
+  // A member connects their own AI app. Everything here is made on a throwaway instance (--sign-up): a second account is invited as a member of the
+  // first one's org, and the org's switch for member grants is turned on and off. Never on an instance with real data.
+  /** @param {string} path @param {string} token @param {string | null} slug @param {Record<string, unknown>} json */
+  const rpcCall = (path, token, slug, json) =>
+    request(`${base}/api/rpc/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, ...(slug ? { 'x-ludy-org': slug } : {}) }, body: JSON.stringify({ json }) });
+
+  /** @type {Promise<{ ownerToken: string, memberToken: string, slug: string, orgId: string }> | null} */
+  let memberSetup = null;
+  const memberContext = () => (memberSetup ??= makeMemberContext());
+  async function makeMemberContext() {
+    if (!options.signUp) throw skip('the member checks make their own accounts and org, invite a second account and turn the org\'s switch for member grants on and off, so they run on a throwaway instance only: pass --sign-up');
+    // Their own throwaway owner and org, never the account of MCP_CONFORMANCE_TOKEN: nothing of a real org is switched.
+    const owner = await signUpAccount();
+    const made = await rpcCall('org/create', owner.access_token, null, { name: 'MCP conformance members', idempotencyKey: randomUUID() });
+    const org = /** @type {any} */ (made.json)?.json;
+    if (made.status >= 300 || typeof org?.slug !== 'string' || typeof org?.orgId !== 'string') throw fail(`--sign-up: creating the org for the member checks answered ${made.status} ${made.text.slice(0, 160)}`);
+    const member = await signUpAccount();
+    let ownerToken = owner.access_token;
+    let invited = await rpcCall('org/invite', ownerToken, org.slug, { email: member.email, role: 'member' });
+    if (invited.status === 403) {
+      // Inviting is R3 (a second factor within 5 minutes): enrol a TOTP factor on the throwaway owner, as the Security tab does, and ask again.
+      ownerToken = await secondFactor(ownerToken);
+      invited = await rpcCall('org/invite', ownerToken, org.slug, { email: member.email, role: 'member' });
+    }
+    const inviteToken = String(/** @type {any} */ (invited.json)?.json?.acceptPath ?? '').split('#')[1];
+    if (invited.status !== 200 || !inviteToken) throw fail(`inviting the second throwaway account answered ${invited.status} ${invited.text.slice(0, 160)}`);
+    const accepted = await rpcCall('invites/accept', member.access_token, null, { token: inviteToken });
+    if (accepted.status !== 200) throw fail(`the second throwaway account could not accept its invite (${accepted.status} ${accepted.text.slice(0, 160)})`);
+    return { ownerToken, memberToken: member.access_token, slug: org.slug, orgId: org.orgId };
+  }
+
+  /** A TOTP factor enrolled and verified on a throwaway account (Supabase Auth's /factors routes): the account's new, aal2 access token. @param {string} token */
+  async function secondFactor(token) {
+    const auth = { 'content-type': 'application/json', authorization: `Bearer ${token}` };
+    const enrolled = await request(`${base}/auth/v1/factors`, { method: 'POST', headers: auth, body: JSON.stringify({ factor_type: 'totp', friendly_name: 'conformance', issuer: 'Ludy conformance' }) });
+    const factor = /** @type {any} */ (enrolled.json);
+    if (enrolled.status >= 300 || typeof factor?.id !== 'string' || typeof factor?.totp?.secret !== 'string') throw fail(`enrolling a second factor on the throwaway owner answered ${enrolled.status} ${enrolled.text.slice(0, 120)}: inviting a member is R3 and needs one (or run the instance with AUTH_STEP_UP=off)`);
+    const challenge = await request(`${base}/auth/v1/factors/${factor.id}/challenge`, { method: 'POST', headers: auth, body: '{}' });
+    const challengeId = /** @type {any} */ (challenge.json)?.id;
+    if (challenge.status >= 300 || typeof challengeId !== 'string') throw fail(`the second-factor challenge answered ${challenge.status} ${challenge.text.slice(0, 120)}`);
+    const verified = await request(`${base}/auth/v1/factors/${factor.id}/verify`, { method: 'POST', headers: auth, body: JSON.stringify({ challenge_id: challengeId, code: totpCode(factor.totp.secret) }) });
+    const session = /** @type {any} */ (verified.json);
+    if (verified.status >= 300 || typeof session?.access_token !== 'string') throw fail(`verifying the second factor answered ${verified.status} ${verified.text.slice(0, 120)}`);
+    return session.access_token;
+  }
+
+  /**
+   * One OAuth connection of an account to the throwaway org, for the given kind of grant. Resolves the access token, or what refused it.
+   * @param {string} token @param {string} orgId @param {'company' | 'member'} kind @param {string[]} [writes]
+   * @returns {Promise<{ ok: true, offered: boolean, accessToken: string } | { ok: false, offered: boolean, status: number, text: string }>}
+   */
+  async function connect(token, orgId, kind, writes = []) {
+    const clientId = await registerClient();
+    const { verifier, challenge } = pkce();
+    const stateValue = randomUUID();
+    const jar = new CookieJar();
+    const first = await authorize(authorizeParams(clientId, challenge, stateValue), jar);
+    if (first.kind !== 'interaction') throw fail(`the authorization request did not lead to the consent page (${first.kind === 'error' ? first.error : first.kind})`);
+    const uid = new URL(first.url).pathname.split('/').filter(Boolean).at(-1);
+    const bearer = { authorization: `Bearer ${token}` };
+    const details = await request(`${base}/oauth/interaction/${uid}/details`, { headers: bearer, jar });
+    const detailsDoc = /** @type {any} */ (details.json);
+    if (details.status !== 200 || !Array.isArray(detailsDoc?.orgs)) throw fail(`the consent page details answered ${details.status} ${details.text.slice(0, 160)}`);
+    const offered = detailsDoc.orgs.some((/** @type {any} */ o) => o.orgId === orgId);
+    const consented = await request(`${base}/oauth/interaction/${uid}/consent`, {
+      method: 'POST',
+      headers: { ...bearer, 'content-type': 'application/json' },
+      jar,
+      body: JSON.stringify({ decision: 'approve', orgId, kind, writes }),
+    });
+    const doc = /** @type {any} */ (consented.json);
+    if (consented.status !== 200 || typeof doc?.redirectTo !== 'string') return { ok: false, offered, status: consented.status, text: consented.text.slice(0, 160) };
+    const resumeUrl = new URL(doc.redirectTo, base);
+    if (resumeUrl.origin !== new URL(base).origin) throw fail(`the consent answered redirectTo ${resumeUrl.origin}, another origin than the instance; the tool does not follow it`);
+    const resumed = await followResume(resumeUrl.toString(), jar);
+    const exchange = await request(state.as.token_endpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+      body: new URLSearchParams({ grant_type: 'authorization_code', code: resumed.code, redirect_uri: REDIRECT_URI, client_id: clientId, code_verifier: verifier, resource }).toString(),
+    });
+    const tokens = /** @type {any} */ (exchange.json);
+    if (exchange.status !== 200 || typeof tokens?.access_token !== 'string') throw fail(`the token endpoint answered ${exchange.status} ${exchange.text.slice(0, 160)}`);
+    return { ok: true, offered, accessToken: tokens.access_token };
+  }
+
+  /** One call to /mcp with a token. @param {string} token @param {string} method @param {Record<string, unknown>} [params] */
+  async function mcpAs(token, method, params = {}) {
+    const res = await request(resource, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${token}`, 'mcp-protocol-version': PROTOCOL_VERSION },
+      body: JSON.stringify({ jsonrpc: '2.0', id: randomUUID(), method, params }),
+    });
+    /** @type {any} */
+    let body = null;
+    try {
+      body = parseMcpBody(res.text, res.headers.get('content-type') ?? '');
+    } catch {
+      // not JSON-RPC: the caller reads the status
+    }
+    return { status: res.status, text: res.text, headers: res.headers, body };
+  }
+  /** The tools a token is offered. @param {string} token */
+  async function toolsOf(token) {
+    await mcpAs(token, 'initialize', { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'ludy-mcp-conformance', version: '1' } });
+    const listed = await mcpAs(token, 'tools/list');
+    const tools = listed.body?.result?.tools;
+    if (listed.status !== 200 || !Array.isArray(tools)) throw fail(`tools/list answered ${listed.status} ${listed.text.slice(0, 120)}`);
+    return /** @type {any[]} */ (tools);
+  }
+  /** The refusal of a call that must be refused: 401, and a body that names no reason (revoked, expired, switch). @param {string} what @param {Awaited<ReturnType<typeof mcpAs>>} after */
+  function assertGenericRefusal(what, after) {
+    if (after.status !== 401) throw fail(`${what} answered ${after.status}, the very next call must be refused 401`);
+    if (/revok|expir|switch|disabled|thu hồi/i.test(after.text)) throw fail(`${what} was refused with a body that names the reason (${after.text.slice(0, 120)}): every refusal must be the same generic answer`);
+  }
+
+  await check('member.switch-off-refuses', ['metadata.authorization-server'], async () => {
+    const ctx = await memberContext();
+    const got = await connect(ctx.memberToken, ctx.orgId, 'member');
+    if (got.ok) throw fail('a member (not an owner or admin) was given a member-bound grant while the org\'s switch for member grants was off (its default)');
+    if (got.offered) throw fail('the consent page offered the org to a member while the org\'s switch for member grants was off');
+    if (got.status !== 403) throw fail(`a member's consent for themself answered ${got.status} while the switch was off, it must be 403`);
+    return 'the consent page does not offer the org to a member, and a consent sent anyway is refused 403';
+  });
+
+  await check('member.consent', ['member.switch-off-refuses'], async () => {
+    const ctx = await memberContext();
+    const on = await rpcCall('mcp/memberGrants/set', ctx.ownerToken, ctx.slug, { enabled: true });
+    if (on.status !== 200) throw fail(`the owner could not turn on member grants (${on.status} ${on.text.slice(0, 120)})`);
+    const got = await connect(ctx.memberToken, ctx.orgId, 'member');
+    if (!got.ok) throw fail(`a member's consent for themself answered ${got.status} ${got.text} although the org turned member grants on`);
+    const tools = await toolsOf(got.accessToken);
+    state.memberToken = got.accessToken;
+    state.memberTools = tools;
+    return `a member connected their own app while the switch is on: ${tools.length} tools listed`;
+  });
+
+  await check('member.tools', ['member.consent', 'mcp.tools'], async () => {
+    const company = new Set(state.tools.map((/** @type {any} */ t) => t.name));
+    const extra = state.memberTools.filter((/** @type {any} */ t) => !company.has(t.name)).map((/** @type {any} */ t) => t.name);
+    if (extra.length > 0) throw fail(`a member-bound grant is offered tools the company grant is not (${extra.slice(0, 5).join(', ')})`);
+    const writes = state.memberTools.filter((/** @type {any} */ t) => t.annotations?.readOnlyHint !== true).map((/** @type {any} */ t) => t.name);
+    if (writes.length > 0) throw fail(`a member-bound grant is offered tools that are not read only (${writes.slice(0, 5).join(', ')}): it never carries a write or a proposal`);
+    if (state.memberTools.length === 0) throw fail('a member-bound grant is offered no tool at all');
+    return `${state.memberTools.length} tools, all read only and all among the company grant's ${company.size}`;
+  });
+
+  await check('member.write-refused', ['member.consent'], async () => {
+    const ctx = await memberContext();
+    if (!scopesOf().includes(WRITE_SCOPE)) throw skip(`the instance offers no write scope (${WRITE_SCOPE}), so there is nothing to refuse`);
+    const got = await connect(ctx.memberToken, ctx.orgId, 'member', [WRITE_SCOPE]);
+    if (got.ok) throw fail('a member-bound grant was given a write scope: a write scope belongs to a company grant only');
+    if (got.status < 400 || got.status >= 500) throw fail(`a member's consent with a write scope answered ${got.status}, it must be a 4xx refusal`);
+    return `a member's consent with ${WRITE_SCOPE} is refused (${got.status})`;
+  });
+
+  await check('member.grants-own', ['member.consent'], async () => {
+    const ctx = await memberContext();
+    const mine = await rpcCall('mcp/grant/list', ctx.memberToken, ctx.slug, {});
+    const rows = /** @type {any[]} */ ((/** @type {any} */ (mine.json))?.json);
+    if (mine.status !== 200 || !Array.isArray(rows)) throw fail(`a member's list of connections answered ${mine.status} ${mine.text.slice(0, 120)}`);
+    const live = rows.filter((r) => r.revokedAt === null);
+    if (live.length === 0) throw fail('a member\'s list of connections does not show the connection they just made');
+    const foreign = live.filter((r) => r.mine !== true || r.kind !== 'member');
+    if (foreign.length > 0) throw fail(`a member's list of connections shows ${foreign.length} that are not their own member-bound grants (another person's, or the company's)`);
+    const owners = await rpcCall('mcp/grant/list', ctx.ownerToken, ctx.slug, {});
+    const ownerRows = /** @type {any[]} */ ((/** @type {any} */ (owners.json))?.json ?? []);
+    if (!ownerRows.some((r) => r.revokedAt === null && r.mine === false && r.kind === 'member')) throw fail('the owner\'s list of connections does not show the member\'s grant, so the member\'s own list could not be told from the whole org\'s');
+    state.memberGrantId = String(live[0].id);
+    return `a member sees only their own ${live.length} connection${live.length === 1 ? '' : 's'}; the owner sees the whole org's`;
+  });
+
+  await check('member.revoke-ends', ['member.grants-own'], async () => {
+    const ctx = await memberContext();
+    const revoked = await rpcCall('mcp/grant/revoke', ctx.memberToken, ctx.slug, { grantId: state.memberGrantId });
+    if (revoked.status !== 200) throw fail(`a member could not revoke their own connection (${revoked.status} ${revoked.text.slice(0, 120)})`);
+    assertGenericRefusal('the token of a revoked member grant', await mcpAs(state.memberToken, 'tools/list'));
+    return 'the very next call after a member revoked their connection is refused 401 with a generic body';
+  });
+
+  await check('member.switch-off-ends', ['member.revoke-ends'], async () => {
+    const ctx = await memberContext();
+    const got = await connect(ctx.memberToken, ctx.orgId, 'member');
+    if (!got.ok) throw fail(`a second member connection answered ${got.status} ${got.text} while the switch is on`);
+    await toolsOf(got.accessToken);
+    const off = await rpcCall('mcp/memberGrants/set', ctx.ownerToken, ctx.slug, { enabled: false });
+    if (off.status !== 200) throw fail(`the owner could not turn member grants off (${off.status} ${off.text.slice(0, 120)})`);
+    assertGenericRefusal('the token of a member grant after the org turned the switch off', await mcpAs(got.accessToken, 'tools/list'));
+    const again = await connect(ctx.memberToken, ctx.orgId, 'member');
+    if (again.ok) throw fail('a member could connect again after the org turned member grants off');
+    return 'the very next call after the owner turned the switch off is refused 401 with a generic body, and the member cannot connect again';
   });
 
   // --- the wake-up webhook ---------------------------------------------------------------------------------------------------------------

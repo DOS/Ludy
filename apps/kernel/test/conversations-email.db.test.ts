@@ -634,7 +634,7 @@ suite('customer email in the Inbox on PostgreSQL (#2439)', () => {
     expect((await rows<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.conversation_message WHERE org_id = $1', [o.orgId]))[0]?.n).toBe('1');
     // The retention purge deletes an old email thread by its last message.
     await exec(o, o.owner, 'kernel.conversation.retention_set', { retentionMonths: 6 });
-    await admin((c) => c.query("UPDATE ludy_kernel.conversation SET last_message_at = now() - interval '8 months' WHERE org_id = $1", [o.orgId]));
+    await admin((c) => c.query("UPDATE ludy_kernel.conversation SET status = 'resolved', resolved_at = now() - interval '8 months', last_message_at = now() - interval '8 months' WHERE org_id = $1", [o.orgId]));
     const purged = await sys<{ threads: number }>(o, 'kernel.conversation.purge_expired', { limit: 100 });
     expect(purged.threads).toBe(1);
     expect(await threads(o)).toEqual([]);
@@ -946,7 +946,7 @@ suite('customer email in the Inbox on PostgreSQL (#2439)', () => {
       const p = await org();
       await deliver(p.address, raw({ to: p.address, messageId: '<img6@mau.test>', files: [{ name: 'b.png', bytes: PNG, type: 'image/png' }] }));
       expect(await attachmentRows(p)).toHaveLength(1);
-      await rows("UPDATE ludy_kernel.conversation SET last_message_at = now() - interval '30 months', opened_at = now() - interval '30 months' WHERE org_id = $1", [p.orgId]);
+      await rows("UPDATE ludy_kernel.conversation SET status = 'resolved', resolved_at = now() - interval '30 months', last_message_at = now() - interval '30 months', opened_at = now() - interval '30 months' WHERE org_id = $1", [p.orgId]);
       await sys(p, 'kernel.conversation.purge_expired', { limit: 100 });
       expect(await attachmentRows(p)).toEqual([]);
     });

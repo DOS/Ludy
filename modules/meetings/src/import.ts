@@ -17,7 +17,7 @@ import { DomainError, defineCommand, newStagingKey, type CommandContext } from '
 import { sql } from 'kysely';
 import { createMeetingRow } from './meeting-core.ts';
 import { lockMeetingMedia } from './media-record.ts';
-import { meetingImportTranscriptFile } from './transcript-file.ts';
+import { meetingImportTranscriptFile, meetingTranscriptAttachFile } from './transcript-file.ts';
 import { ROLES, openMeeting, replaceDraft } from './transcript.ts';
 
 // Whether this deployment can take the audio out of a platform's video file (C2a, #3306): crove-media is configured (MEDIA_URL). Set once at start by the kernel; off, a recording that has only a video file is refused at
@@ -285,4 +285,4 @@ export const meetingImportTakeTranscript = defineCommand({
   },
 });
 
-export const importCommands = [meetingImportStart, meetingImportDiscardEmpty, meetingImportTakeTranscript, meetingImportTranscriptFile];
+export const importCommands = [meetingImportStart, meetingImportDiscardEmpty, meetingImportTakeTranscript, meetingImportTranscriptFile, meetingTranscriptAttachFile];

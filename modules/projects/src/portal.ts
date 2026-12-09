@@ -1488,10 +1488,11 @@ export const projectPortalUpdateSaveDraft = defineCommand({
       // A draft whose meeting went holds the mark in both its title and its body (#7196); the person who saves it again owns the text from then on (publish still refuses a mark left in either field), so it no longer goes with a meeting.
       // Both fields, not either: a person who types the mark into one field of a draft whose meeting is still there keeps the meeting's text in the other, and that draft must keep going with its meeting.
       const wasCleared = existing.title === PORTAL_UPDATE_CLEARED_MARK && existing.body_md === PORTAL_UPDATE_CLEARED_MARK;
-      // A draft whose meeting is gone or unreadable to the person saving, and whose text they have changed, is theirs from then on, as a cleared one is: it is unlinked, so publish (which refuses a draft whose meeting is not there) can go
-      // ahead after a rewrite (#7286). This is the draft a save that raced the meeting's delete left with its text, and one made from a private meeting its editor cannot read. A save that leaves the text as it was changes nothing.
-      const rewritten = existing.title !== title || existing.body_md !== bodyMd;
-      const unlink = wasCleared || (rewritten && existing.source_meeting_id !== null && !(await sourceMeetingThere(ctx, existing.source_meeting_id)));
+      // A draft made from a meeting keeps its link when it is saved again (#7593, the Meetings PO standing in for the Projects PO, option B): a rewrite never unlinks, because "the meeting is not there for the person saving"
+      // is also what an attendees-only meeting the editor cannot read answers, and a draft unlinked for that reason would stay with its text when the recorder deletes the meeting (the clear finds drafts by their link). Only a
+      // cleared draft (the mark in both title and body) is the saver's own from then on, as before. The cost is the publish refusal below: a writer who cannot read the meeting cannot publish its draft; the recorder can, or the
+      // writer starts a fresh one.
+      const unlink = wasCleared;
       saved = await ctx.trx
         .updateTable('ludy_projects.portal_update')
         .set({
@@ -1651,7 +1652,7 @@ export const projectPortalUpdatePublish = defineCommand({
     // refused too, as the meeting's own answer does not tell a deleted meeting from a private one. A published update is returned as it is below, so this runs for a draft only.
     if (existing.status === 'draft' && existing.source_meeting_id !== null) {
       if (!(await sourceMeetingThere(ctx, existing.source_meeting_id))) {
-        throw new DomainError('PORTAL_UPDATE_SOURCE_GONE', 409, 'Cuộc họp nguồn của bản nháp này không còn hoặc bạn không đọc được; hãy viết lại nội dung trước khi xuất bản');
+        throw new DomainError('PORTAL_UPDATE_SOURCE_GONE', 409, 'Cuộc họp nguồn của bản nháp này không còn hoặc bạn không đọc được; hãy nhờ người ghi cuộc họp xuất bản, hoặc xóa bản nháp rồi soạn bản mới từ cuộc họp');
       }
     }
     // A draft is published only in the version the person looked at (#7195, #7242): a teammate's edit made after the list was opened changes `updated_at`, and the publish is refused until the person has seen the new text.

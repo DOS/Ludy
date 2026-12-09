@@ -5,9 +5,13 @@
 //   meetings.next.status    the recorder of a meeting with published minutes: the days worth proposing, the default time and length, the agenda (the still-open published items) and the title the block would carry.
 //   meetings.next.confirm   the recorder's click: re-reads the minutes under the meeting lock, allows only a day an item of the minutes carries, and adds the block. A repeat adds nothing.
 //
+// WHEN NO ITEM GAVE A DAY (#7679) the card offers up to NEXT_MEETING_FREE_DAYS_MAX free days from the recorder's OWN calendar (their working hours, public holidays skipped, their busy time), each marked as a suggestion
+// by the app. It is the same pure free-slot function the booking pages use (calendar.ts `freeSlots`); no model, no other member's calendar, nothing written before the click.
+//
 // THE DAY COMES FROM `whenDate` ONLY: the date the meeting's own parser read from an item's words and the recorder saw and published. A meeting word in a title or in the "when" words only chooses WHICH of the
 // items with such a day is about a meeting; it never makes a day. No model is used, so the card works with AI off, and nothing is written before the click.
 import { z } from 'zod';
+import { freeSlots, zonedDate, zonedInstant, type Interval, type WorkingHours } from './calendar.ts';
 import { foldVietnameseText, foldedTextHasWord } from './hr-self-coworker.ts';
 import { zMeetingRef } from './meetings.ts';
 import { zId } from './schemas.ts';
@@ -20,6 +24,9 @@ export const NEXT_MEETING_LENGTH_MIN = 15;
 export const NEXT_MEETING_LENGTH_MAX = 240;
 export const NEXT_MEETING_STEP = 5;
 export const NEXT_MEETING_TIME_ZONE = 'Asia/Ho_Chi_Minh';
+// Free days from the recorder's own calendar (#7679): at most this many are offered, looked for from tomorrow up to this many days ahead (Vietnam days).
+export const NEXT_MEETING_FREE_DAYS_MAX = 3;
+export const NEXT_MEETING_FREE_DAYS_AHEAD = 14;
 // The title when the meeting is not readable by the whole organization: the meeting's own title stays out of a calendar block (the block is the member's own, but its title is a row of the org's tenant table).
 export const NEXT_MEETING_TITLE_FIXED = { vi: 'Họp tiếp', en: 'Next meeting' } as const;
 const TITLE_PREFIX = { vi: 'Họp tiếp: ', en: 'Next meeting: ' } as const;
@@ -92,6 +99,54 @@ export function nextMeetingCandidates(items: readonly NextMeetingItem[], today: 
     .map(([day, itemTitle]) => ({ day, itemTitle }));
 }
 
+export interface NextMeetingFreeDay {
+  // A Vietnam calendar day and the start (minutes after midnight in Vietnam, a multiple of 5) of the free slot nearest the preferred start.
+  day: string;
+  startMinute: number;
+}
+
+/** The range of instants a free day is looked for in: from the start of tomorrow (Vietnam) for NEXT_MEETING_FREE_DAYS_AHEAD days. The caller reads the recorder's busy time over it. */
+export function nextMeetingFreeRange(now: number): { from: number; to: number } {
+  const tomorrow = new Date(Date.parse(`${zonedDate(NEXT_MEETING_TIME_ZONE, now)}T00:00:00Z`) + DAY_MS).toISOString().slice(0, 10);
+  const from = zonedInstant(NEXT_MEETING_TIME_ZONE, tomorrow, 0);
+  return { from, to: from + NEXT_MEETING_FREE_DAYS_AHEAD * DAY_MS };
+}
+
+/**
+ * The days a recorder is free for a meeting of `lengthMinutes`, from their own working hours and busy time: the free slots of `freeSlots` (the booking pages' function, public holidays skipped, no buffers, no notice
+ * rule), one per Vietnam day, the slot whose start is nearest `preferredStartMinute` (the earlier one on a tie), earliest day first, at most `max` days. A slot that does not start on the 5-minute step the confirm
+ * command takes is not offered. Pure: the caller reads the hours and the busy time (the recorder's own, nobody else's).
+ */
+export function nextMeetingFreeDays(
+  input: { hours: WorkingHours; busy: readonly Interval[]; now: number; lengthMinutes: number; preferredStartMinute: number },
+  max: number = NEXT_MEETING_FREE_DAYS_MAX,
+): NextMeetingFreeDay[] {
+  const { from, to } = nextMeetingFreeRange(input.now);
+  const slots = freeSlots({
+    hours: input.hours,
+    busy: input.busy,
+    skipVietnamHolidays: true,
+    rules: { durationMin: input.lengthMinutes, bufferBeforeMin: 0, bufferAfterMin: 0, minNoticeMin: 0, horizonDays: NEXT_MEETING_FREE_DAYS_AHEAD + 2, dailyLimit: null, stepMin: NEXT_MEETING_STEP },
+    from,
+    to,
+    now: input.now,
+  });
+  const best = new Map<string, { startMinute: number; distance: number }>();
+  for (const slot of slots) {
+    if (slot.start < from || slot.start >= to) continue;
+    const day = zonedDate(NEXT_MEETING_TIME_ZONE, slot.start);
+    const startMinute = (slot.start - zonedInstant(NEXT_MEETING_TIME_ZONE, day, 0)) / 60_000;
+    if (!Number.isInteger(startMinute) || startMinute % NEXT_MEETING_STEP !== 0 || startMinute > 24 * 60 - NEXT_MEETING_STEP) continue;
+    const distance = Math.abs(startMinute - input.preferredStartMinute);
+    const held = best.get(day);
+    if (held === undefined || distance < held.distance) best.set(day, { startMinute, distance });
+  }
+  return [...best.entries()]
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .slice(0, Math.max(0, max))
+    .map(([day, v]) => ({ day, startMinute: v.startMinute }));
+}
+
 const roundTo = (value: number, step: number): number => Math.round(value / step) * step;
 
 /** The start (minutes after midnight in Vietnam, to 5 minutes) and the length (minutes, to 30, between 30 and 120, 60 when unknown) the card offers: this meeting's own. */
@@ -121,8 +176,10 @@ export function nextMeetingTitle(meeting: { visibility: string; language: string
 
 export const zNextMeetingStatus = z.strictObject({
   meetingId: zId,
-  // Empty when the caller is not the recorder, the minutes are not published, or no item of them names a meeting on a day in the window: the card is absent then.
+  // Empty when the caller is not the recorder, the minutes are not published, or no item of them names a meeting on a day in the window (the card then shows `suggestions`, or is absent when there are none).
   candidates: z.array(z.strictObject({ day: z.string().regex(DAY_RE), itemTitle: z.string(), added: z.boolean() })).max(NEXT_MEETING_CANDIDATES_MAX),
+  // Only when `candidates` is empty (#7679): free days from the recorder's own calendar, each with the start of its free slot. Suggestions, not agreements: the app says so.
+  suggestions: z.array(z.strictObject({ day: z.string().regex(DAY_RE), startMinute: z.number().int().min(0).max(24 * 60 - NEXT_MEETING_STEP), added: z.boolean() })).max(NEXT_MEETING_FREE_DAYS_MAX),
   startMinute: z.number().int().min(0).max(24 * 60 - NEXT_MEETING_STEP),
   lengthMinutes: z.number().int().min(NEXT_MEETING_LENGTH_MIN).max(NEXT_MEETING_LENGTH_MAX),
   // What the block would be called, and the still-open published items of this meeting, for an invite the recorder sends themselves (nothing of it is stored or sent by Ludy).

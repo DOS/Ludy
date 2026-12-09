@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import {
+  QUOTE_CHECK_CUT_MAX,
   QUOTE_CHECK_DECISIONS_MAX,
   QUOTE_CHECK_ITEMS_MAX,
   QUOTE_CHECK_LINE_CHARS_MAX,
@@ -76,8 +77,9 @@ async function loadQuoteForCheck(
 }
 
 type DealMeetingsResult =
-  | { reason: 'no_meetings' | 'no_minutes'; meetings: []; language: 'vi' }
-  | { reason: null; meetings: QuoteCheckMeeting[]; language: 'vi' | 'en' };
+  | { reason: 'no_meetings' | 'no_minutes'; meetings: []; language: 'vi'; cut?: undefined }
+  // `cut`: the decisions and items the caps left out (#7623), set only when above zero.
+  | { reason: null; meetings: QuoteCheckMeeting[]; language: 'vi' | 'en'; cut?: number };
 
 async function loadDealPublishedMeetings(ctx: Pick<QueryContext, 'trx' | 'orgId'>, dealId: string): Promise<DealMeetingsResult> {
   const today = vnDay(new Date());
@@ -163,25 +165,34 @@ async function loadDealPublishedMeetings(ctx: Pick<QueryContext, 'trx' | 'orgId'
 
   const meetings: QuoteCheckMeeting[] = [];
   let language: 'vi' | 'en' = 'vi';
+  // The decisions and items the caps below leave out, counted so the screen can say that "no discrepancy" does not cover them (#7623).
+  let cut = 0;
 
   for (const row of linked) {
     const res = results.find((r) => r.meeting_id === row.id);
     const rawDecisions = res && Array.isArray(res.decisions) ? (res.decisions as unknown[]) : [];
     const decisions: QuoteCheckMeeting['decisions'] = [];
     for (let i = 0; i < rawDecisions.length; i += 1) {
-      if (decisions.length >= QUOTE_CHECK_DECISIONS_MAX) break;
       const raw = rawDecisions[i];
       if (typeof raw !== 'string') continue;
       const text = clip(raw, QUOTE_CHECK_LINE_CHARS_MAX);
-      if (text !== '') decisions.push({ index: i + 1, text });
+      if (text === '') continue;
+      if (decisions.length >= QUOTE_CHECK_DECISIONS_MAX) {
+        cut += 1;
+        continue;
+      }
+      decisions.push({ index: i + 1, text });
     }
 
     const meetingItems: QuoteCheckMeeting['items'] = [];
     for (const item of items) {
       if (item.meeting_id !== row.id) continue;
-      if (meetingItems.length >= QUOTE_CHECK_ITEMS_MAX) break;
       const title = clip(item.title, QUOTE_CHECK_LINE_CHARS_MAX);
       if (title === '') continue;
+      if (meetingItems.length >= QUOTE_CHECK_ITEMS_MAX) {
+        cut += 1;
+        continue;
+      }
       meetingItems.push({
         id: item.id,
         title,
@@ -207,7 +218,7 @@ async function loadDealPublishedMeetings(ctx: Pick<QueryContext, 'trx' | 'orgId'
     return { reason: 'no_minutes', meetings: [], language: 'vi' };
   }
 
-  return { reason: null, meetings, language };
+  return { reason: null, meetings, language, ...(cut > 0 ? { cut: Math.min(cut, QUOTE_CHECK_CUT_MAX) } : {}) };
 }
 
 function estimateTokens(quote: Quote, meetings: readonly QuoteCheckMeeting[]): { inputTokens: number; outputTokens: number } {
@@ -355,6 +366,7 @@ export const quoteCheckFacts = defineQuery({
         })),
       },
       meetings: loadedMeetings.meetings,
+      ...(loadedMeetings.cut !== undefined ? { cut: loadedMeetings.cut } : {}),
     });
   },
 });

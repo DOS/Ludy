@@ -206,6 +206,78 @@ suite("Vy's brief before a meeting (#3543)", () => {
     });
     return doc;
   }
+  // A credit note from a supplier (#7560): a purchase document of a negative total, posted as Dr 331 / Cr 6422 of its amount (journal lines are never negative), so it lowers the supplier's 331 balance.
+  async function creditNote(partyId: string, invoiceNumber: string, invoiceDate: string, amount: string): Promise<string> {
+    const doc = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+           VALUES ($1, $2, $3, 'K26T', $4, $5::date, 'VND', -($6::numeric), 0, -($6::numeric), 'purchase', $7)`,
+          [orgId, doc, partyId, invoiceNumber, invoiceDate, amount, entityId],
+        );
+        const entry = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, $3::date, $4, 'finance.purchase_document', $5, $6)`,
+          [orgId, entry, invoiceDate, `Credit note ${invoiceNumber}`, doc, entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES ($1, $2, 1, '331', $3::numeric, 0, $5, $4), ($1, $2, 2, '6422', 0, $3::numeric, NULL, $4)`,
+          [orgId, entry, amount, entityId, partyId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+    return doc;
+  }
+  // A purchase document that asks for nothing (a total of zero), with no entry in the books.
+  async function zeroBill(partyId: string, invoiceNumber: string, invoiceDate: string): Promise<string> {
+    const doc = randomUUID();
+    await unguarded((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+         VALUES ($1, $2, $3, 'K26T', $4, $5::date, 'VND', 0, 0, 0, 'purchase', $6)`,
+        [orgId, doc, partyId, invoiceNumber, invoiceDate, entityId],
+      ),
+    );
+    return doc;
+  }
+  // 501 suppliers owed 2.000.000 each in one journal entry of the current entity (a single statement, not 501 helper calls): the aging reads the 500 largest balances, so a supplier owed less is beyond its page (#7559, #7560).
+  // `tag` names them, so a second call in another entity does not pick the first one's parties up.
+  async function bulkSuppliers(tag: string): Promise<void> {
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        const entry = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, '2026-10-01', 'Nhiều nhà cung cấp', 'finance.journal_voucher', $3, $4)`,
+          [orgId, entry, randomUUID(), entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_kernel.party (org_id, id, name, kind) SELECT $1::uuid, gen_random_uuid(), $2::text || ' ' || g, 'organization' FROM generate_series(1, 501) g`,
+          [orgId, tag],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           SELECT $1::uuid, $2::uuid, 1, '6422', 1002000000::numeric, 0::numeric, NULL::uuid, $3::uuid
+           UNION ALL
+           SELECT $1::uuid, $2::uuid, (1 + row_number() OVER (ORDER BY p.id))::int, '331', 0::numeric, 2000000::numeric, p.id, $3::uuid FROM ludy_kernel.party p WHERE p.org_id = $1::uuid AND p.name LIKE $4::text`,
+          [orgId, entry, entityId, `${tag} %`],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+  }
   async function saleInvoice(
     partyId: string,
     invoiceNumber: string,
@@ -286,17 +358,20 @@ suite("Vy's brief before a meeting (#3543)", () => {
     partyId: string,
     entryDate: string,
     amount: string,
-    opts: { account?: '1111' | '1121'; fx?: { documentId: string; foreignAmount: string } } = {},
+    opts: { account?: '1111' | '1121'; fx?: { documentId: string; foreignAmount: string; paidVnd?: string } } = {},
   ): Promise<string> {
     const entry = randomUUID();
     const voucher = randomUUID();
     const fx = opts.fx;
+    // The dong actually paid: the book value of what was settled (`amount`) unless the settlement was at another rate than the book one (`fx.paidVnd`), when the difference is a loss (Dr 635) or a gain (Cr 515) (#7560).
+    const paid = fx?.paidVnd ?? amount;
+    const diff = BigInt(paid) - BigInt(amount);
     if (fx) {
       await unguarded((c) =>
         c.query(
           `INSERT INTO ludy_finance.cash_voucher (org_id, id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, fx_settlements)
            VALUES ($1, $2, 'bank_debit', 1 + (SELECT count(*) FROM ludy_finance.cash_voucher WHERE org_id = $1), $3::date, '1121', $4, 'Tra tien nha cung cap bang ngoai te', $5::numeric, $6::jsonb)`,
-          [orgId, voucher, entryDate, partyId, amount, JSON.stringify([{ documentId: fx.documentId, currency: 'USD', foreignAmount: fx.foreignAmount, bookRate: '25000', settlementRate: '25000', bookVnd: amount, paidVnd: amount, fxDiffAccount: '515', fxDiffVnd: '0' }])],
+          [orgId, voucher, entryDate, partyId, paid, JSON.stringify([{ documentId: fx.documentId, currency: 'USD', foreignAmount: fx.foreignAmount, bookRate: '25000', settlementRate: (BigInt(paid) / BigInt(fx.foreignAmount)).toString(), bookVnd: amount, paidVnd: paid, fxDiffAccount: diff > 0n ? '635' : '515', fxDiffVnd: (diff < 0n ? -diff : diff).toString() }])],
         ),
       );
     }
@@ -310,9 +385,17 @@ suite("Vy's brief before a meeting (#3543)", () => {
         );
         await c.query(
           `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
-           VALUES ($1, $2, 1, '331', $3::numeric, 0, $5, $4), ($1, $2, 2, $6, 0, $3::numeric, NULL, $4)`,
-          [orgId, entry, amount, entityId, partyId, opts.account ?? '1121'],
+           VALUES ($1, $2, 1, '331', $3::numeric, 0, $5, $4), ($1, $2, 2, $6, 0, $7::numeric, NULL, $4)`,
+          [orgId, entry, amount, entityId, partyId, opts.account ?? '1121', paid],
         );
+        // A settlement at another rate than the book one: the difference is a loss (the dong paid is more than the book value) or a gain (it is less).
+        if (diff !== 0n) {
+          await c.query(
+            `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+             VALUES ($1, $2, 3, $5, $3::numeric, $4::numeric, NULL, $6)`,
+            [orgId, entry, diff > 0n ? diff.toString() : '0', diff < 0n ? (-diff).toString() : '0', diff > 0n ? '635' : '515', entityId],
+          );
+        }
         await c.query('COMMIT');
       } catch (err) {
         await c.query('ROLLBACK');
@@ -769,6 +852,38 @@ suite("Vy's brief before a meeting (#3543)", () => {
     ]);
     expect(vyOut.dropped).toBe(1);
     expect(logged.join('\n')).not.toMatch(/37\.000\.000|18\.000\.000|Phú Thịnh/);
+    // Nothing of the supplier is stored (#7560): the run keeps counts only, and no figure, bill number or name of the supplier is in any stored row of the brief.
+    const stored = await resultRows();
+    expect(Object.keys(JSON.parse(stored.at(-1)?.body ?? '{}')).sort()).toEqual(['dropped', 'facts', 'sentences', 'v']);
+    expect(JSON.stringify(stored)).not.toMatch(/37\.000\.000|18\.000\.000|1\.000,5|HD-FX|HD-0|Phú Thịnh/);
+  });
+
+  it('nets a credit note through the 331 balance and leaves it out of the bill list, and shows a bill of zero as paid (#7560)', async () => {
+    const sup = await party('NCC Giảm Giá');
+    await purchaseBill(sup, 'CN-01', '2026-10-01', '10000000');
+    await creditNote(sup, 'CN-02', '2026-10-20', '4000000');
+    await zeroBill(sup, 'CN-00', '2026-10-25');
+    const supMeeting = await meeting('rec', 'Họp NCC giảm giá', -15, ['lan'], null);
+    await linkParty(supMeeting, sup);
+    const supplier = (await facts('lan', { meetingId: supMeeting })).supplier;
+    // 10.000.000 billed and a credit note of 4.000.000: the books owe 6.000.000, laid over the one bill, which shows as open (a credit note is no bill of its own, and is not netted as a line of the list).
+    expect(supplier).toMatchObject({ payableCount: 1, payableTotals: [{ currency: 'VND', amount: '6000000' }], oldestPayableDate: '2026-10-01' });
+    expect(supplier?.recentBills.map((b) => [b.number, b.total, b.paid])).toEqual([['CN-00', '0', true], ['CN-01', '10000000', false]]);
+  });
+
+  it('fails closed to supplier: null when Finance is switched off for the org (MODULE_OFF), and reads it again when it is back on (#7560)', async () => {
+    const sup = await party('NCC Tắt Tài Chính');
+    await purchaseBill(sup, 'OFF-01', '2026-10-01', '3000000');
+    const supMeeting = await meeting('rec', 'Họp NCC tắt tài chính', -15, ['lan'], null);
+    await linkParty(supMeeting, sup);
+    expect((await facts('lan', { meetingId: supMeeting })).supplier).toMatchObject({ payableCount: 1 });
+    await execMfa('owner', 'kernel.org.set_app', { module: 'finance', enabled: false });
+    try {
+      expect((await facts('lan', { meetingId: supMeeting })).supplier).toBeNull();
+    } finally {
+      await execMfa('owner', 'kernel.org.set_app', { module: 'finance', enabled: true });
+    }
+    expect((await facts('lan', { meetingId: supMeeting })).supplier).toMatchObject({ payableCount: 1 });
   });
 
   it('reads what is unpaid from the 331 ledger, whatever paid it: a cash voucher, a bank voucher and a reversed one (#7559)', async () => {
@@ -842,6 +957,55 @@ suite("Vy's brief before a meeting (#3543)", () => {
     await reverseSupplierPayment(restSettlement, sup, '15000000', '2026-10-26');
     expect(await read()).toMatchObject({ payableCount: 1, payableTotals: [{ currency: 'USD', amount: '600' }] });
     expect(partSettlement).not.toBe(restSettlement);
+  });
+
+  it('excludes future-dated and future-posted bills from recentBills so they match payableCount (#7664)', async () => {
+    const supOnlyFuture = await party('NCC Hóa Đơn Tương Lai');
+    await purchaseBill(supOnlyFuture, 'FUT-ONLY', '2099-01-15', '3000000');
+    const futureOnlyMeeting = await meeting('rec', 'Họp NCC tương lai', -15, ['lan'], null);
+    await linkParty(futureOnlyMeeting, supOnlyFuture);
+    expect((await facts('lan', { meetingId: futureOnlyMeeting })).supplier).toBeNull();
+
+    const supMixed = await party('NCC Hỗn Hợp Ngày');
+    await purchaseBill(supMixed, 'POSTED-01', '2026-10-01', '4000000');
+    await purchaseBill(supMixed, 'FUT-DATE', '2099-01-15', '9000000');
+    // A bill with a past invoice_date whose journal_entry is posted in the future is also not in the books as of today.
+    const lateDoc = randomUUID();
+    const lateEntry = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+           VALUES ($1, $2, $3, 'K26T', 'FUT-POST', '2026-10-10'::date, 'VND', 7000000, 0, 7000000, 'purchase', $4)`,
+          [orgId, lateDoc, supMixed, entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, '2099-01-20'::date, 'Future posted bill', 'finance.purchase_document', $3, $4)`,
+          [orgId, lateEntry, lateDoc, entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES ($1, $2, 1, '6422', 7000000, 0, NULL, $3), ($1, $2, 2, '331', 0, 7000000, $4, $3)`,
+          [orgId, lateEntry, entityId, supMixed],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    const mixedMeeting = await meeting('rec', 'Họp NCC hỗn hợp ngày', -15, ['lan'], null);
+    await linkParty(mixedMeeting, supMixed);
+    const supplier = (await facts('lan', { meetingId: mixedMeeting })).supplier;
+    expect(supplier).toMatchObject({
+      payableCount: 1,
+      payableTotals: [{ currency: 'VND', amount: '4000000' }],
+      oldestPayableDate: '2026-10-01',
+    });
+    expect(supplier?.recentBills.map((b) => [b.number, b.total, b.paid])).toEqual([['POSTED-01', '4000000', false]]);
   });
 
   it('counts the voucher a Ludy payment posts as paid by the books (the approved proposal is real, the bank settlement voucher is posted by a helper), and an approved payment not yet settled as still owed (#7559)', async () => {
@@ -945,33 +1109,7 @@ suite("Vy's brief before a meeting (#3543)", () => {
     const entity = await newEntity('Chi nhánh nhiều nhà cung cấp');
     const small = await party('NCC Hạng Cuối');
     await inEntity(entity, async () => {
-      // 501 suppliers owed 2.000.000 each in one journal entry (a single statement, not 501 helper calls): the aging reads the 500 largest balances, so the supplier owed 1.000.000 is the 502nd and is not on its page.
-      await admin(async (c) => {
-        await c.query('BEGIN');
-        try {
-          const entry = randomUUID();
-          await c.query(
-            `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-             VALUES ($1, $2, '2026-10-01', 'Nhiều nhà cung cấp', 'finance.journal_voucher', $3, $4)`,
-            [orgId, entry, randomUUID(), entityId],
-          );
-          await c.query(
-            `INSERT INTO ludy_kernel.party (org_id, id, name, kind) SELECT $1::uuid, gen_random_uuid(), 'NCC hàng loạt ' || g, 'organization' FROM generate_series(1, 501) g`,
-            [orgId],
-          );
-          await c.query(
-            `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
-             SELECT $1::uuid, $2::uuid, 1, '6422', 1002000000::numeric, 0::numeric, NULL::uuid, $3::uuid
-             UNION ALL
-             SELECT $1::uuid, $2::uuid, (1 + row_number() OVER (ORDER BY p.id))::int, '331', 0::numeric, 2000000::numeric, p.id, $3::uuid FROM ludy_kernel.party p WHERE p.org_id = $1::uuid AND p.name LIKE 'NCC hàng loạt %'`,
-            [orgId, entry, entityId],
-          );
-          await c.query('COMMIT');
-        } catch (err) {
-          await c.query('ROLLBACK');
-          throw err;
-        }
-      });
+      await bulkSuppliers('NCC hàng loạt');
       await purchaseBill(small, 'HL-01', '2026-10-05', '1000000');
     });
     const supMeeting = await meeting('rec', 'Họp NCC hạng cuối', -15, ['lan'], null);
@@ -979,6 +1117,72 @@ suite("Vy's brief before a meeting (#3543)", () => {
     const supplier = (await facts('lan', { meetingId: supMeeting })).supplier;
     expect(supplier).toMatchObject({ payableCount: 1, payableTotals: [{ currency: 'VND', amount: '1000000' }], oldestPayableDate: '2026-10-05' });
     expect(supplier?.recentBills.map((b) => [b.number, b.paid])).toEqual([['HL-01', false]]);
+  });
+
+  it('lets a supplier beyond the 500 largest balances keep its own balance when a payment that names no supplier is also in the books (#7560)', async () => {
+    const entity = await newEntity('Chi nhánh nhiều nhà cung cấp và thanh toán không tên');
+    const small = await party('NCC Hạng Cuối Có Thanh Toán Không Tên');
+    await inEntity(entity, async () => {
+      await bulkSuppliers('NCC loạt hai');
+      await purchaseBill(small, 'HU-01', '2026-10-05', '1000000');
+      // 4.000.000 that names no supplier lowers the two largest balances of the page (by the aging's order); the supplier beyond the page is not on it, so the payment did not reach it.
+      await unnamedSupplierPayment('2026-11-12', '4000000');
+    });
+    const supMeeting = await meeting('rec', 'Họp NCC hạng cuối có thanh toán không tên', -15, ['lan'], null);
+    await linkParty(supMeeting, small);
+    const supplier = (await facts('lan', { meetingId: supMeeting })).supplier;
+    expect(supplier).toMatchObject({ payableCount: 1, payableTotals: [{ currency: 'VND', amount: '1000000' }], oldestPayableDate: '2026-10-05' });
+  });
+
+  it('spills a payment that names no supplier across suppliers, largest first, and breaks a tie by party as the aging does: each supplier shows the aging figure (#7560)', async () => {
+    const entity = await newEntity('Chi nhánh thanh toán không tên tràn');
+    const names = ['NCC Tràn Một', 'NCC Tràn Hai', 'NCC Tràn Ba', 'NCC Tràn Bốn'];
+    const [one, two, three, four] = await Promise.all(names.map((name) => party(name)));
+    await inEntity(entity, async () => {
+      // 20.000.000, two of 12.000.000 (a tie) and 3.000.000 are owed. A payment of 35.000.000 that names no supplier is larger than the largest balance: it takes the first one whole (20.000.000), the next one whole (12.000.000), and
+      // 3.000.000 of the one after (the tie broken by party), so what is left is 9.000.000 on one of the tied suppliers and the 3.000.000 of the smallest.
+      await purchaseBill(one!, 'TR-01', '2026-10-01', '20000000');
+      await purchaseBill(two!, 'TR-02', '2026-10-02', '12000000');
+      await purchaseBill(three!, 'TR-03', '2026-10-03', '12000000');
+      await purchaseBill(four!, 'TR-04', '2026-10-04', '3000000');
+      await unnamedSupplierPayment('2026-11-12', '35000000');
+    });
+    const read = async (partyId: string, title: string) => {
+      const m = await meeting('rec', title, -15, ['lan'], null);
+      await linkParty(m, partyId);
+      return (await facts('lan', { meetingId: m })).supplier;
+    };
+    const amountOf = (supplier: { payableTotals: Array<{ currency: string; amount: string }> } | null | undefined): string => supplier?.payableTotals.find((t) => t.currency === 'VND')?.amount ?? '0';
+    const briefs = [await read(one!, 'Họp tràn một'), await read(two!, 'Họp tràn hai'), await read(three!, 'Họp tràn ba'), await read(four!, 'Họp tràn bốn')];
+    const figures = briefs.map(amountOf);
+    expect(figures[0]).toBe('0');
+    expect([figures[1], figures[2]].sort()).toEqual(['0', '9000000']);
+    expect(figures[3]).toBe('3000000');
+    expect(briefs[0]).toMatchObject({ payableCount: 0, payableTotals: [] });
+    // The aging of the same entity: 12.000.000 open in all, and the same figure for each supplier that has one.
+    expect(await agingOpenTotal(entity)).toBe('12000000');
+    const aging = await runtime.query<{ overdue: { parties: Array<{ name: string | null; amount: string }> } }>('finance.aging', { side: 'payable', legalEntityId: entity }, { actor: asUser('owner'), orgId });
+    const byName = new Map(aging.overdue.parties.map((p) => [p.name, p.amount]));
+    names.forEach((name, index) => expect(byName.get(name) ?? '0', name).toBe(figures[index]));
+  });
+
+  it('reads a foreign bill part-settled at another rate than the book one as the foreign remainder, and its dong as the aging reads it (#7560)', async () => {
+    const entity = await newEntity('Chi nhánh ngoại tệ tỷ giá khác');
+    const sup = await party('NCC Ngoại Tệ Tỷ Giá Khác');
+    let doc = '';
+    await inEntity(entity, async () => {
+      // 1.000 USD at the book rate 25.000 is 25.000.000 dong. 400 USD are settled at 26.000: 10.400.000 dong leave the bank, 10.000.000 of the book value is cleared and 400.000 is the loss. A reading that prorated by the dong
+      // paid would say 584 USD are left; the foreign amount the settlement names says 600.
+      doc = await purchaseBill(sup, 'XR-01', '2026-10-01', '25000000', { currency: 'USD', foreignTotal: '1000' });
+      await supplierPayment(sup, '2026-10-20', '10000000', { fx: { documentId: doc, foreignAmount: '400', paidVnd: '10400000' } });
+    });
+    const supMeeting = await meeting('rec', 'Họp NCC ngoại tệ tỷ giá khác', -15, ['lan'], null);
+    await linkParty(supMeeting, sup);
+    const supplier = (await facts('lan', { meetingId: supMeeting })).supplier;
+    expect(supplier).toMatchObject({ payableCount: 1, payableTotals: [{ currency: 'USD', amount: '600' }], oldestPayableDate: '2026-10-01' });
+    expect(supplier?.recentBills.map((b) => [b.number, b.paid])).toEqual([['XR-01', false]]);
+    // Parity with the aging: it reads the book currency, 15.000.000 dong, which is the 600 USD at the book rate of 25.000.
+    expect(await agingOpenTotal(entity)).toBe('15000000');
   });
 
   it('caps supplier payableTotals at 5 currencies (VND first) and reports omittedCurrencyCount when unpaid bills span 6+ currencies (#6320)', async () => {

@@ -24,6 +24,7 @@ import {
   type TemplateSuggestion,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { vyReason } from './ask.ts';
 import { lockMeetingMedia, markAudioUsed } from './media-record.ts';
 import { plainName } from './plain-name.ts';
 import { previousMeetingOf } from './series.ts';
@@ -173,7 +174,7 @@ export const templateSuggestStatus = defineQuery({
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
     const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    const reason = !isSummaryEnabled() ? ('off' as const) : meeting.recorder_user_id !== userId ? ('not_recorder' as const) : null;
+    const reason = meeting.recorder_user_id !== userId ? ('not_recorder' as const) : await vyReason(ctx);
     return zSummaryStatus.parse({ meetingId: input.meetingId, enabled: reason === null, reason });
   },
 });

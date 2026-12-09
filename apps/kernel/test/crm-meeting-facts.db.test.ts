@@ -1102,7 +1102,9 @@ suite('pre-meeting contact facts and private brief drafts on PostgreSQL (#4991 P
     const pastDays = BRIEF_DRAFT_RETENTION_DAYS + 5;
     await rows(
       `UPDATE ludy_kernel.conversation
-          SET last_message_at = now() - interval '7 months',
+          SET status = 'resolved',
+              resolved_at = now() - interval '7 months',
+              last_message_at = now() - interval '7 months',
               opened_at = now() - interval '7 months'
         WHERE org_id = $1`,
       [o.orgId],

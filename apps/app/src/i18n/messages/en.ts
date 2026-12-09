@@ -9897,6 +9897,13 @@ export const en = {
       platformCutKnown: 'The {platform} transcript was longer than Ludy can import, so only the first part is here.',
       platformCut: 'The {platform} transcript has exactly {max, number} lines, the most Ludy imports. If the meeting ran longer, the rest is not here.',
       emptyRecorder: 'No transcript yet. The recording and its playback work without one.',
+      attach: {
+        title: 'Add a transcript file',
+        label: 'Choose a transcript file (.vtt, .srt, .txt)',
+        hint: 'Use it when you already have the transcript from Zoom, Google Meet, Teams or a recording app. Ludy reads only the text of the file and does not keep the file. The lines are a draft that only you read until you publish. No AI is used and nothing is sent anywhere.',
+        submit: 'Add to this meeting',
+        done: 'The lines were added. Read them before you publish.',
+      },
       vy: {
         title: 'Vy transcribes this meeting',
         desc: 'Vy listens to the recording and writes it down for you only. It uses your AI budget, takes a few minutes, and nothing is shared until you decide.',
@@ -10236,6 +10243,9 @@ export const en = {
     next: {
       title: 'Next meeting',
       desc: 'The minutes name a day for a meeting. Check the time and add it to your calendar.',
+      descSuggested: 'The minutes give no upcoming day for the next meeting. These are a few days that are free in your calendar, only suggestions. Pick a day, check the time and add it to your calendar.',
+      suggestedDay: '{day} (suggestion)',
+      suggestedNote: 'A suggestion from your own working hours and calendar: this day has a free slot. The minutes do not name this day. Nothing is saved until you press Add to my calendar.',
       day: 'Day',
       time: 'Start (Vietnam time)',
       length: 'Length',
@@ -10442,6 +10452,7 @@ export const en = {
         cutItems: '{count, plural, one {# more action item beyond the first {max} was not checked.} other {# more action items beyond the first {max} were not checked.}}',
         cutReplies: '{count, plural, one {# older reply was not read, so a "No word yet" may already have an answer there.} other {# older replies were not read, so a "No word yet" may already have an answer there.}}',
         cutMails: '{count, plural, one {# older sent mail was not looked at, so a reply to it is not shown.} other {# older sent mails were not looked at, so a reply to them is not shown.}}',
+        repliesClipped: '{count, plural, one {# reply was read only to its first {max} characters, so a retraction after that is not seen and Vy does not confirm an item from it.} other {# replies were read only to their first {max} characters, so a retraction after that is not seen and Vy does not confirm an item from them.}}',
         status: {
           confirmed: 'Confirmed',
           disputed: 'Needs review',
@@ -12261,14 +12272,14 @@ export const en = {
     },
     retention: {
       title: 'How long conversations are kept',
-      hint: 'Conversations older than this (from their last message) are deleted every night, with their messages and notes. Only owners and admins can change it.',
+      hint: 'Resolved conversations older than this are deleted every night (open ones are kept). Only owners and admins can change it.',
       m6: '6 months',
       m12: '12 months',
       m24: '24 months',
       default: '(default)',
       keep: 'Keep until I delete them',
       retry: 'Try again',
-      shorten: 'Every conversation whose last message is older than {months} months will be deleted for good tonight, with its messages and notes. This cannot be undone.',
+      shorten: 'Every resolved conversation whose last message is older than {months} months will be deleted for good tonight, with its messages and notes (open conversations are kept). This cannot be undone.',
       shortenYes: 'Set it and delete the old ones',
     },
     sandboxFrom: 'Test customer',
@@ -12592,6 +12603,7 @@ export const en = {
       found: 'Found {count} discrepancies to review:',
       none: 'No discrepancy found between this draft and {count} published meetings.',
       dropped: 'Hid {count} ungrounded entries without exact backing.',
+      cut: 'Not read: {count} (decisions beyond the first {decisions} and action items beyond the first {items} in a meeting), so this result does not cover the part left out.',
       citedDecision: 'Decision #{index} ({date})',
       citedItem: 'Action item ({date})',
       openMeeting: 'Open meeting',
@@ -25821,8 +25833,9 @@ export const en = {
       DEAL_CLOSED: 'This deal is closed, so there is no next step to add.',
       DEAL_UPDATE_AUDIENCE_UNCONFIRMED: 'Tick the box to confirm that everyone in the organization may read the next step and the note.',
       DEAL_UPDATE_DATE_INVALID: 'The day must be one the meeting wrote for an action item.',
-      NEXT_MEETING_DATE_INVALID: 'The day must be one an item of the minutes gave for a meeting.',
+      NEXT_MEETING_DATE_INVALID: 'The day must be one an item of the minutes gave for a meeting or, when the minutes give none, a day that is free in your calendar.',
       NEXT_MEETING_PAST: 'That time has already passed. Choose a later time.',
+      NEXT_MEETING_SLOT_BUSY: 'You already have something on your calendar then. Choose another time.',
       NEXT_MEETING_NO_MINUTES: 'Share the minutes of the meeting before adding the next meeting to your calendar.',
       DEAL_UPDATE_EMPTY: 'Write a next step or a note to save.',
       DEAL_UPDATE_TEXT_INVALID: 'This text cannot be saved: it may be empty or too long, or hold a link, an address or a phone number.',
@@ -26541,6 +26554,9 @@ export const en = {
       MEETING_PLATFORM_STATE: 'This recording cannot be imported in its current state (already imported, importing or skipped).',
       TRANSCRIPT_FILE_INVALID: 'This transcript file could not be imported. Check that it is a text file in UTF-8 with the format its extension says, and try again.',
       TRANSCRIPT_FILE_DATE: 'The day of the meeting cannot be in the future or more than ten years ago.',
+      TRANSCRIPT_EXISTS: 'This meeting already has a transcript, and a file does not replace it.',
+      IMPORT_PENDING: 'A transcript from the meeting platform is waiting to be imported for this meeting.',
+      MEETING_IN_PROGRESS: 'This meeting is still being recorded. Add the file after the recording ends.',
       MEETING_SETTINGS_INVALID: 'A kept video cannot be kept longer than the audio.',
       FILE_TOO_LARGE: 'The uploaded meeting file exceeds the maximum allowed size (300 MB for audio, 2 GB for video).',
       TODO_NOT_FOUND: 'This to-do was not found.',
@@ -26691,7 +26707,7 @@ export const en = {
       PORTAL_FEEDBACK_LIMIT: 'This client portal link has reached the maximum number of client feedback items.',
       PORTAL_FEEDBACK_NOT_FOUND: 'This client feedback item was not found.',
       PORTAL_UPDATE_ALREADY_PUBLISHED: 'This status update has already been published.',
-      PORTAL_UPDATE_SOURCE_GONE: 'The meeting this draft was made from was deleted, edited or can no longer be read by you, so the draft cannot be published yet. Write the text again and save it before publishing.',
+      PORTAL_UPDATE_SOURCE_GONE: 'The meeting this draft was made from was deleted, edited or can no longer be read by you, so the draft cannot be published yet. If its text was cleared, write it again and save it. Otherwise ask the meeting\'s recorder to publish it, or delete the draft and start a new one from the meeting.',
       TIME_ZONE_NOT_SERVED: "The notice cannot be sent in your device's time zone yet, so it was not turned on; set the device to a common time zone near you and try again",
       PORTAL_UPDATE_LIMIT_REACHED: 'This client portal link has reached the maximum number of status updates.',
       PORTAL_UPDATE_NOT_FOUND: 'This client portal status update was not found.',
@@ -26717,6 +26733,7 @@ export const en = {
       SHIPMENT_NOT_FOUND: 'No shipment quote was found for this sales order.',
       SHIPMENT_NOT_QUOTED: 'This shipment is not in the quoted state.',
       BOOKING_EMAIL_REQUIRED: 'This contact has no valid email address; add an email before creating a booking.',
+      BOOKING_EMAIL_SUPPRESSED: 'This contact email address is suppressed, so booking confirmation mail cannot be sent; update the email before creating a booking.',
       SAME_PARTY: 'Choose two different parties.',
       PARTY_ALREADY_DUPLICATE: 'This party is already merged into another one; separate it first.',
       PARTY_IS_DUPLICATE: 'The party chosen is merged into another one; merge with the party kept instead.',
@@ -30775,6 +30792,7 @@ export const en = {
         correct: 'Correct a line of the draft transcript',
         download: 'Download the transcript of a meeting as a text or caption file',
         draft_store: 'Store the draft transcript of a meeting',
+        attach_file: 'Attach the lines of a transcript file to a meeting that has no transcript yet, as a draft for the recorder to read',
         get: 'Read the transcript of a meeting',
         merge_lines: 'Merge two adjacent draft transcript lines',
         redact: 'Hide confirmed personal data in the draft meeting text',
@@ -34585,6 +34603,23 @@ export const en = {
   },
 } as const satisfies CatalogShape<Messages>;
 
-// Names every English message whose arguments differ from the Vietnamese one.
-/** @public A compile-time check (see i18n/catalog.ts). */
-export type EnglishArgumentMismatches = AssertNone<ArgumentMismatches<Messages, typeof en>>;
+// Names every English message whose arguments differ from the Vietnamese one. The check runs over the sections of the catalog in five groups, by the first letter of the section's name, because one assertion over the whole
+// catalog reached TypeScript's limit on instantiations (TS2589, "excessively deep") once the catalog grew past it, and each statement gets its own budget. The last group takes every section the letter groups
+// leave out, so a section is checked whatever it is called. A message missing from English is still reported by `satisfies CatalogShape<Messages>` above.
+type SectionsStartingWith<L extends string> = Extract<keyof Messages, `${L}${string}`>;
+type SectionMismatches<K extends keyof Messages> = ArgumentMismatches<Pick<Messages, K>, Pick<typeof en, K & keyof typeof en>>;
+type SectionsAtoC = SectionsStartingWith<'a' | 'b' | 'c'>;
+type SectionsDtoH = SectionsStartingWith<'d' | 'e' | 'f' | 'g' | 'h'>;
+type SectionsItoM = SectionsStartingWith<'i' | 'j' | 'k' | 'l' | 'm'>;
+type SectionsNtoR = SectionsStartingWith<'n' | 'o' | 'p' | 'q' | 'r'>;
+type SectionsOthers = Exclude<keyof Messages, SectionsAtoC | SectionsDtoH | SectionsItoM | SectionsNtoR>;
+/** @public A compile-time check (see i18n/catalog.ts): sections a to c. */
+export type EnglishArgumentMismatchesAtoC = AssertNone<SectionMismatches<SectionsAtoC>>;
+/** @public A compile-time check (see i18n/catalog.ts): sections d to h. */
+export type EnglishArgumentMismatchesDtoH = AssertNone<SectionMismatches<SectionsDtoH>>;
+/** @public A compile-time check (see i18n/catalog.ts): sections i to m. */
+export type EnglishArgumentMismatchesItoM = AssertNone<SectionMismatches<SectionsItoM>>;
+/** @public A compile-time check (see i18n/catalog.ts): sections n to r. */
+export type EnglishArgumentMismatchesNtoR = AssertNone<SectionMismatches<SectionsNtoR>>;
+/** @public A compile-time check (see i18n/catalog.ts): every other section (s to z and any name the groups above leave out). */
+export type EnglishArgumentMismatchesOthers = AssertNone<SectionMismatches<SectionsOthers>>;
