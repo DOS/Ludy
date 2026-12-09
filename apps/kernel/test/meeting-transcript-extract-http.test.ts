@@ -468,6 +468,7 @@ describe('mounted /api/meetings/transcript-extract routes in createHttpApp (#768
       config: loadConfig(BASE_ENV),
       runtime,
       store,
+      aiEnabled: false,
       rateLimiter: null,
       meetingsTranscriptExtractWaitMs: 0,
       authenticate: async (header) => {
