@@ -6,7 +6,7 @@
 // - Sender domains: verify SPF, DKIM and DMARC for org sending domains.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
-import { useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from 'react';
+import { useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   EMAIL_CONSENT_ORIGINS,
@@ -25,10 +25,12 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Sheet, SheetBody, SheetContent, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
-import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { EmailAudiencesPanel } from '../components/email-audiences-panel.tsx';
@@ -291,31 +293,29 @@ function DomainCard({ domain, onChecked }: { domain: EmailSenderDomain; onChecke
       {domain.checkError && <p className="text-sm text-muted-foreground">{t(domain.status === 'failing' ? 'dnsUnavailableFailing' : 'dnsUnavailable')}</p>}
       {domain.status === 'failing' && domain.failingSince && <ErrorText>{t('failingBody', { since: dateTime(domain.failingSince) })}</ErrorText>}
       <p className="text-xs text-subtle-foreground">{domain.checkedAt ? t('checkedAt', { at: dateTime(domain.checkedAt) }) : t('notCheckedYet')}</p>
-      <div className="overflow-x-auto">
-        <table className="w-full text-left text-sm">
-          <caption className="sr-only">{t('recordsCaption', { domain: domain.domain })}</caption>
-          <thead>
-            <tr className="text-xs text-muted-foreground">
-              <th scope="col" className="py-1 pe-3 font-normal">{t('recordPurpose')}</th>
-              <th scope="col" className="py-1 pe-3 font-normal">{t('recordName')}</th>
-              <th scope="col" className="py-1 pe-3 font-normal">{t('recordValue')}</th>
-              <th scope="col" className="py-1 font-normal">{t('recordFound')}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {domain.records.map((record) => (
-              <tr key={record.purpose} className="border-t align-top">
-                <th scope="row" className="py-2 pe-3 font-normal">
-                  {t(`purpose.${record.purpose}`)}
-                </th>
-                <td className="py-2 pe-3 font-mono text-xs break-all">{record.name}</td>
-                <td className="py-2 pe-3 font-mono text-xs break-all">{record.value}</td>
-                <td className="py-2">{record.ok === null ? t('foundUnknown') : record.ok ? t('foundYes') : t('foundNo')}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      <Table>
+        <TableCaption className="sr-only">{t('recordsCaption', { domain: domain.domain })}</TableCaption>
+        <TableHeader>
+          <TableRow>
+            <TableHead scope="col">{t('recordPurpose')}</TableHead>
+            <TableHead scope="col">{t('recordName')}</TableHead>
+            <TableHead scope="col">{t('recordValue')}</TableHead>
+            <TableHead scope="col">{t('recordFound')}</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {domain.records.map((record) => (
+            <TableRow key={record.purpose} className="align-top">
+              <TableHead scope="row" className="font-normal">
+                {t(`purpose.${record.purpose}`)}
+              </TableHead>
+              <TableCell className="font-mono text-xs whitespace-normal break-all">{record.name}</TableCell>
+              <TableCell className="font-mono text-xs whitespace-normal break-all">{record.value}</TableCell>
+              <TableCell>{record.ok === null ? t('foundUnknown') : record.ok ? t('foundYes') : t('foundNo')}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
       {check.error && <ErrorText>{errorMessage(check.error)}</ErrorText>}
       {remove.error && <ErrorText>{errorMessage(remove.error)}</ErrorText>}
     </Card>
@@ -672,11 +672,10 @@ function ContactsTab({ topics }: { topics: EmailTopic[] }) {
                       const checked = selectedTopics.includes(tp.id);
                       return (
                         <label key={tp.id} className="inline-flex min-h-[44px] items-center gap-2 text-sm text-foreground cursor-pointer">
-                          <input
-                            type="checkbox"
+                          <Checkbox
                             checked={checked}
-                            onChange={(e) =>
-                              setSelectedTopics((prev) => (e.target.checked ? [...prev, tp.id] : prev.filter((id) => id !== tp.id)))
+                            onCheckedChange={(next) =>
+                              setSelectedTopics((prev) => (next === true ? [...prev, tp.id] : prev.filter((id) => id !== tp.id)))
                             }
                           />
                           <span>{tp.name}</span>
@@ -781,7 +780,7 @@ function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topi
               </Field>
             </div>
             <label className="inline-flex min-h-[44px] items-center gap-2 text-sm text-foreground cursor-pointer">
-              <input type="checkbox" checked={isDefault} onChange={(e) => setIsDefault(e.target.checked)} />
+              <Checkbox checked={isDefault} onCheckedChange={(checked) => setIsDefault(checked === true)} />
               <span>{t('topicDefault')}</span>
             </label>
             <div className="flex flex-wrap items-center gap-3">
@@ -855,7 +854,7 @@ function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topi
               {(control) => <Textarea {...control} maxLength={1000} required rows={2} value={consentText} onChange={(e) => setConsentText(e.target.value)} />}
             </Field>
             <label className="inline-flex min-h-[44px] items-center gap-2 text-sm text-foreground cursor-pointer">
-              <input type="checkbox" checked={doubleOptIn} onChange={(e) => setDoubleOptIn(e.target.checked)} />
+              <Checkbox checked={doubleOptIn} onCheckedChange={(checked) => setDoubleOptIn(checked === true)} />
               <span>{t('formDoi')}</span>
             </label>
             <div className="flex flex-wrap items-center gap-3">
@@ -1141,14 +1140,14 @@ export function CsvImportTab({
             </Field>
           </div>
           <label className="flex min-h-[44px] items-start gap-2 text-sm text-foreground cursor-pointer">
-            <input type="checkbox" className="mt-1" checked={legalConfirmed} onChange={(e) => setLegalConfirmed(e.target.checked)} />
+            <Checkbox className="mt-1" checked={legalConfirmed} onCheckedChange={(checked) => setLegalConfirmed(checked === true)} />
             <span>{t('attestedLegal')}</span>
           </label>
         </div>
       )}
 
       <label className="flex min-h-[44px] items-center gap-2 text-sm text-foreground cursor-pointer">
-        <input type="checkbox" checked={reviewExistingChanges} onChange={(e) => setReviewExistingChanges(e.target.checked)} />
+        <Checkbox checked={reviewExistingChanges} onCheckedChange={(checked) => setReviewExistingChanges(checked === true)} />
         <span>{t('reviewExisting')}</span>
       </label>
 
@@ -1178,29 +1177,27 @@ export function CsvImportTab({
               invalidCount: String(preview.invalidCount),
             })}
           </p>
-          <div className="max-h-64 overflow-y-auto">
-            <table className="w-full text-left text-xs">
-              <caption className="sr-only">{t('previewCaption')}</caption>
-              <thead>
-                <tr className="border-b border-border text-muted-foreground">
-                  <th scope="col" className="py-1.5 pe-2 font-medium">{t('colRow')}</th>
-                  <th scope="col" className="py-1.5 pe-2 font-medium">{t('colEmail')}</th>
-                  <th scope="col" className="py-1.5 pe-2 font-medium">{t('colName')}</th>
-                  <th scope="col" className="py-1.5 font-medium">{t('colStatus')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {preview.rows.slice(0, 50).map((row) => (
-                  <tr key={row.rowNumber} className="border-t border-border">
-                    <td className="py-1.5 pe-2 text-muted-foreground">#{row.rowNumber}</td>
-                    <td className="py-1.5 pe-2 font-mono">{row.email}</td>
-                    <td className="py-1.5 pe-2">{row.name ?? '-'}</td>
-                    <td className="py-1.5">{t(`rowStatus.${row.status}`)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <Table container={{ className: 'max-h-64 overflow-y-auto' }} className="text-xs">
+            <TableCaption className="sr-only">{t('previewCaption')}</TableCaption>
+            <TableHeader>
+              <TableRow>
+                <TableHead scope="col">{t('colRow')}</TableHead>
+                <TableHead scope="col">{t('colEmail')}</TableHead>
+                <TableHead scope="col">{t('colName')}</TableHead>
+                <TableHead scope="col">{t('colStatus')}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {preview.rows.slice(0, 50).map((row) => (
+                <TableRow key={row.rowNumber}>
+                  <TableCell className="text-xs text-muted-foreground">#{row.rowNumber}</TableCell>
+                  <TableCell className="font-mono text-xs">{row.email}</TableCell>
+                  <TableCell className="text-xs">{row.name ?? '-'}</TableCell>
+                  <TableCell className="text-xs">{t(`rowStatus.${row.status}`)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
         </div>
       )}
     </Card>
@@ -1218,20 +1215,6 @@ export function EmailPage() {
   const canUseEmail = role === 'owner' || role === 'admin' || role === 'member';
   const [tab, setTab] = useState<EmailTab>('contacts');
   const [watchUntil, setWatchUntil] = useState(0);
-  const tabRefs = useRef<Partial<Record<EmailTab, HTMLButtonElement | null>>>({});
-
-  const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    let nextIndex: number | null = null;
-    if (e.key === 'ArrowRight') nextIndex = (index + 1) % EMAIL_TAB_KEYS.length;
-    else if (e.key === 'ArrowLeft') nextIndex = (index - 1 + EMAIL_TAB_KEYS.length) % EMAIL_TAB_KEYS.length;
-    else if (e.key === 'Home') nextIndex = 0;
-    else if (e.key === 'End') nextIndex = EMAIL_TAB_KEYS.length - 1;
-    if (nextIndex === null) return;
-    e.preventDefault();
-    const nextTab = EMAIL_TAB_KEYS[nextIndex]!;
-    setTab(nextTab);
-    tabRefs.current[nextTab]?.focus();
-  };
 
   const topicsQuery = useQuery({
     ...orpc.email.topics.queryOptions(),
@@ -1250,7 +1233,7 @@ export function EmailPage() {
   if (!me.data) return <CardSkeleton />;
   if (!canUseEmail) {
     return (
-      <div className="mx-auto max-w-4xl space-y-6">
+      <div className="space-y-6">
         <PageHeader title={t('title')} subtitle={t('subtitle')} />
         <p className="text-sm text-muted-foreground" role="status">
           {t('membersOnly')}
@@ -1263,61 +1246,59 @@ export function EmailPage() {
   const forms = formsQuery.data?.forms ?? [];
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6">
+    <div className="space-y-6">
       <PageHeader title={t('title')} subtitle={t('subtitle')} />
-      <div role="tablist" aria-label={t('title')} className="flex items-center gap-1.5 overflow-x-auto border-b border-border pb-2 sm:flex-wrap">
-        {EMAIL_TAB_KEYS.map((key, index) => (
-          <Button
-            key={key}
-            ref={(el) => {
-              tabRefs.current[key] = el;
-            }}
-            id={`email-tab-${key}`}
-            type="button"
-            role="tab"
-            size="sm"
-            aria-selected={tab === key}
-            aria-controls={`email-panel-${key}`}
-            tabIndex={tab === key ? 0 : -1}
-            variant={tab === key ? 'default' : 'ghost'}
-            className={`${TOUCH_BUTTON} shrink-0`}
-            onClick={() => setTab(key)}
-            onKeyDown={(e) => onTabKeyDown(e, index)}
-          >
-            {t(`tabs.${key}`)}
-          </Button>
-        ))}
-      </div>
+      <Tabs value={tab} onValueChange={(value) => setTab(value as EmailTab)} className="gap-6">
+        <div className="border-b border-border">
+          <TabsList variant="line" aria-label={t('title')} className="flex-wrap justify-start gap-y-2 group-data-horizontal/tabs:h-auto">
+            {EMAIL_TAB_KEYS.map((key) => (
+              <TabsTrigger key={key} value={key} className="shrink-0">
+                {t(`tabs.${key}`)}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </div>
 
-      <div role="tabpanel" id={`email-panel-${tab}`} aria-labelledby={`email-tab-${tab}`} tabIndex={0}>
-        {tab === 'contacts' && <ContactsTab topics={topics} />}
-        {tab === 'audiences' && <EmailAudiencesPanel topics={topics} />}
-        {tab === 'campaigns' && <EmailCampaignsPanel topics={topics} role={role === 'owner' || role === 'admin' ? role : 'member'} />}
-        {tab === 'topics' && <TopicsFormsTab canManage={canManage} topics={topics} forms={forms} />}
-        {tab === 'import' && <CsvImportTab topics={topics} />}
-        {tab === 'templates' &&
-          (!canManage ? (
+        <TabsContent value="contacts">
+          <ContactsTab topics={topics} />
+        </TabsContent>
+        <TabsContent value="audiences">
+          <EmailAudiencesPanel topics={topics} />
+        </TabsContent>
+        <TabsContent value="campaigns">
+          <EmailCampaignsPanel topics={topics} role={role === 'owner' || role === 'admin' ? role : 'member'} />
+        </TabsContent>
+        <TabsContent value="topics">
+          <TopicsFormsTab canManage={canManage} topics={topics} forms={forms} />
+        </TabsContent>
+        <TabsContent value="import">
+          <CsvImportTab topics={topics} />
+        </TabsContent>
+        <TabsContent value="templates">
+          {!canManage ? (
             <p className="text-sm text-muted-foreground" role="status">
               {t('managersOnly')}
             </p>
           ) : (
             <EmailTemplatesPanel />
-          ))}
-        {tab === 'messages' &&
-          (!canManage ? (
+          )}
+        </TabsContent>
+        <TabsContent value="messages">
+          {!canManage ? (
             <p className="text-sm text-muted-foreground" role="status">
               {t('managersOnly')}
             </p>
           ) : (
             <EmailMessagesPanel />
-          ))}
-        {tab === 'domains' &&
-          (!canManage ? (
+          )}
+        </TabsContent>
+        <TabsContent value="domains">
+          {!canManage ? (
             <p className="text-sm text-muted-foreground" role="status">
               {t('managersOnly')}
             </p>
           ) : (
-            <>
+            <div className="space-y-6">
               <Card className="p-4">
                 <AddDomain />
               </Card>
@@ -1334,9 +1315,10 @@ export function EmailPage() {
                   ))}
                 </div>
               )}
-            </>
-          ))}
-      </div>
+            </div>
+          )}
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

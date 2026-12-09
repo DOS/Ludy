@@ -12,6 +12,7 @@ import { useTranslations } from 'use-intl';
 import { CONVERSATION_INTENTS } from '@ludy/kernel-contract';
 import { Link, useParams } from '@tanstack/react-router';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@ludy/ui/components/empty';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
@@ -683,12 +684,11 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                     {canWrite && status === 'new' && (
                       <div className="space-y-1 border-t border-border pt-2">
                         <label className={cn('flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground', TOUCH_BUTTON)}>
-                          <input
-                            type="checkbox"
+                          <Checkbox
                             checked={search.order === 'intent'}
                             aria-describedby={orderHintId}
                             data-testid="inbox-order-intent"
-                            onChange={(e) => change({ order: e.target.checked ? 'intent' : undefined })}
+                            onCheckedChange={(checked) => change({ order: checked === true ? 'intent' : undefined })}
                           />
                           {tn('order')}
                         </label>

@@ -151,8 +151,8 @@ const SOCIAL_SCREENS = {
     { app: 'engage', group: 'inbox', path: 'social/inbox', label: 'socialInbox' },
     // The post updates are a tab of Bài đăng, not an item of their own.
     { app: 'engage', group: 'marketing', path: 'social', label: 'social' },
-    // Báo cáo is a look-back, not a task: in "Thêm" (lean nav F5, #4795).
-    { app: 'engage', group: 'reports', path: 'reports', label: 'reports', more: true },
+    // Báo cáo sits in its own Báo cáo group at the bottom of the Engage sidebar (Audit Wave 1C, #7772).
+    { app: 'engage', group: 'reports', path: 'reports', label: 'reports' },
   ],
 } as const satisfies ModuleScreens;
 
@@ -181,8 +181,8 @@ const CRM_SCREENS = {
     // The companies the people work at (#2438) are the second tab of Liên hệ, not an item of their own (lean nav F5, #4795).
     // The deals of the org's one pipeline (#2225, docs/plan/crm.md).
     { app: 'engage', group: 'crm', path: 'deals', label: 'deals' },
-    // Lịch hẹn: core only for appointment businesses, in "Thêm" (lean nav F5, #4795); its setup is in Settings.
-    { app: 'engage', group: 'crm', path: 'bookings', label: 'bookings', more: true },
+    // Lịch hẹn sits in the CRM group of the Engage sidebar (Audit Wave 1C, #7772); its setup is in Settings.
+    { app: 'engage', group: 'crm', path: 'bookings', label: 'bookings' },
   ],
 } as const satisfies ModuleScreens;
 
@@ -199,14 +199,14 @@ const NOTES_SCREENS = {
 const ADS_SCREENS = {
   // The campaign builder (W1c, #2295): drafts, the AI coworker's drafts and the requests for approval; the second tab of Quảng cáo, after the figures (#3225).
   routes: [{ path: 'ads' }, { path: 'ads/campaigns', find: 'adsCampaigns' }],
-  nav: [{ app: 'engage', group: 'marketing', path: 'ads', label: 'ads', more: true }],
+  nav: [{ app: 'engage', group: 'marketing', path: 'ads', label: 'ads' }],
 } as const satisfies ModuleScreens;
 
 // Email (#540, email plan docs/plan/email.md section 2): the sender domains an org sends from, an item of the Marketing group of the Engage app. Its module's
 // own entry, so the item shows only where the deployment runs the module and the org keeps it on. Templates, contacts and campaigns join it in later steps.
 const EMAIL_SCREENS = {
   routes: [{ path: 'email' }],
-  nav: [{ app: 'engage', group: 'marketing', path: 'email', label: 'email', more: true }],
+  nav: [{ app: 'engage', group: 'marketing', path: 'email', label: 'email' }],
 } as const satisfies ModuleScreens;
 
 // HR (#2530, payroll plan 6.1): the people payroll is run for, in an app of its own (Ludy Nhân sự, owner decision 2026-11-04). Owners and admins only, which the database's policies and

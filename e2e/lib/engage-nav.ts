@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The Engage menu steps shared by the specs (lean nav F5, #4795). The menu is one list: Hội thoại, Liên hệ (the people; Công ty is its second tab), Cơ hội, Bài đăng (its updates are the second tab), and
-// Lịch hẹn, Quảng cáo and Báo cáo in the collapsed "Thêm" group (open them with `openMoreItem` of finance-nav.ts).
+// The Engage menu steps shared by the specs (Audit Wave 1C, #7772). The menu is grouped into four sections:
+// Hộp thư (Hội thoại), CRM (Liên hệ, Cơ hội, Lịch hẹn), Marketing (Bài đăng, Quảng cáo, Email), and Báo cáo.
 import type { Page } from '@playwright/test';
 import { openMenu, openTab } from './finance-nav.ts';
 

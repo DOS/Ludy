@@ -12,6 +12,7 @@ import { COMMENT_RULES, isProvider } from '@ludy/mod-social/contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Thumb } from '../components/social-media.tsx';
 import { DataTable, ErrorText, PageHeader, Spinner } from '../components/ui.tsx';
@@ -189,13 +190,28 @@ export function SocialImportPage() {
         }
       />
       <Card className="mb-4 block space-y-3 p-4">
-        <p className="text-sm text-muted-foreground">{t('import.howTo')}</p>
-        <p className="text-sm text-muted-foreground">{t('import.howToMedia')}</p>
+        <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">
+          <li>{t('import.howTo')}</li>
+          <li>{t('import.howToMedia')}</li>
+        </ul>
         <div className="flex flex-wrap items-center gap-2">
           <input type="file" accept=".csv,.xlsx,text/csv" aria-label={t('import.pick')} onChange={(e) => void pick(e.currentTarget)} className="text-sm" />
           <Button variant="ghost" size="sm" onClick={template}>
             {t('import.template')}
           </Button>
+          <Popover>
+            <PopoverTrigger render={<Button type="button" variant="ghost" size="sm" className="max-md:min-h-11" />}>
+              {t('import.howToDetailTrigger')}
+            </PopoverTrigger>
+            <PopoverContent align="start">
+              <ul className="list-disc space-y-1.5 pl-4 text-xs text-muted-foreground">
+                <li>{t('import.howToDetailChannels')}</li>
+                <li>{t('import.howToDetailTime')}</li>
+                <li>{t('import.howToDetailMedia')}</li>
+                <li>{t('import.howToDetailExtras')}</li>
+              </ul>
+            </PopoverContent>
+          </Popover>
         </div>
         {fileError && <ErrorText>{fileError}</ErrorText>}
         {headerMissing && <ErrorText>{t('import.noHeader')}</ErrorText>}

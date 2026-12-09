@@ -12,6 +12,7 @@ import type { AdsCampaignDraftView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { AdsRunStatus } from '../components/ads-run-status.tsx';
 import { BoostSuggestions } from '../components/ads-boost.tsx';
@@ -138,14 +139,24 @@ export function AdsCampaignsPage() {
         title={t('campaigns.title')}
         subtitle={t('campaigns.subtitle')}
         actions={
-          canDraft && account ? (
-            <div className="flex flex-wrap items-center gap-2">
-              {socialOn && <PostPicker onPick={picked} />}
-              <Button type="button" size="lg" className={TOUCH_BUTTON} data-testid="campaign-create-button" onClick={startNew}>
-                {t('campaigns.createButton')}
-              </Button>
-            </div>
-          ) : undefined
+          <div className="flex flex-wrap items-center gap-2">
+            <Popover>
+              <PopoverTrigger render={<Button type="button" variant="ghost" size="sm" className={TOUCH_BUTTON} />}>
+                {t('campaigns.subtitleDetailTrigger')}
+              </PopoverTrigger>
+              <PopoverContent align="end">
+                <p className="text-sm text-muted-foreground">{t('campaigns.subtitleDetail')}</p>
+              </PopoverContent>
+            </Popover>
+            {canDraft && account && (
+              <>
+                {socialOn && <PostPicker onPick={picked} />}
+                <Button type="button" size="lg" className={TOUCH_BUTTON} data-testid="campaign-create-button" onClick={startNew}>
+                  {t('campaigns.createButton')}
+                </Button>
+              </>
+            )}
+          </div>
         }
       />
       {/* When running ads is off, the page says so before the owner builds a plan, with the way to the setting (#3640), not only after a save. */}

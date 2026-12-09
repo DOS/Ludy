@@ -198,9 +198,9 @@ describe('apps of the shell (#1528, #3225)', () => {
       ]);
     const none = buildApps(flagged([]));
     expect(none.flatMap((a) => a.groups.map((g) => g.id))).not.toContain('more');
-    // Tài chính, Engage and Nhân sự flag items for real (lean nav F2, F5 and F6); the apps no manifest flags are the same with or without the flags.
-    expect(none.filter((a) => a.id !== 'finance' && a.id !== 'engage' && a.id !== 'hr').map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to)])])).toEqual(
-      APPS.filter((a) => a.id !== 'finance' && a.id !== 'engage' && a.id !== 'hr').map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to)])]),
+    // Tài chính and Nhân sự flag items for real (lean nav F2 and F6); the apps no manifest flags are the same with or without the flags.
+    expect(none.filter((a) => a.id !== 'finance' && a.id !== 'hr').map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to)])])).toEqual(
+      APPS.filter((a) => a.id !== 'finance' && a.id !== 'hr').map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to)])]),
     );
     // Two items of Tài chính flagged: they leave the group for the last one, in the order ITEM_ORDER gives (the VAT screen before the journal).
     const finance = buildApps(flagged(['vat', 'journal'])).find((a) => a.id === 'finance');
