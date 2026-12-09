@@ -726,7 +726,7 @@ describe('Wave P2-3 Peek Sheets across Documents, SignEnvelopes, TodayList, and 
       },
     ]);
     testState.forcedPeekId = teamLeaveId;
-    const myHtml = renderScreen(<HrSelfServicePage />);
+    const myHtml = renderScreen(<HrSelfServicePage initialTab="attendance" />);
     expect(myHtml).toContain('data-testid="hr-my-team-queue"');
     expect(myHtml).toContain('data-testid="hr-my-l1-approve"');
     expect(myHtml).toContain('data-testid="hr-my-team-peek-sheet"');
