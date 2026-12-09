@@ -138,7 +138,7 @@ const SAMPLE_STAMPS: SignOrgStampItem[] = [
     imageSha256: 'c'.repeat(64),
     widthPx: 360,
     heightPx: 220,
-    createdBy: null,
+    createdBy: '01900000-0000-7000-8000-000000000099',
     archivedAt: null,
     createdAt: '2026-12-09T00:00:00.000Z',
     updatedAt: '2026-12-09T00:00:00.000Z',
@@ -303,7 +303,7 @@ describe('Slice 22 1-tap Saved Kit countersign isolation & UI (#7784)', () => {
       signerRole: 'signer' as const,
       pageCount: 1,
       fields: SAMPLE_FIELDS,
-      expiresAt: null,
+      expiresAt: '2027-06-01T00:00:00Z',
       inPerson: false,
       branding: null,
     };
