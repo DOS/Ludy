@@ -364,11 +364,12 @@ function scanSingleVEvent(ics: string): ScannedVEvent {
   return { found: inVEvent && closed, cancelled, dtStart, dtEnd, duration };
 }
 
-export function parseSingleVEventTimes(ics: string): { startAt: string; endAt: string } | null {
-  const scanned = scanSingleVEvent(ics);
+const MAX_DATE_MS = 8_640_000_000_000_000;
+
+function timesFromScannedVEvent(scanned: ScannedVEvent): { startAt: string; endAt: string } | null {
   if (!scanned.found || scanned.cancelled || scanned.dtStart === null) return null;
   const start = parseVEventDateTime(scanned.dtStart);
-  if (!start) return null;
+  if (!start || !Number.isFinite(start.ms) || Math.abs(start.ms) > MAX_DATE_MS) return null;
 
   let endMs: number;
   if (scanned.dtEnd !== null) {
@@ -385,8 +386,12 @@ export function parseSingleVEventTimes(ics: string): { startAt: string; endAt: s
     return null;
   }
 
-  if (!Number.isFinite(endMs) || endMs <= start.ms) return null;
+  if (!Number.isFinite(endMs) || Math.abs(endMs) > MAX_DATE_MS || endMs <= start.ms) return null;
   return { startAt: new Date(start.ms).toISOString(), endAt: new Date(endMs).toISOString() };
+}
+
+export function parseSingleVEventTimes(ics: string): { startAt: string; endAt: string } | null {
+  return timesFromScannedVEvent(scanSingleVEvent(ics));
 }
 
 const stamp = (d: Date) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
@@ -619,7 +624,7 @@ export class CalDavAdapter implements CalendarAdapter {
             items.push({ externalId, status: 'deleted' });
             continue;
           }
-          const times = parseSingleVEventTimes(answer.text);
+          const times = timesFromScannedVEvent(scanned);
           if (times) items.push({ externalId, status: 'found', startAt: times.startAt, endAt: times.endAt });
           else items.push({ externalId, status: 'skipped', reason: 'BAD_ICS' });
           continue;

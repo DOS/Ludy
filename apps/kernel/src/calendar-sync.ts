@@ -602,13 +602,21 @@ async function reconcileCaldavInboundTodos(
       return;
     }
 
-    const candidateHashByEventId = new Map(windowLinks.map((link) => [link.eventId, link.syncedHash]));
+    const candidateByEventId = new Map(windowLinks.map((link) => [link.eventId, link]));
     const byExternalId = new Map(lookup.items.map((item) => [item.externalId, item]));
 
     await withConnectionLock(deps, job.connectionId, async () => {
       const currentLinks = await deps.runtime.query<InboundTodoLink[]>('kernel.calendar.inbound_todo_links', { connectionId: job.connectionId }, options);
       for (const link of currentLinks) {
-        if (candidateHashByEventId.get(link.eventId) !== link.syncedHash) continue;
+        const candidate = candidateByEventId.get(link.eventId);
+        if (
+          !candidate ||
+          candidate.syncedHash !== link.syncedHash ||
+          candidate.startsAt !== link.startsAt ||
+          candidate.endsAt !== link.endsAt
+        ) {
+          continue;
+        }
         const item = byExternalId.get(link.externalId);
         if (!item || item.status === 'skipped') continue;
         if (item.status === 'found') {

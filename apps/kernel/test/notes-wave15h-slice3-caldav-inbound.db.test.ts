@@ -83,6 +83,7 @@ function appleMovedIcs(externalId: string, day: string, startHhmm: string, endHh
 function createInMemoryCaldavServer(basePath: string) {
   const store = new Map<string, string>();
   const getStatusOverride = new Map<string, number>();
+  let onGetHook: ((path: string) => Promise<void> | void) | null = null;
   const calls: Array<{ method: string; path: string }> = [];
   const puts: Array<{ path: string; body: string }> = [];
   const deletes: string[] = [];
@@ -108,6 +109,7 @@ function createInMemoryCaldavServer(basePath: string) {
       return new Response('', { status: existed ? 204 : 404 });
     }
     if (method === 'GET' && url.pathname.startsWith(basePath)) {
+      if (onGetHook) await onGetHook(url.pathname);
       const override = getStatusOverride.get(url.pathname);
       if (override !== undefined) return new Response('', { status: override });
       const body = store.get(url.pathname);
@@ -117,7 +119,17 @@ function createInMemoryCaldavServer(basePath: string) {
     return new Response('', { status: 500 });
   };
 
-  return { store, getStatusOverride, calls, puts, deletes, adapter: new CalDavAdapter(fetchImpl) };
+  return {
+    store,
+    getStatusOverride,
+    setOnGet: (fn: ((path: string) => Promise<void> | void) | null) => {
+      onGetHook = fn;
+    },
+    calls,
+    puts,
+    deletes,
+    adapter: new CalDavAdapter(fetchImpl),
+  };
 }
 
 suite('2-way Apple iCloud / CalDAV inbound sync for personal to-dos on PostgreSQL (#7763)', () => {
@@ -539,5 +551,66 @@ suite('2-way Apple iCloud / CalDAV inbound sync for personal to-dos on PostgreSQ
     );
     expect(optedOut.reconciled).toBe(false);
     expect((await o.query<TodoSummary>(o.member, 'notes.todo.get', { todoId })).dueAt).toBe(atIso(day, 540));
+  });
+
+  it('does not overwrite a concurrent local timeblock edit made while CalDAV GET is in flight', async () => {
+    const o = await createTestOrg();
+    const day = nextWorkday(2);
+    const basePath = `/dav/${randomUUID().slice(0, 8)}/race/`;
+    const srv = createInMemoryCaldavServer(basePath);
+
+    const { todoId } = await o.exec<TodoWritten>(o.member, 'notes.todo.create', { title: 'Việc sửa giờ song song' });
+    const tb = await o.exec<TodoTimeblocked>(o.member, 'notes.todo.timeblock', {
+      todoId,
+      revision: 1,
+      dueOn: day,
+      dueTime: '09:00',
+      durationMinutes: 60,
+      timeZone: VN,
+    });
+
+    const conn = await connectCaldav(o, o.member, basePath);
+    await o.exec(o.member, 'kernel.calendar.write_back_todos.set', {
+      connectionId: conn.connectionId,
+      writeBackTodos: true,
+    });
+
+    const externalId = writeBackEventId(o.orgId, tb.calendarEventId, conn.connectionId);
+    const resourcePath = `${basePath}ludy-${externalId}.ics`;
+
+    // Sync 1: initial outbound write of 09:00..10:00.
+    await runCalendarSync(
+      { runtime: worker, broker: vault, adapters: { caldav: srv.adapter } },
+      { orgId: o.orgId, connectionId: conn.connectionId },
+    );
+    expect(srv.puts).toHaveLength(1);
+    const beforeRace = await o.query<TodoSummary>(o.member, 'notes.todo.get', { todoId });
+
+    // CalDAV holds a stale move to 11:00..12:00, but while GET is in flight the member edits locally to 15:00..15:45.
+    srv.store.set(resourcePath, appleMovedIcs(externalId, day, '1100', '1200'));
+    let localEditApplied = false;
+    srv.setOnGet(async (path) => {
+      if (path !== resourcePath || localEditApplied) return;
+      localEditApplied = true;
+      await o.exec<TodoTimeblocked>(o.member, 'notes.todo.timeblock', {
+        todoId,
+        revision: beforeRace.revision,
+        dueOn: day,
+        dueTime: '15:00',
+        durationMinutes: 45,
+        timeZone: VN,
+      });
+    });
+
+    await runCalendarSync(
+      { runtime: worker, broker: vault, adapters: { caldav: srv.adapter } },
+      { orgId: o.orgId, connectionId: conn.connectionId },
+    );
+    srv.setOnGet(null);
+
+    expect(localEditApplied).toBe(true);
+    const afterRace = await o.query<TodoSummary>(o.member, 'notes.todo.get', { todoId });
+    expect(afterRace.dueAt).toBe(atIso(day, 900));
+    expect(afterRace.durationMinutes).toBe(45);
   });
 });

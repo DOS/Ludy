@@ -157,6 +157,8 @@ describe('parseSingleVEventTimes (#7763)', () => {
     expect(parseSingleVEventTimes(vevent('DTSTART:20260230T040000Z', 'DTEND:20260230T050000Z'))).toBeNull();
     expect(parseSingleVEventTimes(vevent('DTSTART;TZID=Invalid/Zone:20261114T040000', 'DTEND;TZID=Invalid/Zone:20261114T050000'))).toBeNull();
     expect(parseSingleVEventTimes(vevent('DTSTART:20261114T040000Z', 'DTEND:20261114T050000Z', 'STATUS:CANCELLED'))).toBeNull();
+    expect(parseSingleVEventTimes(vevent('DTSTART:20261114T040000Z', 'DURATION:P1000000000D'))).toBeNull();
+    expect(parseSingleVEventTimes(vevent('DTSTART:20261114T040000Z', 'DURATION:P999999999999W'))).toBeNull();
   });
 });
 
@@ -217,6 +219,14 @@ describe('CalDavAdapter.fetchOwnedEvents (#7763)', () => {
 
     const sBadIcs = scriptedServer(() => ({ status: 200, body: 'not a calendar file' }));
     expect(await new CalDavAdapter(sBadIcs.fetchImpl).fetchOwnedEvents(SECRET, [EXT_A])).toEqual({
+      items: [{ externalId: EXT_A, status: 'skipped', reason: 'BAD_ICS' }],
+    });
+
+    const sOverflowDur = scriptedServer(() => ({
+      status: 200,
+      body: vevent('DTSTART:20261114T040000Z', 'DURATION:P1000000000D'),
+    }));
+    expect(await new CalDavAdapter(sOverflowDur.fetchImpl).fetchOwnedEvents(SECRET, [EXT_A])).toEqual({
       items: [{ externalId: EXT_A, status: 'skipped', reason: 'BAD_ICS' }],
     });
 
