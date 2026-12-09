@@ -62,6 +62,12 @@ import {
   type SignRadarDepositItem,
   type SignDirectFieldValues,
   type SignDirectFormField,
+  type SignEnvelopePulseInput,
+  type SignEnvelopePulseResult,
+  type SignPipelinePulseBriefInput,
+  type SignPipelinePulseBriefResult,
+  type SignPulseStuckDeal,
+  type SignPulseWindowDays,
   type SignRenewalBriefResult,
   type SignTemplateSuggestFieldsInput,
   type SignTemplateSuggestFieldsResult,
@@ -285,6 +291,12 @@ export type {
   SignFolderSuggestResult,
   SignObligationRenewalsSummary,
   SignRadarDepositItem,
+  SignEnvelopePulseInput,
+  SignEnvelopePulseResult,
+  SignPipelinePulseBriefInput,
+  SignPipelinePulseBriefResult,
+  SignPulseStuckDeal,
+  SignPulseWindowDays,
   SignRenewalBriefResult,
   SignFolderSummary,
   SignFieldCondition,
@@ -1070,11 +1082,14 @@ export const signApi = {
       folderId?: string;
       unfiled?: boolean;
       starredOnly?: boolean;
+      stuckViewed48h?: boolean;
       search?: string;
       limit?: number;
       offset?: number;
     } = {},
   ) => client.sign.envelope.list(input),
+  getEnvelopePulse: (input: SignEnvelopePulseInput = {}): Promise<SignEnvelopePulseResult> =>
+    client.sign.envelope.pulse(input),
   getEnvelope: (envelopeId: string) => client.sign.envelope.get({ envelopeId }),
   getEnvelopeEvents: (envelopeId: string) => client.sign.envelope.events({ envelopeId }),
   verifyEnvelope: (envelopeId: string) => client.sign.envelope.verify({ envelopeId }),
@@ -1715,6 +1730,11 @@ export const signApi = {
     client.sign.ai.folder_suggest({ ...input, language: input.language ?? 'vi' }),
   getRenewalBrief: (input: { language?: 'vi' | 'en' } = {}): Promise<SignRenewalBriefResult> =>
     client.sign.obligation.renewal_brief({ language: input.language ?? 'vi' }),
+  getPipelinePulseBrief: (input: SignPipelinePulseBriefInput = {}): Promise<SignPipelinePulseBriefResult> =>
+    client.sign.ai.pipeline_pulse_brief({
+      windowDays: input.windowDays ?? 30,
+      language: input.language ?? 'vi',
+    }),
   suggestTemplateFields: (input: SignTemplateSuggestFieldsInput): Promise<SignTemplateSuggestFieldsResult> =>
     client.sign.template.suggest_fields(input),
   listClauseSnippets: (input: SignClauseSnippetListInput = {}): Promise<SignClauseSnippetListResult> =>
