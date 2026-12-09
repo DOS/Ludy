@@ -29,6 +29,7 @@ import {
 } from '../src/meeting-transcript-extract-http.ts';
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const PDF_MIME = 'application/pdf';
 const ZIP_BYTES = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x06, 0x00, 0x08, 0x00]);
 const OLE2_BYTES = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
 const PDF_BYTES = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]);
@@ -100,7 +101,16 @@ describe('classifyTranscriptUpload (#7688)', () => {
     }
   });
 
-  it('refuses .docm, .dotm, macroEnabled MIME, OLE2 .doc, PDF, empty, oversized, and mismatches without echoing raw filename', () => {
+  it('accepts valid %PDF-magic .pdf uploads with allowed MIME types', () => {
+    for (const mime of ['', 'application/octet-stream', PDF_MIME]) {
+      expect(classifyTranscriptUpload(PDF_BYTES, 'Biên bản họp.pdf', mime)).toEqual({
+        kind: 'pdf',
+        contentType: PDF_MIME,
+      });
+    }
+  });
+
+  it('refuses .docm, .dotm, macroEnabled MIME, OLE2 .doc, empty, oversized, and mismatches without echoing raw filename', () => {
     const secretName = 'CONFIDENTIAL_SALARY_2026';
     const check = (bytes: Uint8Array, name: string, mime: string, expectedCode: TranscriptExtractErrorCode, expectedStatus: number) => {
       let caught: unknown;
@@ -118,13 +128,18 @@ describe('classifyTranscriptUpload (#7688)', () => {
 
     check(new Uint8Array(0), `${secretName}.docx`, DOCX_MIME, 'TRANSCRIPT_EXTRACT_NO_FILE', 400);
     check(new Uint8Array(TRANSCRIPT_EXTRACT_MAX_BYTES + 1), `${secretName}.docx`, DOCX_MIME, 'TRANSCRIPT_EXTRACT_TOO_LARGE', 413);
+    const overPdf = new Uint8Array(TRANSCRIPT_EXTRACT_MAX_BYTES + 1);
+    overPdf.set(PDF_BYTES);
+    check(overPdf, `${secretName}.pdf`, PDF_MIME, 'TRANSCRIPT_EXTRACT_TOO_LARGE', 413);
     check(ZIP_BYTES, `${secretName}.docm`, DOCX_MIME, 'TRANSCRIPT_EXTRACT_MACRO_OR_OLD', 422);
     check(ZIP_BYTES, `${secretName}.dotm`, DOCX_MIME, 'TRANSCRIPT_EXTRACT_MACRO_OR_OLD', 422);
     check(ZIP_BYTES, `${secretName}.docx`, 'application/vnd.ms-word.document.macroEnabled.12', 'TRANSCRIPT_EXTRACT_MACRO_OR_OLD', 422);
     check(OLE2_BYTES, `${secretName}.doc`, 'application/msword', 'TRANSCRIPT_EXTRACT_MACRO_OR_OLD', 422);
     check(OLE2_BYTES, `${secretName}.docx`, DOCX_MIME, 'TRANSCRIPT_EXTRACT_MACRO_OR_OLD', 422);
-    check(PDF_BYTES, `${secretName}.pdf`, 'application/pdf', 'TRANSCRIPT_EXTRACT_PDF_UNSUPPORTED', 415);
-    check(PDF_BYTES, `${secretName}.docx`, DOCX_MIME, 'TRANSCRIPT_EXTRACT_PDF_UNSUPPORTED', 415);
+    check(PDF_BYTES, `${secretName}.docx`, DOCX_MIME, 'TRANSCRIPT_EXTRACT_UNSUPPORTED', 415);
+    check(ZIP_BYTES, `${secretName}.pdf`, PDF_MIME, 'TRANSCRIPT_EXTRACT_UNSUPPORTED', 415);
+    check(PDF_BYTES, `${secretName}.pdf`, 'text/html', 'TRANSCRIPT_EXTRACT_UNSUPPORTED', 415);
+    check(new TextEncoder().encode('plain text'), `${secretName}.pdf`, PDF_MIME, 'TRANSCRIPT_EXTRACT_UNSUPPORTED', 415);
     check(new TextEncoder().encode('plain text'), `${secretName}.docx`, DOCX_MIME, 'TRANSCRIPT_EXTRACT_UNSUPPORTED', 415);
     check(ZIP_BYTES, `${secretName}.txt`, 'text/plain', 'TRANSCRIPT_EXTRACT_UNSUPPORTED', 415);
     check(ZIP_BYTES, `${secretName}.docx`, 'text/html', 'TRANSCRIPT_EXTRACT_UNSUPPORTED', 415);
@@ -438,6 +453,57 @@ describe('handleMeetingTranscriptExtractUpload and Poll (#7688)', () => {
     await expect(
       handleMeetingTranscriptExtractPoll({ runtime, store, user: requester, orgId, jobId }),
     ).rejects.toMatchObject({ code: 'TRANSCRIPT_EXTRACT_TEXT_TOO_LONG', status: 422 });
+  });
+
+  it('forwards optional pages for ready PDF results and maps PDF error codes cleanly', async () => {
+    const store = makeMemoryStore();
+    const orgId = randomUUID();
+    const user = makeUser();
+    const jobId = randomUUID();
+    const stored: TranscriptExtractStoredResult = {
+      ok: true,
+      jobId,
+      kind: 'pdf',
+      text: 'Lan: Xin chào từ tệp PDF\nMinh: Đồng ý',
+      chars: 37,
+      lines: 2,
+      pages: 3,
+    };
+    const encoded = new TextEncoder().encode(JSON.stringify(stored));
+    const resultSha256 = sha256Hex(encoded);
+    const resultKey = tmpKey(orgId, resultSha256);
+    await store.put(resultKey, encoded, 'application/json');
+
+    let statusResult: {
+      jobId: string;
+      status: 'ready' | 'failed';
+      resultSha256: string | null;
+      resultKey: string | null;
+      errorCode: TranscriptExtractErrorCode | null;
+    } = { jobId, status: 'ready', resultSha256, resultKey, errorCode: null };
+
+    const runtime = {
+      query: vi.fn(async () => statusResult),
+    } as unknown as Runtime;
+
+    const ready = await handleMeetingTranscriptExtractPoll({ runtime, store, user, orgId, jobId });
+    expect(ready).toEqual({
+      status: 'ready',
+      jobId,
+      kind: 'pdf',
+      text: stored.text,
+      chars: 37,
+      lines: 2,
+      pages: 3,
+    });
+
+    for (const code of ['TRANSCRIPT_EXTRACT_PDF_PASSWORD', 'TRANSCRIPT_EXTRACT_PDF_NO_TEXT', 'TRANSCRIPT_EXTRACT_PDF_TOO_MANY_PAGES'] as const) {
+      statusResult = { jobId, status: 'failed', resultSha256: null, resultKey: null, errorCode: code };
+      await expect(handleMeetingTranscriptExtractPoll({ runtime, store, user, orgId, jobId })).rejects.toMatchObject({
+        code,
+        status: 422,
+      });
+    }
   });
 });
 
