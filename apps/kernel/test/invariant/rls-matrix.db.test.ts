@@ -149,6 +149,8 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
+  // #6735 (Ads slice D, step 0 of 2): platform-issued monthly billing invoices per ad account (e.g. Google Ads ListInvoices). Lands before its table.
+  'ludy_ads.ad_invoice',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -1599,6 +1601,31 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     update: { set: 'pace_min_days = pace_min_days' },
     noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command (ads.db.test.ts tests it)',
     make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
+  },
+  // A platform-issued monthly billing invoice of an ad account (Ads slice D, #6735, step 0): the entity is the account's
+  // (b_legal_entity, and the composite foreign key). Tenant roles update the invoice fields and stored file link only
+  // (a column grant), never the keys, so the update probes assign amount to itself.
+  'ludy_ads.ad_invoice': {
+    update: { set: 'amount = amount' },
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
+      const account = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          ad_account_id: account,
+          external_invoice_id: `inv-${tag()}`,
+          month: '2026-10',
+          amount: '1000000',
+          currency: 'VND',
+        },
+      };
+    },
   },
   // The launch ledger (W2-2, #2296): the row an approved plan of an ad account leaves behind, with the commitment it holds against the spend caps. The
   // entity is the account's (b_legal_entity, the composite foreign key). Tenant roles update its state columns only (a column grant; the guard holds the
