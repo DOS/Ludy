@@ -3,6 +3,7 @@
 import { Alert } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
 import { Empty as EmptyRoot, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@ludy/ui/components/empty';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Label } from '@ludy/ui/components/label';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Skeleton } from '@ludy/ui/components/skeleton';
@@ -18,19 +19,71 @@ import { SM_UP, useMediaQuery } from '../lib/media.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
 import { useScreenTitle } from '../lib/screen-title.ts';
 
+const PAGE_CANVAS_VARIANTS = {
+  default: 'w-full space-y-6',
+  narrow: 'w-full max-w-3xl space-y-6',
+  wide: 'w-full max-w-7xl space-y-6',
+  full: 'h-full w-full',
+} as const;
+
+export type PageCanvasVariant = keyof typeof PAGE_CANVAS_VARIANTS;
+
+// Standardizes outer vertical rhythm and container width without adding double padding on top of org-layout (#7771).
+export function PageCanvas({
+  variant = 'default',
+  className,
+  children,
+}: {
+  variant?: PageCanvasVariant;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div data-slot="page-canvas" data-variant={variant} className={cn(PAGE_CANVAS_VARIANTS[variant], className)}>
+      {children}
+    </div>
+  );
+}
+
 // titleId: the title can take the focus by this id (a page that moves the focus there when it opens, #1230).
 // The title is also the screen's name: the tab's title and what the shell announces on a navigation (#2115).
-export function PageHeader({ title, subtitle, actions, titleId }: { title: string; subtitle?: string | undefined; actions?: ReactNode; titleId?: string }) {
+export function PageHeader({
+  title,
+  subtitle,
+  actions,
+  titleId,
+  info,
+  infoLabel,
+  breadcrumb,
+}: {
+  title: string;
+  subtitle?: string | undefined;
+  actions?: ReactNode;
+  titleId?: string;
+  info?: ReactNode;
+  infoLabel?: string;
+  breadcrumb?: ReactNode;
+}) {
   useScreenTitle(title);
   return (
-    <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
-      <div>
-        <h1 id={titleId} tabIndex={titleId ? -1 : undefined} className="text-xl font-semibold tracking-tight text-foreground outline-none">
-          {title}
-        </h1>
-        {subtitle && <p className="mt-1 text-sm text-muted-foreground">{subtitle}</p>}
+    <div className="mb-6">
+      {breadcrumb && <div className="mb-1.5 text-xs text-muted-foreground">{breadcrumb}</div>}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5">
+            <h1 id={titleId} tabIndex={titleId ? -1 : undefined} className="text-xl font-semibold tracking-tight text-foreground outline-none">
+              {title}
+            </h1>
+            {info && (
+              <InfoPopover label={infoLabel ?? title} side="bottom" align="start">
+                {info}
+              </InfoPopover>
+            )}
+          </div>
+          {subtitle && <p className="mt-1 max-w-2xl text-sm text-muted-foreground">{subtitle}</p>}
+        </div>
+        {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
       </div>
-      {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
     </div>
   );
 }

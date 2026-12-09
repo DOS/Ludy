@@ -164,7 +164,7 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
     expect(appOfPath(path)).toBeNull();
   });
 
-  it.each(['/o/acme/overview', '/o/acme/notifications', '/o/acme/audit', '/o/acme/personal-data'])('draws the rail and no app or Settings menu on %s, in both languages', (path) => {
+  it.each(['/o/acme/overview', '/o/acme/notifications', '/o/acme/personal-data'])('draws the rail and no app or Settings menu on %s, in both languages', (path) => {
     for (const locale of ['vi', 'en'] as const) {
       const html = shell(path, locale);
       // Desktop rail holds navigation destinations (Overview + installed apps); Bell and Settings live in GlobalTopBar.
@@ -570,29 +570,34 @@ describe('SH-8: Persistent 48px Global Top Bar, fixed-padding 80px rail, and con
     }
   });
 
-  it('keeps app rail labels single-line on an 80px rail and uses brand purple for active icon and text (#6924)', () => {
+  it('keeps /audit inside Settings chrome (#7771)', () => {
+    const html = shell('/o/acme/audit', 'vi');
+    expect(html).toContain('aria-label="Cài đặt"');
+    expect(html).toContain('Cá nhân');
+    expect(html).toContain('Tổ chức');
+  });
+
+  it('keeps app rail labels single-line on a 64px rail (w-16 + w-56 = w-72) and uses brand purple for active icon and text (#6924, #7771)', () => {
     const journalVi = shell('/o/acme/journal', 'vi', undefined, undefined, { mode: 'sidebar', secondaryCollapsed: false });
-    expect(journalVi).toContain('w-20 border-r');
-    expect(journalVi).not.toContain('w-16 border-r');
-    expect(journalVi).toContain('w-[72px]');
-    expect(journalVi).not.toContain('w-14');
+    expect(journalVi).toContain('w-16 border-r');
+    expect(journalVi).toContain('w-14');
     expect(journalVi).toContain('min-h-14');
 
     // Active rail item (Tài chính) uses brand purple on active and hover; inactive items (Tổng quan, Cộng tác) stay muted gray.
     expect(journalVi).toMatch(
-      /<a href="\/o\/acme\/[^"]+" aria-current="true" class="[^"]*min-h-14 w-\[72px\][^"]*bg-primary\/15 font-medium text-primary hover:text-primary">(?:<svg[^>]*>.*?<\/svg>)?<span class="whitespace-nowrap">Tài chính<\/span>/s,
+      /<a href="\/o\/acme\/[^"]+" aria-current="true" class="[^"]*min-h-14 w-14[^"]*bg-primary\/15 font-medium text-primary hover:text-primary">(?:<svg[^>]*>.*?<\/svg>)?<span class="whitespace-nowrap">Tài chính<\/span>/s,
     );
     expect(journalVi).toMatch(
-      /<a href="\/o\/acme\/overview" class="[^"]*min-h-14 w-\[72px\][^"]*text-muted-foreground hover:text-foreground">(?:<svg[^>]*>.*?<\/svg>)?<span class="whitespace-nowrap">Tổng quan<\/span>/s,
+      /<a href="\/o\/acme\/overview" class="[^"]*min-h-14 w-14[^"]*text-muted-foreground hover:text-foreground">(?:<svg[^>]*>.*?<\/svg>)?<span class="whitespace-nowrap">Tổng quan<\/span>/s,
     );
     expect(journalVi).toMatch(
-      /<a href="\/o\/acme\/[^"]+" class="[^"]*min-h-14 w-\[72px\][^"]*text-muted-foreground hover:text-foreground">(?:<svg[^>]*>.*?<\/svg>)?<span class="whitespace-nowrap">Cộng tác<\/span>/s,
+      /<a href="\/o\/acme\/[^"]+" class="[^"]*min-h-14 w-14[^"]*text-muted-foreground hover:text-foreground">(?:<svg[^>]*>.*?<\/svg>)?<span class="whitespace-nowrap">Cộng tác<\/span>/s,
     );
 
     // Overview active rail item in English uses brand purple and whitespace-nowrap.
     const overviewEn = shell('/o/acme/overview', 'en', undefined, undefined, { mode: 'sidebar' });
     expect(overviewEn).toMatch(
-      /<a href="\/o\/acme\/overview" class="[^"]*min-h-14 w-\[72px\][^"]*bg-primary\/15 font-medium text-primary hover:text-primary" aria-current="page">(?:<svg[^>]*>.*?<\/svg>)?<span class="whitespace-nowrap">Overview<\/span>/s,
+      /<a href="\/o\/acme\/overview" class="[^"]*min-h-14 w-14[^"]*bg-primary\/15 font-medium text-primary hover:text-primary" aria-current="page">(?:<svg[^>]*>.*?<\/svg>)?<span class="whitespace-nowrap">Overview<\/span>/s,
     );
     expect(overviewEn).toContain('<span class="whitespace-nowrap">Teamwork</span>');
 
@@ -600,11 +605,11 @@ describe('SH-8: Persistent 48px Global Top Bar, fixed-padding 80px rail, and con
     const settingsDrawerEn = shell('/o/acme/settings', 'en', undefined, undefined, { mode: 'drawer' });
     expect(settingsDrawerEn).toContain('<span class="whitespace-nowrap">Alerts</span>');
     expect(settingsDrawerEn).toMatch(
-      /<a href="\/o\/acme\/settings" aria-current="true" class="[^"]*min-h-14 w-\[72px\][^"]*bg-primary\/15 font-medium text-primary hover:text-primary">(?:<svg[^>]*>.*?<\/svg>)?<span class="whitespace-nowrap">Settings<\/span>/s,
+      /<a href="\/o\/acme\/settings" aria-current="true" class="[^"]*min-h-14 w-14[^"]*bg-primary\/15 font-medium text-primary hover:text-primary">(?:<svg[^>]*>.*?<\/svg>)?<span class="whitespace-nowrap">Settings<\/span>/s,
     );
 
-    // Collapsed desktop sidebar width in org-layout matches the 80px rail.
+    // Collapsed desktop sidebar width in org-layout matches the 64px rail (DESIGN.md §3.4).
     const orgLayout = readFileSync(new URL('../src/routes/org-layout.tsx', import.meta.url), 'utf8');
-    expect(orgLayout).toContain("sidebarCollapsed ? 'w-20' : 'w-72'");
+    expect(orgLayout).toContain("sidebarCollapsed ? 'w-16' : 'w-72'");
   });
 });

@@ -119,34 +119,37 @@ export type SettingsLabel =
   | 'settingsConnections'
   | 'settingsSecurity'
   | 'settingsData';
+export type SettingsGroupId = 'personal' | 'organization';
 export interface SettingsNavItem {
   to: `/o/$slug/${SettingsPath}`;
   label: SettingsLabel;
+  group: SettingsGroupId;
   module: ModuleId;
   modules?: readonly string[] | undefined;
 }
 
-const SETTINGS_SUB_PAGES: ReadonlyArray<{ path: SettingsPath; label: SettingsLabel }> = [
-  { path: 'settings', label: 'org' },
-  { path: 'settings/members', label: 'settingsMembers' },
-  { path: 'settings/apps', label: 'settingsApps' },
-  { path: 'settings/sales', label: 'settingsSales' },
-  { path: 'settings/accounting', label: 'settingsAccounting' },
-  { path: 'settings/connections', label: 'settingsConnections' },
-  { path: 'settings/security', label: 'settingsSecurity' },
-  { path: 'settings/data', label: 'settingsData' },
+const SETTINGS_SUB_PAGES: ReadonlyArray<{ path: SettingsPath; label: SettingsLabel; group: SettingsGroupId }> = [
+  { path: 'settings/security', label: 'settingsSecurity', group: 'personal' },
+  { path: 'settings', label: 'org', group: 'organization' },
+  { path: 'settings/members', label: 'settingsMembers', group: 'organization' },
+  { path: 'settings/apps', label: 'settingsApps', group: 'organization' },
+  { path: 'settings/sales', label: 'settingsSales', group: 'organization' },
+  { path: 'settings/accounting', label: 'settingsAccounting', group: 'organization' },
+  { path: 'settings/connections', label: 'settingsConnections', group: 'organization' },
+  { path: 'settings/data', label: 'settingsData', group: 'organization' },
 ];
 
-// Settings sub-pages rendered in the secondary sidebar (#4499), filtered by installed modules via MODULE_SCREENS.kernel.routes.
+// Settings sub-pages rendered in the secondary sidebar (#4499, #7771), filtered by installed modules via MODULE_SCREENS.kernel.routes.
 const kernelScreens: ModuleScreens = MODULE_SCREENS.kernel;
-export const SETTINGS_ITEMS: readonly SettingsNavItem[] = SETTINGS_SUB_PAGES.map(({ path, label }) => {
+export const SETTINGS_ITEMS: readonly SettingsNavItem[] = SETTINGS_SUB_PAGES.map(({ path, label, group }) => {
   const modules = kernelScreens.routes.find((route) => route.path === path)?.modules;
-  return { to: `/o/$slug/${path}`, label, module: 'kernel', ...(modules ? { modules } : {}) };
+  return { to: `/o/$slug/${path}`, label, group, module: 'kernel', ...(modules ? { modules } : {}) };
 });
 
 export function isSettingsPath(pathname: string): boolean {
   const [, o, slug, screen] = pathname.split('/');
-  return o === 'o' && Boolean(slug) && screen?.toLowerCase() === 'settings';
+  const lower = screen?.toLowerCase();
+  return o === 'o' && Boolean(slug) && (lower === 'settings' || lower === 'audit');
 }
 
 // The shell's own places (#3225): the overview, first in the switcher; the notifications, the bell; and the org's own screens (Settings) at the foot of the switcher, under every app.
@@ -168,8 +171,6 @@ export interface TabGroup {
   tabs: readonly Tab[];
 }
 export const TAB_GROUPS: readonly TabGroup[] = [
-  // Đội ngũ AI (lean nav F8, #4798): the coworkers, then their monthly budget (owners and admins only: the strip draws only what the role may open).
-  { menu: 'agents', tabs: [{ path: 'agents', label: 'agents' }, { path: 'ai-usage', label: 'aiUsage' }] },
   // Việc (lean nav F4, #4794): the team's tasks, then the member's own to-dos. The menu item is the tasks screen, which every org has and the first tab; My work belongs to the notes module, so the strip shows only where
   // that module runs.
   { menu: 'tasks', tabs: [{ path: 'tasks', label: 'tasksTab' }, { path: 'my-work', label: 'myWorkTab' }] },
@@ -242,7 +243,16 @@ export function isHeadedGroup(id: AppGroupId): id is HeadedGroupId {
 
 // The job a Tài chính menu item is named by (lean nav F2, #4792), and so how Ctrl K lists it: "Bán hàng: Hóa đơn bán ra" starts with what the menu says and still holds the screen's own name, so typing
 // "Bán hàng" lands on this item before the Settings page of the same name, and the old name finds it as before.
-export const MENU_JOB_NAME: Partial<Record<NavLabel, NavMessage>> = { salesInvoices: 'sellMenu', vendors: 'buyMenu', journal: 'ledger', tasks: 'tasksMenu', contacts: 'contactsMenu', social: 'socialPosts' };
+export const MENU_JOB_NAME: Partial<Record<NavLabel, NavMessage>> = {
+  salesInvoices: 'sellMenu',
+  vendors: 'buyMenu',
+  journal: 'ledger',
+  tasks: 'tasksMenu',
+  contacts: 'contactsMenu',
+  social: 'socialPosts',
+  agents: 'aiCoworkersMenu',
+  aiUsage: 'aiBudgetMenu',
+};
 // The name of a screen in Ctrl K: the screen's own, with its menu name before it where the menu names it differently.
 export function paletteName(label: NavLabel, name: (key: NavMessage) => string): string {
   const job = MENU_JOB_NAME[label];

@@ -164,7 +164,7 @@ describe('hasSecondaryNav (#4519)', () => {
     const rail = await load();
     expect(rail.hasSecondaryNav(null, apps, '/o/acme/overview')).toBe(false);
     expect(rail.hasSecondaryNav(null, apps, '/o/acme/notifications')).toBe(false);
-    expect(rail.hasSecondaryNav(null, apps, '/o/acme/audit')).toBe(false);
+    expect(rail.hasSecondaryNav(null, apps, '/o/acme/audit')).toBe(true);
     expect(rail.hasSecondaryNav(null, apps, '/o/acme/personal-data')).toBe(false);
 
     expect(rail.hasSecondaryNav(null, apps, '/o/acme/settings')).toBe(true);

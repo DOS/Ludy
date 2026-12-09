@@ -39,9 +39,9 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(topBar.getByTestId('shell-quick-capture-btn')).toBeInViewport();
   await expect(topBar.getByTestId('topbar-notifications-link')).toBeInViewport();
   await expect(topBar.getByRole('link', { name: 'Cài đặt', exact: true })).toBeInViewport();
-  // A new org opens on the overview, which belongs to no app: the 80px rail shows with no 208px secondary panel (#3588, #4519, #4926, #6924).
+  // A new org opens on the overview, which belongs to no app: the 64px rail shows with no 224px secondary panel (#3588, #4519, #4926, #7771).
   const sidebarWidth = () => desktopSidebar.boundingBox().then((box) => Math.round(box?.width ?? 0));
-  await expect.poll(sidebarWidth).toBe(80);
+  await expect.poll(sidebarWidth).toBe(64);
   await expect(topBar.getByTestId('sidebar-toggle-btn')).toHaveCount(0);
   await expect(sidebar.getByRole('list', { name: 'Ứng dụng' })).toBeVisible();
   await expect(sidebar.getByRole('link', { name: 'Việc', exact: true })).toHaveCount(0);
@@ -68,7 +68,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await ledgerLink.focus();
   await page.keyboard.press('[');
   await expect(sidebar.getByRole('link', { name: 'Sổ sách' })).toHaveCount(0);
-  await expect.poll(sidebarWidth).toBe(80);
+  await expect.poll(sidebarWidth).toBe(64);
   await expect(toggleBtn).toBeFocused();
   await page.keyboard.press('[');
   await expect(ledgerLink).toBeVisible();
@@ -78,18 +78,18 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await toggleBtn.focus();
   await page.keyboard.press('Enter');
   await expect(sidebar.getByRole('link', { name: 'Sổ sách' })).toHaveCount(0);
-  await expect.poll(sidebarWidth).toBe(80);
+  await expect.poll(sidebarWidth).toBe(64);
   await expect(toggleBtn).toBeFocused();
   await page.reload();
   await expect(apps.getByRole('link', { name: 'Tài chính', exact: true })).toBeVisible();
-  await expect.poll(sidebarWidth).toBe(80);
+  await expect.poll(sidebarWidth).toBe(64);
   // `[` inside an input field does not toggle the sidebar.
   await page.goto(`/o/${slug}/my-work`);
   const quickInput = page.getByRole('textbox', { name: 'Thêm việc, Enter để lưu' });
   await quickInput.focus();
   await page.keyboard.press('[');
   await expect(quickInput).toHaveValue('[');
-  await expect.poll(sidebarWidth).toBe(80);
+  await expect.poll(sidebarWidth).toBe(64);
   await quickInput.evaluate((el) => (el as HTMLElement).blur());
   await page.keyboard.press('[');
   await expect(desktopSidebar.getByRole('link', { name: 'Việc', exact: true })).toBeVisible();
@@ -110,9 +110,9 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
     const href = (await link.getAttribute('href')) ?? '';
     await link.click();
     await page.waitForLoadState('networkidle');
-    // Overview (first entry of the switcher) collapses to the 80px rail with no secondary menu (#4519, #6924).
+    // Overview (first entry of the switcher) collapses to the 64px rail with no secondary menu (#4519, #7771).
     if (href.endsWith('/overview')) {
-      await expect.poll(sidebarWidth).toBe(80);
+      await expect.poll(sidebarWidth).toBe(64);
     } else {
       expect(await menuScrolls(), `app ${i}`).toBe(false);
     }
