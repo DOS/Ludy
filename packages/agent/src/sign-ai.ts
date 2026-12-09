@@ -7956,34 +7956,32 @@ export function checkSignPostSealDraft(
   const groundedDueDate = computePostSealSuggestedDueDate(request.completedAt, request.depositDueDays);
 
   const pricingChunks: string[] = [];
+  const pushMoneyVariants = (val: string, curr: string) => {
+    const trimmedVal = val.trim();
+    if (!trimmedVal) return;
+    const dotGrouped = groupedNum(trimmedVal, '.');
+    const commaGrouped = groupedNum(trimmedVal, ',');
+    pricingChunks.push(trimmedVal, `${trimmedVal} ${curr}`);
+    if (dotGrouped) pricingChunks.push(dotGrouped, `${dotGrouped} ${curr}`);
+    if (commaGrouped) pricingChunks.push(commaGrouped, `${commaGrouped} ${curr}`);
+  };
   if (pricing) {
-    pricingChunks.push(
-      pricing.packageName,
-      pricing.packagePrice,
-      groupedNum(pricing.packagePrice, '.'),
-      groupedNum(pricing.packagePrice, ','),
-      pricing.subtotal,
-      groupedNum(pricing.subtotal, '.'),
-      groupedNum(pricing.subtotal, ','),
-      `${pricing.vatRate}%`,
-      pricing.vatRate,
-      pricing.vatAmount,
-      groupedNum(pricing.vatAmount, '.'),
-      groupedNum(pricing.vatAmount, ','),
-      pricing.grandTotal,
-      groupedNum(pricing.grandTotal, '.'),
-      groupedNum(pricing.grandTotal, ','),
-    );
+    pricingChunks.push(pricing.packageName, `${pricing.vatRate}%`, pricing.vatRate);
+    pushMoneyVariants(pricing.packagePrice, pricing.currency);
+    pushMoneyVariants(pricing.subtotal, pricing.currency);
+    pushMoneyVariants(pricing.vatAmount, pricing.currency);
+    pushMoneyVariants(pricing.grandTotal, pricing.currency);
     for (const addon of pricing.addons.slice(0, 15)) {
-      pricingChunks.push(
-        addon.name,
-        String(addon.qty),
-        addon.unitPrice,
-        groupedNum(addon.unitPrice, '.'),
-        addon.lineTotal,
-        groupedNum(addon.lineTotal, '.'),
-      );
+      pricingChunks.push(addon.name, String(addon.qty));
+      pushMoneyVariants(addon.unitPrice, pricing.currency);
+      pushMoneyVariants(addon.lineTotal, pricing.currency);
     }
+  }
+  if (rawDeposit) {
+    pushMoneyVariants(rawDeposit, 'VND');
+  }
+  if (remainingReceivable) {
+    pushMoneyVariants(remainingReceivable, currency);
   }
 
   const sourceChunks = [
@@ -7995,14 +7993,14 @@ export function checkSignPostSealDraft(
     normalizedValue,
     normalizedValue ? `${normalizedValue} ${currency}` : '',
     groupedVnd,
+    groupedVnd ? `${groupedVnd} ${currency}` : '',
     groupedUsd,
+    groupedUsd ? `${groupedUsd} ${currency}` : '',
     rawDeposit,
     groupedDepositVnd,
     request.depositMemoToken ?? '',
     request.depositDueDays ? String(request.depositDueDays) : '',
     remainingReceivable ?? '',
-    remainingReceivable ? groupedNum(remainingReceivable, '.') : '',
-    remainingReceivable ? groupedNum(remainingReceivable, ',') : '',
     groundedDueDate ?? '',
     ...pricingChunks,
     ...(request.parties ?? []).map((p) => `${p.name} ${p.roleLabel ?? ''}`),

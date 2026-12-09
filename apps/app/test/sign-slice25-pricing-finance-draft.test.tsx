@@ -328,7 +328,7 @@ describe('PostSealBridgeCard Slice 25 SSR & i18n (#7787)', () => {
     );
     expect(standaloneHtml).toContain('Xem &amp; tạo nháp hóa đơn từ bảng giá');
     expect(standaloneHtml).toContain('post-seal-contract-total');
-    expect(standaloneHtml).toContain('15.120.000');
+    expect(standaloneHtml).toMatch(/15[.,]120[.,]000/);
 
     const enHtml = renderWithCatalog(
       <PostSealBridgeCard

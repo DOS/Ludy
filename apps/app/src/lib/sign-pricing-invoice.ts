@@ -2,14 +2,17 @@
 // Pure helpers mapping a signed eSign Pricing Table (Slice 19, #7723) to a Finance sales e-invoice draft
 // payload (Slice 25, #7787). Strict ADR-0050: eSign never writes ludy_finance tables directly; the UI shows
 // a human review dialog and calls client.einvoice.drafts.save (R1 draft only, never auto-issued) on explicit click.
+import type { z } from 'zod';
 import {
   parseSignPricingTableComputed,
   vietnamToday,
   type EInvoiceDraftSave,
-  type EInvoiceLineInput,
   type SignPricingTableComputed,
+  type zEInvoiceLineInput,
 } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
+
+type EInvoiceLineInput = z.infer<typeof zEInvoiceLineInput>;
 
 const EINVOICE_DECIMAL_RE = /^\d{1,12}(\.\d{1,6})?$/;
 

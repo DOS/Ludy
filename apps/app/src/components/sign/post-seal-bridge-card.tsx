@@ -334,6 +334,7 @@ function PricingInvoiceDraftDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className="max-h-[85vh] overflow-y-auto sm:max-w-xl"
+        closeLabel={t('pricingCancelButton')}
         data-testid="post-seal-pricing-invoice-dialog"
       >
         <DialogHeader>
@@ -392,7 +393,7 @@ function PricingInvoiceDraftDialog({
 
           <div className="space-y-1.5">
             <p className="font-medium text-foreground">
-              {t('pricingLinesHeading', { count: mappedLines.length })}
+              {t('pricingLinesHeading', { count: String(mappedLines.length) })}
             </p>
             <div className="overflow-x-auto rounded-md border border-border">
               <table className="w-full border-collapse text-left text-xs" data-testid="post-seal-pricing-lines-table">
