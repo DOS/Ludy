@@ -15,6 +15,7 @@ import { useTranslations } from 'use-intl';
 import type { AdAccountView } from '@ludy/kernel-contract';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { AdsBankLines } from './ads-bank-lines.tsx';
+import { AdsPlatformInvoices } from './ads-platform-invoices.tsx';
 import { DataTable, TableSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
@@ -137,7 +138,7 @@ export function AdsBooksStrip({
   financeOn,
   shellEntityId,
 }: {
-  account: Pick<AdAccountView, 'currency' | 'expenseAccountCode' | 'legalEntityId' | 'provider'>;
+  account: Pick<AdAccountView, 'id' | 'currency' | 'expenseAccountCode' | 'legalEntityId' | 'provider'>;
   // The legal entity chosen in the shell (the bank screen opens on it).
   shellEntityId: string | undefined;
   // The org's address, for the way to the Inbox.
@@ -166,7 +167,12 @@ export function AdsBooksStrip({
       ) : (
         <BooksTable account={account} slug={slug} code={code} rows={rows} todayMonth={todayMonth} />
       )}
-      {code !== null && rows.length > 0 && <AdsBankLines account={account} slug={slug} rows={rows} shellEntityId={shellEntityId} />}
+      {code !== null && rows.length > 0 && (
+        <div className="grid gap-6 lg:grid-cols-2">
+          <AdsBankLines account={account} slug={slug} rows={rows} shellEntityId={shellEntityId} />
+          <AdsPlatformInvoices account={account} rows={rows} />
+        </div>
+      )}
     </section>
   );
 }

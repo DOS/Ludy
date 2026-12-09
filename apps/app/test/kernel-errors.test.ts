@@ -104,6 +104,7 @@ const NOT_SHOWN: Record<string, string> = {
   // The worker's bring-in of posts published outside Crove (#1054): its system commands alone raise it.
   EXTERNAL_POST_NOT_FOUND: 'worker',
   // The revoke at the platform of a closed ads connection's token (#2296, W2-1): the sweep's system commands alone raise these.
+  ADS_INVOICES_INVALID: 'worker',
   ADS_REVOKE_NOT_FOUND: 'worker',
   ADS_REVOKE_STALE: 'worker',
   // Managing a running ad (W4, #3835): a resume, a raise and an extension run only from an approved proposal (the commands refuse a direct call). The screen asks through

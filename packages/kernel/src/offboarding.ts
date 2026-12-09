@@ -241,6 +241,7 @@ export const EXPORT_TABLES = {
   // no credential (that is ludy_kernel.credential, which no export reads) and no personal data; the keyed hashes of the Meta user who granted a connection (granted_by_hash, write_granted_by_hash) are
   // the deployment's, not the org's, and stay out.
   'ads.ad_account': { from: 'ludy_ads.ad_account', omit: ['granted_by_hash', 'write_granted_by_hash'] },
+  'ads.ad_invoice': { from: 'ludy_ads.ad_invoice', omit: [] },
   'ads.ad_spend_day': { from: 'ludy_ads.ad_spend_day', omit: [] },
   'ads.ad_sync_run': { from: 'ludy_ads.ad_sync_run', omit: [] },
   // Email (#540, #541, #542, #544, #545, email plan 3.4-3.8, 3.12): sender domains, templates/versions, topics, signup forms, subscriptions, consent events, audiences, campaigns, campaign links, recipients, and marketing settings. The DKIM private keys (ludy_email.dkim_key), opt-in token hashes (ludy_email.opt_in_token), and unsubscribe revocations (ludy_email.unsubscribe_revocation) are sealed/definer machinery and stay out; campaign_approval (AUTHOR_ONLY) is in OWNER_RUN_EXPORT_TABLES.

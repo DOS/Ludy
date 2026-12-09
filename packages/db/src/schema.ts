@@ -1355,6 +1355,8 @@ export type NotesTodoFeedTable = G.NotesTodoFeedTable;
 // The ads module (#2217, ADR-0040): the level of a row of daily figures (the account, or one of its campaigns), how a sync
 // of an ad account ended, and how it failed (the channel layer's typed errors).
 export const AD_LEVELS = ['account', 'campaign'] as const;
+export const AD_INVOICE_TYPES = ['invoice', 'credit_memo'] as const;
+export type AdInvoiceType = (typeof AD_INVOICE_TYPES)[number];
 export const AD_SYNC_RUN_STATUSES = ['ok', 'failed'] as const;
 export const AD_ERROR_KINDS = ['token_expired', 'permission', 'bad_request', 'rate_limited', 'transient', 'unknown'] as const;
 export type AdErrorKind = (typeof AD_ERROR_KINDS)[number];
@@ -1440,6 +1442,7 @@ export type EmailMarketingSettingTable = Refine<
   G.EmailMarketingSettingTable,
   { guard_pause_reason: EmailGuardPauseReason | null }
 >;
+export type AdsAdInvoiceTable = Refine<G.AdsAdInvoiceTable, { invoice_type: Generated<AdInvoiceType> }>;
 export type AdsAdSpendDayTable = Refine<G.AdsAdSpendDayTable, { level: ColumnType<(typeof AD_LEVELS)[number], (typeof AD_LEVELS)[number], never> }>;
 export type AdsAdSyncRunTable = Refine<
   G.AdsAdSyncRunTable,
@@ -3142,6 +3145,7 @@ type Refined = Tables<{
   'ludy_ads.ad_autoboost_rule': AdsAdAutoboostRuleTable;
   'ludy_ads.ad_campaign_draft': AdsAdCampaignDraftTable;
   'ludy_ads.ad_campaign_request': AdsAdCampaignRequestTable;
+  'ludy_ads.ad_invoice': AdsAdInvoiceTable;
   'ludy_ads.ad_launch': AdsAdLaunchTable;
   'ludy_ads.ad_manage_change': AdsAdManageChangeTable;
   'ludy_ads.ad_object': AdsAdObjectTable;

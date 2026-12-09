@@ -1415,13 +1415,13 @@ describe('the books strip', () => {
     credit,
     closing: debit,
   });
-  const strip = (acc: Pick<AdAccountView, 'currency' | 'expenseAccountCode' | 'legalEntityId' | 'provider'>, seeds: Record<string, ReturnType<typeof ledger>> = {}, financeOn = true, list = months, todayMonth = '2026-11', shellEntityId: string | undefined = acc.legalEntityId) => {
+  const strip = (acc: Pick<AdAccountView, 'id' | 'currency' | 'expenseAccountCode' | 'legalEntityId' | 'provider'>, seeds: Record<string, ReturnType<typeof ledger>> = {}, financeOn = true, list = months, todayMonth = '2026-11', shellEntityId: string | undefined = acc.legalEntityId) => {
     for (const [period, data] of Object.entries(seeds)) {
       client.current.setQueryData(['ledger', 'account', { period, accountCode: acc.expenseAccountCode, legalEntityId: acc.legalEntityId }], data);
     }
     return render(<AdsBooksStrip account={acc} slug="acme" months={list} todayMonth={todayMonth} financeOn={financeOn} shellEntityId={shellEntityId} />);
   };
-  const vnd = { currency: 'VND', expenseAccountCode: '6421', legalEntityId: 'e1', provider: 'sandbox_ads' };
+  const vnd = { id: 'a1', currency: 'VND', expenseAccountCode: '6421', legalEntityId: 'e1', provider: 'sandbox_ads' };
 
   it('draws nothing where the finance module is not installed', () => {
     expect(strip(vnd, {}, false)).toBe('');
@@ -1689,6 +1689,60 @@ describe('the books strip', () => {
       expect(html).toContain(`>${viMessages.ads.bankLines.none}<`);
       expect(html).not.toMatch(/VAT|GTGT/);
       expect(Object.keys(viMessages.ads.bankLines).sort()).toEqual(Object.keys(en.ads.bankLines).sort());
+    });
+  });
+
+  describe('platform monthly invoices (slice D, #6735)', () => {
+    const seeded = { '2026-09': ledger('12000000'), '2026-11': ledger('2000000') };
+    const seedInvoices = (invoices: Array<Record<string, unknown>>, adAccountId = 'a1', fromMonth = '2026-09', toMonth = '2026-11') => {
+      client.current.setQueryData(['ads', 'invoices', { adAccountId, fromMonth, toMonth }], invoices);
+    };
+
+    it('renders platform monthly invoices beside bank lines with stored file or PDF links and credit memo badge', () => {
+      seedInvoices([
+        {
+          id: 'inv-1',
+          adAccountId: 'a1',
+          externalInvoiceId: 'INV-2026-09',
+          month: '2026-09',
+          issueDate: '2026-10-01',
+          dueDate: '2026-10-30',
+          amount: '12000000',
+          currency: 'VND',
+          invoiceType: 'invoice',
+          pdfUrl: 'https://payments.google.com/invoices/INV-2026-09.pdf',
+          fileId: null,
+          fetchedAt: '2026-10-02T00:00:00.000Z',
+        },
+        {
+          id: 'inv-2',
+          adAccountId: 'a1',
+          externalInvoiceId: 'CM-2026-09',
+          month: '2026-09',
+          issueDate: '2026-10-03',
+          dueDate: null,
+          amount: '-500000',
+          currency: 'VND',
+          invoiceType: 'credit_memo',
+          pdfUrl: null,
+          fileId: 'file-1',
+          fetchedAt: '2026-10-03T00:00:00.000Z',
+        },
+      ]);
+      const html = strip(vnd, seeded);
+      expect(html).toContain(`>${en.ads.platformInvoices.title}<`);
+      expect(html).toContain('INV-2026-09');
+      expect(html).toContain('href="https://payments.google.com/invoices/INV-2026-09.pdf"');
+      expect(html).toContain('CM-2026-09');
+      expect(html).toContain(`>${en.ads.platformInvoices.creditMemo}<`);
+      expect(html).toContain('href="/api/files/file-1"');
+    });
+
+    it('shows an empty note when no platform invoices exist and hides for unsupported providers', () => {
+      seedInvoices([]);
+      expect(strip(vnd, seeded)).toContain(en.ads.platformInvoices.noneAccount);
+      expect(strip({ ...vnd, provider: 'meta_ads' }, seeded)).not.toContain(en.ads.platformInvoices.title);
+      expect(Object.keys(viMessages.ads.platformInvoices).sort()).toEqual(Object.keys(en.ads.platformInvoices).sort());
     });
   });
 });
