@@ -532,7 +532,7 @@ describe('HR Stage 6C UI components (#4528)', () => {
 
     const selfAssetsHtml = wrap(<HrSelfAssetsCard />, 'vi');
     expect(selfAssetsHtml).toContain('data-testid="hr-my-assets"');
-    expect(selfAssetsHtml).toContain('<th scope="col"');
+    expect(selfAssetsHtml).toMatch(/<th[^>]*scope="col"/);
     expect(selfAssetsHtml).toContain('MacBook Pro 14 M4');
     expect(selfAssetsHtml).toContain('data-testid="hr-my-asset-ack-btn"');
     expect(selfAssetsHtml).toContain('max-md:min-h-11');
