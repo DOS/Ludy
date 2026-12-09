@@ -2277,11 +2277,11 @@ export function SignEnvelopeDetailPage() {
     <Tabs
       value={detailTab}
       onValueChange={(value) => setDetailTab(value as 'documents' | 'actions' | 'audit' | 'obligations')}
-      className="min-w-0 space-y-4"
+      className="min-w-0 max-w-full space-y-4"
     >
       <ScreenTitle name={envelope.title} />
       <EntityHeaderBar
-        className="rounded-xl border border-border px-4 sm:px-6"
+        className="max-w-full rounded-xl border border-border px-4 py-2 sm:px-6 [&>div]:min-w-0 [&>div]:max-w-full [&>div]:shrink [&>div]:flex-wrap"
         back={
           <Link to="/o/$slug/sign/envelopes" params={{ slug }} className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
             {t('actions.backToList')}
@@ -3513,8 +3513,8 @@ export function SignEnvelopeDetailPage() {
       </div>
       </TabsContent>
 
-      <TabsContent value="actions" keepMounted className="mt-0">
-        <div className="grid gap-4 lg:grid-cols-2">
+      <TabsContent value="actions" keepMounted className="mt-0 min-w-0">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 [&>*]:min-w-0">
           {envelope.sourceKind !== 'hr_contract' &&
           envelope.sourceKind !== 'meeting_minutes' &&
           (canEditDraft || Boolean(detailQuery.data?.deposit)) ? (
@@ -3688,8 +3688,8 @@ export function SignEnvelopeDetailPage() {
         </div>
       </TabsContent>
 
-      <TabsContent value="obligations" keepMounted className="mt-0">
-        <div className="grid gap-4 lg:grid-cols-2">
+      <TabsContent value="obligations" keepMounted className="mt-0 min-w-0">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 [&>*]:min-w-0">
           {envelope.status === 'completed' ? (
             <DetailSidebarSection
               key={`${envelope.id}-obligations`}
@@ -3724,8 +3724,8 @@ export function SignEnvelopeDetailPage() {
         </div>
       </TabsContent>
 
-      <TabsContent value="audit" keepMounted className="mt-0">
-        <div className="grid gap-4 lg:grid-cols-2">
+      <TabsContent value="audit" keepMounted className="mt-0 min-w-0">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 [&>*]:min-w-0">
           {showKycSection ? (
             <div ref={kycSectionRef} tabIndex={-1}>
               <DetailSidebarSection
