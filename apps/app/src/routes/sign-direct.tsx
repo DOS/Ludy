@@ -185,18 +185,11 @@ export function validateDirectStartForm(input: {
       const entry =
         rawFieldValues && Object.hasOwn(rawFieldValues, field.id) ? rawFieldValues[field.id] : undefined;
       if (field.fieldType === 'checkbox') {
-        const checked = Boolean(entry?.valueChecked);
-        if (field.required && !checked) {
-          return { ok: false, errorKey: 'pdfFormRequiredError' };
-        }
         if (entry?.valueChecked !== undefined && entry?.valueChecked !== null) {
-          normalizedFieldValues[field.id] = { valueChecked: checked };
+          normalizedFieldValues[field.id] = { valueChecked: Boolean(entry.valueChecked) };
         }
       } else {
         const val = (typeof entry?.valueText === 'string' ? entry.valueText : '').trim();
-        if (field.required && !val) {
-          return { ok: false, errorKey: 'pdfFormRequiredError' };
-        }
         if (val) {
           if (field.fieldType === 'number' && !DIRECT_NUMBER_VAL_RE.test(val)) {
             return { ok: false, errorKey: 'pdfFormNumberError' };
@@ -1083,7 +1076,9 @@ export function SignDirectPage() {
         email: checked.email,
         otpSessionToken,
         ...(checked.mergeValues ? { mergeValues: checked.mergeValues } : {}),
-        ...(checked.fieldValues ? { fieldValues: checked.fieldValues } : {}),
+        ...(checked.fieldValues && Object.keys(checked.fieldValues).length > 0
+          ? { fieldValues: checked.fieldValues }
+          : {}),
       });
       if (linkSessionRef.current !== session) return;
       handoffDirectSigningToken(started.signingToken, (opts) => navigate(opts as never));

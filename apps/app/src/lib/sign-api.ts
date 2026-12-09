@@ -615,6 +615,7 @@ export interface PublicSignField {
   required: boolean;
   fontSizePt?: number | null | undefined;
   valueText?: string | null | undefined;
+  valueChecked?: boolean | null | undefined;
   options?: readonly string[] | SignPricingTableConfig | null | undefined;
   condition?: SignFieldCondition | null | undefined;
   formula?: SignFieldFormula | null | undefined;

@@ -102,17 +102,20 @@ describe('Slice 21 PDF Form-First Direct Link UI (#7736)', () => {
     expect(html).toContain('data-testid="sign-direct-pdf-preview"');
   });
 
-  it('validates required PDF form fields and numeric format cleanly in validateDirectStartForm', () => {
-    const missing = validateDirectStartForm({
+  it('allows optional blank Step-1 pre-fill and validates numeric format cleanly in validateDirectStartForm', () => {
+    const blankStep1 = validateDirectStartForm({
       name: 'Nguyễn Văn A',
       email: 'nguyenvana@example.com',
       emailRequired: false,
       formFields: SAMPLE_FORM_FIELDS,
-      fieldValues: {
-        '01900000-0000-7000-8000-000000000001': { valueText: '0900000001' },
-      },
+      fieldValues: {},
     });
-    expect(missing).toEqual({ ok: false, errorKey: 'pdfFormRequiredError' });
+    expect(blankStep1).toEqual({
+      ok: true,
+      name: 'Nguyễn Văn A',
+      email: 'nguyenvana@example.com',
+      fieldValues: {},
+    });
 
     const badNum = validateDirectStartForm({
       name: 'Nguyễn Văn A',
