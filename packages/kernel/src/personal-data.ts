@@ -959,6 +959,26 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: "A project board column's name, which may name a person: mentions are replaced with a redaction marker",
   },
+  'ludy_projects.project_comms_channel.name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project comms channel's name, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_comms_channel.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project comms channel's description, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_comms_thread.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project comms thread's title, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_comms_message.body': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project comms message's body text, which may mention a person: mentions are replaced with a redaction marker",
+  },
   'ludy_projects.project_custom_field.name': {
     kind: 'free_text',
     handling: 'erase',
@@ -2980,6 +3000,10 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_automation_proposal.decision_note',
   'ludy_projects.project_saved_view.name',
   'ludy_projects.project_saved_view.filters',
+  'ludy_projects.project_comms_channel.name',
+  'ludy_projects.project_comms_channel.description',
+  'ludy_projects.project_comms_thread.title',
+  'ludy_projects.project_comms_message.body',
   'ludy_projects.project_custom_field.name',
   'ludy_projects.project_custom_field.options',
   'ludy_projects.project_task_field_value.text_value',
@@ -5066,6 +5090,69 @@ export const personalDataErase = defineCommand({
            AND ${customFieldValueMatch}
          RETURNING ptfv.id`.execute(ctx.trx);
       add('ludy_projects.project_task_field_value.text_value', customFieldValues.length);
+
+      const commsChannelNameMatch = freeTextMatch(probe, sql.ref('pcc.name'));
+      const commsChannelDescMatch = freeTextMatch(probe, sql.ref('pcc.description'));
+      const { rows: commsChannels } = await sql<{ name: boolean; description: boolean }>`
+        WITH matched AS (
+          SELECT pcc.org_id,
+                 pcc.id,
+                 ${commsChannelNameMatch} AS name_matched,
+                 (pcc.description <> '' AND coalesce(${commsChannelDescMatch}, false)) AS desc_matched,
+                 CASE
+                   WHEN ${commsChannelNameMatch}
+                     THEN COALESCE(
+                       NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pcc.name'), REDACTED_MARK)}, 80)), ''),
+                       ${REDACTED_MARK}
+                     )
+                   ELSE pcc.name
+                 END AS next_name,
+                 CASE
+                   WHEN pcc.description <> '' AND coalesce(${commsChannelDescMatch}, false)
+                     THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pcc.description'), REDACTED_MARK)}, 500)
+                   ELSE pcc.description
+                 END AS next_desc
+            FROM ludy_projects.project_comms_channel pcc
+           WHERE pcc.org_id = ${ctx.orgId}::uuid
+             AND (${commsChannelNameMatch} OR (pcc.description <> '' AND coalesce(${commsChannelDescMatch}, false)))
+        )
+        UPDATE ludy_projects.project_comms_channel pcc
+           SET name = m.next_name,
+               description = m.next_desc,
+               updated_at = ${ctx.now}
+          FROM matched m
+         WHERE pcc.org_id = m.org_id
+           AND pcc.id = m.id
+         RETURNING m.name_matched AS name, m.desc_matched AS description`.execute(ctx.trx);
+      add('ludy_projects.project_comms_channel.name', commsChannels.filter((c) => c.name).length);
+      add('ludy_projects.project_comms_channel.description', commsChannels.filter((c) => c.description).length);
+
+      const commsThreadTitleMatch = freeTextMatch(probe, sql.ref('pct.title'));
+      const { rows: commsThreads } = await sql<{ id: string }>`
+        UPDATE ludy_projects.project_comms_thread pct
+           SET title = COALESCE(
+                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pct.title'), REDACTED_MARK)}, 200)), ''),
+                 ${REDACTED_MARK}
+               ),
+               updated_at = ${ctx.now}
+         WHERE pct.org_id = ${ctx.orgId}::uuid
+           AND ${commsThreadTitleMatch}
+         RETURNING pct.id`.execute(ctx.trx);
+      add('ludy_projects.project_comms_thread.title', commsThreads.length);
+
+      const commsMessageBodyMatch = freeTextMatch(probe, sql.ref('pcm.body'));
+      const { rows: commsMessages } = await sql<{ id: string }>`
+        UPDATE ludy_projects.project_comms_message pcm
+           SET body = COALESCE(
+                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pcm.body'), REDACTED_MARK)}, 10000)), ''),
+                 ${REDACTED_MARK}
+               ),
+               updated_at = ${ctx.now}
+         WHERE pcm.org_id = ${ctx.orgId}::uuid
+           AND pcm.body <> ''
+           AND ${commsMessageBodyMatch}
+         RETURNING pcm.id`.execute(ctx.trx);
+      add('ludy_projects.project_comms_message.body', commsMessages.length);
 
       const ruleNameMatch = freeTextMatch(probe, sql.ref('par.name'));
       const ruleDescriptionMatch = freeTextMatch(probe, sql.ref('par.description'));

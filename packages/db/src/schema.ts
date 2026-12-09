@@ -2679,6 +2679,16 @@ export const PROJECT_CUSTOM_FIELD_TYPES = [
 ] as const;
 export type ProjectCustomFieldType = (typeof PROJECT_CUSTOM_FIELD_TYPES)[number];
 
+export const PROJECT_COMMS_THREAD_STATUSES = ['open', 'resolved'] as const;
+export type ProjectCommsThreadStatus = (typeof PROJECT_COMMS_THREAD_STATUSES)[number];
+
+export type ProjectsProjectCommsThreadTable = Refine<
+  G.ProjectsProjectCommsThreadTable,
+  {
+    status: Generated<ProjectCommsThreadStatus>;
+  }
+>;
+
 export type ProjectsProjectCustomFieldTable = Refine<
   G.ProjectsProjectCustomFieldTable,
   {
@@ -3251,6 +3261,10 @@ type Refined = Tables<{
   'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;
   'ludy_projects.project_automation_run': ProjectsProjectAutomationRunTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
+  'ludy_projects.project_comms_channel': G.ProjectsProjectCommsChannelTable;
+  'ludy_projects.project_comms_message': G.ProjectsProjectCommsMessageTable;
+  'ludy_projects.project_comms_read': G.ProjectsProjectCommsReadTable;
+  'ludy_projects.project_comms_thread': ProjectsProjectCommsThreadTable;
   'ludy_projects.project_custom_field': ProjectsProjectCustomFieldTable;
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
   'ludy_projects.project_cycle_snapshot': ProjectsProjectCycleSnapshotTable;

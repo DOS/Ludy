@@ -276,6 +276,29 @@ export const projectsManifest = defineModule({
         ['org_id', 'id', 'project_id', 'task_status', 'color', 'wip_limit', 'sort_key', 'created_at', 'updated_at'],
         { name: 'pii' },
       ),
+      project_comms_channel: columns(
+        ['org_id', 'id', 'project_id', 'slug', 'is_default', 'archived_at', 'created_by', 'created_at', 'updated_at'],
+        { name: 'pii', description: 'pii' },
+      ),
+      project_comms_message: columns(
+        ['org_id', 'id', 'project_id', 'thread_id', 'author_user_id', 'mentions', 'linked_task_id', 'reactions', 'edited_at', 'deleted_at', 'created_at', 'updated_at'],
+        { body: 'pii' },
+      ),
+      project_comms_read: columns([
+        'org_id',
+        'id',
+        'project_id',
+        'thread_id',
+        'user_id',
+        'last_read_at',
+        'muted',
+        'created_at',
+        'updated_at',
+      ]),
+      project_comms_thread: columns(
+        ['org_id', 'id', 'project_id', 'channel_id', 'status', 'pinned', 'linked_task_id', 'created_by', 'last_message_at', 'message_count', 'archived_at', 'created_at', 'updated_at'],
+        { title: 'pii' },
+      ),
       project_custom_field: columns(
         [
           'org_id',
@@ -572,6 +595,10 @@ export const projectsManifest = defineModule({
     { type: 'projects.project_automation_proposal', table: 'project_automation_proposal', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.project_automation_rule', table: 'project_automation_rule', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.project_automation_run', table: 'project_automation_run', legalEntityScoped: false, audit: 'command' },
+    { type: 'projects.project_comms_channel', table: 'project_comms_channel', legalEntityScoped: false, audit: 'command' },
+    { type: 'projects.project_comms_message', table: 'project_comms_message', legalEntityScoped: false, audit: 'command' },
+    { type: 'projects.project_comms_read', table: 'project_comms_read', legalEntityScoped: false, audit: 'command' },
+    { type: 'projects.project_comms_thread', table: 'project_comms_thread', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.project_custom_field', table: 'project_custom_field', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.project_goal', table: 'project_goal', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.project_goal_link', table: 'project_goal_link', legalEntityScoped: false, audit: 'command' },

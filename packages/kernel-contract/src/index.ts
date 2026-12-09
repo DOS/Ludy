@@ -84,6 +84,7 @@ export * from './coworkers.ts';
 export * from './sign-field-logic.ts';
 export * from './sign-approval.ts';
 export * from './sign.ts';
+export * from './projects-comms.ts';
 export * from './projects-goals.ts';
 export * from './projects-portal.ts';
 export * from './projects-roadmap.ts';

@@ -44,6 +44,8 @@ export const PERSONAL_DATA_NOTICE = 'kernel.personal_data_notice';
 // A person who connected an AI app before its Engage reads existed (#4069): the app can now read the Hộp thư, bookings and ads results. Told once, and not one a member can turn off: it is about their own consent.
 export const MCP_ENGAGE_READS_NOTICE = 'kernel.mcp_engage_reads';
 export const PROJECTS_WEEKLY_STATUS = 'projects.weekly_status';
+export const PROJECTS_COMMS_MENTION = 'projects.comms_mention';
+export const PROJECTS_COMMS_REPLY = 'projects.comms_reply';
 // An ad platform refused a connection's token, or the member who connected it left (#2219): the account's sync is paused
 // until an owner or admin connects it again. Social tells its own channels' owners apart (its dispatch), so this one is
 // for the ad platforms' connections only.
@@ -182,6 +184,7 @@ export const KERNEL_NOTIFYING_EVENTS = [
   'kernel.proposal.original_flagged',
   'projects.weekly_status.sent',
   'projects.recurring.advanced',
+  'projects.comms.message.posted',
 ] as const;
 
 export const notificationDispatch = defineCommand({
@@ -437,6 +440,95 @@ export const notificationDispatch = defineCommand({
             subject: { type: 'projects.project', id: e.data.projectId },
             legalEntityId: await uploaderEntity(ctx, userId),
             detail: {},
+            eventId: event.id,
+            actor: event.actor,
+            databaseClock: true,
+          });
+        }
+        return { sent };
+      }
+      case 'projects.comms.message.posted': {
+        if (!ctx.installed('projects')) return { sent: 0 };
+        const e = z
+          .object({
+            projectId: zId,
+            channelId: zId,
+            threadId: zId,
+            messageId: zId,
+            mentionUserIds: z.array(zId).max(50),
+            participantUserIds: z.array(zId).max(200),
+          })
+          .safeParse(event.payload);
+        if (!e.success) return { sent: 0 };
+        const project = await ctx.trx
+          .selectFrom('ludy_projects.project')
+          .select(['id', 'visibility', 'owner_user_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', e.data.projectId)
+          .executeTakeFirst();
+        if (!project) return { sent: 0 };
+
+        const allCandidates = [...new Set([...e.data.mentionUserIds, ...e.data.participantUserIds])];
+        if (allCandidates.length === 0) return { sent: 0 };
+
+        // Filter to members who can see the project (private projects: owner/admin, project owner, or project_member)
+        // and who have not muted the thread.
+        const { rows: eligibleRows } = await sql<{ user_id: string }>`
+          SELECT tm.user_id
+            FROM ludy_kernel.tenant_member tm
+           WHERE tm.org_id = ${ctx.orgId}::uuid
+             AND tm.user_id = ANY(${allCandidates}::uuid[])
+             AND (
+               ${project.visibility === 'org'}
+               OR tm.role IN ('owner', 'admin')
+               OR tm.user_id = ${project.owner_user_id}::uuid
+               OR EXISTS (
+                 SELECT 1
+                   FROM ludy_projects.project_member pm
+                  WHERE pm.org_id = tm.org_id
+                    AND pm.project_id = ${project.id}::uuid
+                    AND pm.user_id = tm.user_id
+               )
+             )
+             AND NOT EXISTS (
+               SELECT 1
+                 FROM ludy_projects.project_comms_read pcr
+                WHERE pcr.org_id = tm.org_id
+                  AND pcr.thread_id = ${e.data.threadId}::uuid
+                  AND pcr.user_id = tm.user_id
+                  AND pcr.muted = true
+             )`.execute(ctx.trx);
+        const eligibleSet = new Set(eligibleRows.map((r) => r.user_id));
+        const mentionedUsers = [...new Set(e.data.mentionUserIds)].filter((u) => eligibleSet.has(u));
+        const mentionedSet = new Set(mentionedUsers);
+        const replyUsers = [...new Set(e.data.participantUserIds)].filter((u) => eligibleSet.has(u) && !mentionedSet.has(u));
+
+        const detail = {
+          projectId: e.data.projectId,
+          channelId: e.data.channelId,
+          threadId: e.data.threadId,
+          messageId: e.data.messageId,
+        };
+        let sent = 0;
+        if (mentionedUsers.length > 0) {
+          sent += await notifyMembers(ctx, {
+            kind: PROJECTS_COMMS_MENTION,
+            users: mentionedUsers,
+            key: `projects_comms_mention:${e.data.messageId}`,
+            subject: { type: 'projects.project_comms_thread', id: e.data.threadId },
+            detail,
+            eventId: event.id,
+            actor: event.actor,
+            databaseClock: true,
+          });
+        }
+        if (replyUsers.length > 0) {
+          sent += await notifyMembers(ctx, {
+            kind: PROJECTS_COMMS_REPLY,
+            users: replyUsers,
+            key: `projects_comms_reply:${e.data.messageId}`,
+            subject: { type: 'projects.project_comms_thread', id: e.data.threadId },
+            detail,
             eventId: event.id,
             actor: event.actor,
             databaseClock: true,
