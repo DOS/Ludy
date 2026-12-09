@@ -12,6 +12,7 @@ import {
   parseGitItemUrl,
   type GitProvider,
   type GithubBindingGetResult,
+  type GithubIssueMatchRpcResult,
   type GithubPrSummaryRpcResult,
   type GithubSyncLogQueryResult,
   type GithubTaskLinksQueryResult,
@@ -20,6 +21,7 @@ import {
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
+import { PROJECT_AUTOMATION_STARTER_TEMPLATES } from '../src/lib/project-automation-templates.ts';
 
 const APP_SRC = fileURLToPath(new URL('../src', import.meta.url));
 
@@ -90,6 +92,7 @@ const testState = vi.hoisted(() => ({
     links: [],
   } as GithubTaskLinksQueryResult,
   prSummaryData: undefined as GithubPrSummaryRpcResult | undefined,
+  issueMatchData: undefined as GithubIssueMatchRpcResult | undefined,
 }));
 
 vi.mock('@ludy/ui/components/dialog', async () => {
@@ -155,9 +158,11 @@ vi.mock('@tanstack/react-query', async (importOriginal) => {
       return { data: testState.linksData, isPending: false, error: null };
     },
     useMutation: (options?: { mutationFn?: () => unknown }) => {
-      const isSummary = String(options?.mutationFn ?? '').includes('aiPrSummary');
+      const fnText = String(options?.mutationFn ?? '');
+      const isSummary = fnText.includes('aiPrSummary');
+      const isIssueMatch = fnText.includes('aiIssueMatch');
       return {
-        data: isSummary ? testState.prSummaryData : undefined,
+        data: isSummary ? testState.prSummaryData : isIssueMatch ? testState.issueMatchData : undefined,
         isPending: false,
         error: null,
         mutate: () => undefined,
@@ -230,6 +235,7 @@ describe('Wave 15B Slice 2: Unified Git Providers UI, Badges & Vy Support (#7032
     testState.syncLogData = { entries: [] };
     testState.linksData = { githubEnabled: true, taskKey: 'CORE-18', links: [] };
     testState.prSummaryData = undefined;
+    testState.issueMatchData = undefined;
   });
 
   it('defines matching EN and VI copy with full Vietnamese diacritics, zero em/en dashes, and zero assistant wording', () => {
@@ -555,5 +561,101 @@ describe('Wave 15B Slice 2: Unified Git Providers UI, Badges & Vy Support (#7032
     expect(settingsSrc).toMatch(/className="min-h-11[^"]*" data-testid="git-provider-tab-bitbucket"/);
     expect(settingsSrc).toMatch(/className="min-h-11[^"]*"[\s\S]*data-testid="gitlab-connect-submit"/);
     expect(settingsSrc).toMatch(/className="min-h-11[^"]*"[\s\S]*data-testid="bitbucket-connect-submit"/);
+  });
+
+  it('maintains provider-neutral Automation Studio & Vy AI copy parity across EN and VI (#7803)', () => {
+    expect(viMessages.projects.automations.triggers.github_pr_merged).toBe('PR / MR đã gộp (GitHub, GitLab, Bitbucket)');
+    expect(en.projects.automations.triggers.github_pr_merged).toBe('PR / MR merged (GitHub, GitLab, Bitbucket)');
+    expect(viMessages.notifications.detail.fields.automationTrigger_github_pr_merged).toBe(
+      'PR / MR đã gộp (GitHub, GitLab, Bitbucket)',
+    );
+    expect(en.notifications.detail.fields.automationTrigger_github_pr_merged).toBe(
+      'PR / MR merged (GitHub, GitLab, Bitbucket)',
+    );
+    expect(viMessages.projects.automations.recommendations.reason.pr_merged_done).toContain('PR / MR');
+    expect(en.projects.automations.recommendations.reason.pr_merged_done).toContain('PR / MR');
+
+    const prMergedTemplate = PROJECT_AUTOMATION_STARTER_TEMPLATES.find((tpl) => tpl.id === 'pr_merged_done');
+    expect(prMergedTemplate).toBeDefined();
+    expect(prMergedTemplate?.name.vi).toContain('PR / MR');
+    expect(prMergedTemplate?.name.en).toContain('PR / MR');
+    expect(prMergedTemplate?.description.vi).toContain('GitLab');
+    expect(prMergedTemplate?.description.vi).toContain('Bitbucket');
+    expect(prMergedTemplate?.description.en).toContain('GitLab');
+    expect(prMergedTemplate?.description.en).toContain('Bitbucket');
+
+    // Exact key parity on projects.github and projects.automations.triggers between VI and EN catalogs.
+    expect(Object.keys(viMessages.projects.github).sort()).toEqual(Object.keys(en.projects.github).sort());
+    expect(Object.keys(viMessages.projects.automations.triggers).sort()).toEqual(
+      Object.keys(en.projects.automations.triggers).sort(),
+    );
+    expect(Object.keys(viMessages.projects.automations.recommendations.reason).sort()).toEqual(
+      Object.keys(en.projects.automations.recommendations.reason).sort(),
+    );
+
+    // Zero em/en dashes in updated provider-neutral keys.
+    for (const value of [
+      viMessages.projects.automations.triggers.github_pr_merged,
+      en.projects.automations.triggers.github_pr_merged,
+      viMessages.projects.github.aiSummaryHint,
+      en.projects.github.aiSummaryHint,
+      viMessages.projects.github.aiIssueMatchTitle,
+      en.projects.github.aiIssueMatchTitle,
+      viMessages.projects.github.aiIssueMatchCachedOnlyHint,
+      en.projects.github.aiIssueMatchCachedOnlyHint,
+    ]) {
+      expect(value).not.toMatch(/[\u2014\u2013]/);
+    }
+  });
+
+  it('renders provider-aware GitLab and Bitbucket Vy issue match candidates and cached-only hint (#7803)', () => {
+    testState.issueMatchData = {
+      ai: 'used',
+      provider: 'gitlab',
+      cachedOnly: true,
+      inspectedCount: 2,
+      candidates: [
+        {
+          candidateId: 'acme/platform/web#19',
+          provider: 'gitlab',
+          repoFullName: 'acme/platform/web',
+          externalNumber: 19,
+          externalUrl: 'https://gitlab.com/acme/platform/web/-/issues/19',
+          externalTitle: 'Fix OAuth callback on GitLab',
+          authorLogin: 'linh.dev',
+          updatedAt: '2027-02-01T12:00:00Z',
+          reason: 'Matches OAuth callback keywords.',
+          tainted: true,
+          deterministic: false,
+        },
+        {
+          candidateId: 'acme-ws/api#8',
+          provider: 'bitbucket',
+          repoFullName: 'acme-ws/api',
+          externalNumber: 8,
+          externalUrl: 'https://bitbucket.org/acme-ws/api/issues/8',
+          externalTitle: 'Verify Bitbucket webhook signatures',
+          authorLogin: 'minh',
+          updatedAt: '2027-02-01T12:05:00Z',
+          reason: 'Recent open Bitbucket issue in a bound repository',
+          tainted: true,
+          deterministic: true,
+        },
+      ],
+    };
+
+    const htmlVi = renderLinks('vi');
+    expect(htmlVi).toContain('data-testid="github-issue-match-panel"');
+    expect(htmlVi).toContain('data-testid="github-issue-match-cached-hint"');
+    expect(htmlVi).toContain('GitHub PAT, GitLab, Bitbucket');
+    expect(htmlVi).toContain('GitLab Issue #19');
+    expect(htmlVi).toContain('Bitbucket Issue #8');
+    expect(htmlVi).toContain('data-testid="github-issue-match-tainted-badge"');
+
+    const htmlEn = renderLinks('en');
+    expect(htmlEn).toContain('Vy suggested open issues (GitHub, GitLab, Bitbucket)');
+    expect(htmlEn).toContain('GitHub PAT, GitLab, Bitbucket');
+    expect(htmlEn).toContain('GitLab Issue #19');
+    expect(htmlEn).toContain('Bitbucket Issue #8');
   });
 });
