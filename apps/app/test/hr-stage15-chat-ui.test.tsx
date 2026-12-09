@@ -116,7 +116,7 @@ describe('HR Stage 15 chat notifications UI (#7126)', () => {
     expect(htmlVi).toContain('max-md:min-h-11');
 
     const htmlEn = wrap(<HrChatSettingsPanel canManage={true} />, 'en');
-    expect(htmlEn).toContain('HR chat channels (Telegram &amp; Slack)');
+    expect(htmlEn).toContain('HR chat channels (Telegram, Slack &amp; Zalo OA)');
     expect(htmlEn).toContain('Link-only (PDPL)');
     expect(htmlEn).toContain('Send test');
 

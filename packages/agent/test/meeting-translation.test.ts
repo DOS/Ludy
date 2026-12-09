@@ -4,7 +4,7 @@
 // text is only text, because the model has no tools and the prompt holds the text as data.
 import { describe, expect, it } from 'vitest';
 import { revealPrivateText } from '../src/private-text.ts';
-import { bindPorts, noKnowledge, type ModelPort, type Ports } from '../src/member-vy/index.ts';
+import { bindPorts, glossaryData, noKnowledge, type ModelPort, type ModelPrompt, type Ports } from '../src/member-vy/index.ts';
 import {
   TRANSLATION_LIMITS,
   TRANSLATION_TARGETS,
@@ -18,6 +18,7 @@ import {
   inTargetScript,
   scriptShare,
   translateSummary,
+  translateTranscriptChunk,
   type TranslationSegmentInput,
 } from '../src/member-vy/meeting-translation.ts';
 
@@ -352,5 +353,53 @@ describe('Chinese, Japanese and Korean as targets (#3186)', () => {
     expect(seen[0]?.system).not.toContain('Arabic digits');
     expect(chunkExpectedUsage(1000, 'zh').outputTokens).toBeGreaterThan(chunkExpectedUsage(1000, 'en').outputTokens);
     expect(chunkExpectedUsage(1000)).toEqual(chunkExpectedUsage(1000, 'vi'));
+  });
+
+  it('passes expected usage to the model port for translateSummary and translateTranscriptChunk using UTF-8 source and glossary bytes (#7160)', async () => {
+    const utf8 = new TextEncoder();
+    const seen: ModelPrompt[] = [];
+    const makePorts = (replyText: string): Ports => ({
+      model: {
+        generate: async (_who, prompt) => {
+          seen.push(prompt);
+          return { text: JSON.stringify({ segments: [{ n: 1, text: replyText }] }), usage: { inputTokens: 10, outputTokens: 5 } };
+        },
+      },
+      memory: { read: async () => [], write: async () => ({ id: 'x' }), forget: async () => undefined },
+      knowledge: noKnowledge,
+    });
+
+    const source = seg('Chốt giá 500 cho khách A ở Hà Nội hôm nay');
+    const dataBytes = utf8.encode(JSON.stringify([{ n: 1, text: source.text }])).length;
+    const glossary = ['Hóa đơn điện tử', 'Tổng công ty Điện lực'];
+    const glossaryBytes = utf8.encode(glossaryData(glossary)).length;
+    // Confirm UTF-8 byte length exceeds JS UTF-16 code-unit length for Vietnamese terms.
+    expect(glossaryBytes).toBeGreaterThan(glossaryData(glossary).length);
+
+    await translateSummary(
+      { segments: [source], from: 'vi', to: 'en', stage: 'published', hash: HASH },
+      bindPorts({ orgId: 'o', memberUserId: 'u' }, makePorts('Agreed 500 with customer A in Hanoi today')),
+    );
+    expect(seen[0]?.expected).toEqual(chunkExpectedUsage(dataBytes, 'en'));
+
+    await translateSummary(
+      { segments: [source], from: 'vi', to: 'en', stage: 'published', hash: HASH, glossary },
+      bindPorts({ orgId: 'o', memberUserId: 'u' }, makePorts('Agreed 500 with customer A in Hanoi today')),
+    );
+    expect(seen[1]?.expected).toEqual(chunkExpectedUsage(dataBytes + glossaryBytes, 'en'));
+    expect(seen[1]?.expected?.inputTokens).toBeGreaterThan(seen[0]?.expected?.inputTokens ?? 0);
+
+    await translateSummary(
+      { segments: [source], from: 'vi', to: 'zh', stage: 'published', hash: HASH, glossary },
+      bindPorts({ orgId: 'o', memberUserId: 'u' }, makePorts('今天在河内与客户A确定价格500')),
+    );
+    expect(seen[2]?.expected).toEqual(chunkExpectedUsage(dataBytes + glossaryBytes, 'zh'));
+    expect(seen[2]?.expected?.outputTokens).toBeGreaterThan(seen[1]?.expected?.outputTokens ?? 0);
+
+    await translateTranscriptChunk(
+      { lines: [{ id: 'l1', text: source.text }], from: 'vi', to: 'en', glossary },
+      bindPorts({ orgId: 'o', memberUserId: 'u' }, makePorts('Agreed 500 with customer A in Hanoi today')),
+    );
+    expect(seen[3]?.expected).toEqual(chunkExpectedUsage(dataBytes + glossaryBytes, 'en'));
   });
 });
