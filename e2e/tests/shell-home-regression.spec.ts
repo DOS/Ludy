@@ -567,7 +567,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
 
     await panel.getByTestId('home-customize-save').click();
     await expect(panel).toHaveCount(0);
-    await expect(page.getByTestId('home-customize-status')).toHaveText('Đã lưu bố cục Trang chủ.');
+    await expect(page.getByTestId('home-customize-status')).toHaveText('Đã lưu bố cục Tổng quan.');
     await expect(page.getByTestId('home-customize-btn')).toBeFocused();
 
     const expectedCustomOrder = [
