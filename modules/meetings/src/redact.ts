@@ -930,6 +930,10 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
     // The recorder is told only how many of them are their own (#7693, the rule of the other members' Vy results, #6038): the definer deletes the notes and to-dos of every member, and a count of the others' would tell
     // the recorder that another member saved a private note (a private note and a to-do are no one else's to know of, ADR-0067). The recorder's own are counted first, under their own row security (a private note and a
     // to-do show only to their author and owner); the rest, the definer's total less those, goes to the audit row alone. The dialog says as a rule, with no number, that every member's go.
+    // The two reads match the rows by the same condition the definer deletes by (`source_notes_drop(..., 'all')`, supabase/migrations/20270505130000_ludy_meetings_todo_erasure.sql lines 17-23: `ludy_notes.note` and
+    // `ludy_notes.todo` rows of this org with `source_meeting_id` = this meeting, no other condition), each narrowed to the recorder's own rows, so no own row is counted that the definer keeps and none is missed.
+    // The meeting row is locked above, but a reader saving the summary as a note takes no meeting lock, so a note saved between this read and the delete can only add to the total: the other members' count is the
+    // total less the recorder's own, never negative (the own count is clamped to the total).
     const ownNotes = Number(
       (
         await sql<{ n: number }>`SELECT (
