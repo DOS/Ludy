@@ -1490,6 +1490,23 @@ export const signApi = {
   }) => client.sign.member_signature.upsert({ ...input, idempotencyKey: crypto.randomUUID() }),
   deleteMemberSignature: (kind: 'signature' | 'initials') =>
     client.sign.member_signature.delete({ kind, idempotencyKey: crypto.randomUUID() }),
+  checkSignatureKit: (input: {
+    assetKind: 'signature' | 'initials' | 'company_stamp' | 'title_stamp' | 'custom_stamp';
+    label?: string | null;
+    metrics: {
+      widthPx: number;
+      heightPx: number;
+      byteLength: number;
+      transparentRatio: number;
+      inkCoverageRatio: number;
+      averageInkContrast: number;
+      redInkRatio: number;
+      minMarginRatio: number;
+      clippedEdges: boolean;
+    };
+    language?: 'vi' | 'en';
+    includeAi?: boolean;
+  }) => client.sign.member_signature.check_kit(input),
   listStamps: (status?: 'active' | 'archived') =>
     client.sign.stamp.list(status ? { status } : {}),
   createStamp: (input: {

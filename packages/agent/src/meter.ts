@@ -348,6 +348,8 @@ export const AI_FEATURES = {
   'sign.renewal_brief': 'sign',
   // Vy (the general manager) suggesting fillable form & signature fields for an uploaded PDF template (#7736, Slice 21): zero tools, <<< >>> fenced extracted PDF text, full injection guards, 100% deterministic fallback when AI is off.
   'sign.template_field_suggest': 'sign',
+  // Vy (the general manager) advising on saved signature & company stamp image clarity and print readiness (#7784, Slice 22): zero tools, <<< >>> fenced label + numeric metrics only, 100% deterministic baseline when AI is off, advisory only.
+  'sign.signature_kit_check': 'sign',
   // Member-scoped Vy summarizing one readable note (notes N8, #1677, ADR-0049): stores a private member_vy_result until the author explicitly accepts it.
   'notes.summary': 'notes',
   // Member-scoped Vy suggesting personal to-dos from one readable note (notes N8, #1677, ADR-0049): stores private suggestions until the reader explicitly confirms them.
