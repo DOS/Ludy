@@ -1143,7 +1143,7 @@ export const signerAdd = defineCommand({
     if (input.signerRole === 'cc' && rawPasscode) {
       throw new DomainError('SIGN_INVALID_SIGNER', 422, 'CC recipients cannot require a passcode');
     }
-    const passcodeHash = rawPasscode ? hashSignPasscode(rawPasscode) : null;
+    const passcodeHash = rawPasscode ? await hashSignPasscode(rawPasscode) : null;
     const existing = await ctx.trx
       .selectFrom('ludy_sign.signer')
       .select(['id', 'routing_order'])

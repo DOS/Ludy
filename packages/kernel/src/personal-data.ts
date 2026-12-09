@@ -1310,6 +1310,7 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_sign.signer.signature_typed_text': { kind: 'name', handling: 'keep_record', reason: 'Typed signature representation preserved on executed e-signature signer record' },
   'ludy_sign.signer.signer_user_agent': { kind: 'other', handling: 'keep_record', reason: 'Device user-agent string preserved in execution evidence for e-signature dispute resolution' },
   'ludy_sign.signer.signer_ip_hash': { kind: 'other', handling: 'hashed', reason: 'Keyed SHA-256 hash of signer IP address preserved for execution integrity without storing raw IP' },
+  'ludy_sign.signer.passcode_hash': { kind: 'other', handling: 'hashed', reason: 'Salted scrypt hash of optional signer access PIN; never stores raw PIN and is erased with unsealed signer rows' },
   'ludy_sign.signer.require_email_otp': { kind: 'other', handling: 'not_personal', reason: 'Boolean flag configuring whether email OTP is required to view and sign' },
   'ludy_sign.signer.user_id': {
     kind: 'other',

@@ -3043,6 +3043,9 @@ export function createHttpApp(deps: HttpDeps) {
         const lookup = await resolvePublicDirectPdf(runtime, signBilling, await c.req.json().catch(() => null), (hash) => signDirectTokenPdfLimit.take(hash));
         if (lookup.status === 'not_found') return signOpaqueNotFound(c);
         if (lookup.status === 'rate_limited') return signRateLimited(c, lookup.retryAfterSeconds);
+        if (lookup.status === 'passcode_required') {
+          return c.json({ code: 'PASSCODE_REQUIRED', message: 'Passcode verification is required before viewing document' }, 403);
+        }
         if (lookup.status === 'otp_required') {
           return c.json({ code: 'OTP_REQUIRED', message: 'Email OTP verification is required before viewing document' }, 403);
         }
@@ -3148,6 +3151,9 @@ export function createHttpApp(deps: HttpDeps) {
           const lookup = await resolvePublicHubPdf(runtime, signBilling, orgSlug, rawBody, (bucket) => signPublicHubTemplateLimit.take(bucket), signMeta(c));
           if (lookup.status === 'not_found') return signOpaqueNotFound(c);
           if (lookup.status === 'rate_limited') return signRateLimited(c, lookup.retryAfterSeconds);
+          if (lookup.status === 'passcode_required') {
+            return c.json({ code: 'PASSCODE_REQUIRED', message: 'Passcode verification is required before viewing document' }, 403);
+          }
           if (lookup.status === 'otp_required') {
             return c.json({ code: 'OTP_REQUIRED', message: 'Email OTP verification is required before viewing document' }, 403);
           }

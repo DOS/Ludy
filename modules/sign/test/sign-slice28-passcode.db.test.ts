@@ -19,7 +19,7 @@ import {
   upsertIdentity,
 } from '@ludy/kernel';
 import { Runtime, contentGeneration, fileKey, sha256Hex } from '@ludy/kernel-runtime';
-import { hashSigningToken } from '../src/sealing.ts';
+import { deriveSignPasscodeKey, hashSigningToken } from '../src/sealing.ts';
 import { signCommands, signManifest, signQueries } from '../src/index.ts';
 
 type Pool = ReturnType<typeof createPool>;
@@ -194,13 +194,14 @@ suite('eSign Slice 28 signer passcode / access PIN on PostgreSQL 17 (#7839)', ()
     expect(signer?.passcodeHint).toBe('4 so cuoi SDT');
     expect('passcode_hash' in (signer ?? {})).toBe(false);
 
-    // 2. DB row stores v1:<salt>:<sha256>, never raw PIN
+    // 2. DB row stores scrypt$16384$8$1$<salt>$<dk>, never raw PIN
     const rawRow = await adminPool!.query<{ passcode_hash: string }>(
       `SELECT passcode_hash FROM ludy_sign.signer WHERE org_id = $1 AND id = $2`,
       [orgA, env.signerId],
     );
-    expect(rawRow.rows[0]?.passcode_hash).toMatch(/^v1:[0-9a-f]{32}:[0-9a-f]{64}$/);
+    expect(rawRow.rows[0]?.passcode_hash).toMatch(/^scrypt\$16384\$8\$1\$[0-9a-f]{32}\$[0-9a-f]{64}$/);
     expect(rawRow.rows[0]?.passcode_hash).not.toContain('2580');
+    const salt = rawRow.rows[0]!.passcode_hash.split('$')[4]!;
 
     // 3. Fail-closed public definers before passcode verification
     const resolved = await runtime.orgless(async (db) => {
@@ -261,9 +262,10 @@ suite('eSign Slice 28 signer passcode / access PIN on PostgreSQL 17 (#7839)', ()
     expect(commentBefore?.httpStatus).toBe(403);
 
     // 4. Correct PIN unlocks ceremony, records audit event, and opens public_record_view + public_pdf_source
+    const correctKeyHex = await deriveSignPasscodeKey('2580', salt);
     const verifyOk = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ res: { verified: boolean; locked: boolean; remainingAttempts: number } }>`
-        SELECT ludy_sign.public_verify_passcode(${env.tokenHash}, '2580', NULL, 'TestUA') AS res
+        SELECT ludy_sign.public_verify_passcode(${env.tokenHash}, ${correctKeyHex}, NULL, 'TestUA') AS res
       `.execute(db);
       return rows[0]?.res ?? null;
     });
@@ -297,11 +299,19 @@ suite('eSign Slice 28 signer passcode / access PIN on PostgreSQL 17 (#7839)', ()
   it('locks out after 5 wrong attempts and enforces signer_guard immutability and cross-tenant isolation', async () => {
     const env = await createSentEnvelopeWithPasscode('lockout1', '9944', 'Ma noi bo');
 
+    const rawRow = await adminPool!.query<{ passcode_hash: string }>(
+      `SELECT passcode_hash FROM ludy_sign.signer WHERE org_id = $1 AND id = $2`,
+      [orgA, env.signerId],
+    );
+    const salt = rawRow.rows[0]!.passcode_hash.split('$')[4]!;
+    const wrongKeyHex = await deriveSignPasscodeKey('0000', salt);
+    const rightKeyHex = await deriveSignPasscodeKey('9944', salt);
+
     // 5 consecutive wrong attempts -> lockout
     for (let i = 1; i <= 5; i++) {
       const res = await runtime.orgless(async (db) => {
         const { rows } = await sql<{ r: { verified: boolean; locked: boolean; lockedUntil: string | null; remainingAttempts: number } }>`
-          SELECT ludy_sign.public_verify_passcode(${env.tokenHash}, '0000', NULL, 'TestUA') AS r
+          SELECT ludy_sign.public_verify_passcode(${env.tokenHash}, ${wrongKeyHex}, NULL, 'TestUA') AS r
         `.execute(db);
         return rows[0]?.r ?? null;
       });
@@ -316,7 +326,7 @@ suite('eSign Slice 28 signer passcode / access PIN on PostgreSQL 17 (#7839)', ()
     // Even the correct PIN is rejected while locked
     const whileLocked = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ r: { verified: boolean; locked: boolean; remainingAttempts: number } }>`
-        SELECT ludy_sign.public_verify_passcode(${env.tokenHash}, '9944', NULL, 'TestUA') AS r
+        SELECT ludy_sign.public_verify_passcode(${env.tokenHash}, ${rightKeyHex}, NULL, 'TestUA') AS r
       `.execute(db);
       return rows[0]?.r ?? null;
     });

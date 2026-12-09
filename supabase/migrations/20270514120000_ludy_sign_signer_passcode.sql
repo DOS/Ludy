@@ -10,7 +10,7 @@ SET LOCAL lock_timeout = '2s';
 -- ---------------------------------------------------------------------------
 ALTER TABLE ludy_sign.signer
   ADD COLUMN IF NOT EXISTS passcode_hash text
-    CHECK (passcode_hash IS NULL OR passcode_hash ~ '^v1:[0-9a-f]{32}:[0-9a-f]{64}$'),
+    CHECK (passcode_hash IS NULL OR passcode_hash ~ '^scrypt\$16384\$8\$1\$[0-9a-f]{32}\$[0-9a-f]{64}$'),
   ADD COLUMN IF NOT EXISTS passcode_hint text
     CHECK (passcode_hint IS NULL OR pg_catalog.length(passcode_hint) BETWEEN 1 AND 120),
   ADD COLUMN IF NOT EXISTS passcode_verified_at timestamptz,
@@ -270,7 +270,7 @@ END $$;
 -- migration-lint: cross-module reads ludy_kernel.tenant, ludy_kernel.tenant_member, ludy_kernel.user_account, and ludy_kernel.org_app_on to enforce tenant/app gate on public passcode verification (#7839).
 CREATE OR REPLACE FUNCTION ludy_sign.public_verify_passcode(
   p_token_sha256 text,
-  p_passcode text,
+  p_derived_key_hex text,
   p_ip_hash text DEFAULT NULL,
   p_user_agent text DEFAULT NULL
 ) RETURNS jsonb
@@ -285,7 +285,7 @@ DECLARE
   v_signer record;
   v_tok record;
   v_tenant record;
-  v_passcode text;
+  v_expected_hex text;
   v_attempts integer;
   v_next integer;
   v_locked boolean;
@@ -401,12 +401,8 @@ BEGIN
     );
   END IF;
 
-  IF p_passcode IS NULL OR pg_catalog.strpos(p_passcode, pg_catalog.chr(0)) > 0 THEN
-    RETURN pg_catalog.jsonb_build_object('status', 'validation_error', 'message', 'Passcode must be 4 to 12 characters');
-  END IF;
-  v_passcode := pg_catalog.btrim(p_passcode);
-  IF pg_catalog.char_length(v_passcode) < 4 OR pg_catalog.char_length(v_passcode) > 12 THEN
-    RETURN pg_catalog.jsonb_build_object('status', 'validation_error', 'message', 'Passcode must be 4 to 12 characters');
+  IF p_derived_key_hex IS NULL OR p_derived_key_hex !~ '^[0-9a-f]{64}$' THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'validation_error', 'message', 'Invalid passcode verification payload');
   END IF;
 
   IF v_signer.passcode_locked_until IS NOT NULL AND v_signer.passcode_locked_until > v_now THEN
@@ -424,11 +420,9 @@ BEGIN
     v_attempts := COALESCE(v_signer.passcode_attempts, 0);
   END IF;
 
-  v_parts := pg_catalog.string_to_array(v_signer.passcode_hash, ':');
-  IF pg_catalog.array_length(v_parts, 1) IS DISTINCT FROM 3
-     OR v_parts[1] IS DISTINCT FROM 'v1'
-     OR v_parts[2] !~ '^[0-9a-f]{32}$'
-     OR v_parts[3] !~ '^[0-9a-f]{64}$' THEN
+  v_expected_hex := pg_catalog.split_part(v_signer.passcode_hash, '$', 6);
+  IF v_signer.passcode_hash !~ '^scrypt\$16384\$8\$1\$[0-9a-f]{32}\$[0-9a-f]{64}$'
+     OR v_expected_hex !~ '^[0-9a-f]{64}$' THEN
     RETURN pg_catalog.jsonb_build_object(
       'verified', false,
       'locked', false,
@@ -437,10 +431,8 @@ BEGIN
     );
   END IF;
 
-  v_cand_bytes := pg_catalog.sha256(
-    pg_catalog.convert_to('ludy:sign:passcode:v1:' || v_parts[2] || ':' || v_passcode, 'UTF8')
-  );
-  v_expected_bytes := pg_catalog.decode(v_parts[3], 'hex');
+  v_cand_bytes := pg_catalog.decode(p_derived_key_hex, 'hex');
+  v_expected_bytes := pg_catalog.decode(v_expected_hex, 'hex');
 
   v_diff := 0;
   FOR v_i IN 0..31 LOOP
@@ -663,6 +655,7 @@ BEGIN
       'signerStatus', v_row.signer_status,
       'signerRole', v_row.signer_role,
       'passcodeRequired', true,
+      'passcodeSalt', CASE WHEN v_row.passcode_hash IS NOT NULL THEN pg_catalog.split_part(v_row.passcode_hash, '$', 5) ELSE NULL END,
       'passcodeHint', v_row.passcode_hint,
       'passcodeLockedUntil', CASE WHEN v_row.passcode_locked_until IS NOT NULL AND v_row.passcode_locked_until > v_now THEN v_row.passcode_locked_until ELSE NULL END,
       'title', v_row.title

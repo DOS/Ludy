@@ -55,6 +55,7 @@ import {
 import { DomainError, entitledTo, fileKey, putFile, readVerified, sha256Hex, type BlobStore, type ErrorStatus, type Runtime } from '@ludy/kernel-runtime';
 import {
   buildVietQrEmvcoPayload,
+  deriveSignPasscodeKey,
   expectedPngIdatByteLength,
   normalizeSignPageDimensions,
   parseSharedSummary,
@@ -201,6 +202,8 @@ export interface SignResolvedToken {
   requireEmailOtp?: boolean;
   otpVerifiedAt?: string | null;
   passcodeRequired?: boolean;
+  /** Strictly server-internal scrypt salt; NEVER include in any HTTP response. */
+  passcodeSalt?: string | null;
   passcodeHint?: string | null;
   passcodeLockedUntil?: string | null;
   allowDelegation?: boolean;
@@ -582,6 +585,23 @@ export async function runSignPasscodeVerify(
     };
   }
 
+  if (!resolved.passcodeRequired) {
+    return {
+      status: 'result',
+      result: {
+        verified: true,
+        locked: false,
+        lockedUntil: null,
+        remainingAttempts: 5,
+      },
+    };
+  }
+  if (!resolved.passcodeSalt || !/^[0-9a-f]{32}$/.test(resolved.passcodeSalt)) {
+    return { status: 'not_found' };
+  }
+
+  const derivedKeyHex = await deriveSignPasscodeKey(parsed.data.passcode, resolved.passcodeSalt);
+
   type SqlPasscodeVerifyRow =
     | SignPublicPasscodeVerifyResult
     | { status: 'validation_error'; message: string }
@@ -590,7 +610,7 @@ export async function runSignPasscodeVerify(
     const { rows } = await sql<{ result: SqlPasscodeVerifyRow }>`
       SELECT ludy_sign.public_verify_passcode(
         ${tokenHash},
-        ${parsed.data.passcode},
+        ${derivedKeyHex},
         ${signIpHash(meta.ip)},
         ${sanitizeSignUserAgent(meta.userAgent)}
       ) AS result
