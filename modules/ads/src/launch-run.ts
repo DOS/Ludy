@@ -67,7 +67,7 @@ export type LaunchWriterCaps = z.infer<typeof zLaunchWriter>;
 export type LaunchRequest =
   | { level: 'campaign'; name: string; objective: AdsCampaignPlan['objective'] }
   | { level: 'ad_set'; name: string; campaignId: string; objective: AdsCampaignPlan['objective']; dailyBudget: string; startTime: string; endTime: string; targeting: TargetingNames; pageId: string }
-  | { level: 'creative'; name: string; pageId: string; linkUrl: string; headline: string; primaryText: string; callToAction: AdsCampaignPlan['variants'][number]['callToAction'] }
+  | { level: 'creative'; name: string; pageId: string; linkUrl: string; headline: string; primaryText: string; callToAction: AdsCampaignPlan['variants'][number]['callToAction']; mediaFileId: string | null }
   | { level: 'ad'; name: string; adSetId: string; creativeId: string };
 
 export type LaunchBegin =
@@ -428,7 +428,16 @@ export const adsLaunchBegin = defineCommand({
       };
     } else if (level === 'creative') {
       const variant = plan.variants[stepVariant(next) - 1] as AdsCampaignPlan['variants'][number];
-      request = { level, name, pageId, linkUrl: plan.linkUrl ?? `https://www.facebook.com/${pageId}`, headline: variant.headline, primaryText: variant.primaryText, callToAction: variant.callToAction };
+      request = {
+        level,
+        name,
+        pageId,
+        linkUrl: plan.linkUrl ?? `https://www.facebook.com/${pageId}`,
+        headline: variant.headline,
+        primaryText: variant.primaryText,
+        callToAction: variant.callToAction,
+        mediaFileId: plan.mediaFileId,
+      };
     } else {
       request = { level, name, adSetId: idOf.get('ad_set') as string, creativeId: idOf.get(`creative_${stepVariant(next)}`) as string };
     }

@@ -3,7 +3,7 @@
 // the verify that reaches no host. It is not an ad platform of the readers' registry.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { AD_PLATFORM_PROVIDERS, SANDBOX_WRITE_PROVIDER, SANDBOX_WRITE_SCOPES, adPlatforms, isAdPlatformProvider, sandboxAdPlatform, sandboxAdWriter, sandboxWriteLogin } from '../src/index.ts';
+import { AD_MEDIA_IMAGE_MAX_BYTES, AD_PLATFORM_PROVIDERS, SANDBOX_WRITE_PROVIDER, SANDBOX_WRITE_SCOPES, SandboxAdWriter, adMediaAssetName, adPlatforms, isAdPlatformProvider, sandboxAdPlatform, sandboxAdWriter, sandboxWriteLogin } from '../src/index.ts';
 
 const READ_ACCOUNT = 'sbxads-0123456789abcdef';
 
@@ -108,6 +108,59 @@ describe('the sandbox ad writer', () => {
     expect(AD_PLATFORM_PROVIDERS).toEqual(['sandbox_ads', 'meta_ads', 'google_ads']);
     expect(isAdPlatformProvider('sandboxwrite_ads')).toBe(false);
     expect(Object.keys(adPlatforms({ sandbox: true }))).toEqual(['sandbox_ads']);
+  });
+
+  it('uploads image and video media, reconciles by name without duplicating uploads, and validates media inputs (#2557)', async () => {
+    const writer = new SandboxAdWriter();
+    const login = sandboxWriteLogin({ externalAccountId: READ_ACCOUNT, currency: 'VND' });
+    const account = { externalAccountId: READ_ACCOUNT, currency: 'VND' };
+    const imgName = adMediaAssetName('ludy:0123456789', 'a'.repeat(64), 'image/png');
+    const vidName = adMediaAssetName('ludy:0123456789', 'b'.repeat(64), 'video/mp4');
+    const imgBytes = new Uint8Array([137, 80, 78, 71, 1, 2, 3, 4]);
+    const vidBytes = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]);
+
+    const c1 = await writer.createCreative(login.secret, account, {
+      name: 'Creative 1 ludy:0123456789 creative 1',
+      pageId: '555',
+      linkUrl: 'https://example.com/a',
+      headline: 'H1',
+      primaryText: 'P1',
+      callToAction: 'learn_more',
+      media: { name: imgName, contentType: 'image/png', bytes: imgBytes },
+    });
+    const c2 = await writer.createCreative(login.secret, account, {
+      name: 'Creative 2 ludy:0123456789 creative 2',
+      pageId: '555',
+      linkUrl: 'https://example.com/a',
+      headline: 'H2',
+      primaryText: 'P2',
+      callToAction: 'learn_more',
+      media: { name: imgName, contentType: 'image/png', bytes: imgBytes },
+    });
+    const obj1 = writer.objects.get(c1.id);
+    const obj2 = writer.objects.get(c2.id);
+    expect(obj1?.mediaHash).toMatch(/^sbximg_[0-9a-f]{16}$/);
+    expect(obj2?.mediaHash).toBe(obj1?.mediaHash);
+    expect(writer.mediaUploads).toEqual([{ accountId: READ_ACCOUNT, name: imgName, kind: 'image' }]);
+
+    const c3 = await writer.createCreative(login.secret, account, {
+      name: 'Video creative ludy:0123456789 creative 3',
+      pageId: '555',
+      linkUrl: 'https://example.com/v',
+      headline: 'V1',
+      primaryText: 'PV1',
+      callToAction: 'learn_more',
+      media: { name: vidName, contentType: 'video/mp4', bytes: vidBytes },
+    });
+    expect(writer.objects.get(c3.id)?.mediaVideoId).toMatch(/^\d+$/);
+    expect(writer.mediaUploads).toHaveLength(2);
+
+    const base = { name: 'Bad', pageId: '555', linkUrl: 'https://example.com/a', headline: 'h', primaryText: 'p', callToAction: 'learn_more' as const };
+    await expect(writer.createCreative(login.secret, account, { ...base, media: { name: 'bad/name', contentType: 'image/png', bytes: imgBytes } })).rejects.toMatchObject({ kind: 'bad_request', code: 'BAD_MEDIA_NAME' });
+    await expect(writer.createCreative(login.secret, account, { ...base, media: { name: imgName, contentType: 'application/pdf', bytes: imgBytes } })).rejects.toMatchObject({ kind: 'bad_request', code: 'MEDIA_UNSUPPORTED_MIME' });
+    await expect(writer.createCreative(login.secret, account, { ...base, media: { name: imgName, contentType: 'image/png', bytes: new Uint8Array(0) } })).rejects.toMatchObject({ kind: 'bad_request', code: 'MEDIA_EMPTY' });
+    const oversized = { byteLength: AD_MEDIA_IMAGE_MAX_BYTES + 1 } as unknown as Uint8Array;
+    await expect(writer.createCreative(login.secret, account, { ...base, media: { name: imgName, contentType: 'image/png', bytes: oversized } })).rejects.toMatchObject({ kind: 'bad_request', code: 'MEDIA_TOO_LARGE' });
   });
 
   it('reaches no host and writes nothing: its source names no network call', () => {

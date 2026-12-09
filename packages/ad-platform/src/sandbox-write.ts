@@ -10,11 +10,15 @@ import type { ConnectedAccount } from '@ludy/channel';
 import { AdPlatformError, SANDBOX_CURRENCIES, type SandboxCurrency } from './index.ts';
 import {
   AD_WRITER_OBJECTIVES,
+  adMediaKind,
+  adMediaMaxBytes,
+  normalizeAdMediaMime,
   type AdCreateAd,
   type AdCreateAdSet,
   type AdCreateCampaign,
   type AdCreateCreative,
   type AdFoundObject,
+  type AdMediaKind,
   type AdObjectLevel,
   type AdTargetingQuery,
   type AdTargetingResolution,
@@ -100,6 +104,18 @@ export interface SandboxWrittenObject {
   // An ad set's daily budget (a decimal string in the account currency's own units) and end time, as it was created and as the manager (sandbox-manage.ts) changes them.
   dailyBudget?: string;
   endTime?: string;
+  // Media uploaded with a creative (image_hash for images, video_id for videos).
+  mediaHash?: string;
+  mediaVideoId?: string;
+}
+
+export interface SandboxUploadedMedia {
+  kind: AdMediaKind;
+  name: string;
+  contentType: string;
+  sizeBytes: number;
+  accountId: string;
+  externalId: string;
 }
 
 // A failure the sandbox can be told to make, so a test can kill a launch between a create and its record: `after` makes the object and loses the answer (the
@@ -121,6 +137,7 @@ export interface SandboxAdWriterOptions {
 }
 
 const BUDGET = /^(?!0+(\.0+)?$)\d{1,13}(\.\d{1,2})?$/;
+const MEDIA_NAME = /^[A-Za-z0-9._-]{1,128}$/;
 
 // Opens nothing remote and keeps what it creates in memory (the worker's offline stack and the tests): it reads the secret, checks that it is for this account,
 // and creates, finds and pauses objects the way the platform would, every object PAUSED. A restart of the process loses the objects, which only makes a
@@ -135,6 +152,10 @@ export class SandboxAdWriter implements AdWriter {
   readonly received: AdObjectLevel[] = [];
   // The status changes it received (a test reads it): which object, and to what.
   readonly statusCalls: Array<{ level: AdObjectLevel; id: string; status: 'paused' | 'archived' }> = [];
+  // Media assets uploaded to the sandbox, keyed by `${accountId}:${name}` for reconciliation by name.
+  readonly media = new Map<string, SandboxUploadedMedia>();
+  // Actual upload operations performed (cache/reconcile hits are not appended, so tests can prove retries and multiple variants do not duplicate uploads).
+  readonly mediaUploads: Array<{ accountId: string; name: string; kind: AdMediaKind }> = [];
   private readonly faults: SandboxWriterFault[] = [];
   private readonly unknown: ReadonlySet<string>;
   // An id is unique across restarts of the process: the objects are in memory and are lost with it, but their ids stay recorded in the database, and a new
@@ -229,7 +250,40 @@ export class SandboxAdWriter implements AdWriter {
   }
 
   async createCreative(secret: string, account: AdWriterAccount, input: AdCreateCreative): Promise<{ id: string }> {
-    return this.make(secret, account, 'creative', input.name, null);
+    let uploaded: SandboxUploadedMedia | undefined;
+    if (input.media) {
+      const accountId = this.reach(secret, account);
+      if (!MEDIA_NAME.test(input.media.name)) throw new AdPlatformError('bad_request', 'BAD_MEDIA_NAME');
+      const kind = adMediaKind(input.media.contentType);
+      if (!kind) throw new AdPlatformError('bad_request', 'MEDIA_UNSUPPORTED_MIME');
+      if (input.media.bytes.byteLength === 0) throw new AdPlatformError('bad_request', 'MEDIA_EMPTY');
+      if (input.media.bytes.byteLength > adMediaMaxBytes(kind)) throw new AdPlatformError('bad_request', 'MEDIA_TOO_LARGE');
+      const key = `${accountId}:${input.media.name}`;
+      uploaded = this.media.get(key);
+      if (!uploaded) {
+        const digest = createHash('sha256').update(input.media.bytes).digest('hex').slice(0, 16);
+        const externalId = kind === 'image' ? `sbximg_${digest}` : `${BigInt(`0x${digest}`).toString().slice(0, 16)}`;
+        uploaded = {
+          kind,
+          name: input.media.name,
+          contentType: normalizeAdMediaMime(input.media.contentType),
+          sizeBytes: input.media.bytes.byteLength,
+          accountId,
+          externalId,
+        };
+        this.media.set(key, uploaded);
+        this.mediaUploads.push({ accountId, name: input.media.name, kind });
+      }
+    }
+    const made = this.make(secret, account, 'creative', input.name, null);
+    if (uploaded) {
+      const created = this.objects.get(made.id);
+      if (created) {
+        if (uploaded.kind === 'image') created.mediaHash = uploaded.externalId;
+        else created.mediaVideoId = uploaded.externalId;
+      }
+    }
+    return made;
   }
 
   async createAd(secret: string, account: AdWriterAccount, input: AdCreateAd): Promise<{ id: string }> {

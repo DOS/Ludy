@@ -7,7 +7,7 @@ import { createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { Fetch } from '@ludy/channel';
-import { AdPlatformError, MetaAdWriter, META_WRITE_PROVIDER } from '../src/index.ts';
+import { AD_MEDIA_IMAGE_MAX_BYTES, AdPlatformError, MetaAdWriter, META_WRITE_PROVIDER, adMediaAssetName } from '../src/index.ts';
 
 const NOW = new Date('2026-11-03T08:00:00Z');
 const APP_SECRET = 'app-secret';
@@ -19,6 +19,8 @@ interface Call {
   authorization: string | null;
   // The form a POST sent (Meta takes the fields as application/x-www-form-urlencoded), or null.
   form: URLSearchParams | null;
+  // The multipart form a media upload POST sent (adimages / advideos), or null.
+  multipart: FormData | null;
 }
 
 // A fetch that answers from a list of recorded answers, in order, and remembers each request. An answer may be an error thrown by fetch itself.
@@ -26,7 +28,13 @@ function recorded(answers: Array<{ status?: number; body: unknown } | Error>): {
   const calls: Call[] = [];
   let i = 0;
   const fetch: Fetch = async (input, init) => {
-    calls.push({ method: init?.method ?? 'GET', url: new URL(input), authorization: new Headers(init?.headers).get('authorization'), form: typeof init?.body === 'string' ? new URLSearchParams(init.body) : null });
+    calls.push({
+      method: init?.method ?? 'GET',
+      url: new URL(input),
+      authorization: new Headers(init?.headers).get('authorization'),
+      form: typeof init?.body === 'string' ? new URLSearchParams(init.body) : null,
+      multipart: init?.body instanceof FormData ? init.body : null,
+    });
     const next = answers[i++];
     if (!next) throw new Error(`no recorded answer for ${input}`);
     if (next instanceof Error) throw next;
@@ -288,7 +296,7 @@ describe('MetaAdWriter, the creates of a launch', () => {
 
   it('has the Traffic objective only: Engagement and Messenger are refused before any request until the live check has passed for them', async () => {
     const { writer: w, calls } = writer([]);
-    expect(w.capabilities).toMatchObject({ objectives: ['traffic'], media: false });
+    expect(w.capabilities).toMatchObject({ objectives: ['traffic'], media: true });
     expect(w.capabilities.currencies).toEqual(expect.arrayContaining(['VND', 'USD']));
     for (const objective of ['engagement', 'messenger'] as const) {
       expect(await rejection(w.createCampaign(SECRET, ACCOUNT_VND, { name: `x ${TAG}`, objective }))).toMatchObject({ kind: 'bad_request', code: 'OBJECTIVE_UNSUPPORTED' });
@@ -324,6 +332,157 @@ describe('MetaAdWriter, the creates of a launch', () => {
     expect(await run(metaError(400, 17))).toMatchObject({ kind: 'rate_limited', retryAt: new Date('2026-11-03T08:10:00Z') });
     expect(await run(metaError(500, 2))).toMatchObject({ kind: 'transient' });
     expect(await run(Object.assign(new Error('aborted'), { name: 'AbortError' }))).toMatchObject({ kind: 'transient', code: 'NETWORK' });
+  });
+});
+
+describe('MetaAdWriter.createCreative media upload (#2557)', () => {
+  const IMAGE_NAME = adMediaAssetName(TAG, 'a'.repeat(64), 'image/jpeg');
+  const VIDEO_NAME = adMediaAssetName(TAG, 'b'.repeat(64), 'video/mp4');
+  const IMAGE_BYTES = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
+  const VIDEO_BYTES = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
+
+  it('uploads an image to act_<id>/adimages and includes image_hash in link_data', async () => {
+    const { writer: w, calls } = writer([
+      { body: { data: [] } },
+      { body: { images: { [IMAGE_NAME]: { hash: 'hash_0123456789abcdef' } } } },
+      created('1003'),
+    ]);
+    const out = await w.createCreative(SECRET, ACCOUNT_VND, {
+      name: `Cà phê ${TAG} creative 1`,
+      pageId: '555',
+      linkUrl: 'https://example.com/cafe',
+      headline: 'Cà phê ngon',
+      primaryText: 'Ghé thử',
+      callToAction: 'learn_more',
+      media: { name: IMAGE_NAME, contentType: 'image/jpeg', bytes: IMAGE_BYTES },
+    });
+    expect(out).toEqual({ id: '1003' });
+    expect(calls.map((c) => [c.method, c.url.host, c.url.pathname])).toEqual([
+      ['GET', 'graph.facebook.com', '/v24.0/act_1001/adimages'],
+      ['POST', 'graph.facebook.com', '/v24.0/act_1001/adimages'],
+      ['POST', 'graph.facebook.com', '/v24.0/act_1001/adcreatives'],
+    ]);
+    const uploadedFile = calls[1]?.multipart?.get('filename');
+    expect(uploadedFile).toBeInstanceOf(File);
+    expect((uploadedFile as File).name).toBe(IMAGE_NAME);
+    expect((uploadedFile as File).type).toBe('image/jpeg');
+    expect(JSON.parse(calls[2]?.form?.get('object_story_spec') ?? '{}')).toEqual({
+      page_id: '555',
+      link_data: {
+        link: 'https://example.com/cafe',
+        message: 'Ghé thử',
+        name: 'Cà phê ngon',
+        image_hash: 'hash_0123456789abcdef',
+        call_to_action: { type: 'LEARN_MORE', value: { link: 'https://example.com/cafe' } },
+      },
+    });
+  });
+
+  it('reconciles an existing image by asset name so retries and extra variants skip POST adimages', async () => {
+    const { writer: w, calls } = writer([
+      { body: { data: [{ name: 'other.jpg', hash: 'other_hash_1234' }, { name: IMAGE_NAME, hash: 'reused_hash_987654321' }] } },
+      created('1004'),
+    ]);
+    expect(
+      await w.createCreative(SECRET, ACCOUNT_VND, {
+        name: `Cà phê ${TAG} creative 2`,
+        pageId: '555',
+        linkUrl: 'https://example.com/cafe',
+        headline: 'Biến thể 2',
+        primaryText: 'Nội dung 2',
+        callToAction: 'shop_now',
+        media: { name: IMAGE_NAME, contentType: 'image/jpeg', bytes: IMAGE_BYTES },
+      }),
+    ).toEqual({ id: '1004' });
+    expect(calls.map((c) => [c.method, c.url.pathname])).toEqual([
+      ['GET', '/v24.0/act_1001/adimages'],
+      ['POST', '/v24.0/act_1001/adcreatives'],
+    ]);
+    expect(JSON.parse(calls[1]?.form?.get('object_story_spec') ?? '{}')).toMatchObject({
+      page_id: '555',
+      link_data: { image_hash: 'reused_hash_987654321' },
+    });
+  });
+
+  it('uploads a video to graph-video.facebook.com act_<id>/advideos and includes video_id in video_data', async () => {
+    const { writer: w, calls } = writer([
+      { body: { data: [] } },
+      { body: { id: '9988776655' } },
+      created('1005'),
+    ]);
+    const out = await w.createCreative(SECRET, ACCOUNT_VND, {
+      name: `Video ${TAG} creative 1`,
+      pageId: '555',
+      linkUrl: 'https://example.com/video',
+      headline: 'Xem ngay',
+      primaryText: 'Clip giới thiệu',
+      callToAction: 'learn_more',
+      media: { name: VIDEO_NAME, contentType: 'video/mp4', bytes: VIDEO_BYTES },
+    });
+    expect(out).toEqual({ id: '1005' });
+    expect(calls.map((c) => [c.method, c.url.host, c.url.pathname])).toEqual([
+      ['GET', 'graph.facebook.com', '/v24.0/act_1001/advideos'],
+      ['POST', 'graph-video.facebook.com', '/v24.0/act_1001/advideos'],
+      ['POST', 'graph.facebook.com', '/v24.0/act_1001/adcreatives'],
+    ]);
+    expect(calls[1]?.multipart?.get('title')).toBe(VIDEO_NAME);
+    const uploadedSource = calls[1]?.multipart?.get('source');
+    expect(uploadedSource).toBeInstanceOf(File);
+    expect((uploadedSource as File).name).toBe(VIDEO_NAME);
+    expect(JSON.parse(calls[2]?.form?.get('object_story_spec') ?? '{}')).toEqual({
+      page_id: '555',
+      video_data: {
+        video_id: '9988776655',
+        title: 'Xem ngay',
+        message: 'Clip giới thiệu',
+        call_to_action: { type: 'LEARN_MORE', value: { link: 'https://example.com/video' } },
+      },
+    });
+  });
+
+  it('reconciles an existing video by title so retries do not duplicate video uploads', async () => {
+    const { writer: w, calls } = writer([
+      { body: { data: [{ id: '9988776655', title: VIDEO_NAME }] } },
+      created('1006'),
+    ]);
+    expect(
+      await w.createCreative(SECRET, ACCOUNT_VND, {
+        name: `Video ${TAG} creative 2`,
+        pageId: '555',
+        linkUrl: 'https://example.com/video',
+        headline: 'Xem ngay 2',
+        primaryText: 'Clip 2',
+        callToAction: 'learn_more',
+        media: { name: VIDEO_NAME, contentType: 'video/mp4', bytes: VIDEO_BYTES },
+      }),
+    ).toEqual({ id: '1006' });
+    expect(calls.map((c) => [c.method, c.url.host, c.url.pathname])).toEqual([
+      ['GET', 'graph.facebook.com', '/v24.0/act_1001/advideos'],
+      ['POST', 'graph.facebook.com', '/v24.0/act_1001/adcreatives'],
+    ]);
+    expect(JSON.parse(calls[1]?.form?.get('object_story_spec') ?? '{}')).toMatchObject({
+      page_id: '555',
+      video_data: { video_id: '9988776655' },
+    });
+  });
+
+  it('refuses bad media name, unsupported MIME, empty bytes, and oversized files before any request', async () => {
+    const { writer: w, calls } = writer([]);
+    const base = { name: `x ${TAG}`, pageId: '555', linkUrl: 'https://example.com/a', headline: 'h', primaryText: 'p', callToAction: 'learn_more' as const };
+    expect((await rejection(w.createCreative(SECRET, ACCOUNT_VND, { ...base, media: { name: '../bad name', contentType: 'image/jpeg', bytes: IMAGE_BYTES } }))).code).toBe('BAD_MEDIA_NAME');
+    expect((await rejection(w.createCreative(SECRET, ACCOUNT_VND, { ...base, media: { name: IMAGE_NAME, contentType: 'application/pdf', bytes: IMAGE_BYTES } }))).code).toBe('MEDIA_UNSUPPORTED_MIME');
+    expect((await rejection(w.createCreative(SECRET, ACCOUNT_VND, { ...base, media: { name: IMAGE_NAME, contentType: 'image/png', bytes: new Uint8Array(0) } }))).code).toBe('MEDIA_EMPTY');
+    const oversized = { byteLength: AD_MEDIA_IMAGE_MAX_BYTES + 1 } as unknown as Uint8Array;
+    expect((await rejection(w.createCreative(SECRET, ACCOUNT_VND, { ...base, media: { name: IMAGE_NAME, contentType: 'image/jpeg', bytes: oversized } }))).code).toBe('MEDIA_TOO_LARGE');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('treats an upload answer with no usable image hash or video id as unknown', async () => {
+    const base = { name: `x ${TAG}`, pageId: '555', linkUrl: 'https://example.com/a', headline: 'h', primaryText: 'p', callToAction: 'learn_more' as const };
+    const noHash = await rejection(writer([{ body: { data: [] } }, { body: { images: {} } }]).writer.createCreative(SECRET, ACCOUNT_VND, { ...base, media: { name: IMAGE_NAME, contentType: 'image/jpeg', bytes: IMAGE_BYTES } }));
+    expect([noHash.kind, noHash.code]).toEqual(['unknown', 'NO_IMAGE_HASH']);
+    const noVideoId = await rejection(writer([{ body: { data: [] } }, { body: {} }]).writer.createCreative(SECRET, ACCOUNT_VND, { ...base, media: { name: VIDEO_NAME, contentType: 'video/mp4', bytes: VIDEO_BYTES } }));
+    expect([noVideoId.kind, noVideoId.code]).toEqual(['unknown', 'NO_ID']);
   });
 });
 
@@ -407,36 +566,65 @@ describe('what the writer can do at all', () => {
       'resolveTargeting',
       'revokeToken',
       'setStatus',
+      'uploadMedia',
       'verify',
     ]);
     expect(source).not.toMatch(/\b(delete|remove|archive)[A-Z]\w*\s*\(/);
     expect(source).not.toMatch(/\b(activate|resume|enable|unpause)\w*\s*\(/i);
   });
 
-  it('names exactly the Graph endpoints of this slice: the reads, the one create call site, the pause and archive, and the revoke', () => {
+  it('names exactly the Graph endpoints of this slice: the reads, the media uploads, the one create call site, the pause and archive, and the revoke', () => {
     const calls = [...source.matchAll(/\.call<[\s\S]*?>\(\s*'(GET|POST|PUT|PATCH|DELETE)',\s*([^,)]+)/g)].map((m) => [m[1], m[2]]);
     expect(calls).toEqual([
       ['GET', "'me/permissions'"],
       ['GET', 'account.externalAccountId'],
       ['DELETE', "'me/permissions'"],
       ['POST', '`${account.externalAccountId}/${EDGES[level]}`'],
+      ['GET', '`${account.externalAccountId}/adimages`'],
+      ['POST', '`${account.externalAccountId}/adimages`'],
+      ['GET', '`${account.externalAccountId}/advideos`'],
+      ['POST', '`${account.externalAccountId}/advideos`'],
       ['GET', '`${account.externalAccountId}/${EDGES[level]}`'],
       ['GET', "'search'"],
       ['GET', "'search'"],
       ['POST', 'object.id'],
     ]);
-    // Two POST sites (the creates and the status), one DELETE (the revoke), nothing else, and no file or multipart upload.
-    expect([...source.matchAll(/'(POST|PUT|PATCH|DELETE)'/g)].map((m) => m[1])).toEqual(['DELETE', 'POST', 'POST']);
-    expect(source).not.toMatch(/multipart/);
+    // Four POST sites (the creates, adimages, advideos, and status), one DELETE (the revoke), nothing else; multipart is used only at adimages and advideos.
+    expect([...source.matchAll(/'(POST|PUT|PATCH|DELETE)'/g)].map((m) => m[1])).toEqual(['DELETE', 'POST', 'POST', 'POST', 'POST']);
+    expect([...source.matchAll(/\bmultipart\b/g)]).toHaveLength(2);
     // The statuses it can send are PAUSED and ARCHIVED, and the word ACTIVE is nowhere in it.
     expect(source).not.toMatch(/ACTIVE/);
     expect([...source.matchAll(/'(PAUSED|ARCHIVED)'/g)].map((m) => m[1])).toEqual(['PAUSED', 'PAUSED', 'ARCHIVED']);
   });
 
-  it('keeps every request on graph.facebook.com over https', async () => {
-    const { writer: w, calls } = writer([{ body: { success: true } }, { body: { data: [{ permission: 'ads_read', status: 'granted' }, { permission: 'ads_management', status: 'granted' }] } }, { body: { id: 'act_1', user_tasks: ['ADVERTISE'] } }]);
+  it('keeps every request on graph.facebook.com or graph-video.facebook.com over https', async () => {
+    const { writer: w, calls } = writer([
+      { body: { success: true } },
+      { body: { data: [{ permission: 'ads_read', status: 'granted' }, { permission: 'ads_management', status: 'granted' }] } },
+      { body: { id: 'act_1', user_tasks: ['ADVERTISE'] } },
+      { body: { data: [] } },
+      { body: { id: '9988' } },
+      { body: { id: '1009' } },
+    ]);
     await w.revokeToken(SECRET);
     await w.verify(SECRET, { externalAccountId: 'act_1' });
-    expect(calls.every((c) => c.url.protocol === 'https:' && c.url.host === 'graph.facebook.com' && c.url.username === '' && c.url.password === '')).toBe(true);
+    await w.createCreative(SECRET, { externalAccountId: 'act_1', currency: 'VND' }, {
+      name: `v ${TAG}`,
+      pageId: '555',
+      linkUrl: 'https://example.com/v',
+      headline: 'h',
+      primaryText: 'p',
+      callToAction: 'learn_more',
+      media: { name: adMediaAssetName(TAG, 'c'.repeat(64), 'video/mp4'), contentType: 'video/mp4', bytes: new Uint8Array([1, 2, 3, 4]) },
+    });
+    expect(
+      calls.every(
+        (c) =>
+          c.url.protocol === 'https:' &&
+          (c.url.host === 'graph.facebook.com' || c.url.host === 'graph-video.facebook.com') &&
+          c.url.username === '' &&
+          c.url.password === '',
+      ),
+    ).toBe(true);
   });
 });
