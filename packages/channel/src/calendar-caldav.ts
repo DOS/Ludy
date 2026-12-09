@@ -12,7 +12,18 @@
 //   member connects, with a reason the screen words, not by a sync that fails every fifteen minutes. The calendar's events are never read: no title, attendee, location or description reaches Ludy.
 // - Write-back: PUT of one VEVENT per booking under a resource name derived from the kernel's event id, and DELETE of it. Both are idempotent by that name.
 import { ConnectorError, type Fetch } from './oauth.ts';
-import type { BusyInterval, CalendarAdapter, CalendarAuthorizeInput, CalendarBusyResult, CalendarEventWrite, CalendarEventsResult, CalendarRefreshResult, CalendarWriteResult } from './calendar-google.ts';
+import type {
+  BusyInterval,
+  CalendarAdapter,
+  CalendarAuthorizeInput,
+  CalendarBusyResult,
+  CalendarEventWrite,
+  CalendarEventsResult,
+  CalendarOwnedEventLookup,
+  CalendarOwnedEventsResult,
+  CalendarRefreshResult,
+  CalendarWriteResult,
+} from './calendar-google.ts';
 
 // What a connection's `scopes` hold for CalDAV: a label, not a grant a provider issued. `caldav.write` is present for every connection (the service tells only a write that is refused, with a 403, which
 // is handled as a calendar the account cannot write to); the member's own switch still decides whether a booking is written.
@@ -80,6 +91,9 @@ const CALL_MS = 15_000;
 // Connect runs a single 1-day free-busy-query REPORT check, so 10 s bounds interactive connects well below CALL_MS and the egress guard's 20 s timeout (#5521).
 export const CALDAV_CONNECT_BUDGET_MS = 10_000;
 const BUSY_BUDGET_MS = 30_000;
+// Cap on Ludy-owned single-resource GETs per inbound sweep (#7763): keeps sweep latency bounded and never enumerates a collection.
+export const CALDAV_OWNED_EVENTS_MAX = 50;
+const OWNED_EVENTS_BUDGET_MS = 30_000;
 
 // The promise's value, or a CalDavRefusal('TIMEOUT') once `ms` have passed. The promise is left to end on its own (its late answer or failure is ignored).
 function within<T>(promise: Promise<T>, ms: number): Promise<T> {
@@ -172,6 +186,212 @@ export function blocksOfFreeBusy(text: string, limit = PERIODS_MAX): BusyInterva
     }
   }
   return out;
+}
+
+// --- Single-resource VEVENT time parser (Wave 15H Slice 3, #7763) ---------------------------------------------------------------------------------------------------------
+// Strictly linear O(n) line scanner reading only DTSTART, DTEND (or DURATION), and STATUS from a single Ludy-owned
+// ludy-<externalId>.ics file. Ignores VTIMEZONE/VALARM subcomponents and never reads SUMMARY, DESCRIPTION, LOCATION, or ATTENDEE.
+function parseAsciiDigits(text: string, start: number, len: number): number | null {
+  let value = 0;
+  for (let i = start; i < start + len; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 48 || code > 57) return null;
+    value = value * 10 + (code - 48);
+  }
+  return value;
+}
+
+function zonedWallTimeToUtcMs(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+  timeZone: string,
+): number | null {
+  let fmt: Intl.DateTimeFormat;
+  try {
+    fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+  } catch {
+    return null;
+  }
+  const targetUtc = Date.UTC(year, month - 1, day, hour, minute, second);
+  let guess = targetUtc;
+  for (let pass = 0; pass < 3; pass += 1) {
+    const parts = fmt.formatToParts(new Date(guess));
+    let py = 0;
+    let pmo = 0;
+    let pd = 0;
+    let ph = 0;
+    let pmi = 0;
+    let ps = 0;
+    for (const part of parts) {
+      if (part.type === 'year') py = Number(part.value);
+      else if (part.type === 'month') pmo = Number(part.value);
+      else if (part.type === 'day') pd = Number(part.value);
+      else if (part.type === 'hour') ph = Number(part.value) % 24;
+      else if (part.type === 'minute') pmi = Number(part.value);
+      else if (part.type === 'second') ps = Number(part.value);
+    }
+    const shown = Date.UTC(py, pmo - 1, pd, ph, pmi, ps);
+    const diff = targetUtc - shown;
+    if (diff === 0) return guess;
+    guess += diff;
+  }
+  return Number.isFinite(guess) ? guess : null;
+}
+
+function parseVEventDateTime(property: IcsProperty): { ms: number; isDateOnly: boolean } | null {
+  const raw = property.value.trim();
+  const valueParam = property.params.get('VALUE')?.toUpperCase();
+  const tzid = property.params.get('TZID')?.trim();
+
+  if (raw.length === 8) {
+    if (valueParam !== undefined && valueParam !== 'DATE') return null;
+    const year = parseAsciiDigits(raw, 0, 4);
+    const month = parseAsciiDigits(raw, 4, 2);
+    const day = parseAsciiDigits(raw, 6, 2);
+    if (year === null || month === null || day === null || month < 1 || month > 12 || day < 1 || day > 31) return null;
+    const check = new Date(Date.UTC(year, month - 1, day));
+    if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) return null;
+    return { ms: check.getTime(), isDateOnly: true };
+  }
+
+  if (raw.length !== 15 && raw.length !== 16) return null;
+  if (valueParam === 'DATE') return null;
+  const sep = raw.charAt(8);
+  if (sep !== 'T' && sep !== 't') return null;
+  let isUtc = false;
+  if (raw.length === 16) {
+    const tail = raw.charAt(15);
+    if (tail !== 'Z' && tail !== 'z') return null;
+    isUtc = true;
+  }
+
+  const year = parseAsciiDigits(raw, 0, 4);
+  const month = parseAsciiDigits(raw, 4, 2);
+  const day = parseAsciiDigits(raw, 6, 2);
+  const hour = parseAsciiDigits(raw, 9, 2);
+  const minute = parseAsciiDigits(raw, 11, 2);
+  const second = parseAsciiDigits(raw, 13, 2);
+  if (
+    year === null ||
+    month === null ||
+    day === null ||
+    hour === null ||
+    minute === null ||
+    second === null ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 60
+  ) {
+    return null;
+  }
+  const dateCheck = new Date(Date.UTC(year, month - 1, day));
+  if (dateCheck.getUTCFullYear() !== year || dateCheck.getUTCMonth() !== month - 1 || dateCheck.getUTCDate() !== day) return null;
+  const clampedSec = Math.min(second, 59);
+
+  if (isUtc || !tzid) {
+    return { ms: Date.UTC(year, month - 1, day, hour, minute, clampedSec), isDateOnly: false };
+  }
+  const ms = zonedWallTimeToUtcMs(year, month, day, hour, minute, clampedSec, tzid);
+  return ms === null ? null : { ms, isDateOnly: false };
+}
+
+interface ScannedVEvent {
+  found: boolean;
+  cancelled: boolean;
+  dtStart: IcsProperty | null;
+  dtEnd: IcsProperty | null;
+  duration: IcsProperty | null;
+}
+
+function scanSingleVEvent(ics: string): ScannedVEvent {
+  const lines = unfold(ics);
+  let inVEvent = false;
+  let closed = false;
+  let subDepth = 0;
+  let cancelled = false;
+  let dtStart: IcsProperty | null = null;
+  let dtEnd: IcsProperty | null = null;
+  let duration: IcsProperty | null = null;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const upper = trimmed.toUpperCase();
+    if (!inVEvent) {
+      if (upper === 'BEGIN:VEVENT') {
+        inVEvent = true;
+        subDepth = 0;
+      }
+      continue;
+    }
+    if (upper === 'END:VEVENT' && subDepth === 0) {
+      closed = true;
+      break;
+    }
+    if (upper.startsWith('BEGIN:')) {
+      subDepth += 1;
+      continue;
+    }
+    if (upper.startsWith('END:')) {
+      if (subDepth > 0) subDepth -= 1;
+      continue;
+    }
+    if (subDepth > 0) continue;
+    const p = propertyOf(line);
+    if (!p) continue;
+    if (p.name === 'DTSTART' && dtStart === null) dtStart = p;
+    else if (p.name === 'DTEND' && dtEnd === null) dtEnd = p;
+    else if (p.name === 'DURATION' && duration === null) duration = p;
+    else if (p.name === 'STATUS' && p.value.trim().toUpperCase() === 'CANCELLED') cancelled = true;
+  }
+
+  return { found: inVEvent && closed, cancelled, dtStart, dtEnd, duration };
+}
+
+const MAX_DATE_MS = 8_640_000_000_000_000;
+
+function timesFromScannedVEvent(scanned: ScannedVEvent): { startAt: string; endAt: string } | null {
+  if (!scanned.found || scanned.cancelled || scanned.dtStart === null) return null;
+  const start = parseVEventDateTime(scanned.dtStart);
+  if (!start || !Number.isFinite(start.ms) || Math.abs(start.ms) > MAX_DATE_MS) return null;
+
+  let endMs: number;
+  if (scanned.dtEnd !== null) {
+    const end = parseVEventDateTime(scanned.dtEnd);
+    if (!end) return null;
+    endMs = end.ms;
+  } else if (scanned.duration !== null) {
+    const dur = icsDuration(scanned.duration.value);
+    if (dur === null || dur <= 0) return null;
+    endMs = start.ms + dur;
+  } else if (start.isDateOnly) {
+    endMs = start.ms + 86_400_000;
+  } else {
+    return null;
+  }
+
+  if (!Number.isFinite(endMs) || Math.abs(endMs) > MAX_DATE_MS || endMs <= start.ms) return null;
+  return { startAt: new Date(start.ms).toISOString(), endAt: new Date(endMs).toISOString() };
+}
+
+export function parseSingleVEventTimes(ics: string): { startAt: string; endAt: string } | null {
+  return timesFromScannedVEvent(scanSingleVEvent(ics));
 }
 
 const stamp = (d: Date) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
@@ -274,7 +494,7 @@ export class CalDavAdapter implements CalendarAdapter {
   // One request; the body as text and the status. A redirect is a failure (never followed), and an address off the origin of the stored one is refused before any call. The request has its own limit
   // and what is left of the call's (`until`); past it the call is given up on, whatever the transport does.
   private async request(
-    method: 'REPORT' | 'PUT' | 'DELETE',
+    method: 'GET' | 'REPORT' | 'PUT' | 'DELETE',
     url: string,
     auth: string,
     origin: string,
@@ -354,6 +574,88 @@ export class CalDavAdapter implements CalendarAdapter {
   // The member's own meetings are read through Google or Microsoft only.
   async events(): Promise<CalendarEventsResult> {
     return { scope: true };
+  }
+
+  // XML-free single-resource GET on known Ludy-created ludy-<externalId>.ics files only (#7763).
+  // Never lists the collection or reads non-Ludy private user events; all requests go through the egress guard.
+  async fetchOwnedEvents(secret: string, externalIds: readonly string[], timeoutMs?: number): Promise<CalendarOwnedEventsResult> {
+    const s = calDavSecretOf(secret);
+    if (!s) return { refused: 'NO_CREDENTIAL' };
+    const unique: string[] = [];
+    const seen = new Set<string>();
+    for (const id of externalIds) {
+      if (unique.length >= CALDAV_OWNED_EVENTS_MAX) break;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      unique.push(id);
+    }
+    if (unique.length === 0) return { items: [] };
+
+    const origin = new URL(s.url).origin;
+    const authHeader = this.auth(s);
+    const until = Date.now() + (timeoutMs ?? OWNED_EVENTS_BUDGET_MS);
+    const items: CalendarOwnedEventLookup[] = [];
+    let transientRun = 0;
+
+    for (const externalId of unique) {
+      if (!EVENT_NAME.test(externalId)) {
+        items.push({ externalId, status: 'skipped', reason: 'BAD_EVENT_ID' });
+        continue;
+      }
+      if (Date.now() >= until) {
+        items.push({ externalId, status: 'skipped', reason: 'TIMEOUT' });
+        break;
+      }
+      try {
+        const answer = await this.request('GET', this.resource(s, externalId), authHeader, origin, {
+          headers: { accept: 'text/calendar' },
+          until,
+        });
+        if (answer.status === 401) return { refused: 'unauthorized' };
+        if (answer.status === 404 || answer.status === 410) {
+          transientRun = 0;
+          items.push({ externalId, status: 'deleted' });
+          continue;
+        }
+        if (answer.status === 200) {
+          transientRun = 0;
+          const scanned = scanSingleVEvent(answer.text);
+          if (scanned.found && scanned.cancelled) {
+            items.push({ externalId, status: 'deleted' });
+            continue;
+          }
+          const times = timesFromScannedVEvent(scanned);
+          if (times) items.push({ externalId, status: 'found', startAt: times.startAt, endAt: times.endAt });
+          else items.push({ externalId, status: 'skipped', reason: 'BAD_ICS' });
+          continue;
+        }
+        if (answer.status === 429) {
+          items.push({ externalId, status: 'skipped', reason: '429' });
+          break;
+        }
+        items.push({ externalId, status: 'skipped', reason: String(answer.status) });
+        if (answer.status >= 500 || answer.status === 408) {
+          transientRun += 1;
+          if (transientRun >= 2) break;
+        } else {
+          transientRun = 0;
+        }
+      } catch (error) {
+        if (error instanceof CalDavRefusal) {
+          items.push({ externalId, status: 'skipped', reason: error.code });
+          if (error.code === 'TIMEOUT' || error.code === 'OFF_ORIGIN') break;
+          continue;
+        }
+        const code = (error as { code?: unknown } | null)?.code;
+        const reason = typeof code === 'string' && /^[a-z_]{3,20}$/.test(code) ? code : 'NETWORK';
+        items.push({ externalId, status: 'skipped', reason });
+        if (reason === 'blocked' || reason === 'invalid_url') break;
+        transientRun += 1;
+        if (transientRun >= 2) break;
+      }
+    }
+
+    return { items };
   }
 
   // There is no grant at the service to end: the connection and the sealed password are removed here, and the member deletes the app password where they made it (the screen says so).
