@@ -10,7 +10,7 @@
 // Nothing here reads a database, names a table or command, or persists anything (the boundary test pins that).
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { briefFiguresPaired } from './brief-figure-pairing.ts';
-import { AskError, ASK_LIMITS, checkAnswer, checkSentence, type AskLine, type CheckedAnswer, type CheckedSentence } from './meeting-ask.ts';
+import { AskError, ASK_LIMITS, checkAnswer, checkSentenceBase, type AskLine, type CheckedAnswer, type CheckedSentence } from './meeting-ask.ts';
 import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -75,7 +75,7 @@ export function checkBrief(raw: string, facts: readonly AskLine[], options: { sh
   let checked: CheckedAnswer;
   try {
     // All the facts of one brief are about one meeting and one customer, so a sentence may name whom any fact names (the customer sits in a deal line, the decision in another); the digest keeps to the cited facts.
-    checked = checkAnswer(raw, facts, checkSentence, options.sharedNames === false ? [] : facts.map((fact) => fact.text));
+    checked = checkAnswer(raw, facts, checkSentenceBase, options.sharedNames === false ? [] : facts.map((fact) => fact.text));
   } catch (error: unknown) {
     if (error instanceof AskError) throw new BriefError('BRIEF_UNPARSABLE');
     throw error;
