@@ -3,7 +3,7 @@
 // Sender adds passcode-protected signer -> sends envelope -> signer opens public link ->
 // sees passcode prompt + hint -> wrong PIN rejected -> correct PIN unlocks signing ceremony.
 import { expect, test, type Page } from '@playwright/test';
-import { createOrg, signInNewUser } from '../lib/session.ts';
+import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
 function createMinimalPdfBytes(): Buffer {
   const commands = 'BT /F1 12 Tf 50 760 Td (Ludy eSign Slice 28 Passcode Test) Tj ET';
@@ -43,7 +43,7 @@ async function enableSignApp(page: Page, slug: string): Promise<void> {
 }
 
 test('Slice 28 passcode gate blocks ceremony until correct PIN is entered (#7839)', async ({ page, browser }) => {
-  await signInNewUser(page);
+  await signInNewUser(page, newEmail('sign-s28'));
   const slug = await createOrg(page, 'Ludy Sign Passcode E2E');
   await enableSignApp(page, slug);
 

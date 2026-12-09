@@ -401,7 +401,7 @@ BEGIN
     );
   END IF;
 
-  IF p_passcode IS NULL OR pg_catalog.position(pg_catalog.chr(0) IN p_passcode) > 0 THEN
+  IF p_passcode IS NULL OR pg_catalog.strpos(p_passcode, pg_catalog.chr(0)) > 0 THEN
     RETURN pg_catalog.jsonb_build_object('status', 'validation_error', 'message', 'Passcode must be 4 to 12 characters');
   END IF;
   v_passcode := pg_catalog.btrim(p_passcode);
