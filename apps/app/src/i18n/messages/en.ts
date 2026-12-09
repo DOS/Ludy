@@ -9903,13 +9903,6 @@ export const en = {
         hint: 'Use it when you already have the transcript from Zoom, Google Meet, Teams or a recording app. Ludy reads only the text of the file and does not keep the file. The lines are a draft that only you read until you publish. No AI is used and nothing is sent anywhere.',
         submit: 'Add to this meeting',
         done: 'The lines were added. Read them before you publish.',
-        codes: {
-          TRANSCRIPT_EXISTS: 'This meeting already has a transcript, and a file does not replace it.',
-          TRANSCRIBE_RUNNING: 'Vy is transcribing this meeting. Wait for it to finish or stop it first.',
-          IMPORT_PENDING: 'A transcript from the meeting platform is waiting to be imported for this meeting.',
-          MEETING_IN_PROGRESS: 'This meeting is still being recorded. Add the file after the recording ends.',
-          MEETING_NOT_FOUND: 'The meeting was not found.',
-        },
       },
       vy: {
         title: 'Vy transcribes this meeting',
@@ -34613,6 +34606,23 @@ export const en = {
   },
 } as const satisfies CatalogShape<Messages>;
 
-// Names every English message whose arguments differ from the Vietnamese one.
-/** @public A compile-time check (see i18n/catalog.ts). */
-export type EnglishArgumentMismatches = AssertNone<ArgumentMismatches<Messages, typeof en>>;
+// Names every English message whose arguments differ from the Vietnamese one. The check runs over the sections of the catalog in five groups, by the first letter of the section's name, because one assertion over the whole
+// catalog reached TypeScript's limit on instantiations (TS2589, "excessively deep") once the catalog grew past it, and each statement gets its own budget. The last group takes every section the letter groups
+// leave out, so a section is checked whatever it is called. A message missing from English is still reported by `satisfies CatalogShape<Messages>` above.
+type SectionsStartingWith<L extends string> = Extract<keyof Messages, `${L}${string}`>;
+type SectionMismatches<K extends keyof Messages> = ArgumentMismatches<Pick<Messages, K>, Pick<typeof en, K & keyof typeof en>>;
+type SectionsAtoC = SectionsStartingWith<'a' | 'b' | 'c'>;
+type SectionsDtoH = SectionsStartingWith<'d' | 'e' | 'f' | 'g' | 'h'>;
+type SectionsItoM = SectionsStartingWith<'i' | 'j' | 'k' | 'l' | 'm'>;
+type SectionsNtoR = SectionsStartingWith<'n' | 'o' | 'p' | 'q' | 'r'>;
+type SectionsOthers = Exclude<keyof Messages, SectionsAtoC | SectionsDtoH | SectionsItoM | SectionsNtoR>;
+/** @public A compile-time check (see i18n/catalog.ts): sections a to c. */
+export type EnglishArgumentMismatchesAtoC = AssertNone<SectionMismatches<SectionsAtoC>>;
+/** @public A compile-time check (see i18n/catalog.ts): sections d to h. */
+export type EnglishArgumentMismatchesDtoH = AssertNone<SectionMismatches<SectionsDtoH>>;
+/** @public A compile-time check (see i18n/catalog.ts): sections i to m. */
+export type EnglishArgumentMismatchesItoM = AssertNone<SectionMismatches<SectionsItoM>>;
+/** @public A compile-time check (see i18n/catalog.ts): sections n to r. */
+export type EnglishArgumentMismatchesNtoR = AssertNone<SectionMismatches<SectionsNtoR>>;
+/** @public A compile-time check (see i18n/catalog.ts): every other section (s to z and any name the groups above leave out). */
+export type EnglishArgumentMismatchesOthers = AssertNone<SectionMismatches<SectionsOthers>>;

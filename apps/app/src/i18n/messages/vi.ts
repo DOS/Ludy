@@ -9904,13 +9904,6 @@ export const vi = {
         hint: 'Dùng khi bạn đã có bản chép lời từ Zoom, Google Meet, Teams hoặc một ứng dụng ghi âm. Ludy chỉ đọc chữ trong tệp và không giữ tệp. Các dòng là bản nháp, chỉ mình bạn đọc được cho đến khi bạn công bố. Không dùng AI và không gửi gì đi đâu.',
         submit: 'Thêm vào cuộc họp này',
         done: 'Đã thêm các dòng. Hãy đọc lại trước khi công bố.',
-        codes: {
-          TRANSCRIPT_EXISTS: 'Cuộc họp này đã có bản chép lời, và tệp không thay thế nó.',
-          TRANSCRIBE_RUNNING: 'Vy đang chép lời cuộc họp này. Hãy chờ xong hoặc dừng lại trước.',
-          IMPORT_PENDING: 'Một bản chép lời từ nền tảng họp đang chờ được nhập cho cuộc họp này.',
-          MEETING_IN_PROGRESS: 'Cuộc họp này vẫn đang được ghi. Hãy thêm tệp sau khi ghi xong.',
-          MEETING_NOT_FOUND: 'Không tìm thấy cuộc họp.',
-        },
       },
       vy: {
         title: 'Nhờ Vy ghi lời cuộc họp này',
