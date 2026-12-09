@@ -489,7 +489,7 @@ describe('HR Stage 6C UI components (#4528)', () => {
 
     const assetsHtml = wrap(<HrAssetsPanel employeeId={EMP_ID} active={true} />, 'vi');
     expect(assetsHtml).toContain('data-testid="hr-assets-panel"');
-    expect(assetsHtml).toContain('<th scope="col"');
+    expect(assetsHtml).toMatch(/<th[^>]*scope="col"/);
     expect(assetsHtml).toContain('MacBook Pro 14 M4');
     expect(assetsHtml).toContain('data-testid="hr-asset-return-btn"');
     expect(assetsHtml).toContain('data-testid="hr-asset-waive-btn"');

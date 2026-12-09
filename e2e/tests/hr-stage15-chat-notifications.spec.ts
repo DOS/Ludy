@@ -262,6 +262,7 @@ test('Stage 15 HR chat notifications & PDPL-safe link-only payslip publish (#712
       await signIn(memberPage, memberEmail);
       await expect(memberPage).toHaveURL(/\/o\/[^/]+\/overview$/);
       await memberPage.goto(`/o/${slug}/hr/my`);
+      await memberPage.getByTestId('hr-my-tab-profile').click();
 
       const card = memberPage.getByTestId('hr-self-chat-link-card');
       await expect(card).toBeVisible();

@@ -280,14 +280,14 @@ describe('HR self-service portal UI (#4300)', () => {
     expect(detailVi).toMatch(/<button[^>]*aria-expanded="false"[^>]*data-testid="hr-my-payslip-explain"/);
     expect(detailVi).toContain('data-slot="table-header"');
     expect(detailVi).toMatch(new RegExp(`<th[^>]*scope="col"[^>]*>${viMessages.hrMy.payslips.itemCol}</th>`));
-    expect(detailVi).toMatch(new RegExp(`<th[^>]*scope="col"[^>]*text-right[^>]*>${viMessages.hrMy.payslips.amountCol}</th>`));
+    expect(detailVi).toMatch(new RegExp(`<th[^>]*text-right[^>]*scope="col"[^>]*>${viMessages.hrMy.payslips.amountCol}</th>`));
     expect(detailVi).not.toContain('data-testid="hr-my-payslip-explanation"');
 
     const detailEn = wrap(<SelfPayslipDetail lineId={LINE_ID} onClose={() => {}} initialExplained />, 'en');
     expect(detailEn).toMatch(/<button[^>]*aria-expanded="true"[^>]*data-testid="hr-my-payslip-explain"/);
     expect(detailEn).toContain('data-slot="table-header"');
     expect(detailEn).toMatch(new RegExp(`<th[^>]*scope="col"[^>]*>${enMessages.hrMy.payslips.itemCol}</th>`));
-    expect(detailEn).toMatch(new RegExp(`<th[^>]*scope="col"[^>]*text-right[^>]*>${enMessages.hrMy.payslips.amountCol}</th>`));
+    expect(detailEn).toMatch(new RegExp(`<th[^>]*text-right[^>]*scope="col"[^>]*>${enMessages.hrMy.payslips.amountCol}</th>`));
     expect(detailEn).toContain('data-testid="hr-my-payslip-explanation"');
     expect(detailEn).not.toContain('non-taxable business trip reimbursement');
   });

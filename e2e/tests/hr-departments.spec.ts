@@ -82,6 +82,7 @@ test('Stage 3a departments owner workflow, zero-setup default, and PDPL erasure 
 
   await test.step('zero-setup SME default allows creating an unassigned employee with no departments', async () => {
     await page.goto(`/o/${slug}/hr/employees`);
+    await page.getByTestId('hr-employees-tab-settings').click();
     const deptCard = page.getByTestId('hr-departments-card');
     await expect(deptCard).toBeVisible();
     await expect(deptCard.getByTestId('hr-departments-empty')).toBeVisible();
@@ -108,6 +109,7 @@ test('Stage 3a departments owner workflow, zero-setup default, and PDPL erasure 
   });
 
   await test.step('owner creates Kinh doanh (sales) and Kỹ thuật (production) departments', async () => {
+    await page.getByTestId('hr-employees-tab-settings').click();
     const deptCard = page.getByTestId('hr-departments-card');
 
     await deptCard.getByTestId('hr-department-new').click();
@@ -175,6 +177,7 @@ test('Stage 3a departments owner workflow, zero-setup default, and PDPL erasure 
     await detail.getByRole('button', { name: 'Đóng' }).click();
     await expect(detail).toHaveCount(0);
 
+    await page.getByTestId('hr-employees-tab-settings').click();
     const deptCard = page.getByTestId('hr-departments-card');
     const salesDeptRow = deptCard.getByTestId('hr-department-row').filter({ hasText: 'Kinh doanh' });
     await expect(salesDeptRow.getByTestId('hr-department-headcount')).toHaveText('1');
@@ -186,6 +189,7 @@ test('Stage 3a departments owner workflow, zero-setup default, and PDPL erasure 
   });
 
   await test.step('filtering employees by department narrows and restores the list', async () => {
+    await page.getByTestId('hr-employees-tab-directory').click();
     const filter = page.getByTestId('hr-employee-dept-filter');
     await expect(page.getByTestId('hr-employee-row')).toHaveCount(2);
 
@@ -198,6 +202,7 @@ test('Stage 3a departments owner workflow, zero-setup default, and PDPL erasure 
   });
 
   await test.step('owner edits Kỹ thuật and archives it with archived badge toggle behavior', async () => {
+    await page.getByTestId('hr-employees-tab-settings').click();
     const deptCard = page.getByTestId('hr-departments-card');
     const techRow = deptCard.getByTestId('hr-department-row').filter({ hasText: 'Kỹ thuật' });
     await techRow.getByTestId('hr-department-edit').click();
@@ -220,13 +225,16 @@ test('Stage 3a departments owner workflow, zero-setup default, and PDPL erasure 
     await expect(archivedRow).toContainText('Đã lưu trữ');
     await expect(archivedRow.getByTestId('hr-department-edit')).toHaveCount(0);
     await expect(archivedRow.getByTestId('hr-department-archive')).toHaveCount(0);
+    await page.getByTestId('hr-employees-tab-directory').click();
     await expect(page.getByTestId('hr-employee-dept-filter').locator('option', { hasText: 'Kỹ thuật Phần mềm (Đã lưu trữ)' })).toHaveCount(1);
 
+    await page.getByTestId('hr-employees-tab-settings').click();
     await deptCard.getByTestId('hr-departments-show-archived').uncheck();
     await expect(deptCard.getByTestId('hr-department-row')).toHaveCount(1);
   });
 
   await test.step('owner ends employment, enrolls TOTP 2FA, and performs R3 PDPL erasure', async () => {
+    await page.getByTestId('hr-employees-tab-directory').click();
     const salesRow = page.getByTestId('hr-employee-row').filter({ hasText: salesEmployee });
     await salesRow.getByTestId('hr-employee-open').click();
 
@@ -234,11 +242,6 @@ test('Stage 3a departments owner workflow, zero-setup default, and PDPL erasure 
     await detail.locator('#hr-end-date').fill(endedOn);
     await detail.getByTestId('hr-employee-end').click();
     await expect(detail.getByTestId('hr-employee-erase')).toBeVisible();
-
-    const deptCard = page.getByTestId('hr-departments-card');
-    const salesDeptRow = deptCard.getByTestId('hr-department-row').filter({ hasText: 'Kinh doanh' });
-    await expect(salesDeptRow.getByTestId('hr-department-headcount')).toHaveText('0');
-    await expect(salesDeptRow.getByTestId('hr-department-wage-total')).toHaveText(/^0\s*[₫đ]$/);
 
     await detail.getByTestId('hr-employee-erase').click();
     await detail.getByTestId('hr-employee-erase-confirm').click();
@@ -258,6 +261,12 @@ test('Stage 3a departments owner workflow, zero-setup default, and PDPL erasure 
     await expect(erasedRow.getByTestId('hr-employee-dept-cell')).toHaveText('-');
     await expect(erasedRow).not.toContainText(salesEmployee);
     await expect(erasedRow).not.toContainText('Kinh doanh');
+
+    await page.getByTestId('hr-employees-tab-settings').click();
+    const deptCard = page.getByTestId('hr-departments-card');
+    const salesDeptRow = deptCard.getByTestId('hr-department-row').filter({ hasText: 'Kinh doanh' });
+    await expect(salesDeptRow.getByTestId('hr-department-headcount')).toHaveText('0');
+    await expect(salesDeptRow.getByTestId('hr-department-wage-total')).toHaveText(/^0\s*[₫đ]$/);
     await expect(erasedRow).not.toContainText(salesJobTitle);
 
     await page.getByTestId('hr-employee-dept-filter').selectOption({ label: 'Kinh doanh' });
@@ -323,6 +332,7 @@ test('Phase 7 non-admin (member + Kế toán trưởng) department and wage-roll
   await expect(page.getByText('Đang bật')).toBeVisible();
 
   await page.goto(`/o/${slug}/hr/employees`);
+  await page.getByTestId('hr-employees-tab-settings').click();
   const deptCard = page.getByTestId('hr-departments-card');
 
   await deptCard.getByTestId('hr-department-new').click();
@@ -348,6 +358,7 @@ test('Phase 7 non-admin (member + Kế toán trưởng) department and wage-roll
   await form.getByLabel('Lương cơ bản (đ/tháng)').fill(baseWage);
   await page.getByTestId('hr-employee-save').click();
 
+  await page.getByTestId('hr-employees-tab-settings').click();
   const salesRow = deptCard.getByTestId('hr-department-row').filter({ hasText: salesDeptName });
   await expect(salesRow.getByTestId('hr-department-headcount')).toHaveText('1');
   await expect(salesRow.getByTestId('hr-department-wage-total')).toContainText(formattedWage);
@@ -427,14 +438,16 @@ test('Phase 7 non-admin (member + Kế toán trưởng) department and wage-roll
 
     await test.step('/o/$slug/hr/employees hides all department rows, names, and activeBaseWageTotal figures behind FORBIDDEN alerts', async () => {
       await memberPage.goto(`/o/${slug}/hr/employees`);
+      await expect(memberPage.getByRole('alert')).toHaveCount(1);
+      await expect(memberPage.getByTestId('hr-employee-row')).toHaveCount(0);
+      await expect(memberPage.getByTestId('hr-employee-dept-filter').locator('option')).toHaveCount(1);
+
+      await memberPage.getByTestId('hr-employees-tab-settings').click();
       const memberDeptCard = memberPage.getByTestId('hr-departments-card');
       await expect(memberDeptCard).toBeVisible();
       await expect(memberDeptCard.getByRole('alert')).toBeVisible();
-      await expect(memberPage.getByRole('alert')).toHaveCount(2);
       await expect(memberPage.getByTestId('hr-department-row')).toHaveCount(0);
       await expect(memberPage.getByTestId('hr-departments-empty')).toHaveCount(0);
-      await expect(memberPage.getByTestId('hr-employee-row')).toHaveCount(0);
-      await expect(memberPage.getByTestId('hr-employee-dept-filter').locator('option')).toHaveCount(1);
 
       const mainText = (await memberPage.locator('main').textContent()) ?? '';
       expect(mainText).not.toContain(salesDeptName);
