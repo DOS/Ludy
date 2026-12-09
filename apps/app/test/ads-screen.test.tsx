@@ -1693,6 +1693,7 @@ describe('the books strip', () => {
   });
 
   describe('platform monthly invoices (slice D, #6735)', () => {
+    const seeded = { '2026-09': ledger('12000000'), '2026-10': ledger('8000000') };
     const seedInvoices = (invoices: Array<Record<string, unknown>>, adAccountId = 'a1', fromMonth = '2026-09', toMonth = '2026-10') => {
       client.current.setQueryData(['ads', 'invoices', { adAccountId, fromMonth, toMonth }], invoices);
     };

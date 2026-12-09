@@ -15675,7 +15675,7 @@ export const en = {
     platformInvoices: {
       title: 'Platform monthly invoices',
       caption: 'Monthly billing invoices issued by the platform for this account, shown beside bank and card statement lines.',
-      noneAccount: 'No monthly platform invoices yet (card-billed accounts do not receive monthly invoices from the API).',
+      noneAccount: 'No monthly platform invoices yet (card-billed accounts do not receive monthly billing invoices from the platform).',
       noneMonth: 'No platform invoice yet',
       summary: '{count, plural, one {# invoice} other {# invoices}}',
       creditMemo: 'Credit memo',
@@ -28396,9 +28396,13 @@ export const en = {
       spend: {
         summary: 'Read ad spend and results',
       },
+      invoices: {
+        list: 'List platform monthly billing invoices for an ad account',
+      },
       sync: {
         record: 'Record the ad figures a platform reported',
         record_failure: 'Record a failed ad sync',
+        record_invoices: 'Record platform monthly billing invoices from an ad platform',
         request: 'Ask for a refresh of ad figures',
         runs: 'List the recent ad syncs',
         target: 'Read the ad account a sync reads',

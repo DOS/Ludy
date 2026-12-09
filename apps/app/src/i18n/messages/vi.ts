@@ -15674,7 +15674,7 @@ export const vi = {
     platformInvoices: {
       title: 'Hóa đơn định kỳ từ nền tảng',
       caption: 'Các hóa đơn thanh toán theo tháng mà nền tảng đã phát hành cho tài khoản này, đặt cạnh dòng thẻ và sao kê ngân hàng.',
-      noneAccount: 'Chưa có hóa đơn định kỳ từ nền tảng (tài khoản thanh toán bằng thẻ thường không có hóa đơn tháng từ API).',
+      noneAccount: 'Chưa có hóa đơn định kỳ từ nền tảng (tài khoản thanh toán bằng thẻ thường không có hóa đơn tháng từ nền tảng).',
       noneMonth: 'Chưa có hóa đơn từ nền tảng',
       summary: '{count, number} hóa đơn',
       creditMemo: 'Bù trừ',
@@ -28400,9 +28400,13 @@ export const vi = {
       spend: {
         summary: 'Xem chi tiêu và kết quả quảng cáo',
       },
+      invoices: {
+        list: 'Xem hóa đơn định kỳ từ nền tảng quảng cáo',
+      },
       sync: {
         record: 'Ghi số liệu quảng cáo mà nền tảng báo về',
         record_failure: 'Ghi một lần đồng bộ quảng cáo thất bại',
+        record_invoices: 'Ghi hóa đơn định kỳ mà nền tảng quảng cáo phát hành',
         request: 'Yêu cầu làm mới số liệu quảng cáo',
         runs: 'Xem các lần đồng bộ quảng cáo gần đây',
         target: 'Xem tài khoản quảng cáo cần đồng bộ',
