@@ -3,6 +3,7 @@
 // and saves it as a note linked to the meeting (#1679, step N10): shared with the org when the meeting is open to the org, the author's private note when it is for attendees only (#6108).
 import {
   formatMeetingSummaryNote,
+  type Chapters,
   type MeetingDetail,
   type MeetingResults,
   type Note,
@@ -58,6 +59,19 @@ async function resolveFormattedMeetingSummary(
     published !== null ? item.stage === 'published' : item.stage === 'published' || (results.isRecorder && !item.tainted),
   );
 
+  let chapters: Array<{ title: string; startMs: number }> = [];
+  if (published !== null) {
+    try {
+      const chaptersRes = await runtime.query<Chapters>('meetings.chapters.get', { meetingId }, as);
+      chapters = chaptersRes.published.map((chapter) => ({
+        title: chapter.title,
+        startMs: chapter.startSeconds * 1000,
+      }));
+    } catch {
+      // Chapters are optional; omit gracefully when unavailable.
+    }
+  }
+
   const formatted = formatMeetingSummaryNote({
     meetingTitle: meeting.title,
     summary: source.summary,
@@ -69,6 +83,7 @@ async function resolveFormattedMeetingSummary(
       dueOn: item.whenDate,
       ownerName: item.who.trim() || null,
     })),
+    ...(chapters.length > 0 ? { chapters } : {}),
   });
   if (!formatted) {
     throw new DomainError('MEETING_SUMMARY_EMPTY', 409, 'Cuộc họp chưa có tóm tắt để lưu thành ghi chú');
