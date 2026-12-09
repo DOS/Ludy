@@ -165,6 +165,8 @@ const PENDING: Record<string, string> = {
     'public pre-boarding portal submission (#7793 Step 0 / #7795 Stage 17B): zero CAPTCHA (#203), SHA-256-hashed capability token in POST JSON body, checks org_app_on + entitlement with opaque 404, mandatory PDPL consent, SubjectVault ludy:s1: sealing, and human HR approval required before employee creation',
   '/api/hr/preboarding/ocr-id':
     'public pre-boarding optional 0-LLM ID/BHXH OCR draft (#7793 Step 0 / #7795 Stage 17B): zero CAPTCHA (#203), active token in POST body, checks org_app_on + entitlement with opaque 404, per-IP rate limit, size/mime cap, sandboxed ludy-extract only, and never stores raw ID images',
+  '/api/sign/passcode-verify':
+    'public eSign signer passcode / access PIN verification (#7839, Slice 28): same token in JSON body; rate limited per IP and token hash, 2 KB body cap, locks after 5 failed attempts without leaking secrets',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
