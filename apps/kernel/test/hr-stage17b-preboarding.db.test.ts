@@ -239,8 +239,17 @@ suite('HR Stage 17B public pre-boarding portal (#7795)', () => {
     const o = await setupOrg();
     const otherOrg = await setupOrg();
     const extractSpy = vi.fn<ExtractClient['extract']>(async () => ({
-      text: 'CAN CUOC CONG DAN\nSo: 079092000001\nHo va ten: Nguyen Van Preboard\nNgay sinh: 15/03/1995\nNoi thuong tru: Quan 1, TP Ho Chi Minh',
-      pages: 1,
+      ok: true,
+      kind: 'hr_id_ocr',
+      format: 'png',
+      documentKind: 'cccd',
+      textDetected: true,
+      extractedChars: 92,
+      displayName: 'Nguyen Van Preboard',
+      idNumber: '079092000001',
+      birthDate: '1995-03-15',
+      address: 'Quan 1, TP Ho Chi Minh',
+      socialInsuranceNo: null,
     }));
     const mockExtract: ExtractClient = { extract: extractSpy };
     const { postView, postSubmit, postOcr } = makeHttp(o, { extract: mockExtract });

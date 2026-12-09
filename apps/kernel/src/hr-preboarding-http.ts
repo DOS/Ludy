@@ -344,6 +344,36 @@ export async function runPublicPreboardingOcrId(
       throw error;
     }
 
+    if (!extracted.ok) {
+      if (extracted.code === 'too_large') {
+        throw new DomainError('HR_ID_OCR_TOO_LARGE', 413, extracted.message);
+      }
+      if (extracted.code === 'invalid') {
+        return {
+          status: 'ok',
+          result: {
+            available: true,
+            reason: 'invalid_document',
+            draft: null,
+            persistedRawImage: false,
+            tainted: true,
+            autoSaved: false,
+          },
+        };
+      }
+      return {
+        status: 'ok',
+        result: {
+          available: false,
+          reason: 'ocr_unavailable',
+          draft: null,
+          persistedRawImage: false,
+          tainted: true,
+          autoSaved: false,
+        },
+      };
+    }
+
     const draft = proposeIdOcrDraft(extracted);
     if (!draft.textDetected || draft.detectedFieldCount === 0) {
       return {
