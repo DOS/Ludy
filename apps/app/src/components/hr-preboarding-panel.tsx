@@ -23,6 +23,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { StepUpPrompt } from './two-factor.tsx';
+import { HrPreboardingAiPanel } from './hr-preboarding-ai-panel.tsx';
 import { Empty, ErrorText, ListSkeleton } from './ui.tsx';
 
 export interface HrPreboardingCandidateOption {
@@ -432,6 +433,8 @@ export function HrPreboardingPanel({
           })}
         </div>
       )}
+
+      <HrPreboardingAiPanel />
     </section>
   );
 }
