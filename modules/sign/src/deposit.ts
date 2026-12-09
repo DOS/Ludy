@@ -39,7 +39,7 @@ function assertFormulaDepositTargetField(
     throw new DomainError(
       'SIGN_DEPOSIT_INVALID_FORMULA_FIELD',
       422,
-      'Formula deposit must reference an existing number or formula field on this envelope',
+      'Formula deposit must reference an existing number, formula, or pricing_table field on this envelope',
     );
   }
   if (targetField.field_type === 'formula') {
@@ -73,7 +73,9 @@ const DEPOSIT_MATCH_LIMIT = 200;
 
 const ALLOWED_QR_FILE_SOURCES = new Set(['sign_deposit_qr']);
 const FORMULA_DEPOSIT_FIELD_TYPES = new Set<string>(
-  SIGN_FIELD_TYPES.filter((fieldType) => fieldType === 'number' || fieldType === 'formula'),
+  SIGN_FIELD_TYPES.filter(
+    (fieldType) => fieldType === 'number' || fieldType === 'formula' || fieldType === 'pricing_table',
+  ),
 );
 const GATED_SIGN_FILE_SOURCES = new Set([
   'sign_document',

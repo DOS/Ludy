@@ -28,7 +28,7 @@ export function FieldOptionsAndAttachmentEditor({
   const t = useTranslations('sign.fields');
 
   if (isChoiceFieldType(field.fieldType)) {
-    const options = field.options && field.options.length > 0 ? field.options : [''];
+    const options = Array.isArray(field.options) && field.options.length > 0 ? field.options : [''];
     const canAdd = !disabled && options.length < SIGN_CHOICE_MAX_OPTIONS;
 
     const updateAt = (index: number, value: string) => {

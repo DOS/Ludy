@@ -406,6 +406,7 @@ export interface LudySignSchema {
   'ludy_sign.bulk_send': SignBulkSendTable;
   'ludy_sign.bulk_send_recipient': SignBulkSendRecipientTable;
   'ludy_sign.ca_signing_request': SignCaSigningRequestTable;
+  'ludy_sign.clause_snippet': SignClauseSnippetTable;
   'ludy_sign.deposit_profile': SignDepositProfileTable;
   'ludy_sign.envelope': SignEnvelopeTable;
   'ludy_sign.envelope_approval_step': SignEnvelopeApprovalStepTable;
@@ -6925,6 +6926,20 @@ export interface SignCaSigningRequestTable {
   next_poll_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   signed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_sign.clause_snippet */
+export interface SignClauseSnippetTable {
+  org_id: string;
+  id: Generated<string>;
+  title: string;
+  category: string;
+  body: string;
+  template_kinds: Generated<string[]>;
+  created_by: string;
+  updated_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }

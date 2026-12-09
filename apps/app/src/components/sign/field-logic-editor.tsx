@@ -23,6 +23,7 @@ import {
   type SignFieldFormula,
   type SignFormulaCurrency,
   type SignFormulaDecimals,
+  type SignPricingTableConfig,
 } from '@ludy/kernel-contract';
 import { type SignFieldType } from '../../lib/sign-fields.ts';
 import { Decimal } from '@ludy/l10n-vn';
@@ -44,7 +45,7 @@ export interface FieldLogicItem {
   ownerId: string;
   fieldType: SignFieldType;
   label: string | null;
-  options?: readonly string[] | null | undefined;
+  options?: readonly string[] | SignPricingTableConfig | null | undefined;
   fieldKey?: string | null | undefined;
   condition?: SignFieldCondition | null | undefined;
   formula?: SignFieldFormula | null | undefined;
@@ -68,7 +69,7 @@ function defaultRuleForTarget(target: FieldLogicItem): SignFieldConditionRule {
   if (target.fieldType === 'checkbox') {
     return { fieldKey: target.fieldKey ?? '', op: 'is_checked' };
   }
-  if (target.fieldType === 'number' || target.fieldType === 'formula') {
+  if (target.fieldType === 'number' || target.fieldType === 'formula' || target.fieldType === 'pricing_table') {
     return { fieldKey: target.fieldKey ?? '', op: 'gt', value: '0' };
   }
   return { fieldKey: target.fieldKey ?? '', op: 'is_filled' };
@@ -125,7 +126,11 @@ export function FieldLogicEditor({
 
   const numericFormulaSources = useMemo(() => {
     return eligibleSourceFields.filter(
-      (f) => f.fieldType === 'number' || f.fieldType === 'formula' || f.fieldType === 'checkbox',
+      (f) =>
+        f.fieldType === 'number' ||
+        f.fieldType === 'formula' ||
+        f.fieldType === 'pricing_table' ||
+        f.fieldType === 'checkbox',
     );
   }, [eligibleSourceFields]);
 
@@ -178,7 +183,9 @@ export function FieldLogicEditor({
       } else if (src.fieldType === 'number') {
         sampleAnswers[src.localId] = { valueText: '100000' };
       } else if (src.fieldType === 'text' || src.fieldType === 'dropdown' || src.fieldType === 'radio') {
-        sampleAnswers[src.localId] = { valueText: src.options?.[0] ?? '100000' };
+        sampleAnswers[src.localId] = {
+          valueText: Array.isArray(src.options) ? (src.options[0] ?? '100000') : '100000',
+        };
       }
     }
     const evalResult = evaluateSignFieldLogic({
@@ -286,7 +293,9 @@ export function FieldLogicEditor({
 
   const handleApplyFormulaPreset = (kind: 'subtotal' | 'vat8' | 'vat10' | 'grand_total') => {
     const numberKeys = eligibleSourceFields
-      .filter((f) => f.fieldType === 'number' || f.fieldType === 'formula')
+      .filter(
+        (f) => f.fieldType === 'number' || f.fieldType === 'formula' || f.fieldType === 'pricing_table',
+      )
       .map((f) => f.fieldKey!)
       .filter(Boolean);
     const baseKey =

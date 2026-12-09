@@ -1548,6 +1548,26 @@ suite('meetings module database integration tests (#2576)', () => {
     expect((await createWith('recorder', 'platform_notice', 'Pretend import')).status).toBe(400);
   });
 
+  it('27b. C1: meetings.import.start cleans invisible, bidi, Unicode tag and variation selector characters from recording.title and input.title and falls back when empty (#7694)', async () => {
+    const titleOf = async (meetingId: string) => (await admin(async (c) => (await c.query<{ title: string }>('SELECT title FROM ludy_meetings.meeting WHERE id = $1', [meetingId])).rows[0]))?.title;
+
+    const dirtyRecording = await suggest('recorder', { title: 'H\u1ECDp\u200B\u202E\u{E0041}\u{E0101}\nkh\u00E1ch\th\u00E0ng' });
+    const fromRecording = await startImport('recorder', { recordingId: dirtyRecording, language: 'vi' });
+    expect(await titleOf(fromRecording.meetingId)).toBe('H\u1ECDp kh\u00E1ch h\u00E0ng');
+
+    const invisibleRecording = await suggest('recorder', { title: '\u200B\u202E\u{E0041}\u{E0101}' });
+    const fallbackEn = await startImport('recorder', { recordingId: invisibleRecording, language: 'en' });
+    expect(await titleOf(fallbackEn.meetingId)).toBe('Imported meeting');
+
+    const withInputTitle = await suggest('recorder', { title: 'Ignored' });
+    const fromInput = await startImport('recorder', { recordingId: withInputTitle, language: 'vi', title: 'T\u00EAn\u200B\u202E\u{E0041}\u{E0101}\nm\u1EDBi\tnh\u1EA5t' });
+    expect(await titleOf(fromInput.meetingId)).toBe('T\u00EAn m\u1EDBi nh\u1EA5t');
+
+    const withInvisibleInput = await suggest('recorder', { title: 'Ignored' });
+    const fallbackVi = await startImport('recorder', { recordingId: withInvisibleInput, language: 'vi', title: '\u200B\u202E\u{E0041}\u{E0101}' });
+    expect(await titleOf(fallbackVi.meetingId)).toBe('Cu\u1ED9c h\u1ECDp \u0111\u00E3 nh\u1EADp');
+  });
+
   it('28. C1: a strict org refuses the platform notice as it refuses any unwritten method, and the row stays a suggestion', async () => {
     const recordingId = await suggest('recorder');
     expect((await rpc('meetings/consentPolicy/set', 'owner', { policy: 'strict' })).status).toBe(200);
@@ -1902,6 +1922,123 @@ suite('meetings module database integration tests (#2576)', () => {
     expect((await discard({ connectionId: connection })).removed).toBe(0);
     for (const mId of meetingIds) expect(await meetingExists(mId)).toBe(false);
     await runtime.execute('kernel.meeting_platform.disconnect', { connectionId: connection }, { actor: asUser('recorder'), orgId });
+  });
+
+  it('31e. C1: deleting an imported or in-flight meeting releases its platform recording back to suggested so it can be imported again (#7696)', async () => {
+    const markImported = (id: string) =>
+      admin((c) => c.query(`UPDATE ludy_kernel.meeting_platform_recording SET status = 'imported', staging_key = NULL, staged_at = NULL, error_code = NULL WHERE id = $1`, [id]));
+    const workerInOrg = async <T>(fn: (client: pg.Client) => Promise<T>): Promise<T> => {
+      const workerUrl = new URL(adminUrl);
+      workerUrl.username = 'ludy_worker';
+      workerUrl.password = 'test-worker-pw';
+      const client = new pg.Client({ connectionString: workerUrl.toString() });
+      await client.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
+        const result = await fn(client);
+        await client.query('COMMIT');
+        return result;
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        await client.end();
+      }
+    };
+
+    // 1. Recorder delete of an imported meeting releases its row back to suggested, clears the dead link in the list, and lets the recorder re-import immediately; an unrelated imported recording is untouched.
+    const recDelete = await suggest('recorder');
+    const unrelated = await suggest('recorder');
+    const { meetingId: recMeetingId } = await startImport('recorder', { recordingId: recDelete });
+    const { meetingId: unrelatedMeetingId } = await startImport('recorder', { recordingId: unrelated });
+    await markImported(recDelete);
+    await markImported(unrelated);
+
+    expect((await rpc('meetings/delete', 'recorder', { meetingId: recMeetingId })).status).toBe(200);
+    expect(await meetingExists(recMeetingId)).toBe(false);
+    expect(await recordingRow(recDelete)).toMatchObject({ status: 'suggested', meeting_id: null, staging_key: null, error_code: null });
+    expect(await recordingRow(unrelated)).toMatchObject({ status: 'imported', meeting_id: unrelatedMeetingId });
+
+    const listed = await runtime.query<Array<{ id: string; status: string; meetingId: string | null }>>('kernel.meeting_platform.recordings', { recordingId: recDelete }, { actor: asUser('recorder'), orgId });
+    expect(listed).toEqual([expect.objectContaining({ id: recDelete, status: 'suggested', meetingId: null })]);
+
+    const reimported = await startImport('recorder', { recordingId: recDelete });
+    expect(reimported.meetingId).not.toBe(recMeetingId);
+    expect(await recordingRow(recDelete)).toMatchObject({ status: 'importing', meeting_id: reimported.meetingId });
+
+    // 2. Owner compliance delete (meetings.meeting.owner_delete) of an imported meeting also releases the row.
+    const ownerRec = await suggest('recorder');
+    const { meetingId: ownerMeetingId } = await startImport('recorder', { recordingId: ownerRec });
+    await markImported(ownerRec);
+    await runtime.execute(
+      'meetings.meeting.owner_delete',
+      { meetingId: ownerMeetingId },
+      { actor: { ...asUser('owner'), aal: 'aal2' as const, mfaAt: Math.floor(Date.now() / 1000) }, orgId },
+    );
+    expect(await meetingExists(ownerMeetingId)).toBe(false);
+    expect(await recordingRow(ownerRec)).toMatchObject({ status: 'suggested', meeting_id: null, staging_key: null, error_code: null });
+    const ownerReimported = await startImport('recorder', { recordingId: ownerRec });
+    expect(ownerReimported.meetingId).not.toBe(ownerMeetingId);
+
+    // 3. Text retention purge (meeting_text_purge) and shred replay (meeting_replay_shred) both release their imported recording rows.
+    const purgeRec = await suggest('recorder');
+    const { meetingId: purgeMeetingId } = await startImport('recorder', { recordingId: purgeRec });
+    await markImported(purgeRec);
+    await admin((c) => c.query(`UPDATE ludy_meetings.meeting SET text_retention_date = (timezone('Asia/Ho_Chi_Minh', now()))::date - 1 WHERE org_id = $1 AND id = $2`, [orgId, purgeMeetingId]));
+    const purged = await workerInOrg(async (c) => (await c.query<{ ok: boolean }>('SELECT ludy_meetings.meeting_text_purge($1::uuid, $2::uuid) AS ok', [orgId, purgeMeetingId])).rows[0]?.ok);
+    expect(purged).toBe(true);
+    expect(await meetingExists(purgeMeetingId)).toBe(false);
+    expect(await recordingRow(purgeRec)).toMatchObject({ status: 'suggested', meeting_id: null, staging_key: null, error_code: null });
+
+    const shredRec = await suggest('recorder');
+    const { meetingId: shredMeetingId } = await startImport('recorder', { recordingId: shredRec });
+    await markImported(shredRec);
+    const shredded = await workerInOrg(async (c) => (await c.query<{ ok: boolean }>('SELECT ludy_meetings.meeting_replay_shred($1::uuid, $2::uuid) AS ok', [orgId, shredMeetingId])).rows[0]?.ok);
+    expect(shredded).toBe(true);
+    expect(await meetingExists(shredMeetingId)).toBe(false);
+    expect(await recordingRow(shredRec)).toMatchObject({ status: 'suggested', meeting_id: null, staging_key: null, error_code: null });
+
+    // 4. Deleting an in-flight importing meeting clears staging_key/staged_at and returns the row to suggested.
+    const inflightRec = await suggest('recorder');
+    const { meetingId: inflightMeetingId } = await startImport('recorder', { recordingId: inflightRec });
+    expect((await recordingRow(inflightRec)).staging_key).not.toBeNull();
+    expect((await rpc('meetings/delete', 'recorder', { meetingId: inflightMeetingId })).status).toBe(200);
+    expect(await recordingRow(inflightRec)).toMatchObject({ status: 'suggested', meeting_id: null, staging_key: null, error_code: null });
+
+    // 5. Deleting a meeting for a dismissed recording keeps status 'dismissed' and clears the stale meeting_id.
+    const dismissedRec = await suggest('recorder');
+    const { meetingId: dismissedMeetingId } = await startImport('recorder', { recordingId: dismissedRec });
+    await admin((c) => c.query(`UPDATE ludy_kernel.meeting_platform_recording SET status = 'failed', staging_key = NULL, error_code = 'timeout' WHERE id = $1`, [dismissedRec]));
+    await runtime.execute('kernel.meeting_platform.recording.dismiss', { recordingId: dismissedRec }, { actor: asUser('recorder'), orgId });
+    expect((await rpc('meetings/delete', 'recorder', { meetingId: dismissedMeetingId })).status).toBe(200);
+    expect(await recordingRow(dismissedRec)).toMatchObject({ status: 'dismissed', meeting_id: null, staging_key: null, error_code: null });
+
+    // 6. Trigger definer hardening: SECURITY DEFINER, pinned search_path, zero PUBLIC or runtime-role EXECUTE grants.
+    const meta = (
+      await admin((c) =>
+        c.query<{ prosecdef: boolean; proconfig: string[] | null; pub: boolean; runtimeGrants: string[] }>(
+          `SELECT p.prosecdef, p.proconfig,
+                  pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS pub,
+                  COALESCE(
+                    (SELECT array_agg(r.rolname::text ORDER BY r.rolname)
+                     FROM pg_catalog.pg_roles r
+                     WHERE (r.rolname LIKE 'ludy\\_%' OR r.rolname LIKE 'crove\\_%')
+                       AND NOT r.rolsuper
+                       AND pg_catalog.has_function_privilege(r.oid, p.oid, 'EXECUTE')),
+                    ARRAY[]::text[]
+                  ) AS "runtimeGrants"
+           FROM pg_catalog.pg_proc p
+           WHERE p.oid = 'ludy_meetings.meeting_delete_release_platform_recording()'::pg_catalog.regprocedure`,
+        ),
+      )
+    ).rows[0];
+    expect(meta).toEqual({
+      prosecdef: true,
+      proconfig: ['search_path=pg_catalog, pg_temp'],
+      pub: false,
+      runtimeGrants: [],
+    });
   });
 
   it('32. C1: a meeting that is no import is untouched when its media is recorded', async () => {

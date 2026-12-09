@@ -17,9 +17,11 @@ import {
   zSignFieldCondition,
   zSignFieldFormula,
   zSignFieldKey,
+  zSignPricingTableConfig,
   type SignDependencyFieldValue,
   type SignFieldCondition,
   type SignFieldFormula,
+  type SignPricingTableConfig,
 } from './sign-field-logic.ts';
 
 export const SIGN_PAGE_PATH = '/-/sign';
@@ -221,7 +223,7 @@ export interface SignPublicField {
   required: boolean;
   fontSizePt: number | null;
   valueText?: string | null;
-  options?: string[] | null;
+  options?: string[] | SignPricingTableConfig | null;
   condition?: SignFieldCondition | null;
   formula?: SignFieldFormula | null;
   attachment?: SignPublicFieldAttachment | null;
@@ -461,6 +463,11 @@ export type SignPublicView =
       inPerson?: boolean;
       fields: SignPublicField[];
       dependencyValues?: Record<string, SignDependencyFieldValue>;
+      depositPreview?: {
+        amountMode: 'formula';
+        formulaFieldKey: string;
+        depositPercent: number;
+      } | null;
       commentsEnabled?: boolean;
       comments?: SignPublicCommentItem[];
       sharedSummary?: SignSharedSummary | null;
@@ -769,6 +776,7 @@ export const SIGN_FIELD_TYPES = [
   'dropdown',
   'radio',
   'attachment',
+  'pricing_table',
 ] as const;
 export const SIGN_MEMBER_SIGNATURE_KINDS = ['signature', 'initials'] as const;
 export const SIGN_ORG_STAMP_KINDS = ['company', 'title', 'custom'] as const;
@@ -855,17 +863,35 @@ export const zSignFieldOptions = z
   .max(SIGN_FIELD_OPTIONS_MAX)
   .refine((items) => new Set(items).size === items.length, 'field options must be unique');
 
+export const zSignFieldOptionsValue = z.union([zSignFieldOptions, zSignPricingTableConfig]);
+export type SignFieldOptionsValue = z.infer<typeof zSignFieldOptionsValue>;
+
 function validateSignFieldTypeOptions(
-  item: { fieldType: (typeof SIGN_FIELD_TYPES)[number]; options?: readonly string[] | null | undefined },
+  item: {
+    fieldType: (typeof SIGN_FIELD_TYPES)[number];
+    options?: readonly string[] | SignPricingTableConfig | null | undefined;
+  },
   ctx: z.RefinementCtx,
 ): void {
   const isChoice = item.fieldType === 'dropdown' || item.fieldType === 'radio';
   if (isChoice) {
-    if (!item.options || item.options.length === 0) {
+    if (!Array.isArray(item.options) || item.options.length === 0) {
       ctx.addIssue({ code: 'custom', path: ['options'], message: 'dropdown and radio fields require at least one option' });
     }
+  } else if (item.fieldType === 'pricing_table') {
+    if (!item.options || Array.isArray(item.options) || !zSignPricingTableConfig.safeParse(item.options).success) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['options'],
+        message: 'pricing_table fields require a valid pricing table configuration',
+      });
+    }
   } else if (item.options !== undefined && item.options !== null) {
-    ctx.addIssue({ code: 'custom', path: ['options'], message: 'options are only valid on dropdown and radio fields' });
+    ctx.addIssue({
+      code: 'custom',
+      path: ['options'],
+      message: 'options are only valid on dropdown, radio, and pricing_table fields',
+    });
   }
 }
 
@@ -1349,7 +1375,7 @@ export const zSignEnvelopeDetail = z.strictObject({
       required: z.boolean(),
       proposedByAi: z.boolean(),
       fontSizePt: z.number().int().nullable(),
-      options: z.array(z.string()).nullable().optional(),
+      options: z.union([z.array(z.string()), zSignPricingTableConfig]).nullable().optional(),
       condition: zSignFieldCondition.nullable().optional(),
       formula: zSignFieldFormula.nullable().optional(),
       valueText: z.string().nullable(),
@@ -1666,7 +1692,7 @@ export const zSignFieldItemInput = z
     required: z.boolean().default(true),
     proposedByAi: z.boolean().default(false),
     fontSizePt: z.number().int().min(6).max(36).nullable().optional(),
-    options: zSignFieldOptions.nullable().optional(),
+    options: zSignFieldOptionsValue.nullable().optional(),
     condition: zSignFieldCondition.nullable().optional(),
     formula: zSignFieldFormula.nullable().optional(),
   })
@@ -1837,7 +1863,7 @@ export const zSignTemplateFieldRecord = z.strictObject({
   label: z.string().nullable(),
   required: z.boolean(),
   fontSizePt: z.number().int().nullable(),
-  options: z.array(z.string()).nullable().optional(),
+  options: z.union([z.array(z.string()), zSignPricingTableConfig]).nullable().optional(),
   condition: zSignFieldCondition.nullable().optional(),
   formula: zSignFieldFormula.nullable().optional(),
 });
@@ -2058,7 +2084,7 @@ export const zSignTemplateFieldItemInput = z
     label: z.string().trim().min(1).max(200).nullable().optional(),
     required: z.boolean().default(true),
     fontSizePt: z.number().int().min(6).max(36).nullable().optional(),
-    options: zSignFieldOptions.nullable().optional(),
+    options: zSignFieldOptionsValue.nullable().optional(),
     condition: zSignFieldCondition.nullable().optional(),
     formula: zSignFieldFormula.nullable().optional(),
   })
@@ -4827,3 +4853,83 @@ export const zSignFolderSuggestResult = z.strictObject({
   language: z.enum(['vi', 'en']),
 });
 export type SignFolderSuggestResult = z.infer<typeof zSignFolderSuggestResult>;
+
+// ---------------------------------------------------------------------------
+// Slice 20 (#7731, Refs #3318): Reusable SME Clause Snippets Library
+// ---------------------------------------------------------------------------
+
+export const SIGN_CLAUSE_SNIPPET_CATEGORIES = [
+  'payment',
+  'penalty',
+  'confidentiality',
+  'termination',
+  'warranty',
+  'dispute',
+  'custom',
+] as const;
+export const zSignClauseSnippetCategory = z.enum(SIGN_CLAUSE_SNIPPET_CATEGORIES);
+export type SignClauseSnippetCategory = z.infer<typeof zSignClauseSnippetCategory>;
+
+export const SIGN_CLAUSE_SNIPPET_TITLE_MAX = 200;
+export const SIGN_CLAUSE_SNIPPET_BODY_MAX = 3000;
+export const SIGN_CLAUSE_SNIPPET_LIST_LIMIT = 100;
+
+export const zSignClauseSnippetRecord = z.strictObject({
+  id: zId,
+  title: z.string(),
+  category: zSignClauseSnippetCategory,
+  body: z.string(),
+  templateKinds: z.array(zSignStarterTemplateKind),
+  createdBy: zId,
+  updatedBy: zId,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type SignClauseSnippetRecord = z.infer<typeof zSignClauseSnippetRecord>;
+
+export const zSignClauseSnippetListInput = z.strictObject({
+  search: z.string().trim().max(SIGN_CLAUSE_SNIPPET_TITLE_MAX).optional(),
+  category: zSignClauseSnippetCategory.optional(),
+  templateKind: zSignStarterTemplateKind.optional(),
+});
+export type SignClauseSnippetListInput = z.infer<typeof zSignClauseSnippetListInput>;
+
+export const zSignClauseSnippetListResult = z.strictObject({
+  items: z.array(zSignClauseSnippetRecord),
+  canManage: z.boolean(),
+});
+export type SignClauseSnippetListResult = z.infer<typeof zSignClauseSnippetListResult>;
+
+export const zSignClauseSnippetUpsertInput = z.strictObject({
+  snippetId: zId.optional(),
+  title: z.string().min(1).max(SIGN_CLAUSE_SNIPPET_TITLE_MAX * 2),
+  category: zSignClauseSnippetCategory.default('custom'),
+  body: z.string().min(1).max(SIGN_CLAUSE_SNIPPET_BODY_MAX * 2),
+  templateKinds: z.array(zSignStarterTemplateKind).max(SIGN_STARTER_TEMPLATE_KINDS.length).optional(),
+  idempotencyKey: zId.optional(),
+});
+export type SignClauseSnippetUpsertInput = z.infer<typeof zSignClauseSnippetUpsertInput>;
+
+export const zSignClauseSnippetDeleteInput = z.strictObject({
+  snippetId: zId,
+  idempotencyKey: zId.optional(),
+});
+export type SignClauseSnippetDeleteInput = z.infer<typeof zSignClauseSnippetDeleteInput>;
+
+export const zSignClauseSnippetDeleteResult = z.strictObject({
+  snippetId: zId,
+  deleted: z.boolean(),
+});
+export type SignClauseSnippetDeleteResult = z.infer<typeof zSignClauseSnippetDeleteResult>;
+
+export const zSignClauseSnippetSeedDefaultsInput = z.strictObject({
+  idempotencyKey: zId.optional(),
+});
+export type SignClauseSnippetSeedDefaultsInput = z.infer<typeof zSignClauseSnippetSeedDefaultsInput>;
+
+export const zSignClauseSnippetSeedDefaultsResult = z.strictObject({
+  insertedCount: z.number().int().min(0),
+  items: z.array(zSignClauseSnippetRecord),
+  canManage: z.boolean(),
+});
+export type SignClauseSnippetSeedDefaultsResult = z.infer<typeof zSignClauseSnippetSeedDefaultsResult>;

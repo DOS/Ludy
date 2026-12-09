@@ -12,7 +12,7 @@ import { CONSENT_NOTICE_VERSION } from './manifest.ts';
 import { TranscriptFileError, parseTranscriptFile, zMeetingTranscriptAttach, zMeetingTranscriptFileImport, type MeetingLanguage, type ParsedTranscriptFile, type TranscriptFileErrorCode } from '@ludy/kernel-contract';
 import { DomainError, defineCommand } from '@ludy/kernel-runtime';
 import { sql } from 'kysely';
-import { lockMeetingMedia } from './media-record.ts';
+import { lockMeetingMedia, meetingImportState } from './media-record.ts';
 import { createMeetingRow } from './meeting-core.ts';
 import { TRANSCRIBE_FEATURE } from './transcribe-run.ts';
 import { ROLES, lockMeeting, openMeeting, replaceDraft } from './transcript.ts';
@@ -144,6 +144,11 @@ export const meetingTranscriptAttachFile = defineCommand({
       .limit(1)
       .executeTakeFirst();
     if (claimed) throw new DomainError('IMPORT_PENDING', 409, 'Cuộc họp này đang chờ nhập bản chép lời từ nền tảng');
+    // A meeting made by importing a platform recording holds only that import (#7691): the consent on record covers that recording alone, so a file is refused here as an upload is (IMPORT_ONLY), by the same reading as
+    // `recordSealedMedia`. A recording still importing, staged or claimed was refused above (its transcript is the next write), so this is a failed, dismissed or finished import, or a platform-notice meeting.
+    if ((await meetingImportState(ctx, input.meetingId, userId)).imported) {
+      throw new DomainError('IMPORT_ONLY', 403, 'This meeting holds only the recording imported from its meeting platform');
+    }
     // A capture still being heard from (the heartbeat is every 30 seconds, and the capture is over after 90 without one) is a recording in progress: its own text is not replaced by a file.
     const capturing = await sql<{ one: number }>`
       SELECT 1 AS one FROM ludy_meetings.capture_session

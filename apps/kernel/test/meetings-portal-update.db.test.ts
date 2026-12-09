@@ -56,6 +56,12 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
   const refuses = (promise: Promise<unknown>) =>
     promise.then(() => null, (err: unknown) => (err as { code?: string }).code ?? 'ERR');
 
+  // Publishes a draft as its writer last saw it (#7242): `expectedUpdatedAt` is required, so the test names the draft's current version, read the way the portal panel's list does.
+  const publishUpdate = async <O = unknown>(who: string, updateId: string) => {
+    const seen = (await sqlAdmin<{ updated_at: Date }>('SELECT updated_at FROM ludy_projects.portal_update WHERE org_id = $1 AND id = $2', [orgId, updateId])).rows[0]!.updated_at;
+    return exec<O>(who, 'projects.portal.update.publish', { updateId, expectedUpdatedAt: seen.toISOString() });
+  };
+
   async function sqlAdmin<R extends pg.QueryResultRow = pg.QueryResultRow>(
     text: string,
     params: unknown[] = [],
@@ -452,7 +458,7 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
     const fromOther = await save({ sourceMeetingId: otherMeetingId });
     const second = await save({ sourceMeetingId: meetingId });
     const published = await save({ sourceMeetingId: meetingId });
-    await exec('member', 'projects.portal.update.publish', { updateId: published.update.id });
+    await publishUpdate('member', published.update.id);
 
     const rows = async () =>
       (
@@ -478,8 +484,8 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
     expect(byId(after, published.update.id).body_md).toContain('CANARY-HOP-XOA');
 
     // The cleared draft is not published; the others still can be.
-    expect(await refuses(exec('member', 'projects.portal.update.publish', { updateId: fromMeeting.update.id }))).toBe('PORTAL_UPDATE_SOURCE_GONE');
-    await exec('member', 'projects.portal.update.publish', { updateId: byHand.update.id });
+    expect(await refuses(publishUpdate('member', fromMeeting.update.id))).toBe('PORTAL_UPDATE_SOURCE_GONE');
+    await publishUpdate('member', byHand.update.id);
 
     // A person who writes the text again can publish it: the text is theirs.
     await exec('member', 'projects.portal.update.save_draft', {
@@ -489,7 +495,7 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
       bodyMd: 'Nội dung viết lại bởi người dùng.',
       aiAssisted: false,
     });
-    const republished = await exec<ProjectPortalUpdateMutateResult>('member', 'projects.portal.update.publish', { updateId: fromMeeting.update.id });
+    const republished = await publishUpdate<ProjectPortalUpdateMutateResult>('member', fromMeeting.update.id);
     expect(republished.update.status).toBe('published');
     // The rewritten text is the person's own: it is no longer linked to the deleted meeting.
     expect(byId(await rows(), fromMeeting.update.id).source_meeting_id).toBeNull();
@@ -497,7 +503,7 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
     // A person who saves a cleared draft with a new body but leaves the mark in the title owns the text too (it is unlinked), and publish still refuses the mark until the title is written again.
     await exec('member', 'projects.portal.update.save_draft', { portalLinkId: link.link.id, updateId: second.update.id, title: MARK, bodyMd: 'Nội dung mới do người dùng viết.', aiAssisted: false });
     expect(byId(await rows(), second.update.id).source_meeting_id).toBeNull();
-    expect(await refuses(exec('member', 'projects.portal.update.publish', { updateId: second.update.id }))).toBe('PORTAL_UPDATE_SOURCE_GONE');
+    expect(await refuses(publishUpdate('member', second.update.id))).toBe('PORTAL_UPDATE_SOURCE_GONE');
 
     // A person who types the mark into one field of a draft whose meeting is still there keeps the meeting's text in the other: the draft stays linked, however often it is saved (review of #7199).
     const live = await save({ sourceMeetingId: otherMeetingId });
@@ -552,7 +558,7 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
         aiAssisted: false,
         ...extra,
       });
-    const publish = (who: string, updateId: string) => exec<ProjectPortalUpdateMutateResult>(who, 'projects.portal.update.publish', { updateId });
+    const publish = (who: string, updateId: string) => publishUpdate<ProjectPortalUpdateMutateResult>(who, updateId);
     const status = async (updateId: string) =>
       (await sqlAdmin<{ status: string }>(`SELECT status FROM ludy_projects.portal_update WHERE org_id = $1 AND id = $2`, [orgId, updateId])).rows[0]?.status;
     const link2 = async (updateId: string, meetingId: string) =>
@@ -631,7 +637,7 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
         aiAssisted: false,
         ...extra,
       });
-    const publish = (who: string, updateId: string) => exec<ProjectPortalUpdateMutateResult>(who, 'projects.portal.update.publish', { updateId });
+    const publish = (who: string, updateId: string) => publishUpdate<ProjectPortalUpdateMutateResult>(who, updateId);
 
     // 1. A writer who cannot read the meeting rewrites the title: the link stays; their publish is refused as it is today; the recorder's publish succeeds.
     const one = await draftFromPrivate('Họp riêng một');

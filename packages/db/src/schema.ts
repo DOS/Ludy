@@ -2827,6 +2827,7 @@ export const SIGN_FIELD_TYPES = [
   'dropdown',
   'radio',
   'attachment',
+  'pricing_table',
 ] as const;
 export type SignFieldType = (typeof SIGN_FIELD_TYPES)[number];
 export const SIGN_ATTACHMENT_CONTENT_TYPES = ['application/pdf', 'image/png', 'image/jpeg'] as const;
@@ -2951,6 +2952,24 @@ export type SignEnvelopeTable = Refine<
     relationship_kind: SignRelationshipKind | null;
     approval_mode: Generated<SignApprovalMode>;
     approval_status: Generated<SignApprovalStatus>;
+  }
+>;
+
+export const SIGN_CLAUSE_SNIPPET_CATEGORIES = [
+  'payment',
+  'penalty',
+  'confidentiality',
+  'termination',
+  'warranty',
+  'dispute',
+  'custom',
+] as const;
+export type SignClauseSnippetCategory = (typeof SIGN_CLAUSE_SNIPPET_CATEGORIES)[number];
+
+export type SignClauseSnippetTable = Refine<
+  G.SignClauseSnippetTable,
+  {
+    category: SignClauseSnippetCategory;
   }
 >;
 
@@ -3253,6 +3272,7 @@ type Refined = Tables<{
   'ludy_sign.bulk_send': SignBulkSendTable;
   'ludy_sign.bulk_send_recipient': SignBulkSendRecipientTable;
   'ludy_sign.ca_signing_request': SignCaSigningRequestTable;
+  'ludy_sign.clause_snippet': SignClauseSnippetTable;
   'ludy_sign.deposit_profile': G.SignDepositProfileTable;
   'ludy_sign.envelope': SignEnvelopeTable;
   'ludy_sign.envelope_approval_step': SignEnvelopeApprovalStepTable;

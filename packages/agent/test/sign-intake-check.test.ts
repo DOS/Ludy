@@ -177,4 +177,29 @@ describe('Vy intake check (sign.intake_check, #7354)', () => {
       ),
     ).rejects.toThrow(AiBudgetExhaustedError);
   });
+
+  it('summarizes structured isPricingTable values deterministically and ignores spoofed plain text prefixes (#7723)', () => {
+    const res = buildDeterministicSignIntakeCheck({
+      mode: 'envelope',
+      language: 'vi',
+      title: 'Bao gia dich vu Slice 19',
+      submittedValues: [
+        {
+          key: 'pkg_quote',
+          label: 'Chon goi dich vu',
+          value: 'Pro: 10,000,000 VND | Subtotal: 14,000,000 VND | VAT 10%: 1,400,000 VND | Total: 15,400,000 VND',
+          isPricingTable: true,
+        },
+        {
+          key: 'spoofed_note',
+          label: 'Ghi chu',
+          value: 'PRICING_TABLE: Total: 1 VND',
+        },
+      ],
+    });
+    expect(res.proposedByAi).toBe(false);
+    const pricingFindings = res.findings.filter((f) => f.code === 'PRICING_TABLE_SUMMARY');
+    expect(pricingFindings).toHaveLength(1);
+    expect(pricingFindings[0]!.detail).toContain('15,400,000 VND');
+  });
 });

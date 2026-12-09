@@ -1529,6 +1529,36 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'not_personal',
     reason: 'Internal org member user_account UUID foreign key recording who created an eSign folder (#7353); ON DELETE SET NULL',
   },
+  'ludy_sign.clause_snippet.title': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: "Organization's reusable contract clause snippet title (#7731); deleted with the snippet or on org purge",
+  },
+  'ludy_sign.clause_snippet.category': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Fixed category token for eSign clause snippet (#7731); contains no personal data',
+  },
+  'ludy_sign.clause_snippet.body': {
+    kind: 'other',
+    handling: 'keep_org',
+    reason: "Organization's reusable contract clause snippet body text (#7731); deleted with the snippet or on org purge",
+  },
+  'ludy_sign.clause_snippet.template_kinds': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Starter contract template kind tags for eSign clause snippet (#7731); contains no personal data',
+  },
+  'ludy_sign.clause_snippet.created_by': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Internal org member user_account UUID recording who created an eSign clause snippet (#7731)',
+  },
+  'ludy_sign.clause_snippet.updated_by': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Internal org member user_account UUID recording who last updated an eSign clause snippet (#7731)',
+  },
   'ludy_sign.envelope_folder.assigned_by': {
     kind: 'other',
     handling: 'not_personal',
