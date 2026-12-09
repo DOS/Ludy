@@ -5047,3 +5047,70 @@ export const zSignTemplateSuggestFieldsResult = z.strictObject({
   language: z.enum(['vi', 'en']),
 });
 export type SignTemplateSuggestFieldsResult = z.infer<typeof zSignTemplateSuggestFieldsResult>;
+
+// ---------------------------------------------------------------------------
+// Slice 22 (#7784): Saved signature & company stamp clarity check
+// ---------------------------------------------------------------------------
+
+export const zSignSignatureKitAssetKind = z.enum([
+  'signature',
+  'initials',
+  'company_stamp',
+  'title_stamp',
+  'custom_stamp',
+]);
+export type SignSignatureKitAssetKindContract = z.infer<typeof zSignSignatureKitAssetKind>;
+
+export const zSignSignatureKitIssueCode = z.enum([
+  'LOW_RESOLUTION',
+  'OPAQUE_BACKGROUND',
+  'LOW_CONTRAST',
+  'SPARSE_INK',
+  'EXCESSIVE_INK',
+  'TIGHT_CROP',
+  'LOW_RED_INK',
+  'LARGE_FILE',
+]);
+export type SignSignatureKitIssueCodeContract = z.infer<typeof zSignSignatureKitIssueCode>;
+
+export const zSignSignatureKitMetricsInput = z.strictObject({
+  widthPx: z.number().int().min(1).max(SIGN_SIGNATURE_PNG_MAX_WIDTH),
+  heightPx: z.number().int().min(1).max(SIGN_SIGNATURE_PNG_MAX_HEIGHT),
+  byteLength: z.number().int().min(0).max(512 * 1024),
+  transparentRatio: z.number().min(0).max(1),
+  inkCoverageRatio: z.number().min(0).max(1),
+  averageInkContrast: z.number().min(0).max(1),
+  redInkRatio: z.number().min(0).max(1),
+  minMarginRatio: z.number().min(0).max(1),
+  clippedEdges: z.boolean(),
+});
+export type SignSignatureKitMetricsInput = z.infer<typeof zSignSignatureKitMetricsInput>;
+
+export const zSignSignatureKitCheckInput = z.strictObject({
+  assetKind: zSignSignatureKitAssetKind,
+  label: z.string().trim().max(120).nullable().optional(),
+  metrics: zSignSignatureKitMetricsInput,
+  language: z.enum(['vi', 'en']).optional(),
+  includeAi: z.boolean().optional(),
+});
+export type SignSignatureKitCheckInput = z.infer<typeof zSignSignatureKitCheckInput>;
+
+export const zSignSignatureKitCheckIssue = z.strictObject({
+  code: zSignSignatureKitIssueCode,
+  severity: z.enum(['info', 'warn']),
+  message: z.string(),
+});
+export type SignSignatureKitCheckIssueContract = z.infer<typeof zSignSignatureKitCheckIssue>;
+
+export const zSignSignatureKitCheckResult = z.strictObject({
+  ai: zSignAiOutcomeState,
+  source: z.enum(['ai', 'deterministic']),
+  tainted: z.literal(true),
+  proposedByAi: z.boolean(),
+  readiness: z.enum(['ready', 'needs_attention']),
+  score: z.number().int().min(0).max(100),
+  issues: z.array(zSignSignatureKitCheckIssue),
+  tips: z.array(z.string()).min(1).max(3),
+  language: z.enum(['vi', 'en']),
+});
+export type SignSignatureKitCheckResult = z.infer<typeof zSignSignatureKitCheckResult>;

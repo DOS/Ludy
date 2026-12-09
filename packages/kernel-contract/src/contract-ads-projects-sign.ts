@@ -739,6 +739,8 @@ import {
   zSignRenewalBriefResult,
   zSignTemplateSuggestFieldsInput,
   zSignTemplateSuggestFieldsResult,
+  zSignSignatureKitCheckInput,
+  zSignSignatureKitCheckResult,
   zSignKycAnalyzeInput,
   zSignKycAnalyzeResult,
   zSignKycCheckRecord,
@@ -1572,6 +1574,7 @@ export const signContract = {
     list: oc.input(zSignMemberSignatureListInput).output(zSignMemberSignatureListResult),
     upsert: oc.input(zSignMemberSignatureUpsertInput).output(zSignMemberSignatureUpsertResult),
     delete: oc.input(zSignMemberSignatureDeleteInput).output(zSignMemberSignatureDeleteResult),
+    check_kit: oc.input(zSignSignatureKitCheckInput).output(zSignSignatureKitCheckResult),
   },
   stamp: {
     list: oc.input(zSignOrgStampListInput).output(zSignOrgStampListResult),
