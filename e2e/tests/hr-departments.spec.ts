@@ -261,18 +261,15 @@ test('Stage 3a departments owner workflow, zero-setup default, and PDPL erasure 
     await expect(erasedRow.getByTestId('hr-employee-dept-cell')).toHaveText('-');
     await expect(erasedRow).not.toContainText(salesEmployee);
     await expect(erasedRow).not.toContainText('Kinh doanh');
-
-    await page.getByTestId('hr-employees-tab-settings').click();
-    const deptCard = page.getByTestId('hr-departments-card');
-    const salesDeptRow = deptCard.getByTestId('hr-department-row').filter({ hasText: 'Kinh doanh' });
-    await expect(salesDeptRow.getByTestId('hr-department-headcount')).toHaveText('0');
-    await expect(salesDeptRow.getByTestId('hr-department-wage-total')).toHaveText(/^0\s*[₫đ]$/);
     await expect(erasedRow).not.toContainText(salesJobTitle);
 
     await page.getByTestId('hr-employee-dept-filter').selectOption({ label: 'Kinh doanh' });
     await expect(page.getByTestId('hr-employee-row')).toHaveCount(0);
     await page.getByTestId('hr-employee-dept-filter').selectOption('');
 
+    await page.getByTestId('hr-employees-tab-settings').click();
+    const deptCard = page.getByTestId('hr-departments-card');
+    const salesDeptRow = deptCard.getByTestId('hr-department-row').filter({ hasText: 'Kinh doanh' });
     await expect(salesDeptRow.getByTestId('hr-department-headcount')).toHaveText('0');
     await expect(salesDeptRow.getByTestId('hr-department-wage-total')).toHaveText(/^0\s*[₫đ]$/);
 
