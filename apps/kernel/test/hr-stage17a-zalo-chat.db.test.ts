@@ -410,12 +410,17 @@ suite('HR Stage 17A Zalo OA HR chat notifications (#7794)', () => {
     // Payslip chat notify enqueues link-only notification for opted-in Zalo employee
     const run = await exec<HrRunWritten>(
       'owner',
-      'hr.payroll.run.create',
+      'hr.payroll.run.open',
       { legalEntityId, month: '2026-12' },
       asMfa('owner'),
     );
-    await exec<HrRunSheet>('owner', 'hr.payroll.run.calculate', { runId: run.runId }, asMfa('owner'));
-    await exec('owner', 'hr.payroll.run.approve', { runId: run.runId }, asMfa('owner'));
+    const sheet = await query<HrRunSheet>('owner', 'hr.payroll.run.sheet', { runId: run.runId });
+    await exec(
+      'owner',
+      'hr.payroll.run.approve',
+      { runId: run.runId, fingerprint: sheet.fingerprint, acceptFlags: true },
+      asMfa('owner'),
+    );
 
     const notifyRes = await exec<HrPayslipChatNotifyResult>('owner', 'hr.payslip.chat_notify', {
       runId: run.runId,
