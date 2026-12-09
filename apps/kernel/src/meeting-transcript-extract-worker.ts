@@ -23,10 +23,14 @@ import {
   contentGeneration,
   readVerified,
   sha256Hex,
+  tmpKey,
   type BlobStore,
   type Runtime,
 } from '@ludy/kernel-runtime';
-import { transcriptExtractBlobKey } from '@ludy/mod-meetings';
+
+// The staged file and the result are content addressed under the org's tmp prefix, the key modules/meetings transcriptExtractBlobKey names. It is built here from the runtime's own helper because the worker does
+// not import the Meetings barrel (the member Vy sink invariant freezes which files may import it).
+const transcriptExtractBlobKey = (orgId: string, sha256: string): string => tmpKey(orgId, sha256);
 
 const SYSTEM = { type: 'system' as const, component: 'meetings.transcript_extract' };
 
