@@ -69,7 +69,7 @@ test('Stage 16 contractors: directory, 08/CK-TNCN, MFA PII reveal, Ly check, 05-
     await page.getByTestId('hr-contractor-add').click();
     const form = page.getByTestId('hr-contractor-form');
     await form.getByTestId('hr-contractor-name-input').fill('Nguyễn Thị Cộng Tác');
-    await form.getByTestId('hr-contractor-national-id-input').fill('079092000123');
+    await form.getByTestId('hr-contractor-national-id-input').fill('079092000001');
     await form.getByTestId('hr-contractor-tax-code-input').fill('8234567123');
     await form.getByTestId('hr-contractor-bank-account-input').fill('0071001234567');
     await form.getByTestId('hr-contractor-save').click();
@@ -82,7 +82,7 @@ test('Stage 16 contractors: directory, 08/CK-TNCN, MFA PII reveal, Ly check, 05-
     await expect(detail.getByTestId('hr-contractor-national-id-value')).toHaveText('Đã mã hóa');
 
     await detail.getByTestId('hr-contractor-reveal').click();
-    await expect(detail.getByTestId('hr-contractor-national-id-value')).toHaveText('079092000123');
+    await expect(detail.getByTestId('hr-contractor-national-id-value')).toHaveText('079092000001');
     await expect(detail.getByTestId('hr-contractor-tax-code-value')).toHaveText('8234567123');
     await expect(detail.getByTestId('hr-contractor-bank-account-value')).toContainText('0071001234567');
 

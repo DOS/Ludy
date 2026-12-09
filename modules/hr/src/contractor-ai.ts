@@ -65,6 +65,13 @@ export const contractorAiCheckSource = defineQuery({
       contractorQ = contractorQ.where('c.legal_entity_id', '=', input.legalEntityId);
     }
 
+    const contractorRows = await contractorQ
+      .orderBy('c.display_name', 'asc')
+      .orderBy('c.id', 'asc')
+      .limit(200)
+      .execute();
+    const contractorIds = contractorRows.map((c) => c.id);
+
     let payoutQ = ctx.trx
       .selectFrom('ludy_hr.contractor_payout as p')
       .select([
@@ -89,14 +96,25 @@ export const contractorAiCheckSource = defineQuery({
       payoutQ = payoutQ.where('p.legal_entity_id', '=', input.legalEntityId);
     }
 
-    const [contractorRows, entityRows, payoutRows, { rows: aiRows }] = await Promise.all([
-      contractorQ.orderBy('c.display_name', 'asc').orderBy('c.id', 'asc').limit(200).execute(),
+    const [entityRows, payoutRows, commitmentRows, { rows: aiRows }] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_kernel.legal_entity')
         .select(['id', 'name'])
         .where('org_id', '=', ctx.orgId)
         .execute(),
-      payoutQ.execute(),
+      contractorIds.length === 0
+        ? Promise.resolve([])
+        : payoutQ.where('p.contractor_id', 'in', contractorIds).execute(),
+      contractorIds.length === 0
+        ? Promise.resolve([])
+        : ctx.trx
+            .selectFrom('ludy_hr.contractor_commitment')
+            .select(['id', 'contractor_id'])
+            .where('org_id', '=', ctx.orgId)
+            .where('contractor_id', 'in', contractorIds)
+            .where('tax_year', '=', taxYear)
+            .where('status', '=', 'active')
+            .execute(),
       sql<{ ai_stopped: boolean; budget_spent: boolean }>`
         SELECT
           (
@@ -111,19 +129,6 @@ export const contractorAiCheckSource = defineQuery({
           ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'hr', NULL::uuid) AS budget_spent
       `.execute(ctx.trx),
     ]);
-
-    const contractorIds = contractorRows.map((c) => c.id);
-    const commitmentRows =
-      contractorIds.length === 0
-        ? []
-        : await ctx.trx
-            .selectFrom('ludy_hr.contractor_commitment')
-            .select(['id', 'contractor_id'])
-            .where('org_id', '=', ctx.orgId)
-            .where('contractor_id', 'in', contractorIds)
-            .where('tax_year', '=', taxYear)
-            .where('status', '=', 'active')
-            .execute();
 
     const activeCommitmentsByContractor = new Set(commitmentRows.map((c) => c.contractor_id));
     const activeCommitmentIds = new Set(commitmentRows.map((c) => c.id));

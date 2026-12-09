@@ -7,6 +7,7 @@ import { HR_DECLARATION_MAX_PEOPLE, type HrDeclarationDocument } from '@ludy/ker
 import { money, type DecimalValue } from '@ludy/l10n-vn';
 import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
 import { CONTRACTOR_NATIONAL_ID_PLACE, CONTRACTOR_TAX_CODE_PLACE, contractorSubjectOf } from './contractors.ts';
+import { assertLegalEntityAllowed } from './employees.ts';
 import {
   DECLARATION_NOT_SENT,
   DECLARATION_NOTICE,
@@ -222,6 +223,7 @@ export async function loadQtt052Document(
   employer: DeclarationEmployer,
   year: number,
 ): Promise<HrDeclarationDocument> {
+  await assertLegalEntityAllowed(ctx, legalEntityId);
   const fromMonth = `${year}-01`;
   const toMonth = `${year}-12`;
 
