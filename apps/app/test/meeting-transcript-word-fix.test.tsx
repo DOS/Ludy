@@ -1,19 +1,90 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // "Sửa ở mọi dòng" (#6190, slice 1): the offer under a corrected draft line, rendered on the server with the answer given. It asks "fix X to Y on N other lines?", lists each offered line with its time, its text and a
 // checkbox (ticked unless the recorder unticked it), says how many lines the button will fix, never changes anything by itself, and is written in both languages without a dash.
+import { QueryClientProvider } from '@tanstack/react-query';
+import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TranscriptSegment } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+type WordMatchesPayload = {
+  matches: Array<{ segmentId: string; occurrences: number; version: string }>;
+  capped: boolean;
+};
+
+type ReplaceWordInput = {
+  meetingId: string;
+  from: string;
+  to: string;
+  segments: Array<{ segmentId: string; version: string }>;
+  idempotencyKey: string;
+};
+
+const mockApi = vi.hoisted(() => ({
+  client: null as unknown as import('@tanstack/react-query').QueryClient,
+  wordMatchesQueue: [] as WordMatchesPayload[],
+  wordMatchesCalls: 0,
+  replaceWordCalls: [] as ReplaceWordInput[],
+}));
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
-  const node = (path: string[]): unknown => new Proxy(() => undefined, { get: (_t, prop: string) => (prop === 'key' ? () => path : node([...path, prop])) });
-  return { orpc: node([]), queryClient: new QC(), errorMessage: String };
+  mockApi.client = new QC({ defaultOptions: { queries: { retry: false } } });
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return () => ({
+            queryKey: path,
+            queryFn: async () => {
+              const key = path.join('.');
+              if (key === 'meetings.transcript.wordMatches') {
+                mockApi.wordMatchesCalls += 1;
+                return mockApi.wordMatchesQueue.shift() ?? { matches: [], capped: false };
+              }
+              if (key === 'meetings.transcript.wordLookalikesStatus') {
+                return { meetingId: 'm1', available: false, reason: 'off', estimate: null };
+              }
+              if (key === 'org.get') {
+                return { role: 'member' };
+              }
+              return {};
+            },
+          });
+        }
+        if (prop === 'call') {
+          return async (input?: unknown) => {
+            const key = path.join('.');
+            if (key === 'meetings.transcript.replaceWord') {
+              const payload = input as ReplaceWordInput;
+              mockApi.replaceWordCalls.push(payload);
+              return { meetingId: payload.meetingId, segments: payload.segments.length, occurrences: payload.segments.length };
+            }
+            if (key === 'meetings.transcript.wordMatches') {
+              mockApi.wordMatchesCalls += 1;
+              return mockApi.wordMatchesQueue.shift() ?? { matches: [], capped: false };
+            }
+            return {};
+          };
+        }
+        if (prop === 'key') return () => path;
+        return node([...path, prop]);
+      },
+    });
+  return { orpc: node([]), queryClient: mockApi.client, errorMessage: String };
 });
 
-const { WordFixList, WordFixVySection, WordFixGlossarySection } = await import('../src/components/meeting-transcript-word-fix.tsx');
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { WordFixOffer, WordFixList, WordFixVySection, WordFixGlossarySection } = await import('../src/components/meeting-transcript-word-fix.tsx');
 
 const segment = (id: string, startSeconds: number, text: string): TranscriptSegment => ({ id, startSeconds, endSeconds: startSeconds + 9, speakerLabel: 'Người nói 1', text, stage: 'draft', corrected: false, source: 'ludy' });
 const SEGMENTS = [segment('s1', 5, 'Crôp ra mắt hôm nay'), segment('s2', 3725, 'Anh Thanh nói về Crôp, Crôp tốt'), segment('s3', 60, 'Không có gì')];
@@ -242,5 +313,106 @@ describe('WordFixVySection & WordFixGlossarySection (#6190 slice 2)', () => {
     );
     expect(doneEn).toContain('Added &quot;Crove&quot; to glossary.');
     expect(doneEn).not.toMatch(/[–—]/);
+  });
+});
+
+describe('WordFixOffer capped continuation (#7698)', () => {
+  const domHarness = createScopedDomHarness(() => {
+    mockApi.client.clear();
+    mockApi.wordMatchesQueue.length = 0;
+    mockApi.wordMatchesCalls = 0;
+    mockApi.replaceWordCalls.length = 0;
+  });
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+  });
+
+  const flushAsync = () =>
+    act(async () => {
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    });
+
+  async function mountOffer() {
+    setActiveLocale('en');
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={mockApi.client}>
+          <I18nProvider>
+            <WordFixOffer meetingId="m1" from="Crôp" to="Crove" segments={SEGMENTS} onClose={NOOP} />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flushAsync();
+    return container;
+  }
+
+  it('shows the completed-batch summary and offers the next batch when capped is true', async () => {
+    mockApi.wordMatchesQueue.push(
+      { matches: [{ segmentId: 's1', occurrences: 1, version: 'v1' }], capped: true },
+      { matches: [{ segmentId: 's2', occurrences: 2, version: 'v2' }], capped: false },
+    );
+
+    const container = await mountOffer();
+    expect(mockApi.wordMatchesCalls).toBe(1);
+    expect(container.querySelector('[data-testid="word-fix"]')).not.toBeNull();
+    expect(container.textContent).toContain('Only the first 500 lines are listed.');
+    expect(container.textContent).toContain('Crôp ra mắt hôm nay');
+
+    const applyBtn = container.querySelectorAll('button').find((b) => b.textContent === 'Fix 1 chosen line');
+    expect(applyBtn).toBeDefined();
+    await act(async () => {
+      applyBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushAsync();
+    await flushAsync();
+
+    expect(mockApi.replaceWordCalls).toHaveLength(1);
+    expect(mockApi.replaceWordCalls[0]?.segments).toEqual([{ segmentId: 's1', version: 'v1' }]);
+    expect(mockApi.wordMatchesCalls).toBe(2);
+    expect(container.querySelector('[data-testid="word-fix-done"]')?.textContent).toContain('Fixed 1 line.');
+    expect(container.querySelector('[data-testid="word-fix"]')).not.toBeNull();
+    expect(container.textContent).toContain('Anh Thanh nói về Crôp, Crôp tốt');
+    expect(container.textContent).not.toContain('Only the first 500 lines are listed.');
+
+    const nextApplyBtn = container.querySelectorAll('button').find((b) => b.textContent === 'Fix 1 chosen line');
+    expect(nextApplyBtn).toBeDefined();
+    await act(async () => {
+      nextApplyBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushAsync();
+
+    expect(mockApi.replaceWordCalls).toHaveLength(2);
+    expect(mockApi.replaceWordCalls[1]?.segments).toEqual([{ segmentId: 's2', version: 'v2' }]);
+    expect(mockApi.replaceWordCalls[1]?.idempotencyKey).not.toBe(mockApi.replaceWordCalls[0]?.idempotencyKey);
+    expect(mockApi.wordMatchesCalls).toBe(2);
+    expect(container.querySelector('[data-testid="word-fix-done"]')?.textContent).toContain('Fixed 2 lines.');
+    expect(container.querySelector('[data-testid="word-fix"]')).toBeNull();
+  });
+
+  it('hides the list and does not re-query when capped is false', async () => {
+    mockApi.wordMatchesQueue.push({ matches: [{ segmentId: 's1', occurrences: 1, version: 'v1' }], capped: false });
+
+    const container = await mountOffer();
+    expect(mockApi.wordMatchesCalls).toBe(1);
+
+    const applyBtn = container.querySelectorAll('button').find((b) => b.textContent === 'Fix 1 chosen line');
+    expect(applyBtn).toBeDefined();
+    await act(async () => {
+      applyBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushAsync();
+
+    expect(mockApi.replaceWordCalls).toHaveLength(1);
+    expect(mockApi.wordMatchesCalls).toBe(1);
+    expect(container.querySelector('[data-testid="word-fix-done"]')?.textContent).toContain('Fixed 1 line.');
+    expect(container.querySelector('[data-testid="word-fix"]')).toBeNull();
   });
 });

@@ -9184,7 +9184,7 @@ export const vi = {
       private: 'Chỉ bạn thấy câu trả lời này và nó không được lưu. Mở dòng bản ghi dưới mỗi câu để kiểm tra, nhất là con số và tên.',
       none: 'Không tìm thấy trong các cuộc họp bạn đọc được',
       noneHits: 'Các dòng tìm được bằng tìm kiếm thường:',
-      dropped: 'Đã bỏ {count} câu vì không có dòng bản ghi nào xác nhận.',
+      dropped: 'Đã bỏ {count} câu vì không được dòng bản ghi xác nhận, trùng hoặc vượt giới hạn.',
       failed: 'Vy chưa trả lời được lần này.',
       codes: {
         AI_BUDGET_EXHAUSTED: 'Vy đang tạm dừng hoặc ngân sách AI tháng này đã hết.',
