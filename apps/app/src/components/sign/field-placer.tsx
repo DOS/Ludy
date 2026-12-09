@@ -14,6 +14,7 @@ import {
   type DraftFieldPlacement,
   type NormalizedBox,
 } from '../../lib/sign-fields.ts';
+export { PricingTableConfigEditor, type PricingTableConfigEditorProps } from './pricing-table-config-editor.tsx';
 
 export interface FieldOverlayProps {
   pageNumber: number;

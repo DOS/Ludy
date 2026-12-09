@@ -9200,6 +9200,23 @@ export function buildDeterministicSignIntakeCheck(request: SignIntakeCheckReques
     const keyForMatch = `${key} ${item.label ?? ''}`.trim();
     if (!val) continue;
 
+    if (val.startsWith('PRICING_TABLE:')) {
+      const pricingSummary = val.slice('PRICING_TABLE:'.length).trim();
+      if (pricingSummary) {
+        findings.push({
+          severity: 'info',
+          code: 'PRICING_TABLE_SUMMARY',
+          fieldKey: key || null,
+          title: isEn ? `Pricing selection in "${label}"` : `Lựa chọn bảng giá ở "${label}"`,
+          detail: isEn
+            ? `Review server-computed package, add-ons, VAT, and total before countersigning or invoicing: ${pricingSummary}`
+            : `Kiểm tra lại gói dịch vụ, tiện ích bổ sung, VAT và tổng tiền do máy chủ tính trước khi ký đối ứng hoặc xuất hóa đơn: ${pricingSummary}`,
+          proposedByAi: false,
+        });
+      }
+      continue;
+    }
+
     if (INTAKE_PLACEHOLDER_RE.test(val)) {
       findings.push({
         severity: 'warn',
@@ -9287,6 +9304,7 @@ export function signIntakeCheckInstructions(language: 'vi' | 'en'): string {
     `- Write a concise 1-sentence summary and at most 8 findings in ${langLabel}.`,
     '- For template mode: check whether mergeVariables and roles are clear and complete for Vietnam SME contracts (e.g. tax code MST, address, contact phone, signing date).',
     '- For envelope mode: check submitted counterparty values for Vietnam format mismatches (10/10-3 digit MST, 12-digit CCCD, 10-digit 0xxx phone, positive amounts) or obvious placeholders.',
+    '- For pricing table summaries (prefixed with PRICING_TABLE:), confirm the selected package, add-ons, VAT, and grand total clearly for human review before countersigning or invoicing.',
     '- NEVER include URLs, hyperlinks, email addresses, markup tags, em dashes, or en dashes.',
     '- NEVER call yourself an assistant or use the Vietnamese phrase "trợ lý".',
     '- NEVER claim you approved, fixed, signed, or sealed anything.',

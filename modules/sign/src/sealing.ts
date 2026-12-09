@@ -12,7 +12,7 @@ import {
   type PdfSealField,
   type PdfSealOtpStatus,
 } from '@ludy/extract-contract';
-import { formatSignNumericValue } from '@ludy/kernel-contract';
+import { formatSignNumericValue, parseSignPricingTableComputed } from '@ludy/kernel-contract';
 import { canonicalJson, sha256Hex } from './events.ts';
 import { parseFieldFormula } from './shared.ts';
 
@@ -308,6 +308,26 @@ export function buildPdfSealFields(pageCount: number, rows: readonly SignFieldFo
         if (f.required && (!f.attachment_file_id || !f.attachment_sha256)) {
           throw new Error(`Required attachment field ${f.id} is missing uploaded attachment before sealing`);
         }
+        break;
+      }
+      case 'pricing_table': {
+        if (f.value_text === null) {
+          throw new Error(`Pricing table field ${f.id} requires server-computed value_text before sealing`);
+        }
+        const computed = parseSignPricingTableComputed(f.value_text);
+        if (!computed) {
+          throw new Error(`Pricing table field ${f.id} has malformed server-computed payload before sealing`);
+        }
+        out.push({
+          type: 'text',
+          page: f.page_number,
+          xNorm,
+          yNorm,
+          wNorm,
+          hNorm,
+          text: computed.summaryText,
+          ...fontOpt,
+        });
         break;
       }
     }
