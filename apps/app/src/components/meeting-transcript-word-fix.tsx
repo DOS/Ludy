@@ -92,6 +92,7 @@ export function WordFixOffer({
   // One key for this Slice 1 offer: a repeat of the click writes once.
   const key = useRef(crypto.randomUUID());
   const [fixed, setFixed] = useState<number | null>(null);
+  const [slice1Closed, setSlice1Closed] = useState(false);
   const [dismissedTokens, setDismissedTokens] = useState<ReadonlySet<string>>(new Set());
   const [glossaryAdded, setGlossaryAdded] = useState(false);
   const [refreshEpoch, setRefreshEpoch] = useState(0);
@@ -116,18 +117,29 @@ export function WordFixOffer({
 
   const chosen = matches.filter((m) => !unticked.has(m.segmentId));
   const apply = useMutation({
-    mutationFn: () =>
-      orpc.meetings.transcript.replaceWord.call({
+    mutationFn: async () => {
+      const wasCapped = offer.data?.capped === true;
+      const result = await orpc.meetings.transcript.replaceWord.call({
         meetingId,
         from,
         to,
         segments: chosen.map((m) => ({ segmentId: m.segmentId, version: seenVersions.current.get(m.segmentId) ?? m.version })),
         idempotencyKey: key.current,
-      }),
-    onSuccess: (result) => {
-      setFixed(result.segments);
+      });
+      return { segments: result.segments, wasCapped };
+    },
+    onSuccess: ({ segments: fixedCount, wasCapped }) => {
+      setFixed((prev) => (prev ?? 0) + fixedCount);
       setRefreshEpoch((e) => e + 1);
       invalidateAfterWordFix();
+      if (wasCapped) {
+        key.current = crypto.randomUUID();
+        seenVersions.current = new Map();
+        setUnticked(new Set());
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.wordMatches.key() });
+      } else {
+        setSlice1Closed(true);
+      }
     },
     onError: () => {
       key.current = crypto.randomUUID();
@@ -158,7 +170,7 @@ export function WordFixOffer({
   });
 
   const showSlice1Done = fixed !== null;
-  const showSlice1List = fixed === null && !offer.isPending && !offer.isError && matches.length > 0;
+  const showSlice1List = !slice1Closed && !offer.isPending && !offer.isFetching && !offer.isError && matches.length > 0;
   const vyStatus = lookalikesStatus.data;
   const showVyOffer =
     vyStatus !== undefined &&
@@ -357,9 +369,11 @@ function WordLookalikeCard({
   const [ticked, setTicked] = useState<ReadonlyMap<string, string>>(() => new Map());
   const key = useRef(crypto.randomUUID());
   const [fixed, setFixed] = useState<number | null>(null);
+  const [closed, setClosed] = useState(false);
+  const [refetching, setRefetching] = useState(false);
 
   useEffect(() => {
-    if (refreshEpoch === 0 || fixed !== null) return;
+    if (refreshEpoch === 0 || closed) return;
     let cancelled = false;
     void orpc.meetings.transcript.wordMatches
       .call({ meetingId, from: suggestion.token })
@@ -368,11 +382,14 @@ function WordLookalikeCard({
         setMatchesData({ matches: res.matches, capped: res.capped });
         setTicked((prev) => tickedAtSameVersion(prev, res.matches));
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setRefetching(false);
+      });
     return () => {
       cancelled = true;
     };
-  }, [refreshEpoch, fixed, meetingId, suggestion.token]);
+  }, [refreshEpoch, closed, meetingId, suggestion.token]);
 
   const matches = matchesData.matches;
   const versionById = new Map(matches.map((m) => [m.segmentId, m.version]));
@@ -381,16 +398,26 @@ function WordLookalikeCard({
     versionById.get(segmentId) === version ? [{ segmentId, version }] : [],
   );
   const apply = useMutation({
-    mutationFn: () =>
-      orpc.meetings.transcript.replaceWord.call({
+    mutationFn: async () => {
+      const wasCapped = matchesData.capped;
+      const result = await orpc.meetings.transcript.replaceWord.call({
         meetingId,
         from: suggestion.token,
         to,
         segments: chosenSegments,
         idempotencyKey: key.current,
-      }),
-    onSuccess: (result) => {
-      setFixed(result.segments);
+      });
+      return { segments: result.segments, wasCapped };
+    },
+    onSuccess: ({ segments: fixedCount, wasCapped }) => {
+      setFixed((prev) => (prev ?? 0) + fixedCount);
+      if (wasCapped) {
+        key.current = crypto.randomUUID();
+        setTicked(new Map());
+        setRefetching(true);
+      } else {
+        setClosed(true);
+      }
       onReplaced();
       invalidateAfterWordFix();
     },
@@ -405,50 +432,54 @@ function WordLookalikeCard({
     },
   });
 
-  if (fixed !== null) {
-    return (
-      <div className="flex flex-wrap items-center gap-2 rounded-md bg-muted/50 px-3 py-2 text-sm" role="status" data-testid="word-fix-lookalike-done">
-        <span>{fixed === 1 ? t('doneOne') : t('done', { count: String(fixed) })}</span>
-        <Button size="sm" variant="ghost" className="max-md:min-h-11" onClick={onDismiss}>
-          {t('dismissToken')}
-        </Button>
-      </div>
-    );
-  }
-  if (matches.length === 0) return null;
+  const showDone = fixed !== null;
+  const showList = !closed && !refetching && matches.length > 0;
+  if (!showDone && !showList) return null;
 
   return (
-    <WordFixList
-      titleId={`word-fix-lookalike-title-${index}`}
-      testId="word-fix-lookalike"
-      lineTestId="word-fix-lookalike-line"
-      titleText={
-        matches.length === 1
-          ? t('lookalikesTitleOne', { token: suggestion.token, to })
-          : t('lookalikesTitle', { token: suggestion.token, to, count: String(matches.length) })
-      }
-      hintText={t('lookalikesHint')}
-      from={suggestion.token}
-      to={to}
-      segments={segments}
-      matches={matches}
-      capped={matchesData.capped}
-      unticked={unticked}
-      busy={apply.isPending}
-      error={apply.error ? errorMessage(apply.error) : null}
-      onToggle={(segmentId, next) =>
-        setTicked((prev) => {
-          const copy = new Map(prev);
-          const version = versionById.get(segmentId);
-          if (next && version !== undefined) copy.set(segmentId, version);
-          else copy.delete(segmentId);
-          return copy;
-        })
-      }
-      onApply={() => apply.mutate()}
-      onSkip={onDismiss}
-      skipLabel={t('dismissToken')}
-    />
+    <div className="space-y-2">
+      {showDone && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md bg-muted/50 px-3 py-2 text-sm" role="status" data-testid="word-fix-lookalike-done">
+          <span>{fixed === 1 ? t('doneOne') : t('done', { count: String(fixed) })}</span>
+          <Button size="sm" variant="ghost" className="max-md:min-h-11" onClick={onDismiss}>
+            {t('dismissToken')}
+          </Button>
+        </div>
+      )}
+      {showList && (
+        <WordFixList
+          titleId={`word-fix-lookalike-title-${index}`}
+          testId="word-fix-lookalike"
+          lineTestId="word-fix-lookalike-line"
+          titleText={
+            matches.length === 1
+              ? t('lookalikesTitleOne', { token: suggestion.token, to })
+              : t('lookalikesTitle', { token: suggestion.token, to, count: String(matches.length) })
+          }
+          hintText={t('lookalikesHint')}
+          from={suggestion.token}
+          to={to}
+          segments={segments}
+          matches={matches}
+          capped={matchesData.capped}
+          unticked={unticked}
+          busy={apply.isPending}
+          error={apply.error ? errorMessage(apply.error) : null}
+          onToggle={(segmentId, next) =>
+            setTicked((prev) => {
+              const copy = new Map(prev);
+              const version = versionById.get(segmentId);
+              if (next && version !== undefined) copy.set(segmentId, version);
+              else copy.delete(segmentId);
+              return copy;
+            })
+          }
+          onApply={() => apply.mutate()}
+          onSkip={onDismiss}
+          skipLabel={t('dismissToken')}
+        />
+      )}
+    </div>
   );
 }
 

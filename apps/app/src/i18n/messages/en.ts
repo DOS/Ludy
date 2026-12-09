@@ -9184,7 +9184,7 @@ export const en = {
       private: 'Only you see this answer and it is not saved. Open the transcript line under each sentence to check it, especially figures and names.',
       none: 'Nothing found in the meetings you can read',
       noneHits: 'The lines the plain search found:',
-      dropped: 'Left out {count} sentence(s) that no transcript line backs.',
+      dropped: 'Left out {count} sentence(s) that were not backed by a transcript line, duplicate, or past the limit.',
       failed: 'Vy could not answer this time.',
       codes: {
         AI_BUDGET_EXHAUSTED: 'Vy is paused or this month\'s AI budget is spent.',
