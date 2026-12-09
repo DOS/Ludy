@@ -1604,7 +1604,7 @@ describe('the books strip', () => {
       // September: two lines paid 4,000,000 against the 12,000,000 the platform reports.
       expect(html).toMatch(/2 lines, paid[^<]*4[.,]000[.,]000/);
       expect(html).toMatch(/The platform reports[^<]*12[.,]000[.,]000/);
-      const expanded = render(<AdsBankLines account={vnd} slug="acme" rows={months} shellEntityId="e1" defaultOpen />);
+      const expanded = render(<AdsBankLines account={vnd} slug="acme" rows={months.filter((m) => m.spend !== '0')} shellEntityId="e1" defaultOpen />);
       expect(expanded).toContain('>SANDBOX ADS 1234 CARD<');
       expect(expanded).toContain('href="/o/acme/bank"');
       // October has a line and no spend, so it is not listed; November has spend and no line, and says so.

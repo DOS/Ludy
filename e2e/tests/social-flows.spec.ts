@@ -56,7 +56,7 @@ async function compose(page: Page, body: string, channels: string[] = []): Promi
   await page.getByRole('link', { name: 'Soạn bài' }).first().click();
   await page.getByLabel('Nội dung chung').fill(body);
   for (const name of channels) {
-    const pick = page.getByRole('button', { name });
+    const pick = page.locator('button[aria-pressed]').filter({ hasText: name });
     await pick.click();
     await expect(pick).toHaveAttribute('aria-pressed', 'true');
   }
