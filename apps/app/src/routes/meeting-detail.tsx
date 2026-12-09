@@ -383,10 +383,6 @@ export function MeetingDetailPage() {
           }
           actions={
             <>
-              <Badge variant={STATUS_VARIANTS[meeting.status] ?? 'outline'}>{t(`status.${meeting.status}`)}</Badge>
-              <Badge variant="outline">
-                {meeting.visibility === 'org' ? t('badgeOrg') : t('badgeAttendees')}
-              </Badge>
               {orgQuery.data?.role && orgQuery.data.role !== 'viewer' && installedModules().includes('projects') && (
                 <Button
                   type="button"
@@ -412,12 +408,18 @@ export function MeetingDetailPage() {
           }
         />
 
-        <div className="space-y-6">
-          {orgQuery.data && (
-            <p className="text-xs text-muted-foreground">
-              {t('detail.recordedBy', { user: memberLabel(orgMembers, meeting.recorderUserId, t('results.unknownMember')), date: f.date(meeting.createdAt) })}
-            </p>
-          )}
+        <div className="min-w-0 space-y-6">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant={STATUS_VARIANTS[meeting.status] ?? 'outline'}>{t(`status.${meeting.status}`)}</Badge>
+            <Badge variant="outline">
+              {meeting.visibility === 'org' ? t('badgeOrg') : t('badgeAttendees')}
+            </Badge>
+            {orgQuery.data && (
+              <p className="text-xs text-muted-foreground">
+                {t('detail.recordedBy', { user: memberLabel(orgMembers, meeting.recorderUserId, t('results.unknownMember')), date: f.date(meeting.createdAt) })}
+              </p>
+            )}
+          </div>
 
           {/* Next to the header, so the owner sees it right after the confirm dialog closes; its code field takes the focus. */}
           {ownerDeleteMutation.error && isStepUpRequired(ownerDeleteMutation.error) && pendingOwnerDeleteId === id && (
@@ -506,7 +508,7 @@ export function MeetingDetailPage() {
           )}
 
           {/* Summary & Notes tab */}
-          <TabsContent value="summary" keepMounted className="space-y-6" data-testid="meeting-detail-panel-summary">
+          <TabsContent value="summary" keepMounted className="min-w-0 space-y-6" data-testid="meeting-detail-panel-summary">
             {/* A recording that ended without the recorder's click leaves a visible line (A1, #3159): when it stopped and why, in plain words. */}
             <RecordingStoppedNote meeting={meeting} />
             {/* The minutes template suggested from the meeting itself (#4772): code first, Vy on a click only when code cannot tell; one click takes it, nothing changes before it */}
@@ -593,7 +595,7 @@ export function MeetingDetailPage() {
           </TabsContent>
 
           {/* Minutes & Transcript tab */}
-          <TabsContent value="transcript" keepMounted className="space-y-6" data-testid="meeting-detail-panel-transcript">
+          <TabsContent value="transcript" keepMounted className="min-w-0 space-y-6" data-testid="meeting-detail-panel-transcript">
             {/* The recorder's own Vy offers up to three titles on a click (#3947); a pick renames the meeting, nothing changes before it */}
             <MeetingTitleSuggest key={`title-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} />
             {/* The chapters (#3844): the published table of contents for every reader, the recorder's own draft editor; a click takes the transcript below to the line */}
@@ -612,7 +614,7 @@ export function MeetingDetailPage() {
           </TabsContent>
 
           {/* Shared Transcript & Talk Time: mounted once and visible on both Summary and Transcript tabs */}
-          <div className="space-y-6" hidden={!showMediaAndTranscript}>
+          <div className="min-w-0 space-y-6" hidden={!showMediaAndTranscript}>
             {/* The transcript: the recorder's draft, or what was shared with the meeting */}
             <MeetingTranscript
               key={`transcript-${id}`}
@@ -639,7 +641,7 @@ export function MeetingDetailPage() {
           </div>
 
           {/* Action Items & Follow-up tab */}
-          <TabsContent value="followup" keepMounted className="space-y-6" data-testid="meeting-detail-panel-followup">
+          <TabsContent value="followup" keepMounted className="min-w-0 space-y-6" data-testid="meeting-detail-panel-followup">
             {/* The recorder's own calendar (B1, #3165): link this recording to the one event it overlaps, after a click */}
             {meeting.isRecorder && <AgendaAttach meetingId={id} />}
             <div className="flex flex-wrap items-center justify-end gap-2">
@@ -685,7 +687,7 @@ export function MeetingDetailPage() {
           </TabsContent>
 
           {/* Sharing & Settings tab */}
-          <TabsContent value="settings" keepMounted className="space-y-6" data-testid="meeting-detail-panel-settings">
+          <TabsContent value="settings" keepMounted className="min-w-0 space-y-6" data-testid="meeting-detail-panel-settings">
             {/* The labels the recorder put on the meeting (#4955): up to five short plain texts, shown to every reader, added and removed by the recorder; no AI */}
             <MeetingLabels key={`labels-${id}`} meetingId={id} isRecorder={meeting.isRecorder} />
             {/* The recorder's own Vy offers up to three labels on a click (#5010), from the title and the labels already in use, no transcript; a click on one adds it, nothing changes before it */}
