@@ -188,7 +188,16 @@ describe('handleMeetingTranscriptExtractUpload and Poll (#7688)', () => {
   it('refuses extension tokens on both upload and poll', async () => {
     const store = makeMemoryStore();
     const runtime = { query: vi.fn(), execute: vi.fn() } as unknown as Runtime;
-    const extUser = makeUser(randomUUID(), { extension: { tokenId: randomUUID(), scopes: ['meetings'] } as AuthUser['extension'] });
+    const extUser: AuthUser = {
+      ...makeUser(randomUUID()),
+      extension: {
+        tokenId: randomUUID(),
+        orgId: randomUUID(),
+        userId: randomUUID(),
+        scopes: ['meetings'],
+        expiresAt: '2027-01-01T00:00:00.000Z',
+      },
+    };
 
     await expect(
       handleMeetingTranscriptExtractUpload({
@@ -442,6 +451,7 @@ describe('mounted /api/meetings/transcript-extract routes in createHttpApp (#768
       installed: (mod: string) => mod === 'meetings',
       modules: () => ['kernel', 'meetings'],
       appOn: async (_org: string, mod: string) => (mod === 'meetings' ? options.meetingsOn : true),
+      forUser: async () => [{ orgId, slug: 'acme', name: 'Acme', role: 'member' }],
       query: vi.fn(async (name: string) => {
         if (name === 'kernel.org.by_slug') return { id: orgId, slug: 'acme' };
         if (name === 'kernel.org.membership') return { role: 'member', orgId };
@@ -460,7 +470,10 @@ describe('mounted /api/meetings/transcript-extract routes in createHttpApp (#768
       store,
       rateLimiter: null,
       meetingsTranscriptExtractWaitMs: 0,
-      authenticate: async (header) => (header === 'Bearer member' ? user : null),
+      authenticate: async (header) => {
+        if (header === 'Bearer member') return user;
+        throw new DomainError('UNAUTHENTICATED', 401, 'Unauthorized');
+      },
       pool: {} as pg.Pool,
     });
     return { app, runtime, store };
