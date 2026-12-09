@@ -29,12 +29,14 @@ export function AdsBankLines({
   slug,
   rows,
   shellEntityId,
+  defaultOpen = false,
 }: {
   account: Pick<AdAccountView, 'currency' | 'legalEntityId' | 'provider'>;
   slug: string;
   rows: readonly MonthSpend[];
   // The legal entity the shell has chosen: the bank screen opens on it, so a line is a link only when it is the account's own.
   shellEntityId: string | undefined;
+  defaultOpen?: boolean;
 }) {
   const t = useTranslations('ads');
   const f = useFormat();
@@ -82,6 +84,7 @@ export function AdsBankLines({
                     </p>
                   ) : (
                     <DisclosureCard
+                      defaultOpen={defaultOpen}
                       title={monthLabel(row.month)}
                       summary={
                         <>

@@ -52,6 +52,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: client.current, errorMessage: (e: unknown) => String(e), isStepUpRequired: () => false, client: { channels: { oauthStart: () => Promise.reject(new Error('not called')) } } };
 });
 
+const { AdsBankLines } = await import('../src/components/ads-bank-lines.tsx');
 const { AdsBooksStrip } = await import('../src/components/ads-books-strip.tsx');
 const { AdsCommittedStrip } = await import('../src/components/ads-committed.tsx');
 const { AccountHeader, AdsEmpty, AdsSettingsCard, Breakdowns, ConnectGoogle, ConnectMeta, ConnectSandboxForm, Totals } = await import('../src/routes/ads.tsx');
@@ -1603,10 +1604,11 @@ describe('the books strip', () => {
       // September: two lines paid 4,000,000 against the 12,000,000 the platform reports.
       expect(html).toMatch(/2 lines, paid[^<]*4[.,]000[.,]000/);
       expect(html).toMatch(/The platform reports[^<]*12[.,]000[.,]000/);
-      expect(html).toContain('>SANDBOX ADS 1234 CARD<');
-      expect(html).toContain('href="/o/acme/bank"');
+      const expanded = render(<AdsBankLines account={vnd} slug="acme" rows={months} shellEntityId="e1" defaultOpen />);
+      expect(expanded).toContain('>SANDBOX ADS 1234 CARD<');
+      expect(expanded).toContain('href="/o/acme/bank"');
       // October has a line and no spend, so it is not listed; November has spend and no line, and says so.
-      expect(html).not.toContain('>Sandbox Ads<');
+      expect(expanded).not.toContain('>Sandbox Ads<');
       expect(html.match(new RegExp(`>${en.ads.bankLines.none}<`, 'g'))).toHaveLength(1);
       expect(html).toContain('never categorizes, matches or posts one');
     });
@@ -1641,12 +1643,12 @@ describe('the books strip', () => {
 
     it('opens the bank screen on a line only when the shell has chosen the account’s own legal entity', () => {
       seedLines([bankLine('b1', '2026-09-03', 'Sandbox Ads', '-500000')]);
-      const own = strip(vnd, seeded);
+      const own = render(<AdsBankLines account={vnd} slug="acme" rows={months} shellEntityId="e1" defaultOpen />);
       expect(own).toContain('href="/o/acme/bank"');
       expect(own).not.toContain(en.ads.bankLines.otherEntity);
       // Another entity chosen, or none chosen yet (the list is still loading): no link, the description stays.
-      const elsewhere = strip(vnd, seeded, true, months, '2026-11', 'e2');
-      const unchosen = render(<AdsBooksStrip account={vnd} slug="acme" months={months} todayMonth="2026-11" financeOn shellEntityId={undefined} />);
+      const elsewhere = render(<AdsBankLines account={vnd} slug="acme" rows={months} shellEntityId="e2" defaultOpen />);
+      const unchosen = render(<AdsBankLines account={vnd} slug="acme" rows={months} shellEntityId={undefined} defaultOpen />);
       for (const other of [elsewhere, unchosen]) {
         expect(other).not.toContain('href="/o/acme/bank"');
         expect(other).toContain('>Sandbox Ads<');
