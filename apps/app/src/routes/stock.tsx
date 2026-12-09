@@ -872,6 +872,9 @@ export function StockPage() {
             </DataTable>
           )}
           {setActive.error && <ErrorText>{errorMessage(setActive.error)}</ErrorText>}
+          {/* Keyed by the entity: the open card is dropped when the entity on screen changes. */}
+          <ReportSection key={entity.legalEntityId ?? 'all'} legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} warehouses={activeWarehouses} />
+          <StockCounts key={`counts-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} warehouses={activeWarehouses} />
           <MarketplaceOrders legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} />
         </TabsContent>
 
@@ -886,12 +889,9 @@ export function StockPage() {
             canWrite={canWrite}
             canReverse={canRecordOpening}
           />
-          {/* Keyed by the entity: the open card is dropped when the entity on screen changes. */}
-          <ReportSection key={entity.legalEntityId ?? 'all'} legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} warehouses={activeWarehouses} />
         </TabsContent>
 
         <TabsContent value="warehouses" className="pt-4">
-          <StockCounts key={`counts-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} warehouses={activeWarehouses} />
           <StockLotsSection
             key={`lots-${entity.legalEntityId ?? 'all'}`}
             legalEntityId={entity.legalEntityId}
