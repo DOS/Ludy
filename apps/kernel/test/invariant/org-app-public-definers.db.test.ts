@@ -57,14 +57,7 @@ const BOT_RTMS_PENDING: PendingEntry = { reason: '#7112 (meeting bot RTMS wiring
 // is_agent_meeting_reader it is a sealed-context boolean helper (no user id parameter, it asks the sealed member), it writes nothing, and it is reached only through the read policies of the
 // member catalog's meeting tables; the date is the longest this may stay pending.
 const MCP_MEMBER_PRIVATE_PENDING: PendingEntry = { reason: '#7647 (private MCP tools of a member, step 1)', expires: '2027-01-31' };
-// Meetings redaction own notes/to-dos count (#7693 step 1): pre-registered here before its migration so `Invariant suite (from base)` stays green against it.
-const PROCEDURE_NOTES_OWN_COUNT_PENDING: PendingEntry = { reason: '#7693 (meetings redaction own notes/to-dos count definer, step 1)', expires: '2027-01-31' };
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
-  [
-    'ludy_meetings.procedure_notes_own_count(uuid)',
-    "sealed-context definer (requires ctx_org_id and a user actor and refuses unless the context is the meeting's recorder); counts the recorder's own notes and to-dos made from the meeting, no text; only reachable after Runtime enforces MODULE_OFF and entitlement, called only by the recorder's meetings.transcript.redact before the delete (#7693)",
-    PROCEDURE_NOTES_OWN_COUNT_PENDING,
-  ],
   [
     'ludy_meetings.is_mcp_member_meeting_reader(uuid,uuid)',
     'sealed-context boolean definer for the member catalog (asks ctx_org_id and ctx_mcp_member_id, recorder or attendee of the meeting only); only a read policy of the member catalog reaches it, after Runtime enforces MODULE_OFF and entitlement',
@@ -531,6 +524,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_meetings.personal_notice_items(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.personal_row_ids(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.procedure_notes_erase(uuid)', 'sealed-context definer (requires ctx_org_id and a user actor and refuses unless the context is the meeting\'s recorder); only reachable after Runtime enforces MODULE_OFF and entitlement, called only by the recorder\'s meetings.transcript.redact to erase the notes made from the transcript it redacts'],
+  ['ludy_meetings.procedure_notes_own_count(uuid)', 'sealed-context definer (requires ctx_org_id and a user actor and refuses unless the context is the meeting\'s recorder); counts the recorder\'s own notes and to-dos made from the meeting, no text; only reachable after Runtime enforces MODULE_OFF and entitlement, called only by the recorder\'s meetings.transcript.redact before the delete (#7693)'],
   ['ludy_meetings.redact_drop_private_results(uuid)', 'sealed-context definer (requires ctx_org_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only redaction command (#6038)'],
   ['ludy_meetings.search_segment_ids(text,integer,integer)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.transcript_publish(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
