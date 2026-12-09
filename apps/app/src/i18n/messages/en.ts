@@ -2832,6 +2832,7 @@ export const en = {
         paymentMethodLabel: 'Payment method',
         filterMonth: 'Filter by month',
         previewTitle: 'Estimated PIT withholding (Circular 111/2013 Art. 25)',
+        previewServerAuthoritativeNote: 'Active list filters narrow the displayed rows; final PIT and monthly split-payment warning are computed authoritatively on the server across all non-void payouts in the month.',
         pitRateLabel: 'PIT rate',
         pitAmountLabel: 'PIT withheld',
         netAmountLabel: 'Net payout',

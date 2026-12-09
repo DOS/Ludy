@@ -173,7 +173,7 @@ export function buildContractorPostingLines(params: {
     throw new Error('contractor posting requires at least one payout');
   }
   const map = CONTRACTOR_POSTING_MAPS[params.regime];
-  const debitByAccount = new Map<string, Decimal>();
+  const debitByAccount = new Map<string, ReturnType<typeof money>>();
   let grossTotal = money(0);
   let pitTotal = money(0);
   let netTotal = money(0);

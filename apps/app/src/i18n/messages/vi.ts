@@ -2833,6 +2833,7 @@ export const vi = {
         paymentMethodLabel: 'Hình thức chi',
         filterMonth: 'Lọc theo tháng',
         previewTitle: 'Dự tính khấu trừ thuế TNCN (Thông tư 111/2013 Điều 25)',
+        previewServerAuthoritativeNote: 'Bộ lọc danh sách đang thu hẹp hiển thị; số liệu khấu trừ và cảnh báo chia nhỏ chính thức sẽ được máy chủ tính trên toàn bộ khoản chi hợp lệ trong tháng.',
         pitRateLabel: 'Thuế suất TNCN',
         pitAmountLabel: 'Thuế TNCN khấu trừ',
         netAmountLabel: 'Thực nhận (Net)',

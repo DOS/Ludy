@@ -134,17 +134,28 @@ export const contractorPostingSubmit = defineCommand({
     const postingDate = input.postingDate ?? latestPayoutDate;
 
     let regime: PayrollRegime = 'tt133';
-    try {
-      const books = await ctx.run<{ regime: string; chartVersion: string }>('finance.payroll_posting.regime', {
-        legalEntityId,
-        date: postingDate,
-      });
-      if (books.regime === 'tt99') {
-        regime = 'tt99';
+    if (ctx.installed('finance')) {
+      try {
+        const res = await ctx.tryRun<{ regime: string; chartVersion: string }>(
+          'finance.payroll_posting.regime',
+          { legalEntityId, date: postingDate },
+          {
+            recover: (refusal) =>
+              refusal.code === 'MODULE_OFF' ||
+              refusal.code === 'NOT_FOUND' ||
+              refusal.code === 'FINANCE_LEDGER_UNCONFIGURED',
+          },
+        );
+        if (res.status === 'ok' && res.value.regime === 'tt99') {
+          regime = 'tt99';
+        }
+      } catch (err) {
+        // resolveNested throws COMMAND_NOT_FOUND before the savepoint when Finance commands are unregistered;
+        // rethrow all other errors (including DB/transient Errors and permission refusals) so TT99 never silently falls back to TT133.
+        if (!(err instanceof DomainError && err.code === 'COMMAND_NOT_FOUND')) {
+          throw err;
+        }
       }
-    } catch (err) {
-      // Zero-setup fallback: default to TT133 when Finance regime lookup is unconfigured/unregistered.
-      if (err instanceof DomainError) throw err;
     }
 
     const built = buildContractorPostingLines({

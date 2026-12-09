@@ -134,6 +134,26 @@ export function HrContractorPayoutsPanel({
   });
 
   const payouts = initialPayoutsOverride ?? payoutsQ.data ?? [];
+  const previewTargetMonth = /^\d{4}-\d{2}-\d{2}$/.test(payoutDate) ? payoutDate.slice(0, 7) : '';
+
+  const previewPayoutsQ = useQuery({
+    ...orpc.hr.contractors.payoutList.queryOptions({
+      input: {
+        contractorId: resolvedContractorId || undefined,
+        payoutMonth: previewTargetMonth || undefined,
+        status: 'all',
+        limit: 200,
+      },
+    }),
+    ...ONCE,
+    enabled: !initialPayoutsOverride && formOpen && Boolean(resolvedContractorId) && previewTargetMonth !== '',
+  });
+
+  const previewSourcePayouts = initialPayoutsOverride ?? previewPayoutsQ.data ?? payouts;
+  const previewUsesFilteredList =
+    !initialPayoutsOverride &&
+    previewPayoutsQ.data === undefined &&
+    (statusFilter !== 'all' || (monthFilter !== '' && monthFilter !== previewTargetMonth));
 
   const refreshPayouts = async () => {
     await queryClient.invalidateQueries({ queryKey: orpc.hr.contractors.key() });
@@ -151,7 +171,7 @@ export function HrContractorPayoutsPanel({
     const targetMonth = payoutDate.slice(0, 7);
     const taxYear = Number(payoutDate.slice(0, 4));
     const existingMonthlyNonVoidGross = sum(
-      payouts
+      previewSourcePayouts
         .filter(
           (p) =>
             p.contractorId === selectedContractor.id &&
@@ -172,7 +192,7 @@ export function HrContractorPayoutsPanel({
       activeCommitmentId: hasExemption ? 'preview-08-ck-tncn' : null,
       existingMonthlyNonVoidGross,
     });
-  }, [selectedContractor, grossAmount, payoutDate, payouts]);
+  }, [selectedContractor, grossAmount, payoutDate, previewSourcePayouts]);
 
   const createM = useMutation({
     mutationFn: () =>
@@ -484,6 +504,11 @@ export function HrContractorPayoutsPanel({
                     })}
                   </p>
                 )}
+                {previewUsesFilteredList && (
+                  <p className="mt-2 text-muted-foreground" data-testid="hr-ctv-payout-preview-filtered-note">
+                    {t('payouts.previewServerAuthoritativeNote')}
+                  </p>
+                )}
               </div>
             )}
 
@@ -736,7 +761,7 @@ export function HrContractorPayoutsPanel({
                         type="button"
                         size="sm"
                         className={PHONE_TARGET}
-                        loading={approveM.isPending}
+                        loading={approveM.isPending && approveM.variables === p.id}
                         onClick={() => approveM.mutate(p.id)}
                         data-testid={`hr-ctv-payout-approve-${p.id}`}
                       >
@@ -747,7 +772,7 @@ export function HrContractorPayoutsPanel({
                         variant="outline"
                         size="sm"
                         className={PHONE_TARGET}
-                        loading={voidM.isPending}
+                        loading={voidM.isPending && voidM.variables === p.id}
                         onClick={() => voidM.mutate(p.id)}
                         data-testid={`hr-ctv-payout-void-${p.id}`}
                       >
@@ -771,7 +796,7 @@ export function HrContractorPayoutsPanel({
                         type="button"
                         size="sm"
                         className={PHONE_TARGET}
-                        loading={markPaidM.isPending}
+                        loading={markPaidM.isPending && markPaidM.variables?.id === p.id}
                         onClick={() => markPaidM.mutate(p)}
                         data-testid={`hr-ctv-payout-mark-paid-${p.id}`}
                       >
@@ -782,7 +807,7 @@ export function HrContractorPayoutsPanel({
                         variant="outline"
                         size="sm"
                         className={PHONE_TARGET}
-                        loading={voidM.isPending}
+                        loading={voidM.isPending && voidM.variables === p.id}
                         onClick={() => voidM.mutate(p.id)}
                         data-testid={`hr-ctv-payout-void-${p.id}`}
                       >
