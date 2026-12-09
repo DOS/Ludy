@@ -2029,7 +2029,7 @@ export function HouseholdPage({ initialEntityId }: { initialEntityId?: string | 
               />
               <StatCard
                 label={t('booksTitle')}
-                value={t('stats.booksCount', { count: bookCount })}
+                value={t('stats.booksCount', { count: String(bookCount) })}
               />
             </StatStrip>
           )}
