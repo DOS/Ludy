@@ -18,6 +18,7 @@ import {
   buildDeterministicSignInviteDraft,
   buildDeterministicSignFolderSuggest,
   buildDeterministicRenewalBrief,
+  buildDeterministicTemplateFormFields,
   deterministicPrefillTemplateVariables,
   evaluateDeterministicBulkList,
   withAiScope,
@@ -97,6 +98,8 @@ import {
   type SignQuoteTableTotals,
   type SignTemplatePrefillInput,
   type SignTemplatePrefillResult,
+  type SignTemplateSuggestFieldsInput,
+  type SignTemplateSuggestFieldsResult,
   type SignVaultAskInput,
   type SignVaultAskResult,
   type SignVaultPortfolioSummaryResult,
@@ -139,6 +142,7 @@ import {
   type SignPacketConsistencySource,
   type SignPlaybookSource,
   type SignPostSealSource,
+  type SignTemplateAiSource,
 } from '@ludy/mod-sign';
 import type { DraftBudget } from './ai-draft-limit.ts';
 import { guardAiMeter, memberMeter, systemMeter, type MeterOptions } from './ai-meter.ts';
@@ -167,6 +171,7 @@ export type SignAiReaderPort = Pick<SignAiReader, 'proposeFields' | 'summarizeRi
       | 'checkIntake'
       | 'suggestFolder'
       | 'summarizeRenewalBrief'
+      | 'suggestTemplateFormFields'
     >
   >;
 
@@ -3862,6 +3867,106 @@ export async function getSignRenewalBrief(params: {
       throw error;
     }
     console.error('[sign-ai] renewal brief failed', error instanceof Error ? error.name : typeof error);
+    return buildResult('failed');
+  } finally {
+    ticket.release();
+  }
+}
+
+export async function suggestSignTemplateFields(params: {
+  ai: SignAi;
+  runtime: Pick<Runtime, 'query'>;
+  orgId: string;
+  actor: Actor;
+  input: SignTemplateSuggestFieldsInput;
+  meter: AiMeter | 'runtime';
+  meterOptions?: MeterOptions;
+}): Promise<SignTemplateSuggestFieldsResult> {
+  const { ai, runtime, orgId, actor, input } = params;
+  if (actor.type !== 'user') {
+    throw new DomainError('FORBIDDEN', 403, 'Workspace user context required');
+  }
+
+  const language = input.language ?? 'vi';
+  const source = await runtime.query<SignTemplateAiSource>(
+    'sign.template.ai_source',
+    { templateId: input.templateId },
+    { actor, orgId },
+  );
+
+  const fallbackFields = buildDeterministicTemplateFormFields(source.pageCount, language);
+  const buildResult = (
+    aiStatus: SignTemplateSuggestFieldsResult['ai'],
+    fields = fallbackFields,
+    proposedByAi = false,
+  ): SignTemplateSuggestFieldsResult => ({
+    ai: aiStatus,
+    source: proposedByAi ? 'ai' : 'deterministic',
+    tainted: true,
+    proposedByAi,
+    fields,
+    language,
+  });
+
+  if (!ai.reader?.suggestTemplateFormFields || source.aiStopped) {
+    return buildResult('off');
+  }
+
+  const ticket = ai.budget.take(orgId, actorRateKey(actor));
+  if (!ticket.allowed) {
+    return buildResult('busy');
+  }
+
+  const isAiStopped = async (): Promise<boolean> => {
+    const latest = await runtime.query<SignTemplateAiSource>(
+      'sign.template.ai_source',
+      { templateId: input.templateId },
+      { actor, orgId },
+    );
+    return latest.aiStopped;
+  };
+
+  const baseMeter =
+    params.meter === 'runtime'
+      ? memberMeter(runtime as Runtime, actor, params.meterOptions ?? {})
+      : params.meter;
+  const guardedMeter = guardAiMeter(baseMeter, {
+    isStopped: isAiStopped,
+    stoppedError: () => new SignAiStoppedError(),
+  });
+
+  try {
+    const runSuggest = ai.reader.suggestTemplateFormFields.bind(ai.reader);
+    const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () =>
+      runSuggest({
+        templateTitle: source.title,
+        pageCount: source.pageCount,
+        pages: input.pages ?? [],
+        language,
+      }),
+    );
+
+    if (await isAiStopped()) {
+      return buildResult('off');
+    }
+    if (aiRes.kind === 'none' || aiRes.fields.length === 0) {
+      return buildResult('failed');
+    }
+    return buildResult('used', aiRes.fields, true);
+  } catch (error: unknown) {
+    if (error instanceof SignAiStoppedError) {
+      return buildResult('off');
+    }
+    if (error instanceof AiBudgetExhaustedError) {
+      return buildResult('budget');
+    }
+    if (error instanceof AiMeterMissingError) {
+      throw error;
+    }
+    if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
+      throw error;
+    }
+    console.error('[sign-ai] template field suggest failed', error instanceof Error ? error.name : typeof error);
     return buildResult('failed');
   } finally {
     ticket.release();

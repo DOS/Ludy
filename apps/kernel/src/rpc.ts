@@ -300,6 +300,7 @@ import {
   checkSignIntake,
   suggestSignEnvelopeFolder,
   getSignRenewalBrief,
+  suggestSignTemplateFields,
   draftSignInviteMessage,
   evaluateEnvelopePlaybook,
   generateSignApprovalBrief,
@@ -9898,6 +9899,19 @@ export function createRpcHandler(
         ),
         direct_link_set: os.sign.template.direct_link_set.handler(signNoIdempotencyCommand('sign.template.direct_link_set')),
         direct_link_rotate: os.sign.template.direct_link_rotate.handler(signNoIdempotencyCommand('sign.template.direct_link_rotate')),
+        suggest_fields: os.sign.template.suggest_fields.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            suggestSignTemplateFields({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
         document: {
           add: os.sign.template.document.add.handler(signCommand('sign.template.document.add')),
           remove: os.sign.template.document.remove.handler(signCommand('sign.template.document.remove')),

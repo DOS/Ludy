@@ -223,6 +223,7 @@ export interface SignPublicField {
   required: boolean;
   fontSizePt: number | null;
   valueText?: string | null;
+  valueChecked?: boolean | null;
   options?: string[] | SignPricingTableConfig | null;
   condition?: SignFieldCondition | null;
   formula?: SignFieldFormula | null;
@@ -554,12 +555,37 @@ export const zSignDirectOtpVerifyInput = z.strictObject({
   code: z.string().trim().regex(SIGN_OTP_CODE_PATTERN, 'OTP code must be 6 digits'),
 });
 
+const zSignDirectFormFieldType = z.enum(['text', 'date', 'number', 'checkbox', 'dropdown', 'radio']);
+
+export const zSignDirectFormField = z.strictObject({
+  id: zId,
+  fieldKey: z.string().nullable(),
+  fieldType: zSignDirectFormFieldType,
+  label: z.string().nullable(),
+  required: z.boolean(),
+  options: z.array(z.string()).nullable().optional(),
+});
+
+export type SignDirectFormField = z.infer<typeof zSignDirectFormField>;
+
+const zSignDirectFieldValue = z.strictObject({
+  valueText: z.string().max(SIGN_FIELD_TEXT_MAX).nullable().optional(),
+  valueChecked: z.boolean().nullable().optional(),
+});
+
+const zSignDirectFieldValues = z
+  .record(zId, zSignDirectFieldValue)
+  .refine((v) => Object.keys(v).length <= 100, 'At most 100 form field values are allowed');
+
+export type SignDirectFieldValues = z.infer<typeof zSignDirectFieldValues>;
+
 export const zSignDirectStartInput = z.strictObject({
   token: zSignToken,
   name: z.string().trim().min(1).max(200),
   email: zDirectEmail.nullable().optional(),
   otpSessionToken: zSignToken.optional(),
   mergeValues: zSignDocxMergeValues.optional(),
+  fieldValues: zSignDirectFieldValues.optional(),
 });
 
 export type SignDirectView =
@@ -590,6 +616,7 @@ export type SignDirectView =
       pageDimensions: SignPageDimension[];
       fieldCount: number;
       mergeVariables?: string[];
+      formFields?: SignDirectFormField[];
       hasCountersigner?: boolean;
       countersignerRoleLabel?: string | null;
       sharedSummary?: SignSharedSummary | null;
@@ -4982,3 +5009,41 @@ export const zSignClauseSnippetSeedDefaultsResult = z.strictObject({
   canManage: z.boolean(),
 });
 export type SignClauseSnippetSeedDefaultsResult = z.infer<typeof zSignClauseSnippetSeedDefaultsResult>;
+
+// Vy form-field suggestion for an uploaded PDF template (Slice 21, #7736).
+const zSignTemplateFormAiFieldType = z.enum(['signature', 'initials', 'stamp', 'date', 'text', 'number', 'checkbox']);
+
+export const zSignTemplateSuggestedField = z.strictObject({
+  fieldKey: z.string().min(1).max(64),
+  fieldType: zSignTemplateFormAiFieldType,
+  pageNumber: z.number().int().min(1).max(SIGN_MAX_PAGES),
+  xNorm: z.number().min(0).max(1),
+  yNorm: z.number().min(0).max(1),
+  wNorm: z.number().min(0.01).max(1),
+  hNorm: z.number().min(0.01).max(1),
+  label: z.string().min(1).max(120),
+  required: z.boolean(),
+  confidence: z.number().min(0).max(1).nullable(),
+  proposedByAi: z.boolean(),
+});
+export type SignTemplateSuggestedField = z.infer<typeof zSignTemplateSuggestedField>;
+
+export const zSignTemplateSuggestFieldsInput = z.strictObject({
+  templateId: zId,
+  pages: z
+    .array(z.strictObject({ page: z.number().int().min(1).max(SIGN_MAX_PAGES), text: z.string().max(250_000) }))
+    .max(SIGN_MAX_PAGES)
+    .optional(),
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type SignTemplateSuggestFieldsInput = z.infer<typeof zSignTemplateSuggestFieldsInput>;
+
+export const zSignTemplateSuggestFieldsResult = z.strictObject({
+  ai: zSignAiOutcomeState,
+  source: z.enum(['ai', 'deterministic']),
+  tainted: z.literal(true),
+  proposedByAi: z.boolean(),
+  fields: z.array(zSignTemplateSuggestedField),
+  language: z.enum(['vi', 'en']),
+});
+export type SignTemplateSuggestFieldsResult = z.infer<typeof zSignTemplateSuggestFieldsResult>;

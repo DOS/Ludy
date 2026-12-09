@@ -1227,6 +1227,37 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      templateFormSuggest: async () => ({
+        output: {
+          fields: [
+            {
+              fieldKey: 'full_name',
+              fieldType: 'text',
+              pageNumber: 1,
+              xNorm: 0.08,
+              yNorm: 0.22,
+              wNorm: 0.4,
+              hNorm: 0.045,
+              label: 'Ho va ten',
+              required: true,
+              confidence: 0.92,
+            },
+            {
+              fieldKey: 'signature',
+              fieldType: 'signature',
+              pageNumber: 2,
+              xNorm: 0.56,
+              yNorm: 0.74,
+              wNorm: 0.32,
+              hNorm: 0.11,
+              label: 'Chu ky khach hang',
+              required: true,
+              confidence: 0.96,
+            },
+          ],
+        },
+        usage: zeroUsage,
+      }),
     }),
     signAcceptance: new SignAcceptanceReader(STUB_CONFIG, async () => ({
       output: { bullets: [{ text: 'Ban giao ma nguon trang chu cho Du an Website.', taskIds: ['task-1'] }] },
