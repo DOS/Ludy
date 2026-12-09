@@ -14,6 +14,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { SignCeremonyDepositCard } from '../components/sign/sign-ceremony-deposit-card.tsx';
+import { CeremonyPricingTableField } from '../components/sign/ceremony-pricing-table-field.tsx';
 import { CounterpartySummaryBanner } from '../components/sign/shared-summary-card.tsx';
 import {
   CeremonyCommentsDrawer,
@@ -41,7 +42,12 @@ import {
   type SignPublicBranding,
   saveCeremonyMemberSignature,
 } from '../lib/sign-api.ts';
-import { SIGN_ATTACHMENT_MAX_BYTES, isChoiceFieldType, type SignSignerRole } from '../lib/sign-fields.ts';
+import {
+  SIGN_ATTACHMENT_MAX_BYTES,
+  isChoiceFieldType,
+  parsePricingTableConfigOption,
+  type SignSignerRole,
+} from '../lib/sign-fields.ts';
 import { prepareSignCaptureFile } from '../lib/sign-image-capture.ts';
 import {
   SIGN_DECLINE_REASON_MAX,
@@ -455,6 +461,12 @@ export function isFieldFilled(
     if (logicEval?.formulaErrors[field.id]) return false;
     return logicEval?.computedFormulas[field.id] !== undefined || Boolean(field.valueText);
   }
+  if (field.fieldType === 'pricing_table') {
+    if (logicEval?.pricingTableErrors[field.id]) return false;
+    if (logicEval?.computedPricingTables[field.id]) return true;
+    const raw = answer?.valueText?.trim() ?? '';
+    return raw.startsWith('{') && raw.includes('packageId');
+  }
   if (field.fieldType === 'number') {
     const trimmed = answer?.valueText?.trim() ?? '';
     return trimmed.length > 0 && SIGN_NUMERIC_VALUE_PATTERN.test(trimmed);
@@ -470,7 +482,8 @@ export function isFieldFilled(
   }
   if (isChoiceFieldType(field.fieldType)) {
     const selected = answer?.valueText?.trim() ?? '';
-    return Boolean(selected && (field.options ?? []).includes(selected));
+    const choiceOptions = Array.isArray(field.options) ? field.options : [];
+    return Boolean(selected && choiceOptions.includes(selected));
   }
   return Boolean(answer?.valueText?.trim());
 }
@@ -2417,6 +2430,11 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                         currency: field.formula.currency ?? 'VND',
                       })
                     : null;
+                const pricingComputed =
+                  field.fieldType === 'pricing_table' ? logicEval.computedPricingTables[field.id] : undefined;
+                const pricingOverlayLabel = pricingComputed
+                  ? `${pricingComputed.packageName} · ${formatSignNumericValue(pricingComputed.grandTotal, { decimals: 0, currency: 'VND' })}`
+                  : null;
                 const isSig =
                   field.fieldType === 'signature' || field.fieldType === 'initials' || field.fieldType === 'stamp';
                 const isActive = resolvedActiveFieldId === field.id;
@@ -2467,7 +2485,9 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                           ? answer?.attachment?.filename ||
                             field.attachment?.filename ||
                             (field.label || tField('types.attachment'))
-                          : answer?.valueText ||
+                          : field.fieldType === 'pricing_table'
+                            ? (pricingOverlayLabel ?? (field.label || tField('types.pricing_table')))
+                            : answer?.valueText ||
                             (field.fieldType === 'checkbox'
                               ? answer?.valueChecked
                                 ? t('filledMark')
@@ -2689,7 +2709,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                         data-testid={`ceremony-dropdown-${field.id}`}
                       >
                         <NativeSelectOption value="">{t('dropdownPlaceholder')}</NativeSelectOption>
-                        {(field.options ?? []).map((opt) => (
+                        {(Array.isArray(field.options) ? field.options : []).map((opt) => (
                           <NativeSelectOption key={opt} value={opt}>
                             {opt}
                           </NativeSelectOption>
@@ -2707,7 +2727,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                         {fieldLabel}
                       </legend>
                       <div className="space-y-1.5">
-                        {(field.options ?? []).map((opt, idx) => {
+                        {(Array.isArray(field.options) ? field.options : []).map((opt, idx) => {
                           const radioId =
                             idx === 0 ? `ceremony-field-input-${field.id}` : `ceremony-field-radio-${field.id}-${idx}`;
                           const checked = answer?.valueText === opt;
@@ -2849,6 +2869,34 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                         );
                       })()}
                     </div>
+                  ) : field.fieldType === 'pricing_table' ? (
+                    (() => {
+                      const pricingConfig = parsePricingTableConfigOption(
+                        field.options as string[] | Parameters<typeof parsePricingTableConfigOption>[0],
+                      );
+                      if (!pricingConfig) {
+                        return <p className="text-xs text-muted-foreground">{fieldLabel}</p>;
+                      }
+                      const matchedDepositPercent =
+                        viewState.depositPreview?.amountMode === 'formula' &&
+                        field.fieldKey &&
+                        viewState.depositPreview.formulaFieldKey === field.fieldKey
+                          ? viewState.depositPreview.depositPercent
+                          : null;
+                      return (
+                        <CeremonyPricingTableField
+                          fieldId={field.id}
+                          label={fieldLabel}
+                          config={pricingConfig}
+                          valueText={answer?.valueText}
+                          depositPercent={matchedDepositPercent}
+                          onFocus={() => setResolvedActiveFieldId(field.id)}
+                          onChangeValueText={(nextJson) =>
+                            props.onUpdateAnswer(field.id, (prev) => ({ ...prev, valueText: nextJson }))
+                          }
+                        />
+                      );
+                    })()
                   ) : field.fieldType === 'formula' ? (
                     <div
                       id={`ceremony-field-input-${field.id}`}

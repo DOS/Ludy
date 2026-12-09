@@ -448,7 +448,7 @@ describe('sign sealing payloads and certificate artifacts', () => {
     expect(parseFieldOptions('["Chuyển khoản","Tiền mặt"]')).toEqual(['Chuyển khoản', 'Tiền mặt']);
     expect(() => serializeFieldOptionsForType('dropdown', [])).toThrow(/1/);
     expect(() => serializeFieldOptionsForType('radio', ['A', 'A'])).toThrow(/unique/i);
-    expect(() => serializeFieldOptionsForType('text', ['A'])).toThrow(/dropdown and radio/);
+    expect(() => serializeFieldOptionsForType('text', ['A'])).toThrow(/dropdown, radio, and pricing_table/);
 
     const attSha = 'c'.repeat(64);
     const fields: SignFieldForSeal[] = [

@@ -20,10 +20,13 @@ import {
   zSignFieldCondition,
   zSignFieldFormula,
   zSignFieldOptions,
+  zSignFieldOptionsValue,
+  zSignPricingTableConfig,
   zSignSharedSummary,
   type SignDetectedTag,
   type SignFieldCondition,
   type SignFieldFormula,
+  type SignFieldOptionsValue,
   type SignSharedKeyTerm,
   type SignSharedSummary,
 } from '@ludy/kernel-contract';
@@ -792,7 +795,7 @@ export function parseSharedSummary(raw: unknown, pageCount?: number | null): Sig
   return { summaryText, keyTerms };
 }
 
-export function parseFieldOptions(raw: unknown): string[] | null {
+export function parseFieldOptions(raw: unknown): SignFieldOptionsValue | null {
   let candidate: unknown = raw;
   if (candidate === null || candidate === undefined) return null;
   if (typeof candidate === 'string') {
@@ -802,18 +805,33 @@ export function parseFieldOptions(raw: unknown): string[] | null {
       return null;
     }
   }
-  const parsed = zSignFieldOptions.safeParse(candidate);
+  const parsed = zSignFieldOptionsValue.safeParse(candidate);
   return parsed.success ? parsed.data : null;
 }
 
 export function serializeFieldOptionsForType(
   fieldType: string,
-  options: readonly string[] | null | undefined,
+  options: SignFieldOptionsValue | readonly string[] | null | undefined,
 ): string | null {
   const isChoice = fieldType === 'dropdown' || fieldType === 'radio';
+  if (fieldType === 'pricing_table') {
+    const parsed = zSignPricingTableConfig.safeParse(options);
+    if (!parsed.success) {
+      throw new DomainError(
+        'SIGN_INVALID_FIELD',
+        422,
+        parsed.error.issues[0]?.message ?? 'Pricing table fields require a valid pricing table configuration',
+      );
+    }
+    return JSON.stringify(parsed.data);
+  }
   if (!isChoice) {
     if (options !== undefined && options !== null) {
-      throw new DomainError('SIGN_INVALID_FIELD', 422, 'Field options are only supported on dropdown and radio fields');
+      throw new DomainError(
+        'SIGN_INVALID_FIELD',
+        422,
+        'Field options are only supported on dropdown, radio, and pricing_table fields',
+      );
     }
     return null;
   }
