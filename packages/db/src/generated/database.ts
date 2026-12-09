@@ -4528,6 +4528,7 @@ export interface KernelConversationIdentityTable {
   org_id: ColumnType<string, string, NotGranted>;
   id: ColumnType<string, string | undefined, NotGranted>;
   provider: ColumnType<string, string, NotGranted>;
+  account_scope: ColumnType<string, string | undefined, NotGranted>;
   external_user_id: string;
   display_name: string | null;
   party_id: string | null;
