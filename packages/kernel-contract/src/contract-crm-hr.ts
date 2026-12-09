@@ -33,6 +33,20 @@ import {
   zHrActionFeedResult,
 } from './hr-today.ts';
 import {
+  zHrContractorCommitmentResult,
+  zHrContractorCommitmentRevoke,
+  zHrContractorCommitmentSave,
+  zHrContractorCreate,
+  zHrContractorDetail,
+  zHrContractorEnd,
+  zHrContractorEraseResult,
+  zHrContractorList,
+  zHrContractorRef,
+  zHrContractorSummary,
+  zHrContractorUpdate,
+  zHrContractorWriteResult,
+} from './hr-stage16.ts';
+import {
   zHrChatChannel,
   zHrChatChannelListResult,
   zHrChatChannelRemove,
@@ -1610,5 +1624,16 @@ export const hrContract = {
     test: oc.input(zHrChatTestInput).output(zHrChatTestResult),
     remindersPreview: oc.input(zHrChatRemindersTrigger).output(zHrChatRemindersResult),
     remindersRun: oc.input(zHrChatRemindersTrigger).output(zHrChatRemindersResult),
+  },
+  // Stage 16 (S16-1, #7406): CTV/freelancer/seasonal contractors, SubjectVault PII, 08/CK-TNCN commitments & PDPL erasure.
+  contractors: {
+    list: oc.input(zHrContractorList).output(z.array(zHrContractorSummary)),
+    detail: oc.input(zHrContractorRef).output(zHrContractorDetail),
+    create: oc.input(zHrContractorCreate).output(zHrContractorWriteResult),
+    update: oc.input(zHrContractorUpdate).output(zHrContractorWriteResult),
+    end: oc.input(zHrContractorEnd).output(zHrContractorWriteResult),
+    erase: oc.input(zHrContractorRef).output(zHrContractorEraseResult),
+    commitmentSave: oc.input(zHrContractorCommitmentSave).output(zHrContractorCommitmentResult),
+    commitmentRevoke: oc.input(zHrContractorCommitmentRevoke).output(zHrContractorCommitmentResult),
   },
 };

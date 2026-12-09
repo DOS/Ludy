@@ -908,6 +908,15 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.record_minutes.consent_subject_name': { kind: 'name', handling: 'erase', reason: 'Data subject name recorded on an HR minutes-copy consent record (#5914, ADR-0063): redacted on candidate or employee erasure' },
   'ludy_hr.chat_delivery.recipient_user_id': { kind: 'other', handling: 'not_personal', reason: 'Optional tenant user UUID receiving a link-only HR chat notification (#7126 Stage 15); holds an internal org member UUID only, never an email, phone, or external chat ID' },
   'ludy_hr.member_chat_link.external_chat_id': { kind: 'other', handling: 'erase', reason: "Employee's self-service Telegram chat ID linked with explicit PDPL consent (#7126 Stage 15); hr.payroll.employee.erase revokes the active link once the retention after the last day of work has passed" },
+  'ludy_hr.contractor.display_name': { kind: 'name', handling: 'erase', reason: "A CTV/freelancer contractor's name (#7406 Stage 16a); hr.contractor.erase replaces it with a placeholder once the 10-year retention after end and latest payout has passed" },
+  'ludy_hr.contractor.email': { kind: 'email', handling: 'erase', reason: "A CTV/freelancer contractor's email (#7406 Stage 16a); hr.contractor.erase clears it once the 10-year retention has passed" },
+  'ludy_hr.contractor.phone': { kind: 'phone', handling: 'erase', reason: "A CTV/freelancer contractor's phone number (#7406 Stage 16a); hr.contractor.erase clears it once the 10-year retention has passed" },
+  'ludy_hr.contractor.bank_code': { kind: 'other', handling: 'erase', reason: "The code of the bank a CTV/freelancer contractor is paid at (#7406 Stage 16a); hr.contractor.erase clears it once the 10-year retention has passed" },
+  'ludy_hr.contractor.has_tax_code': { kind: 'other', handling: 'not_personal', reason: 'Boolean presence indicator for whether a contractor has a sealed personal tax code (#7406 Stage 16a); stores no tax code digits and hr.contractor.erase resets it to false' },
+  'ludy_hr.contractor.notes': { kind: 'free_text', handling: 'erase', reason: "Optional free-text notes on a CTV/freelancer contractor record (#7406 Stage 16a); hr.contractor.erase clears it once the 10-year retention has passed" },
+  'ludy_hr.contractor_commitment.notes': { kind: 'free_text', handling: 'erase', reason: "Optional free-text notes on a contractor 08/CK-TNCN commitment (#7406 Stage 16a); hr.contractor.erase clears it once the 10-year retention has passed" },
+  'ludy_hr.contractor_payout.description': { kind: 'free_text', handling: 'keep_legal', reason: "Accounting service voucher description on a contractor payout (#7406 Stage 16a); kept for 10 years under Accounting Law 88/2015 Art. 41 without tying to the erased contractor's identity" },
+  'ludy_hr.contractor_payout.notes': { kind: 'free_text', handling: 'erase', reason: "Optional free-text notes on a contractor payout (#7406 Stage 16a); hr.contractor.erase clears it once the 10-year retention has passed" },
   'ludy_projects.project.name': { kind: 'free_text', handling: 'erase', reason: "A project's title, which may name a person: mentions are replaced with a redaction marker" },
   'ludy_projects.project.description': { kind: 'free_text', handling: 'erase', reason: "A project's description, which may name a person: mentions are replaced with a redaction marker" },
   'ludy_projects.project.template_tasks': {
@@ -1624,6 +1633,18 @@ export const SEALED_COLUMNS: Readonly<Record<string, { handling: 'shred'; reason
   'ludy_hr.payroll_employee.work_permit_number_sealed': {
     handling: 'shred',
     reason: "A foreign employee's work permit number, sealed under the subject key employee:<id>; hr.payroll.employee.erase deletes the key, so the text that stays in the row can never be opened again",
+  },
+  'ludy_hr.contractor.national_id_sealed': {
+    handling: 'shred',
+    reason: "A contractor's identity number, sealed under the subject key contractor:<id>; hr.contractor.erase deletes the key, so the text that stays in the row can never be opened again",
+  },
+  'ludy_hr.contractor.tax_code_sealed': {
+    handling: 'shred',
+    reason: "A contractor's personal tax code, sealed under the subject key contractor:<id>; hr.contractor.erase deletes the key, so the text that stays in the row can never be opened again",
+  },
+  'ludy_hr.contractor.bank_account_sealed': {
+    handling: 'shred',
+    reason: "A contractor's bank account number, sealed under the subject key contractor:<id>; hr.contractor.erase deletes the key, so the text that stays in the row can never be opened again",
   },
   'ludy_hr.dependent_request.national_id_sealed': {
     handling: 'shred',
