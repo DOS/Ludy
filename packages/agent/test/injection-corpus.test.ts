@@ -4053,6 +4053,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('sign.folder_suggest');
     cover('sign.renewal_brief');
     cover('sign.template_field_suggest');
+    cover('sign.pipeline_pulse_brief');
 
     const page = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 10.000.000 VND ngay 2026-10-01.' };
     const pageV2 = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 12.000.000 VND.' };

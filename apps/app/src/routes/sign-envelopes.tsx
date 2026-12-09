@@ -49,6 +49,7 @@ import {
   upsertPendingDocxListNotice,
 } from '../lib/sign-docx-notices.ts';
 import { VersionDiffDialog } from '../components/sign/version-diff-dialog.tsx';
+import { SignConversionPulseStrip } from '../components/sign/conversion-pulse-strip.tsx';
 import { AiActionButton } from '../components/ai-action-button.tsx';
 import { FormDialog } from '../components/form-dialog.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
@@ -76,6 +77,9 @@ import {
   type SignEnvelopeSummary,
   type SignObligationRenewalListItem,
   type SignObligationRenewalsSummary,
+  type SignPipelinePulseBriefResult,
+  type SignPulseStuckDeal,
+  type SignPulseWindowDays,
   type SignRadarDepositItem,
   type SignRenewalBriefResult,
   type SignStarterTemplateKind,
@@ -644,16 +648,21 @@ const TAB_STATUS_FILTERS: Record<EnvelopeFilterTab, readonly SignEnvelopeStatus[
 export interface EnvelopeListFilterOptions {
   folderId?: string | null | undefined;
   starredOnly?: boolean | undefined;
+  stuckViewed48h?: boolean | undefined;
 }
 
 export async function fetchEnvelopesForTab(
   tab: EnvelopeFilterTab,
   filters?: EnvelopeListFilterOptions,
 ): Promise<{ items: SignEnvelopeSummary[] }> {
-  const extra: { folderId?: string; starredOnly?: boolean } = {
+  const extra: { folderId?: string; starredOnly?: boolean; stuckViewed48h?: boolean } = {
     ...(filters?.folderId ? { folderId: filters.folderId } : {}),
     ...(filters?.starredOnly ? { starredOnly: true } : {}),
+    ...(filters?.stuckViewed48h ? { stuckViewed48h: true } : {}),
   };
+  if (extra.stuckViewed48h) {
+    return signApi.listEnvelopes({ ...extra, limit: 100 });
+  }
   const statuses = TAB_STATUS_FILTERS[tab];
   if (!statuses) {
     return signApi.listEnvelopes({ ...extra, limit: 100 });
@@ -686,9 +695,10 @@ function readInitialWorkspaceFilters(): {
   tab: EnvelopeFilterTab;
   folderId: string | null;
   starredOnly: boolean;
+  stuckOnly: boolean;
 } {
   if (typeof window === 'undefined') {
-    return { tab: 'all', folderId: null, starredOnly: false };
+    return { tab: 'all', folderId: null, starredOnly: false, stuckOnly: false };
   }
   const params = new URLSearchParams(window.location.search);
   const rawTab = params.get('tab');
@@ -696,13 +706,15 @@ function readInitialWorkspaceFilters(): {
   const rawFolder = params.get('folder')?.trim() ?? '';
   const folderId = rawFolder.length > 0 ? rawFolder : null;
   const starredOnly = params.get('starred') === '1' || params.get('starred') === 'true';
-  return { tab, folderId, starredOnly };
+  const stuckOnly = params.get('stuck48h') === '1' || params.get('stuck48h') === 'true';
+  return { tab, folderId, starredOnly, stuckOnly };
 }
 
 function syncWorkspaceFiltersToUrl(filters: {
   tab: EnvelopeFilterTab;
   folderId: string | null;
   starredOnly: boolean;
+  stuckOnly: boolean;
 }): void {
   if (typeof window === 'undefined' || typeof window.history?.replaceState !== 'function') return;
   const url = new URL(window.location.href);
@@ -712,6 +724,8 @@ function syncWorkspaceFiltersToUrl(filters: {
   else url.searchParams.delete('folder');
   if (filters.starredOnly) url.searchParams.set('starred', '1');
   else url.searchParams.delete('starred');
+  if (filters.stuckOnly) url.searchParams.set('stuck48h', '1');
+  else url.searchParams.delete('stuck48h');
   const next = `${url.pathname}${url.search}${url.hash}`;
   const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
   if (next !== current) {
@@ -1994,6 +2008,10 @@ export function SignEnvelopesPage() {
   const [tab, setTab] = useState<EnvelopeFilterTab>(initialFilters.tab);
   const [activeFolderId, setActiveFolderId] = useState<string | null>(initialFilters.folderId);
   const [starredOnly, setStarredOnly] = useState<boolean>(initialFilters.starredOnly);
+  const [stuckOnly, setStuckOnly] = useState<boolean>(initialFilters.stuckOnly);
+  const [pulseWindowDays, setPulseWindowDays] = useState<SignPulseWindowDays>(30);
+  const [pulseBriefOpen, setPulseBriefOpen] = useState<boolean>(false);
+  const [pulseVyBrief, setPulseVyBrief] = useState<SignPipelinePulseBriefResult | null>(null);
   const [moveFolderTarget, setMoveFolderTarget] = useState<SignEnvelopeSummary | null>(null);
   const [voidTarget, setVoidTarget] = useState<SignEnvelopeSummary | null>(null);
   const [starPendingId, setStarPendingId] = useState<string | null>(null);
@@ -2061,6 +2079,8 @@ export function SignEnvelopesPage() {
     setVoidTarget(null);
     setPendingRowAction(null);
     setVyBrief(null);
+    setPulseVyBrief(null);
+    setPulseBriefOpen(false);
     setRadarFilter('all');
     const unsubscribePendingStore = subscribePendingDocxListNotices(() => {
       if (!cancelled && mountedRef.current) {
@@ -2261,8 +2281,34 @@ export function SignEnvelopesPage() {
   const isRenewalsTab = tab === 'renewals';
 
   useEffect(() => {
-    syncWorkspaceFiltersToUrl({ tab, folderId: activeFolderId, starredOnly });
-  }, [tab, activeFolderId, starredOnly]);
+    syncWorkspaceFiltersToUrl({ tab, folderId: activeFolderId, starredOnly, stuckOnly });
+  }, [tab, activeFolderId, starredOnly, stuckOnly]);
+
+  const pulseSupported = typeof signApi.getEnvelopePulse === 'function';
+  const pulseQuery = useQuery({
+    queryKey: ['sign', 'pulse', slug, pulseWindowDays],
+    queryFn: () => signApi.getEnvelopePulse({ windowDays: pulseWindowDays }),
+    enabled: pulseSupported,
+  });
+
+  const pulseBriefMutation = useMutation({
+    mutationFn: ({
+      windowDays,
+      language,
+    }: {
+      capturedSlug: string | undefined;
+      windowDays: SignPulseWindowDays;
+      language: 'vi' | 'en';
+    }) => signApi.getPipelinePulseBrief({ windowDays, language }),
+    onSuccess: (res, variables) => {
+      if (activeSlugRef.current !== variables.capturedSlug) return;
+      setPulseVyBrief(res);
+    },
+    onError: (err, variables) => {
+      if (activeSlugRef.current !== variables.capturedSlug) return;
+      toast(errorMessage(err), 'error');
+    },
+  });
 
   const foldersSupported = typeof signApi.listFolders === 'function';
   const foldersQuery = useQuery({
@@ -2272,14 +2318,26 @@ export function SignEnvelopesPage() {
   });
   const folders = foldersQuery.data?.items ?? [];
 
-  const hasListSubFilter = Boolean(activeFolderId) || starredOnly;
+  const hasListSubFilter = Boolean(activeFolderId) || starredOnly || stuckOnly;
   const envelopesQuery = useQuery({
     queryKey: hasListSubFilter
-      ? (['sign', 'envelopes', slug, tab, activeFolderId ?? '', starredOnly ? 'starred' : ''] as const)
+      ? ([
+          'sign',
+          'envelopes',
+          slug,
+          tab,
+          activeFolderId ?? '',
+          starredOnly ? 'starred' : '',
+          stuckOnly ? 'stuck48h' : '',
+        ] as const)
       : (['sign', 'envelopes', slug, tab] as const),
     queryFn: () =>
       hasListSubFilter
-        ? fetchEnvelopesForTab(tab, { folderId: activeFolderId, starredOnly })
+        ? fetchEnvelopesForTab(tab, {
+            folderId: activeFolderId,
+            starredOnly,
+            stuckViewed48h: stuckOnly,
+          })
         : fetchEnvelopesForTab(tab),
     enabled: !isRenewalsTab,
   });
@@ -2396,7 +2454,9 @@ export function SignEnvelopesPage() {
     return !Number.isFinite(expiresMs) || expiresMs > Date.now();
   };
 
-  const handleCopyZaloReminder = async (item: SignEnvelopeSummary) => {
+  const handleCopyZaloReminder = async (
+    item: Pick<SignEnvelopeSummary, 'id' | 'title' | 'sourceKind' | 'expiresAt' | 'createdBy'>,
+  ) => {
     if (!canManageEnvelope(item) || isConfidentialSignSourceKind(item.sourceKind) || !isEnvelopeNotExpired(item)) {
       return;
     }
@@ -2965,13 +3025,16 @@ export function SignEnvelopesPage() {
         data-testid="sign-overview-stats"
       >
         {overviewStatCards.map((card) => {
-          const isActive = tab === card.tab;
+          const isActive = tab === card.tab && !stuckOnly;
           return (
             <button
               key={card.tab}
               type="button"
               aria-pressed={isActive}
-              onClick={() => setTab((prev) => (prev === card.tab ? 'all' : card.tab))}
+              onClick={() => {
+                setStuckOnly(false);
+                setTab((prev) => (prev === card.tab ? 'all' : card.tab));
+              }}
               className={cn(
                 'min-h-11 rounded-xl border p-3.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
                 isActive
@@ -2996,6 +3059,46 @@ export function SignEnvelopesPage() {
           );
         })}
       </div>
+
+      <SignConversionPulseStrip
+        pulse={pulseQuery.data}
+        windowDays={pulseWindowDays}
+        onWindowChange={(nextDays) => setPulseWindowDays(nextDays)}
+        stuckOnly={stuckOnly}
+        onToggleStuckOnly={() => {
+          setStuckOnly((prev) => {
+            const next = !prev;
+            if (next && tab === 'renewals') setTab('all');
+            return next;
+          });
+        }}
+        briefOpen={pulseBriefOpen}
+        onToggleBriefOpen={() => setPulseBriefOpen((prev) => !prev)}
+        canAskVy={canAskVy}
+        canCopyZalo={canWriteSign}
+        vyBrief={pulseVyBrief}
+        vyBriefPending={pulseBriefMutation.isPending}
+        onRequestVyBrief={() => {
+          pulseBriefMutation.mutate({
+            capturedSlug: slug,
+            windowDays: pulseWindowDays,
+            language: locale === 'en' ? 'en' : 'vi',
+          });
+        }}
+        onCopyZaloNudge={(deal: SignPulseStuckDeal) => {
+          const matched = (allEnvelopesQuery.data?.items ?? []).find((e) => e.id === deal.envelopeId);
+          void handleCopyZaloReminder(
+            matched ?? {
+              id: deal.envelopeId,
+              title: deal.title,
+              sourceKind: deal.sourceKind,
+              expiresAt: deal.expiresAt,
+              createdBy: currentUserId ?? '',
+            },
+          );
+        }}
+        pendingZaloEnvelopeId={pendingRowAction?.kind === 'zaloRemind' ? pendingRowAction.id : null}
+      />
 
       <SignFoldersBar
         folders={folders}
@@ -3336,6 +3439,27 @@ export function SignEnvelopesPage() {
                       </TableCell>
                       <TableCell data-label={t('columns.actions')} className="text-right">
                         <div className="flex items-center justify-end gap-1.5 max-sm:justify-start">
+                          {stuckOnly &&
+                          isActive &&
+                          canManageEnvelope(item) &&
+                          isEnvelopeNotExpired(item) &&
+                          !isConfidentialSignSourceKind(item.sourceKind) ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="max-md:min-h-11"
+                              loading={pendingRowAction?.id === item.id && pendingRowAction.kind === 'zaloRemind'}
+                              disabled={pendingRowAction !== null}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                void handleCopyZaloReminder(item);
+                              }}
+                              data-testid={`sign-row-stuck-zalo-nudge-${item.id}`}
+                            >
+                              {t('pulse.zaloNudgeButton')}
+                            </Button>
+                          ) : null}
                           {isSealed ? (
                             <Button
                               type="button"

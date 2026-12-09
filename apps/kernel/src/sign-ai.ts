@@ -17,6 +17,7 @@ import {
   buildDeterministicSignIntakeCheck,
   buildDeterministicSignInviteDraft,
   buildDeterministicSignFolderSuggest,
+  buildDeterministicPipelinePulseBrief,
   buildDeterministicRenewalBrief,
   buildDeterministicTemplateFormFields,
   deterministicPrefillTemplateVariables,
@@ -80,6 +81,8 @@ import {
   type SignIntakeCheckResult,
   type SignFolderSuggestInput,
   type SignFolderSuggestResult,
+  type SignPipelinePulseBriefInput,
+  type SignPipelinePulseBriefResult,
   type SignRenewalBriefInput,
   type SignRenewalBriefResult,
   type SignEnvelopePlaybookCheckRecord,
@@ -135,6 +138,7 @@ import {
   type SignInviteDraftSource,
   type SignIntakeCheckSource,
   type SignFolderSuggestSource,
+  type SignPipelinePulseBriefSource,
   type SignRenewalBriefSource,
   type SignKycSource,
   type SignLogicSuggestSource,
@@ -3967,6 +3971,117 @@ export async function suggestSignTemplateFields(params: {
       throw error;
     }
     console.error('[sign-ai] template field suggest failed', error instanceof Error ? error.name : typeof error);
+    return buildResult('failed');
+  } finally {
+    ticket.release();
+  }
+}
+
+export async function getSignPipelinePulseBrief(params: {
+  ai: SignAi;
+  runtime: Pick<Runtime, 'query'>;
+  orgId: string;
+  actor: Actor;
+  input: SignPipelinePulseBriefInput;
+  meter: 'runtime' | AiMeter;
+  meterOptions?: Parameters<typeof memberMeter>[2];
+}): Promise<SignPipelinePulseBriefResult> {
+  const { ai, runtime, orgId, actor, input } = params;
+  if (actor.type !== 'user') {
+    throw new DomainError('FORBIDDEN', 403, 'Workspace user context required');
+  }
+
+  const language = input.language ?? 'vi';
+  const windowDays = input.windowDays ?? 30;
+  const source = await runtime.query<SignPipelinePulseBriefSource>(
+    'sign.ai.pipeline_pulse_brief_source',
+    { windowDays },
+    { actor, orgId },
+  );
+
+  const request = {
+    windowDays: source.pulse.windowDays,
+    sentCount: source.pulse.sentCount,
+    completedCount: source.pulse.completedCount,
+    conversionRatePct: source.pulse.conversionRatePct,
+    medianTurnaroundHours: source.pulse.medianTurnaroundHours,
+    stuckViewed48hCount: source.pulse.stuckViewed48hCount,
+    topStuckDeals: source.pulse.topStuckDeals.map((d) => ({
+      title: d.title,
+      stuckSignerName: d.stuckSignerName,
+      hoursSinceViewed: d.hoursSinceViewed,
+      hasDealValue: d.dealValue !== null,
+    })),
+    language,
+  };
+  const fallbackLines = buildDeterministicPipelinePulseBrief(request);
+
+  const buildResult = (
+    aiStatus: SignPipelinePulseBriefResult['ai'],
+    lines: string[] = fallbackLines,
+    proposedByAi = false,
+  ): SignPipelinePulseBriefResult => ({
+    ai: aiStatus,
+    source: proposedByAi ? 'ai' : 'deterministic',
+    tainted: true,
+    proposedByAi,
+    lines,
+    language,
+    windowDays: source.pulse.windowDays,
+  });
+
+  if (!ai.reader?.summarizePipelinePulseBrief || source.aiStopped) {
+    return buildResult('off');
+  }
+
+  const ticket = ai.budget.take(orgId, actorRateKey(actor));
+  if (!ticket.allowed) {
+    return buildResult('busy');
+  }
+
+  const isAiStopped = async (): Promise<boolean> => {
+    const latest = await runtime.query<SignPipelinePulseBriefSource>(
+      'sign.ai.pipeline_pulse_brief_source',
+      { windowDays },
+      { actor, orgId },
+    );
+    return latest.aiStopped;
+  };
+
+  const baseMeter =
+    params.meter === 'runtime'
+      ? memberMeter(runtime as Runtime, actor, params.meterOptions ?? {})
+      : params.meter;
+  const guardedMeter = guardAiMeter(baseMeter, {
+    isStopped: isAiStopped,
+    stoppedError: () => new SignAiStoppedError(),
+  });
+
+  try {
+    const runBrief = ai.reader.summarizePipelinePulseBrief.bind(ai.reader);
+    const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () => runBrief(request));
+
+    if (await isAiStopped()) {
+      return buildResult('off');
+    }
+    if (aiRes.kind === 'none' || aiRes.lines.length === 0) {
+      return buildResult('failed');
+    }
+    return buildResult('used', aiRes.lines, true);
+  } catch (error: unknown) {
+    if (error instanceof SignAiStoppedError) {
+      return buildResult('off');
+    }
+    if (error instanceof AiBudgetExhaustedError) {
+      return buildResult('budget');
+    }
+    if (error instanceof AiMeterMissingError) {
+      throw error;
+    }
+    if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
+      throw error;
+    }
+    console.error('[sign-ai] pipeline pulse brief failed', error instanceof Error ? error.name : typeof error);
     return buildResult('failed');
   } finally {
     ticket.release();

@@ -441,3 +441,10 @@ export type {
   SignFolderSuggestSource,
   SignRenewalBriefSource,
 } from './queries.ts';
+export {
+  SIGN_STUCK_VIEWED_HOURS,
+  SIGN_STUCK_VIEWED_MS,
+  computeConversionRatePct,
+  computeTurnaroundMetrics,
+  type SignPipelinePulseBriefSource,
+} from './pulse.ts';
