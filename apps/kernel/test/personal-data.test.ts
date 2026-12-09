@@ -184,6 +184,9 @@ describe('personal-data registry: payroll people (#2530)', () => {
     expect(Object.keys(SEALED_COLUMNS).sort()).toEqual([
       'ludy_finance.supplier_bank_account.account_holder_sealed',
       'ludy_finance.supplier_bank_account.number_sealed',
+      'ludy_hr.contractor.bank_account_sealed',
+      'ludy_hr.contractor.national_id_sealed',
+      'ludy_hr.contractor.tax_code_sealed',
       'ludy_hr.dependent_request.national_id_sealed',
       'ludy_hr.dependent_request.tax_code_sealed',
       'ludy_hr.employee_profile_change_request.proposed_bank_account_sealed',

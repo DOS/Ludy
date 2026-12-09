@@ -744,6 +744,9 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.record_minutes': { from: 'ludy_hr.record_minutes', omit: [] },
   'hr.chat_channel': { from: 'ludy_hr.chat_channel', omit: [] },
   'hr.chat_delivery': { from: 'ludy_hr.chat_delivery', omit: [] },
+  'hr.contractor': { from: 'ludy_hr.contractor', omit: ['national_id_sealed', 'tax_code_sealed', 'bank_account_sealed'] },
+  'hr.contractor_commitment': { from: 'ludy_hr.contractor_commitment', omit: [] },
+  'hr.contractor_payout': { from: 'ludy_hr.contractor_payout', omit: [] },
   // The glossary the org keeps for Vy's spelling (#4043): plain text an owner or admin wrote (no personal data by its rules). Its owner_admin policy shows the system actor nothing, so the snapshot would
   // export an empty table: the owner's own session reads it here.
   'meetings.glossary_term': { from: 'ludy_meetings.glossary_term', omit: [] },

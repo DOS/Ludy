@@ -3125,6 +3125,16 @@ export function createRpcHandler(
         remindersPreview: os.hr.chat.remindersPreview.handler(hrQuery('hr.chat.reminders_preview')),
         remindersRun: os.hr.chat.remindersRun.handler(hrCommand('hr.chat.reminders_run')),
       },
+      contractors: {
+        list: os.hr.contractors.list.handler(hrQuery('hr.contractor.list')),
+        detail: os.hr.contractors.detail.handler(hrQuery('hr.contractor.detail')),
+        create: os.hr.contractors.create.handler(hrCommand('hr.contractor.create')),
+        update: os.hr.contractors.update.handler(hrCommand('hr.contractor.update')),
+        end: os.hr.contractors.end.handler(hrCommand('hr.contractor.end')),
+        erase: os.hr.contractors.erase.handler(hrCommand('hr.contractor.erase')),
+        commitmentSave: os.hr.contractors.commitmentSave.handler(hrCommand('hr.contractor.commitment.save')),
+        commitmentRevoke: os.hr.contractors.commitmentRevoke.handler(hrCommand('hr.contractor.commitment.revoke')),
+      },
     },
     notes: {
       list: os.notes.list.handler(notesQuery('notes.note.list')),

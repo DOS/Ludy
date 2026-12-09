@@ -34,6 +34,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { BankSelect } from '../components/bank-select.tsx';
+import { HrContractorsWorkspace } from '../components/hr-contractors-workspace.tsx';
 import { HrExecutiveDashboard } from '../components/hr-executive-dashboard.tsx';
 import { HrDepartmentCostPanel } from '../components/hr-department-cost-panel.tsx';
 import { HrPayrollVietQrPanel } from '../components/hr-payroll-vietqr-panel.tsx';
@@ -52,6 +53,7 @@ import { DataTable, Empty, ErrorText, LoadError, Notice, PageHeader, TableSkelet
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { expenseReimbursementOf, splitBonusAndRetroPay } from '../lib/hr-payslip.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { cashAccountChoices } from '../lib/vouchers.ts';
 
 const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
@@ -1622,6 +1624,7 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
 export function HrPayrollContent() {
   const t = useTranslations('hrPayroll');
   const f = useFormat();
+  const [activeTab, setActiveTab] = useState<'payroll' | 'contractors'>('payroll');
   const list = useQuery({ ...orpc.hr.payroll.runs.list.queryOptions({ input: { limit: 24 } }), ...ONCE });
   const [open, setOpen] = useState<string | null>(null);
   const [month, setMonth] = useState(() => vietnamToday().slice(0, 7));
@@ -1640,57 +1643,97 @@ export function HrPayrollContent() {
   return (
     <>
       <PageHeader title={t('title')} subtitle={t('subtitle')} />
-      {open ? (
-        <Sheet key={open} runId={open} approvedRuns={approvedRuns} onBack={() => setOpen(null)} />
+      <div className="mb-6 flex flex-wrap gap-2 print:hidden" role="tablist" aria-label={t('tabs.label')}>
+        <Button
+          id="hr-payroll-tab-payroll"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'payroll'}
+          aria-controls="hr-payroll-tabpanel-payroll"
+          tabIndex={activeTab === 'payroll' ? 0 : -1}
+          variant={activeTab === 'payroll' ? 'default' : 'outline'}
+          size="sm"
+          className={PHONE_TARGET}
+          onClick={() => setActiveTab('payroll')}
+          data-testid="hr-payroll-tab-payroll"
+        >
+          {t('tabs.payroll')}
+        </Button>
+        <Button
+          id="hr-payroll-tab-contractors"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'contractors'}
+          aria-controls="hr-payroll-tabpanel-contractors"
+          tabIndex={activeTab === 'contractors' ? 0 : -1}
+          variant={activeTab === 'contractors' ? 'default' : 'outline'}
+          size="sm"
+          className={PHONE_TARGET}
+          onClick={() => setActiveTab('contractors')}
+          data-testid="hr-payroll-tab-contractors"
+        >
+          {t('tabs.contractors')}
+        </Button>
+      </div>
+      {activeTab === 'contractors' ? (
+        <div id="hr-payroll-tabpanel-contractors" role="tabpanel" aria-labelledby="hr-payroll-tab-contractors">
+          <HrContractorsWorkspace />
+        </div>
       ) : (
-        <>
-          <HrExecutiveDashboard />
-          <HrDepartmentCostPanel />
-          <HrRaiseSimulatorPanel />
-          <HrRecurringAllowancesPanel />
-          <Card className="mb-6 block p-4" aria-label={t('openTitle')}>
-            <div className="flex flex-wrap items-end gap-3">
-              <div className="space-y-1">
-                <Label htmlFor="hr-month">{t('month')}</Label>
-                <Input id="hr-month" type="month" value={month} onChange={(e) => setMonth(e.target.value)} />
-              </div>
-              <Button loading={create.isPending} disabled={!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)} onClick={() => create.mutate()} data-testid="hr-run-open">
-                {t('openMonth')}
-              </Button>
-            </div>
-            <p className="mt-2 text-xs text-subtle-foreground">{t('openHint')}</p>
-            {create.error && <ErrorText>{errorMessage(create.error)}</ErrorText>}
-          </Card>
-          {list.isSuccess && /^\d{4}-(0[1-9]|1[0-2])$/.test(month) && (
-            <PayrollDiffPanel {...(selectedMonthRunId !== undefined ? { runId: selectedMonthRunId } : { month })} />
-          )}
-          {list.isPending ? (
-            <TableSkeleton columns={5} />
-          ) : list.error ? (
-            <ErrorText>{errorMessage(list.error)}</ErrorText>
-          ) : rows.length === 0 ? (
-            <Empty title={t('empty')} hint={t('emptyHint')} />
+        <div id="hr-payroll-tabpanel-payroll" role="tabpanel" aria-labelledby="hr-payroll-tab-payroll">
+          {open ? (
+            <Sheet key={open} runId={open} approvedRuns={approvedRuns} onBack={() => setOpen(null)} />
           ) : (
-            <DataTable head={[t('month'), t('statusLabel'), t('people'), t('net'), '']} numeric={[2, 3]} stacked>
-              {rows.map((r) => (
-                <TableRow key={r.id} data-testid="hr-run-row">
-                  <TableCell>{r.month}</TableCell>
-                  <TableCell>
-                    <Badge variant={r.status === 'draft' ? 'secondary' : 'brand'}>{t(`status.${r.status}`)}</Badge>
-                  </TableCell>
-                  <TableCell data-label={t('people')} className={NUM}>{r.lines}</TableCell>
-                  <TableCell data-label={t('net')} className={NUM}>{f.money(r.totals.net, 'VND')}</TableCell>
-                  <TableCell className="text-right">
-                    <Button variant="ghost" size="sm" onClick={() => setOpen(r.id)} data-testid="hr-run-view">
-                      {t('open')}
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </DataTable>
+            <>
+              <HrExecutiveDashboard />
+              <HrDepartmentCostPanel />
+              <HrRaiseSimulatorPanel />
+              <HrRecurringAllowancesPanel />
+              <Card className="mb-6 block p-4" aria-label={t('openTitle')}>
+                <div className="flex flex-wrap items-end gap-3">
+                  <div className="space-y-1">
+                    <Label htmlFor="hr-month">{t('month')}</Label>
+                    <Input id="hr-month" type="month" value={month} onChange={(e) => setMonth(e.target.value)} />
+                  </div>
+                  <Button loading={create.isPending} disabled={!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)} onClick={() => create.mutate()} data-testid="hr-run-open">
+                    {t('openMonth')}
+                  </Button>
+                </div>
+                <p className="mt-2 text-xs text-subtle-foreground">{t('openHint')}</p>
+                {create.error && <ErrorText>{errorMessage(create.error)}</ErrorText>}
+              </Card>
+              {list.isSuccess && /^\d{4}-(0[1-9]|1[0-2])$/.test(month) && (
+                <PayrollDiffPanel {...(selectedMonthRunId !== undefined ? { runId: selectedMonthRunId } : { month })} />
+              )}
+              {list.isPending ? (
+                <TableSkeleton columns={5} />
+              ) : list.error ? (
+                <ErrorText>{errorMessage(list.error)}</ErrorText>
+              ) : rows.length === 0 ? (
+                <Empty title={t('empty')} hint={t('emptyHint')} />
+              ) : (
+                <DataTable head={[t('month'), t('statusLabel'), t('people'), t('net'), '']} numeric={[2, 3]} stacked>
+                  {rows.map((r) => (
+                    <TableRow key={r.id} data-testid="hr-run-row">
+                      <TableCell>{r.month}</TableCell>
+                      <TableCell>
+                        <Badge variant={r.status === 'draft' ? 'secondary' : 'brand'}>{t(`status.${r.status}`)}</Badge>
+                      </TableCell>
+                      <TableCell data-label={t('people')} className={NUM}>{r.lines}</TableCell>
+                      <TableCell data-label={t('net')} className={NUM}>{f.money(r.totals.net, 'VND')}</TableCell>
+                      <TableCell className="text-right">
+                        <Button variant="ghost" size="sm" onClick={() => setOpen(r.id)} data-testid="hr-run-view">
+                          {t('open')}
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </DataTable>
+              )}
+              <HrPolicyPublishPanel />
+            </>
           )}
-          <HrPolicyPublishPanel />
-        </>
+        </div>
       )}
     </>
   );

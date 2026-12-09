@@ -1944,6 +1944,44 @@ export type HrContractAddendumTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_CONTRACTOR_RESIDENCY_STATUSES = ['resident', 'non_resident'] as const;
+export type HrContractorResidencyStatus = (typeof HR_CONTRACTOR_RESIDENCY_STATUSES)[number];
+export const HR_CONTRACTOR_STATUSES = ['active', 'ended'] as const;
+export type HrContractorStatus = (typeof HR_CONTRACTOR_STATUSES)[number];
+export type HrContractorTable = Refine<
+  G.HrContractorTable,
+  {
+    residency_status: Generated<HrContractorResidencyStatus>;
+    status: Generated<HrContractorStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export const HR_CONTRACTOR_COMMITMENT_CODES = ['08/CK-TNCN'] as const;
+export type HrContractorCommitmentCode = (typeof HR_CONTRACTOR_COMMITMENT_CODES)[number];
+export const HR_CONTRACTOR_COMMITMENT_STATUSES = ['active', 'revoked'] as const;
+export type HrContractorCommitmentStatus = (typeof HR_CONTRACTOR_COMMITMENT_STATUSES)[number];
+export type HrContractorCommitmentTable = Refine<
+  G.HrContractorCommitmentTable,
+  {
+    commitment_code: Generated<HrContractorCommitmentCode>;
+    status: Generated<HrContractorCommitmentStatus>;
+  }
+>;
+export const HR_CONTRACTOR_PAYOUT_STATUSES = ['draft', 'approved', 'paid', 'void'] as const;
+export type HrContractorPayoutStatus = (typeof HR_CONTRACTOR_PAYOUT_STATUSES)[number];
+export const HR_CONTRACTOR_PAYMENT_METHODS = ['bank', 'cash'] as const;
+export type HrContractorPaymentMethod = (typeof HR_CONTRACTOR_PAYMENT_METHODS)[number];
+export type HrContractorPayoutTable = Refine<
+  G.HrContractorPayoutTable,
+  {
+    cost_function: Generated<(typeof HR_PAY_FUNCTIONS)[number]>;
+    status: Generated<HrContractorPayoutStatus>;
+    payment_method: Generated<HrContractorPaymentMethod>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export const HR_ASSET_STATUSES = ['assigned', 'returned', 'lost_waived'] as const;
 export type HrAssetStatus = (typeof HR_ASSET_STATUSES)[number];
 export type HrEmployeeAssetHandoverTable = Refine<
@@ -3142,6 +3180,9 @@ type Refined = Tables<{
   'ludy_hr.chat_delivery': HrChatDeliveryTable;
   'ludy_hr.comp_off_entry': HrCompOffEntryTable;
   'ludy_hr.contract_addendum': HrContractAddendumTable;
+  'ludy_hr.contractor': HrContractorTable;
+  'ludy_hr.contractor_commitment': HrContractorCommitmentTable;
+  'ludy_hr.contractor_payout': HrContractorPayoutTable;
   'ludy_hr.department': HrDepartmentTable;
   'ludy_hr.dependent_request': HrDependentRequestTable;
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
