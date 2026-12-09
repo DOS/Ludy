@@ -355,8 +355,9 @@ export const preboardingInviteList = defineQuery({
   access: MANAGERS,
   sensitive: true,
   auditDetail: (input) => ({
+    scope: 'hr.preboarding_invite',
     ...(input.status ? { status: input.status } : {}),
-    ...(input.candidateId ? { candidateId: input.candidateId } : {}),
+    candidate_filtered: input.candidateId ? 'true' : 'false',
   }),
   handler: async (ctx, input): Promise<HrPreboardingInviteSummary[]> => {
     let query = ctx.trx
@@ -450,7 +451,7 @@ export const preboardingInviteGet = defineQuery({
   sensitive: true,
   stepUp: true,
   target: targetOf,
-  auditDetail: (input) => ({ inviteId: input.inviteId }),
+  auditDetail: () => ({ scope: 'hr.preboarding_invite' }),
   handler: async (ctx, input): Promise<HrPreboardingInviteDetail> => {
     if (ctx.actor.type !== 'user' || !hasFreshMfa(ctx.actor)) {
       throw new DomainError(

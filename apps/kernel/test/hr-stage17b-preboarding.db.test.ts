@@ -482,13 +482,9 @@ suite('HR Stage 17B public pre-boarding portal (#7795)', () => {
 
     // HR app off -> opaque 404.
     const { postView, postSubmit } = makeHttp(o);
-    await withAdmin((c) =>
-      c.query(`UPDATE ludy_kernel.org_app SET enabled = false WHERE org_id = $1 AND app = 'hr'`, [o.orgId]),
-    );
+    await o.exec(o.owner, 'kernel.org.set_app', { module: 'hr', enabled: false });
     expect((await postView({ token: inviteA.token })).status).toBe(404);
-    await withAdmin((c) =>
-      c.query(`UPDATE ludy_kernel.org_app SET enabled = true WHERE org_id = $1 AND app = 'hr'`, [o.orgId]),
-    );
+    await o.exec(o.owner, 'kernel.org.set_app', { module: 'hr', enabled: true });
 
     // Revoke pending invite -> opaque 404.
     const revoked = await o.exec<HrPreboardingInviteActionResult>(o.admin, 'hr.preboarding.invite.revoke', {
