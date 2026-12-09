@@ -65,7 +65,7 @@ test('Slice 28 passcode gate blocks ceremony until correct PIN is entered (#7839
   await page.getByTestId('signer-passcode-toggle').click();
   await page.getByTestId('signer-passcode-input').fill('2580');
   await page.getByTestId('signer-passcode-hint-input').fill('4 so cuoi SDT');
-  await page.getByRole('button', { name: /Thêm người ký|Add signer/i }).click();
+  await page.getByRole('button', { name: /Thêm người nhận|Add recipient/i }).click();
 
   await expect(page.getByTestId('signer-list')).toContainText('Nguyen Van A', { timeout: 15_000 });
   await expect(page.getByTestId('signer-list')).toContainText(/Có mã PIN|PIN protected/i);

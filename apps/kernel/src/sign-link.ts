@@ -2390,6 +2390,13 @@ export async function runSignComment(
   if (parsed.data.body.includes('\u0000') || parsed.data.quoteExcerpt?.includes('\u0000')) {
     return { status: 'validation_error', message: 'NUL is not allowed' };
   }
+  if (resolved.passcodeRequired) {
+    throw new DomainError(
+      'PASSCODE_REQUIRED',
+      403,
+      'Passcode verification is required before commenting',
+    );
+  }
   if (!resolved.requireEmailOtp || !resolved.otpVerifiedAt) {
     throw new DomainError(
       'SIGN_OTP_REQUIRED',

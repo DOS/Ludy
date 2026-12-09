@@ -2351,6 +2351,7 @@ export const KERNEL_ERROR_CODES = [
   'SIGN_OTP_NOT_REQUIRED',
   'SIGN_OTP_RATE_LIMITED',
   'SIGN_OTP_REQUIRED',
+  'PASSCODE_REQUIRED',
   'SIGN_PDF_BUSY',
   'SIGN_QUERY_TOKEN_FORBIDDEN',
   // eSign Slice 2a reusable templates & direct links (#3526, #3551).

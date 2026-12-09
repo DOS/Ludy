@@ -28283,6 +28283,7 @@ export const en = {
       SIGN_OTP_NOT_REQUIRED: 'Email OTP verification is not required or has already been completed.',
       SIGN_OTP_RATE_LIMITED: 'Too many verification code requests; wait before trying again.',
       SIGN_OTP_REQUIRED: 'Email OTP verification is required before signing.',
+      PASSCODE_REQUIRED: 'Access PIN verification is required before viewing or signing this document.',
       SIGN_PDF_BUSY: 'Too many document downloads are running right now; try again in a few seconds.',
       SIGN_QUERY_TOKEN_FORBIDDEN: 'Signing tokens must not be sent in the URL query string.',
       SIGN_DIRECT_LINK_MAX_USES_EXCEEDED: 'Maximum uses cannot be lower than the number of completed uses.',

@@ -28287,6 +28287,7 @@ export const vi = {
       SIGN_OTP_NOT_REQUIRED: 'Không cần xác thực OTP qua email hoặc đã xác thực xong rồi',
       SIGN_OTP_RATE_LIMITED: 'Bạn yêu cầu mã OTP quá nhiều lần; hãy chờ một lát rồi thử lại',
       SIGN_OTP_REQUIRED: 'Cần xác thực mã OTP qua email trước khi ký',
+      PASSCODE_REQUIRED: 'Cần nhập mã PIN truy cập trước khi xem hoặc ký tài liệu',
       SIGN_PDF_BUSY: 'Máy chủ đang xử lý nhiều lượt tải tài liệu; hãy thử lại sau vài giây',
       SIGN_QUERY_TOKEN_FORBIDDEN: 'Không được truyền mã liên kết ký qua tham số trên thanh địa chỉ',
       SIGN_DIRECT_LINK_MAX_USES_EXCEEDED: 'Giới hạn số lượt sử dụng không thể nhỏ hơn số lượt đã dùng hiện tại',
