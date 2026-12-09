@@ -495,6 +495,7 @@ const UNIONS = unions({
   'ludy_hr.dependent_request.relationship': HR_DEPENDENT_RELATIONS,
   'ludy_hr.dependent_request.status': HR_DEPENDENT_REQUEST_STATUSES,
   'ludy_hr.interview_booking_link.status': HR_INTERVIEW_BOOKING_LINK_STATUSES,
+  'ludy_hr.preboarding_invite.status': HR_PREBOARDING_INVITE_STATUSES,
   'ludy_hr.interview_scorecard.recommendation': HR_SCORECARD_RECOMMENDATIONS,
   'ludy_hr.job_offer.contract_type': HR_CONTRACT_TYPES,
   'ludy_hr.job_offer.status': HR_JOB_OFFER_STATUSES,

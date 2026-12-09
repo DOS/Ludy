@@ -1588,6 +1588,8 @@ export type HrCandidateEmailDeliveryTable = Refine<
 >;
 export const HR_INTERVIEW_BOOKING_LINK_STATUSES = ['active', 'booked', 'cancelled', 'expired'] as const;
 export type HrInterviewBookingLinkStatus = (typeof HR_INTERVIEW_BOOKING_LINK_STATUSES)[number];
+export const HR_PREBOARDING_INVITE_STATUSES = ['pending', 'submitted', 'approved', 'rejected', 'revoked'] as const;
+export type HrPreboardingInviteStatus = (typeof HR_PREBOARDING_INVITE_STATUSES)[number];
 // Departments per legal entity (#3412): optional team structure with default pay_function.
 export type HrDepartmentTable = Refine<
   G.HrDepartmentTable,
@@ -1623,6 +1625,14 @@ export type HrInterviewBookingLinkTable = Refine<
   {
     legal_entity_id: LegalEntityColumn;
     status: Generated<HrInterviewBookingLinkStatus>;
+  },
+  'legal_entity_id'
+>;
+export type HrPreboardingInviteTable = Refine<
+  G.HrPreboardingInviteTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    status: Generated<HrPreboardingInviteStatus>;
   },
   'legal_entity_id'
 >;
@@ -3221,6 +3231,7 @@ type Refined = Tables<{
   'ludy_hr.payslip_receipt': HrPayslipReceiptTable;
   'ludy_hr.pit_finalization_item': HrPitFinalizationItemTable;
   'ludy_hr.policy_acknowledgement': HrPolicyAcknowledgementTable;
+  'ludy_hr.preboarding_invite': HrPreboardingInviteTable;
   'ludy_hr.probation_review': HrProbationReviewTable;
   'ludy_hr.pulse_survey': HrPulseSurveyTable;
   'ludy_hr.record_minutes': HrRecordMinutesTable;

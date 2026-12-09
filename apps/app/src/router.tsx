@@ -1,5 +1,5 @@
 import './zod-jitless.ts';
-import { CAREERS_PAGE_PREFIX, HR_INTERVIEW_BOOKING_PAGE_PATH, MINUTES_PAGE_PATH, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
+import { CAREERS_PAGE_PREFIX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MINUTES_PAGE_PATH, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
 import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, useSearch, type ErrorComponentProps } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
@@ -147,6 +147,7 @@ import { PublicRoadmapPage } from './routes/public-roadmap.tsx';
 import { PublicPortalHashPage, PublicPortalPage } from './routes/portal.$token.tsx';
 import { PublicCareersPage } from './routes/careers-public.tsx';
 import { InterviewBookingPublicPage } from './routes/interview-booking-public.tsx';
+import { PreboardingPublicPage } from './routes/preboarding-public.tsx';
 
 async function requireSession() {
   await enforceSessionGuard({
@@ -416,6 +417,14 @@ const publicInterviewBookingRoute = createRoute({
   path: HR_INTERVIEW_BOOKING_PAGE_PATH,
   beforeLoad: ({ matches }) => requireInstalledOutside(matches),
   component: InterviewBookingPublicPage,
+});
+
+// 1-time candidate pre-boarding portal page (#7795, Stage 17B): /-/preboard#<token>, no account and zero CAPTCHA.
+const publicPreboardingRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: HR_PREBOARDING_PAGE_PATH,
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: PreboardingPublicPage,
 });
 
 // Accept links are /-/invite#<token>. The token is moved from the address bar to storage before the sign-in
@@ -978,6 +987,7 @@ const routeTree = rootRoute.addChildren([
   publicPortalRoute,
   publicCareersRoute,
   publicInterviewBookingRoute,
+  publicPreboardingRoute,
   shareRoute,
   socialPlanPrintRoute,
   meetingMinutesRoute,

@@ -54,6 +54,7 @@ import {
   ReturningApplicantBadge,
   ReturningApplicantHistoryPanel,
 } from '../components/hr-recruiting-stage9d.tsx';
+import { HrPreboardingPanel } from '../components/hr-preboarding-panel.tsx';
 import { CandidateEmailPanel } from '../components/hr-recruiting-stage12c.tsx';
 import { CandidateScreenPanel } from '../components/hr-recruiting-stage14b.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
@@ -1820,6 +1821,7 @@ export function HrRecruitingContent() {
       )}
 
       {isManager && <FunnelAnalyticsSection {...(selectedOpeningId ? { selectedOpeningId } : {})} />}
+      {isManager && <HrPreboardingPanel candidates={candidates} />}
 
       {openings.some((o) => o.status === 'open' && o.publicEnabled) && (
         <PublicCareersLinkBar orgSlug={org.data?.slug} />

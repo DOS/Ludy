@@ -2467,6 +2467,14 @@ export function createRpcHandler(
         approve: os.hr.onboarding.approve.handler(hrCommand('hr.onboarding.approve')),
         reject: os.hr.onboarding.reject.handler(hrCommand('hr.onboarding.reject')),
       },
+      preboarding: {
+        list: os.hr.preboarding.list.handler(hrQuery('hr.preboarding.invite.list')),
+        create: os.hr.preboarding.create.handler(hrCommand('hr.preboarding.invite.create')),
+        get: os.hr.preboarding.get.handler(hrQuery('hr.preboarding.invite.get')),
+        revoke: os.hr.preboarding.revoke.handler(hrCommand('hr.preboarding.invite.revoke')),
+        approve: os.hr.preboarding.approve.handler(hrCommand('hr.preboarding.invite.approve')),
+        reject: os.hr.preboarding.reject.handler(hrCommand('hr.preboarding.invite.reject')),
+      },
       overtimeRequests: {
         list: os.hr.overtimeRequests.list.handler(hrQuery('hr.overtime.list')),
         approveL1: os.hr.overtimeRequests.approveL1.handler(hrCommand('hr.overtime.approve_l1')),

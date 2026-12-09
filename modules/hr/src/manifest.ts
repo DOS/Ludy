@@ -589,6 +589,23 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'reviewer_user_id', 'probation_end_on', 'period_start', 'period_end', 'completed_tasks_count', 'projects_available', 'decision', 'extended_until', 'decided_at', 'created_by', 'created_at', 'updated_at'],
         { completed_tasks_snapshot: 'pii', attendance_snapshot: 'pii', review_note: 'pii', ai_draft_note: 'pii' },
       ),
+      // Public pre-boarding capability invites (#7795 Stage 17B): SHA-256 token_hash only; SubjectVault sealed identity/tax/insurance/bank columns until approved to payroll_employee.
+      preboarding_invite: columns(
+        ['org_id', 'id', 'legal_entity_id', 'candidate_id', 'job_offer_id', 'employee_id', 'token_hash', 'status', 'expires_at', 'welcome_note', 'expected_start_date', 'pdpl_consent_at', 'pdpl_notice_version', 'submitted_at', 'reviewed_at', 'reviewed_by', 'created_by', 'created_at', 'updated_at'],
+        {
+          display_name: 'pii',
+          email: 'contact',
+          phone: 'contact',
+          address: 'contact',
+          birth_date: 'pii',
+          bank_code: 'payment',
+          national_id_sealed: 'national_id',
+          tax_code_sealed: 'national_id',
+          insurance_number_sealed: 'national_id',
+          bank_account_sealed: 'payment',
+          dependents_json: 'pii',
+        },
+      ),
       // Per-survey HMAC-SHA256 participation tokens preventing duplicate pulse submissions without linking respondents (#5425 Stage 8D): definer-only machinery, zero runtime grants.
       pulse_participation: columns(
         ['org_id', 'id', 'survey_id'],
@@ -756,6 +773,7 @@ export const hrManifest = defineModule({
     { type: 'hr.payslip_receipt', table: 'payslip_receipt', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.pit_finalization_item', table: 'pit_finalization_item', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.policy_acknowledgement', table: 'policy_acknowledgement', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.preboarding_invite', table: 'preboarding_invite', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.probation_review', table: 'probation_review', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.pulse_survey', table: 'pulse_survey', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.record_minutes', table: 'record_minutes', legalEntityScoped: true, audit: 'command' },

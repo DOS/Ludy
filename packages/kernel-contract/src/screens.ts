@@ -215,7 +215,7 @@ const HR_SCREENS = {
   // The declarations follow payroll (lean nav F6, #4796): the second tab of Bảng lương, found with Ctrl K as "Bảng kê khai báo"; the bank templates of the salary file are its third tab (#3225).
   routes: [{ path: 'hr/employees' }, { path: 'hr/attendance' }, { path: 'hr/recruiting' }, { path: 'hr/payroll' }, { path: 'hr/declarations', find: 'declarations' }, { path: 'hr/bank-templates', find: 'bankTemplates' }, { path: 'hr/my' }],
   // Opt-in public careers portal (#5383 Stage 7F) and 1-time candidate interview slot picker (#6012 Stage 9D): no account.
-  outside: [{ path: '/careers/$orgSlug', public: true }, { path: '/-/interview', public: true }],
+  outside: [{ path: '/careers/$orgSlug', public: true }, { path: '/-/interview', public: true }, { path: '/-/preboard', public: true }],
   nav: [
     { app: 'hr', group: 'people', path: 'hr/employees', label: 'employees' },
     { app: 'hr', group: 'people', path: 'hr/attendance', label: 'hrAttendance' },

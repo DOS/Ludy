@@ -1001,6 +1001,21 @@ export const employeeErase = defineCommand({
       'updated_at',
     ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'pit_finalization_item', ['authorization_status', 'certificate_03_ref', 'employee_note', 'hr_note', 'erased_at', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'preboarding_invite', [
+      'status',
+      'display_name',
+      'email',
+      'phone',
+      'address',
+      'birth_date',
+      'bank_code',
+      'national_id_sealed',
+      'tax_code_sealed',
+      'insurance_number_sealed',
+      'bank_account_sealed',
+      'dependents_json',
+      'updated_at',
+    ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'member_chat_link', ['revoked_at', 'updated_at']),
     // The person's key, deleted by ludy_kernel.subject_key_shred.
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'subject_key', ['ref']),
@@ -1704,6 +1719,26 @@ export const employeeErase = defineCommand({
         .where('revoked_at', 'is', null)
         .execute();
     }
+    await ctx.trx
+      .updateTable('ludy_hr.preboarding_invite')
+      .set({
+        status: sql<'pending' | 'submitted' | 'approved' | 'rejected' | 'revoked'>`CASE WHEN status = 'pending' THEN 'revoked' ELSE status END`,
+        display_name: null,
+        email: null,
+        phone: null,
+        address: null,
+        birth_date: null,
+        bank_code: null,
+        national_id_sealed: null,
+        tax_code_sealed: null,
+        insurance_number_sealed: null,
+        bank_account_sealed: null,
+        dependents_json: null,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .execute();
     const { rows } = await sql<{ n: number }>`SELECT ludy_kernel.subject_key_shred(ARRAY[${subjectOf(input.employeeId)}]::text[]) AS n`.execute(ctx.trx);
     const shreddedKeys = Number(rows[0]?.n ?? 0);
     ctx.audit({

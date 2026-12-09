@@ -97,6 +97,7 @@ describe('module screens against the router (#1652)', () => {
       '/-/minutes',
       '/-/portal',
       '/-/portal/$token',
+      '/-/preboard',
       '/-/quote',
       '/-/report',
       '/-/review',

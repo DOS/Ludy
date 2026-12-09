@@ -9,6 +9,7 @@ import {
   HR_ID_OCR_ALLOWED_MIMES,
   HR_ID_OCR_MAX_BYTES,
   type HrIdOcrAllowedMime,
+  type HrIdOcrAutofillInput,
   type HrIdOcrAutofillResult,
   type HrIdOcrProposalDraftContract,
 } from '@ludy/kernel-contract';
@@ -20,6 +21,7 @@ import { client, errorMessage } from '../lib/api.ts';
 export interface HrIdOcrAutofillProps {
   mode: 'self' | 'admin';
   disabled?: boolean;
+  onRunOcr?: (input: HrIdOcrAutofillInput) => Promise<HrIdOcrAutofillResult>;
   onApplyDraft: (draft: HrIdOcrProposalDraftContract) => void;
 }
 
@@ -46,7 +48,7 @@ function inferMimeType(file: File): HrIdOcrAllowedMime | null {
   return null;
 }
 
-export function HrIdOcrAutofill({ mode, disabled = false, onApplyDraft }: HrIdOcrAutofillProps) {
+export function HrIdOcrAutofill({ mode, disabled = false, onRunOcr, onApplyDraft }: HrIdOcrAutofillProps) {
   const t = useTranslations('hrEmployees.ocr');
   const inputId = useId();
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -67,6 +69,13 @@ export function HrIdOcrAutofill({ mode, disabled = false, onApplyDraft }: HrIdOc
       const fileBase64 = encodeBytesBase64(bytes);
       bytes.fill(0);
 
+      if (onRunOcr) {
+        return onRunOcr({
+          mimeType,
+          fileBase64,
+          fileName: file.name,
+        });
+      }
       if (mode === 'self') {
         return client.hr.self.onboarding.ocrAutofill({
           mimeType,

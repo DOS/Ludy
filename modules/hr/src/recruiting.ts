@@ -2347,6 +2347,22 @@ export const candidateErase = defineCommand({
     ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'interview_scorecard', ['notes', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'job_offer', ['notes', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'preboarding_invite', [
+      'status',
+      'display_name',
+      'email',
+      'phone',
+      'address',
+      'birth_date',
+      'bank_code',
+      'national_id_sealed',
+      'tax_code_sealed',
+      'insurance_number_sealed',
+      'bank_account_sealed',
+      'dependents_json',
+      'updated_at',
+    ]),
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'subject_key', ['ref']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'record_minutes', ['summary', 'decisions', 'action_items', 'consent_subject_name', 'erased_at', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<HrCandidateEraseInternalResult> => {
@@ -2425,6 +2441,32 @@ export const candidateErase = defineCommand({
       .where('candidate_id', '=', existing.id)
       .where('status', '=', 'active')
       .execute();
+    const erasedPreboards = await ctx.trx
+      .updateTable('ludy_hr.preboarding_invite')
+      .set({
+        status: sql<'pending' | 'submitted' | 'approved' | 'rejected' | 'revoked'>`CASE WHEN status = 'pending' THEN 'revoked' ELSE status END`,
+        display_name: null,
+        email: null,
+        phone: null,
+        address: null,
+        birth_date: null,
+        bank_code: null,
+        national_id_sealed: null,
+        tax_code_sealed: null,
+        insurance_number_sealed: null,
+        bank_account_sealed: null,
+        dependents_json: null,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('candidate_id', '=', existing.id)
+      .where('employee_id', 'is', null)
+      .returning('id')
+      .execute();
+    if (erasedPreboards.length > 0) {
+      const preboardRefs = erasedPreboards.map((r) => `employee:${r.id}`);
+      await sql`SELECT ludy_kernel.subject_key_shred(${preboardRefs}::text[]) AS n`.execute(ctx.trx);
+    }
     await ctx.trx
       .updateTable('ludy_hr.candidate_email_delivery')
       .set({
