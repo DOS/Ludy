@@ -128,6 +128,10 @@ export const SIGN_SIGNER_TABLE = columns(
     'created_at',
     'updated_at',
     'user_id',
+    'passcode_hint',
+    'passcode_verified_at',
+    'passcode_attempts',
+    'passcode_locked_until',
   ],
   {
     name: 'pii',
@@ -139,6 +143,7 @@ export const SIGN_SIGNER_TABLE = columns(
     signature_typed_text: 'pii',
     signer_user_agent: 'pii',
     signer_ip_hash: 'sensitive',
+    passcode_hash: 'sensitive',
   },
 );
 

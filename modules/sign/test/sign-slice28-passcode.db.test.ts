@@ -156,8 +156,8 @@ suite('eSign Slice 28 signer passcode / access PIN on PostgreSQL 17 (#7839)', ()
     ownerA = await upsertIdentity(appDb, { issuer: 's28', subject: 'owner-a', email: 'ownera-s28@example.com', name: 'Owner A' });
     ownerB = await upsertIdentity(appDb, { issuer: 's28', subject: 'owner-b', email: 'ownerb-s28@example.com', name: 'Owner B' });
 
-    const a = await createOrg(appDb, { name: 'Org A S28', slug: 'org-a-s28', ownerId: ownerA });
-    const b = await createOrg(appDb, { name: 'Org B S28', slug: 'org-b-s28', ownerId: ownerB });
+    const a = await createOrg(runtime, asUser(ownerA), 'Org A S28');
+    const b = await createOrg(runtime, asUser(ownerB), 'Org B S28');
     orgA = a.orgId;
     orgB = b.orgId;
 
