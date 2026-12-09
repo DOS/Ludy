@@ -11,6 +11,7 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { hashtagSuggestions, hashtagsOf, REPOST_HOURS_MAX, REPOST_PROVIDERS, AUTO_REPLY_LIKES_MAX, AUTO_REPLY_RULES, COMMENT_RULES, THREAD_PARTS_MAX, THREAD_RULES, threadPartsOf, COVER_RULES, GBP_CTAS, GBP_LANGUAGES, GBP_TOPICS, gbpOf, POLL_RULES, POST_TYPE_RULES, TOPIC_TAG_RULES, coverKind, coverOf, isProvider, pollDurationOf, pollFlagOf, pollOptionsOf, pollQuestionOf, postTypeOf, REMOVE_READY, sentLink, topicTagOf, utmOf, type Cover, type CoverKind, type Issue, YOUTUBE_CATEGORIES, YOUTUBE_DEFAULT_CATEGORY, YOUTUBE_TAGS_MAX, youtubeTagsLength, YOUTUBE_PLAYLISTS_MAX, youtubePlaylistIdFrom, youtubePlaylistsOf, SENT_TO_APP, TIKTOK_NO_POST_ID, tiktokModeOf, tiktokDisclosureOf, type TikTokDisclosure, TIKTOK_PRIVACY_LEVELS, tiktokCreatorOf, type TikTokInteraction, type TikTokPrivacyLevel, removeAtFit, removeAtOf, WORDPRESS_CATEGORIES_MAX, WORDPRESS_EXCERPT_MAX, WORDPRESS_STATUSES, WORDPRESS_TAGS_MAX, WORDPRESS_DRAFT, WORDPRESS_PENDING, TELEGRAM_PIN_SCOPE, telegramOptionsOf, localTime, REPLY_SETTINGS, replySettingOf, linkedinVisibilities, telegramButtonsOf, TELEGRAM_BUTTON_ROWS_MAX, TELEGRAM_BUTTONS_PER_ROW_MAX, TELEGRAM_BUTTON_TEXT_MAX, isButtonUrl, countText, type TelegramButton, IG_REEL_FEEDS, IG_TRIAL_GRADUATIONS, instagramReelOf, isInstagramReel, variantTexts, wordsForChannel, wordsForChannels, DISCORD_TAGS_MAX, DISCORD_THREAD_NAME_MAX, discordOptionsOf, discordThreadName, isDiscordId, BLUESKY_REPLY_RULES, blueskyQuotesOff, blueskyRepliesOf, type BlueskyReplyRule, DOCUMENT_PROVIDERS, DOCUMENT_TITLE_MAX, documentTitleOf, mediaKindOf, pinterestSectionOf, DUPLICATE_CONTENT, POSSIBLE_DUPLICATE, duplicateText, type DuplicateOf, prefillUtm, signatureText, withChannelSignature, withSignature, editRefusal } from '@ludy/mod-social/contract';
@@ -120,6 +121,31 @@ const canonical = (value: unknown): string =>
   JSON.stringify(value, (_key, v: unknown) => (v !== null && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0))) : v));
 const sameSettings = (a: Record<string, unknown> | null | undefined, b: Record<string, unknown> | null | undefined) => canonical(a ?? {}) === canonical(b ?? {});
 
+// Compact on-demand help popover for field hints (Audit Wave 1C, #7772): keeps inline prose scannable while preserving every rule and disclosure.
+function HintPopover({ text, className }: { text: string; className?: string }) {
+  const t = useTranslations('social');
+  return (
+    <Popover>
+      <PopoverTrigger
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label={t('hintTrigger')}
+            className={cn('size-6 rounded-full text-xs text-muted-foreground max-md:min-h-11 max-md:min-w-11', className)}
+          />
+        }
+      >
+        ?
+      </PopoverTrigger>
+      <PopoverContent align="start">
+        <p className="text-xs text-muted-foreground">{text}</p>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 // Instagram usernames typed as text (#796): separated by commas or spaces, an @ in front is dropped. The text is
 // kept as typed while the field has focus, so a comma can be typed.
 function PeopleField({ id, label, hint, names, onChange, disabled }: { id: string; label: string; hint: string; names: readonly string[]; onChange: (names: string[]) => void; disabled: boolean }) {
@@ -140,7 +166,7 @@ function PeopleField({ id, label, hint, names, onChange, disabled }: { id: strin
           onChange([...new Set(e.target.value.split(/[\s,]+/).map((n) => n.replace(/^@+/, '').toLowerCase()).filter(Boolean))]);
         }}
       />
-      <p className="text-xs text-subtle-foreground">{hint}</p>
+      <HintPopover text={hint} />
     </div>
   );
 }
@@ -173,7 +199,7 @@ function TagsField({ tags, onChange, disabled }: { tags: readonly string[]; onCh
           onChange([...new Set(e.target.value.split(',').map((tag) => tag.trim().replace(/\s+/g, ' ')).filter(Boolean))]);
         }}
       />
-      <p className="text-xs text-subtle-foreground">{t('ytTagsHint')}</p>
+      <HintPopover text={t('ytTagsHint')} />
     </div>
   );
 }
@@ -285,7 +311,7 @@ function PlaylistsField({ ids, onChange, disabled, connectionId }: { ids: readon
         </Button>
       </div>
       {wrong && <p className="text-xs text-destructive">{t('ytPlaylistNotRecognized')}</p>}
-      <p className="text-xs text-subtle-foreground">{t('ytPlaylistsHint')}</p>
+      <HintPopover text={t('ytPlaylistsHint')} />
     </div>
   );
 }
@@ -333,7 +359,7 @@ function YouTubeSettings({ connectionId, settings, onChange, disabled }: { conne
             </NativeSelectOption>
           ))}
         </NativeSelect>
-        <p className="text-xs text-subtle-foreground">{t('ytAudienceHint')}</p>
+        <HintPopover text={t('ytAudienceHint')} />
       </div>
       {/* Realistic altered or synthetic content (#1078), sent as status.containsSyntheticMedia; only on is stored. */}
       <div className="space-y-1">
@@ -341,7 +367,7 @@ function YouTubeSettings({ connectionId, settings, onChange, disabled }: { conne
           <Checkbox checked={settings.syntheticMedia === true} disabled={disabled} onCheckedChange={(on) => onChange(on === true ? { ...settings, syntheticMedia: true } : without('syntheticMedia'))} />
           {t('ytSynthetic')}
         </label>
-        <p className="text-xs text-subtle-foreground">{t('ytSyntheticHint')}</p>
+        <HintPopover text={t('ytSyntheticHint')} />
       </div>
       <div className="space-y-1.5">
         <Label htmlFor={`${id}-category`} className="text-xs">
@@ -487,7 +513,7 @@ function PinterestSettings({ connectionId, settings, onChange, disabled }: { con
         }}
       />
       {ready && !known && <p className="text-xs text-warning">{t('pinSectionGone')}</p>}
-      <p className="text-xs text-subtle-foreground">{t('pinSectionHint')}</p>
+      <HintPopover text={t('pinSectionHint')} />
     </div>
   );
 }
@@ -609,7 +635,7 @@ function WordPressSettings({ connectionId, settings, onChange, disabled }: { con
             </NativeSelectOption>
           ))}
         </NativeSelect>
-        {status !== 'publish' && <p className="text-xs text-subtle-foreground">{t('wpStatusHint')}</p>}
+        {status !== 'publish' && <HintPopover text={t('wpStatusHint')} />}
       </div>
       <NamesField label={t('wpCategories')} hint={t('wpCategoriesHint')} names={names('categories')} max={WORDPRESS_CATEGORIES_MAX} disabled={disabled} onChange={(v) => set('categories', v)} />
       {list.on && <TermPick label={t('wpCategoryPick')} terms={listedCategories} names={names('categories')} max={WORDPRESS_CATEGORIES_MAX} disabled={disabled} onChange={(v) => set('categories', v)} />}
@@ -637,7 +663,7 @@ function WordPressSettings({ connectionId, settings, onChange, disabled }: { con
           </span>
         </div>
         <Textarea id={`${id}-excerpt`} rows={3} value={excerpt} disabled={disabled} onChange={(e) => set('excerpt', e.target.value === '' ? null : e.target.value)} />
-        <p className="text-xs text-subtle-foreground">{t('wpExcerptHint')}</p>
+        <HintPopover text={t('wpExcerptHint')} />
       </div>
     </div>
   );
@@ -678,7 +704,7 @@ function DiscordSettings({ settings, onChange, disabled, threadNameDefault }: { 
           <Checkbox checked={current.forum} disabled={disabled} onCheckedChange={(on) => save({ forum: on === true, threadName: null, tags: [], threadId: null })} />
           {t('discordForum')}
         </label>
-        <p className="text-xs text-subtle-foreground">{t('discordForumHint')}</p>
+        <HintPopover text={t('discordForumHint')} />
       </div>
       {current.forum ? (
         <>
@@ -699,7 +725,7 @@ function DiscordSettings({ settings, onChange, disabled, threadNameDefault }: { 
               aria-invalid={nameUsed > DISCORD_THREAD_NAME_MAX}
               onChange={(e) => save({ ...current, threadName: e.target.value === '' ? null : e.target.value })}
             />
-            <p className="text-xs text-subtle-foreground">{t('discordThreadNameHint')}</p>
+            <HintPopover text={t('discordThreadNameHint')} />
           </div>
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-2">
@@ -723,7 +749,7 @@ function DiscordSettings({ settings, onChange, disabled, threadNameDefault }: { 
                 save({ ...current, tags: [...new Set(e.target.value.split(/[\s,]+/).filter(Boolean))] });
               }}
             />
-            <p className="text-xs text-subtle-foreground">{t('discordTagsHint', { max: DISCORD_TAGS_MAX })}</p>
+            <HintPopover text={t('discordTagsHint', { max: DISCORD_TAGS_MAX })} />
           </div>
         </>
       ) : (
@@ -739,7 +765,7 @@ function DiscordSettings({ settings, onChange, disabled, threadNameDefault }: { 
             placeholder={t('discordThreadIdPlaceholder')}
             onChange={(e) => save({ ...current, threadId: e.target.value.trim() === '' ? null : discordThreadIdFrom(e.target.value) })}
           />
-          <p className="text-xs text-subtle-foreground">{t('discordThreadIdHint')}</p>
+          <HintPopover text={t('discordThreadIdHint')} />
         </div>
       )}
     </div>
@@ -770,7 +796,7 @@ function ReelFeedField({ settings, onChange, disabled }: { settings: Record<stri
           </NativeSelectOption>
         ))}
       </NativeSelect>
-      <p className="text-xs text-subtle-foreground">{t(`igReelFeedHint.${feed}`)}</p>
+      <HintPopover text={t(`igReelFeedHint.${feed}`)} />
       {feed === 'trial' && (
         <>
           <Label htmlFor={`${id}-graduation`} className="text-xs">
@@ -818,7 +844,7 @@ function TikTokDisclosureField({ settings, photo, disabled, onChange }: { settin
           <Checkbox checked={current.commercial} disabled={disabled} onCheckedChange={(on) => save({ ...current, commercial: on === true })} />
           {t('ttDisclose')}
         </label>
-        <p className="text-xs text-subtle-foreground">{t('ttDiscloseHint')}</p>
+        <HintPopover text={t('ttDiscloseHint')} />
       </div>
       {current.commercial && (
         <div className="space-y-2 pl-6">
@@ -827,7 +853,7 @@ function TikTokDisclosureField({ settings, photo, disabled, onChange }: { settin
               <Checkbox checked={current.yourBrand} disabled={disabled} onCheckedChange={(on) => save({ ...current, yourBrand: on === true })} />
               {t('ttYourBrand')}
             </label>
-            <p className="pl-6 text-xs text-subtle-foreground">{t('ttYourBrandHint')}</p>
+            <HintPopover text={t('ttYourBrandHint')} className="ml-6" />
           </div>
           <div className="space-y-0.5">
             {/* Greyed out while the post is only me; branded content already on can still be turned off. */}
@@ -835,7 +861,7 @@ function TikTokDisclosureField({ settings, photo, disabled, onChange }: { settin
               <Checkbox checked={current.brandedContent} disabled={disabled || brandedBlocked} onCheckedChange={(on) => save({ ...current, brandedContent: on === true })} />
               {t('ttBrandedContent')}
             </label>
-            <p className="pl-6 text-xs text-subtle-foreground">{t('ttBrandedContentHint')}</p>
+            <HintPopover text={t('ttBrandedContentHint')} className="ml-6" />
             {brandedBlocked && <p className="pl-6 text-xs text-subtle-foreground">{t('ttBrandedPrivate')}</p>}
           </div>
           {label ? <p className="text-xs text-foreground">{t(photo ? 'ttDiscloseLabel.photo' : 'ttDiscloseLabel.video', { label: t(`ttDiscloseLabelName.${label}`) })}</p> : <p className="text-xs text-warning">{t('ttDiscloseChoose')}</p>}
@@ -846,7 +872,7 @@ function TikTokDisclosureField({ settings, photo, disabled, onChange }: { settin
           <Checkbox checked={current.aiGenerated} disabled={disabled} onCheckedChange={(on) => save({ ...current, aiGenerated: on === true })} />
           {t('ttAiGenerated')}
         </label>
-        <p className="text-xs text-subtle-foreground">{t('ttAiGeneratedHint')}</p>
+        <HintPopover text={t('ttAiGeneratedHint')} />
       </div>
     </div>
   );
@@ -914,7 +940,7 @@ function ProviderSettings({
           <Checkbox checked={current.pin} disabled={disabled || (!pinAllowed && !current.pin)} onCheckedChange={(on) => set('pin', on === true)} />
           {t('telegramPin')}
         </label>
-        {!pinAllowed && <p className="text-xs text-subtle-foreground">{t('telegramPinHint')}</p>}
+        {!pinAllowed && <HintPopover text={t('telegramPinHint')} />}
         <TelegramButtonsField rows={rows} disabled={disabled} onChange={(next) => save({ ...current, rows: next })} />
       </div>
     );
@@ -963,14 +989,14 @@ function ProviderSettings({
                 {t(`blueskyReplyRule.${r}`)}
               </label>
             ))}
-            <p className="text-xs text-subtle-foreground">{t('blueskyReplyRulesHint')}</p>
+            <HintPopover text={t('blueskyReplyRulesHint')} />
           </div>
         )}
         <label className="flex items-center gap-2 text-sm text-muted-foreground">
           <Checkbox checked={quotes} disabled={disabled} onCheckedChange={(on) => save({ replies: settings.replySettings, quotes: on === true })} />
           {t('blueskyQuotes')}
         </label>
-        {!quotes && threadPartsOf(settings) && <p className="text-xs text-subtle-foreground">{t('blueskyQuotesHint')}</p>}
+        {!quotes && threadPartsOf(settings) && <HintPopover text={t('blueskyQuotesHint')} />}
       </div>
     );
   }
@@ -996,7 +1022,7 @@ function ProviderSettings({
           {t('mastodonContentWarning')}
         </Label>
         <Input id="mastodon-cw" value={typeof settings.contentWarning === 'string' ? settings.contentWarning : ''} disabled={disabled} onChange={(e) => onChange(e.target.value ? { ...settings, contentWarning: e.target.value } : without('contentWarning'))} />
-        <p className="text-xs text-subtle-foreground">{t('mastodonContentWarningHint')}</p>
+        <HintPopover text={t('mastodonContentWarningHint')} />
       </div>
     );
   }
@@ -1089,7 +1115,7 @@ function ProviderSettings({
           <Checkbox checked={settings.comments !== false} disabled={disabled} onCheckedChange={(on) => onChange(on === true ? rest : { ...rest, comments: false })} />
           {t('zaloComments')}
         </label>
-        <p className="text-xs text-subtle-foreground">{t('zaloCommentsHint')}</p>
+        <HintPopover text={t('zaloCommentsHint')} />
       </div>
     );
   }
@@ -1125,7 +1151,7 @@ function ProviderSettings({
         </div>
       )}
       {inbox ? (
-        <p className="text-xs text-subtle-foreground">{t('ttInboxHint')}</p>
+        <HintPopover text={t('ttInboxHint')} />
       ) : (
         <TikTokDirectSettings connectionId={readOnly ? null : connectionId} settings={settings} onChange={onChange} disabled={disabled} photo={photo} branded={branded} videoSeconds={videoSeconds} />
       )}
@@ -1314,7 +1340,7 @@ function CoverField({ provider, media, settings, onChange, disabled }: { provide
           {!cover && <p className="text-xs text-subtle-foreground">{t('coverImageNone')}</p>}
         </>
       )}
-      <p className="text-xs text-subtle-foreground">{t(`coverHint.${hint}`)}</p>
+      <HintPopover text={t(`coverHint.${hint}`)} />
     </div>
   );
 }
@@ -1358,7 +1384,7 @@ function ThreadField({ settings, disabled, onChange }: { settings: Record<string
           {t('threadAdd')}
         </Button>
       )}
-      <p className="text-xs text-subtle-foreground">{t('threadHint', { max: THREAD_PARTS_MAX + 1 })}</p>
+      <HintPopover text={t('threadHint', { max: THREAD_PARTS_MAX + 1 })} />
     </div>
   );
 }
@@ -1417,7 +1443,7 @@ function TelegramButtonsField({ rows, disabled, onChange }: { rows: TelegramButt
           {rows.length === 0 ? t('telegramButtonFirst') : t('telegramButtonRowAdd')}
         </Button>
       )}
-      <p className="text-xs text-subtle-foreground">{t('telegramButtonsHint', { rows: TELEGRAM_BUTTON_ROWS_MAX, perRow: TELEGRAM_BUTTONS_PER_ROW_MAX, max: TELEGRAM_BUTTON_TEXT_MAX })}</p>
+      <HintPopover text={t('telegramButtonsHint', { rows: TELEGRAM_BUTTON_ROWS_MAX, perRow: TELEGRAM_BUTTONS_PER_ROW_MAX, max: TELEGRAM_BUTTON_TEXT_MAX })} />
     </div>
   );
 }
@@ -1447,7 +1473,7 @@ function RepostField({ settings, disabled, onChange }: { settings: Record<string
         </Label>
         <Input id={`${id}-hours`} type="number" min={1} max={REPOST_HOURS_MAX} className="w-24" disabled={disabled} value={hours ?? ''} placeholder="24" onChange={(e) => set({ likes, afterHours: num(e.target.value) })} />
       </div>
-      <p className="text-xs text-subtle-foreground">{t('repostRuleHint')}</p>
+      <HintPopover text={t('repostRuleHint')} />
     </div>
   );
 }
@@ -1481,7 +1507,7 @@ function RemoveAtField({ settings, disabled, onChange, onApplyAll }: { settings:
           </Button>
         )}
       </div>
-      <p className="text-xs text-subtle-foreground">{t('removeAtHint')}</p>
+      <HintPopover text={t('removeAtHint')} />
     </div>
   );
 }
@@ -1520,7 +1546,7 @@ function AutoReplyField({ settings, disabled, onChange }: { settings: Record<str
           onChange={(e) => set({ text, likes: e.target.value === '' ? null : Math.floor(Number(e.target.value)) })}
         />
       </div>
-      <p className="text-xs text-subtle-foreground">{t('autoReplyHint')}</p>
+      <HintPopover text={t('autoReplyHint')} />
     </div>
   );
 }
@@ -1672,7 +1698,7 @@ function UtmFields({ utm, onChange, disabled }: { utm: UtmTags | null; onChange:
           <Input value={utm.campaign} disabled={disabled} maxLength={100} aria-label={t('utmCampaign')} placeholder={t('utmCampaign')} onChange={(e) => onChange({ ...utm, campaign: e.target.value })} />
           <Input value={utm.medium} disabled={disabled} maxLength={100} aria-label={t('utmMedium')} placeholder="social" onChange={(e) => onChange({ ...utm, medium: e.target.value })} />
           {!utm.campaign.trim() && <p className="text-xs text-warning sm:col-span-2">{t('utmNeedsCampaign')}</p>}
-          <p className="text-xs text-subtle-foreground sm:col-span-2">{t('utmHint')}</p>
+          <HintPopover text={t('utmHint')} className="sm:col-span-2" />
         </div>
       )}
     </div>
@@ -1792,7 +1818,7 @@ function PostTypeField({ provider, settings, onChange, disabled }: { provider: s
           ))}
         </NativeSelect>
       </div>
-      {current !== 'feed' && <p className="text-xs text-subtle-foreground">{t(`hints.${current}`)}</p>}
+      {current !== 'feed' && <HintPopover text={t(`hints.${current}`)} />}
     </div>
   );
 }
@@ -1913,9 +1939,9 @@ function PollAndTagField({ provider, settings, onChange, disabled }: { provider:
                   {t('pollHideTotals')}
                 </label>
               )}
-              <p className="text-xs text-subtle-foreground">{t('pollHint', { options: String(pollRule.maxOptions), max: String(pollRule.maxChars) })}</p>
-              {pollRule.textAsQuestion && <p className="text-xs text-subtle-foreground">{t('pollTextQuestion', { max: String(pollRule.textAsQuestion.maxChars) })}</p>}
-              {provider === 'mastodon' && <p className="text-xs text-subtle-foreground">{t('pollInstance')}</p>}
+              <HintPopover text={t('pollHint', { options: String(pollRule.maxOptions), max: String(pollRule.maxChars) })} />
+              {pollRule.textAsQuestion && <HintPopover text={t('pollTextQuestion', { max: String(pollRule.textAsQuestion.maxChars) })} />}
+              {provider === 'mastodon' && <HintPopover text={t('pollInstance')} />}
             </div>
           )}
         </div>
@@ -2039,7 +2065,7 @@ function GbpField({ provider, settings, onChange, disabled }: { provider: string
           </div>
         </div>
       )}
-      <p className="text-xs text-subtle-foreground">{t('hint')}</p>
+      <HintPopover text={t('hint')} />
     </div>
   );
 }
@@ -2076,7 +2102,7 @@ function DocumentTitleField({ id, settings, placeholder, disabled, onChange }: {
           {t('issues.DOCUMENT_TITLE_INVALID', { limit: DOCUMENT_TITLE_MAX })}
         </p>
       )}
-      <p className="text-xs text-subtle-foreground">{t('documentTitleHint')}</p>
+      <HintPopover text={t('documentTitleHint')} />
     </div>
   );
 }
@@ -2113,7 +2139,7 @@ function LinkCardField({ id, provider, linkUrl, settings, disabled, onChange }: 
         <Button variant="outline" size="sm" disabled={disabled} onClick={() => set(fromPage())}>
           {t('linkCardAdd')}
         </Button>
-        <p className="text-xs text-subtle-foreground">{t('linkCardHint')}</p>
+        <HintPopover text={t('linkCardHint')} />
       </div>
     );
   }
@@ -2186,7 +2212,7 @@ function LinkCardField({ id, provider, linkUrl, settings, disabled, onChange }: 
         )}
         {tooLarge && maxThumb !== undefined && <p className="text-xs text-destructive">{t('linkCardImageTooLarge', { max: Math.floor(maxThumb / 1_000_000) })}</p>}
       </div>
-      <p className="text-xs text-subtle-foreground">{t('linkCardHint')}</p>
+      <HintPopover text={t('linkCardHint')} />
     </div>
   );
 }
@@ -2573,8 +2599,8 @@ function SharedFields({
         </div>
         <TextStyleHint text={base.body} providers={providers} />
         <BannedWordHints texts={[{ field: 'body', text: base.body }, ...(needsTitle && base.title ? [{ field: 'title', text: base.title }] : [])]} words={banned} />
-        {/* What Uy is, before the first Uy button (#3657). */}
-        {!disabled && onAiUsed && getConfig().aiEnabled === true && base.body.trim() !== '' && <p className="text-xs text-subtle-foreground">{t('uyGloss')}</p>}
+        {/* What Uy is, on demand (#3657, Audit Wave 1C #7772). */}
+        {!disabled && onAiUsed && getConfig().aiEnabled === true && base.body.trim() !== '' && <HintPopover text={t('uyGloss')} />}
         {!disabled && <HashtagSuggestions text={base.body} connectionId={null} onAiUsed={onAiUsed} onPick={(tag) => onChange({ ...base, body: withHashtag(base.body, tag) })} />}
         {!disabled && onAiUsed && (
           <AiRewrite
@@ -2942,8 +2968,7 @@ export function SocialComposePage() {
                 </Button>
               )}
             </div>
-            {/* The first Uy button of a shared link: what Uy is comes with it (#3657). */}
-            {shared.link && aiEnabled && <p className="text-xs text-subtle-foreground">{t('uyGloss')}</p>}
+            {shared.link && aiEnabled && <HintPopover text={t('uyGloss')} />}
             {shared.link && aiEnabled && chosen.length === 0 && <p className="text-xs text-subtle-foreground">{t('share.pickChannelFirst')}</p>}
             {shared.link && aiDraft.error && aiDraft.variables === shared.link && <ErrorText>{errorMessage(aiDraft.error)}</ErrorText>}
           </div>
@@ -3046,7 +3071,7 @@ export function SocialComposePage() {
                   setSourceUrl(e.target.value);
                   if (aiDraft.error) aiDraft.reset();
                 }} />
-                <p className="text-xs text-subtle-foreground">{t('aiDraftHint')}</p>
+                <HintPopover text={t('aiDraftHint')} />
                 <AiMeter module="social" />
                 <Button
                   variant="outline"
@@ -3094,7 +3119,6 @@ export function SocialComposePage() {
             disabled={create.isPending}
             timeInPast={when === 'time' && whenLocal !== '' && plannedAt !== null && !chosenTime}
           />
-          <p className="text-xs text-subtle-foreground">{t('shortcutHint')}</p>
         </div>
         <div className="space-y-4">
           {selected.length === 0 ? (
@@ -3308,7 +3332,7 @@ function ReviewPanel({
       </div>
       {!comment.trim() && waiting.length > 0 && <p className="text-xs text-subtle-foreground">{t('changesNeedComment')}</p>}
       {/* Suggested edits (#1236): the words to change are chosen in the text itself. */}
-      <p className="text-xs text-subtle-foreground">{t('suggest.reviewHint')}</p>
+      <HintPopover text={t('suggest.reviewHint')} />
       <ReviewKeysHint />
     </Card>
   );
@@ -3365,7 +3389,7 @@ function SchedulePanel({ post, names, onDone }: { post: Post; names: Map<string,
       )}
       {mode === 'time' && ready.length > 1 && (
         <label className="flex items-center gap-2 text-sm text-muted-foreground">
-          <input type="checkbox" checked={perChannel} onChange={(e) => setPerChannel(e.target.checked)} className="size-4 accent-primary" />
+          <Checkbox checked={perChannel} onCheckedChange={(checked) => setPerChannel(checked === true)} />
           {t('timePerChannel')}
         </label>
       )}
@@ -3382,7 +3406,7 @@ function SchedulePanel({ post, names, onDone }: { post: Post; names: Map<string,
           ))}
         </div>
       )}
-      {mode === 'queue' && <p className="text-xs text-subtle-foreground">{t('nextSlotHint')}</p>}
+      {mode === 'queue' && <HintPopover text={t('nextSlotHint')} />}
       {schedule.error && <ErrorText>{errorMessage(schedule.error)}</ErrorText>}
       <Button size="lg" disabled={schedule.isPending || (mode === 'time' && !allSet)} onClick={() => schedule.mutate()}>
         {t('schedule')}
@@ -3421,7 +3445,7 @@ function EvergreenPanel({ post, onDone }: { post: Post; onDone: () => void }) {
           </NativeSelectOption>
         ))}
       </NativeSelect>
-      <p className="text-xs text-subtle-foreground">{t('evergreenHint')}</p>
+      <HintPopover text={t('evergreenHint')} />
       {set.error && <ErrorText>{errorMessage(set.error)}</ErrorText>}
     </Card>
   );
@@ -3526,7 +3550,7 @@ function RecurrencePanel({ post, published, onDone }: { post: Post; published: b
           )}
         </div>
       </div>
-      <p className="text-xs text-subtle-foreground">{t('recurrence.hint')}</p>
+      <HintPopover text={t('recurrence.hint')} />
       {rule && !published && <p className="text-xs text-muted-foreground">{t('recurrence.waiting')}</p>}
       {post.recurrenceCount > 0 && <p className="text-xs text-muted-foreground">{t(rule ? 'recurrence.count' : 'recurrence.ended', { count: post.recurrenceCount })}</p>}
       <div className="flex flex-wrap gap-2">

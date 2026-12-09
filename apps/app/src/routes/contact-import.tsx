@@ -20,6 +20,7 @@ import {
   type ImportTaxLookupResult,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Button } from '@ludy/ui/components/button';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
@@ -383,7 +384,7 @@ export function ContactImportPreview({
       )}
       {counts.newCompanies > 0 && (
         <label className="flex items-start gap-2 text-sm max-md:min-h-11">
-          <input type="checkbox" className="mt-1" checked={createCompanies} onChange={(e) => onCreateCompaniesChange(e.target.checked)} />
+          <Checkbox className="mt-1" checked={createCompanies} onCheckedChange={(checked) => onCreateCompaniesChange(checked === true)} />
           <span>
             {t('preview.createCompanies', { count: String(counts.newCompanies) })}
             {newCompanyNames.length > 0 && (
