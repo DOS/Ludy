@@ -95,45 +95,47 @@ export function buildPricingTableEInvoiceLines(
   const lines: EInvoiceLineInput[] = [];
 
   const pkgDesc = computed.packageName.trim().slice(0, 500) || 'Gói dịch vụ';
+  const pkgUnitPrice = formatEInvoiceDecimal(computed.packagePrice);
   lines.push({
     description: pkgDesc,
     unit: packageUnit,
     quantity: '1',
-    unitPrice: formatEInvoiceDecimal(computed.packagePrice),
+    unitPrice: pkgUnitPrice,
     vatRate,
   });
 
+  let linesSubtotal = new Decimal(pkgUnitPrice);
   const validAddons = computed.addons.filter((addon) => Number.isInteger(addon.qty) && addon.qty > 0);
-  if (validAddons.length > 0) {
-    for (const addon of validAddons) {
-      const desc = addon.name.trim().slice(0, 500) || addon.id.slice(0, 500);
+  for (const addon of validAddons) {
+    const desc = addon.name.trim().slice(0, 500) || addon.id.slice(0, 500);
+    const qtyStr = formatEInvoiceDecimal(addon.qty, 0);
+    const unitPriceStr = formatEInvoiceDecimal(addon.unitPrice);
+    lines.push({
+      description: desc,
+      unit: addonUnit,
+      quantity: qtyStr,
+      unitPrice: unitPriceStr,
+      vatRate,
+    });
+    linesSubtotal = linesSubtotal.plus(new Decimal(unitPriceStr).times(qtyStr));
+  }
+
+  // Reconcile any remaining subtotal difference via decimal.js: covers both pre-Slice-25 envelopes
+  // without serialized `addons` AND 1200-char truncated add-on lists so Finance never under-bills.
+  try {
+    const subtotalDec = new Decimal(computed.subtotal);
+    const diff = subtotalDec.minus(linesSubtotal);
+    if (diff.isFinite() && diff.gt(0)) {
       lines.push({
-        description: desc,
-        unit: addonUnit,
-        quantity: formatEInvoiceDecimal(addon.qty, 0),
-        unitPrice: formatEInvoiceDecimal(addon.unitPrice),
+        description: (labels?.preSlice25AddonFallback ?? 'Tiện ích bổ sung theo bảng giá đã ký').slice(0, 500),
+        unit: packageUnit,
+        quantity: '1',
+        unitPrice: formatEInvoiceDecimal(diff.toFixed(0)),
         vatRate,
       });
     }
-  } else {
-    // Graceful backward compatibility for pre-Slice-25 envelopes where `addons` were not serialized:
-    // if subtotal > packagePrice, add a single reconciled add-on line so the draft subtotal matches.
-    try {
-      const subtotalDec = new Decimal(computed.subtotal);
-      const pkgPriceDec = new Decimal(computed.packagePrice);
-      const diff = subtotalDec.minus(pkgPriceDec);
-      if (diff.isFinite() && diff.gt(0)) {
-        lines.push({
-          description: (labels?.preSlice25AddonFallback ?? 'Tiện ích bổ sung theo bảng giá đã ký').slice(0, 500),
-          unit: packageUnit,
-          quantity: '1',
-          unitPrice: formatEInvoiceDecimal(diff.toFixed(0)),
-          vatRate,
-        });
-      }
-    } catch {
-      // Ignore malformed legacy numbers; package line alone remains valid.
-    }
+  } catch {
+    // Ignore malformed legacy numbers; emitted package/add-on lines remain valid.
   }
 
   return lines;

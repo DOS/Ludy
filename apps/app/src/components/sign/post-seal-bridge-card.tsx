@@ -535,7 +535,7 @@ function PricingInvoiceDraftDialog({
           <Button
             type="button"
             className="min-h-11"
-            disabled={!canEdit}
+            disabled={!canEdit || seriesQuery.isPending}
             loading={saveDraftMutation.isPending}
             onClick={() => saveDraftMutation.mutate()}
             data-testid="post-seal-pricing-confirm-save-btn"

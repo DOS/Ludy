@@ -13,6 +13,7 @@ import {
   zEInvoiceDraftSave,
   type SignPricingTableComputed,
 } from '@ludy/kernel-contract';
+import { Decimal } from '@ludy/l10n-vn';
 import { catalog } from '../src/i18n/runtime.ts';
 import {
   buildPricingTableEInvoiceDraftSaveInput,
@@ -223,6 +224,64 @@ describe('sign-pricing-invoice pure helpers (#7787)', () => {
         vatRate: '10%',
       },
     ]);
+  });
+
+  it('reconciles remainder line when addons are partially truncated at the 1200-char cap so sum(lines) === subtotal', () => {
+    const truncatedComputed: SignPricingTableComputed = {
+      ...SAMPLE_PRICING,
+      packagePrice: '10000000',
+      // Only 1 of the original add-ons fit inside the 1200-char storage cap (3,000,000 VND),
+      // while subtotal still reflects all selected add-ons (16,500,000 VND -> 3,500,000 VND remainder).
+      addons: [
+        {
+          id: 'addon_training',
+          name: 'Dao tao truc tiep',
+          qty: 2,
+          unitPrice: '1500000',
+          lineTotal: '3000000',
+        },
+      ],
+      subtotal: '16500000',
+      vatRate: '10',
+      vatAmount: '1650000',
+      grandTotal: '18150000',
+    };
+
+    const lines = buildPricingTableEInvoiceLines(truncatedComputed, {
+      packageUnit: 'Goi',
+      addonUnit: 'Lan',
+      preSlice25AddonFallback: 'Tien ich bo sung con lai',
+    });
+
+    expect(lines).toEqual([
+      {
+        description: 'Goi Chuyen nghiep',
+        unit: 'Goi',
+        quantity: '1',
+        unitPrice: '10000000',
+        vatRate: '10%',
+      },
+      {
+        description: 'Dao tao truc tiep',
+        unit: 'Lan',
+        quantity: '2',
+        unitPrice: '1500000',
+        vatRate: '10%',
+      },
+      {
+        description: 'Tien ich bo sung con lai',
+        unit: 'Goi',
+        quantity: '1',
+        unitPrice: '3500000',
+        vatRate: '10%',
+      },
+    ]);
+
+    const sumLines = lines.reduce(
+      (acc, line) => acc.plus(new Decimal(line.unitPrice).times(line.quantity)),
+      new Decimal(0),
+    );
+    expect(sumLines.toFixed(0)).toBe(truncatedComputed.subtotal);
   });
 
   it('computes remaining receivable and suggested due date deterministically', () => {
