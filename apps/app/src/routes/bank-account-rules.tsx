@@ -9,7 +9,7 @@ import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { BankAccountRule } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
-import { Card } from '@ludy/ui/components/card';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { ErrorText, RowsSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -62,16 +62,16 @@ export function BankAccountRulesCard({ canManage, embedded = false }: { canManag
   const { hash } = useLocation();
   const entity = useChosenEntity();
   const rules = useQuery({ ...orpc.bankAccountRules.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
-  const initialOpen = hash === `#${SETTINGS_CARD.bankAccountRules}` ? true : undefined;
+  const initialOpen = hash === `#${SETTINGS_CARD.bankAccountRules}`;
   const content = (
-    <details open={initialOpen} data-testid="bank-account-rules-details">
-      <summary className="flex min-h-11 cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-        <span id={headingId} className="text-sm font-medium text-muted-foreground">
-          {t('title')}
-        </span>
-        {rules.data && <span className="text-xs text-subtle-foreground">{t('count', { count: rules.data.length })}</span>}
-      </summary>
-      <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
+    <DisclosureCard
+      defaultOpen={initialOpen}
+      title={<span id={headingId}>{t('title')}</span>}
+      badge={rules.data ? <span className="text-xs text-subtle-foreground">{t('count', { count: rules.data.length })}</span> : undefined}
+      className={embedded ? 'border-0 rounded-none bg-transparent' : undefined}
+      data-testid="bank-account-rules-details"
+    >
+      <p className="text-sm text-muted-foreground">{t('intro')}</p>
       {rules.isPending ? (
         <RowsSkeleton />
       ) : rules.error ? (
@@ -85,18 +85,11 @@ export function BankAccountRulesCard({ canManage, embedded = false }: { canManag
           ))}
         </ul>
       )}
-    </details>
+    </DisclosureCard>
   );
-  if (embedded) {
-    return (
-      <section role="region" aria-labelledby={headingId} className="px-4 py-2" data-testid="bank-account-rules-card">
-        {content}
-      </section>
-    );
-  }
   return (
-    <Card role="region" aria-labelledby={headingId} className="block px-4 py-2" data-testid="bank-account-rules-card">
+    <section aria-labelledby={headingId} data-testid="bank-account-rules-card">
       {content}
-    </Card>
+    </section>
   );
 }

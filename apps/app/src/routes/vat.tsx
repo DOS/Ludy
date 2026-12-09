@@ -6,12 +6,14 @@ import { vatDueDate, vatLateFacts, vatLateKey, vatLateTemplate, type VAT_RATES, 
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { AmountInput } from '../components/amount-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { SalesNumberGaps } from '../components/sales-number-gaps.tsx';
-import { DataTable, Empty, ErrorText, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { periodParts } from '../lib/clients.ts';
@@ -873,10 +875,11 @@ export function VatPage() {
   const otherSales = data?.output.totals.byRate.find((r) => r.rate === 'other')?.taxable ?? '0';
 
   return (
-    <>
+    <PageCanvas>
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
+        info={t('subtitleInfo')}
         actions={
           <Button loading={exportXlsx.isPending} size="lg" variant="outline" onClick={() => exportXlsx.mutate()} disabled={exportXlsx.isPending || !data}>
             {t('export')}
@@ -928,118 +931,140 @@ export function VatPage() {
       ) : report.error ? (
         <LoadError error={report.error} refetch={report.refetch} isFetching={report.isFetching} />
       ) : data ? (
-        <div className="space-y-8">
+        <div className="space-y-6">
           <ResultStrip
             data={data}
             carried={carried}
             fileDeduct25={deductAmount(deduct, data.indicators.find((i) => i.code === '24')?.amount ?? '0', data.paymentChecks.suggested25)}
             action={xmlButton}
           />
-          <WorkingNote period={period} legalEntityId={entity.legalEntityId} ready={entity.ready} version={report.dataUpdatedAt} deduct={deduct} carryEdited={carried !== null && carried !== data.carryForward.amount} />
-          <LedgerTie period={data.period} tie={ledgerTie.data} slug={slug} />
-          {data.filed && <VatOffsetPanel key={`${period}:${entity.legalEntityId ?? ''}`} slug={slug} period={data.period.period} legalEntityId={entity.legalEntityId ?? undefined} />}
-          <CarryForward data={data} text={carriedText} onChange={(text) => setCarriedEdit(text === null ? null : { period, text })} />
-          <section>
-            <h2 className="mb-2 text-base font-semibold text-foreground">{t('indicatorsTitle')}</h2>
-            <DataTable numeric={[2]} head={[t('columns.indicator'), t('columns.description'), t('columns.amount')]}>
-              {data.indicators.map((indicator) => (
-                <TableRow key={indicator.code}>
-                  <TableCell className="font-mono text-xs text-foreground">[{indicator.code}]</TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {indicator.label}
-                    {locale === 'en' && INDICATOR_GLOSS[indicator.code] && <span className="block text-xs text-subtle-foreground">{INDICATOR_GLOSS[indicator.code]}</span>}
-                  </TableCell>
-                  <TableCell className={`${NUM} font-medium text-foreground`}>{f.money(indicator.amount)}</TableCell>
-                </TableRow>
-              ))}
-            </DataTable>
-            <details className="mt-3 rounded-lg border border-border p-3" data-testid="vat-rules">
-              <summary className="cursor-pointer text-sm font-medium text-foreground">{t('rules.title')}</summary>
-              <p className="mt-2 text-xs text-subtle-foreground">{t('indicatorsNote')}</p>
-              <p className="mt-1 text-xs text-subtle-foreground">{t('xmlNote')}</p>
-              <label className="mt-2 block text-xs">
-                <span className="text-subtle-foreground">{t('xmlDeduct')}</span>
-                <NativeSelect aria-label={t('xmlDeduct')} className="mt-1 w-full max-w-md" value={deduct} onChange={(e) => setDeduct(e.target.value as DeductChoice)}>
-                  {DEDUCT_CHOICES.map((c) => (
-                    <NativeSelectOption key={c} value={c}>
-                      {c === 'suggested' ? t('xmlDeductSuggested', { amount: f.money(data.paymentChecks.suggested25) }) : t(c === 'all' ? 'xmlDeductAll' : 'xmlDeductNone')}
-                    </NativeSelectOption>
+          <Tabs defaultValue="return">
+            <div className="-mb-1 overflow-x-auto pb-1">
+              <TabsList variant="line" className="w-max min-w-full justify-start border-b border-border">
+                <TabsTrigger value="return" className="flex-none px-3">
+                  {t('tabs.return')}
+                </TabsTrigger>
+                <TabsTrigger value="invoices" className="flex-none px-3">
+                  {t('tabs.invoices')}
+                </TabsTrigger>
+                <TabsTrigger value="rules" className="flex-none px-3">
+                  {t('tabs.rules')}
+                </TabsTrigger>
+              </TabsList>
+            </div>
+
+            <TabsContent value="return" className="space-y-8 pt-4">
+              <WorkingNote period={period} legalEntityId={entity.legalEntityId} ready={entity.ready} version={report.dataUpdatedAt} deduct={deduct} carryEdited={carried !== null && carried !== data.carryForward.amount} />
+              <LedgerTie period={data.period} tie={ledgerTie.data} slug={slug} />
+              {data.filed && <VatOffsetPanel key={`${period}:${entity.legalEntityId ?? ''}`} slug={slug} period={data.period.period} legalEntityId={entity.legalEntityId ?? undefined} />}
+              <CarryForward data={data} text={carriedText} onChange={(text) => setCarriedEdit(text === null ? null : { period, text })} />
+              <section>
+                <h2 className="mb-2 text-base font-semibold text-foreground">{t('indicatorsTitle')}</h2>
+                <DataTable numeric={[2]} head={[t('columns.indicator'), t('columns.description'), t('columns.amount')]}>
+                  {data.indicators.map((indicator) => (
+                    <TableRow key={indicator.code}>
+                      <TableCell className="font-mono text-xs text-foreground">[{indicator.code}]</TableCell>
+                      <TableCell className="text-muted-foreground">
+                        {indicator.label}
+                        {locale === 'en' && INDICATOR_GLOSS[indicator.code] && <span className="block text-xs text-subtle-foreground">{INDICATOR_GLOSS[indicator.code]}</span>}
+                      </TableCell>
+                      <TableCell className={`${NUM} font-medium text-foreground`}>{f.money(indicator.amount)}</TableCell>
+                    </TableRow>
                   ))}
-                </NativeSelect>
-              </label>
-              {deduct === 'suggested' && data.paymentChecks.unchecked > 0 && (
-                <p className="mt-1 text-xs text-warning">{t('xmlDeductUnchecked', { count: data.paymentChecks.unchecked })}</p>
-              )}
-            </details>
-            {!isZeroAmount(otherSales) && <p className="mt-2 text-sm text-warning">{t('otherSales', { amount: f.money(otherSales) })}</p>}
-          </section>
+                </DataTable>
+                {!isZeroAmount(otherSales) && <p className="mt-2 text-sm text-warning">{t('otherSales', { amount: f.money(otherSales) })}</p>}
+              </section>
 
-          <FiledReturn
-            key={`${data.period.period}:${entity.legalEntityId ?? ''}`}
-            data={data}
-            legalEntityId={entity.legalEntityId}
-            carried={carried}
-            deduct25={deductAmount(deduct, data.indicators.find((i) => i.code === '24')?.amount ?? '0', data.paymentChecks.suggested25)}
-            canFile={data.filable ?? canMarkFiled(org.data?.role)}
-          />
+              <FiledReturn
+                key={`${data.period.period}:${entity.legalEntityId ?? ''}`}
+                data={data}
+                legalEntityId={entity.legalEntityId}
+                carried={carried}
+                deduct25={deductAmount(deduct, data.indicators.find((i) => i.code === '24')?.amount ?? '0', data.paymentChecks.suggested25)}
+                canFile={data.filable ?? canMarkFiled(org.data?.role)}
+              />
 
-          <PaymentChecks data={data} canMark={canMarkPayment(org.data?.role)} legalEntityId={entity.legalEntityId} />
+              <section>
+                <h2 className="mb-2 text-base font-semibold text-foreground">{t('ratesTitle')}</h2>
+                <DataTable
+                  numeric={[1, 2, 3, 4]}
+                  head={[t('columns.rate'), t('columns.outputTaxable'), t('columns.outputVat'), t('columns.inputTaxable'), t('columns.inputVat')]}
+                  foot={
+                    <TableRow>
+                      <TableCell className="text-foreground">{t('total')}</TableCell>
+                      <TableCell className={NUM}>{f.money(data.output.totals.taxable)}</TableCell>
+                      <TableCell className={NUM}>{f.money(data.output.totals.vat)}</TableCell>
+                      <TableCell className={NUM}>{f.money(data.input.totals.taxable)}</TableCell>
+                      <TableCell className={NUM}>{f.money(data.input.totals.vat)}</TableCell>
+                    </TableRow>
+                  }>
+                  {rateRows.map(({ input, output }) => (
+                    <TableRow key={input.rate}>
+                      <TableCell className="text-foreground">{t(`rates.${input.rate}`)}</TableCell>
+                      <TableCell className={NUM}>{f.money(output?.taxable ?? '0')}</TableCell>
+                      <TableCell className={NUM}>{f.money(output?.vat ?? '0')}</TableCell>
+                      <TableCell className={NUM}>{f.money(input.taxable)}</TableCell>
+                      <TableCell className={NUM}>{f.money(input.vat)}</TableCell>
+                    </TableRow>
+                  ))}
+                </DataTable>
+              </section>
 
-          <section>
-            <h2 className="mb-2 text-base font-semibold text-foreground">{t('ratesTitle')}</h2>
-            <DataTable
-              numeric={[1, 2, 3, 4]}
-              head={[t('columns.rate'), t('columns.outputTaxable'), t('columns.outputVat'), t('columns.inputTaxable'), t('columns.inputVat')]}
-              foot={
-                <TableRow>
-                  <TableCell className="text-foreground">{t('total')}</TableCell>
-                  <TableCell className={NUM}>{f.money(data.output.totals.taxable)}</TableCell>
-                  <TableCell className={NUM}>{f.money(data.output.totals.vat)}</TableCell>
-                  <TableCell className={NUM}>{f.money(data.input.totals.taxable)}</TableCell>
-                  <TableCell className={NUM}>{f.money(data.input.totals.vat)}</TableCell>
-                </TableRow>
-              }>
-              {rateRows.map(({ input, output }) => (
-                <TableRow key={input.rate}>
-                  <TableCell className="text-foreground">{t(`rates.${input.rate}`)}</TableCell>
-                  <TableCell className={NUM}>{f.money(output?.taxable ?? '0')}</TableCell>
-                  <TableCell className={NUM}>{f.money(output?.vat ?? '0')}</TableCell>
-                  <TableCell className={NUM}>{f.money(input.taxable)}</TableCell>
-                  <TableCell className={NUM}>{f.money(input.vat)}</TableCell>
-                </TableRow>
-              ))}
-            </DataTable>
-          </section>
+              <section>
+                <h2 className="mb-2 text-base font-semibold text-foreground">{t('outputTitle', { count: f.number(data.output.documents.length) })}</h2>
+                {!data.output.available ? (
+                  <Empty title={t('outputUnavailable')} hint={t('outputUnavailableHint')} />
+                ) : data.output.documents.length === 0 ? (
+                  <Empty title={t('emptyOutput')} hint={t('emptyOutputHint')} />
+                ) : (
+                  <InvoiceTable invoices={data.output.documents} partyLabel={t('columns.buyer')} />
+                )}
+              </section>
 
-          <section>
-            <h2 className="mb-2 text-base font-semibold text-foreground">{t('outputTitle', { count: f.number(data.output.documents.length) })}</h2>
-            {!data.output.available ? (
-              <Empty title={t('outputUnavailable')} hint={t('outputUnavailableHint')} />
-            ) : data.output.documents.length === 0 ? (
-              <Empty title={t('emptyOutput')} hint={t('emptyOutputHint')} />
-            ) : (
-              <InvoiceTable invoices={data.output.documents} partyLabel={t('columns.buyer')} />
-            )}
-          </section>
+              <section>
+                <h2 className="mb-2 text-base font-semibold text-foreground">{t('inputTitle', { count: f.number(data.input.documents.length) })}</h2>
+                {data.input.documents.length === 0 ? (
+                  <Empty title={t('emptyInput')} hint={t('emptyInputHint')} />
+                ) : (
+                  <InvoiceTable invoices={data.input.documents} partyLabel={t('columns.seller')} />
+                )}
+              </section>
+            </TabsContent>
 
-          <LateSummary data={data} legalEntityId={entity.legalEntityId} ready={entity.ready} version={report.dataUpdatedAt} />
+            <TabsContent value="invoices" className="space-y-8 pt-4">
+              <PaymentChecks data={data} canMark={canMarkPayment(org.data?.role)} legalEntityId={entity.legalEntityId} />
 
-          <SupplementaryItems data={data} />
+              <LateSummary data={data} legalEntityId={entity.legalEntityId} ready={entity.ready} version={report.dataUpdatedAt} />
 
-          <LateSales data={data} />
+              <SupplementaryItems data={data} />
 
-          <SalesNumberGaps period={period} legalEntityId={entity.legalEntityId} enabled={entity.ready && data.output.available} />
+              <LateSales data={data} />
 
-          <section>
-            <h2 className="mb-2 text-base font-semibold text-foreground">{t('inputTitle', { count: f.number(data.input.documents.length) })}</h2>
-            {data.input.documents.length === 0 ? (
-              <Empty title={t('emptyInput')} hint={t('emptyInputHint')} />
-            ) : (
-              <InvoiceTable invoices={data.input.documents} partyLabel={t('columns.seller')} />
-            )}
-          </section>
+              <SalesNumberGaps period={period} legalEntityId={entity.legalEntityId} enabled={entity.ready && data.output.available} />
+            </TabsContent>
+
+            <TabsContent value="rules" className="space-y-4 pt-4">
+              <DisclosureCard title={t('rules.title')} defaultOpen data-testid="vat-rules">
+                <p className="text-xs text-subtle-foreground">{t('indicatorsNote')}</p>
+                <p className="mt-1 text-xs text-subtle-foreground">{t('xmlNote')}</p>
+                <label className="mt-2 block text-xs">
+                  <span className="text-subtle-foreground">{t('xmlDeduct')}</span>
+                  <NativeSelect aria-label={t('xmlDeduct')} className="mt-1 w-full max-w-md" value={deduct} onChange={(e) => setDeduct(e.target.value as DeductChoice)}>
+                    {DEDUCT_CHOICES.map((c) => (
+                      <NativeSelectOption key={c} value={c}>
+                        {c === 'suggested' ? t('xmlDeductSuggested', { amount: f.money(data.paymentChecks.suggested25) }) : t(c === 'all' ? 'xmlDeductAll' : 'xmlDeductNone')}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </label>
+                {deduct === 'suggested' && data.paymentChecks.unchecked > 0 && (
+                  <p className="mt-1 text-xs text-warning">{t('xmlDeductUnchecked', { count: data.paymentChecks.unchecked })}</p>
+                )}
+              </DisclosureCard>
+            </TabsContent>
+          </Tabs>
         </div>
       ) : null}
-    </>
+    </PageCanvas>
   );
 }

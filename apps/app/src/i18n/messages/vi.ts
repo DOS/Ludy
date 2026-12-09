@@ -1054,7 +1054,9 @@ export const vi = {
   // The Tổng quan of the Kế toán app (#2631): the first screen of the app.
   financeOverview: {
     title: 'Tổng quan tài chính',
-    subtitle: 'Tiền, lợi nhuận, công nợ phải thu và phải trả của pháp nhân đang chọn, so với kỳ cùng loại trước đó.',
+    subtitle: 'Tiền, lợi nhuận và công nợ của pháp nhân đang chọn.',
+    subtitleInfo: 'Tiền, lợi nhuận, công nợ phải thu và phải trả của pháp nhân đang chọn, so với kỳ cùng loại trước đó.',
+    tabs: { overview: 'Tổng quan', books: 'Sổ sách & Kỳ' },
     retry: 'Thử lại',
     period: 'Kỳ này: {from} đến {to}. Kỳ so sánh: {previousFrom} đến {previousTo}.',
     before: '{label}: {amount}',
@@ -7482,7 +7484,9 @@ export const vi = {
   stock: {
     marketplaceLink: 'Xem tiền của từng sàn trong sổ sách',
     title: 'Hàng hóa',
-    subtitle: 'Mặt hàng, số lượng còn trong kho và các dòng hóa đơn chưa gán hàng. Kho chỉ phản ánh những gì sổ sách đã ghi: không đổi bút toán nào.',
+    subtitle: 'Tồn kho mặt hàng và dòng hóa đơn chưa gán hàng.',
+    subtitleInfo: 'Mặt hàng, số lượng còn trong kho và các dòng hóa đơn chưa gán hàng. Kho chỉ phản ánh những gì sổ sách đã ghi: không đổi bút toán nào.',
+    tabs: { inventory: 'Tồn kho', movements: 'Nhập xuất', warehouses: 'Kiểm kê & Kho', settings: 'Cài đặt' },
     items: 'Mặt hàng',
     code: 'Mã',
     name: 'Tên',
@@ -8111,7 +8115,8 @@ export const vi = {
       noCancel: 'Hóa đơn đã phát hành không hủy được, chỉ điều chỉnh hoặc thay thế.',
       cashRegisterReplaceOnly: 'Hóa đơn khởi tạo từ máy tính tiền (Thông tư 91, khoản 1c Điều 10): khi có sai sót chỉ được lập hóa đơn thay thế, không lập hóa đơn điều chỉnh.',
     },
-    subtitle: 'Soạn và kiểm tra bản nháp hóa đơn điện tử bán hàng. Ở bước này chưa phát hành hóa đơn nào.',
+    subtitle: 'Soạn và kiểm tra bản nháp hóa đơn điện tử bán ra.',
+    subtitleInfo: 'Soạn và kiểm tra bản nháp hóa đơn điện tử bán hàng. Ở bước này chưa phát hành hóa đơn nào.',
     new: 'Tạo bản nháp',
     quickRetail: 'Bán lẻ nhanh (MTT)',
     quickRetailNoCashSeries: 'Pháp nhân này chưa có ký hiệu máy tính tiền (chữ thứ 4 là M). Bạn vẫn có thể lưu bản nháp với ký hiệu đang chọn hoặc đồng bộ ký hiệu M ở Cài đặt -> Tích hợp.',
@@ -13455,7 +13460,10 @@ export const vi = {
   },
   household: {
     title: 'Sổ hộ kinh doanh',
-    subtitle: 'Hồ sơ của hộ kinh doanh và các sổ theo Thông tư 152/2025/TT-BTC mà phương pháp tính thuế của hộ yêu cầu, lập từ sổ cái. Bạn không phải chọn tài khoản hay chọn sổ.',
+    subtitle: 'Hồ sơ và sổ sách hộ kinh doanh theo Thông tư 152.',
+    subtitleInfo: 'Hồ sơ của hộ kinh doanh và các sổ theo Thông tư 152/2025/TT-BTC mà phương pháp tính thuế của hộ yêu cầu, lập từ sổ cái. Bạn không phải chọn tài khoản hay chọn sổ.',
+    tabs: { books: 'Sổ kế toán', returns: 'Tờ khai & Quyết toán', profile: 'Hồ sơ & Lịch thuế' },
+    stats: { booksCount: '{count} sổ' },
     noHousehold: 'Chưa có hộ kinh doanh nào',
     noHouseholdHint: 'Hãy thêm một pháp nhân loại "Hộ, cá nhân kinh doanh" trong Cài đặt, mục Pháp nhân, để giữ các sổ này.',
     entity: 'Hộ kinh doanh',
@@ -16034,7 +16042,8 @@ export const vi = {
   },
   fixedAssets: {
     title: 'Tài sản và chi phí trả trước',
-    subtitle: 'Sổ tài sản cố định (211, 213) và chi phí trả trước (242): nguyên giá, số tháng, đã khấu hao hay phân bổ bao nhiêu và giá trị còn lại. Khấu hao theo đường thẳng mỗi tháng.',
+    subtitle: 'Sổ tài sản cố định và chi phí trả trước khấu hao hằng tháng.',
+    subtitleInfo: 'Sổ tài sản cố định (211, 213) và chi phí trả trước (242): nguyên giá, số tháng, đã khấu hao hay phân bổ bao nhiêu và giá trị còn lại. Khấu hao theo đường thẳng mỗi tháng.',
     new: 'Thêm tài sản',
     newTitle: 'Thêm tài sản hoặc chi phí trả trước',
     moreDetails: 'Thêm chi tiết',
@@ -16226,8 +16235,10 @@ export const vi = {
   },
   vat: {
     title: 'Tờ khai thuế GTGT',
-    subtitle:
+    subtitle: 'Bảng kê hóa đơn và tờ khai thuế 01/GTGT theo kỳ.',
+    subtitleInfo:
       'Bảng kê hóa đơn bán ra, mua vào của một tháng hoặc một quý, tổng theo thuế suất và các chỉ tiêu của tờ khai 01/GTGT. Kế toán kiểm tra trước khi nộp.',
+    tabs: { return: 'Tờ khai & Bảng kê', invoices: 'Kiểm tra & Bổ sung', rules: 'Quy tắc & Căn cứ' },
     export: 'Xuất Excel',
     exportFile: '{brandSlug}-gtgt-{period}-{org}.xlsx',
     exportXml: 'Xuất XML cho HTKK',
@@ -16801,7 +16812,8 @@ export const vi = {
   bank: {
     title: 'Sao kê ngân hàng',
     accountNumbersLink: 'Số tài khoản ngân hàng',
-    subtitle: 'Nhập sao kê Excel hoặc CSV của ngân hàng vào từng tài khoản tiền gửi; dòng đã có không bị nhập lại, dòng chưa rõ được đánh dấu để kiểm tra.',
+    subtitle: 'Nhập sao kê ngân hàng và đối chiếu từng dòng.',
+    subtitleInfo: 'Nhập sao kê Excel hoặc CSV của ngân hàng vào từng tài khoản tiền gửi; dòng đã có không bị nhập lại, dòng chưa rõ được đánh dấu để kiểm tra.',
     account: 'Tài khoản ngân hàng',
     month: 'Tháng',
     inactive: 'ngừng sử dụng',
@@ -16925,7 +16937,8 @@ export const vi = {
     },
     matched: {
       title: 'Dòng sao kê đã khớp',
-      subtitle: 'Các dòng đã có chứng từ: ai duyệt, khớp theo cách nào. Hoàn tác là lập một bút toán đảo qua đề xuất, không sửa chứng từ đã ghi sổ.',
+      subtitle: 'Các dòng sao kê đã khớp chứng từ và lịch sử duyệt.',
+      subtitleInfo: 'Các dòng đã có chứng từ: ai duyệt, khớp theo cách nào. Hoàn tác là lập một bút toán đảo qua đề xuất, không sửa chứng từ đã ghi sổ.',
       back: 'Quay lại sao kê',
       account: 'Tài khoản ngân hàng',
       allAccounts: 'Tất cả tài khoản',
@@ -17026,7 +17039,8 @@ export const vi = {
   ledger: {
     closingTitle: 'Khóa sổ và lưu trữ',
     title: 'Sổ sách',
-    subtitle:
+    subtitle: 'Cân đối phát sinh, sổ cái và công nợ theo kỳ.',
+    subtitleInfo:
       'Bảng cân đối số phát sinh, sổ cái từng tài khoản và công nợ phải thu, phải trả theo đối tượng của một tháng, quý hoặc năm, lập từ các bút toán đã ghi sổ.',
     export: 'Xuất Excel',
     exportFile: '{brandSlug}-so-sach-{period}-{org}.xlsx',
