@@ -254,7 +254,7 @@ test('Stage 3a departments owner workflow, zero-setup default, and PDPL erasure 
     await expect(detail).not.toContainText('Kinh doanh');
     await expect(detail).not.toContainText(salesJobTitle);
 
-    await page.getByLabel('Hiện cả người đã nghỉ').check();
+    await page.getByRole('checkbox', { name: 'Hiện cả người đã nghỉ' }).check();
     const erasedRow = page.getByTestId('hr-employee-row').filter({ hasText: 'Đã xóa theo yêu cầu' });
     await expect(erasedRow).toBeVisible();
     await expect(erasedRow).toContainText('Đã nghỉ');
