@@ -199,7 +199,7 @@ suite('conversation identity account scoping on PostgreSQL (#2340)', () => {
     const convB = await ingestDirect(orgId, acctB, 'erase-b-1', 'psid-same', 'Tin trên B', t0);
 
     // Erase the contact on Trang A: Trang A's identity becomes a tombstone, while Trang B's identity and threads stay intact.
-    await rt.execute('kernel.conversation.erase_contact', { conversationId: convA.id }, { actor: asMfa(owner), orgId });
+    await rt.execute('kernel.conversation.erase_contact', { conversationId: convA.id, confirm: true }, { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() });
 
     const [identA] = await rows<{ external_user_id: string; erased_at: Date | null; account_scope: string }>(
       'SELECT external_user_id, erased_at, account_scope FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2',
@@ -234,7 +234,7 @@ suite('conversation identity account scoping on PostgreSQL (#2340)', () => {
     // Erasing Trang A's channel leaves Trang B's threads and identity untouched.
     const convA2 = await ingestDirect(orgId, acctA, 'erase-a-new', 'psid-other', 'Khách khác trên A');
     expect(convA2.id).toBeTruthy();
-    await rt.execute('kernel.conversation.erase_channel', { connectionId: connA }, { actor: asMfa(owner), orgId });
+    await rt.execute('kernel.conversation.erase_channel', { connectionId: connA, confirm: true }, { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() });
 
     const remainingB = await rows<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND identity_id = $2', [orgId, convB.identity_id]);
     expect(remainingB).toHaveLength(2);
@@ -265,7 +265,7 @@ suite('conversation identity account scoping on PostgreSQL (#2340)', () => {
     expect(scopedConv.identity_id).not.toBe(legacyIdentId);
 
     // Erasing the legacy conversation tombstones only the legacy '' row.
-    await rt.execute('kernel.conversation.erase_contact', { conversationId: legacyConvId }, { actor: asMfa(owner), orgId });
+    await rt.execute('kernel.conversation.erase_contact', { conversationId: legacyConvId, confirm: true }, { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() });
 
     const [legacyAfter] = await rows<{ account_scope: string; erased_at: Date | null }>(
       'SELECT account_scope, erased_at FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2',
