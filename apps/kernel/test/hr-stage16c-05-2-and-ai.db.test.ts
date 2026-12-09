@@ -179,7 +179,6 @@ suite('HR Stage 16C 05-2/BK-QTT-TNCN export & Ly contractor AI check (#7408 S16-
       subjectVault,
       readAuditKey: randomBytes(32),
       stepUp: 'required',
-      store,
     }).register({
       commands: [...kernelCommands, ...hrCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries],
