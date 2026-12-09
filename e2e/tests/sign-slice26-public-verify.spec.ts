@@ -47,7 +47,9 @@ test('eSign Slice 26: zero-login public /-/sign/verify scrubs #code= and verifie
       buffer: minimalPdf,
     });
 
-    await expect(page.getByTestId('verify-computed-sha256')).toContainText(expectedSha256, { timeout: 15_000 });
+    await expect(page.getByTestId('verify-computed-sha256').locator('input')).toHaveValue(expectedSha256, {
+      timeout: 15_000,
+    });
 
     // Submit against live unauthenticated POST /api/sign/verify and render non-PII verdict banner
     await page.getByTestId('verify-check-btn').click();

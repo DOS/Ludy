@@ -7,7 +7,15 @@ import {
   zPdfSealCertificate,
   type PdfSealInput,
 } from '@ludy/extract-contract';
-import { PDFDocument, PDFName, PDFRawStream, StandardFonts, decodePDFRawStream } from 'pdf-lib';
+import {
+  PDFArray,
+  PDFDocument,
+  PDFName,
+  PDFRawStream,
+  PDFStream,
+  StandardFonts,
+  decodePDFRawStream,
+} from 'pdf-lib';
 import { sealPdf } from '../src/seal.ts';
 
 async function makeSimplePdfBytes(): Promise<Uint8Array> {
@@ -52,14 +60,25 @@ function makeCertificate(
 function decodePageContentStream(doc: PDFDocument, pageIndex: number): string {
   const page = doc.getPage(pageIndex);
   const contents = page.node.lookup(PDFName.of('Contents'));
-  if (contents instanceof PDFRawStream) {
-    return Buffer.from(decodePDFRawStream(contents).decode()).toString('latin1');
+  const chunks: string[] = [];
+  const decodeOne = (obj: unknown): void => {
+    if (obj instanceof PDFRawStream || obj instanceof PDFStream) {
+      chunks.push(Buffer.from(decodePDFRawStream(obj as never).decode()).toString('latin1'));
+    }
+  };
+  if (contents instanceof PDFArray) {
+    for (let i = 0; i < contents.size(); i += 1) {
+      decodeOne(doc.context.lookup(contents.get(i)));
+    }
+  } else {
+    decodeOne(contents);
   }
-  return '';
+  return chunks.join('\n');
 }
 
-function countRectangleOps(stream: string): number {
-  const matches = stream.match(/\bre\b/g);
+function countDrawnRectangles(stream: string): number {
+  // pdf-lib's page.drawRectangle emits a translated path starting with `0 0 m` and closing with `h` + `f`/`B`.
+  const matches = stream.match(/\b0 0 m\b/g);
   return matches ? matches.length : 0;
 }
 
@@ -97,11 +116,12 @@ describe('sealPdf vector QR on Audit Certificate (#7831)', () => {
     const streamWithoutQr = decodePageContentStream(docWithoutQr, 1);
     const streamWithQr = decodePageContentStream(docWithQr, 1);
 
-    const rectsWithoutQr = countRectangleOps(streamWithoutQr);
-    const rectsWithQr = countRectangleOps(streamWithQr);
+    const rectsWithoutQr = countDrawnRectangles(streamWithoutQr);
+    const rectsWithQr = countDrawnRectangles(streamWithQr);
 
-    // Merged horizontal black runs + white quiet-zone box add > 100 vector rectangle operators.
+    // Merged horizontal black runs + white quiet-zone box add > 100 vector rectangle paths.
     expect(rectsWithQr - rectsWithoutQr).toBeGreaterThan(100);
+    expect(streamWithQr).toContain('0 0 0 rg');
   });
 
   it('rejects non-HTTP(S) and oversized verifyUrl values in zPdfSealCertificate', () => {
