@@ -30,6 +30,7 @@ import { Empty, ErrorText } from './ui.tsx';
 import { DraftRedactionDialog, RedactionNudge, useRedactCandidatesQuery } from './meeting-redaction.tsx';
 import { MarkError, useLineMarks } from './meeting-line-marks.tsx';
 import { TranscriptTranslationPanel, TranslatedLine, useTranscriptParts } from './meeting-transcript-translation.tsx';
+import { TranscriptAttach } from './meeting-transcript-attach.tsx';
 import { TranscriptExport } from './meeting-transcript-export.tsx';
 import { WordFixOffer } from './meeting-transcript-word-fix.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -993,6 +994,7 @@ export function MeetingTranscript({
       <div className="space-y-3">
         <VyTranscribe key={`vy-transcribe-${redactedEpoch}`} meetingId={meetingId} hasDraft={false} />
         <Empty title={t('emptyRecorder')} />
+        <TranscriptAttach meetingId={meetingId} />
       </div>
     ) : null;
   }

@@ -3448,6 +3448,7 @@ export function createRpcHandler(
         get: os.meetings.transcript.get.handler(meetingsQuery('meetings.transcript.get')),
         download: os.meetings.transcript.download.handler(meetingsQuery('meetings.transcript.download')),
         draftStore: os.meetings.transcript.draftStore.handler(meetingsCommand('meetings.transcript.draft_store')),
+        attachFile: os.meetings.transcript.attachFile.handler(meetingsCommand('meetings.transcript.attach_file')),
         correct: os.meetings.transcript.correct.handler(meetingsCommand('meetings.transcript.correct')),
         mergeLines: os.meetings.transcript.mergeLines.handler(meetingsCommand('meetings.transcript.merge_lines')),
         wordMatches: os.meetings.transcript.wordMatches.handler(meetingsQuery('meetings.transcript.word_matches')),

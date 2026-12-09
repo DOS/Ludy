@@ -36,7 +36,7 @@ import { zFollowupReplies, zFollowupReplyCheckAnswer, zFollowupReplyStatus } fro
 import { zSpeakingStyle, zSpeakingStyleInput } from './meeting-speaking-style.ts';
 import { zNextMeetingConfirm, zNextMeetingConfirmed, zNextMeetingStatus, zNextMeetingStatusInput } from './meeting-next.ts';
 import { zTranscriptExport, zTranscriptExportInput } from './meeting-transcript-export.ts';
-import { zMeetingTranscriptFileImportCall, zMeetingTranscriptFileImported } from './meeting-transcript-file.ts';
+import { zMeetingTranscriptAttach, zMeetingTranscriptFileImportCall, zMeetingTranscriptFileImported } from './meeting-transcript-file.ts';
 import { zSalesInsightAnswer, zSalesInsightStatus } from './meeting-sales-insight.ts';
 import { zCatchUpAnswer, zCatchUpStatus } from './meeting-catch-up.ts';
 import { zReminderOverdueItems, zReminderWordsAsk, zReminderWording } from './meeting-reminder.ts';
@@ -892,6 +892,8 @@ export const meetingsContract = {
     // The transcript the caller reads as a plain text or SRT file (#4817): built on the server under the transcript page's reader rule; the file comes back in the answer. TRANSCRIPT_EXPORT_EMPTY (409) with no line.
     download: oc.input(zTranscriptExportInput).output(zTranscriptExport),
     draftStore: oc.input(zTranscriptDraftStore).output(zTranscriptDraftStored),
+    // A transcript file (.vtt, .srt, .txt) the recorder already has, attached to a meeting that already exists and has no lines yet (#7678): the lines are the recorder's tainted draft, `source` `file`.
+    attachFile: oc.input(zMeetingTranscriptAttach).output(zMeetingTranscriptFileImported),
     correct: oc.input(zTranscriptCorrect).output(zTranscriptCorrected),
     mergeLines: oc.input(zTranscriptMergeLines).output(zTranscriptMergedLines),
     wordMatches: oc.input(zTranscriptWordMatchesInput).output(zTranscriptWordMatches),
