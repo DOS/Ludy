@@ -8,7 +8,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect } from '@ludy/ui/components/native-select';
-import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { EntityHeaderBar } from '../components/entity-header-bar.tsx';
 import { AgendaAttach } from '../components/meeting-agenda.tsx';
@@ -351,29 +351,30 @@ export function MeetingDetailPage() {
   };
 
   const showMediaAndTranscript = activeTab === 'summary' || activeTab === 'transcript';
+  const showLinks = activeTab === 'summary' || activeTab === 'settings';
 
   return (
     <PageCanvas variant="wide" className="space-y-0">
       <ScreenTitle name={meeting.title} />
-      <EntityHeaderBar
-        className="-mx-4 mb-6 sm:-mx-6"
-        back={
-          <Link to="/o/$slug/meetings" params={{ slug }} className={`inline-flex items-center gap-1 text-sm text-link underline ${PHONE_TARGET}`}>
-            <span aria-hidden="true">&larr;</span> {t('detail.back')}
-          </Link>
-        }
-        title={meeting.title}
-        badge={
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Badge variant={STATUS_VARIANTS[meeting.status] ?? 'outline'}>{t(`status.${meeting.status}`)}</Badge>
-            <Badge variant="outline">
-              {meeting.visibility === 'org' ? t('badgeOrg') : t('badgeAttendees')}
-            </Badge>
-          </div>
-        }
-        tabs={
-          <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as MeetingDetailTab)}>
-            <TabsList variant="line" aria-label={t('detail.tabs.label')}>
+      <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as MeetingDetailTab)} className="gap-0">
+        <EntityHeaderBar
+          className="-mx-4 mb-6 md:-mx-8"
+          back={
+            <Link to="/o/$slug/meetings" params={{ slug }} className={`inline-flex items-center gap-1 text-sm text-link underline ${PHONE_TARGET}`}>
+              <span aria-hidden="true">&larr;</span> {t('detail.back')}
+            </Link>
+          }
+          title={meeting.title}
+          badge={
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge variant={STATUS_VARIANTS[meeting.status] ?? 'outline'}>{t(`status.${meeting.status}`)}</Badge>
+              <Badge variant="outline">
+                {meeting.visibility === 'org' ? t('badgeOrg') : t('badgeAttendees')}
+              </Badge>
+            </div>
+          }
+          tabs={
+            <TabsList variant="line" className="h-auto max-w-full flex-wrap justify-start" aria-label={t('detail.tabs.label')}>
               <TabsTrigger value="summary" data-testid="meeting-detail-tab-summary">
                 {t('detail.tabs.summary')}
               </TabsTrigger>
@@ -387,80 +388,129 @@ export function MeetingDetailPage() {
                 {t('detail.tabs.settings')}
               </TabsTrigger>
             </TabsList>
-          </Tabs>
-        }
-        actions={
-          <>
-            {orgQuery.data?.role && orgQuery.data.role !== 'viewer' && installedModules().includes('projects') && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="max-md:min-h-11"
-                onClick={() => setRoadmapSignalOpen(true)}
-                data-testid="meeting-link-roadmap"
-              >
-                {tRoadmap('linkToRoadmapBtn')}
-              </Button>
-            )}
-            {meeting.isRecorder ? (
-              <Button variant="destructive" size="sm" onClick={() => setDeleteOpen(true)}>
-                {t('detail.delete')}
-              </Button>
-            ) : isOwner ? (
-              <Button variant="destructive" size="sm" onClick={() => setDeleteOpen(true)}>
-                {t('detail.ownerDelete')}
-              </Button>
-            ) : null}
-          </>
-        }
-      />
+          }
+          actions={
+            <>
+              {orgQuery.data?.role && orgQuery.data.role !== 'viewer' && installedModules().includes('projects') && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="max-md:min-h-11"
+                  onClick={() => setRoadmapSignalOpen(true)}
+                  data-testid="meeting-link-roadmap"
+                >
+                  {tRoadmap('linkToRoadmapBtn')}
+                </Button>
+              )}
+              {meeting.isRecorder ? (
+                <Button variant="destructive" size="sm" onClick={() => setDeleteOpen(true)}>
+                  {t('detail.delete')}
+                </Button>
+              ) : isOwner ? (
+                <Button variant="destructive" size="sm" onClick={() => setDeleteOpen(true)}>
+                  {t('detail.ownerDelete')}
+                </Button>
+              ) : null}
+            </>
+          }
+        />
 
-      <div className="space-y-6">
-        {orgQuery.data && (
-          <p className="text-xs text-muted-foreground">
-            {t('detail.recordedBy', { user: memberLabel(orgMembers, meeting.recorderUserId, t('results.unknownMember')), date: f.date(meeting.createdAt) })}
-          </p>
-        )}
+        <div className="space-y-6">
+          {orgQuery.data && (
+            <p className="text-xs text-muted-foreground">
+              {t('detail.recordedBy', { user: memberLabel(orgMembers, meeting.recorderUserId, t('results.unknownMember')), date: f.date(meeting.createdAt) })}
+            </p>
+          )}
 
-        {/* Next to the header, so the owner sees it right after the confirm dialog closes; its code field takes the focus. */}
-        {ownerDeleteMutation.error && isStepUpRequired(ownerDeleteMutation.error) && pendingOwnerDeleteId === id && (
-          <div className="mb-4">
-            <StepUpPrompt
-              action={t('detail.ownerDeleteVerify')}
-              onVerified={() => ownerDeleteMutation.mutate(pendingOwnerDeleteId)}
-              onCancel={() => {
-                ownerDeleteMutation.reset();
-                setPendingOwnerDeleteId(null);
+          {/* Next to the header, so the owner sees it right after the confirm dialog closes; its code field takes the focus. */}
+          {ownerDeleteMutation.error && isStepUpRequired(ownerDeleteMutation.error) && pendingOwnerDeleteId === id && (
+            <div className="mb-4">
+              <StepUpPrompt
+                action={t('detail.ownerDeleteVerify')}
+                onVerified={() => ownerDeleteMutation.mutate(pendingOwnerDeleteId)}
+                onCancel={() => {
+                  ownerDeleteMutation.reset();
+                  setPendingOwnerDeleteId(null);
+                }}
+              />
+            </div>
+          )}
+
+          {orgQuery.data?.role && orgQuery.data.role !== 'viewer' && installedModules().includes('projects') && (
+            <RoadmapSignalModal
+              open={roadmapSignalOpen}
+              onOpenChange={setRoadmapSignalOpen}
+              prefillSource={{
+                sourceType: 'meetings.meeting',
+                sourceId: meeting.id,
+                sourceLabel: meeting.title,
+                quoteExcerpt:
+                  (
+                    resultsQuery.data?.published?.summary ||
+                    (meeting.isRecorder ? resultsQuery.data?.draft?.summary : '') ||
+                    ''
+                  ).slice(0, 1000) || null,
               }}
             />
-          </div>
-        )}
+          )}
 
-        {orgQuery.data?.role && orgQuery.data.role !== 'viewer' && installedModules().includes('projects') && (
-          <RoadmapSignalModal
-            open={roadmapSignalOpen}
-            onOpenChange={setRoadmapSignalOpen}
-            prefillSource={{
-              sourceType: 'meetings.meeting',
-              sourceId: meeting.id,
-              sourceLabel: meeting.title,
-              quoteExcerpt:
-                (
-                  resultsQuery.data?.published?.summary ||
-                  (meeting.isRecorder ? resultsQuery.data?.draft?.summary : '') ||
-                  ''
-                ).slice(0, 1000) || null,
-            }}
-          />
-        )}
+          {/* An import the member started (C1, #3173): its copied audio is claimed here too */}
+          <ImportAutoClaim />
 
-        {/* An import the member started (C1, #3173): its copied audio is claimed here too */}
-        <ImportAutoClaim />
+          {/* Persistent media player: stays mounted across tabs so playback position and seekPlayers() never reset */}
+          {(meeting.hasAudio || meeting.hasVideo) && (
+            <div className="space-y-6" hidden={!showMediaAndTranscript}>
+              {meeting.hasAudio && (
+                <Card>
+                  <CardHeader>
+                    <CardTitle role="heading" aria-level={2} className="text-base font-medium">{t('detail.audioPlayerTitle')}</CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    {audioLoading && <div role="status" className="text-xs text-muted-foreground">{t('detail.loadingMedia')}</div>}
+                    {audioError && <ErrorText>{audioError}</ErrorText>}
+                    {audioUrl && (
+                      <div className="space-y-2">
+                        <audio ref={audioRef} controls aria-label={t('detail.audioPlayerTitle')} className="w-full" src={audioUrl} onLoadedMetadata={() => applyRate(rate, [audioRef.current])} />
+                        <PlaybackSpeed rate={rate} onChange={pickRate} />
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              )}
 
-        {/* Summary & Notes tab */}
-        {activeTab === 'summary' && (
-          <div className="space-y-6" data-testid="meeting-detail-panel-summary">
+              {meeting.hasVideo && (
+                <Card>
+                  <CardHeader>
+                    <CardTitle role="heading" aria-level={2} className="text-base font-medium">{t('detail.videoPlayerTitle')}</CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    {videoLoading && <div role="status" className="text-xs text-muted-foreground">{t('detail.loadingMedia')}</div>}
+                    {videoError && <ErrorText>{videoError}</ErrorText>}
+                    {videoUrl && (
+                      <video
+                        ref={videoRef}
+                        controls
+                        aria-label={t('detail.videoPlayerTitle')}
+                        preload="metadata"
+                        className="w-full max-h-96 rounded-lg bg-muted"
+                        src={videoUrl}
+                        onLoadedMetadata={() => {
+                          applyRate(rate, [videoRef.current]);
+                          videoPlayer.current?.mediaLoaded();
+                        }}
+                        onError={() => videoPlayer.current?.mediaError()}
+                      />
+                    )}
+                    {videoUrl && <PlaybackSpeed rate={rate} onChange={pickRate} />}
+                  </CardContent>
+                </Card>
+              )}
+            </div>
+          )}
+
+          {/* Summary & Notes tab */}
+          <TabsContent value="summary" keepMounted className="space-y-6" data-testid="meeting-detail-panel-summary">
             {/* A recording that ended without the recorder's click leaves a visible line (A1, #3159): when it stopped and why, in plain words. */}
             <RecordingStoppedNote meeting={meeting} />
             {/* The minutes template suggested from the meeting itself (#4772): code first, Vy on a click only when code cannot tell; one click takes it, nothing changes before it */}
@@ -544,78 +594,29 @@ export function MeetingDetailPage() {
                 {...(audioUrl || videoUrl ? { onSeek: seekTo } : {})}
               />
             )}
-          </div>
-        )}
+          </TabsContent>
 
-        {/* Media & Transcript: shared by Summary (for quick redaction/review) and focused Transcript tab */}
-        {showMediaAndTranscript && (
-          <div className="space-y-6" data-testid={activeTab === 'transcript' ? 'meeting-detail-panel-transcript' : undefined}>
-            {activeTab === 'transcript' && (
-              <>
-                {/* The recorder's own Vy offers up to three titles on a click (#3947); a pick renames the meeting, nothing changes before it */}
-                <MeetingTitleSuggest key={`title-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} />
-                {/* The chapters (#3844): the published table of contents for every reader, the recorder's own draft editor; a click takes the transcript below to the line */}
-                <MeetingChapters key={`chapters-${id}`} meetingId={id} isRecorder={meeting.isRecorder} onJump={jumpTo} redactedEpoch={redactedEpoch} />
-                {/* Ask Vy about this meeting (#4815): any reader, over the lines they read; nothing is stored. */}
-                <MeetingAskThis key={`ask-this-${id}-${redactedEpoch}`} meetingId={id} hasTranscript={hasTranscript} onJump={jumpTo} />
-              </>
+          {/* Minutes & Transcript tab */}
+          <TabsContent value="transcript" keepMounted className="space-y-6" data-testid="meeting-detail-panel-transcript">
+            {/* The recorder's own Vy offers up to three titles on a click (#3947); a pick renames the meeting, nothing changes before it */}
+            <MeetingTitleSuggest key={`title-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} />
+            {/* The chapters (#3844): the published table of contents for every reader, the recorder's own draft editor; a click takes the transcript below to the line */}
+            <MeetingChapters key={`chapters-${id}`} meetingId={id} isRecorder={meeting.isRecorder} onJump={jumpTo} redactedEpoch={redactedEpoch} />
+            {/* Ask Vy about this meeting (#4815): any reader, over the lines they read; nothing is stored. */}
+            <MeetingAskThis key={`ask-this-${id}-${redactedEpoch}`} meetingId={id} hasTranscript={hasTranscript} onJump={jumpTo} />
+            {!meeting.hasAudio && !meeting.hasVideo && (
+              <Empty title={t('detail.noMedia')} />
             )}
+            {/* The tracked words that came up in this meeting (#4818): counted by code from the lines above the reader may read, each time opens the transcript and the player there; no AI */}
+            <MeetingTrackerHits key={`trackers-${id}`} meetingId={id} onJump={jumpTo} redactedEpoch={redactedEpoch} />
+            {/* The highlights readers marked on the transcript (#4819): each opens the transcript and the player at its time; no AI */}
+            <MeetingHighlights key={`highlights-${id}`} meetingId={id} isRecorder={meeting.isRecorder} onJump={jumpTo} />
+            {/* How each speaker spoke (#4919): pace, filler words and longest stretch without a pause, counted by code on the server from the lines the caller reads, no AI */}
+            <MeetingSpeakingStyle key={`speaking-style-${id}`} meetingId={id} />
+          </TabsContent>
 
-            {/* Playback section */}
-            {(meeting.hasAudio || meeting.hasVideo || activeTab === 'transcript') && (
-              <div className="space-y-6">
-                {meeting.hasAudio && (
-                  <Card>
-                    <CardHeader>
-                      <CardTitle role="heading" aria-level={2} className="text-base font-medium">{t('detail.audioPlayerTitle')}</CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                      {audioLoading && <div role="status" className="text-xs text-muted-foreground">{t('detail.loadingMedia')}</div>}
-                      {audioError && <ErrorText>{audioError}</ErrorText>}
-                      {audioUrl && (
-                        <div className="space-y-2">
-                          <audio ref={audioRef} controls aria-label={t('detail.audioPlayerTitle')} className="w-full" src={audioUrl} onLoadedMetadata={() => applyRate(rate, [audioRef.current])} />
-                          <PlaybackSpeed rate={rate} onChange={pickRate} />
-                        </div>
-                      )}
-                    </CardContent>
-                  </Card>
-                )}
-
-                {meeting.hasVideo && (
-                  <Card>
-                    <CardHeader>
-                      <CardTitle role="heading" aria-level={2} className="text-base font-medium">{t('detail.videoPlayerTitle')}</CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                      {videoLoading && <div role="status" className="text-xs text-muted-foreground">{t('detail.loadingMedia')}</div>}
-                      {videoError && <ErrorText>{videoError}</ErrorText>}
-                      {videoUrl && (
-                        <video
-                          ref={videoRef}
-                          controls
-                          aria-label={t('detail.videoPlayerTitle')}
-                          preload="metadata"
-                          className="w-full max-h-96 rounded-lg bg-muted"
-                          src={videoUrl}
-                          onLoadedMetadata={() => {
-                            applyRate(rate, [videoRef.current]);
-                            videoPlayer.current?.mediaLoaded();
-                          }}
-                          onError={() => videoPlayer.current?.mediaError()}
-                        />
-                      )}
-                      {videoUrl && <PlaybackSpeed rate={rate} onChange={pickRate} />}
-                    </CardContent>
-                  </Card>
-                )}
-
-                {activeTab === 'transcript' && !meeting.hasAudio && !meeting.hasVideo && (
-                  <Empty title={t('detail.noMedia')} />
-                )}
-              </div>
-            )}
-
+          {/* Shared Transcript & Talk Time: mounted once and visible on both Summary and Transcript tabs */}
+          <div className="space-y-6" hidden={!showMediaAndTranscript}>
             {/* The transcript: the recorder's draft, or what was shared with the meeting */}
             <MeetingTranscript
               key={`transcript-${id}`}
@@ -639,23 +640,10 @@ export function MeetingDetailPage() {
 
             {/* Who did the talking (#4765): talk time, turns and longest stretch per speaker, worked out in code from the lines above, no AI */}
             <MeetingTalkTime key={`talk-time-${id}`} meetingId={id} />
-
-            {activeTab === 'transcript' && (
-              <>
-                {/* The tracked words that came up in this meeting (#4818): counted by code from the lines above the reader may read, each time opens the transcript and the player there; no AI */}
-                <MeetingTrackerHits key={`trackers-${id}`} meetingId={id} onJump={jumpTo} redactedEpoch={redactedEpoch} />
-                {/* The highlights readers marked on the transcript (#4819): each opens the transcript and the player at its time; no AI */}
-                <MeetingHighlights key={`highlights-${id}`} meetingId={id} isRecorder={meeting.isRecorder} onJump={jumpTo} />
-                {/* How each speaker spoke (#4919): pace, filler words and longest stretch without a pause, counted by code on the server from the lines the caller reads, no AI */}
-                <MeetingSpeakingStyle key={`speaking-style-${id}`} meetingId={id} />
-              </>
-            )}
           </div>
-        )}
 
-        {/* Action Items & Follow-up tab */}
-        {activeTab === 'followup' && (
-          <div className="space-y-6" data-testid="meeting-detail-panel-followup">
+          {/* Action Items & Follow-up tab */}
+          <TabsContent value="followup" keepMounted className="space-y-6" data-testid="meeting-detail-panel-followup">
             {/* The recorder's own calendar (B1, #3165): link this recording to the one event it overlaps, after a click */}
             {meeting.isRecorder && <AgendaAttach meetingId={id} />}
             <div className="flex flex-wrap items-center justify-end gap-2">
@@ -698,57 +686,47 @@ export function MeetingDetailPage() {
                 empty={tn('panel.emptyRecord')}
               />
             )}
-          </div>
-        )}
+          </TabsContent>
 
-        {/* Linked projects/records: visible in Summary (compact) and Settings */}
-        {(activeTab === 'summary' || activeTab === 'settings') && (
-          <div className={activeTab === 'settings' ? 'space-y-6' : undefined} data-testid={activeTab === 'settings' ? 'meeting-detail-panel-settings' : undefined}>
-            {activeTab === 'settings' && (
-              <>
-                {/* The labels the recorder put on the meeting (#4955): up to five short plain texts, shown to every reader, added and removed by the recorder; no AI */}
-                <MeetingLabels key={`labels-${id}`} meetingId={id} isRecorder={meeting.isRecorder} />
-                {/* The recorder's own Vy offers up to three labels on a click (#5010), from the title and the labels already in use, no transcript; a click on one adds it, nothing changes before it */}
-                <MeetingLabelSuggest key={`label-suggest-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} />
-              </>
-            )}
+          {/* Sharing & Settings tab */}
+          <TabsContent value="settings" keepMounted className="space-y-6" data-testid="meeting-detail-panel-settings">
+            {/* The labels the recorder put on the meeting (#4955): up to five short plain texts, shown to every reader, added and removed by the recorder; no AI */}
+            <MeetingLabels key={`labels-${id}`} meetingId={id} isRecorder={meeting.isRecorder} />
+            {/* The recorder's own Vy offers up to three labels on a click (#5010), from the title and the labels already in use, no transcript; a click on one adds it, nothing changes before it */}
+            <MeetingLabelSuggest key={`label-suggest-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} />
 
-            <div className={activeTab === 'settings' ? 'grid gap-6 md:grid-cols-2' : undefined}>
-              {activeTab === 'settings' && (
-                /* Consent Record Card */
-                <Card>
-                  <CardHeader>
-                    <CardTitle role="heading" aria-level={2} className="text-sm font-medium">{t('detail.consentRecord')}</CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-2 text-xs">
-                    <div>
-                      <span className="font-semibold text-muted-foreground">{t('detail.consentMethodLabel')}: </span>
-                      <span>{t(`form.${CONSENT_KEYS[meeting.consentMethod]}`)}</span>
-                    </div>
-                    <div>
-                      <span className="font-semibold text-muted-foreground">{t('detail.consentNoticeVersion')}: </span>
-                      <span>{meeting.consentNoticeVersion}</span>
-                    </div>
-                    <div>
-                      <span className="font-semibold text-muted-foreground">{t('detail.consentConfirmedAt')}: </span>
-                      <span>{f.date(meeting.consentConfirmedAt)}</span>
-                    </div>
-                    <div>
-                      <span className="font-semibold text-muted-foreground">{t('detail.audioRetention')}: </span>
-                      <span>{meeting.audioRetentionDate}</span>
-                    </div>
-                    <div>
-                      <span className="font-semibold text-muted-foreground">{t('detail.textRetention')}: </span>
-                      <span>{meeting.textRetentionDate ?? t('detail.untilDeleted')}</span>
-                    </div>
-                  </CardContent>
-                </Card>
-              )}
-
-              <MeetingLinks meetingId={meeting.id} isRecorder={meeting.isRecorder} />
+            <div className="grid gap-6 md:grid-cols-2">
+              {/* Consent Record Card */}
+              <Card>
+                <CardHeader>
+                  <CardTitle role="heading" aria-level={2} className="text-sm font-medium">{t('detail.consentRecord')}</CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-2 text-xs">
+                  <div>
+                    <span className="font-semibold text-muted-foreground">{t('detail.consentMethodLabel')}: </span>
+                    <span>{t(`form.${CONSENT_KEYS[meeting.consentMethod]}`)}</span>
+                  </div>
+                  <div>
+                    <span className="font-semibold text-muted-foreground">{t('detail.consentNoticeVersion')}: </span>
+                    <span>{meeting.consentNoticeVersion}</span>
+                  </div>
+                  <div>
+                    <span className="font-semibold text-muted-foreground">{t('detail.consentConfirmedAt')}: </span>
+                    <span>{f.date(meeting.consentConfirmedAt)}</span>
+                  </div>
+                  <div>
+                    <span className="font-semibold text-muted-foreground">{t('detail.audioRetention')}: </span>
+                    <span>{meeting.audioRetentionDate}</span>
+                  </div>
+                  <div>
+                    <span className="font-semibold text-muted-foreground">{t('detail.textRetention')}: </span>
+                    <span>{meeting.textRetentionDate ?? t('detail.untilDeleted')}</span>
+                  </div>
+                </CardContent>
+              </Card>
 
               {/* Readers List Card */}
-              {activeTab === 'settings' && meeting.visibility === 'attendees' && (
+              {meeting.visibility === 'attendees' && (
                 <Card>
                   <CardHeader>
                     <CardTitle role="heading" aria-level={2} className="text-sm font-medium">
@@ -802,53 +780,58 @@ export function MeetingDetailPage() {
                 </Card>
               )}
             </div>
-          </div>
-        )}
+          </TabsContent>
 
-        {meeting.isRecorder && (
-          <DraftRedactionDialog
-            meetingId={id}
-            open={redactionOpen}
-            onOpenChange={setRedactionOpen}
-            enabled={canHaveDraftRedactions}
-            sources={{
-              meetingTitle: meeting.title,
-              place: meeting.place,
-              segments: transcriptData?.segments,
-              draftResult: resultsData?.draft,
-              items: resultsData?.items,
-              draftChapters: chaptersData?.draft,
-            }}
-            doneRef={doneRef}
-            onRedacted={(result) => {
-              setLastRedacted(result);
-              setDoneOrigin(nudgeOrigin);
-              setRedactedEpoch((n) => n + 1);
-              toast(t('redaction.doneSummary', { count: result.redactedCount }), 'success');
+          {/* Linked projects/records: mounted once and visible on Summary and Settings tabs */}
+          <div hidden={!showLinks}>
+            <MeetingLinks meetingId={meeting.id} isRecorder={meeting.isRecorder} />
+          </div>
+
+          {meeting.isRecorder && (
+            <DraftRedactionDialog
+              meetingId={id}
+              open={redactionOpen}
+              onOpenChange={setRedactionOpen}
+              enabled={canHaveDraftRedactions}
+              sources={{
+                meetingTitle: meeting.title,
+                place: meeting.place,
+                segments: transcriptData?.segments,
+                draftResult: resultsData?.draft,
+                items: resultsData?.items,
+                draftChapters: chaptersData?.draft,
+              }}
+              doneRef={doneRef}
+              onRedacted={(result) => {
+                setLastRedacted(result);
+                setDoneOrigin(nudgeOrigin);
+                setRedactedEpoch((n) => n + 1);
+                toast(t('redaction.doneSummary', { count: result.redactedCount }), 'success');
+              }}
+            />
+          )}
+
+          {/* Delete Confirmation Dialog */}
+          <ConfirmDialog
+            open={deleteOpen}
+            onOpenChange={setDeleteOpen}
+            title={meeting.isRecorder ? t('detail.deleteConfirmTitle') : t('detail.ownerDeleteTitle')}
+            description={
+              `${meeting.isRecorder ? t('detail.deleteConfirmBody') : t('detail.ownerDeleteBody')} ${t('detail.exportCopyNote')}`
+            }
+            confirm={meeting.isRecorder ? t('detail.deleteButton') : t('detail.ownerDeleteConfirm')}
+            destructive
+            onConfirm={() => {
+              if (meeting.isRecorder) {
+                deleteMutation.mutate();
+              } else if (isOwner) {
+                setPendingOwnerDeleteId(meeting.id);
+                ownerDeleteMutation.mutate(meeting.id);
+              }
             }}
           />
-        )}
-
-        {/* Delete Confirmation Dialog */}
-        <ConfirmDialog
-          open={deleteOpen}
-          onOpenChange={setDeleteOpen}
-          title={meeting.isRecorder ? t('detail.deleteConfirmTitle') : t('detail.ownerDeleteTitle')}
-          description={
-            `${meeting.isRecorder ? t('detail.deleteConfirmBody') : t('detail.ownerDeleteBody')} ${t('detail.exportCopyNote')}`
-          }
-          confirm={meeting.isRecorder ? t('detail.deleteButton') : t('detail.ownerDeleteConfirm')}
-          destructive
-          onConfirm={() => {
-            if (meeting.isRecorder) {
-              deleteMutation.mutate();
-            } else if (isOwner) {
-              setPendingOwnerDeleteId(meeting.id);
-              ownerDeleteMutation.mutate(meeting.id);
-            }
-          }}
-        />
-      </div>
+        </div>
+      </Tabs>
     </PageCanvas>
   );
 }

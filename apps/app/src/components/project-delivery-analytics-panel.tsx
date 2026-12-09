@@ -626,13 +626,16 @@ export function ProjectDeliveryAnalyticsPanel({
       {/* Unconditional semantic accessible tables for screen readers & visible table toggle */}
       <div className={showTables ? 'space-y-4 rounded-xl border border-border bg-card p-4' : 'sr-only'} data-testid="analytics-semantic-tables">
         {analytics.burndown.length > 0 && (
-          <div
-            className="focus-visible:outline-2 focus-visible:outline-ring"
-            tabIndex={0}
-            role="region"
-            aria-label={t('cycles.metrics.burndownTitle')}
+          <Table
+            className="text-left text-xs"
+            data-testid="analytics-burndown-table"
+            container={{
+              tabIndex: 0,
+              role: 'region',
+              'aria-label': t('cycles.metrics.burndownTitle'),
+              className: 'focus-visible:outline-2 focus-visible:outline-ring',
+            }}
           >
-            <Table className="text-left text-xs" data-testid="analytics-burndown-table">
               <TableCaption className="mt-0 mb-1 caption-top text-left font-semibold text-foreground">{t('cycles.metrics.burndownTitle')}</TableCaption>
               <TableHeader>
                 <TableRow className="text-muted-foreground">
@@ -673,17 +676,19 @@ export function ProjectDeliveryAnalyticsPanel({
                 ))}
               </TableBody>
             </Table>
-          </div>
         )}
 
         {analytics.predictability.cycles.length > 0 && (
-          <div
-            className="focus-visible:outline-2 focus-visible:outline-ring"
-            tabIndex={0}
-            role="region"
-            aria-label={t('analytics.predictability.title')}
+          <Table
+            className="text-left text-xs"
+            data-testid="analytics-predictability-table"
+            container={{
+              tabIndex: 0,
+              role: 'region',
+              'aria-label': t('analytics.predictability.title'),
+              className: 'focus-visible:outline-2 focus-visible:outline-ring',
+            }}
           >
-            <Table className="text-left text-xs" data-testid="analytics-predictability-table">
               <TableCaption className="mt-0 mb-1 caption-top text-left font-semibold text-foreground">{t('analytics.predictability.title')}</TableCaption>
               <TableHeader>
                 <TableRow className="text-muted-foreground">
@@ -712,16 +717,18 @@ export function ProjectDeliveryAnalyticsPanel({
                 ))}
               </TableBody>
             </Table>
-          </div>
         )}
 
-        <div
-          className="focus-visible:outline-2 focus-visible:outline-ring"
-          tabIndex={0}
-          role="region"
-          aria-label={t('analytics.distribution.tableCaption')}
+        <Table
+          className="text-left text-xs"
+          data-testid="analytics-distribution-table"
+          container={{
+            tabIndex: 0,
+            role: 'region',
+            'aria-label': t('analytics.distribution.tableCaption'),
+            className: 'focus-visible:outline-2 focus-visible:outline-ring',
+          }}
         >
-          <Table className="text-left text-xs" data-testid="analytics-distribution-table">
             <TableCaption className="mt-0 mb-1 caption-top text-left font-semibold text-foreground">{t('analytics.distribution.tableCaption')}</TableCaption>
             <TableHeader>
               <TableRow className="text-muted-foreground">
@@ -758,7 +765,6 @@ export function ProjectDeliveryAnalyticsPanel({
               ))}
             </TableBody>
           </Table>
-        </div>
       </div>
 
       {/* Explicit Human-Triggered Metered Vy Delivery Insights + Human-Confirmed Project Note Save */}

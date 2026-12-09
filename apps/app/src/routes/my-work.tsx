@@ -2506,8 +2506,6 @@ export function MyWorkPage() {
       />
       <div className="space-y-4">
         <div
-          role="region"
-          aria-label={t('listsTitle')}
           data-testid="my-work-lists-sidebar"
           className="flex flex-wrap items-center gap-1.5 border-b border-border pb-3"
         >
