@@ -124,6 +124,22 @@ export async function runAdsSync(deps: AdsSyncDeps, job: AdsSyncJob): Promise<{ 
         slices++;
       }
     }
+    if (platform.listInvoices) {
+      try {
+        const invoices = await platform.listInvoices(secret, sealed.externalAccountId, {
+          fromMonth: target.backfillFrom.slice(0, 7),
+          toMonth: today.slice(0, 7),
+        });
+        if (invoices.length > 0) {
+          await deps.runtime.execute('ads.sync.record_invoices', { adAccountId: target.adAccountId, invoices }, options);
+        }
+      } catch (invoiceError) {
+        // Propagate token expiry or rate limits; non-invoicing permission/bad_request errors must not break daily spend sync.
+        if (invoiceError instanceof AdPlatformError && (invoiceError.kind === 'token_expired' || invoiceError.kind === 'rate_limited')) {
+          throw invoiceError;
+        }
+      }
+    }
     return { rows, slices };
   } catch (error) {
     if (error instanceof AdPlatformError) {

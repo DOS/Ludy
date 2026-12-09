@@ -435,12 +435,13 @@ describe('what the adapter can reach and do at all', () => {
     expect(calls.slice(1).every((c) => c.url.pathname.startsWith('/v26/'))).toBe(true);
   });
 
-  it('names exactly these requests: the token endpoint, the account list and the stream of a query', () => {
+  it('names exactly these requests: the token endpoint, the account list, the stream of a query and the invoice list', () => {
     const requests = [...source.matchAll(/this\.fetch\(\s*([^,]+),\s*\{\s*method: '([A-Z]+)'/g)].map((m) => [m[2], m[1]]);
     expect(requests).toEqual([
       ['POST', "'https://oauth2.googleapis.com/token'"],
       ['GET', '`https://googleads.googleapis.com/${this.version}/customers:listAccessibleCustomers`'],
       ['POST', '`https://googleads.googleapis.com/${this.version}/customers/${customerId}/googleAds:searchStream`'],
+      ['GET', '`https://googleads.googleapis.com/${this.version}/customers/${customerId}/invoices?${params.toString()}`'],
     ]);
     expect(source).not.toMatch(/'(PUT|PATCH|DELETE)'|:mutate|googleAds:search'|\.mutate\(/);
   });
@@ -462,5 +463,82 @@ describe('what the adapter can reach and do at all', () => {
     expect(Object.keys(adPlatforms({ sandbox: true }))).toEqual(['sandbox_ads']);
     expect(Object.keys(adPlatforms({ sandbox: false, google: APP }))).toEqual(['google_ads']);
     expect(Object.keys(adPlatforms({ sandbox: true, meta: { appSecret: 'x' }, google: APP }))).toEqual(['sandbox_ads', 'meta_ads', 'google_ads']);
+  });
+
+  it('lists monthly billing invoices and credit memos via InvoiceService.ListInvoices (read-only GET)', async () => {
+    const billingSetups = { body: [{ results: [{ billingSetup: { id: '998877', status: 'APPROVED' } }] }] };
+    const octIssue = { body: { invoices: [] } };
+    const novIssue = {
+      body: {
+        invoices: [
+          {
+            id: 'INV-2026-10',
+            type: 'INVOICE',
+            currencyCode: 'VND',
+            totalAmountMicros: '5250000000000',
+            issueDate: '2026-11-01',
+            dueDate: '2026-11-30',
+            serviceDateRange: { startDate: '2026-10-01', endDate: '2026-10-31' },
+            pdfUrl: 'https://payments.google.com/invoices/INV-2026-10.pdf',
+          },
+          {
+            id: 'CM-2026-10',
+            type: 'CREDIT_MEMO',
+            currencyCode: 'VND',
+            totalAmountMicros: '-250000000000',
+            issueDate: '2026-11-02',
+            serviceDateRange: { startDate: '2026-10-01', endDate: '2026-10-31' },
+            pdfUrl: 'http://insecure.example/bad.pdf',
+          },
+        ],
+      },
+    };
+    const { platform: p, calls } = platform([TOKEN, billingSetups, octIssue, novIssue]);
+    const invoices = await p.listInvoices(SECRET, '1234567890', { fromMonth: '2026-10', toMonth: '2026-10' });
+    expect(invoices).toEqual([
+      {
+        externalInvoiceId: 'INV-2026-10',
+        month: '2026-10',
+        issueDate: '2026-11-01',
+        dueDate: '2026-11-30',
+        amount: '5250000',
+        currency: 'VND',
+        invoiceType: 'invoice',
+        pdfUrl: 'https://payments.google.com/invoices/INV-2026-10.pdf',
+      },
+      {
+        externalInvoiceId: 'CM-2026-10',
+        month: '2026-10',
+        issueDate: '2026-11-02',
+        dueDate: null,
+        amount: '-250000',
+        currency: 'VND',
+        invoiceType: 'credit_memo',
+        pdfUrl: null,
+      },
+    ]);
+    expect(calls[2]?.method).toBe('GET');
+    expect(calls[2]?.url.pathname).toBe(`/${GOOGLE_ADS_API_VERSION}/customers/1234567890/invoices`);
+    expect(calls[2]?.url.searchParams.get('billingSetup')).toBe('customers/1234567890/billingSetups/998877');
+    expect(calls[2]?.url.searchParams.get('issueYear')).toBe('2026');
+    expect(calls[2]?.url.searchParams.get('issueMonth')).toBe('OCTOBER');
+    expect(calls[3]?.url.searchParams.get('issueMonth')).toBe('NOVEMBER');
+  });
+
+  it('returns an empty list gracefully when a billing setup is not on monthly invoicing or none is approved', async () => {
+    const billingSetups = { body: [{ results: [{ billingSetup: { id: '111222', status: 'APPROVED' } }] }] };
+    const notMonthly = {
+      status: 400,
+      body: {
+        error: {
+          status: 'INVALID_ARGUMENT',
+          details: [{ errors: [{ errorCode: { invoiceError: 'BILLING_SETUP_NOT_ON_MONTHLY_INVOICING' } }] }],
+        },
+      },
+    };
+    const { platform: p } = platform([TOKEN, billingSetups, notMonthly]);
+    expect(await p.listInvoices(SECRET, '1234567890', { fromMonth: '2026-09', toMonth: '2026-10' })).toEqual([]);
+    const { platform: pNone } = platform([TOKEN, { body: [{ results: [] }] }]);
+    expect(await pNone.listInvoices(SECRET, '1234567890', { fromMonth: '2026-09', toMonth: '2026-10' })).toEqual([]);
   });
 });

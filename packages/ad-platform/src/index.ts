@@ -98,6 +98,18 @@ export interface AdPlatformLogin {
   secret: string;
 }
 
+// One monthly billing invoice or credit memo issued by an ad platform (Ads slice D, #6735).
+export interface AdPlatformInvoice {
+  externalInvoiceId: string;
+  month: string;
+  issueDate: string | null;
+  dueDate: string | null;
+  amount: string;
+  currency: string;
+  invoiceType: 'invoice' | 'credit_memo';
+  pdfUrl: string | null;
+}
+
 export interface AdPlatform {
   readonly id: AdPlatformId;
   // The hosts this adapter's fetch is bound to.
@@ -108,6 +120,8 @@ export interface AdPlatform {
   // The daily rows of an account for the days from `from` to `to`, both included (YYYY-MM-DD, in the account's time
   // zone). Days after today are never reported. Account rows and campaign rows come together.
   readDaily(secret: string, externalAccountId: string, range: { from: string; to: string }): Promise<AdDailyRow[]>;
+  // Optional: monthly billing invoices issued by the platform for an account (e.g. Google Ads ListInvoices).
+  listInvoices?(secret: string, externalAccountId: string, range: { fromMonth: string; toMonth: string }): Promise<AdPlatformInvoice[]>;
 }
 
 // The adapters this deployment offers, by provider id: the sandbox when it is on (ADS_SANDBOX), Meta when the deployment
@@ -141,7 +155,16 @@ const SANDBOX_FIRST_DAY = '2025-01-01';
 const SECRET = /^sbx_[A-Za-z0-9_-]{43}$/;
 const KEY = /^[A-Za-z0-9-]{1,64}$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+const SANDBOX_FIRST_MONTH = '2025-01';
+const SANDBOX_MAX_INVOICE_MONTHS = 14;
 const DAY_MS = 86_400_000;
+
+function nextMonth(month: string): string {
+  const [y, m] = month.split('-').map(Number) as [number, number];
+  const idx = y * 12 + (m - 1) + 1;
+  return `${String(Math.floor(idx / 12)).padStart(4, '0')}-${String((idx % 12) + 1).padStart(2, '0')}`;
+}
 
 const dayMs = (day: string) => Date.parse(`${day}T00:00:00Z`);
 const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -268,6 +291,35 @@ export function sandboxAdPlatform(now: () => Date = () => new Date()): AdPlatfor
         rows.push(...campaigns);
       }
       return rows;
+    },
+    async listInvoices(secret: string, externalAccountId: string, range: { fromMonth: string; toMonth: string }): Promise<AdPlatformInvoice[]> {
+      const { accessToken, currency, key } = parseSecret(secret);
+      if (externalAccountId !== accountIdOf(key)) throw new Error('sandbox ad platform: unknown account');
+      if (!MONTH.test(range.fromMonth) || !MONTH.test(range.toMonth) || range.fromMonth > range.toMonth) {
+        throw new Error('sandbox ad platform: invalid month range');
+      }
+      const todayMonth = todayIn(SANDBOX_TIME_ZONES[currency], now()).slice(0, 7);
+      const out: AdPlatformInvoice[] = [];
+      let cur = range.fromMonth < SANDBOX_FIRST_MONTH ? SANDBOX_FIRST_MONTH : range.fromMonth;
+      let count = 0;
+      while (cur <= range.toMonth && cur < todayMonth && count < SANDBOX_MAX_INVOICE_MONTHS) {
+        const seed = createHash('sha256').update(`${accessToken}|invoice|${cur}`).digest();
+        const units = currency === 'VND' ? 1_500_000 + (seed[0] as number) * 50_000 : 15_000 + (seed[0] as number) * 500;
+        const issueMonth = nextMonth(cur);
+        out.push({
+          externalInvoiceId: `sbx-inv-${cur}`,
+          month: cur,
+          issueDate: `${issueMonth}-01`,
+          dueDate: `${issueMonth}-15`,
+          amount: money(units, currency),
+          currency,
+          invoiceType: 'invoice',
+          pdfUrl: null,
+        });
+        cur = issueMonth;
+        count++;
+      }
+      return out;
     },
   };
 }

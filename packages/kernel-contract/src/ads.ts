@@ -645,4 +645,57 @@ export interface AdsAttributionReport {
   tainted: true;
 }
 
+// Platform-issued monthly billing invoices per ad account (Ads slice D, #6735).
+export const ADS_INVOICE_TYPES = ['invoice', 'credit_memo'] as const;
+export type AdInvoiceType = (typeof ADS_INVOICE_TYPES)[number];
+export const ADS_MAX_INVOICES_PER_RUN = 500;
+const zInvoiceMonth = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'YYYY-MM');
+const zInvoiceAmount = z.string().regex(/^-?\d{1,16}(\.\d{1,6})?$/, 'decimal string');
+const zInvoicePdfUrl = z
+  .string()
+  .max(2000)
+  .refine((u) => u.startsWith('https://'), 'https URL');
+
+export const zAdInvoiceInput = z.strictObject({
+  externalInvoiceId: z.string().min(1).max(200),
+  month: zInvoiceMonth,
+  issueDate: zLocalDate.nullable(),
+  dueDate: zLocalDate.nullable(),
+  amount: zInvoiceAmount,
+  currency: zCurrency,
+  invoiceType: z.enum(ADS_INVOICE_TYPES),
+  pdfUrl: zInvoicePdfUrl.nullable(),
+});
+export type AdInvoiceInput = z.infer<typeof zAdInvoiceInput>;
+
+export const zAdsSyncInvoicesRecord = z.strictObject({
+  adAccountId: zId,
+  invoices: z.array(zAdInvoiceInput).max(ADS_MAX_INVOICES_PER_RUN),
+});
+export type AdsSyncInvoicesRecord = z.infer<typeof zAdsSyncInvoicesRecord>;
+
+export const zAdsInvoicesListInput = z.strictObject({
+  adAccountId: zId,
+  fromMonth: zInvoiceMonth.optional(),
+  toMonth: zInvoiceMonth.optional(),
+});
+export type AdsInvoicesListInput = z.infer<typeof zAdsInvoicesListInput>;
+
+export const zAdInvoiceView = z.strictObject({
+  id: zId,
+  adAccountId: zId,
+  externalInvoiceId: z.string(),
+  month: zInvoiceMonth,
+  issueDate: zLocalDate.nullable(),
+  dueDate: zLocalDate.nullable(),
+  amount: zInvoiceAmount,
+  currency: zCurrency,
+  invoiceType: z.enum(ADS_INVOICE_TYPES),
+  pdfUrl: zInvoicePdfUrl.nullable(),
+  fileId: zId.nullable(),
+  fetchedAt: z.string(),
+});
+export type AdInvoiceView = z.infer<typeof zAdInvoiceView>;
+
+
 

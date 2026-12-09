@@ -20,7 +20,7 @@
 // a plain http one, or one with credentials in the address is refused before it leaves, and nothing redirects.
 import type { AuthorizeInput, ConnectedAccount, ExchangeInput, Fetch, OAuthConnector } from '@ludy/channel';
 import { ConnectorError, allowlistedFetch } from '@ludy/channel';
-import { AdPlatformError, type AdDailyRow, type AdPlatform, type AdPlatformAccount, type AdPlatformCapabilities } from './index.ts';
+import { AdPlatformError, type AdDailyRow, type AdPlatform, type AdPlatformAccount, type AdPlatformCapabilities, type AdPlatformInvoice } from './index.ts';
 
 export const GOOGLE_ADS_PROVIDER = 'google_ads' as const;
 // The one scope Google Ads has. Google classes it restricted: verification is not needed for personal use (the owner's own project and account),
@@ -32,9 +32,15 @@ export const GOOGLE_ADS_HOSTS = ['googleads.googleapis.com', 'oauth2.googleapis.
 export const GOOGLE_CUSTOMER_ID = /^\d{10}$/;
 const CLIENT_ID = /^[0-9]{6,32}-[A-Za-z0-9_-]{8,64}\.apps\.googleusercontent\.com$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 const SAFE_CODE = /^[A-Za-z0-9_.]{1,64}$/;
 const MAX_ACCOUNTS = 200;
+const MAX_BILLING_SETUPS = 10;
+const MAX_INVOICE_MONTHS = 14;
 const REQUEST_TIMEOUT_MS = 30_000;
+const GOOGLE_MONTH_NAMES = ['JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'] as const;
+const BILLING_SETUP_QUERY = "SELECT billing_setup.id, billing_setup.status FROM billing_setup WHERE billing_setup.status = 'APPROVED'";
+const NON_INVOICING_CODES = new Set(['BILLING_SETUP_NOT_ON_MONTHLY_INVOICING', 'NOT_ON_MONTHLY_INVOICING', 'PROHIBITED_INVOICE_TYPE']);
 
 const safeCode = (value: unknown): string | undefined => (typeof value === 'string' && SAFE_CODE.test(value) ? value : undefined);
 const parseDelayMs = (value: unknown): number | undefined => {
@@ -245,6 +251,27 @@ class GoogleAdsClient {
     }
     return rows;
   }
+
+  // Google Ads InvoiceService.ListInvoices (read-only GET): lists monthly billing invoices issued in a given year/month
+  // for one approved billing setup. Accounts on card/manual payments return empty or BILLING_SETUP_NOT_ON_MONTHLY_INVOICING.
+  async listInvoices(accessToken: string, customerId: string, billingSetupId: string, issueYear: string, issueMonth: string): Promise<Array<Record<string, unknown>>> {
+    if (!GOOGLE_CUSTOMER_ID.test(customerId) || !/^\d{1,20}$/.test(billingSetupId)) throw new AdPlatformError('bad_request', 'BAD_ACCOUNT');
+    const params = new URLSearchParams({
+      billingSetup: `customers/${customerId}/billingSetups/${billingSetupId}`,
+      issueYear,
+      issueMonth,
+    });
+    const response = await this.fetch(`https://googleads.googleapis.com/${this.version}/customers/${customerId}/invoices?${params.toString()}`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${accessToken}`, accept: 'application/json' },
+    });
+    const json = (await response.json().catch(() => null)) as unknown;
+    if (!response.ok) throw new GoogleAdsHttpError(response.status, isRecord(json) ? json : null);
+    if (!isRecord(json)) throw new AdPlatformError('transient', 'BAD_STREAM');
+    if (json.invoices === undefined) return [];
+    if (!Array.isArray(json.invoices)) throw new AdPlatformError('transient', 'BAD_STREAM');
+    return json.invoices.filter(isRecord);
+  }
 }
 
 // The account's own facts, one row: its name, currency and time zone, and whether it can be read (not a manager, and enabled).
@@ -265,6 +292,39 @@ export function microsToDecimal(value: unknown): string | null {
   const whole = micros / 1_000_000n;
   const fraction = (micros % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');
   return fraction ? `${whole}.${fraction}` : String(whole);
+}
+
+// Signed micros (invoices may be credit memos with negative totals).
+export function signedMicrosToDecimal(value: unknown): string | null {
+  const text = typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : typeof value === 'string' ? value : '';
+  if (!/^-?\d{1,18}$/.test(text)) return null;
+  const negative = text.startsWith('-');
+  const abs = microsToDecimal(negative ? text.slice(1) : text);
+  if (abs === null) return null;
+  return negative && abs !== '0' ? `-${abs}` : abs;
+}
+
+function nextMonthOf(month: string): string {
+  const [y, m] = month.split('-').map(Number) as [number, number];
+  const idx = y * 12 + (m - 1) + 1;
+  return `${String(Math.floor(idx / 12)).padStart(4, '0')}-${String((idx % 12) + 1).padStart(2, '0')}`;
+}
+
+function invoiceOf(raw: Json, fallbackMonth: string): AdPlatformInvoice | null {
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  if (!id || id.length > 200) return null;
+  const currency = typeof raw.currencyCode === 'string' && /^[A-Z]{3}$/.test(raw.currencyCode) ? raw.currencyCode : null;
+  const amount = signedMicrosToDecimal(raw.totalAmountMicros ?? raw.subtotalAmountMicros);
+  if (currency === null || amount === null) return null;
+  const issueDate = typeof raw.issueDate === 'string' && DAY.test(raw.issueDate) ? raw.issueDate : null;
+  const dueDate = typeof raw.dueDate === 'string' && DAY.test(raw.dueDate) ? raw.dueDate : null;
+  const serviceRange = objectOf(raw.serviceDateRange);
+  const serviceStart = typeof serviceRange.startDate === 'string' && DAY.test(serviceRange.startDate) ? serviceRange.startDate : null;
+  const month = serviceStart ? serviceStart.slice(0, 7) : issueDate ? issueDate.slice(0, 7) : fallbackMonth;
+  if (!MONTH.test(month)) return null;
+  const invoiceType = raw.type === 'CREDIT_MEMO' ? 'credit_memo' : 'invoice';
+  const pdfUrl = typeof raw.pdfUrl === 'string' && raw.pdfUrl.startsWith('https://') && raw.pdfUrl.length <= 2000 ? raw.pdfUrl : null;
+  return { externalInvoiceId: id, month, issueDate, dueDate, amount, currency, invoiceType, pdfUrl };
 }
 
 function countOf(value: unknown): number | null {
@@ -374,6 +434,59 @@ export class GoogleAdsPlatform implements AdPlatform {
       const account = (await this.client.search(accessToken, externalAccountId, customerQuery(range.from, range.to))).map((r) => rowOf(r, 'account', externalAccountId));
       const campaign = (await this.client.search(accessToken, externalAccountId, campaignQuery(range.from, range.to))).map((r) => rowOf(r, 'campaign', externalAccountId));
       return [...account, ...campaign].filter((r): r is AdDailyRow => r !== null);
+    } catch (error) {
+      throw googleAdsError(error, this.now);
+    }
+  }
+
+  async listInvoices(secret: string, externalAccountId: string, range: { fromMonth: string; toMonth: string }): Promise<AdPlatformInvoice[]> {
+    const { refreshToken } = parseSecret(secret);
+    if (!GOOGLE_CUSTOMER_ID.test(externalAccountId) || !MONTH.test(range.fromMonth) || !MONTH.test(range.toMonth) || range.fromMonth > range.toMonth) {
+      throw new AdPlatformError('bad_request', 'BAD_RANGE');
+    }
+    try {
+      const accessToken = await this.client.accessToken(refreshToken);
+      const setupRows = await this.client.search(accessToken, externalAccountId, BILLING_SETUP_QUERY);
+      const setupIds: string[] = [];
+      for (const row of setupRows) {
+        const bs = objectOf(row.billingSetup);
+        const id = typeof bs.id === 'string' && /^\d{1,20}$/.test(bs.id) ? bs.id : null;
+        if (id && !setupIds.includes(id)) setupIds.push(id);
+        if (setupIds.length >= MAX_BILLING_SETUPS) break;
+      }
+      if (setupIds.length === 0) return [];
+      // Monthly invoices for month M are typically issued in month M+1, so query through nextMonth(toMonth) (bounded by today).
+      const todayMonth = this.now().toISOString().slice(0, 7);
+      const lastIssueMonth = nextMonthOf(range.toMonth) <= todayMonth ? nextMonthOf(range.toMonth) : todayMonth;
+      const issueMonths: string[] = [];
+      let cur = range.fromMonth;
+      while (cur <= lastIssueMonth && issueMonths.length < MAX_INVOICE_MONTHS + 1) {
+        issueMonths.push(cur);
+        cur = nextMonthOf(cur);
+      }
+      const seen = new Map<string, AdPlatformInvoice>();
+      for (const setupId of setupIds) {
+        for (const ym of issueMonths) {
+          const [year, monthStr] = ym.split('-') as [string, string];
+          const monthName = GOOGLE_MONTH_NAMES[Number(monthStr) - 1] as string;
+          let rawInvoices: Json[];
+          try {
+            rawInvoices = await this.client.listInvoices(accessToken, externalAccountId, setupId, year, monthName);
+          } catch (error) {
+            if (error instanceof GoogleAdsHttpError && error.code && NON_INVOICING_CODES.has(error.code)) {
+              break;
+            }
+            throw error;
+          }
+          for (const raw of rawInvoices) {
+            const parsed = invoiceOf(raw, ym);
+            if (parsed && parsed.month >= range.fromMonth && parsed.month <= range.toMonth) {
+              seen.set(parsed.externalInvoiceId, parsed);
+            }
+          }
+        }
+      }
+      return [...seen.values()];
     } catch (error) {
       throw googleAdsError(error, this.now);
     }

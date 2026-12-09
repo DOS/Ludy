@@ -19,6 +19,7 @@ export interface LudyAdsSchema {
   'ludy_ads.ad_campaign_draft': AdsAdCampaignDraftTable;
   'ludy_ads.ad_campaign_request': AdsAdCampaignRequestTable;
   'ludy_ads.ad_flag_setting': AdsAdFlagSettingTable;
+  'ludy_ads.ad_invoice': AdsAdInvoiceTable;
   'ludy_ads.ad_launch': AdsAdLaunchTable;
   'ludy_ads.ad_manage_change': AdsAdManageChangeTable;
   'ludy_ads.ad_object': AdsAdObjectTable;
@@ -619,6 +620,24 @@ export interface AdsAdFlagSettingTable {
   cpr_min_history_days: number | null;
   set_by: string | null;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_ads.ad_invoice */
+export interface AdsAdInvoiceTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  ad_account_id: ColumnType<string, string, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  external_invoice_id: ColumnType<string, string, NotGranted>;
+  month: string;
+  issue_date: string | null;
+  due_date: string | null;
+  amount: string;
+  currency: string;
+  invoice_type: Generated<string>;
+  pdf_url: string | null;
+  file_id: string | null;
+  fetched_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_ads.ad_launch */
