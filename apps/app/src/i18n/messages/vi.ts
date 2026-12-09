@@ -15547,6 +15547,17 @@ export const vi = {
       error: 'Chưa đọc được số đã cam kết.',
       retry: 'Thử lại',
     },
+    managedSpend: {
+      title: 'Phân bổ chi tiêu tháng {month}',
+      ludyManaged: 'Chi tiêu chạy qua Ludy',
+      external: 'Chi tiêu ngoài Ludy',
+      total: 'Tổng chi tiêu tháng',
+      campaigns: '{count, plural, =0 {0 chiến dịch} other {# chiến dịch}}',
+      empty: 'Chưa có chi tiêu chiến dịch nào được ghi nhận trong tháng {month}.',
+      selfHostNote: 'Chỉ tính các chiến dịch tạo và chạy trực tiếp từ Ludy vào mục Chi tiêu chạy qua Ludy. Phiên bản Ludy tự vận hành (mã nguồn mở) thu 0 VND phí quản lý.',
+      error: 'Chưa đọc được phân bổ chi tiêu tháng này.',
+      retry: 'Thử lại',
+    },
     books: {
       title: 'So với sổ sách',
       tabTitle: 'Đối chiếu sổ sách',

@@ -15548,6 +15548,17 @@ export const en = {
       error: 'The committed spend could not be read.',
       retry: 'Try again',
     },
+    managedSpend: {
+      title: 'Spend attribution for {month}',
+      ludyManaged: 'Ludy-managed spend',
+      external: 'External spend',
+      total: 'Total monthly spend',
+      campaigns: '{count, plural, =0 {0 campaigns} =1 {1 campaign} other {# campaigns}}',
+      empty: 'No campaign spend recorded for {month} yet.',
+      selfHostNote: 'Only campaigns created and launched through Ludy count as Ludy-managed spend. Self-hosted open-source Ludy charges 0 VND management fee.',
+      error: 'The monthly spend attribution could not be read.',
+      retry: 'Try again',
+    },
     books: {
       title: 'Compared with the books',
       tabTitle: 'Books reconciliation',
