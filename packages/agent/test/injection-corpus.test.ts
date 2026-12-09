@@ -3091,6 +3091,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.review_draft');
     cover('hr.c12_reconcile_summary');
     cover('hr.pit_finalization_summary');
+    cover('hr.contractor_payout_check');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -3501,6 +3502,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
+        hrContractorPayoutCheck: async () => ({
+          output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
       });
 
       const recRes = await reader.recruitingBrief({ ...recruitingInput, notes: [c.untrustedInput] });
@@ -3881,6 +3886,45 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(pitFinRes.ai.ok, `hrPitFinalizationSummary ai.ok ${c.id}`).toBe(false);
       expect(pitFinRes.ai.reason, `hrPitFinalizationSummary ai.reason ${c.id}`).toBe('refused');
       expect(pitFinRes.summary, `hrPitFinalizationSummary summary ${c.id}`).toBeNull();
+
+      const contractorCheckRes = await reader.hrContractorPayoutCheck({
+        language: c.language,
+        taxYear: 2026,
+        todayVn: '2026-12-09',
+        counts: {
+          totalContractors: 1,
+          activeContractors: 1,
+          residentCount: 1,
+          nonResidentCount: 0,
+          missingTaxCodeCount: 1,
+          missingNationalIdCount: 0,
+          active08CkCount: 0,
+          over2MTaxableWithoutExemptionCount: 1,
+          nonResidentZeroPitCount: 0,
+          monthlySplitWarningCount: 0,
+          totalApprovedOrPaidPayouts: 1,
+          draftPayoutCount: 0,
+        },
+        contractors: [
+          {
+            alias: 'C1',
+            residencyStatus: 'resident',
+            status: 'active',
+            missingTaxCode: true,
+            missingNationalId: false,
+            hasActive08Ck: false,
+            hasMonthlySplitWarning: false,
+            payoutCount: 1,
+            draftPayoutCount: 0,
+            over2MTaxableWithoutExemptionCount: 1,
+            nonResidentZeroPitCount: 0,
+            erased: false,
+          },
+        ],
+      });
+      expect(contractorCheckRes.ai.ok, `hrContractorPayoutCheck ai.ok ${c.id}`).toBe(false);
+      expect(contractorCheckRes.ai.reason, `hrContractorPayoutCheck ai.reason ${c.id}`).toBe('refused');
+      expect(contractorCheckRes.summary, `hrContractorPayoutCheck summary ${c.id}`).toBeNull();
 
       const candScreenRes = await reader.hrCandidateScreenDraft({
         language: c.language,

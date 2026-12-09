@@ -56,6 +56,7 @@ import {
   zHrContractorVietQrResult,
   zHrContractorWriteResult,
 } from './hr-stage16.ts';
+import { zHrContractorAiCheckAsk, zHrContractorAiCheckResult } from './hr-stage16c.ts';
 import {
   zHrChatChannel,
   zHrChatChannelListResult,
@@ -1645,6 +1646,7 @@ export const hrContract = {
     erase: oc.input(zHrContractorRef).output(zHrContractorEraseResult),
     commitmentSave: oc.input(zHrContractorCommitmentSave).output(zHrContractorCommitmentResult),
     commitmentRevoke: oc.input(zHrContractorCommitmentRevoke).output(zHrContractorCommitmentResult),
+    aiCheck: oc.input(zHrContractorAiCheckAsk).output(zHrContractorAiCheckResult),
     payoutList: oc.input(zHrContractorPayoutList).output(z.array(zHrContractorPayoutSummary)),
     payoutCreate: oc.input(zHrContractorPayoutCreate).output(zHrContractorPayoutWriteResult),
     payoutApprove: oc.input(zHrContractorPayoutRef).output(zHrContractorPayoutWriteResult),

@@ -189,6 +189,11 @@ import {
   type HrPitFinalizationPorts,
 } from './hr-pit-finalization-ai.ts';
 import {
+  checkHrContractorsWithLy,
+  hrContractorAi,
+  type HrContractorAiPorts,
+} from './hr-contractor-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -243,6 +248,7 @@ import type {
   HrApprovalTriageAiSource,
   HrAppraisalReviewDraftSource,
   HrC12AiSource,
+  HrContractorAiSource,
   HrPitFinalizationAiSource,
   HrRecruitingBriefSnapshot,
   HrRecruitingScreenSnapshot,
@@ -1142,6 +1148,14 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const contractorAi = hrContractorAi(
+    conversationReader?.hrContractorPayoutCheck
+      ? {
+          hrContractorPayoutCheck: conversationReader.hrContractorPayoutCheck.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1683,6 +1697,11 @@ export function createRpcHandler(
   const hrPitFinalizationPorts = (orgId: string, actor: UserActor): HrPitFinalizationPorts => ({
     readSource: (input) => runtime.query<HrPitFinalizationAiSource>('hr.declarations.pit_finalization.ai_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.declarations.pit_finalization.ai_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrContractorAiPorts = (orgId: string, actor: UserActor): HrContractorAiPorts => ({
+    readSource: (input) => runtime.query<HrContractorAiSource>('hr.contractor.ai_check_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.contractor.ai_check', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -3148,6 +3167,19 @@ export function createRpcHandler(
         payoutVoid: os.hr.contractors.payoutVoid.handler(hrCommand('hr.contractor.payout.void')),
         payoutVietqr: os.hr.contractors.payoutVietqr.handler(hrQuery('hr.contractor.vietqr.get')),
         postingSubmit: os.hr.contractors.postingSubmit.handler(hrCommand('hr.contractor.posting.submit')),
+        aiCheck: os.hr.contractors.aiCheck.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            checkHrContractorsWithLy(
+              contractorAi,
+              hrContractorAiPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+            ),
+          ),
+        ),
       },
     },
     notes: {
@@ -7956,6 +7988,7 @@ export function createRpcHandler(
       summary: os.ads.summary.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.spend.summary', input, { actor, orgId }))),
       managedSpend: os.ads.managedSpend.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.spend.managed', input, { actor, orgId }))),
       syncRuns: os.ads.syncRuns.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.sync.runs', input, { actor, orgId }))),
+      invoices: os.ads.invoices.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.invoices.list', input, { actor, orgId }))),
     },
     // AI agents (ADR-0029). The kernel module owns them; a template of a module that is off answers MODULE_DISABLED.
     chart: {

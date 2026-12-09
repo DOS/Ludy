@@ -308,6 +308,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_projects_comms_channels_threads.sql',
       // #7406 (HR Stage 16A contractor directory): org_purge restates the full table list adding ludy_hr.contractor_payout, ludy_hr.contractor_commitment, and ludy_hr.contractor ahead of ludy_hr.payroll_employee and ludy_hr.department.
       'ludy_kernel_org_purge_hr_stage16.sql',
+      // #6735 (Ads slice D platform monthly invoices): org_purge restates the full table list adding ludy_ads.ad_invoice ahead of ludy_ads.ad_account.
+      'ludy_ads_ad_invoice.sql',
     ]);
   });
 });

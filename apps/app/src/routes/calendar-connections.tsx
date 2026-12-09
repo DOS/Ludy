@@ -61,6 +61,7 @@ function ConnectionRow({
   const microsoft = connection.provider === 'microsoft';
   const caldav = connection.provider === 'caldav';
   const writeBackHint = caldav ? t('externalWriteBackHintCaldav') : microsoft ? t('externalWriteBackHintMicrosoft') : t('externalWriteBackHint');
+  const writeBackTodosHint = caldav ? t('externalWriteBackTodosHintCaldav') : t('externalWriteBackTodosHint');
   const note =
     connection.status === 'expired'
       ? t('externalExpired')
@@ -117,7 +118,7 @@ function ConnectionRow({
               </label>
               <div className="ml-6">
                 <More>
-                  <p>{t('externalWriteBackTodosHint')}</p>
+                  <p>{writeBackTodosHint}</p>
                 </More>
                 <label className="mt-1 flex items-start gap-2 text-xs text-muted-foreground max-md:min-h-11 max-md:items-center">
                   <Checkbox
@@ -142,7 +143,7 @@ function ConnectionRow({
             </More>
             <p className="mt-1 font-medium text-foreground">{t('externalWriteBackTodos')}</p>
             <More>
-              <p>{t('externalWriteBackTodosHint')}</p>
+              <p>{writeBackTodosHint}</p>
             </More>
             <Button type="button" variant="outline" size="sm" className="mt-1 max-md:min-h-11" onClick={onAllowWriteBack}>
               {t('externalAllowWriteBack')}

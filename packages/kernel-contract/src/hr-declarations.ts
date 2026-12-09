@@ -5,7 +5,7 @@
 import { z } from 'zod';
 import { zId, zMoney } from './schemas.ts';
 
-export const HR_DECLARATION_KINDS = ['d02lt', 'kk', 'qtt', 'certificate', '01bhsb', '20dkthtct', 'labor_register', '01pli'] as const;
+export const HR_DECLARATION_KINDS = ['d02lt', 'kk', 'qtt', 'certificate', '01bhsb', '20dkthtct', 'labor_register', '01pli', 'qtt_05_2'] as const;
 export type HrDeclarationKind = (typeof HR_DECLARATION_KINDS)[number];
 
 const ISO_DATE = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
@@ -33,6 +33,7 @@ const PERIOD: Record<Exclude<HrDeclarationKind, 'labor_register'>, RegExp> = {
   '01pli': /^(20[2-9]\d|2100)(-H[12])?$/,
   '01bhsb': /^\d{4}-(0[1-9]|1[0-2])$/,
   '20dkthtct': /^(20[2-9]\d|2100)(?:-(0[1-9]|1[0-2]))?$/,
+  qtt_05_2: /^(20[2-9]\d|2100)$/,
 };
 
 export function hrDeclarationPeriodOk(kind: HrDeclarationKind, period: string): boolean {

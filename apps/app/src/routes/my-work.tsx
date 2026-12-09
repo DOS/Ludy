@@ -1910,8 +1910,13 @@ export function MyWorkPage() {
           draggedTodoId === todo.id && 'opacity-60',
         )}
       >
-        <div role="cell" className="min-w-0 px-3 py-1.5">
-          <div className={cn('flex min-w-0 flex-wrap items-center gap-2 md:flex-nowrap', !todo.overdue && 'md:overflow-hidden')}>
+        <div role="cell" className="min-w-0 overflow-hidden px-3 py-1.5">
+          <div
+            className={cn(
+              'flex min-w-0 flex-wrap items-center gap-2',
+              !(todo.overdue || (todo.dueTime !== null && todo.durationMinutes !== null)) && 'md:flex-nowrap md:overflow-hidden',
+            )}
+          >
             {(needsWork || view === 'done') && (todo.status === 'open' || todo.status === 'done') ? (
               <TodoPriorityCheckbox
                 priority={todo.priority}
@@ -1933,7 +1938,8 @@ export function MyWorkPage() {
               type="button"
               data-testid="todo-title"
               className={cn(
-                'min-h-6 min-w-32 flex-1 truncate text-left text-sm text-foreground hover:underline focus-visible:underline focus-visible:outline-none md:min-w-0',
+                'min-h-6 min-w-32 flex-1 truncate text-left text-sm text-foreground hover:underline focus-visible:underline focus-visible:outline-none',
+                !(todo.overdue || (todo.dueTime !== null && todo.durationMinutes !== null)) && 'md:min-w-0',
                 todo.status === 'done' && 'text-subtle-foreground line-through',
               )}
               onClick={() => {
