@@ -148,14 +148,14 @@ export function EngageInteractiveHero({ dict, copy }: Props) {
                 {f.inbox.incoming}
               </div>
               <div
-                className={`relative overflow-hidden rounded-lg border px-3 py-2.5 ${
+                className={`relative overflow-hidden rounded-lg border px-3 pt-3 pb-2.5 ${
                   draftSent ? 'border-ok bg-ok-soft' : 'border-dashed border-accent bg-surface'
                 }`}
               >
                 {!draftSent ? (
                   <div
                     aria-hidden="true"
-                    className="engage-shimmer pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-accent-soft"
+                    className="engage-shimmer pointer-events-none absolute top-0 left-0 h-0.5 w-1/3 bg-accent"
                   />
                 ) : null}
                 <div className="relative flex items-center justify-between gap-2">
