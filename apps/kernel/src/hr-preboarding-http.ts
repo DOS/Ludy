@@ -21,12 +21,14 @@ import {
   DomainError,
   SUBJECT_WRAP_INFO,
   SubjectVault,
+  entitledTo,
   type CredentialBroker,
   type Runtime,
 } from '@ludy/kernel-runtime';
 import { bankByCode } from '@ludy/l10n-vn';
 import { ACCOUNT_PLACE, IDENTITY_PLACE, INSURANCE_PLACE, TAX_CODE_PLACE } from '@ludy/mod-hr';
 import { decodeBase64Strict, getRuntimeExtractClient, matchesMimeMagic } from './hr-id-ocr.ts';
+import type { SignBilling } from './sign-link.ts';
 
 export const PREBOARDING_VIEWS_PER_MINUTE = 30;
 export const PREBOARDING_SUBMITS_PER_MINUTE = 10;
@@ -34,10 +36,6 @@ export const PREBOARDING_OCR_PER_MINUTE = 10;
 export const PREBOARDING_VIEW_JSON_MAX_BYTES = 4 * 1024;
 export const PREBOARDING_SUBMIT_JSON_MAX_BYTES = 64 * 1024;
 export const PREBOARDING_OCR_JSON_MAX_BYTES = 8 * 1024 * 1024;
-
-interface BillingReader {
-  entitledTo(orgId: string, app: string): Promise<boolean>;
-}
 
 function sha256Hex(raw: string): string {
   return createHash('sha256').update(raw, 'utf8').digest('hex');
@@ -52,19 +50,19 @@ function extractRawToken(rawBody: unknown): string | null {
 
 export async function isHrAllowedForOrg(
   runtime: Runtime,
-  billing: BillingReader | null,
+  billing: SignBilling | null,
   orgId: string,
 ): Promise<boolean> {
-  const [hrOn, entitled] = await Promise.all([
+  const [hrOn, entitlements] = await Promise.all([
     runtime.appOn(orgId, 'hr', { fresh: true }),
-    billing ? billing.entitledTo(orgId, 'hr') : Promise.resolve(true),
+    billing ? billing.entitlements(orgId) : Promise.resolve(null),
   ]);
-  return hrOn && entitled;
+  return hrOn && (entitlements ? entitledTo(entitlements, 'hr') : true);
 }
 
 export async function resolvePreboardingOrg(
   runtime: Runtime,
-  billing: BillingReader | null,
+  billing: SignBilling | null,
   tokenHash: string,
 ): Promise<string | null> {
   const orgId = await runtime.orgless(async (db) => {
@@ -84,7 +82,7 @@ export type PublicPreboardingViewOutcome =
 
 export async function runPublicPreboardingView(
   runtime: Runtime,
-  billing: BillingReader | null,
+  billing: SignBilling | null,
   rawBody: unknown,
 ): Promise<PublicPreboardingViewOutcome> {
   const parsed = zHrPublicPreboardingViewAsk.safeParse(rawBody);
@@ -132,7 +130,7 @@ export type PublicPreboardingSubmitOutcome =
 
 export async function runPublicPreboardingSubmit(
   runtime: Runtime,
-  billing: BillingReader | null,
+  billing: SignBilling | null,
   broker: CredentialBroker,
   rawBody: unknown,
 ): Promise<PublicPreboardingSubmitOutcome> {
@@ -258,7 +256,7 @@ export type PublicPreboardingOcrOutcome =
 
 export async function runPublicPreboardingOcrId(
   runtime: Runtime,
-  billing: BillingReader | null,
+  billing: SignBilling | null,
   extractOverride: ExtractClient | undefined,
   rawBody: unknown,
 ): Promise<PublicPreboardingOcrOutcome> {

@@ -87,6 +87,10 @@ CREATE INDEX IF NOT EXISTS preboarding_invite_employee_idx
   ON ludy_hr.preboarding_invite (org_id, legal_entity_id, employee_id)
   WHERE employee_id IS NOT NULL;
 
+CREATE INDEX IF NOT EXISTS preboarding_invite_offer_idx
+  ON ludy_hr.preboarding_invite (org_id, job_offer_id)
+  WHERE job_offer_id IS NOT NULL;
+
 CREATE INDEX IF NOT EXISTS preboarding_invite_entity_idx
   ON ludy_hr.preboarding_invite (legal_entity_id, org_id);
 
