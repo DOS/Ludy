@@ -10,6 +10,7 @@ import { describe, expect, it, vi as vitest } from 'vitest';
 import type { SignInstallmentPortfolioListResult } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi } from '../src/i18n/messages/vi.ts';
+import { catalog } from '../src/i18n/runtime.ts';
 import {
   CSV_UTF8_BOM,
   buildSignReceivablesCsv,
@@ -222,7 +223,7 @@ describe('SignReceivablesPanelView SSR rendering, max-20 cap, and i18n parity (#
     };
 
     const html = renderToStaticMarkup(
-      <IntlProvider locale="vi" messages={vi}>
+      <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
         <SignReceivablesPanelView
           slug="demo"
           canWriteSign
