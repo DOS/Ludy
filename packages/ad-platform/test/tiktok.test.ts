@@ -17,7 +17,7 @@ import {
   TikTokAdsConnector,
   TikTokAdsPlatform,
   adPlatforms,
-  chunkDateRange,
+  tiktokChunkDateRange,
   isAdPlatformProvider,
   normalizeTikTokTimeZone,
   tiktokDecimalOf,
@@ -225,14 +225,14 @@ describe('the TikTok Ads reader', () => {
   });
 
   it('chunks ranges > 30 days, paginates report/integrated/get/, includes STATUS_ALL for campaigns, sums form + onsite_form, and formats spend via Decimal', async () => {
-    const chunks = chunkDateRange('2026-09-01', '2026-11-04');
+    const chunks = tiktokChunkDateRange('2026-09-01', '2026-11-04');
     expect(chunks).toEqual([
       { from: '2026-09-01', to: '2026-09-30' },
       { from: '2026-10-01', to: '2026-10-30' },
       { from: '2026-10-31', to: '2026-11-04' },
     ]);
-    expect(() => chunkDateRange('2026-09-01', '2026-09-05', 0)).toThrow(AdPlatformError);
-    expect(() => chunkDateRange('2026-09-01', '2026-09-05', -1)).toThrow(AdPlatformError);
+    expect(() => tiktokChunkDateRange('2026-09-01', '2026-09-05', 0)).toThrow(AdPlatformError);
+    expect(() => tiktokChunkDateRange('2026-09-01', '2026-09-05', -1)).toThrow(AdPlatformError);
 
     const { platform: p, calls } = platform([
       // Chunk 1: account (2 pages) + campaign (1 page)

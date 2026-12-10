@@ -182,7 +182,7 @@ const dayMs = (day: string): number => Date.parse(`${day}T00:00:00Z`);
 const isoDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 
 // Splits an inclusive YYYY-MM-DD range into slices of at most `maxDays` days (TikTok basic reporting cap is 30 days).
-export function chunkDateRange(from: string, to: string, maxDays = MAX_REPORT_DAYS): Array<{ from: string; to: string }> {
+export function tiktokChunkDateRange(from: string, to: string, maxDays = MAX_REPORT_DAYS): Array<{ from: string; to: string }> {
   if (!Number.isInteger(maxDays) || maxDays < 1 || !isValidDay(from) || !isValidDay(to) || from > to) {
     throw new AdPlatformError('bad_request', 'BAD_RANGE');
   }
@@ -503,7 +503,7 @@ export class TikTokAdsPlatform implements AdPlatform {
     try {
       const accountRows: AdDailyRow[] = [];
       const campaignRows: AdDailyRow[] = [];
-      for (const slice of chunkDateRange(range.from, range.to)) {
+      for (const slice of tiktokChunkDateRange(range.from, range.to)) {
         accountRows.push(...(await this.reader.reportIntegrated(accessToken, externalAccountId, slice, 'account')));
         campaignRows.push(...(await this.reader.reportIntegrated(accessToken, externalAccountId, slice, 'campaign')));
       }
