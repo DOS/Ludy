@@ -20765,6 +20765,18 @@ export const vi = {
       allColumnsEmptyTitle: 'Tất cả các cột đang trống',
       allColumnsEmptyHint: 'Đang ẩn cột trống trong tùy chọn Hiển thị.',
       showEmptyColsBtn: 'Hiện cột trống',
+      mobileColumnJumpLabel: 'Chuyển nhanh đến cột',
+    },
+    workToolbar: {
+      label: 'Thanh công cụ công việc',
+      searchLabel: 'Tìm công việc',
+      searchPlaceholder: 'Tìm công việc...',
+      clearSearch: 'Xóa từ khóa tìm kiếm',
+      savedViewsLabel: 'Chuyển nhanh chế độ xem đã lưu',
+      vyLabel: 'Vy',
+      vyMenuAria: 'Hành động nhanh với Vy',
+      vyWeeklyStatus: 'Tóm tắt tuần và việc quá hạn',
+      vyProposeFromSource: 'Đề xuất việc từ ghi chú hoặc cuộc họp',
     },
     filterPopover: {
       button: 'Lọc',
@@ -20774,6 +20786,9 @@ export const vi = {
       addFilter: 'Lọc',
       clearAll: 'Xóa lọc',
       removeChip: 'Bỏ bộ lọc {filter}',
+      sectionQuick: 'Lọc nhanh',
+      sectionAttributes: 'Thuộc tính',
+      sectionViews: 'Chế độ xem đã lưu',
     },
     display: {
       button: 'Hiển thị',
