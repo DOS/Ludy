@@ -260,7 +260,7 @@ function buildSelfClaimResult(row: OpenClaimRow): HrSelfShiftOpenClaimResult {
 async function acquireOpenSlotLock(trx: Trx, orgId: string, openSlotId: string): Promise<void> {
   await sql`
     SELECT pg_catalog.pg_advisory_xact_lock(
-      pg_catalog.hashtextextended(${`hr.shift.open_slot:${orgId}:${openSlotId}`}, 0)
+      pg_catalog.hashtextextended(${`hr.shift.open_slot:${orgId.toLowerCase()}:${openSlotId.toLowerCase()}`}, 0)
     )
   `.execute(trx);
 }

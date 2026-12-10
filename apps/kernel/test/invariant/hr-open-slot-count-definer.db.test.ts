@@ -145,6 +145,7 @@ suite('invariant: ludy_hr.count_approved_open_slot_claims fail-closed boundaries
       await adminPool.query<{
         prosecdef: boolean;
         proconfig: string[] | null;
+        result_type: string;
         pub_exec: boolean;
         auth_reader_exec: boolean;
         prober_exec: boolean;
@@ -155,6 +156,7 @@ suite('invariant: ludy_hr.count_approved_open_slot_claims fail-closed boundaries
       }>(
         `SELECT p.prosecdef,
                 p.proconfig,
+                pg_catalog.pg_get_function_result(p.oid) AS result_type,
                 pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS pub_exec,
                 pg_catalog.has_function_privilege($2, p.oid, 'EXECUTE') AS auth_reader_exec,
                 pg_catalog.has_function_privilege($3, p.oid, 'EXECUTE') AS prober_exec,
@@ -178,6 +180,7 @@ suite('invariant: ludy_hr.count_approved_open_slot_claims fail-closed boundaries
     expect(fnProc).toEqual({
       prosecdef: true,
       proconfig: ['search_path=pg_catalog, pg_temp'],
+      result_type: 'TABLE(open_slot_id uuid, approved_count integer)',
       pub_exec: false,
       auth_reader_exec: false,
       prober_exec: false,
