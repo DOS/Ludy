@@ -688,10 +688,11 @@ export const financeLyOpsKillSwitchQuery = defineQuery({
                OR (k.scope = 'module' AND k.target IN ('finance', 'kernel'))
                OR (k.scope = 'agent' AND EXISTS (
                  SELECT 1 FROM ludy_kernel.agent a
+                  LEFT JOIN ludy_kernel.agent_template t ON t.key = a.template_key
                   WHERE a.org_id = ${ctx.orgId}::uuid
                     AND (
                       (a.kind = 'member_vy' AND a.member_user_id = ${userId}::uuid)
-                      OR a.module = 'finance'
+                      OR t.module = 'finance'
                     )
                     AND k.target = a.id::text
                ))
