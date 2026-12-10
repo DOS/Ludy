@@ -203,7 +203,7 @@ BEGIN
      AND v_env.status IN ('sent', 'in_progress', 'completed')
      AND v_env.source_kind NOT IN ('hr_contract', 'meeting_minutes') THEN
     v_deposit := ludy_sign.deposit_public_summary_json(v_lookup.org_id, v_env.id);
-    v_is_sealed := (v_env.status = 'completed' AND v_env.seal_status = 'sealed');
+    v_is_sealed := (v_env.status = 'completed' AND v_env.seal_status IS NOT DISTINCT FROM 'sealed');
     IF v_deposit IS NULL
        AND pg_catalog.jsonb_array_length(v_installments) = 0
        AND NOT v_is_sealed THEN
