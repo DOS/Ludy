@@ -963,6 +963,7 @@ export const employeeErase = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'okr_key_result', ['last_checkin_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'okr_objective', ['title', 'owner_employee_id', 'status', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'shift_assignment', ['note', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'shift_open_claim', ['status', 'note', 'review_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'shift_swap_request', ['status', 'reason', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payslip_email_delivery', ['recipient_hint', 'provider_message_id', 'error_code', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payslip_receipt', ['dispute_reason', 'resolution_note', 'updated_at']),
@@ -1117,6 +1118,14 @@ export const employeeErase = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('employee_id', '=', input.employeeId)
       .where('status', 'in', ['draft', 'submitted'])
+      .returning('id')
+      .execute();
+    const cancelledShiftClaims = await ctx.trx
+      .updateTable('ludy_hr.shift_open_claim')
+      .set({ status: 'cancelled', updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('status', '=', 'pending')
       .returning('id')
       .execute();
     const cancelledShiftSwaps = await ctx.trx
@@ -1495,6 +1504,14 @@ export const employeeErase = defineCommand({
       .where('note', 'is not', null)
       .returning('id')
       .execute();
+    const erasedShiftClaims = await ctx.trx
+      .updateTable('ludy_hr.shift_open_claim')
+      .set({ note: null, review_note: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where((eb) => eb.or([eb('note', 'is not', null), eb('review_note', 'is not', null)]))
+      .returning('id')
+      .execute();
     const erasedShiftSwaps = await ctx.trx
       .updateTable('ludy_hr.shift_swap_request')
       .set({ reason: null, decision_note: null, updated_at: ctx.now })
@@ -1754,6 +1771,7 @@ export const employeeErase = defineCommand({
       cancelledPayrollAdjustments: cancelledAdjustments.length,
       cancelledBusinessTrips: cancelledTrips.length,
       cancelledBusinessTripExpenses: cancelledTripExpenses.length,
+      cancelledShiftClaims: cancelledShiftClaims.length,
       cancelledShiftSwaps: cancelledShiftSwaps.length,
       cancelledKpiCommissions: cancelledKpiCommissions.length,
       cancelledOffboardingTasks: cancelledOffboardingTasks.length,
@@ -1773,6 +1791,7 @@ export const employeeErase = defineCommand({
       erasedOkrKeyResults: erasedOkrKeyResults.length,
       erasedOkrObjectives: erasedOkrObjectives.length,
       erasedShiftAssignments: erasedShiftAssignments.length,
+      erasedShiftClaims: erasedShiftClaims.length,
       erasedShiftSwaps: erasedShiftSwaps.length,
       erasedPayslipDeliveries: erasedPayslipDeliveries.length,
       erasedPayslipReceipts: erasedPayslipReceipts.length,

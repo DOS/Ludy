@@ -124,9 +124,13 @@ describe('HR Stage 7A Shifts UI & i18n (#5216)', () => {
           crossesMidnight: false,
           workDate: '2027-04-05',
           note: null,
+          publishStatus: 'published',
+          publishedAt: '2027-04-05T00:00:00.000Z',
           updatedAt: '2027-04-05T00:00:00.000Z',
         },
       ],
+      draftCount: 0,
+      publishedCount: 1,
       pendingSwapsCount: 0,
     };
 

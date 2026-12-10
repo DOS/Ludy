@@ -2,6 +2,7 @@
 // HR Stage 7A (#5216): SME shift templates, weekly roster assignments, 1-step shift swaps,
 // deterministic coverage conflict detection, and Ly shift coverage suggestion contracts.
 import { z } from 'zod';
+import { HR_SHIFT_PUBLISH_STATUSES } from './hr-stage18.ts';
 import { zId, zLocalDate } from './schemas.ts';
 
 export const HR_SHIFT_CODE_MAX = 64;
@@ -225,6 +226,8 @@ export const zHrShiftAssignmentView = z.object({
   crossesMidnight: z.boolean(),
   workDate: zLocalDate,
   note: z.string().nullable(),
+  publishStatus: z.enum(HR_SHIFT_PUBLISH_STATUSES),
+  publishedAt: z.string().nullable(),
   updatedAt: z.string(),
 });
 export type HrShiftAssignmentView = z.infer<typeof zHrShiftAssignmentView>;
@@ -238,6 +241,8 @@ export const zHrShiftRosterResult = z.object({
   templates: z.array(zHrShiftTemplateView),
   employees: z.array(zHrShiftRosterEmployee),
   assignments: z.array(zHrShiftAssignmentView),
+  draftCount: z.number().int().min(0),
+  publishedCount: z.number().int().min(0),
   pendingSwapsCount: z.number().int().min(0),
 });
 export type HrShiftRosterResult = z.infer<typeof zHrShiftRosterResult>;
@@ -248,6 +253,7 @@ export const zHrShiftAssignmentUpsert = z.strictObject({
   shiftTemplateId: zId,
   workDate: zLocalDate,
   note: z.string().trim().max(HR_SHIFT_NOTE_MAX).nullable().optional(),
+  publishStatus: z.enum(HR_SHIFT_PUBLISH_STATUSES).optional(),
 });
 export type HrShiftAssignmentUpsert = z.input<typeof zHrShiftAssignmentUpsert>;
 

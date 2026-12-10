@@ -688,10 +688,19 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'month', 'amount', 'installment_months', 'advance_reason_kind', 'cap_policy_percent', 'cap_warning', 'status', 'l1_approver_user_id', 'l1_acted_at', 'final_acted_by', 'final_acted_at', 'payroll_run_id', 'created_by', 'created_at', 'updated_at'],
         { reason: 'pii', decision_note: 'pii', cap_override_note: 'pii' },
       ),
-      // Weekly employee shift roster assignments (#5216 Stage 7A).
+      // Weekly employee shift roster assignments (#5216 Stage 7A, #7864 Stage 18 S18-1 draft/published).
       shift_assignment: columns(
-        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'shift_template_id', 'work_date', 'created_by', 'created_at', 'updated_at'],
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'shift_template_id', 'work_date', 'publish_status', 'published_at', 'created_by', 'created_at', 'updated_at'],
         { note: 'pii' },
+      ),
+      // Employee self-pickup claims on open shift slots (#7864 Stage 18).
+      shift_open_claim: columns(
+        ['org_id', 'id', 'legal_entity_id', 'open_slot_id', 'employee_id', 'status', 'reviewed_by', 'reviewed_at', 'created_by', 'created_at', 'updated_at'],
+        { note: 'pii', review_note: 'pii' },
+      ),
+      // Manager-posted open shift slots for self-pickup (#7864 Stage 18).
+      shift_open_slot: columns(
+        ['org_id', 'id', 'legal_entity_id', 'department_id', 'shift_template_id', 'work_date', 'slots_needed', 'status', 'note', 'created_by', 'created_at', 'updated_at'],
       ),
       // 1-step shift swap requests approved by active L1 department manager or HR admin (#5216 Stage 7A).
       shift_swap_request: columns(
@@ -783,8 +792,10 @@ export const hrManifest = defineModule({
     // Employee salary advance requests and installment schedules (#4527 Stage 6B, #6406 Stage 10B).
     { type: 'hr.salary_advance_installment', table: 'salary_advance_installment', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.salary_advance_request', table: 'salary_advance_request', legalEntityScoped: true, audit: 'command' },
-    // SME shift templates, weekly roster assignments, and 1-step shift swap requests (#5216 Stage 7A).
+    // SME shift templates, weekly roster assignments, open-shift slots/claims, and 1-step shift swap requests (#5216 Stage 7A, #7864 Stage 18).
     { type: 'hr.shift_assignment', table: 'shift_assignment', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.shift_open_claim', table: 'shift_open_claim', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.shift_open_slot', table: 'shift_open_slot', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.shift_swap_request', table: 'shift_swap_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.shift_template', table: 'shift_template', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.workplace_geofence', table: 'workplace_geofence', legalEntityScoped: true, audit: 'command' },

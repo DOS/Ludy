@@ -743,6 +743,12 @@ import {
   zHrShiftTemplateView,
 } from './hr-shifts.ts';
 import {
+  zHrShiftRosterCopyWeek,
+  zHrShiftRosterCopyWeekResult,
+  zHrShiftRosterPublish,
+  zHrShiftRosterPublishResult,
+} from './hr-stage18.ts';
+import {
   zHrPayslipDisputeResolve,
   zHrPayslipPublish,
   zHrPayslipPublishResult,
@@ -1193,6 +1199,8 @@ export const hrContract = {
     },
     roster: {
       get: oc.input(zHrShiftRosterGet).output(zHrShiftRosterResult),
+      copyWeek: oc.input(zHrShiftRosterCopyWeek).output(zHrShiftRosterCopyWeekResult),
+      publish: oc.input(zHrShiftRosterPublish).output(zHrShiftRosterPublishResult),
     },
     assignments: {
       upsert: oc.input(zHrShiftAssignmentUpsert).output(zHrShiftAssignmentView),

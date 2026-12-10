@@ -119,9 +119,13 @@ export function formatHrChatNotificationText(input: {
             ? input.lang === 'vi'
               ? 'Ludy HR: Ban co don nhan su dang cho duyet'
               : 'Ludy HR: Pending HR approvals awaiting review'
-            : input.lang === 'vi'
-              ? 'Ludy HR: Ban co mot cap nhat moi can xem'
-              : 'Ludy HR: You have a new HR update';
+            : input.kind === 'shift_roster_published'
+              ? input.lang === 'vi'
+                ? 'Ludy HR: Lich phan ca tuan moi da duoc phat hanh'
+                : 'Ludy HR: Weekly shift roster published'
+              : input.lang === 'vi'
+                ? 'Ludy HR: Ban co mot cap nhat moi can xem'
+                : 'Ludy HR: You have a new HR update';
   const note =
     typeof input.summaryMeta.period === 'string' && input.summaryMeta.period.trim().length > 0
       ? ` (${input.summaryMeta.period.trim()})`
