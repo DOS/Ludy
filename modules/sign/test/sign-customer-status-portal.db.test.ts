@@ -404,7 +404,7 @@ suite('eSign Slice 39 zero-login customer status portal on PostgreSQL 17 (#7962)
       await sealEnvelope(created.envelopeId, `conf-${sourceKind}`);
       if (sourceKind === 'meeting_minutes') {
         await adminPool!.query(
-          `UPDATE ludy_sign.envelope SET source_kind = 'meeting_minutes', source_id = $2::uuid, minutes_revision = 1 WHERE id = $1::uuid`,
+          `UPDATE ludy_sign.envelope SET source_kind = 'meeting_minutes', source_id = $2::uuid, source_revision = 'legacy' WHERE id = $1::uuid`,
           [created.envelopeId, randomUUID()],
         );
       }
