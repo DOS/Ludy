@@ -485,7 +485,7 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
     await triggerBtn.click();
     const dialog = page.getByTestId('sign-followup-dialog');
     await expect(dialog).toBeVisible();
-    await dialog.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)));
+    await dialog.evaluate((el) => Promise.allSettled(el.getAnimations({ subtree: true }).map((a) => a.finished)));
     await assertNoHorizontalOverflow(page);
 
     const dialogBox = await dialog.boundingBox();
