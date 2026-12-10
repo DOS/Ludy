@@ -850,7 +850,7 @@ test.describe('eSign Slice 6a-6d E2E', () => {
 
     // 1. Configure & persist org VietQR deposit profile in /o/<slug>/sign/settings.
     const nav = page.getByRole('navigation');
-    await page.getByRole('banner').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
     await nav.getByRole('link', { name: 'Kết nối', exact: true }).click();
     await page.getByRole('link', { name: 'Chữ ký số & con dấu', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/settings`));

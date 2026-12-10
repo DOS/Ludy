@@ -187,14 +187,13 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
       const idxVy = html.indexOf('data-testid="topbar-vy-btn"');
       const idxPlus = html.indexOf('data-testid="shell-quick-capture-btn"');
       const idxBell = html.indexOf('data-testid="topbar-notifications-link"');
-      const idxSettings = html.indexOf('data-testid="topbar-settings-link"');
       const idxAi = html.indexOf('data-testid="topbar-ai-meter"');
       const idxAccount = html.indexOf('data-testid="account-menu-trigger"');
+      expect(html).not.toContain('data-testid="topbar-settings-link"');
       expect(idxVy).toBeGreaterThan(-1);
       expect(idxPlus).toBeGreaterThan(idxVy);
       expect(idxBell).toBeGreaterThan(idxPlus);
-      expect(idxSettings).toBeGreaterThan(idxBell);
-      expect(idxAi).toBeGreaterThan(idxSettings);
+      expect(idxAi).toBeGreaterThan(idxBell);
       expect(idxAccount).toBeGreaterThan(idxAi);
       expect(html).toContain('data-testid="topbar-notifications-badge"');
       expect(html).toContain('href="/o/acme/ai-usage"');

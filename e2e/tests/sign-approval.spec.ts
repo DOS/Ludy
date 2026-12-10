@@ -156,7 +156,7 @@ test('eSign Slice 9b: OPC direct send, SME 2-step sequential approval, template 
   const inviteLinks: string[] = [];
 
   await test.step('invite 2 internal approvers to the organization', async () => {
-    await page.getByRole('banner').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
     await openSettingsTab(page, 'security');
     await page.getByRole('button', { name: 'Bật xác thực hai lớp' }).click();
     const secret = (await page.getByLabel('Khóa thiết lập').textContent())?.trim() ?? '';

@@ -173,12 +173,13 @@ async function assertDesktopTopBarStability(
   const vyBtn = topBar.getByTestId('topbar-vy-btn');
   const quickCreateBtn = topBar.getByTestId('shell-quick-capture-btn');
   const bellLink = topBar.getByTestId('topbar-notifications-link');
-  const settingsLink = topBar.getByTestId('topbar-settings-link');
   const accountBtn = topBar.getByTestId('account-menu-trigger');
+  const railSettingsLink = page.getByTestId('desktop-sidebar').getByTestId('rail-settings-link');
 
-  for (const control of [homeLogo, searchBtn, vyBtn, quickCreateBtn, bellLink, settingsLink, accountBtn]) {
-    await expect(control, `${label} top bar control`).toBeVisible();
-    await expect(control, `${label} top bar control in viewport`).toBeInViewport();
+  await expect(topBar.getByTestId('topbar-settings-link'), `${label} settings gear absent from top bar`).toHaveCount(0);
+  for (const control of [homeLogo, searchBtn, vyBtn, quickCreateBtn, bellLink, accountBtn, railSettingsLink]) {
+    await expect(control, `${label} shell control`).toBeVisible();
+    await expect(control, `${label} shell control in viewport`).toBeInViewport();
   }
 
   const bannerBox = await topBar.boundingBox();
@@ -607,7 +608,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
 
   await test.step('5b. invited member excludes finance_approvals and produces zero >=400 RPCs on /overview', async () => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.getByRole('banner').getByTestId('topbar-settings-link').click();
+    await page.getByTestId('desktop-sidebar').getByTestId('rail-settings-link').click();
     await openSettingsTab(page, 'security');
     await page.getByRole('button', { name: 'Bật xác thực hai lớp' }).click();
     const secret = (await page.getByLabel('Khóa thiết lập').textContent())?.trim() ?? '';

@@ -17,7 +17,7 @@ import { openSettingsTab } from '../lib/settings.ts';
 test('the push address card stays hidden when the deployment lacks a push-capable adapter and https PUBLIC_URL', async ({ page }) => {
   await signInNewUser(page, newEmail('marketplace-push-off'));
   await createOrg(page, 'Công ty Sàn Chưa Đẩy');
-  await page.getByRole('banner').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+  await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
   await openSettingsTab(page, 'connections');
 
   const marketplaceCard = page.getByRole('group', { name: 'Sàn thương mại điện tử: lấy đơn từ tài khoản người bán' });
@@ -136,7 +136,7 @@ test('creating a push address moves focus to the read-only field, Close returns 
     );
   });
 
-  await page.getByRole('banner').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+  await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
   await openSettingsTab(page, 'connections');
 
   const marketplaceCard = page.getByRole('group', { name: 'Sàn thương mại điện tử: lấy đơn từ tài khoản người bán' });
