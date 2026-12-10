@@ -20,7 +20,7 @@ import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { ScreenTabs } from '../components/screen-tabs.tsx';
 import { QuickCaptureDialog } from '../components/todo-quick-add.tsx';
 import { OrgLeftNotice } from '../components/ui.tsx';
-import { VyDrawer } from '../components/vy-drawer.tsx';
+import { isDesktopLgViewport, VyDrawer } from '../components/vy-drawer.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { agentPermissions, aiConnectionsVisible } from '../lib/agents.ts';
 import { orpc, errorMessage } from '../lib/api.ts';
@@ -378,7 +378,12 @@ export function OrgLayout() {
       if (
         isSidebarToggleShortcut(event, {
           hasSecondary,
-          modalOpen: paletteOpen || quickCaptureOpen || menuOpen || vyDrawerOpen || hasOpenModalDialog(typeof document !== 'undefined' ? document : null),
+          modalOpen:
+            paletteOpen ||
+            quickCaptureOpen ||
+            menuOpen ||
+            (vyDrawerOpen && !isDesktopLgViewport()) ||
+            hasOpenModalDialog(typeof document !== 'undefined' ? document : null),
           isDesktop: typeof window === 'undefined' || !window.matchMedia ? true : window.matchMedia('(min-width: 768px)').matches,
           activeElement,
         })

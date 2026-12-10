@@ -261,7 +261,15 @@ export function VyDrawer({
   const tc = useTranslations('common');
   const isDesktop = useIsDesktopLg();
   const asideRef = useRef<HTMLElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
   const close = () => onOpenChange(false);
+
+  useEffect(() => {
+    if (open && isDesktop && typeof document !== 'undefined') {
+      const active = document.activeElement;
+      openerRef.current = active instanceof HTMLElement ? active : null;
+    }
+  }, [open, isDesktop]);
 
   const closeDocked = () => {
     const hadFocus =
@@ -270,7 +278,12 @@ export function VyDrawer({
       asideRef.current.contains(document.activeElement);
     onOpenChange(false);
     if (hadFocus && typeof document !== 'undefined') {
+      const opener = openerRef.current;
       requestAnimationFrame(() => {
+        if (opener && opener.isConnected) {
+          opener.focus({ preventScroll: true });
+          return;
+        }
         const trigger = document.querySelector<HTMLElement>('[data-testid="topbar-vy-btn"]');
         trigger?.focus({ preventScroll: true });
       });
