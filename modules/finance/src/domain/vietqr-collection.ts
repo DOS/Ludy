@@ -100,13 +100,17 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function containsSqueezedWireTag(squeezed: string, wireTag: string): boolean {
+function containsWireTag(folded: string, squeezed: string, wireTag: string): boolean {
+  // Check in folded text first so punctuation/whitespace before `LDY` (e.g. `CT DEN:LDY...`) is preserved.
+  const direct = new RegExp(`(?<![A-Z])${escapeRegExp(wireTag)}(?![0-9])`);
+  if (direct.test(folded)) return true;
+
+  // Fallback to squeezed text for wire tags split by bank formatting (spaces/dashes); `hasLdyInvoiceTag`
+  // already verified a non-letter boundary before `LDY` on the original description.
   let at = squeezed.indexOf(wireTag);
   while (at !== -1) {
-    const before = at > 0 ? squeezed.charAt(at - 1) : '';
     const after = squeezed.charAt(at + wireTag.length);
-    // Avoid matching inside a longer alphabetic word before `LDY` or a longer number after the tag.
-    if (!/[A-Z]/.test(before) && !/[0-9]/.test(after)) {
+    if (!/[0-9]/.test(after)) {
       return true;
     }
     at = squeezed.indexOf(wireTag, at + 1);
@@ -138,13 +142,13 @@ export function matchesInvoiceTransferTag(description: string, invoice: { series
   // 2. Contiguous / bank-squeezed wire tag match (including deterministic 25-char truncated wire tag).
   const squeezed = folded.replace(/[^A-Z0-9]/g, '');
   const wireTag = buildInvoiceWireTag(invoice.series, invoice.number);
-  if (wireTag && containsSqueezedWireTag(squeezed, wireTag)) return true;
+  if (wireTag && containsWireTag(folded, squeezed, wireTag)) return true;
 
   const compactWireTag =
     cleanSeries.length > 0 && compactNumber !== cleanNumber
       ? buildInvoiceWireTag(invoice.series, compactNumber)
       : null;
-  if (compactWireTag && compactWireTag !== wireTag && containsSqueezedWireTag(squeezed, compactWireTag)) {
+  if (compactWireTag && compactWireTag !== wireTag && containsWireTag(folded, squeezed, compactWireTag)) {
     return true;
   }
 
