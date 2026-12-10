@@ -55,6 +55,8 @@ function bar(canDecide: boolean, actions: readonly BulkAction[], labelOptions: r
 describe('BulkBar', () => {
   it('offers owners and admins the move', () => {
     const html = bar(true, ['approve', 'move', 'cancel']);
+    expect(html).toContain('data-slot="sticky-action-bar"');
+    expect(html).toContain('data-placement="sticky"');
     expect(html).toContain(t.action.move);
     expect(html).toContain(t.action.approve);
   });

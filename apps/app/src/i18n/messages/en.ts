@@ -12222,6 +12222,15 @@ export const en = {
     companiesEmptyHint: 'Add the first one with “Add company”.',
     companiesNoMatch: 'No company matches',
     addCompany: 'Add company',
+    stats: {
+      allPeople: 'All contacts',
+      allCompanies: 'All companies',
+      withOpenDeals: 'With open deals',
+      withPhone: 'With phone',
+      withEmail: 'With email',
+      withTaxCode: 'With tax code',
+      missingTaxCode: 'Missing tax code',
+    },
     columns: { name: 'Name', taxCode: 'Tax code', email: 'Email', phone: 'Phone', company: 'Company', people: 'People', openDeals: 'Open deals' },
     // The company a person works at (#2438).
     company: {
@@ -13283,6 +13292,13 @@ export const en = {
     loadMore: 'Load more',
     importFile: 'Import customers from a file',
     overdue: 'Overdue',
+    stats: {
+      openPipeline: 'Open pipeline',
+      overdue: 'Overdue close',
+      wonRecent: 'Won (30 days)',
+      lostRecent: 'Lost (30 days)',
+      dealCount: '{count, number} deals',
+    },
     editOf: 'Edit deal {title}',
     sheet: {
       newHint: 'Pick the customer, enter the amount and the expected close date.',

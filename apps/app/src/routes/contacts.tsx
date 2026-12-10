@@ -6,19 +6,22 @@
 // contact's details, its notes (with the notes module) and its timeline.
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { isSafePartyWebsiteUrl, type Contact, type FilterAst, type SavedViewSort } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
+import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { AddContactPanel } from '../components/add-contact-panel.tsx';
+import { CompanyAvatar } from '../components/company-avatar.tsx';
 import { CompanyPeople, PersonCompany } from '../components/company-link.tsx';
 import { ContactAttention } from '../components/contact-attention.tsx';
 import { ContactDeals } from '../components/contact-deals.tsx';
@@ -149,7 +152,10 @@ function ContactSheet({ contact, canEdit, onClose }: { contact: Contact; canEdit
     <Sheet open disablePointerDismissal={editing} onOpenChange={(open) => !open && onClose()}>
       <SheetContent closeLabel={common('close')} className="sm:max-w-2xl" data-testid="contact-sheet">
         <SheetHeader>
-          <SheetTitle>{contact.name}</SheetTitle>
+          <div className="flex items-center gap-2.5">
+            {contact.kind === 'organization' && <CompanyAvatar name={contact.name} size="md" />}
+            <SheetTitle>{contact.name}</SheetTitle>
+          </div>
           <AiWrittenBadge actorOrigin={contact.actorOrigin} tainted={contact.tainted} showHint />
           {summary && <SheetDescription>{summary}</SheetDescription>}
         </SheetHeader>
@@ -268,6 +274,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
       : null;
   const kind = mode === 'companies' ? ('organization' as const) : ('person' as const);
   const t = useTranslations('contacts');
+  const f = useFormat();
   const org = useQuery(orpc.org.get.queryOptions());
   const canEdit = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
   // The screen's filter and sort: what the bar shows, and what a picked view sets. The server answers for the filter below.
@@ -317,6 +324,46 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
     if (deepContactId !== null) clearDeepContact();
   };
   const filtered = filters.all.length > 0;
+  // Snapshot unfiltered rows so clicking a KPI filter card keeps the 4 KPI numbers stable without extra network queries.
+  const [unfilteredSnapshot, setUnfilteredSnapshot] = useState<{ kind: typeof kind; items: Contact[]; hasMore: boolean } | null>(null);
+  useEffect(() => {
+    if (!filtered && contacts.data) {
+      const items = contacts.data.pages.flatMap((p) => p.items);
+      setUnfilteredSnapshot({ kind, items, hasMore: Boolean(contacts.hasNextPage) });
+    }
+  }, [filtered, kind, contacts.data, contacts.hasNextPage]);
+  const kpiSource = unfilteredSnapshot?.kind === kind ? unfilteredSnapshot.items : rows;
+  const kpiHasMore = unfilteredSnapshot?.kind === kind ? unfilteredSnapshot.hasMore : Boolean(contacts.hasNextPage);
+  const kpi = useMemo(() => {
+    let withOpenDeals = 0;
+    let withPhone = 0;
+    let withEmail = 0;
+    let withTaxCode = 0;
+    let missingTaxCode = 0;
+    for (const c of kpiSource) {
+      if (c.openDeals > 0) withOpenDeals += 1;
+      if (c.phone) withPhone += 1;
+      if (c.email) withEmail += 1;
+      if (c.taxCode) withTaxCode += 1;
+      else missingTaxCode += 1;
+    }
+    return { total: kpiSource.length, withOpenDeals, withPhone, withEmail, withTaxCode, missingTaxCode };
+  }, [kpiSource]);
+  const hasOpenDealFilter = bar.rest.some((c) => c.field === 'has_open_deal' && c.op === 'is' && c.value === true);
+  const toggleOpenDealsKpi = () => {
+    setBar((prev) => ({
+      ...EMPTY_CONTACT_FILTER,
+      rest: prev.rest.some((c) => c.field === 'has_open_deal' && c.op === 'is' && c.value === true)
+        ? []
+        : [{ field: 'has_open_deal', op: 'is', value: true }],
+    }));
+  };
+  const toggleTriKpi = (key: 'email' | 'phone' | 'taxCode', value: 'yes' | 'no') => {
+    setBar((prev) => ({
+      ...EMPTY_CONTACT_FILTER,
+      [key]: prev[key] === value && prev.rest.length === 0 ? '' : value,
+    }));
+  };
   // The name is the open control (#3649), so there is no column of "Mở" buttons; a person's row also says how many deals are open.
   const head = mode === 'companies' ? [t('columns.name'), t('columns.taxCode'), t('columns.people'), t('columns.openDeals')] : [t('columns.name'), t('columns.company'), t('columns.phone'), t('columns.email'), t('columns.openDeals')];
   // The list narrowed to one contact, which opens: the one just added, or the one an add found already there.
@@ -372,78 +419,152 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
         }
       />
       {canEdit && <AddContactPanel kind={kind} open={adding} onOpenChange={setAdding} onSaved={saved} onOpenExisting={showContact} />}
-      <div className="mb-4 flex flex-wrap items-center gap-2" role="search" aria-label={t('filters.label')}>
-        <div className="[&>div]:mb-0">
-          <ViewTabs scope={SCOPE} filters={filters} sort={sort} onApply={apply} />
-        </div>
-        <div className="min-w-44 flex-1 sm:max-w-xs">
-          <Input id="contact-search" type="search" aria-label={t('filters.search')} placeholder={t('search')} maxLength={100} value={bar.search} onChange={(e) => setBar({ ...bar, search: e.target.value })} />
-        </div>
-        <Popover>
-          <PopoverTrigger
-            data-testid="contact-filter-button"
-            aria-label={popoverFilterCount > 0 ? t('filters.buttonCount', { count: String(popoverFilterCount) }) : t('filters.button')}
-            render={<Button type="button" variant="outline" size="sm" className={`shrink-0 ${PHONE_TARGET}`} />}
-          >
-            <svg className="size-3.5 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-              <path d="M2.5 4h11M4.5 8h7M6.5 12h3" />
-            </svg>
-            {t('filters.button')}
-            {popoverFilterCount > 0 && (
-              <Badge variant="secondary" className="ml-1 tabular-nums" data-testid="contact-filter-count">
-                {popoverFilterCount}
-              </Badge>
-            )}
-          </PopoverTrigger>
-          <PopoverContent data-testid="contact-filter-popover">
-            <PopoverTitle>{t('filters.button')}</PopoverTitle>
-            <div className="mt-3 flex flex-col gap-3">
-              {/* Only the filters that fit the kind: a company has a tax code, a person has an email and a phone (#3649). */}
-              {mode === 'people' && triSelect('email', t('filters.hasEmail'))}
-              {mode === 'people' && triSelect('phone', t('filters.hasPhone'))}
-              {mode === 'companies' && triSelect('taxCode', t('filters.hasTaxCode'))}
-              <div className="flex flex-col gap-1">
-                <Label htmlFor="contact-sort" className="text-xs text-subtle-foreground">
-                  {t('filters.sort')}
-                </Label>
-                <NativeSelect id="contact-sort" size="sm" value={sortValue(sort)} onChange={(e) => setSort(sortOfValue(e.target.value))}>
-                  <NativeSelectOption value="">{t('sort.default')}</NativeSelectOption>
-                  {CONTACT_SORT_OPTIONS.map((value) => (
-                    <NativeSelectOption key={value} value={value}>
-                      {t(SORT_LABELS[value] ?? 'sort.default')}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-              </div>
-              {popoverFilterCount > 0 && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className={PHONE_TARGET}
-                  onClick={() => {
-                    setBar({ ...EMPTY_CONTACT_FILTER, search: bar.search });
-                    setSort(null);
-                  }}
-                >
-                  {t('filters.clear')}
-                </Button>
-              )}
+      {kpi.total > 0 && (
+        <StatStrip columns={4} className="mb-4" data-testid={mode === 'companies' ? 'companies-stat-strip' : 'contacts-stat-strip'}>
+          <StatCard
+            density="compact"
+            data-testid={mode === 'companies' ? 'companies-stat-all' : 'contacts-stat-all'}
+            label={mode === 'companies' ? t('stats.allCompanies') : t('stats.allPeople')}
+            value={kpiHasMore ? `${f.number(kpi.total)}+` : f.number(kpi.total)}
+            active={!filtered}
+            onClick={() => setBar(EMPTY_CONTACT_FILTER)}
+          />
+          <StatCard
+            density="compact"
+            data-testid={mode === 'companies' ? 'companies-stat-open-deals' : 'contacts-stat-open-deals'}
+            label={t('stats.withOpenDeals')}
+            value={f.number(kpi.withOpenDeals)}
+            active={hasOpenDealFilter}
+            onClick={toggleOpenDealsKpi}
+          />
+          {mode === 'companies' ? (
+            <>
+              <StatCard
+                density="compact"
+                data-testid="companies-stat-with-tax-code"
+                label={t('stats.withTaxCode')}
+                value={f.number(kpi.withTaxCode)}
+                active={bar.taxCode === 'yes' && !hasOpenDealFilter}
+                onClick={() => toggleTriKpi('taxCode', 'yes')}
+              />
+              <StatCard
+                density="compact"
+                data-testid="companies-stat-missing-tax-code"
+                label={t('stats.missingTaxCode')}
+                value={f.number(kpi.missingTaxCode)}
+                deltaTone={kpi.missingTaxCode > 0 ? 'negative' : 'neutral'}
+                active={bar.taxCode === 'no' && !hasOpenDealFilter}
+                onClick={() => toggleTriKpi('taxCode', 'no')}
+              />
+            </>
+          ) : (
+            <>
+              <StatCard
+                density="compact"
+                data-testid="contacts-stat-with-phone"
+                label={t('stats.withPhone')}
+                value={f.number(kpi.withPhone)}
+                active={bar.phone === 'yes' && !hasOpenDealFilter}
+                onClick={() => toggleTriKpi('phone', 'yes')}
+              />
+              <StatCard
+                density="compact"
+                data-testid="contacts-stat-with-email"
+                label={t('stats.withEmail')}
+                value={f.number(kpi.withEmail)}
+                active={bar.email === 'yes' && !hasOpenDealFilter}
+                onClick={() => toggleTriKpi('email', 'yes')}
+              />
+            </>
+          )}
+        </StatStrip>
+      )}
+      <FilterBar
+        variant="embedded"
+        className="mb-4 rounded-xl border border-border"
+        role="search"
+        aria-label={t('filters.label')}
+        hasActiveFilters={filtered}
+        onClearAll={() => setBar(EMPTY_CONTACT_FILTER)}
+        clearLabel={t('filters.clear')}
+        search={
+          <>
+            <div className="[&>div]:mb-0">
+              <ViewTabs scope={SCOPE} filters={filters} sort={sort} onApply={apply} />
             </div>
-          </PopoverContent>
-        </Popover>
-        {filtered && (
-          <Button type="button" variant="ghost" size="sm" className={PHONE_TARGET} onClick={() => setBar(EMPTY_CONTACT_FILTER)}>
-            {t('filters.clear')}
-          </Button>
-        )}
-        {canEdit && (
-          <Button size="sm" className={`ml-auto shrink-0 ${PHONE_TARGET}`} onClick={() => setAdding(true)}>
-            {mode === 'companies' ? t('addCompany') : t('add')}
-          </Button>
-        )}
-      </div>
-      <ConditionChips scope="party" rest={bar.rest} onChange={(rest) => setBar({ ...bar, rest })} listLabel={t('filters.other')} removeLabel={(condition) => t('filters.remove', { condition })} />
+            <div className="min-w-44 flex-1 sm:max-w-xs">
+              <Input id="contact-search" type="search" aria-label={t('filters.search')} placeholder={t('search')} maxLength={100} value={bar.search} onChange={(e) => setBar({ ...bar, search: e.target.value })} />
+            </div>
+          </>
+        }
+        filters={
+          <Popover>
+            <PopoverTrigger
+              data-testid="contact-filter-button"
+              aria-label={popoverFilterCount > 0 ? t('filters.buttonCount', { count: String(popoverFilterCount) }) : t('filters.button')}
+              render={<Button type="button" variant="outline" size="sm" className={`shrink-0 ${PHONE_TARGET}`} />}
+            >
+              <svg className="size-3.5 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+                <path d="M2.5 4h11M4.5 8h7M6.5 12h3" />
+              </svg>
+              {t('filters.button')}
+              {popoverFilterCount > 0 && (
+                <Badge variant="secondary" className="ml-1 tabular-nums" data-testid="contact-filter-count">
+                  {popoverFilterCount}
+                </Badge>
+              )}
+            </PopoverTrigger>
+            <PopoverContent data-testid="contact-filter-popover">
+              <PopoverTitle>{t('filters.button')}</PopoverTitle>
+              <div className="mt-3 flex flex-col gap-3">
+                {/* Only the filters that fit the kind: a company has a tax code, a person has an email and a phone (#3649). */}
+                {mode === 'people' && triSelect('email', t('filters.hasEmail'))}
+                {mode === 'people' && triSelect('phone', t('filters.hasPhone'))}
+                {mode === 'companies' && triSelect('taxCode', t('filters.hasTaxCode'))}
+                <div className="flex flex-col gap-1">
+                  <Label htmlFor="contact-sort" className="text-xs text-subtle-foreground">
+                    {t('filters.sort')}
+                  </Label>
+                  <NativeSelect id="contact-sort" size="sm" value={sortValue(sort)} onChange={(e) => setSort(sortOfValue(e.target.value))}>
+                    <NativeSelectOption value="">{t('sort.default')}</NativeSelectOption>
+                    {CONTACT_SORT_OPTIONS.map((value) => (
+                      <NativeSelectOption key={value} value={value}>
+                        {t(SORT_LABELS[value] ?? 'sort.default')}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+                {popoverFilterCount > 0 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className={PHONE_TARGET}
+                    onClick={() => {
+                      setBar({ ...EMPTY_CONTACT_FILTER, search: bar.search });
+                      setSort(null);
+                    }}
+                  >
+                    {t('filters.clear')}
+                  </Button>
+                )}
+              </div>
+            </PopoverContent>
+          </Popover>
+        }
+        actions={
+          canEdit ? (
+            <Button size="sm" className={`shrink-0 ${PHONE_TARGET}`} onClick={() => setAdding(true)}>
+              {mode === 'companies' ? t('addCompany') : t('add')}
+            </Button>
+          ) : undefined
+        }
+        activeChips={
+          bar.rest.length > 0 ? (
+            <ConditionChips scope="party" rest={bar.rest} onChange={(rest) => setBar({ ...bar, rest })} listLabel={t('filters.other')} removeLabel={(condition) => t('filters.remove', { condition })} />
+          ) : undefined
+        }
+      />
       {deepContactId !== null && dismissedDeepId !== deepContactId && deepContactQuery.isError && (
         <div className="mb-3">
           <ErrorText>{errorMessage(deepContactQuery.error)}</ErrorText>
@@ -500,10 +621,22 @@ export function ContactRows({ mode, contact, open, onToggle }: { mode: 'people' 
     >
       <TableCell className="min-w-48">
         {/* The name opens the contact in the right-side Sheet (#3649, #7072). */}
-        <button type="button" onClick={onToggle} aria-expanded={open} aria-label={t('openOf', { name: contact.name })} className={`rounded-sm text-left font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}>
-          {contact.name}
-        </button>{' '}
-        <AiWrittenBadge actorOrigin={contact.actorOrigin} tainted={contact.tainted} />
+        {mode === 'companies' ? (
+          <div className="flex items-center gap-2">
+            <CompanyAvatar name={contact.name} size="sm" />
+            <button type="button" onClick={onToggle} aria-expanded={open} aria-label={t('openOf', { name: contact.name })} className={`rounded-sm text-left font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}>
+              {contact.name}
+            </button>
+            <AiWrittenBadge actorOrigin={contact.actorOrigin} tainted={contact.tainted} />
+          </div>
+        ) : (
+          <>
+            <button type="button" onClick={onToggle} aria-expanded={open} aria-label={t('openOf', { name: contact.name })} className={`rounded-sm text-left font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}>
+              {contact.name}
+            </button>{' '}
+            <AiWrittenBadge actorOrigin={contact.actorOrigin} tainted={contact.tainted} />
+          </>
+        )}
       </TableCell>
       {mode === 'companies' ? (
         <>
@@ -520,7 +653,14 @@ export function ContactRows({ mode, contact, open, onToggle }: { mode: 'people' 
       ) : (
         <>
           <TableCell data-label={t('columns.company')} className="text-muted-foreground">
-            {contact.company?.name ?? ''}
+            {contact.company ? (
+              <span className="inline-flex items-center gap-1.5">
+                <CompanyAvatar name={contact.company.name} size="xs" />
+                <span>{contact.company.name}</span>
+              </span>
+            ) : (
+              ''
+            )}
           </TableCell>
           <TableCell className="text-muted-foreground">
             {contact.phone && (
