@@ -123,7 +123,7 @@ test('Counterparties tab displays partner group, master -> addendum chain, and l
   browser,
 }) => {
   test.setTimeout(180_000);
-  await signInNewUser(page, { name: 'Owner S37', email: newEmail('sign-s37') });
+  await signInNewUser(page, newEmail('sign-s37'));
   const slug = await createOrg(page, 'Cong ty Counterparty S37');
 
   const partnerName = 'Cong ty Minh Anh S37';
