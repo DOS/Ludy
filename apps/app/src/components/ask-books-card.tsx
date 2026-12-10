@@ -21,6 +21,7 @@ import {
 } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ErrorText } from './ui.tsx';
@@ -246,7 +247,14 @@ export function AskBooksPanel({ slug, legalEntityId, ready }: { slug: string; le
   return (
     <section className="mt-6" aria-labelledby="ask-books-title" data-testid="ask-books">
       <Card className="p-4">
-        <h2 id="ask-books-title" className="text-sm font-semibold text-foreground">{t('title')}</h2>
+        <div className="flex items-center gap-1.5">
+          <h2 id="ask-books-title" className="text-sm font-semibold text-foreground">{t('title')}</h2>
+          {aiOn && (
+            <InfoPopover label={t('title')} side="bottom" align="start">
+              {t('subtitleInfo')}
+            </InfoPopover>
+          )}
+        </div>
         <p className="mt-1 text-xs text-subtle-foreground">{aiOn ? t('subtitle') : t('subtitleOff')}</p>
         {aiOn && (
           <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={submit}>

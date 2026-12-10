@@ -12,6 +12,7 @@ import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Label } from '@ludy/ui/components/label';
@@ -369,7 +370,12 @@ function CloseMonthCard({ month, legalEntityId, slug }: { month: string; legalEn
   const check = useQuery(orpc.stock.closeCheck.queryOptions({ input: { month, legalEntityId } }));
   const warning = check.data?.applies ? (
     <Alert className="mb-4" data-testid="stock-close-1381">
-      <AlertDescription>{t('close1381Warning', { amount: f.money(check.data.balance1381, 'VND') })}</AlertDescription>
+      <AlertDescription className="flex items-center gap-1.5">
+        <span>{t('close1381Warning', { amount: f.money(check.data.balance1381, 'VND') })}</span>
+        <InfoPopover label={`${t('closeSubmit')} (1381)`} side="top" align="start">
+          {t('close1381WarningInfo', { amount: f.money(check.data.balance1381, 'VND') })}
+        </InfoPopover>
+      </AlertDescription>
     </Alert>
   ) : null;
   const [confirming, setConfirming] = useState(false);
@@ -436,7 +442,12 @@ function CloseMonthCard({ month, legalEntityId, slug }: { month: string; legalEn
     </Card>
   ) : confirming ? (
     <Card className="mb-4 block p-4" data-testid="stock-close-confirm">
-      <p className="max-w-3xl text-sm text-foreground">{t('closeWarning', { month })}</p>
+      <div className="flex items-center gap-1.5">
+        <p className="max-w-3xl text-sm text-foreground">{t('closeWarning', { month })}</p>
+        <InfoPopover label={t('closeSubmit')} side="top" align="start">
+          {t('closeWarningInfo', { month })}
+        </InfoPopover>
+      </div>
       {error}
       <div className="mt-3 flex gap-2">
         <Button loading={close.isPending} onClick={() => close.mutate(false)} data-testid="stock-close-submit">
