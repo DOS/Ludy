@@ -17,7 +17,7 @@ import {
   type TaskChecklistStep,
 } from '@ludy/kernel-contract';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent, type MutableRefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -28,6 +28,12 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
+import {
+  InlineAssigneeEditor,
+  InlineDueDateEditor,
+  InlineMilestoneEditor,
+  InlinePriorityEditor,
+} from './project-inline-meta-editors.tsx';
 import { applyIssueTemplateTitle } from './project-issue-templates-dialog.tsx';
 import {
   ProjectIssueTriageCard,
@@ -58,14 +64,11 @@ import {
   COLUMN_COLOR_DOT_CLASS,
   ISSUE_TYPE_BADGE_VARIANT,
   ISSUE_TYPE_ICON_NAME,
-  PRIORITY_BADGE_VARIANT,
-  PRIORITY_ICON_NAME,
   PROJECT_LABEL_SWATCH,
   PROJECT_LABEL_TONE,
   PROJECT_TASK_ISSUE_TYPES,
   PROJECT_TASK_PRIORITIES,
   groupBoardTasksByColumn,
-  isTaskOverdue,
   resolveBoardColumnId,
   taskStatusVariant,
   type BoardBucket,
@@ -103,26 +106,6 @@ const COLUMN_DOT_CLASS: Record<TaskStatus, string> = {
   done: 'bg-success',
   cancelled: 'bg-muted-foreground/30',
 };
-
-function seatDisplay(
-  assigneePositionId: string | null,
-  seats: readonly ProjectSeat[],
-  rootLabel: string,
-  unknownLabel: string,
-): { label: string; isAgent: boolean } {
-  if (assigneePositionId === null) return { label: rootLabel, isAgent: false };
-  const seat = seats.find((s) => s.id === assigneePositionId);
-  if (!seat) return { label: unknownLabel, isAgent: false };
-  if (seat.holder?.type === 'agent') {
-    const who = seat.holder.name?.trim();
-    return { label: who ? `${seat.title} · ${who}` : seat.title, isAgent: true };
-  }
-  if (seat.holder?.type === 'user') {
-    const who = seat.holder.displayName?.trim() || seat.holder.email?.trim();
-    return { label: who ? `${seat.title} · ${who}` : seat.title, isAgent: false };
-  }
-  return { label: seat.title, isAgent: false };
-}
 
 function QuickAddTask({
   slug,
@@ -608,10 +591,16 @@ function StoryPointsChip({
 
 function TaskSoftwareMetaBadges({
   task,
+  projectId,
+  milestones = [],
+  canEdit = false,
   parentTitle,
   displayPrefs = DEFAULT_PROJECT_DISPLAY_PREFS,
 }: {
   task: ProjectTaskCard;
+  projectId?: string | undefined;
+  milestones?: readonly ProjectMilestone[] | undefined;
+  canEdit?: boolean | undefined;
   parentTitle?: string | undefined;
   displayPrefs?: ProjectDisplayPrefs | undefined;
 }) {
@@ -621,8 +610,11 @@ function TaskSoftwareMetaBadges({
   const labels = task.labels ?? [];
   const visibleLabels = displayPrefs.properties.labels ? labels.slice(0, 3) : [];
   const overflowCount = displayPrefs.properties.labels ? Math.max(0, labels.length - 3) : 0;
-  const hasMilestone = displayPrefs.properties.milestone && Boolean(task.milestoneName);
-  const showPriority = displayPrefs.properties.priority && priority !== 'none';
+  const editableMeta = canEdit && !task.checkedOut && projectId !== undefined;
+  const hasSelectableMilestones = milestones.some((m) => m.status !== 'archived' || m.id === task.milestoneId);
+  const showMilestone =
+    displayPrefs.properties.milestone && (Boolean(task.milestoneName) || (editableMeta && hasSelectableMilestones));
+  const showPriority = displayPrefs.properties.priority && (priority !== 'none' || editableMeta);
   const showIssueType = displayPrefs.properties.issueType && issueType !== 'task';
   const showSubIssuesMeta = displayPrefs.showSubIssues && displayPrefs.properties.subIssues;
   const subIssueCount = showSubIssuesMeta ? (task.subIssueCount ?? 0) : 0;
@@ -633,7 +625,7 @@ function TaskSoftwareMetaBadges({
   if (
     !showPriority &&
     !showIssueType &&
-    !hasMilestone &&
+    !showMilestone &&
     visibleLabels.length === 0 &&
     subIssueCount === 0 &&
     attachmentCount === 0 &&
@@ -666,15 +658,7 @@ function TaskSoftwareMetaBadges({
         </Tooltip>
       )}
       {showPriority && (
-        <Badge
-          variant={PRIORITY_BADGE_VARIANT[priority]}
-          className="h-5 gap-1 px-1.5 text-xs"
-          aria-label={`${t('softwareMeta.priorityLabel')}: ${t(`softwareMeta.priorities.${priority}`)}`}
-          data-testid="task-priority-badge"
-        >
-          <ProjectIcon name={PRIORITY_ICON_NAME[priority]} className="size-3" />
-          <span>{t(`softwareMeta.priorities.${priority}`)}</span>
-        </Badge>
+        <InlinePriorityEditor task={task} projectId={projectId} canEdit={canEdit} />
       )}
       {showIssueType && (
         <Badge
@@ -687,22 +671,13 @@ function TaskSoftwareMetaBadges({
           <span>{t(`softwareMeta.issueTypes.${issueType}`)}</span>
         </Badge>
       )}
-      {hasMilestone && task.milestoneName && (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Badge
-                variant="outline"
-                className="h-5 max-w-36 gap-1 px-1.5 text-xs"
-                data-testid="task-milestone-badge"
-              />
-            }
-          >
-            <ProjectIcon name="target" className="size-3 shrink-0" />
-            <span className="truncate">{task.milestoneName}</span>
-          </TooltipTrigger>
-          <TooltipContent>{task.milestoneName}</TooltipContent>
-        </Tooltip>
+      {showMilestone && (
+        <InlineMilestoneEditor
+          task={task}
+          projectId={projectId}
+          milestones={milestones}
+          canEdit={canEdit}
+        />
       )}
       {visibleLabels.map((lbl) => (
         <span
@@ -766,7 +741,9 @@ function TaskSoftwareMetaBadges({
 
 function TaskMetaBadges({
   task,
+  projectId,
   seats,
+  milestones = [],
   customFields = [],
   displayPrefs = DEFAULT_PROJECT_DISPLAY_PREFS,
   pointsEnabled = false,
@@ -778,7 +755,9 @@ function TaskMetaBadges({
   onSetTaskPoints,
 }: {
   task: ProjectTaskCard;
+  projectId?: string | undefined;
   seats: readonly ProjectSeat[];
+  milestones?: readonly ProjectMilestone[] | undefined;
   customFields?: readonly ProjectCustomField[] | undefined;
   displayPrefs?: ProjectDisplayPrefs | undefined;
   pointsEnabled?: boolean;
@@ -790,24 +769,21 @@ function TaskMetaBadges({
   onSetTaskPoints?: ((taskId: string, storyPoints: number | null) => void) | undefined;
 }) {
   const t = useTranslations('projects');
-  const tt = useTranslations('tasks');
-  const rootAssignee = useRootAssigneeLabel();
   const f = useFormat();
-  const seat = seatDisplay(task.assigneePositionId, seats, rootAssignee, tt('unknownPosition'));
-  const overdue = isTaskOverdue(task);
 
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       {displayPrefs.properties.assignee && (
-        <span
-          data-testid="task-assignee-chip"
-          className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-xs font-medium text-foreground"
-        >
-          {seat.isAgent ? <ProjectIcon name="bot" className="size-3 text-primary" /> : <ProjectIcon name="user" className="size-3 text-muted-foreground" />}
-          <span className="truncate">{seat.label}</span>
-        </span>
+        <InlineAssigneeEditor task={task} seats={seats} canEdit={canEdit} variant="card" />
       )}
-      <TaskSoftwareMetaBadges task={task} parentTitle={parentTitle} displayPrefs={displayPrefs} />
+      <TaskSoftwareMetaBadges
+        task={task}
+        projectId={projectId}
+        milestones={milestones}
+        canEdit={canEdit}
+        parentTitle={parentTitle}
+        displayPrefs={displayPrefs}
+      />
       {displayPrefs.properties.milestone && cyclesEnabled && cycleName && (
         <Badge variant="outline" className="h-5 px-1.5 text-xs" data-testid="task-cycle-badge">
           {cycleName}
@@ -819,15 +795,8 @@ function TaskMetaBadges({
         canEdit={canEdit}
         onSetTaskPoints={onSetTaskPoints}
       />
-      {displayPrefs.properties.dueDate && task.due && (
-        <Badge
-          variant={overdue ? 'destructive' : 'outline'}
-          className="h-5 gap-1 px-1.5 text-xs tabular-nums"
-          data-testid="task-due-badge"
-        >
-          <ProjectIcon name="calendar" className="size-3" />
-          <span>{overdue ? `${t('task.overdue')} · ${f.date(task.due)}` : f.date(task.due)}</span>
-        </Badge>
+      {displayPrefs.properties.dueDate && (
+        <InlineDueDateEditor task={task} canEdit={canEdit} variant="card" />
       )}
       {task.recurrence && (
         <Badge variant="outline" className="h-5 gap-1 px-1.5 text-xs" data-testid="task-recurrence-badge">
@@ -1002,8 +971,10 @@ function dropPlaceForCard(
 
 function TaskBoardCard({
   slug,
+  projectId,
   task,
   seats,
+  milestones = [],
   customColumns,
   customFields = [],
   displayPrefs = DEFAULT_PROJECT_DISPLAY_PREFS,
@@ -1016,6 +987,7 @@ function TaskBoardCard({
   dragging,
   dropEdge,
   selected = false,
+  kbdActive = false,
   onToggleSelect,
   canMoveUp,
   canMoveDown,
@@ -1032,12 +1004,15 @@ function TaskBoardCard({
   onMoveStatus,
   onMoveColumn,
   onSetTaskPoints,
+  onQuickVy,
   onEdit,
   onRemove,
 }: {
   slug: string;
+  projectId?: string | undefined;
   task: ProjectTaskCard;
   seats: readonly ProjectSeat[];
+  milestones?: readonly ProjectMilestone[] | undefined;
   customColumns: readonly ProjectColumn[];
   customFields?: readonly ProjectCustomField[] | undefined;
   displayPrefs?: ProjectDisplayPrefs | undefined;
@@ -1050,6 +1025,7 @@ function TaskBoardCard({
   dragging: boolean;
   dropEdge: 'before' | 'after' | null;
   selected?: boolean | undefined;
+  kbdActive?: boolean | undefined;
   onToggleSelect?: ((shiftKey: boolean) => void) | undefined;
   canMoveUp: boolean;
   canMoveDown: boolean;
@@ -1066,6 +1042,7 @@ function TaskBoardCard({
   onMoveStatus: (taskId: string, nextStatus: TaskStatus) => void;
   onMoveColumn?: ((taskId: string, column: ProjectColumn) => void) | undefined;
   onSetTaskPoints?: ((taskId: string, storyPoints: number | null) => void) | undefined;
+  onQuickVy?: ((task: ProjectTaskCard) => void) | undefined;
   onEdit: (task: ProjectTaskCard) => void;
   onRemove: (task: ProjectTaskCard) => void;
 }) {
@@ -1096,6 +1073,8 @@ function TaskBoardCard({
       data-task-id={task.id}
       data-task-status={task.status}
       data-column-id={resolvedColumnId ?? undefined}
+      data-kbd-active={kbdActive ? 'true' : undefined}
+      tabIndex={kbdActive ? 0 : -1}
       draggable={draggable}
       onDragStart={(e) => {
         if (!draggable) return;
@@ -1108,7 +1087,9 @@ function TaskBoardCard({
       onDrop={onDropOnCard}
       className={`group rounded-lg border border-border bg-card p-3 transition-colors hover:border-foreground/25 ${
         draggable ? 'cursor-grab active:cursor-grabbing' : ''
-      } ${dragging ? 'opacity-40' : ''} ${selected ? 'border-primary/60 bg-primary/5 ring-1 ring-primary' : ''} ${dropRing}`}
+      } ${dragging ? 'opacity-40' : ''} ${selected ? 'border-primary/60 bg-primary/5 ring-1 ring-primary' : ''} ${
+        kbdActive ? 'ring-2 ring-primary ring-offset-1 ring-offset-background' : ''
+      } ${dropRing}`}
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
@@ -1228,6 +1209,20 @@ function TaskBoardCard({
                 </Tooltip>
               </>
             )}
+            {onQuickVy && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onQuickVy(task);
+                }}
+                aria-label={t('workToolbar.quickVyTaskAria', { title: taskTitleText(task) })}
+                data-testid="task-quick-vy-button"
+                className="grid size-11 place-items-center rounded text-primary hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7"
+              >
+                <ProjectIcon name="sparkles" className="size-3.5" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onEdit(task)}
@@ -1251,7 +1246,9 @@ function TaskBoardCard({
       <div className="mt-2.5">
         <TaskMetaBadges
           task={task}
+          projectId={projectId}
           seats={seats}
+          milestones={milestones}
           customFields={customFields}
           displayPrefs={displayPrefs}
           pointsEnabled={pointsEnabled}
@@ -1442,6 +1439,10 @@ export function ProjectBoardView({
   githubEnabled = false,
   cycleNamesById,
   selectedTaskIds = [],
+  activeTaskId = null,
+  visibleTaskIdsRef,
+  columnMoveRequest = null,
+  onColumnMoveHandled,
   onToggleTaskSelect,
   onSetTaskPoints,
   onMoveStatus,
@@ -1449,6 +1450,7 @@ export function ProjectBoardView({
   onReorderTask,
   onUpdateTaskGroupFields,
   onCreateTask,
+  onQuickVyTask,
   onEditTask,
   onRemoveTask,
 }: {
@@ -1474,6 +1476,10 @@ export function ProjectBoardView({
   githubEnabled?: boolean;
   cycleNamesById?: ReadonlyMap<string, string>;
   selectedTaskIds?: readonly string[] | undefined;
+  activeTaskId?: string | null | undefined;
+  visibleTaskIdsRef?: MutableRefObject<readonly string[]> | undefined;
+  columnMoveRequest?: { taskId: string; delta: -1 | 1; seq: number } | null | undefined;
+  onColumnMoveHandled?: (() => void) | undefined;
   onToggleTaskSelect?: ((taskId: string, opts: { shiftKey: boolean; orderedIds: readonly string[] }) => void) | undefined;
   onSetTaskPoints?: ((taskId: string, storyPoints: number | null) => void) | undefined;
   onMoveStatus: (taskId: string, nextStatus: TaskStatus, placement?: TaskPlacement) => void;
@@ -1497,6 +1503,7 @@ export function ProjectBoardView({
     },
     done: () => void,
   ) => void;
+  onQuickVyTask?: ((task: ProjectTaskCard) => void) | undefined;
   onEditTask: (task: ProjectTaskCard) => void;
   onRemoveTask: (taskId: string) => void;
 }) {
@@ -1670,6 +1677,27 @@ export function ProjectBoardView({
             : arrangeListTasksByHierarchy(group.tasks, effectiveSubIssueListMode).map(({ task }) => task.id),
         );
   const showReorder = canEdit && onReorderTask !== undefined;
+  const lastHandledMoveSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (visibleTaskIdsRef) {
+      visibleTaskIdsRef.current = view === 'board' ? orderedBoardIds : orderedListIds;
+    }
+  }, [visibleTaskIdsRef, view, orderedBoardIds, orderedListIds]);
+
+  useEffect(() => {
+    if (!activeTaskId || typeof document === 'undefined') return;
+    const activeEl = document.querySelector<HTMLElement>(
+      `[data-task-id="${activeTaskId}"][data-kbd-active="true"]`,
+    );
+    if (!activeEl) return;
+    if (typeof activeEl.scrollIntoView === 'function') {
+      activeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+    }
+    if (typeof activeEl.focus === 'function') {
+      activeEl.focus({ preventScroll: true });
+    }
+  }, [activeTaskId, view]);
 
   const requestMoveStatus = (
     taskId: string,
@@ -1728,6 +1756,43 @@ export function ProjectBoardView({
     const nextStatus = bucket.kind === 'canonical' ? bucket.status : bucket.column.taskStatus;
     requestMoveStatus(taskId, nextStatus, placement, groupPatch);
   };
+
+  useEffect(() => {
+    if (!columnMoveRequest || columnMoveRequest.seq === lastHandledMoveSeqRef.current) return;
+    if (!canEdit) {
+      lastHandledMoveSeqRef.current = columnMoveRequest.seq;
+      onColumnMoveHandled?.();
+      return;
+    }
+    const task = tasks.find((item) => item.id === columnMoveRequest.taskId);
+    if (!task) return;
+    if (task.checkedOut) {
+      lastHandledMoveSeqRef.current = columnMoveRequest.seq;
+      onColumnMoveHandled?.();
+      return;
+    }
+    if (view === 'board' && effectiveBoardGroupBy !== 'status') {
+      const currentKey = taskGroupKeyForField(task, effectiveBoardGroupBy, knownSeatIds);
+      const currentIdx = dynamicBoardBuckets.findIndex((b) => b.key === currentKey);
+      if (currentIdx === -1) return;
+      lastHandledMoveSeqRef.current = columnMoveRequest.seq;
+      onColumnMoveHandled?.();
+      if (!onUpdateTaskGroupFields) return;
+      const targetDynamic = dynamicBoardBuckets[currentIdx + columnMoveRequest.delta];
+      if (!targetDynamic || targetDynamic.readOnly) return;
+      onUpdateTaskGroupFields(task.id, targetDynamic.seedPatch);
+      return;
+    }
+    const currentKey = bucketKeyOfTask(task, customColumns);
+    const currentIdx = allBuckets.findIndex((b) => b.key === currentKey);
+    if (currentIdx === -1) return;
+    lastHandledMoveSeqRef.current = columnMoveRequest.seq;
+    onColumnMoveHandled?.();
+    const targetBucket = allBuckets[currentIdx + columnMoveRequest.delta];
+    if (!targetBucket) return;
+    moveAcrossBuckets(task.id, targetBucket);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [columnMoveRequest, canEdit, tasks]);
 
   const handleDropOnBucket = (e: DragEvent<HTMLElement>, bucket: BoardBucket) => {
     e.preventDefault();
@@ -2041,8 +2106,10 @@ export function ProjectBoardView({
                   <TaskBoardCard
                     key={task.id}
                     slug={slug}
+                    projectId={projectId}
                     task={task}
                     seats={seats}
+                    milestones={milestones}
                     customColumns={customColumns}
                     customFields={activeCustomFields}
                     displayPrefs={displayPrefs}
@@ -2055,6 +2122,7 @@ export function ProjectBoardView({
                     dragging={draggingId === task.id}
                     dropEdge={null}
                     selected={selectedSet.has(task.id)}
+                    kbdActive={activeTaskId === task.id}
                     onToggleSelect={
                       onToggleTaskSelect
                         ? (shiftKey) =>
@@ -2076,6 +2144,7 @@ export function ProjectBoardView({
                     onMoveStatus={(taskId, nextStatus) => requestMoveStatus(taskId, nextStatus)}
                     onMoveColumn={onMoveColumn ? (taskId, col) => requestMoveColumn(taskId, col) : undefined}
                     onSetTaskPoints={onSetTaskPoints}
+                    onQuickVy={onQuickVyTask}
                     onEdit={onEditTask}
                     onRemove={setConfirmRemove}
                   />
@@ -2111,8 +2180,6 @@ export function ProjectBoardView({
     isChildRow: boolean,
     peer: ListRowReorderPeers | undefined,
   ) => {
-    const seat = seatDisplay(task.assigneePositionId, seats, rootAssignee, tt('unknownPosition'));
-    const overdue = isTaskOverdue(task);
     const prev = peer?.prev;
     const next = peer?.next;
     const isSecondInGroup = peer?.isSecondInGroup ?? false;
@@ -2120,14 +2187,19 @@ export function ProjectBoardView({
     const parentTitle = task.parentTaskId ? taskTitleById.get(task.parentTaskId) : undefined;
     const indentedChild = isChildRow && subIssueListMode === 'grouped';
     const rowSelected = selectedSet.has(task.id);
+    const rowKbdActive = activeTaskId === task.id;
     return (
       <li
         key={task.id}
         data-testid={indentedChild ? 'list-sub-issue-row' : 'project-list-row'}
         data-task-id={task.id}
+        data-kbd-active={rowKbdActive ? 'true' : undefined}
+        tabIndex={rowKbdActive ? 0 : -1}
         className={`flex flex-col gap-2.5 p-3.5 transition-colors hover:bg-muted/30 sm:flex-row sm:items-center sm:justify-between sm:gap-4 ${
           indentedChild ? 'border-l-2 border-l-primary/40 bg-muted/10 pl-8' : ''
-        } ${rowSelected ? 'bg-primary/5 ring-1 ring-inset ring-primary/50' : ''}`}
+        } ${rowSelected ? 'bg-primary/5 ring-1 ring-inset ring-primary/50' : ''} ${
+          rowKbdActive ? 'ring-2 ring-inset ring-primary' : ''
+        }`}
       >
         <div className="min-w-0 flex-1 space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">
@@ -2221,7 +2293,14 @@ export function ProjectBoardView({
                 {cycleNamesById.get(task.cycleId)}
               </Badge>
             )}
-            <TaskSoftwareMetaBadges task={task} parentTitle={parentTitle} displayPrefs={displayPrefs} />
+            <TaskSoftwareMetaBadges
+              task={task}
+              projectId={projectId}
+              milestones={milestones}
+              canEdit={canEdit}
+              parentTitle={parentTitle}
+              displayPrefs={displayPrefs}
+            />
             <StoryPointsChip
               task={task}
               pointsEnabled={pointsEnabled && displayPrefs.properties.estimates}
@@ -2231,19 +2310,10 @@ export function ProjectBoardView({
           </div>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
             {displayPrefs.properties.assignee && (
-              <span className="inline-flex items-center gap-1" data-testid="task-assignee-chip">
-                {seat.isAgent ? <ProjectIcon name="bot" className="size-3.5 text-primary" /> : <ProjectIcon name="user" className="size-3.5" />}
-                <span>{seat.label}</span>
-              </span>
+              <InlineAssigneeEditor task={task} seats={seats} canEdit={canEdit} variant="list" />
             )}
-            {displayPrefs.properties.dueDate && task.due && (
-              <span
-                data-testid="task-due-badge"
-                className={`inline-flex items-center gap-1 tabular-nums ${overdue ? 'font-medium text-destructive' : ''}`}
-              >
-                <ProjectIcon name="calendar" className="size-3.5" />
-                <span>{overdue ? `${t('task.overdue')} · ${f.date(task.due)}` : f.date(task.due)}</span>
-              </span>
+            {displayPrefs.properties.dueDate && (
+              <InlineDueDateEditor task={task} canEdit={canEdit} variant="list" />
             )}
             {displayPrefs.showSubIssues && displayPrefs.properties.subIssues && (
               <TaskChecklistBadge steps={task.checklist ?? []} className="inline-flex items-center gap-1 tabular-nums" />
@@ -2422,6 +2492,23 @@ export function ProjectBoardView({
                     <TooltipContent>{customSortActive ? t('task.reorderDisabledBySort') : t('task.moveDown')}</TooltipContent>
                   </Tooltip>
                 </>
+              )}
+              {onQuickVyTask && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  aria-label={t('workToolbar.quickVyTaskAria', { title: taskTitleText(task) })}
+                  data-testid="task-quick-vy-button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onQuickVyTask(task);
+                  }}
+                  className="max-sm:min-h-11 max-sm:min-w-11 text-primary hover:bg-primary/10 hover:text-primary"
+                >
+                  <ProjectIcon name="sparkles" />
+                  <span className="sr-only sm:not-sr-only">{t('workToolbar.vyLabel')}</span>
+                </Button>
               )}
               <Button
                 type="button"
@@ -2650,8 +2737,10 @@ export function ProjectBoardView({
                                         <TaskBoardCard
                                           key={task.id}
                                           slug={slug}
+                                          projectId={projectId}
                                           task={task}
                                           seats={seats}
+                                          milestones={milestones}
                                           customColumns={customColumns}
                                           customFields={activeCustomFields}
                                           displayPrefs={displayPrefs}
@@ -2664,6 +2753,7 @@ export function ProjectBoardView({
                                           dragging={draggingId === task.id}
                                           dropEdge={null}
                                           selected={selectedSet.has(task.id)}
+                                          kbdActive={activeTaskId === task.id}
                                           onToggleSelect={
                                             onToggleTaskSelect
                                               ? (shiftKey) =>
@@ -2685,6 +2775,7 @@ export function ProjectBoardView({
                                           onMoveStatus={(taskId, nextStatus) => requestMoveStatus(taskId, nextStatus)}
                                           onMoveColumn={onMoveColumn ? (taskId, col) => requestMoveColumn(taskId, col) : undefined}
                                           onSetTaskPoints={onSetTaskPoints}
+                                          onQuickVy={onQuickVyTask}
                                           onEdit={onEditTask}
                                           onRemove={setConfirmRemove}
                                         />
@@ -3029,8 +3120,10 @@ export function ProjectBoardView({
                         <TaskBoardCard
                           key={task.id}
                           slug={slug}
+                          projectId={projectId}
                           task={task}
                           seats={seats}
+                          milestones={milestones}
                           customColumns={customColumns}
                           customFields={activeCustomFields}
                           displayPrefs={displayPrefs}
@@ -3043,6 +3136,7 @@ export function ProjectBoardView({
                           dragging={draggingId === task.id}
                           dropEdge={dropTarget?.anchorId === task.id ? dropTarget.place : null}
                           selected={selectedSet.has(task.id)}
+                          kbdActive={activeTaskId === task.id}
                           onToggleSelect={
                             onToggleTaskSelect
                               ? (shiftKey) =>
@@ -3072,6 +3166,7 @@ export function ProjectBoardView({
                           onMoveStatus={(taskId, nextStatus) => requestMoveStatus(taskId, nextStatus)}
                           onMoveColumn={onMoveColumn ? (taskId, col) => requestMoveColumn(taskId, col) : undefined}
                           onSetTaskPoints={onSetTaskPoints}
+                          onQuickVy={onQuickVyTask}
                           onEdit={onEditTask}
                           onRemove={setConfirmRemove}
                         />

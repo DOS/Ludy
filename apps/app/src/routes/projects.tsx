@@ -61,6 +61,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { ProjectBoardView, type BoardColumnStatus } from '../components/project-board.tsx';
 import { ProjectActiveFilterChips, type ActiveProjectFilterChip } from '../components/project-active-filters.tsx';
 import { ProjectDisplayPopover } from '../components/project-display-popover.tsx';
+import { ProjectShortcutsDialog } from '../components/project-shortcuts-dialog.tsx';
 import {
   ProjectWorkToolbar,
   resolveSavedViewDeselectState,
@@ -173,6 +174,10 @@ import {
   type TaskFilterState,
 } from '../lib/task-filter.ts';
 import { useProjectDisplayPrefs } from '../lib/project-display-prefs.ts';
+import {
+  stepActiveTaskIndex,
+  useProjectBoardShortcuts,
+} from '../lib/project-board-shortcuts.ts';
 import type { TaskGroupSeedPatch } from '../lib/project-board-grouping.ts';
 import {
   PROJECT_VIEW_SELECT_EVENT,
@@ -838,6 +843,14 @@ export function ProjectDetailView({
   const [customizeNavOpen, setCustomizeNavOpen] = useState(false);
   const [displayPrefs, displayPrefsActions] = useProjectDisplayPrefs();
   const [filterPopoverOpen, setFilterPopoverOpen] = useState(false);
+  const [displayPopoverOpen, setDisplayPopoverOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
+  const [editingTaskInitialSection, setEditingTaskInitialSection] = useState<'vy' | undefined>(undefined);
+  const [columnMoveRequest, setColumnMoveRequest] = useState<{ taskId: string; delta: -1 | 1; seq: number } | null>(null);
+  const inlineSearchRef = useRef<HTMLInputElement>(null);
+  const visibleTaskIdsRef = useRef<readonly string[]>([]);
+  const columnMoveSeqRef = useRef(0);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [quickAddTitle, setQuickAddTitle] = useState('');
   const [quickAddSeatId, setQuickAddSeatId] = useState('');
@@ -1020,6 +1033,7 @@ export function ProjectDetailView({
       customFieldsOpen ||
       automationsOpen ||
       githubOpen ||
+      shortcutsOpen ||
       editingTask !== null;
     if (dialogOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1044,6 +1058,7 @@ export function ProjectDetailView({
     customFieldsOpen,
     automationsOpen,
     githubOpen,
+    shortcutsOpen,
     editingTask,
   ]);
 
@@ -1408,6 +1423,88 @@ export function ProjectDetailView({
       return prev.includes(taskId) ? prev.filter((item) => item !== taskId) : [...prev, taskId];
     });
   };
+
+  const isWorkItemsViewForShortcuts = view === 'board' || view === 'list' || view === 'timeline';
+  useProjectBoardShortcuts({
+    enabled: Boolean(boardQuery.data) && isWorkItemsViewForShortcuts,
+    shortcutsDialogOpen: shortcutsOpen,
+    onAction: (action) => {
+      const currentBoard = boardQuery.data;
+      if (!currentBoard) return false;
+      const canWriteProject = currentBoard.project.canWrite && currentBoard.project.status !== 'archived';
+      const isBoardOrList = view === 'board' || view === 'list';
+      const visibleActiveId =
+        isBoardOrList && activeTaskId && visibleTaskIdsRef.current.includes(activeTaskId)
+          ? activeTaskId
+          : null;
+      switch (action) {
+        case 'new_task':
+          if (!canWriteProject) return false;
+          setQuickAddOpen(true);
+          return true;
+        case 'focus_search':
+          if (!isBoardOrList) return false;
+          inlineSearchRef.current?.focus();
+          return true;
+        case 'next_task':
+          if (!isBoardOrList || visibleTaskIdsRef.current.length === 0) return false;
+          setActiveTaskId((cur) => stepActiveTaskIndex(visibleTaskIdsRef.current, cur, 'next'));
+          return true;
+        case 'prev_task':
+          if (!isBoardOrList || visibleTaskIdsRef.current.length === 0) return false;
+          setActiveTaskId((cur) => stepActiveTaskIndex(visibleTaskIdsRef.current, cur, 'prev'));
+          return true;
+        case 'edit_task': {
+          if (!canWriteProject || !visibleActiveId) return false;
+          const target = currentBoard.tasks.find((item) => item.id === visibleActiveId);
+          if (!target) return false;
+          setEditingTaskInitialSection(undefined);
+          setEditingTask(target);
+          return true;
+        }
+        case 'toggle_select':
+          if (!canWriteProject || !visibleActiveId) return false;
+          handleToggleTaskSelect(visibleActiveId, {
+            shiftKey: false,
+            orderedIds: visibleTaskIdsRef.current,
+          });
+          return true;
+        case 'toggle_filter':
+          setFilterPopoverOpen((prev) => !prev);
+          return true;
+        case 'toggle_display':
+          setDisplayPopoverOpen((prev) => !prev);
+          return true;
+        case 'view_board':
+          handleViewChange('board');
+          return true;
+        case 'view_list':
+          handleViewChange('list');
+          return true;
+        case 'move_col_prev':
+          if (!canWriteProject || !visibleActiveId) return false;
+          columnMoveSeqRef.current += 1;
+          setColumnMoveRequest({ taskId: visibleActiveId, delta: -1, seq: columnMoveSeqRef.current });
+          return true;
+        case 'move_col_next':
+          if (!canWriteProject || !visibleActiveId) return false;
+          columnMoveSeqRef.current += 1;
+          setColumnMoveRequest({ taskId: visibleActiveId, delta: 1, seq: columnMoveSeqRef.current });
+          return true;
+        case 'open_vy': {
+          if (!canWriteProject || !visibleActiveId) return false;
+          const target = currentBoard.tasks.find((item) => item.id === visibleActiveId);
+          if (!target) return false;
+          setEditingTaskInitialSection('vy');
+          setEditingTask(target);
+          return true;
+        }
+        case 'toggle_shortcuts':
+          setShortcutsOpen((prev) => !prev);
+          return true;
+      }
+    },
+  });
 
   if (!boardQuery.data) {
     if (boardQuery.error) return <LoadError error={boardQuery.error} refetch={boardQuery.refetch} isFetching={boardQuery.isFetching} />;
@@ -2410,6 +2507,9 @@ export function ProjectDetailView({
             showExportCsv={!showCustomFieldsToolbar}
             exportCsvDisabled={tasks.length === 0}
             onExportCsv={handleExportCsv}
+            searchInputRef={inlineSearchRef}
+            disableBuiltInSearchShortcut
+            onOpenShortcuts={() => setShortcutsOpen(true)}
             filterSlot={
               <Popover open={filterPopoverOpen} onOpenChange={setFilterPopoverOpen}>
                 <PopoverTrigger
@@ -2748,6 +2848,8 @@ export function ProjectDetailView({
                 prefs={displayPrefs}
                 actions={displayPrefsActions}
                 view={view === 'board' || view === 'list' || view === 'timeline' ? view : 'board'}
+                open={displayPopoverOpen}
+                onOpenChange={setDisplayPopoverOpen}
                 sortValue={taskSortValue(sort)}
                 sortOptions={displaySortOptions}
                 onSortChange={(nextVal) => {
@@ -3177,6 +3279,10 @@ export function ProjectDetailView({
             githubEnabled={githubEnabled}
             cycleNamesById={new Map((cyclesQuery.data?.cycles ?? []).map((c) => [c.id, `#${c.number} ${c.name}`]))}
             selectedTaskIds={selectedTaskIds}
+            activeTaskId={activeTaskId}
+            visibleTaskIdsRef={visibleTaskIdsRef}
+            columnMoveRequest={columnMoveRequest}
+            onColumnMoveHandled={() => setColumnMoveRequest(null)}
             onToggleTaskSelect={project.canWrite ? handleToggleTaskSelect : undefined}
             onSetTaskPoints={(taskId, storyPoints) => {
               setTaskPoints.mutate({
@@ -3228,7 +3334,18 @@ export function ProjectDetailView({
             }}
             onUpdateTaskGroupFields={project.canWrite ? handleUpdateTaskGroupFields : undefined}
             onCreateTask={handleBoardCreateTask}
-            onEditTask={setEditingTask}
+            onQuickVyTask={
+              project.canWrite
+                ? (task) => {
+                    setEditingTaskInitialSection('vy');
+                    setEditingTask(task);
+                  }
+                : undefined
+            }
+            onEditTask={(task) => {
+              setEditingTaskInitialSection(undefined);
+              setEditingTask(task);
+            }}
             onRemoveTask={(taskId) => {
               removeTask.mutate({
                 projectId: project.id,
@@ -3443,11 +3560,16 @@ export function ProjectDetailView({
         customFields={board.customFields ?? []}
         goalsEnabled={board.goalsEnabled === true}
         projectGoals={project.goals ?? []}
+        initialSection={editingTaskInitialSection}
         open={editingTask !== null}
         onOpenChange={(next) => {
-          if (!next) setEditingTask(null);
+          if (!next) {
+            setEditingTask(null);
+            setEditingTaskInitialSection(undefined);
+          }
         }}
       />
+      <ProjectShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
       <ProjectTemplateDialog
         mode="save"
         open={saveTemplateOpen}
