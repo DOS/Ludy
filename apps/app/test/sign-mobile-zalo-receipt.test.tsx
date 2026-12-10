@@ -145,22 +145,26 @@ const BASE_FIELDS: readonly PublicSignField[] = [
 
 const SIGNED_RECIPIENT: SignSignerRecord = {
   id: '01900000-0000-7000-8000-000000007856',
+  routingOrder: 1,
+  signerRole: 'signer',
+  roleLabel: 'Bên B',
   name: 'Trần Minh Anh',
   email: 'anh@example.com',
-  roleLabel: 'Bên B',
-  signerRole: 'signer',
+  phone: null,
   deliveryMode: 'link',
   requireEmailOtp: false,
-  signingOrder: 1,
   status: 'signed',
+  tokenLastRemindedAt: null,
+  autoReminderCount: 0,
   viewedAt: '2026-12-10T01:00:00.000Z',
   signedAt: '2026-12-10T01:15:00.000Z',
   declinedAt: null,
   declineReason: null,
-  autoReminderCount: 0,
-  lastRemindedAt: null,
-  delegatedToName: null,
-  delegatedAt: null,
+  otpVerifiedAt: null,
+  signatureKind: 'draw',
+  consentAcceptedAt: '2026-12-10T01:15:00.000Z',
+  createdAt: '2026-12-10T00:00:00.000Z',
+  updatedAt: '2026-12-10T01:15:00.000Z',
 };
 
 beforeEach(() => {
