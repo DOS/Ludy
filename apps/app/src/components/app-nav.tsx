@@ -1107,8 +1107,8 @@ export function ShellNav({
     // up the row vanishes (`contents`) and the sidebar keeps constant md:py-3 vertical padding across all routes (#4926).
     <nav aria-label={t('menu')} className="flex min-h-0 min-w-0 flex-1 max-md:items-start max-md:overflow-y-auto">
       <div className="flex min-w-0 flex-1 max-md:min-h-full md:contents">
-        <div className={cn('flex shrink-0 flex-col py-3 md:py-3', railOnly ? 'w-full' : 'w-16 border-r')}>
-          <ul aria-label={t('appsLabel')} className="flex flex-col items-center gap-1 md:gap-0.5">
+        <div className={cn('flex min-h-0 shrink-0 flex-col py-3 md:py-3', railOnly ? 'w-full' : 'w-16 border-r')}>
+          <ul aria-label={t('appsLabel')} className="flex min-h-0 flex-col items-center gap-1 md:flex-1 md:gap-0.5 md:overflow-y-auto">
             {TOP_ITEMS.map((item) => railLink(item, t(item.label)))}
             {apps.map((a) => {
               const selected = a.id === current?.id;
@@ -1132,7 +1132,7 @@ export function ShellNav({
               );
             })}
           </ul>
-          <div className="mt-auto flex flex-col items-center gap-1 pt-2">
+          <div className="mt-auto flex shrink-0 flex-col items-center gap-1 pt-2">
             <ul className="flex flex-col items-center gap-1">
               {isDrawer && BELL_ITEM && railLink(BELL_ITEM, t('bell'), badges[BELL_ITEM.label] as string | number | null | undefined)}
               {ADMIN_ITEMS.map((item) => {
