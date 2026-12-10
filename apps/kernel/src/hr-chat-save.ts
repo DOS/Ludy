@@ -17,10 +17,12 @@ import {
   buildHrDeepLinkPath,
   HR_CHAT_PROVIDER,
   type HrChatChannel,
+  type HrChatChannelListResult,
   type HrChatDeliveryStatus,
   type HrChatSaveInput,
   type HrChatTestInput,
   type HrChatTestResult,
+  type HrSelfChatLinkState,
 } from '@ludy/kernel-contract';
 import { DomainError, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { RateLimiter } from './rate-limit.ts';
@@ -175,7 +177,7 @@ export async function saveHrChatChannel(
     } catch (error) {
       throw mapTelegramSaveError(error);
     }
-  } else {
+  } else if (input.kind === 'slack') {
     const parsed = parseMinutesUrl('slack', input.webhookUrl);
     if (!parsed) {
       throw new DomainError(
@@ -187,6 +189,25 @@ export async function saveHrChatChannel(
     payloadSecret = JSON.stringify({
       kind: 'slack',
       webhookUrl: parsed.url,
+    });
+  } else {
+    const oaAccessToken = input.oaAccessToken.trim();
+    const hasUnsafeChar = [...oaAccessToken].some((ch) => {
+      const code = ch.charCodeAt(0);
+      return code <= 0x20 || code === 0x7f;
+    });
+    if (oaAccessToken.length < 10 || oaAccessToken.length > 1024 || hasUnsafeChar) {
+      throw new DomainError(
+        'HR_CHAT_ZALO_TOKEN_INVALID',
+        422,
+        'Mã truy cập Zalo OA không hợp lệ',
+      );
+    }
+    const oaId = input.oaId?.trim();
+    payloadSecret = JSON.stringify({
+      kind: 'zalo_oa',
+      oaAccessToken,
+      ...(oaId ? { oaId } : {}),
     });
   }
 
@@ -226,6 +247,30 @@ export async function testHrChatChannel(
   if (!deepLinkPath) {
     throw new DomainError('HR_CHAT_DEEP_LINK_INVALID', 422, 'Đường dẫn thông báo HR không hợp lệ');
   }
+
+  let recipientUserId: string | null = null;
+  const listed = await deps.runtime.query<HrChatChannelListResult>(
+    'hr.chat.channels',
+    {},
+    { actor: scope.actor, orgId: scope.orgId },
+  );
+  const targetChannel = listed.channels.find((c) => c.id === input.channelId);
+  if (targetChannel?.kind === 'zalo_oa') {
+    const selfState = await deps.runtime.query<HrSelfChatLinkState>(
+      'hr.self.chat_link.get',
+      {},
+      { actor: scope.actor, orgId: scope.orgId },
+    );
+    if (selfState.activeLink?.channelId !== input.channelId) {
+      throw new DomainError(
+        'HR_CHAT_ZALO_TEST_REQUIRES_LINK',
+        422,
+        'Hãy liên kết mã người nhận Zalo OA của bạn tại /hr/my trước khi gửi tin nhắn thử nghiệm',
+      );
+    }
+    recipientUserId = scope.actor.userId;
+  }
+
   const queued = await deps.runtime.execute<{
     deliveryId: string;
     status: HrChatDeliveryStatus;
@@ -234,7 +279,7 @@ export async function testHrChatChannel(
     'hr.chat.enqueue',
     {
       channelId: input.channelId,
-      recipientUserId: null,
+      recipientUserId,
       kind: 'test',
       dedupeKey: `hr-chat-test:${input.channelId}:${randomUUID()}`,
       deepLinkPath,

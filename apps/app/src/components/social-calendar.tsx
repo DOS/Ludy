@@ -1191,7 +1191,7 @@ export function SocialCalendar({
                             <span key={group.key} aria-hidden="true" className={cn('size-1.5 rounded-full', group.planned ? 'border border-primary' : 'bg-primary')} />
                           ))}
                           {list.length > 3 && (
-                            <span aria-hidden="true" className="text-[10px] leading-none text-muted-foreground tabular-nums">
+                            <span aria-hidden="true" className="text-xs leading-none text-muted-foreground tabular-nums">
                               +{list.length - 3}
                             </span>
                           )}
@@ -1276,7 +1276,7 @@ export function SocialCalendar({
                                   setOver(key);
                                 }}
                                 onDrop={drop(d, h)}
-                                className={cn('rounded border border-dashed px-1 text-[10px] leading-4 text-subtle-foreground tabular-nums', over === key && 'border-primary bg-primary/10 text-foreground')}
+                                className={cn('rounded border border-dashed px-1 text-xs leading-4 text-subtle-foreground tabular-nums', over === key && 'border-primary bg-primary/10 text-foreground')}
                               >
                                 {hourLabel(h)}
                               </div>

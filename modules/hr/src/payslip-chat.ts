@@ -69,7 +69,7 @@ async function loadPayslipChatState(
       )
       .select(['c.id'])
       .where('c.org_id', '=', orgId)
-      .where('c.kind', '=', 'telegram')
+      .where('c.kind', 'in', ['telegram', 'zalo_oa'])
       .where('c.enabled', '=', true)
       .where('tm.role', 'in', ['owner', 'admin'])
       .execute(),
@@ -98,7 +98,7 @@ async function loadPayslipChatState(
           .selectFrom('ludy_hr.member_chat_link')
           .select(['user_id', 'channel_id'])
           .where('org_id', '=', orgId)
-          .where('kind', '=', 'telegram')
+          .where('kind', 'in', ['telegram', 'zalo_oa'])
           .where('revoked_at', 'is', null)
           .where('consent_given_at', 'is not', null)
           .where('channel_id', 'in', enabledChannelIds)

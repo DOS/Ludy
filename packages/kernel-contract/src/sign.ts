@@ -1883,12 +1883,27 @@ export const zSignPostSealDraftInput = z.strictObject({
 });
 export type SignPostSealDraftInput = z.infer<typeof zSignPostSealDraftInput>;
 
+export const zSignPostSealProjectKickoffTask = z.strictObject({
+  title: z.string().min(1).max(300),
+  description: z.string().max(1000).nullable().optional(),
+  dueDate: z.string().nullable().optional(),
+});
+export type SignPostSealProjectKickoffTask = z.infer<typeof zSignPostSealProjectKickoffTask>;
+
+export const zSignPostSealProjectKickoff = z.strictObject({
+  projectName: z.string().min(1).max(200),
+  projectDescription: z.string().max(2000),
+  tasks: z.array(zSignPostSealProjectKickoffTask).max(20),
+});
+export type SignPostSealProjectKickoff = z.infer<typeof zSignPostSealProjectKickoff>;
+
 export const zSignPostSealDraftResult = z.strictObject({
   ai: zSignAiOutcomeState,
   invoiceDescription: z.string(),
   summaryNote: z.string(),
   paymentMemo: z.string().nullable().optional(),
   suggestedDueDate: z.string().nullable().optional(),
+  projectKickoff: zSignPostSealProjectKickoff.nullable().optional(),
   proposedByAi: z.boolean(),
 });
 export type SignPostSealDraftResult = z.infer<typeof zSignPostSealDraftResult>;

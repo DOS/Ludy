@@ -7,8 +7,14 @@ import {
   minutesHostAllowed,
   parseMinutesUrl,
   sendTelegramText,
+  sendZaloOaCsText,
   slackEscape,
   TelegramError,
+  ZALO_ACCESS_ERRORS,
+  ZALO_INVALID_PARAM,
+  ZALO_RATE_LIMITED,
+  ZALO_TOKEN_ERRORS,
+  ZaloError,
   type Fetch,
   type TelegramChatTarget,
 } from '@ludy/channel';
@@ -42,6 +48,7 @@ export interface HrChatJobDeps {
   publicUrl?: string;
   telegramFetch?: Fetch;
   slackFetch?: typeof fetch;
+  zaloFetch?: Fetch;
   egress?: Partial<EgressOptions>;
 }
 
@@ -49,7 +56,8 @@ export type HrChatJobResult = 'sent' | 'failed' | 'ambiguous' | 'skipped';
 
 type SealedTargetSecret =
   | { kind: 'telegram'; botToken: string; chatId: string }
-  | { kind: 'slack'; webhookUrl: string };
+  | { kind: 'slack'; webhookUrl: string }
+  | { kind: 'zalo_oa'; oaAccessToken: string; oaId?: string };
 
 const codeOf = (error: unknown): string => {
   if (error instanceof DomainError) return error.code;
@@ -74,6 +82,19 @@ function parseSealedTarget(raw: string): SealedTargetSecret | null {
     if (parsed.kind === 'slack' && typeof parsed.webhookUrl === 'string') {
       return { kind: 'slack', webhookUrl: parsed.webhookUrl };
     }
+    if (
+      parsed.kind === 'zalo_oa' &&
+      typeof parsed.oaAccessToken === 'string' &&
+      parsed.oaAccessToken.trim().length >= 10
+    ) {
+      return {
+        kind: 'zalo_oa',
+        oaAccessToken: parsed.oaAccessToken.trim(),
+        ...(typeof parsed.oaId === 'string' && parsed.oaId.trim().length > 0
+          ? { oaId: parsed.oaId.trim() }
+          : {}),
+      };
+    }
     return null;
   } catch {
     return null;
@@ -85,6 +106,54 @@ function resolveDeepLinkUrl(publicUrl: string | undefined, path: string): string
   const base = publicUrl.trim().replace(/\/$/, '');
   if (!base.startsWith('https://')) return null;
   return `${base}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
+const ZALO_ERROR_CODES: Readonly<Record<number, string>> = {
+  [-213]: 'ZALO_NOT_FOLLOWER',
+  [-232]: 'ZALO_BLOCKED',
+  [-223]: 'ZALO_QUOTA',
+  [ZALO_INVALID_PARAM]: 'ZALO_BAD_PARAM',
+};
+
+function classifyZaloFailure(
+  error: unknown,
+  nextRetryIso: string | null,
+): { outcome: 'failed' | 'ambiguous'; httpStatus: number | null; code: string; nextAttemptAt: string | null } {
+  if (error instanceof ZaloError) {
+    const httpStatus = error.status >= 100 && error.status <= 599 ? error.status : null;
+    const code = error.code;
+    if ((code !== undefined && ZALO_TOKEN_ERRORS.has(code)) || error.status === 401) {
+      return { outcome: 'failed', httpStatus, code: 'ZALO_TOKEN_REFUSED', nextAttemptAt: null };
+    }
+    if (code === ZALO_RATE_LIMITED || error.status === 429) {
+      return { outcome: 'failed', httpStatus, code: 'ZALO_RATE_LIMITED', nextAttemptAt: nextRetryIso };
+    }
+    if (code !== undefined && code in ZALO_ERROR_CODES) {
+      return { outcome: 'failed', httpStatus, code: ZALO_ERROR_CODES[code]!, nextAttemptAt: null };
+    }
+    if (code !== undefined && ZALO_ACCESS_ERRORS.has(code)) {
+      return { outcome: 'failed', httpStatus, code: 'ZALO_OA_ACCESS', nextAttemptAt: null };
+    }
+    if (
+      error.status >= 500 ||
+      (code === undefined && (error.status < 400 || error.status === 408))
+    ) {
+      return { outcome: 'ambiguous', httpStatus, code: 'ZALO_SERVER_ERROR', nextAttemptAt: null };
+    }
+    return { outcome: 'failed', httpStatus, code: 'ZALO_REJECTED', nextAttemptAt: null };
+  }
+  if (error instanceof EgressError) {
+    if (error.code === 'blocked' || error.code === 'invalid_url' || error.code === 'redirects') {
+      return { outcome: 'failed', httpStatus: null, code: `EGRESS_${error.code.toUpperCase()}`, nextAttemptAt: null };
+    }
+    if (error.code === 'dns') {
+      return { outcome: 'failed', httpStatus: null, code: 'EGRESS_DNS', nextAttemptAt: nextRetryIso };
+    }
+  }
+  if (error instanceof DomainError && error.code === 'EGRESS_FORBIDDEN') {
+    return { outcome: 'failed', httpStatus: null, code: 'EGRESS_FORBIDDEN', nextAttemptAt: null };
+  }
+  return { outcome: 'ambiguous', httpStatus: null, code: 'ZALO_NO_ANSWER', nextAttemptAt: null };
 }
 
 async function recordOutcome(
@@ -146,6 +215,12 @@ export async function runHrChatJob(
   if (!row.channelStanding) return skipWith('CHAT_ALERT_OWNER_LEFT');
   if (row.recipientUserId !== null && (!row.recipientConsented || !row.recipientChatId)) {
     return skipWith('HR_CHAT_CONSENT_REVOKED');
+  }
+  if (
+    row.channelKind === 'zalo_oa' &&
+    (!row.recipientUserId || !row.recipientConsented || !row.recipientChatId)
+  ) {
+    return skipWith('HR_CHAT_RECIPIENT_REQUIRED');
   }
 
   const sealed = await deps.runtime.query<{ keyId: string; envelope: string } | null>(
@@ -254,6 +329,43 @@ export async function runHrChatJob(
         nextAttemptAt: null,
       });
       return 'ambiguous';
+    }
+  }
+
+  // Zalo OA Customer Care (v3.0/oa/message/cs) via egressFetch + allowlisted openapi.zalo.me
+  if (secret.kind === 'zalo_oa') {
+    try {
+      const fetchFn: Fetch =
+        deps.zaloFetch ??
+        egressFetch({
+          timeoutMs: ATTEMPT_MS,
+          maxBytes: MAX_ANSWER,
+          overLimit: 'truncate',
+          httpsOnly: true,
+          userAgent: 'Ludy-HR/1',
+          hostAllowed: (host) => host === 'openapi.zalo.me',
+          ...deps.egress,
+        });
+      await sendZaloOaCsText(
+        {
+          oaAccessToken: secret.oaAccessToken,
+          recipientId: row.recipientChatId!,
+          ...(secret.oaId ? { oaId: secret.oaId } : {}),
+        },
+        text,
+        fetchFn,
+      );
+      await recordOutcome(deps, job.orgId, {
+        id: job.id,
+        outcome: 'sent',
+        httpStatus: 200,
+        code: null,
+      });
+      return 'sent';
+    } catch (error) {
+      const failure = classifyZaloFailure(error, nextRetryIso);
+      await recordOutcome(deps, job.orgId, { id: job.id, ...failure });
+      return failure.outcome;
     }
   }
 

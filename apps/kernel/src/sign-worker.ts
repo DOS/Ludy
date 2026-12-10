@@ -125,6 +125,7 @@ export interface SignWorkerDeps {
   runtime: Runtime;
   store: BlobStore;
   extract: ExtractClient;
+  publicUrl?: string | undefined;
 }
 
 export interface SignCaWorkerDeps extends SignWorkerDeps {
@@ -589,6 +590,7 @@ export async function runSignPdfSealJob(
       sourceSha256: effectiveSourceSha256,
       completedAtIso,
       eventChainTipHash: chain.tipHash,
+      ...(deps.publicUrl ? { publicUrl: deps.publicUrl } : {}),
       ...(certDocuments ? { documents: certDocuments } : {}),
       signers,
       events,

@@ -23,9 +23,11 @@ import {
   zHrSelfChatLinkSave,
   zHrSelfChatLinkState,
   type HrChatChannel,
+  type HrChatChannelKind,
   type HrChatChannelListResult,
   type HrChatDeliveryContextRow,
   type HrChatDeliveryStatus,
+  type HrSelfChatLinkKind,
   type HrSelfChatLinkState,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
@@ -357,7 +359,7 @@ export const hrChatDeliveryContext = defineQuery({
     const { rows } = await sql<{
       id: string;
       channel_id: string;
-      channel_kind: 'telegram' | 'slack';
+      channel_kind: HrChatChannelKind;
       channel_enabled: boolean;
       channel_standing: boolean;
       recipient_user_id: string | null;
@@ -441,7 +443,7 @@ async function readSelfChatLinkState(
       .selectFrom('ludy_hr.chat_channel')
       .select(['id', 'label', 'kind'])
       .where('org_id', '=', orgId)
-      .where('kind', '=', 'telegram')
+      .where('kind', 'in', ['telegram', 'zalo_oa'])
       .where('enabled', '=', true)
       .orderBy('created_at', 'asc')
       .orderBy('id', 'asc')
@@ -451,7 +453,7 @@ async function readSelfChatLinkState(
       .select(['id', 'channel_id', 'kind', 'external_chat_id', 'consent_given_at', 'revoked_at'])
       .where('org_id', '=', orgId)
       .where('user_id', '=', userId)
-      .where('kind', '=', 'telegram')
+      .where('kind', 'in', ['telegram', 'zalo_oa'])
       .where('revoked_at', 'is', null)
       .orderBy('created_at', 'desc')
       .orderBy('id', 'desc')
@@ -464,13 +466,13 @@ async function readSelfChatLinkState(
     channels: channels.map((c) => ({
       id: c.id,
       label: c.label,
-      kind: 'telegram' as const,
+      kind: c.kind as HrSelfChatLinkKind,
     })),
     activeLink: activeRow
       ? {
           id: activeRow.id,
           channelId: activeRow.channel_id,
-          kind: 'telegram' as const,
+          kind: activeRow.kind as HrSelfChatLinkKind,
           externalChatId: activeRow.external_chat_id,
           consentGivenAt: activeRow.consent_given_at.toISOString(),
           revokedAt: activeRow.revoked_at ? activeRow.revoked_at.toISOString() : null,
@@ -508,8 +510,14 @@ export const hrSelfChatLinkSave = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.channelId)
       .executeTakeFirst();
-    if (!channel || channel.kind !== 'telegram' || !channel.enabled) {
-      throw new DomainError('HR_CHAT_CHANNEL_NOT_AVAILABLE', 404, 'Kênh Telegram của công ty chưa sẵn sàng');
+    if (!channel || (channel.kind !== 'telegram' && channel.kind !== 'zalo_oa') || !channel.enabled) {
+      throw new DomainError('HR_CHAT_CHANNEL_NOT_AVAILABLE', 404, 'Kênh thông báo cá nhân của công ty chưa sẵn sàng');
+    }
+    if (channel.kind === 'telegram' && !/^-?\d{5,32}$/.test(input.externalChatId)) {
+      throw new DomainError('HR_CHAT_ID_INVALID', 422, 'Mã trò chuyện Telegram phải là chuỗi số hợp lệ');
+    }
+    if (channel.kind === 'zalo_oa' && !/^[A-Za-z0-9_-]{5,64}$/.test(input.externalChatId)) {
+      throw new DomainError('HR_CHAT_ID_INVALID', 422, 'Mã người theo dõi Zalo OA không hợp lệ');
     }
 
     await sql`
@@ -526,7 +534,7 @@ export const hrSelfChatLinkSave = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('user_id', '=', userId)
-      .where('kind', '=', 'telegram')
+      .where('kind', 'in', ['telegram', 'zalo_oa'])
       .where('revoked_at', 'is', null)
       .execute();
 
@@ -536,14 +544,14 @@ export const hrSelfChatLinkSave = defineCommand({
         org_id: ctx.orgId,
         user_id: userId,
         channel_id: input.channelId,
-        kind: 'telegram',
+        kind: channel.kind,
         external_chat_id: input.externalChatId,
         consent_given_at: sql<Date>`pg_catalog.now()`,
       })
       .returning(['id'])
       .executeTakeFirstOrThrow();
 
-    ctx.audit({ linkId: inserted.id, channelId: input.channelId, kind: 'telegram' });
+    ctx.audit({ linkId: inserted.id, channelId: input.channelId, kind: channel.kind });
     return readSelfChatLinkState(ctx.trx, ctx.orgId, userId);
   },
 });
@@ -569,7 +577,7 @@ export const hrSelfChatLinkRevoke = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('user_id', '=', userId)
-      .where('kind', '=', 'telegram')
+      .where('kind', 'in', ['telegram', 'zalo_oa'])
       .where('revoked_at', 'is', null);
     if (input.channelId) {
       q = q.where('channel_id', '=', input.channelId);

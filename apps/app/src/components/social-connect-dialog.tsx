@@ -8,6 +8,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { cn } from '@ludy/ui/lib/utils';
@@ -184,16 +185,15 @@ export function ConnectPlatformGrid({
 function UnavailablePlatforms({ unavailable, oauth }: { unavailable: readonly string[]; oauth: readonly OAuthProvider[] }) {
   const t = useTranslations('social');
   return (
-    <details className="rounded-xl border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
-      <summary className="cursor-pointer font-medium text-foreground">{t('otherPlatforms')}</summary>
-      <ul className="mt-2 list-disc space-y-0.5 pl-5">
+    <DisclosureCard title={t('otherPlatforms')} className="text-muted-foreground">
+      <ul className="list-disc space-y-0.5 pl-5">
         {unavailable.map((p) => (
           <li key={p}>{providerName(p)}</li>
         ))}
       </ul>
       <p className="mt-2 text-xs text-subtle-foreground">{t('otherPlatformsHint')}</p>
       {!oauth.includes('google_business') && <p className="mt-1 text-xs text-subtle-foreground">{t('gbpSetupHint')}</p>}
-    </details>
+    </DisclosureCard>
   );
 }
 

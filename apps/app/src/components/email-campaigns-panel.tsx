@@ -1510,7 +1510,7 @@ export function EmailCampaignsPanel({
                       <p className="text-xs text-muted-foreground">{t('analyticsBounced')}</p>
                       <p className="text-lg font-semibold text-foreground">{detail.analytics.bouncedCount}</p>
                       {detail.analytics.bouncedCount > 0 && (
-                        <p className="text-[11px] text-muted-foreground">
+                        <p className="text-xs text-muted-foreground">
                           {t('analyticsBounceBreakdown', {
                             hard: String(detail.analytics.hardBouncedCount),
                             soft: String(detail.analytics.softBouncedCount),

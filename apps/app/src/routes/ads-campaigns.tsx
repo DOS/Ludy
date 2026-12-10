@@ -12,7 +12,6 @@ import type { AdsCampaignDraftView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { AdsRunStatus } from '../components/ads-run-status.tsx';
 import { BoostSuggestions } from '../components/ads-boost.tsx';
@@ -20,7 +19,7 @@ import { CampaignAsk, hasWaitingRequest } from '../components/ads-campaign-ask.t
 import { ManageSuggestions } from '../components/ads-manage.tsx';
 import { CampaignBuilder, type PageChoice } from '../components/ads-campaign-builder.tsx';
 import { PostPicker } from '../components/ads-post-picker.tsx';
-import { CardSkeleton, Empty, ErrorText, Field, PageHeader } from '../components/ui.tsx';
+import { CardSkeleton, Empty, ErrorText, Field, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { formForDay, formFromPost, launchStateBadge, objectiveText, type CampaignsSearch, type PostStart } from '../lib/ads-campaigns.ts';
@@ -134,29 +133,21 @@ export function AdsCampaignsPage() {
   const builderAccount = list.find((a) => a.id === open?.adAccountId) ?? account;
 
   return (
-    <div>
+    <PageCanvas>
       <PageHeader
         title={t('campaigns.title')}
         subtitle={t('campaigns.subtitle')}
+        info={t('campaigns.subtitleDetail')}
+        infoLabel={t('campaigns.subtitleDetailTrigger')}
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <Popover>
-              <PopoverTrigger render={<Button type="button" variant="ghost" size="sm" className={TOUCH_BUTTON} />}>
-                {t('campaigns.subtitleDetailTrigger')}
-              </PopoverTrigger>
-              <PopoverContent align="end">
-                <p className="text-sm text-muted-foreground">{t('campaigns.subtitleDetail')}</p>
-              </PopoverContent>
-            </Popover>
-            {canDraft && account && (
-              <>
-                {socialOn && <PostPicker onPick={picked} />}
-                <Button type="button" size="lg" className={TOUCH_BUTTON} data-testid="campaign-create-button" onClick={startNew}>
-                  {t('campaigns.createButton')}
-                </Button>
-              </>
-            )}
-          </div>
+          canDraft && account ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {socialOn && <PostPicker onPick={picked} />}
+              <Button type="button" size="lg" className={TOUCH_BUTTON} data-testid="campaign-create-button" onClick={startNew}>
+                {t('campaigns.createButton')}
+              </Button>
+            </div>
+          ) : undefined
         }
       />
       {/* When running ads is off, the page says so before the owner builds a plan, with the way to the setting (#3640), not only after a save. */}
@@ -292,6 +283,6 @@ export function AdsCampaignsPage() {
           </Sheet>
         </div>
       )}
-    </div>
+    </PageCanvas>
   );
 }
