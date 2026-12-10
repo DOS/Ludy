@@ -624,6 +624,7 @@ export function BankPage() {
       ) : (
         <>
           <Stepper
+            tabIndex={0}
             className="mb-4"
             steps={bankSteps}
             ariaLabel={t('stepper.label')}

@@ -16647,7 +16647,7 @@ export const en = {
     kindMonth: 'month',
     kindQuarter: 'quarter',
     exportXmlNeedsTaxCode: 'To export the return as XML for HTKK, set the tax code of your organization in Settings.',
-    xmlNoticeTitle: 'HTKK XML export note',
+    xmlNoticeTitle: 'HTKK export requirement',
     kind: 'Period',
     month: 'Month',
     quarter: 'Quarter',

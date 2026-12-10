@@ -172,6 +172,7 @@ export function MonthCloseCard({ slug, today = new Date() }: { slug: string; tod
         </p>
         {data && stepperSteps.length > 0 && (
           <Stepper
+            tabIndex={0}
             className="mt-3"
             steps={stepperSteps}
             ariaLabel={t('stepper.label')}

@@ -16646,7 +16646,7 @@ export const vi = {
     kindMonth: 'tháng',
     kindQuarter: 'quý',
     exportXmlNeedsTaxCode: 'Muốn xuất tờ khai XML cho HTKK, hãy nhập mã số thuế của tổ chức trong Cài đặt.',
-    xmlNoticeTitle: 'Lưu ý khi xuất XML cho HTKK',
+    xmlNoticeTitle: 'Điều kiện xuất tờ khai HTKK',
     kind: 'Kỳ khai',
     month: 'Tháng',
     quarter: 'Quý',
