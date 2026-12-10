@@ -199,10 +199,10 @@ describe('Engage secondary sidebar collapsible tree', () => {
     // Inbox sub-items, hrefs, and live counts.
     expect(html).toContain('data-testid="sidebar-engage-inbox-new"');
     expect(html).toContain('href="/o/acme/social/inbox"');
-    expect(html).toContain('>Mới</span><span class="text-[11px] text-subtle-foreground tabular-nums">12</span>');
+    expect(html).toContain('>Mới</span><span class="text-xs text-subtle-foreground tabular-nums">12</span>');
     expect(html).toContain('data-testid="sidebar-engage-inbox-pending"');
     expect(html).toContain('href="/o/acme/social/inbox?status=pending"');
-    expect(html).toContain('>Đang chờ</span><span class="text-[11px] text-subtle-foreground tabular-nums">4</span>');
+    expect(html).toContain('>Đang chờ</span><span class="text-xs text-subtle-foreground tabular-nums">4</span>');
     expect(html).toContain('data-testid="sidebar-engage-inbox-resolved"');
     expect(html).toContain('href="/o/acme/social/inbox?status=resolved"');
     expect(html).toContain('>Đã xong</span>');
@@ -245,10 +245,10 @@ describe('Engage secondary sidebar collapsible tree', () => {
 
   it('omits tabular count badges when counts are 0 or undefined', () => {
     const zeroHtml = renderEngageNav({ sidebarEngage: { newCount: 0, pendingCount: 0 } });
-    expect(zeroHtml).not.toContain('text-[11px] text-subtle-foreground tabular-nums');
+    expect(zeroHtml).not.toContain('text-xs text-subtle-foreground tabular-nums');
 
     const emptyHtml = renderEngageNav();
-    expect(emptyHtml).not.toContain('text-[11px] text-subtle-foreground tabular-nums');
+    expect(emptyHtml).not.toContain('text-xs text-subtle-foreground tabular-nums');
   });
 
   it('tracks active highlight across inbox statuses, contacts/companies, and social sub-routes while keeping aria-current="page" on the top-level item', () => {

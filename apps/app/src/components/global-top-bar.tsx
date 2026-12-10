@@ -169,7 +169,7 @@ export function GlobalTopBar({
               <span className="truncate">{tp('open')}</span>
               <span className="sr-only"> ({paletteKeys})</span>
             </span>
-            <kbd aria-hidden="true" className="shrink-0 rounded-sm border bg-muted/50 px-1.5 py-0.5 font-mono text-[11px] leading-none whitespace-nowrap text-muted-foreground">
+            <kbd aria-hidden="true" className="shrink-0 rounded-sm border bg-muted/50 px-1.5 py-0.5 font-mono text-xs leading-none whitespace-nowrap text-muted-foreground">
               {paletteKeys}
             </kbd>
           </TooltipTrigger>
@@ -235,7 +235,7 @@ export function GlobalTopBar({
               <span
                 aria-hidden="true"
                 data-testid="topbar-notifications-badge"
-                className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 font-mono text-[10px] leading-none font-medium text-primary-foreground tabular-nums"
+                className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 font-mono text-xs leading-none font-medium text-primary-foreground tabular-nums"
               >
                 {unreadNotices}
               </span>
@@ -278,7 +278,7 @@ export function GlobalTopBar({
                     data-testid="topbar-ai-meter"
                     data-state={aiMeter.state}
                     className={cn(
-                      'inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2 font-mono text-[11px] font-medium tabular-nums transition-colors motion-reduce:transition-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
+                      'inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2 font-mono text-xs font-medium tabular-nums transition-colors motion-reduce:transition-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
                       aiPillTone,
                     )}
                   />
@@ -298,7 +298,7 @@ export function GlobalTopBar({
                     data-testid="topbar-ai-meter"
                     data-state={aiMeter.state}
                     className={cn(
-                      'inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2 font-mono text-[11px] font-medium tabular-nums',
+                      'inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2 font-mono text-xs font-medium tabular-nums',
                       aiPillTone,
                     )}
                   />

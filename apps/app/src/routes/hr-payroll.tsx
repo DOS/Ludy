@@ -31,10 +31,13 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
+import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
+import { Stepper } from '@ludy/ui/components/stepper';
+import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { BankSelect } from '../components/bank-select.tsx';
 import { HrContractorsWorkspace } from '../components/hr-contractors-workspace.tsx';
@@ -52,7 +55,7 @@ import {
 } from '../components/hr-stage8c-panels.tsx';
 import { TimekeepingImportPanel } from '../components/hr-timekeeping-panel.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
-import { DataTable, Empty, ErrorText, LoadError, Notice, PageCanvas, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
+import { CodeText, DataTable, Empty, ErrorText, LoadError, MoneyText, Notice, PageCanvas, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { expenseReimbursementOf, splitBonusAndRetroPay } from '../lib/hr-payslip.ts';
@@ -62,7 +65,7 @@ import { cashAccountChoices } from '../lib/vouchers.ts';
 const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
 // A sensitive read leaves an audit row each time: the screen reads once and again only after its own change.
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
-const NUM = 'text-right tabular-nums';
+const NUM = 'text-right font-sans tabular-nums whitespace-nowrap';
 const amountOk = (v: string) => /^\d{1,16}(\.\d{1,2})?$/.test(v);
 const signedOk = (v: string) => /^-?\d{1,16}(\.\d{1,2})?$/.test(v);
 
@@ -565,7 +568,7 @@ function BlockingRules({ rules }: { rules: readonly HrRuleView[] }) {
       <ul className="mt-2 space-y-1 text-xs">
         {rules.map((r) => (
           <li key={r.id}>
-            <span className="font-mono">{r.id}</span> <Badge variant="secondary">{t(`confidence.${r.confidence}`)}</Badge> <span className="text-muted-foreground">{r.cite}</span>
+            <CodeText>{r.id}</CodeText> <Badge variant="secondary">{t(`confidence.${r.confidence}`)}</Badge> <span className="text-muted-foreground">{r.cite}</span>
           </li>
         ))}
       </ul>
@@ -781,7 +784,7 @@ export function Settlement({ runId }: { runId: string }) {
   });
   const s = state.data;
   return (
-    <Card padding="md" className="mt-6 block print:hidden" aria-label={t('settleTitle')} data-testid="hr-settlement">
+    <Card id="hr-payroll-settlement" tabIndex={-1} padding="md" className="mt-6 block outline-none print:hidden" aria-label={t('settleTitle')} data-testid="hr-settlement">
       <h3 className="mb-1 text-sm font-semibold">{t('settleTitle')}</h3>
       <p className="mb-3 text-sm text-muted-foreground">{t('settleHint')}</p>
       {state.error && <ErrorText>{errorMessage(state.error)}</ErrorText>}
@@ -845,7 +848,7 @@ function BankFile({ runId, month, legalEntityId }: { runId: string; month: strin
   });
   const stepUp = isStepUpRequired(download.error);
   return (
-    <Card padding="md" className="mt-6 block print:hidden" aria-label={t('bankFileTitle')} data-testid="hr-bank-file">
+    <Card id="hr-payroll-bank-file" tabIndex={-1} padding="md" className="mt-6 block outline-none print:hidden" aria-label={t('bankFileTitle')} data-testid="hr-bank-file">
       <h3 className="mb-1 text-sm font-semibold">{t('bankFileTitle')}</h3>
       <p className="mb-3 text-sm text-muted-foreground" data-testid="hr-bank-file-hint">
         {t('bankFileHint')}
@@ -1172,8 +1175,8 @@ export function PayrollDiffPanel({
         {kpis.map((item) => (
           <div key={item.key} className="rounded-md border border-border bg-card p-3" data-testid={`hr-diff-kpi-${item.key}`}>
             <p className="text-xs text-muted-foreground">{item.label}</p>
-            <p className="mt-1 text-base font-semibold tabular-nums">{item.value}</p>
-            <p className="mt-0.5 text-xs text-subtle-foreground tabular-nums">{item.delta}</p>
+            <p className="mt-1 text-base font-semibold"><MoneyText>{item.value}</MoneyText></p>
+            <p className="mt-0.5 text-xs text-subtle-foreground"><MoneyText>{item.delta}</MoneyText></p>
           </div>
         ))}
       </div>
@@ -1251,6 +1254,8 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
   const [thirteenthOpen, setThirteenthOpen] = useState(false);
   const [accept, setAccept] = useState(false);
   const [days, setDays] = useState('');
+  const [lineSearch, setLineSearch] = useState('');
+  const [lineFlagFilter, setLineFlagFilter] = useState<'all' | 'flagged'>('all');
   const [stage6bSkippedCount, setStage6bSkippedCount] = useState(0);
   const recalc = useMutation({
     mutationFn: () => client.hr.payroll.runs.recalculate({ runId, ...(days !== '' ? { workingDays: days } : {}) }),
@@ -1310,6 +1315,30 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
   const draft = s.run.status === 'draft';
   const hasPayLines = s.lines.some((l) => l.kind === 'pay');
   const flagged = s.lines.some((l) => l.flags.some((x) => x === 'check_minimum_wage' || x === 'check_deduction_cap' || x === 'check_overtime_cap'));
+  const payrollStep = !draft
+    ? s.run.status === 'approved'
+      ? 3
+      : 4
+    : s.lines.length === 0 || s.blocking.length > 0
+      ? 0
+      : !s.approvable
+        ? 1
+        : 2;
+  const payrollSteps = [
+    { id: 'prepare', label: t('stepper.prepare') },
+    { id: 'review', label: t('stepper.review') },
+    { id: 'approve', label: t('stepper.approve') },
+    { id: 'settle', label: t('stepper.settle') },
+  ] as const;
+  const normalizedLineSearch = lineSearch.trim().toLowerCase();
+  const filteredLines = s.lines.filter((l) => {
+    // Keep any actively edited line mounted so filtering never discards unsaved draft edits.
+    if (l.id === editing) return true;
+    if (lineFlagFilter === 'flagged' && l.flags.length === 0) return false;
+    if (normalizedLineSearch !== '' && !l.employeeName.toLowerCase().includes(normalizedLineSearch)) return false;
+    return true;
+  });
+  const hasLineFilters = normalizedLineSearch !== '' || lineFlagFilter !== 'all';
   return (
     <>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
@@ -1377,6 +1406,15 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
           </Button>
         </div>
       </div>
+      <Card className="mb-4 block min-w-0 max-w-full overflow-hidden px-4 py-2.5 print:hidden">
+        <Stepper
+          steps={payrollSteps}
+          currentStep={payrollStep}
+          ariaLabel={t('stepper.ariaLabel')}
+          className="max-w-full [&_ol]:max-md:min-w-0 [&_ol]:max-md:flex-wrap"
+          data-testid="hr-payroll-stepper"
+        />
+      </Card>
       {s.blocking.length > 0 && <BlockingRules rules={s.blocking} />}
       {draft && s.lines.length > 0 && <MonthCoworker runId={runId} />}
       <PayrollDiffPanel runId={runId} headingLevel="h3" />
@@ -1435,125 +1473,167 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
       {draft && s.obstacles.includes('refused_lines') && <ErrorText>{t('refusedLines')}</ErrorText>}
       {payslip && <Payslip key={payslip} lineId={payslip} onClose={() => setPayslip(null)} />}
       {adjusting && <AdjustForm sheet={s} approvedRuns={approvedRuns} onClose={() => setAdjusting(false)} />}
-      <DataTable
-        stickyFirstCol
-        stacked
-        head={[t('employee'), t('gross'), t('employeeInsurance'), t('pit'), t('net'), t('employerCost'), '']}
-        numeric={[1, 2, 3, 4, 5]}
-        foot={
-          <TableRow>
-            <TableCell className="font-medium">{t('totals')}</TableCell>
-            <TableCell data-label={t('gross')} className={NUM}>{f.money(s.totals.gross, 'VND')}</TableCell>
-            <TableCell data-label={t('employeeInsurance')} className={NUM}>{f.money(s.totals.employeeInsurance, 'VND')}</TableCell>
-            <TableCell data-label={t('pit')} className={NUM}>{f.money(s.totals.pit, 'VND')}</TableCell>
-            <TableCell data-label={t('net')} className={NUM}>{f.money(s.totals.net, 'VND')}</TableCell>
-            <TableCell data-label={t('employerCost')} className={`${NUM} font-medium`} data-testid="hr-employer-total">
-              {f.money(s.totals.employerCost, 'VND')}
-            </TableCell>
-            <TableCell />
-          </TableRow>
-        }
-      >
-        {s.lines.flatMap((l) => {
-          const open = shown === l.id;
-          const rows = [
-            <TableRow key={l.id} data-testid="hr-line-row">
-              <TableCell>
-                {l.employeeName}
-                {l.kind === 'adjustment' && (
-                  <Badge className="ml-2" variant="secondary">
-                    {t('adjustmentOf', { month: l.adjustsMonth ?? '' })}
-                  </Badge>
-                )}
-                {l.flags.map((x) => {
-                  const variant = x === 'work_permit_expiring' || x === 'stage6b_manual_override' ? 'warning' : x === 'bhxh_suspended_regime' || x === 'non_resident_flat_pit' ? 'secondary' : 'destructive';
-                  return (
-                    <Badge key={x} className="ml-2" variant={variant} data-testid="hr-flag">
-                      {t(`flag.${x}`)}
+      <Card className="block gap-0 py-0 [&>div:last-child]:rounded-none [&>div:last-child]:border-0" data-testid="hr-payroll-lines-card">
+        <FilterBar
+          variant="embedded"
+          data-testid="hr-payroll-lines-filter"
+          className="print:hidden"
+          search={
+            <Input
+              type="search"
+              value={lineSearch}
+              onChange={(e) => setLineSearch(e.target.value)}
+              placeholder={t('filter.searchEmployee')}
+              aria-label={t('filter.searchEmployee')}
+              className="w-56 max-w-full max-md:min-h-11"
+              data-testid="hr-payroll-lines-search"
+            />
+          }
+          filters={
+            <NativeSelect
+              value={lineFlagFilter}
+              onChange={(e) => setLineFlagFilter(e.target.value as 'all' | 'flagged')}
+              aria-label={t('filter.flagsAll')}
+              className="max-md:[&_select]:min-h-11"
+              data-testid="hr-payroll-lines-flag-filter"
+            >
+              <NativeSelectOption value="all">{t('filter.flagsAll')}</NativeSelectOption>
+              <NativeSelectOption value="flagged">{t('filter.flagsOnly')}</NativeSelectOption>
+            </NativeSelect>
+          }
+          hasActiveFilters={hasLineFilters}
+          onClearAll={() => {
+            setLineSearch('');
+            setLineFlagFilter('all');
+          }}
+          clearLabel={t('filter.clearFilters')}
+        />
+        {filteredLines.length === 0 && s.lines.length > 0 ? (
+          <div className="p-4">
+            <Empty title={t('empty')} compact />
+          </div>
+        ) : (
+        <DataTable
+          stickyFirstCol
+          stacked
+          head={[t('employee'), t('gross'), t('employeeInsurance'), t('pit'), t('net'), t('employerCost'), '']}
+          numeric={[1, 2, 3, 4, 5]}
+          foot={
+            <TableRow>
+              <TableCell className="font-medium">{t('totals')}</TableCell>
+              <TableCell data-label={t('gross')} className={NUM}><MoneyText>{f.money(s.totals.gross, 'VND')}</MoneyText></TableCell>
+              <TableCell data-label={t('employeeInsurance')} className={NUM}><MoneyText>{f.money(s.totals.employeeInsurance, 'VND')}</MoneyText></TableCell>
+              <TableCell data-label={t('pit')} className={NUM}><MoneyText>{f.money(s.totals.pit, 'VND')}</MoneyText></TableCell>
+              <TableCell data-label={t('net')} className={NUM}><MoneyText>{f.money(s.totals.net, 'VND')}</MoneyText></TableCell>
+              <TableCell data-label={t('employerCost')} className={`${NUM} font-medium`} data-testid="hr-employer-total">
+                <MoneyText>{f.money(s.totals.employerCost, 'VND')}</MoneyText>
+              </TableCell>
+              <TableCell />
+            </TableRow>
+          }
+        >
+          {filteredLines.flatMap((l) => {
+            const open = shown === l.id;
+            const rows = [
+              <TableRow key={l.id} data-testid="hr-line-row">
+                <TableCell>
+                  {l.employeeName}
+                  {l.kind === 'adjustment' && (
+                    <Badge className="ml-2" variant="secondary">
+                      {t('adjustmentOf', { month: l.adjustsMonth ?? '' })}
                     </Badge>
-                  );
-                })}
-              </TableCell>
-              <TableCell data-label={t('gross')} className={NUM}>{l.figures ? f.money(l.figures.gross, 'VND') : '-'}</TableCell>
-              <TableCell data-label={t('employeeInsurance')} className={NUM}>{l.figures ? f.money(l.figures.employeeInsurance, 'VND') : '-'}</TableCell>
-              <TableCell data-label={t('pit')} className={NUM}>{l.figures ? f.money(l.figures.pit, 'VND') : '-'}</TableCell>
-              <TableCell data-label={t('net')} className={NUM}>{l.figures ? f.money(l.figures.net, 'VND') : '-'}</TableCell>
-              <TableCell data-label={t('employerCost')} className={NUM}>{l.figures ? f.money(l.figures.employerCost, 'VND') : '-'}</TableCell>
-              <TableCell className="text-right">
-                <Button variant="ghost" size="sm" aria-expanded={open} onClick={() => setShown(open ? null : l.id)} data-testid="hr-line-open">
-                  {open ? t('close') : t('detail')}
-                </Button>
-              </TableCell>
-            </TableRow>,
-          ];
-          if (open) {
-            rows.push(
-              <TableRow key={`${l.id}-detail`}>
-                <TableCell colSpan={7} className="py-3">
-                  {l.kind === 'adjustment' ? <p className="text-sm">{l.note}</p> : <Breakdown line={l} money={f.money} />}
-                  {l.checks.filter((c) => !c.ok).map((c) => (
-                    <p key={c.id} className="mt-2 text-xs text-destructive">
-                      {t(`check.${c.id}`, c.id === 'overtime_cap' ? { actual: c.actual, limit: c.limit } : { actual: f.money(c.actual, 'VND'), limit: f.money(c.limit, 'VND') })}
-                    </p>
-                  ))}
-                  {l.refusal && <p className="mt-2 text-xs text-destructive">{l.refusal}</p>}
-                  {l.exceededAnnualDays && (
-                    <p className="mt-2 text-xs text-muted-foreground" data-testid="hr-annual-leave-exceeded">
-                      {t('annualLeaveExceededDetail', { days: l.exceededAnnualDays })}
-                    </p>
                   )}
-                  {draft && l.stage6bManualOverrides && l.stage6bManualOverrides.length > 0 && (
-                    <div
-                      role="status"
-                      className="mt-3 space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-xs"
-                      data-testid="hr-line-stage6b-override-warning"
-                    >
-                      <p className="font-medium text-warning">{t('stage6b.lineManualOverrideTitle')}</p>
-                      <ul className="list-disc space-y-0.5 pl-4 text-foreground">
-                        {l.stage6bManualOverrides.map((ov) => (
-                          <li key={ov.field} data-testid={`hr-line-stage6b-override-${ov.field}`}>
-                            {t('stage6b.lineManualOverrideItem', {
-                              field: t(`in.${ov.field}`),
-                              lineAmount: f.money(ov.lineAmount, 'VND'),
-                              approvedAmount: f.money(ov.approvedAmount, 'VND'),
-                            })}
-                          </li>
-                        ))}
-                      </ul>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="max-md:min-h-11"
-                        loading={syncStage6b.isPending && syncStage6b.variables === l.id}
-                        disabled={syncStage6b.isPending || approve.isPending}
-                        onClick={() => syncStage6b.mutate(l.id)}
-                        data-testid="hr-line-stage6b-restore-sync"
-                      >
-                        {t('stage6b.restoreLineSyncBtn')}
-                      </Button>
-                    </div>
-                  )}
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {l.kind === 'pay' && l.status === 'calculated' && (
-                      <Button variant="outline" size="sm" onClick={() => setPayslip(l.id)} data-testid="hr-payslip-open">
-                        {t('payslip')}
-                      </Button>
-                    )}
-                    {draft && l.kind === 'pay' && editing !== l.id && (
-                      <Button variant="outline" size="sm" disabled={syncLeave.isPending || syncOvertime.isPending || syncStage6b.isPending} onClick={() => setEditing(l.id)} data-testid="hr-inputs-open">
-                        {t('editInputs')}
-                      </Button>
-                    )}
-                  </div>
-                  {draft && editing === l.id && <InputsForm line={l} onDone={() => setEditing(null)} />}
+                  {l.flags.map((x) => {
+                    const variant = x === 'work_permit_expiring' || x === 'stage6b_manual_override' ? 'warning' : x === 'bhxh_suspended_regime' || x === 'non_resident_flat_pit' ? 'secondary' : 'destructive';
+                    return (
+                      <Badge key={x} className="ml-2" variant={variant} data-testid="hr-flag">
+                        {t(`flag.${x}`)}
+                      </Badge>
+                    );
+                  })}
+                </TableCell>
+                <TableCell data-label={t('gross')} className={NUM}>{l.figures ? <MoneyText>{f.money(l.figures.gross, 'VND')}</MoneyText> : '-'}</TableCell>
+                <TableCell data-label={t('employeeInsurance')} className={NUM}>{l.figures ? <MoneyText>{f.money(l.figures.employeeInsurance, 'VND')}</MoneyText> : '-'}</TableCell>
+                <TableCell data-label={t('pit')} className={NUM}>{l.figures ? <MoneyText>{f.money(l.figures.pit, 'VND')}</MoneyText> : '-'}</TableCell>
+                <TableCell data-label={t('net')} className={NUM}>{l.figures ? <MoneyText>{f.money(l.figures.net, 'VND')}</MoneyText> : '-'}</TableCell>
+                <TableCell data-label={t('employerCost')} className={NUM}>{l.figures ? <MoneyText>{f.money(l.figures.employerCost, 'VND')}</MoneyText> : '-'}</TableCell>
+                <TableCell className="text-right">
+                  <Button variant="ghost" size="sm" aria-expanded={open} onClick={() => setShown(open ? null : l.id)} data-testid="hr-line-open">
+                    {open ? t('close') : t('detail')}
+                  </Button>
                 </TableCell>
               </TableRow>,
-            );
-          }
-          return rows;
-        })}
-      </DataTable>
+            ];
+            if (open) {
+              rows.push(
+                <TableRow key={`${l.id}-detail`}>
+                  <TableCell colSpan={7} className="py-3">
+                    {l.kind === 'adjustment' ? <p className="text-sm">{l.note}</p> : <Breakdown line={l} money={f.money} />}
+                    {l.checks.filter((c) => !c.ok).map((c) => (
+                      <p key={c.id} className="mt-2 text-xs text-destructive">
+                        {t(`check.${c.id}`, c.id === 'overtime_cap' ? { actual: c.actual, limit: c.limit } : { actual: f.money(c.actual, 'VND'), limit: f.money(c.limit, 'VND') })}
+                      </p>
+                    ))}
+                    {l.refusal && <p className="mt-2 text-xs text-destructive">{l.refusal}</p>}
+                    {l.exceededAnnualDays && (
+                      <p className="mt-2 text-xs text-muted-foreground" data-testid="hr-annual-leave-exceeded">
+                        {t('annualLeaveExceededDetail', { days: l.exceededAnnualDays })}
+                      </p>
+                    )}
+                    {draft && l.stage6bManualOverrides && l.stage6bManualOverrides.length > 0 && (
+                      <div
+                        role="status"
+                        className="mt-3 space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-xs"
+                        data-testid="hr-line-stage6b-override-warning"
+                      >
+                        <p className="font-medium text-warning">{t('stage6b.lineManualOverrideTitle')}</p>
+                        <ul className="list-disc space-y-0.5 pl-4 text-foreground">
+                          {l.stage6bManualOverrides.map((ov) => (
+                            <li key={ov.field} data-testid={`hr-line-stage6b-override-${ov.field}`}>
+                              {t('stage6b.lineManualOverrideItem', {
+                                field: t(`in.${ov.field}`),
+                                lineAmount: f.money(ov.lineAmount, 'VND'),
+                                approvedAmount: f.money(ov.approvedAmount, 'VND'),
+                              })}
+                            </li>
+                          ))}
+                        </ul>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="max-md:min-h-11"
+                          loading={syncStage6b.isPending && syncStage6b.variables === l.id}
+                          disabled={syncStage6b.isPending || approve.isPending}
+                          onClick={() => syncStage6b.mutate(l.id)}
+                          data-testid="hr-line-stage6b-restore-sync"
+                        >
+                          {t('stage6b.restoreLineSyncBtn')}
+                        </Button>
+                      </div>
+                    )}
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {l.kind === 'pay' && l.status === 'calculated' && (
+                        <Button variant="outline" size="sm" onClick={() => setPayslip(l.id)} data-testid="hr-payslip-open">
+                          {t('payslip')}
+                        </Button>
+                      )}
+                      {draft && l.kind === 'pay' && editing !== l.id && (
+                        <Button variant="outline" size="sm" disabled={syncLeave.isPending || syncOvertime.isPending || syncStage6b.isPending} onClick={() => setEditing(l.id)} data-testid="hr-inputs-open">
+                          {t('editInputs')}
+                        </Button>
+                      )}
+                    </div>
+                    {draft && editing === l.id && <InputsForm line={l} onDone={() => setEditing(null)} />}
+                  </TableCell>
+                </TableRow>,
+              );
+            }
+            return rows;
+          })}
+        </DataTable>
+        )}
+      </Card>
       {draft && (
         <Card padding="md" className="mt-6 block" aria-label={t('approveTitle')}>
           <div className="flex flex-wrap items-end gap-3">
@@ -1561,45 +1641,34 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
               <Label htmlFor="hr-days">{t('workingDays')}</Label>
               <Input id="hr-days" className="w-24" value={days} placeholder={s.run.workingDays} inputMode="decimal" onChange={(e) => setDays(e.target.value.replace(/[^\d.]/g, ''))} />
             </div>
-            <Button variant="outline" loading={recalc.isPending} disabled={days !== '' && !/^\d{1,2}(\.\d)?$/.test(days)} onClick={() => recalc.mutate()} data-testid="hr-recalculate">
-              {t('recalculate')}
-            </Button>
-            {approvedRuns.length > 0 && (
-              <Button variant="outline" onClick={() => setAdjusting(true)} data-testid="hr-adjust-new">
-                {t('adjust')}
-              </Button>
-            )}
+            <p className="text-sm text-muted-foreground">{t('approveHint')}</p>
           </div>
           {recalc.error && <ErrorText>{errorMessage(recalc.error)}</ErrorText>}
-          <div className="mt-4 border-t pt-4">
-            <p className="text-sm text-muted-foreground">{t('approveHint')}</p>
-            {flagged && (
-              <label className="mt-2 flex min-h-11 cursor-pointer items-center gap-2 text-sm">
-                <Checkbox checked={accept} onCheckedChange={(checked) => setAccept(Boolean(checked))} data-testid="hr-accept-flags" />
-                {t('acceptFlags')}
-              </label>
-            )}
-            <Button className="mt-3" loading={approve.isPending} disabled={!s.approvable || (flagged && !accept) || syncOvertime.isPending || syncStage6b.isPending} onClick={() => approve.mutate(s.fingerprint)} data-testid="hr-approve">
-              {t('approve')}
-            </Button>
-            {approve.error &&
-              (isStepUpRequired(approve.error) ? (
-                syncOvertime.isPending || syncStage6b.isPending ? null : (
-                  // Approving freezes the month, so it asks for a fresh second factor; once verified, the same request is repeated.
-                  <div className="mt-3">
-                    <StepUpPrompt
-                      action={t('approve')}
-                      onVerified={() => {
-                        if (!syncOvertime.isPending && !syncStage6b.isPending) approve.mutate(s.fingerprint);
-                      }}
-                      onCancel={() => approve.reset()}
-                    />
-                  </div>
-                )
-              ) : (
+          {flagged && (
+            <label className="mt-3 flex min-h-11 cursor-pointer items-center gap-2 text-sm">
+              <Checkbox checked={accept} onCheckedChange={(checked) => setAccept(Boolean(checked))} data-testid="hr-accept-flags" />
+              {t('acceptFlags')}
+            </label>
+          )}
+          {approve.error &&
+            (isStepUpRequired(approve.error) ? (
+              syncOvertime.isPending || syncStage6b.isPending ? null : (
+                // Approving freezes the month, so it asks for a fresh second factor; once verified, the same request is repeated.
+                <div className="mt-3">
+                  <StepUpPrompt
+                    action={t('approve')}
+                    onVerified={() => {
+                      if (!syncOvertime.isPending && !syncStage6b.isPending) approve.mutate(s.fingerprint);
+                    }}
+                    onCancel={() => approve.reset()}
+                  />
+                </div>
+              )
+            ) : (
+              <div className="mt-3">
                 <ErrorText>{errorMessage(approve.error)}</ErrorText>
-              ))}
-          </div>
+              </div>
+            ))}
         </Card>
       )}
       {!draft && <p className="mt-4 text-sm text-muted-foreground">{t('frozenNote')}</p>}
@@ -1616,11 +1685,80 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
           <ul className="space-y-1 text-xs text-muted-foreground">
             {s.rules.map((r) => (
               <li key={r.id}>
-                <span className="font-mono">{r.id}</span> {t(`ruleStatus.${r.status}`)} - {r.cite}
+                <CodeText>{r.id}</CodeText> {t(`ruleStatus.${r.status}`)} - {r.cite}
               </li>
             ))}
           </ul>
         </DisclosureCard>
+      )}
+      {draft && (
+        <StickyActionBar
+          placement="sticky"
+          className="mt-6 rounded-xl border print:hidden"
+          data-testid="hr-payroll-sticky-bar"
+          status={
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span>{t('sticky.draftSummary', { count: String(s.lines.length) })}</span>
+              <MoneyText className="font-semibold text-foreground">{f.money(s.totals.net, 'VND')}</MoneyText>
+              {flagged && !accept && <span className="text-xs text-warning">{t('sticky.draftFlaggedHint')}</span>}
+            </span>
+          }
+          actions={
+            <>
+              <Button variant="outline" size="sm" loading={recalc.isPending} disabled={days !== '' && !/^\d{1,2}(\.\d)?$/.test(days)} onClick={() => recalc.mutate()} data-testid="hr-recalculate">
+                {t('recalculate')}
+              </Button>
+              {approvedRuns.length > 0 && (
+                <Button variant="outline" size="sm" onClick={() => setAdjusting(true)} data-testid="hr-adjust-new">
+                  {t('adjust')}
+                </Button>
+              )}
+              <Button size="sm" loading={approve.isPending} disabled={!s.approvable || (flagged && !accept) || syncOvertime.isPending || syncStage6b.isPending} onClick={() => approve.mutate(s.fingerprint)} data-testid="hr-approve">
+                {t('approve')}
+              </Button>
+            </>
+          }
+        />
+      )}
+      {!draft && s.run.status === 'approved' && (
+        <StickyActionBar
+          placement="sticky"
+          className="mt-6 rounded-xl border print:hidden"
+          data-testid="hr-payroll-sticky-bar"
+          status={
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span>{t('sticky.approvedReady')}</span>
+              <MoneyText className="font-semibold text-foreground">{f.money(s.totals.net, 'VND')}</MoneyText>
+            </span>
+          }
+          actions={
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const target = document.getElementById('hr-payroll-settlement');
+                  target?.scrollIntoView({ behavior: 'smooth' });
+                  target?.focus({ preventScroll: true });
+                }}
+              >
+                {t('settleTitle')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => {
+                  const target = document.getElementById('hr-payroll-bank-file');
+                  target?.scrollIntoView({ behavior: 'smooth' });
+                  target?.focus({ preventScroll: true });
+                }}
+              >
+                {t('bankFileTitle')}
+              </Button>
+            </>
+          }
+        />
       )}
     </>
   );
@@ -1633,6 +1771,8 @@ export function HrPayrollContent() {
   const list = useQuery({ ...orpc.hr.payroll.runs.list.queryOptions({ input: { limit: 24 } }), ...ONCE });
   const [open, setOpen] = useState<string | null>(null);
   const [month, setMonth] = useState(() => vietnamToday().slice(0, 7));
+  const [runMonthSearch, setRunMonthSearch] = useState('');
+  const [runStatusFilter, setRunStatusFilter] = useState<'all' | 'draft' | 'approved'>('all');
   const create = useMutation({
     mutationFn: () => client.hr.payroll.runs.open({ month }),
     onSuccess: async (r) => {
@@ -1641,6 +1781,14 @@ export function HrPayrollContent() {
     },
   });
   const rows = list.data ?? [];
+  const normalizedRunSearch = runMonthSearch.trim().toLowerCase();
+  const filteredRuns = rows.filter((r) => {
+    if (runStatusFilter === 'draft' && r.status !== 'draft') return false;
+    if (runStatusFilter === 'approved' && r.status === 'draft') return false;
+    if (normalizedRunSearch !== '' && !r.month.toLowerCase().includes(normalizedRunSearch)) return false;
+    return true;
+  });
+  const hasRunFilters = normalizedRunSearch !== '' || runStatusFilter !== 'all';
   const sheetMonth = rows.find((r) => r.id === open)?.month;
   const approvedRuns = rows.filter((r) => r.status !== 'draft' && (sheetMonth === undefined || r.month < sheetMonth)).map((r) => ({ id: r.id, month: r.month }));
   const matchingMonthRuns = rows.filter((r) => r.month === month);
@@ -1686,24 +1834,42 @@ export function HrPayrollContent() {
           <HrContractorsWorkspace />
         </div>
       ) : (
-        <div id="hr-payroll-tabpanel-payroll" role="tabpanel" aria-labelledby="hr-payroll-tab-payroll">
+        <div id="hr-payroll-tabpanel-payroll" role="tabpanel" aria-labelledby="hr-payroll-tab-payroll" className="min-w-0">
           {open ? (
             <Sheet key={open} runId={open} approvedRuns={approvedRuns} onBack={() => setOpen(null)} />
           ) : (
             <div className="space-y-6">
               {latestRun && (
                 <StatStrip columns={4} data-testid="hr-payroll-stat-strip">
-                  <StatCard label={t('month')} value={latestRun.month} />
-                  <StatCard label={t('people')} value={f.number(latestRun.lines)} />
-                  <StatCard label={t('net')} value={f.money(latestRun.totals.net, 'VND')} />
-                  <StatCard label={t('statusLabel')} value={t(`status.${latestRun.status}`)} />
+                  <StatCard
+                    density="compact"
+                    label={t('month')}
+                    value={latestRun.month}
+                    onClick={() => setOpen(latestRun.id)}
+                  />
+                  <StatCard
+                    density="compact"
+                    label={t('people')}
+                    value={f.number(latestRun.lines)}
+                  />
+                  <StatCard
+                    density="compact"
+                    label={t('net')}
+                    value={<MoneyText>{f.money(latestRun.totals.net, 'VND')}</MoneyText>}
+                  />
+                  <StatCard
+                    density="compact"
+                    label={t('statusLabel')}
+                    value={t(`status.${latestRun.status}`)}
+                    active={runStatusFilter === (latestRun.status === 'draft' ? 'draft' : 'approved')}
+                    onClick={() => {
+                      const targetFilter = latestRun.status === 'draft' ? 'draft' : 'approved';
+                      setRunStatusFilter((cur) => (cur === targetFilter ? 'all' : targetFilter));
+                    }}
+                  />
                 </StatStrip>
               )}
-              <HrExecutiveDashboard />
-              <HrDepartmentCostPanel />
-              <HrRaiseSimulatorPanel />
-              <HrRecurringAllowancesPanel />
-              <Card padding="md" className="mb-6 block" aria-label={t('openTitle')}>
+              <Card padding="md" className="block" aria-label={t('openTitle')}>
                 <div className="flex flex-wrap items-end gap-3">
                   <div className="space-y-1">
                     <Label htmlFor="hr-month">{t('month')}</Label>
@@ -1726,25 +1892,87 @@ export function HrPayrollContent() {
               ) : rows.length === 0 ? (
                 <Empty title={t('empty')} hint={t('emptyHint')} />
               ) : (
-                <DataTable head={[t('month'), t('statusLabel'), t('people'), t('net'), '']} numeric={[2, 3]} stacked>
-                  {rows.map((r) => (
-                    <TableRow key={r.id} data-testid="hr-run-row">
-                      <TableCell>{r.month}</TableCell>
-                      <TableCell>
-                        <Badge variant={r.status === 'draft' ? 'secondary' : 'brand'}>{t(`status.${r.status}`)}</Badge>
-                      </TableCell>
-                      <TableCell data-label={t('people')} className={NUM}>{r.lines}</TableCell>
-                      <TableCell data-label={t('net')} className={NUM}>{f.money(r.totals.net, 'VND')}</TableCell>
-                      <TableCell className="text-right">
-                        <Button variant="ghost" size="sm" onClick={() => setOpen(r.id)} data-testid="hr-run-view">
-                          {t('open')}
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </DataTable>
+                <Card className="block gap-0 py-0 [&>div:last-child]:rounded-none [&>div:last-child]:border-0" data-testid="hr-payroll-runs-card">
+                  <FilterBar
+                    variant="embedded"
+                    data-testid="hr-payroll-runs-filter"
+                    search={
+                      <Input
+                        type="search"
+                        value={runMonthSearch}
+                        onChange={(e) => setRunMonthSearch(e.target.value)}
+                        placeholder={t('filter.searchMonth')}
+                        aria-label={t('filter.searchMonth')}
+                        className="w-52 max-w-full max-md:min-h-11"
+                        data-testid="hr-payroll-runs-search"
+                      />
+                    }
+                    filters={
+                      <NativeSelect
+                        value={runStatusFilter}
+                        onChange={(e) => setRunStatusFilter(e.target.value as 'all' | 'draft' | 'approved')}
+                        aria-label={t('statusLabel')}
+                        className="max-md:[&_select]:min-h-11"
+                        data-testid="hr-payroll-runs-status-filter"
+                      >
+                        <NativeSelectOption value="all">{t('filter.statusAll')}</NativeSelectOption>
+                        <NativeSelectOption value="draft">{t('status.draft')}</NativeSelectOption>
+                        <NativeSelectOption value="approved">{t('status.approved')}</NativeSelectOption>
+                      </NativeSelect>
+                    }
+                    hasActiveFilters={hasRunFilters}
+                    onClearAll={() => {
+                      setRunMonthSearch('');
+                      setRunStatusFilter('all');
+                    }}
+                    clearLabel={t('filter.clearFilters')}
+                  />
+                  {filteredRuns.length === 0 ? (
+                    <div className="p-4">
+                      <Empty title={t('empty')} hint={t('emptyHint')} compact />
+                    </div>
+                  ) : (
+                    <DataTable head={[t('month'), t('statusLabel'), t('people'), t('net'), '']} numeric={[2, 3]} stacked>
+                      {filteredRuns.map((r) => (
+                        <TableRow key={r.id} data-testid="hr-run-row">
+                          <TableCell>{r.month}</TableCell>
+                          <TableCell>
+                            <Badge variant={r.status === 'draft' ? 'secondary' : 'brand'}>{t(`status.${r.status}`)}</Badge>
+                          </TableCell>
+                          <TableCell data-label={t('people')} className={NUM}>{r.lines}</TableCell>
+                          <TableCell data-label={t('net')} className={NUM}><MoneyText>{f.money(r.totals.net, 'VND')}</MoneyText></TableCell>
+                          <TableCell className="text-right">
+                            <Button variant="ghost" size="sm" onClick={() => setOpen(r.id)} data-testid="hr-run-view">
+                              {t('open')}
+                            </Button>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </DataTable>
+                  )}
+                </Card>
               )}
-              <HrPolicyPublishPanel />
+              <DisclosureCard
+                title={t('sections.analyticsTitle')}
+                summary={t('sections.analyticsSummary')}
+                data-testid="hr-payroll-analytics-disclosure"
+              >
+                <div className="space-y-6">
+                  <HrExecutiveDashboard />
+                  <HrDepartmentCostPanel />
+                </div>
+              </DisclosureCard>
+              <DisclosureCard
+                title={t('sections.planningTitle')}
+                summary={t('sections.planningSummary')}
+                data-testid="hr-payroll-planning-disclosure"
+              >
+                <div className="space-y-6">
+                  <HrRaiseSimulatorPanel />
+                  <HrRecurringAllowancesPanel />
+                  <HrPolicyPublishPanel />
+                </div>
+              </DisclosureCard>
             </div>
           )}
         </div>

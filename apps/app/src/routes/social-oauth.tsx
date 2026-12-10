@@ -29,7 +29,7 @@ function readCallback(provider: string): Callback {
   const params = new URLSearchParams(window.location.search);
   window.history.replaceState(null, '', window.location.pathname);
   const state = params.get('state') ?? '';
-  const code = params.get('code');
+  const code = provider === 'tiktok_ads' ? (params.get('auth_code') || params.get('code')) : params.get('code');
 
   if (provider === 'github_app') {
     const github = state ? takeGithubOAuthAttempt(state) : null;

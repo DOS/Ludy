@@ -420,9 +420,9 @@ function PricingInvoiceDraftDialog({
                         <span className="font-medium">{line.description}</span>
                         {line.unit ? <span className="ml-1 text-muted-foreground">({line.unit})</span> : null}
                       </TableCell>
-                      <TableCell className="px-2 py-2 text-right font-mono text-foreground">{line.quantity}</TableCell>
-                      <TableCell className="px-2 py-2 text-right font-mono text-foreground">{f.money(line.unitPrice)}</TableCell>
-                      <TableCell className="px-2 py-2 text-right font-mono text-foreground">{line.vatRate}</TableCell>
+                      <TableCell className="px-2 py-2 text-right font-sans tabular-nums whitespace-nowrap text-foreground">{line.quantity}</TableCell>
+                      <TableCell className="px-2 py-2 text-right font-sans tabular-nums whitespace-nowrap text-foreground">{f.money(line.unitPrice)}</TableCell>
+                      <TableCell className="px-2 py-2 text-right font-sans tabular-nums whitespace-nowrap text-foreground">{line.vatRate}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
@@ -433,15 +433,15 @@ function PricingInvoiceDraftDialog({
           <dl className="space-y-1 rounded-md border border-border bg-muted/20 p-2.5">
             <div className="flex items-baseline justify-between gap-2">
               <dt className="text-muted-foreground">{t('pricingSubtotalLabel')}</dt>
-              <dd className="font-mono text-foreground">{f.money(pricingTable.subtotal)}</dd>
+              <dd className="font-sans tabular-nums whitespace-nowrap text-foreground">{f.money(pricingTable.subtotal)}</dd>
             </div>
             <div className="flex items-baseline justify-between gap-2">
               <dt className="text-muted-foreground">{t('pricingVatLabel', { rate: pricingTable.vatRate })}</dt>
-              <dd className="font-mono text-foreground">{f.money(pricingTable.vatAmount)}</dd>
+              <dd className="font-sans tabular-nums whitespace-nowrap text-foreground">{f.money(pricingTable.vatAmount)}</dd>
             </div>
             <div className="flex items-baseline justify-between gap-2 border-t border-border/60 pt-1">
               <dt className="font-medium text-foreground">{t('pricingGrandTotalLabel')}</dt>
-              <dd className="font-mono font-semibold text-foreground" data-testid="post-seal-pricing-grand-total">
+              <dd className="font-sans font-semibold tabular-nums whitespace-nowrap text-foreground" data-testid="post-seal-pricing-grand-total">
                 {f.money(pricingTable.grandTotal)}
               </dd>
             </div>
@@ -452,7 +452,7 @@ function PricingInvoiceDraftDialog({
                     {t('pricingDepositRefLabel')}
                     {deposit.memoToken ? ` (${deposit.memoToken})` : ''}
                   </dt>
-                  <dd className="font-mono text-foreground" data-testid="post-seal-pricing-deposit-amount">
+                  <dd className="font-sans tabular-nums whitespace-nowrap text-foreground" data-testid="post-seal-pricing-deposit-amount">
                     {f.money(deposit.amount)}
                   </dd>
                 </div>
@@ -460,7 +460,7 @@ function PricingInvoiceDraftDialog({
                   <div className="flex items-baseline justify-between gap-2">
                     <dt className="font-medium text-foreground">{t('pricingRemainingReceivableLabel')}</dt>
                     <dd
-                      className="font-mono font-semibold text-foreground"
+                      className="font-sans font-semibold tabular-nums whitespace-nowrap text-foreground"
                       data-testid="post-seal-pricing-remaining-receivable"
                     >
                       {f.money(remainingReceivable)}
@@ -921,7 +921,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
         <dl className="space-y-1.5 rounded-md border border-border bg-muted/20 p-2.5">
           <div className="flex items-baseline justify-between gap-2">
             <dt className="text-muted-foreground">{t('contractTotalLabel')}</dt>
-            <dd className="font-mono font-semibold text-foreground" data-testid="post-seal-contract-total">
+            <dd className="font-sans font-semibold tabular-nums whitespace-nowrap text-foreground" data-testid="post-seal-contract-total">
               {contractAmount ? f.money(contractAmount) : t('contractTotalMissing')}
             </dd>
           </div>

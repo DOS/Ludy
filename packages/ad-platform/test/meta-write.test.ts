@@ -466,6 +466,61 @@ describe('MetaAdWriter.createCreative media upload (#2557)', () => {
     });
   });
 
+  it('uploads exact bytes from subarray slices with non-zero byteOffset (ArrayBuffer zero-copy and SharedArrayBuffer fallback) for both image and video (#7756)', async () => {
+    const base = {
+      name: `Slice ${TAG} creative`,
+      pageId: '555',
+      linkUrl: 'https://example.com/slice',
+      headline: 'Slice test',
+      primaryText: 'Slice body',
+      callToAction: 'learn_more' as const,
+    };
+
+    // Image subarray slice with non-zero byteOffset backed by ArrayBuffer (passed directly to Blob without extra Uint8Array copy).
+    const paddedImage = new Uint8Array([0xaa, 0xbb, 0xcc, ...IMAGE_BYTES, 0xdd, 0xee]);
+    const imageSlice = paddedImage.subarray(3, 3 + IMAGE_BYTES.byteLength);
+    expect(imageSlice.byteOffset).toBe(3);
+    const { writer: imgWriter, calls: imgCalls } = writer([
+      { body: { data: [] } },
+      { body: { images: { [IMAGE_NAME]: { hash: 'hash_slice_01234567' } } } },
+      created('1010'),
+    ]);
+    expect(await imgWriter.createCreative(SECRET, ACCOUNT_VND, { ...base, media: { name: IMAGE_NAME, contentType: 'image/jpeg', bytes: imageSlice } })).toEqual({ id: '1010' });
+    const uploadedImg = imgCalls[1]?.multipart?.get('filename');
+    expect(uploadedImg).toBeInstanceOf(File);
+    expect(new Uint8Array(await (uploadedImg as File).arrayBuffer())).toEqual(IMAGE_BYTES);
+
+    // Video subarray slice with non-zero byteOffset backed by ArrayBuffer.
+    const paddedVideo = new Uint8Array([0x11, 0x22, 0x33, 0x44, ...VIDEO_BYTES, 0x55]);
+    const videoSlice = paddedVideo.subarray(4, 4 + VIDEO_BYTES.byteLength);
+    expect(videoSlice.byteOffset).toBe(4);
+    const { writer: vidWriter, calls: vidCalls } = writer([
+      { body: { data: [] } },
+      { body: { id: '9988776600' } },
+      created('1011'),
+    ]);
+    expect(await vidWriter.createCreative(SECRET, ACCOUNT_VND, { ...base, media: { name: VIDEO_NAME, contentType: 'video/mp4', bytes: videoSlice } })).toEqual({ id: '1011' });
+    const uploadedVid = vidCalls[1]?.multipart?.get('source');
+    expect(uploadedVid).toBeInstanceOf(File);
+    expect(new Uint8Array(await (uploadedVid as File).arrayBuffer())).toEqual(VIDEO_BYTES);
+
+    // SharedArrayBuffer-backed subarray slice falls back cleanly to a copied ArrayBuffer view.
+    const sab = new SharedArrayBuffer(VIDEO_BYTES.byteLength + 4);
+    const sabFull = new Uint8Array(sab);
+    sabFull.set([0x99, 0x88, ...VIDEO_BYTES, 0x77, 0x66]);
+    const sabSlice = sabFull.subarray(2, 2 + VIDEO_BYTES.byteLength);
+    expect(sabSlice.byteOffset).toBe(2);
+    const { writer: sabWriter, calls: sabCalls } = writer([
+      { body: { data: [] } },
+      { body: { id: '9988776601' } },
+      created('1012'),
+    ]);
+    expect(await sabWriter.createCreative(SECRET, ACCOUNT_VND, { ...base, media: { name: VIDEO_NAME, contentType: 'video/mp4', bytes: sabSlice } })).toEqual({ id: '1012' });
+    const uploadedSabVid = sabCalls[1]?.multipart?.get('source');
+    expect(uploadedSabVid).toBeInstanceOf(File);
+    expect(new Uint8Array(await (uploadedSabVid as File).arrayBuffer())).toEqual(VIDEO_BYTES);
+  });
+
   it('refuses bad media name, unsupported MIME, empty bytes, and oversized files before any request', async () => {
     const { writer: w, calls } = writer([]);
     const base = { name: `x ${TAG}`, pageId: '555', linkUrl: 'https://example.com/a', headline: 'h', primaryText: 'p', callToAction: 'learn_more' as const };

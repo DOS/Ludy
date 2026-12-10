@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import type { SavedViewSort } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
+import { FilterBar, type FilterBarVariant } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -59,6 +60,8 @@ export function TaskFilterBar({
   positions,
   extraSortOptions = [],
   popover = false,
+  variant = 'standalone',
+  className,
 }: {
   idPrefix?: string;
   bar: TaskFilterState;
@@ -70,6 +73,8 @@ export function TaskFilterBar({
   // The Tasks screen: the search box stays in view and the status, assignee, due, origin and sort controls sit in one popover behind a button that counts them.
   // Project boards keep every control in the row.
   popover?: boolean;
+  variant?: FilterBarVariant | undefined;
+  className?: string | undefined;
 }) {
   const t = useTranslations('tasks');
   const filtered = taskFilterToAst(bar).all.length > 0;
@@ -86,7 +91,7 @@ export function TaskFilterBar({
   );
 
   const searchField = (
-    <div className="flex min-w-48 max-w-sm flex-1 flex-col gap-1">
+    <div className="flex min-w-0 max-w-sm flex-1 basis-40 flex-col gap-1 sm:min-w-48">
       <Label htmlFor={`${idPrefix}-search`} className="text-xs text-subtle-foreground">
         {t('filters.search')}
       </Label>
@@ -210,60 +215,76 @@ export function TaskFilterBar({
     </Button>
   ) : null;
 
+  const restChips =
+    bar.rest.length > 0 ? (
+      <ul className="flex flex-wrap gap-2" aria-label={t('filters.other')}>
+        {bar.rest.map((c, i) => {
+          const label = taskConditionLabel(c, t, positions);
+          return (
+            <li key={`${c.field}:${c.op}:${i}`} className="flex items-center gap-1 rounded-full border px-3 py-1 text-xs text-muted-foreground">
+              <span>{label}</span>
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label={t('filters.remove', { condition: label })}
+                onClick={() => setBar({ ...bar, rest: bar.rest.filter((_, j) => j !== i) })}
+              >
+                ×
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+    ) : undefined;
+
+  if (popover) {
+    return (
+      <FilterBar
+        variant={variant}
+        role="search"
+        aria-label={t('filters.label')}
+        className={className}
+        search={<div className="min-w-0 flex-1 sm:max-w-sm">{searchField}</div>}
+        filters={
+          <div className="flex items-end self-end">
+            <Popover>
+              <PopoverTrigger
+                data-testid="task-filter-button"
+                aria-label={count > 0 ? t('filters.buttonCount', { count: String(count) }) : t('filters.button')}
+                render={<Button type="button" variant="outline" className="shrink-0 max-md:min-h-11" />}
+              >
+                {t('filters.button')}
+                {count > 0 && (
+                  <span data-testid="task-filter-count" className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">
+                    {count}
+                  </span>
+                )}
+              </PopoverTrigger>
+              <PopoverContent data-testid="task-filter-popover">
+                <PopoverTitle>{t('filters.button')}</PopoverTitle>
+                <div className="mt-3 flex flex-col gap-3">
+                  {fields}
+                  {clear}
+                </div>
+              </PopoverContent>
+            </Popover>
+          </div>
+        }
+        activeChips={restChips}
+      />
+    );
+  }
+
   return (
-    <>
-      {popover ? (
-        <div className="mb-3 flex items-end gap-2" role="search" aria-label={t('filters.label')}>
-          <div className="min-w-0 flex-1 sm:max-w-sm">{searchField}</div>
-          <Popover>
-            <PopoverTrigger
-              data-testid="task-filter-button"
-              aria-label={count > 0 ? t('filters.buttonCount', { count: String(count) }) : t('filters.button')}
-              render={<Button type="button" variant="outline" className="shrink-0" />}
-            >
-              {t('filters.button')}
-              {count > 0 && (
-                <span data-testid="task-filter-count" className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">
-                  {count}
-                </span>
-              )}
-            </PopoverTrigger>
-            <PopoverContent data-testid="task-filter-popover">
-              <PopoverTitle>{t('filters.button')}</PopoverTitle>
-              <div className="mt-3 flex flex-col gap-3">
-                {fields}
-                {clear}
-              </div>
-            </PopoverContent>
-          </Popover>
-        </div>
-      ) : (
-        <div className="mb-3 flex flex-wrap items-end gap-3" role="search" aria-label={t('filters.label')}>
-          {searchField}
-          {fields}
-          {clear}
-        </div>
-      )}
-      {bar.rest.length > 0 && (
-        <ul className="mb-3 flex flex-wrap gap-2" aria-label={t('filters.other')}>
-          {bar.rest.map((c, i) => {
-            const label = taskConditionLabel(c, t, positions);
-            return (
-              <li key={`${c.field}:${c.op}:${i}`} className="flex items-center gap-1 rounded-full border px-3 py-1 text-xs text-muted-foreground">
-                <span>{label}</span>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  aria-label={t('filters.remove', { condition: label })}
-                  onClick={() => setBar({ ...bar, rest: bar.rest.filter((_, j) => j !== i) })}
-                >
-                  ×
-                </Button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </>
+    <FilterBar
+      variant={variant}
+      role="search"
+      aria-label={t('filters.label')}
+      className={className}
+      search={searchField}
+      filters={fields}
+      actions={clear}
+      activeChips={restChips}
+    />
   );
 }

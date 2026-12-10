@@ -53,7 +53,7 @@ function FigureRow({ figure, data, noted }: { figure: QuarterSummaryFigure; data
         {row === 'cash' && figure.previous !== null && <span className="mt-0.5 block text-xs font-normal text-subtle-foreground">{t('cashStart', { amount: f.money(figure.previous) })}</span>}
         {row === 'stock' && data.stockProvisional === true && <span className="mt-0.5 block text-xs font-normal text-warning">{t('stockProvisional')}</span>}
       </th>
-      <td className="px-2 py-3 text-right font-mono text-sm tabular-nums">{f.money(figure.amount)}</td>
+      <td className="px-2 py-3 text-right font-sans text-sm tabular-nums whitespace-nowrap">{f.money(figure.amount)}</td>
       <td className="px-2 py-3 text-right text-sm tabular-nums">{cell(figure.previous, figure.vsPrevious, t('columns.previous'))}</td>
       <td className="px-2 py-3 text-right text-sm tabular-nums">{row === 'stock' ? <span className="text-xs text-subtle-foreground">{t('stockNoLastYear')}</span> : cell(figure.lastYear, figure.vsLastYear, t('columns.lastYear'))}</td>
     </tr>

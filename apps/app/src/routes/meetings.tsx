@@ -23,6 +23,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -893,183 +894,194 @@ export function MeetingsPage() {
             )}
           </div>
 
-          <div className="space-y-2" data-testid="meetings-toolbar">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="min-w-48 flex-1 sm:max-w-sm">
-                <Label htmlFor="meeting-search" className="sr-only">
-                  {t('searchLabel')}
-                </Label>
-                <Input
-                  id="meeting-search"
-                  type="search"
-                  placeholder={t('searchPlaceholder')}
-                  value={filter.search}
-                  onChange={(e) => setFilter((cur) => ({ ...cur, search: e.target.value }))}
-                  className="max-md:min-h-11"
-                />
-              </div>
-
-              <Popover>
-                <PopoverTrigger
-                  data-testid="meetings-filter-trigger"
-                  aria-label={activeFilterCount > 0 ? t('filters.buttonCount', { count: String(activeFilterCount) }) : t('filters.button')}
-                  render={<Button type="button" variant="outline" className="shrink-0 max-md:min-h-11" />}
-                >
-                  {t('filters.button')}
-                  {activeFilterCount > 0 && (
-                    <span className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">
-                      {activeFilterCount}
-                    </span>
-                  )}
-                </PopoverTrigger>
-                <PopoverContent data-testid="meetings-filter-popover">
-                  <PopoverTitle>{t('filters.button')}</PopoverTitle>
-                  <div className="mt-3 flex flex-col gap-3">
-                    <div className="flex flex-col gap-1">
-                      <Label htmlFor="meeting-filter-status" className="text-xs text-subtle-foreground">
-                        {t('filters.status')}
-                      </Label>
-                      <NativeSelect
-                        id="meeting-filter-status"
-                        size="sm"
-                        className="w-full [&_select]:max-md:min-h-11"
-                        value={filter.status}
-                        onChange={(e) => setFilter((cur) => ({ ...cur, status: e.target.value as MeetingStatus | 'all' }))}
-                      >
-                        <NativeSelectOption value="all">{t('filters.all')}</NativeSelectOption>
-                        {MEETING_STATUSES.map((s) => (
-                          <NativeSelectOption key={s} value={s}>
-                            {t(`status.${s}`)}
-                          </NativeSelectOption>
-                        ))}
-                      </NativeSelect>
-                    </div>
-
-                    <div className="flex flex-col gap-1">
-                      <Label htmlFor="meeting-filter-visibility" className="text-xs text-subtle-foreground">
-                        {t('filters.visibility')}
-                      </Label>
-                      <NativeSelect
-                        id="meeting-filter-visibility"
-                        size="sm"
-                        className="w-full [&_select]:max-md:min-h-11"
-                        value={filter.visibility}
-                        onChange={(e) => setFilter((cur) => ({ ...cur, visibility: e.target.value as MeetingVisibility | 'all' }))}
-                      >
-                        <NativeSelectOption value="all">{t('filters.all')}</NativeSelectOption>
-                        <NativeSelectOption value="attendees">{t('badgeAttendees')}</NativeSelectOption>
-                        <NativeSelectOption value="org">{t('badgeOrg')}</NativeSelectOption>
-                      </NativeSelect>
-                    </div>
-
-                    <div className="flex flex-col gap-1">
-                      <Label htmlFor="meeting-filter-media" className="text-xs text-subtle-foreground">
-                        {t('filters.media')}
-                      </Label>
-                      <NativeSelect
-                        id="meeting-filter-media"
-                        size="sm"
-                        className="w-full [&_select]:max-md:min-h-11"
-                        value={filter.media}
-                        onChange={(e) => setFilter((cur) => ({ ...cur, media: e.target.value as MeetingMediaFilter }))}
-                      >
-                        <NativeSelectOption value="all">{t('filters.all')}</NativeSelectOption>
-                        <NativeSelectOption value="audio">{t('badgeAudio')}</NativeSelectOption>
-                        <NativeSelectOption value="video">{t('badgeVideo')}</NativeSelectOption>
-                        <NativeSelectOption value="transcript">{t('badgeTranscript')}</NativeSelectOption>
-                      </NativeSelect>
-                    </div>
-
-                    {(labelChoices.length > 0 || filter.label !== '') && (
+          <div className="space-y-2">
+            <FilterBar
+              variant="embedded"
+              data-testid="meetings-toolbar"
+              className="rounded-lg border border-border"
+              search={
+                <div className="min-w-0 flex-1 basis-40 sm:max-w-sm">
+                  <Label htmlFor="meeting-search" className="sr-only">
+                    {t('searchLabel')}
+                  </Label>
+                  <Input
+                    id="meeting-search"
+                    type="search"
+                    placeholder={t('searchPlaceholder')}
+                    value={filter.search}
+                    onChange={(e) => setFilter((cur) => ({ ...cur, search: e.target.value }))}
+                    className="max-md:min-h-11"
+                  />
+                </div>
+              }
+              filters={
+                <Popover>
+                  <PopoverTrigger
+                    data-testid="meetings-filter-trigger"
+                    aria-label={activeFilterCount > 0 ? t('filters.buttonCount', { count: String(activeFilterCount) }) : t('filters.button')}
+                    render={<Button type="button" variant="outline" className="shrink-0 max-md:min-h-11" />}
+                  >
+                    {t('filters.button')}
+                    {activeFilterCount > 0 && (
+                      <span className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">
+                        {activeFilterCount}
+                      </span>
+                    )}
+                  </PopoverTrigger>
+                  <PopoverContent data-testid="meetings-filter-popover">
+                    <PopoverTitle>{t('filters.button')}</PopoverTitle>
+                    <div className="mt-3 flex flex-col gap-3">
                       <div className="flex flex-col gap-1">
-                        <Label htmlFor="meeting-filter-label" className="text-xs text-subtle-foreground">
-                          {tLabels('filter')}
+                        <Label htmlFor="meeting-filter-status" className="text-xs text-subtle-foreground">
+                          {t('filters.status')}
                         </Label>
                         <NativeSelect
-                          id="meeting-filter-label"
+                          id="meeting-filter-status"
                           size="sm"
                           className="w-full [&_select]:max-md:min-h-11"
-                          value={filter.label}
-                          onChange={(e) => setFilter((cur) => ({ ...cur, label: e.target.value }))}
+                          value={filter.status}
+                          onChange={(e) => setFilter((cur) => ({ ...cur, status: e.target.value as MeetingStatus | 'all' }))}
                         >
-                          <NativeSelectOption value="">{tLabels('filterAll')}</NativeSelectOption>
-                          {filter.label !== '' && !labelChoices.some((c) => c.label === filter.label) && <NativeSelectOption value={filter.label}>{filter.label}</NativeSelectOption>}
-                          {labelChoices.map((c) => (
-                            <NativeSelectOption key={c.label} value={c.label}>
-                              {`${c.label} (${c.count})`}
+                          <NativeSelectOption value="all">{t('filters.all')}</NativeSelectOption>
+                          {MEETING_STATUSES.map((s) => (
+                            <NativeSelectOption key={s} value={s}>
+                              {t(`status.${s}`)}
                             </NativeSelectOption>
                           ))}
                         </NativeSelect>
                       </div>
-                    )}
 
-                    <div className="flex flex-col gap-1">
-                      <Label htmlFor="meeting-filter-platform" className="text-xs text-subtle-foreground">
-                        {t('filters.platform')}
-                      </Label>
-                      <NativeSelect
-                        id="meeting-filter-platform"
-                        size="sm"
-                        className="w-full [&_select]:max-md:min-h-11"
-                        value={filter.platform}
-                        onChange={(e) => setFilter((cur) => ({ ...cur, platform: e.target.value as MeetingPlatform | 'all' }))}
-                      >
-                        <NativeSelectOption value="all">{t('filters.all')}</NativeSelectOption>
-                        {MEETING_PLATFORMS.map((p) => (
-                          <NativeSelectOption key={p} value={p}>
-                            {t(`agenda.service.${p}`)}
-                          </NativeSelectOption>
-                        ))}
-                      </NativeSelect>
+                      <div className="flex flex-col gap-1">
+                        <Label htmlFor="meeting-filter-visibility" className="text-xs text-subtle-foreground">
+                          {t('filters.visibility')}
+                        </Label>
+                        <NativeSelect
+                          id="meeting-filter-visibility"
+                          size="sm"
+                          className="w-full [&_select]:max-md:min-h-11"
+                          value={filter.visibility}
+                          onChange={(e) => setFilter((cur) => ({ ...cur, visibility: e.target.value as MeetingVisibility | 'all' }))}
+                        >
+                          <NativeSelectOption value="all">{t('filters.all')}</NativeSelectOption>
+                          <NativeSelectOption value="attendees">{t('badgeAttendees')}</NativeSelectOption>
+                          <NativeSelectOption value="org">{t('badgeOrg')}</NativeSelectOption>
+                        </NativeSelect>
+                      </div>
+
+                      <div className="flex flex-col gap-1">
+                        <Label htmlFor="meeting-filter-media" className="text-xs text-subtle-foreground">
+                          {t('filters.media')}
+                        </Label>
+                        <NativeSelect
+                          id="meeting-filter-media"
+                          size="sm"
+                          className="w-full [&_select]:max-md:min-h-11"
+                          value={filter.media}
+                          onChange={(e) => setFilter((cur) => ({ ...cur, media: e.target.value as MeetingMediaFilter }))}
+                        >
+                          <NativeSelectOption value="all">{t('filters.all')}</NativeSelectOption>
+                          <NativeSelectOption value="audio">{t('badgeAudio')}</NativeSelectOption>
+                          <NativeSelectOption value="video">{t('badgeVideo')}</NativeSelectOption>
+                          <NativeSelectOption value="transcript">{t('badgeTranscript')}</NativeSelectOption>
+                        </NativeSelect>
+                      </div>
+
+                      {(labelChoices.length > 0 || filter.label !== '') && (
+                        <div className="flex flex-col gap-1">
+                          <Label htmlFor="meeting-filter-label" className="text-xs text-subtle-foreground">
+                            {tLabels('filter')}
+                          </Label>
+                          <NativeSelect
+                            id="meeting-filter-label"
+                            size="sm"
+                            className="w-full [&_select]:max-md:min-h-11"
+                            value={filter.label}
+                            onChange={(e) => setFilter((cur) => ({ ...cur, label: e.target.value }))}
+                          >
+                            <NativeSelectOption value="">{tLabels('filterAll')}</NativeSelectOption>
+                            {filter.label !== '' && !labelChoices.some((c) => c.label === filter.label) && <NativeSelectOption value={filter.label}>{filter.label}</NativeSelectOption>}
+                            {labelChoices.map((c) => (
+                              <NativeSelectOption key={c.label} value={c.label}>
+                                {`${c.label} (${c.count})`}
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelect>
+                        </div>
+                      )}
+
+                      <div className="flex flex-col gap-1">
+                        <Label htmlFor="meeting-filter-platform" className="text-xs text-subtle-foreground">
+                          {t('filters.platform')}
+                        </Label>
+                        <NativeSelect
+                          id="meeting-filter-platform"
+                          size="sm"
+                          className="w-full [&_select]:max-md:min-h-11"
+                          value={filter.platform}
+                          onChange={(e) => setFilter((cur) => ({ ...cur, platform: e.target.value as MeetingPlatform | 'all' }))}
+                        >
+                          <NativeSelectOption value="all">{t('filters.all')}</NativeSelectOption>
+                          {MEETING_PLATFORMS.map((p) => (
+                            <NativeSelectOption key={p} value={p}>
+                              {t(`agenda.service.${p}`)}
+                            </NativeSelectOption>
+                          ))}
+                        </NativeSelect>
+                      </div>
+
+                      {activeFilterCount > 0 && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="max-md:min-h-11"
+                          data-testid="meetings-filter-reset"
+                          onClick={() => setFilter((cur) => ({ ...EMPTY_MEETING_FILTER, search: cur.search }))}
+                        >
+                          {t('filters.reset')}
+                        </Button>
+                      )}
                     </div>
-
-                    {activeFilterCount > 0 && (
-                      <Button
+                  </PopoverContent>
+                </Popover>
+              }
+              actions={
+                <NativeSelect
+                  id="meeting-sort"
+                  aria-label={t('sort.label')}
+                  className="[&_select]:max-md:min-h-11"
+                  value={sort}
+                  onChange={(e) => setSort(e.target.value as MeetingSort)}
+                >
+                  <NativeSelectOption value="started_desc">{t('sort.startedDesc')}</NativeSelectOption>
+                  <NativeSelectOption value="started_asc">{t('sort.startedAsc')}</NativeSelectOption>
+                  <NativeSelectOption value="title_asc">{t('sort.titleAsc')}</NativeSelectOption>
+                  <NativeSelectOption value="duration_desc">{t('sort.durationDesc')}</NativeSelectOption>
+                </NativeSelect>
+              }
+              hasActiveFilters={filterOrSearchActive}
+              onClearAll={() => setFilter(EMPTY_MEETING_FILTER)}
+              clearLabel={t('filters.reset')}
+              activeChips={
+                activeChips.length > 0 && meetingsQuery.data !== undefined ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {activeChips.map((chip) => (
+                      <button
+                        key={chip.key}
                         type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="max-md:min-h-11"
-                        data-testid="meetings-filter-reset"
-                        onClick={() => setFilter((cur) => ({ ...EMPTY_MEETING_FILTER, search: cur.search }))}
+                        onClick={chip.clear}
+                        aria-label={t('filters.removeChip', { label: chip.label })}
+                        className="inline-flex min-h-6 max-md:min-h-11 items-center gap-1.5 rounded-full border border-border bg-muted/50 px-2.5 py-0.5 text-xs text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                        data-testid={`meetings-chip-${chip.key}`}
                       >
-                        {t('filters.reset')}
-                      </Button>
-                    )}
+                        <span>{chip.label}</span>
+                        <span aria-hidden="true">×</span>
+                      </button>
+                    ))}
                   </div>
-                </PopoverContent>
-              </Popover>
-
-              <NativeSelect
-                id="meeting-sort"
-                aria-label={t('sort.label')}
-                className="[&_select]:max-md:min-h-11"
-                value={sort}
-                onChange={(e) => setSort(e.target.value as MeetingSort)}
-              >
-                <NativeSelectOption value="started_desc">{t('sort.startedDesc')}</NativeSelectOption>
-                <NativeSelectOption value="started_asc">{t('sort.startedAsc')}</NativeSelectOption>
-                <NativeSelectOption value="title_asc">{t('sort.titleAsc')}</NativeSelectOption>
-                <NativeSelectOption value="duration_desc">{t('sort.durationDesc')}</NativeSelectOption>
-              </NativeSelect>
-            </div>
-
-            {activeChips.length > 0 && meetingsQuery.data !== undefined && (
-              <div className="flex flex-wrap items-center gap-2">
-                {activeChips.map((chip) => (
-                  <button
-                    key={chip.key}
-                    type="button"
-                    onClick={chip.clear}
-                    aria-label={t('filters.removeChip', { label: chip.label })}
-                    className="inline-flex min-h-6 max-md:min-h-11 items-center gap-1.5 rounded-full border border-border bg-muted/50 px-2.5 py-0.5 text-xs text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-                    data-testid={`meetings-chip-${chip.key}`}
-                  >
-                    <span>{chip.label}</span>
-                    <span aria-hidden="true">×</span>
-                  </button>
-                ))}
-              </div>
-            )}
+                ) : undefined
+              }
+            />
             <p
               role="status"
               className={filterOrSearchActive && meetingsQuery.data !== undefined ? 'text-xs text-muted-foreground' : 'sr-only'}

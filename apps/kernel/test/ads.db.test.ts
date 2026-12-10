@@ -1522,6 +1522,27 @@ suite('ads on PostgreSQL (#2217)', () => {
           expect(codes(await saved(owner, account, plan({ pageConnectionId: readConnection })))).toContain('error:page_not_found');
           expect(await save(owner, account, plan({ pageConnectionId: randomUUID() }))).toMatchObject({ status: 422, body: { code: 'ADS_DRAFT_REFERENCE' } });
           expect(await save(owner, account, plan({ mediaFileId: randomUUID() }))).toMatchObject({ status: 422, body: { code: 'ADS_DRAFT_REFERENCE' } });
+          // Only Social media-library files (source = 'social') may be attached to a draft (#7756); other org files such as invoice uploads are refused immediately.
+          const uploadFileId = randomUUID();
+          const socialFileId = randomUUID();
+          const uploadSha = 'a1'.repeat(32);
+          const socialSha = 'a2'.repeat(32);
+          await admin(async (c) => {
+            await c.query(
+              `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, created_by)
+               VALUES ($1, $2, $3, $4, 'invoice-upload.jpg', 'image/jpeg', 1024, 'upload', $5),
+                      ($1, $6, $7, $8, 'library-banner.jpg', 'image/jpeg', 1024, 'social', $5)`,
+              [orgId, uploadFileId, uploadSha, `org/${orgId}/${uploadSha}`, owner.userId, socialFileId, socialSha, `org/${orgId}/${socialSha}`],
+            );
+          });
+          expect(await save(owner, account, plan({ mediaFileId: uploadFileId }))).toMatchObject({ status: 422, body: { code: 'ADS_DRAFT_REFERENCE' } });
+          const socialDraft = await save(owner, account, plan({ mediaFileId: socialFileId }));
+          expect(socialDraft).toMatchObject({ status: 200, body: { plan: { mediaFileId: socialFileId }, issues: [] } });
+          // A partial edit on a legacy draft retaining a non-'social' mediaFileId is refused too, while passing mediaFileId: null clears it cleanly.
+          const socialDraftId = (socialDraft.body as { id: string }).id;
+          await admin((c) => c.query(`UPDATE ludy_ads.ad_campaign_draft SET media_file_id = $1 WHERE org_id = $2 AND id = $3`, [uploadFileId, orgId, socialDraftId]));
+          expect(await save(owner, account, { name: 'Sửa tên giữ tệp cũ', objective: 'traffic' }, socialDraftId)).toMatchObject({ status: 422, body: { code: 'ADS_DRAFT_REFERENCE' } });
+          expect(await save(owner, account, { name: 'Gỡ tệp cũ', objective: 'traffic', mediaFileId: null }, socialDraftId)).toMatchObject({ status: 200, body: { plan: { mediaFileId: null } } });
           // The caps are the owners' and admins' to read: a member is told a cap is exceeded, not its amount.
           const overAsMember = await saved(member, account, plan({ dailyBudget: '300000' }));
           expect(overAsMember.issues.find((i) => i.code === 'daily_cap_exceeded')).toEqual({ code: 'daily_cap_exceeded', severity: 'error', field: 'dailyBudget', params: { scope: 'org', budget: '300000' } });
@@ -2733,13 +2754,29 @@ suite('ads on PostgreSQL (#2217)', () => {
             expect(missingWriter.creatives).toHaveLength(0);
             expect(await launchNow(missingLaunch.id)).toMatchObject({ state: 'needs_attention', stop_reason: 'media_not_found' });
 
-            // 5. Non-social files (confidential sign_attachment, invoice upload) are refused BEFORE reading from BlobStore or calling createCreative.
+            // 5. Non-social files (confidential sign_attachment, invoice upload) are refused at draft-save time (ADS_DRAFT_REFERENCE)
+            // and ALSO at launch time BEFORE reading from BlobStore or calling createCreative (defense in depth for any legacy approved launch).
             for (const blockedSource of ['sign_attachment', 'upload'] as const) {
-              const secretBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 99, 98, 97, blockedSource.length]);
-              const nonSocialFileId = await plantFile(`${blockedSource}.jpg`, 'image/jpeg', secretBytes, blockedSource);
+              const draftSecretBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 99, 98, 97, blockedSource.length]);
+              const rejectedFileId = await plantFile(`${blockedSource}-draft.jpg`, 'image/jpeg', draftSecretBytes, blockedSource);
+              expect(await save(owner, account, plan({ pageConnectionId: page.id, mediaFileId: rejectedFileId })), blockedSource).toMatchObject({
+                status: 422,
+                body: { code: 'ADS_DRAFT_REFERENCE' },
+              });
+              // Simulate a previously approved launch whose file row is not 'social' to verify launch-time defense in depth.
+              const launchSecretBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 88, 87, 86, blockedSource.length]);
+              const nonSocialFileId = await plantFile(`${blockedSource}.jpg`, 'image/jpeg', launchSecretBytes, 'social');
               const getsBefore = store.gets.length;
               const blockedWriter = new Spy();
               const blockedLaunch = await queueOnAccount({ mediaFileId: nonSocialFileId });
+              await admin(async (c) => {
+                await c.query('ALTER TABLE ludy_kernel.file DISABLE TRIGGER file_guard');
+                try {
+                  await c.query('UPDATE ludy_kernel.file SET source = $1 WHERE org_id = $2 AND id = $3', [blockedSource, orgId, nonSocialFileId]);
+                } finally {
+                  await c.query('ALTER TABLE ludy_kernel.file ENABLE TRIGGER file_guard');
+                }
+              });
               expect(
                 await runAdsLaunch({ runtime: worker, broker: vault, writers: adLaunchWriters({ sandbox: blockedWriter }), store }, { orgId, launchId: blockedLaunch.id }),
                 blockedSource,

@@ -5,7 +5,8 @@ import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
-import { Card } from '@ludy/ui/components/card';
+import { Card, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { Menu, MenuChevron, MenuContent, MenuItem, MenuTrigger } from '@ludy/ui/components/menu';
 import { DateInput } from '../components/date-input.tsx';
@@ -229,6 +230,7 @@ export function JournalPage() {
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
+        info={t('subtitleInfo')}
         actions={
           <div className="flex flex-wrap gap-2">
             {/* One primary action; the exports and the year-end and opening-balance actions sit in two menus (#3601). The exports are hidden once the journal is known to be empty: the empty journal says what fills it, and a range being read again keeps the menu in place. */}
@@ -275,18 +277,33 @@ export function JournalPage() {
       {entering && <JournalVoucherFormPanel slug={slug} onClose={() => setEntering(false)} />}
       {copying && <JournalVoucherFormPanel key={copying.id} slug={slug} copyFrom={copying.copy} onClose={() => setCopying(null)} />}
       {closing && <YearClosingFormCard slug={slug} onClose={() => setClosing(false)} />}
-      <div className="mb-4 flex flex-wrap items-end gap-3">
-        <div className="flex flex-wrap items-end gap-3">
-          <label className="text-xs">
-            <span className="text-subtle-foreground">{t('from')}</span>
-            <DateInput value={from} onChange={setFrom} className="mt-1 w-44" />
-          </label>
-          <label className="text-xs">
-            <span className="text-subtle-foreground">{t('to')}</span>
-            <DateInput value={to} onChange={setTo} className="mt-1 w-44" />
-          </label>
-        </div>
-      </div>
+      <Card className="mb-4 overflow-hidden gap-0 py-0">
+        <CardHeader className="border-b py-3">
+          <CardTitle className="text-sm font-medium">{t('filterTitle')}</CardTitle>
+        </CardHeader>
+        <FilterBar
+          variant="embedded"
+          className="border-b-0"
+          filters={
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="text-xs">
+                <span className="text-subtle-foreground">{t('from')}</span>
+                <DateInput value={from} onChange={setFrom} className="mt-1 w-44" />
+              </label>
+              <label className="text-xs">
+                <span className="text-subtle-foreground">{t('to')}</span>
+                <DateInput value={to} onChange={setTo} className="mt-1 w-44" />
+              </label>
+            </div>
+          }
+          hasActiveFilters={Boolean(from || to)}
+          onClearAll={() => {
+            setFrom('');
+            setTo('');
+          }}
+          clearLabel={t('clearFilter')}
+        />
+      </Card>
       <MisaCheckPanel formats={['misa_sme_purchases', 'misa_sme_goods_purchases', 'misa_sme_sales']} from={from} to={to} legalEntityId={entity.legalEntityId} />
       {(exportXlsx.error || exportMisa.error || exportMisaGoods.error || exportMisaSales.error) && (
         <div className="mb-4">

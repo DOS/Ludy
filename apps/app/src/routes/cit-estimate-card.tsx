@@ -29,7 +29,7 @@ function Figure({ label, value, hint }: { label: string; value: string; hint?: s
         {label}
         {hint && <span className="block text-xs font-normal text-subtle-foreground">{hint}</span>}
       </dt>
-      <dd className="font-mono text-sm tabular-nums">{value}</dd>
+      <dd className="font-sans text-sm tabular-nums whitespace-nowrap">{value}</dd>
     </div>
   );
 }

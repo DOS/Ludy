@@ -11,7 +11,8 @@ import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
-import { Card } from '@ludy/ui/components/card';
+import { Card, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -1284,6 +1285,20 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
   const [editing, setEditing] = useState<FormState | null>(null);
   const [editingMode, setEditingMode] = useState<'standard' | 'quick_retail'>('standard');
   const [prefillDismissedKey, setPrefillDismissedKey] = useState<string | null>(null);
+  const [filterQuery, setFilterQuery] = useState('');
+  const [filterState, setFilterState] = useState<string>('all');
+  const deferredFilterQuery = useDeferredValue(filterQuery.trim().toLowerCase());
+  const filteredDrafts = useMemo(() => {
+    const list = drafts.data ?? [];
+    if (!deferredFilterQuery && filterState === 'all') return list;
+    return list.filter((d) => {
+      if (filterState !== 'all' && d.state !== filterState) return false;
+      if (!deferredFilterQuery) return true;
+      const haystack = [d.buyerName ?? '', d.seriesSymbol ?? '', d.issuedNumber ?? '', d.date].join(' ').toLowerCase();
+      return haystack.includes(deferredFilterQuery);
+    });
+  }, [drafts.data, deferredFilterQuery, filterState]);
+  const hasActiveFilter = filterQuery.trim().length > 0 || filterState !== 'all';
   const sync = useMutation({ mutationFn: () => client.einvoice.series.sync({ legalEntityId: entity.legalEntityId ?? null, provider: 'sandbox' }), onSuccess: refresh });
   const remove = useMutation({ mutationFn: (draftId: string) => client.einvoice.drafts.delete({ draftId }), onSuccess: refresh });
   // The series of the entity on screen; an entity with none yet sees none (a series belongs to one entity).
@@ -1420,8 +1435,51 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
       ) : drafts.data.length === 0 ? (
         <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (
-        <DataTable stacked head={[t('date'), t('buyer'), t('total'), t('status'), '']} numeric={[2]}>
-          {drafts.data.map((d) => (
+        <Card className="overflow-hidden gap-0 py-0">
+          <CardHeader className="border-b py-3">
+            <CardTitle className="text-sm font-medium">{t('listTitle')}</CardTitle>
+          </CardHeader>
+          <FilterBar
+            variant="embedded"
+            search={
+              <Input
+                className="w-full max-w-xs"
+                placeholder={t('filterSearch')}
+                aria-label={t('filterSearch')}
+                value={filterQuery}
+                onChange={(e) => setFilterQuery(e.target.value)}
+              />
+            }
+            filters={
+              <NativeSelect
+                aria-label={t('filterState')}
+                className="w-44"
+                value={filterState}
+                onChange={(e) => setFilterState(e.target.value)}
+              >
+                <NativeSelectOption value="all">{t('filterAllStates')}</NativeSelectOption>
+                {Object.keys(STATE_KEY).map((key) => (
+                  <NativeSelectOption key={key} value={key}>
+                    {t(STATE_KEY[key as keyof typeof STATE_KEY])}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            }
+            hasActiveFilters={hasActiveFilter}
+            onClearAll={() => {
+              setFilterQuery('');
+              setFilterState('all');
+            }}
+            clearLabel={t('filterClear')}
+          />
+          {filteredDrafts.length === 0 ? (
+            <div className="p-4">
+              <Empty title={t('noMatch')} compact />
+            </div>
+          ) : (
+            <div className="[&>div]:rounded-none [&>div]:border-0">
+              <DataTable stacked head={[t('date'), t('buyer'), t('total'), t('status'), '']} numeric={[2]}>
+                {filteredDrafts.map((d) => (
             <TableRow key={d.id} data-testid="invoice-draft">
               <TableCell data-label={t('date')} className="tabular-nums">{f.date(d.date)}</TableCell>
               <TableCell data-label={t('buyer')}>{d.buyerName ?? t('consumerName')}</TableCell>
@@ -1465,7 +1523,10 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
               </TableCell>
             </TableRow>
           ))}
-        </DataTable>
+              </DataTable>
+            </div>
+          )}
+        </Card>
       )}
       {remove.error && <ErrorText>{errorMessage(remove.error)}</ErrorText>}
     </PageCanvas>

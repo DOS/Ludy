@@ -220,7 +220,18 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
     // Every Settings sub-page link calls onNavigate to close the mobile drawer, while the Cài đặt rail anchor stays outside <Link> and keeps it open.
     const settingsLinks = state.links.filter((l) => l.to.startsWith('/o/$slug/settings'));
     expect(settingsLinks).toHaveLength(8);
-    for (const link of settingsLinks) expect(link.onClick).toBe(onNavigate);
+    for (const link of settingsLinks) {
+      expect(typeof link.onClick).toBe('function');
+      (link.onClick as (event: { defaultPrevented: boolean; button: number; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean }) => void)({
+        defaultPrevented: true,
+        button: 0,
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+      });
+    }
+    expect(onNavigate).toHaveBeenCalledTimes(settingsLinks.length);
 
     // Filtered by installed modules: without finance, its Settings items are omitted; Bán hàng (with the booking cards) and Tài khoản của tôi are everyone's (lean nav F9, #4799).
     const kernelOnlyHtml = shell('/o/acme/settings', 'vi', ['kernel']);
