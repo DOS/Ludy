@@ -12,7 +12,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Label } from '@ludy/ui/components/label';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
-import { ErrorText, Spinner } from './ui.tsx';
+import { ErrorText } from './ui.tsx';
 import { client, errorMessage } from '../lib/api.ts';
 
 interface Variation {
@@ -134,6 +134,7 @@ export function TextVariationsCard({ post, onDone }: { post: { id: string; body:
               <Button
                 size="sm"
                 variant="outline"
+                loading={ai.isPending}
                 disabled={busy || full || source === '' || source.length > AI_TEXT_MAX}
                 onClick={() => {
                   setAiSame(false);
@@ -142,7 +143,6 @@ export function TextVariationsCard({ post, onDone }: { post: { id: string; body:
               />
             }
           >
-            {ai.isPending ? <Spinner className="text-current" /> : null}
             {t('addAi')}
           </TooltipTrigger>
           {source === '' && <TooltipContent>{t('aiNoText')}</TooltipContent>}
