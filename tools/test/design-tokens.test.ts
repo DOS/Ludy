@@ -168,14 +168,16 @@ describe('DESIGN.md token block', () => {
   });
 
   it('keeps each marketing token equal to its app counterpart, but the listed exceptions', () => {
-    const { exceptions, ...pairs } = tree('parity') as Record<string, string>;
+    const { exceptions, 'light-exceptions': lightExceptions, ...pairs } = tree('parity') as Record<string, string>;
     const excepted = (exceptions ?? '').split(' ').filter(Boolean);
+    const lightExcepted = (lightExceptions ?? '').split(' ').filter(Boolean);
     expect(excepted.length).toBeGreaterThan(0);
     for (const theme of ['light', 'dark'] as const) {
       const site = tree(`colors.site.${theme}`);
       const app = tree(`colors.app.${theme}`);
       for (const [siteName, appName] of Object.entries(pairs)) {
-        if (excepted.includes(siteName)) expect(site[siteName], `${theme} ${siteName} differs on purpose`).not.toBe(app[appName]);
+        const isExcepted = excepted.includes(siteName) || (theme === 'light' && lightExcepted.includes(siteName));
+        if (isExcepted) expect(site[siteName], `${theme} ${siteName} differs on purpose`).not.toBe(app[appName]);
         else expect(site[siteName], `${theme} ${siteName} is ${appName}`).toBe(app[appName]);
       }
     }

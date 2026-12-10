@@ -129,3 +129,83 @@ export function formatDateTime(value: string | null | undefined, locale: Locale)
   if (!value) return '';
   return new Date(value).toLocaleString(FORMAT_LOCALE[locale], { dateStyle: 'short', timeStyle: 'short' });
 }
+
+// Multi-word Vietnamese legal and business prefixes (normalized lowercase without diacritics, longest first).
+const MULTI_WORD_COMPANY_PREFIXES: ReadonlyArray<readonly string[]> = [
+  ['xuat', 'nhap', 'khau'],
+  ['ho', 'kinh', 'doanh'],
+  ['mot', 'thanh', 'vien'],
+  ['cong', 'ty'],
+  ['co', 'phan'],
+  ['thuong', 'mai'],
+  ['dich', 'vu'],
+  ['san', 'xuat'],
+  ['dau', 'tu'],
+  ['tu', 'van'],
+  ['viet', 'nam'],
+];
+
+// Single-word Vietnamese legal and business prefixes (normalized lowercase without diacritics).
+const SINGLE_WORD_COMPANY_PREFIXES = new Set([
+  'cty',
+  'tnhh',
+  'cp',
+  'tm',
+  'dv',
+  'sx',
+  'xnk',
+  'hkd',
+  'mtv',
+]);
+
+function normalizePrefixToken(token: string): string {
+  return token
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase();
+}
+
+// Derives 1-2 character initials from a company name after stripping Vietnamese legal/business prefixes
+// (e.g. "Công ty TNHH TM Minh Phát" -> "MP"), falling back to original tokens if stripping empties the name.
+export function companyInitials(name: string): string {
+  const tokens = name
+    .trim()
+    .split(/[\s\-/,&().]+/)
+    .filter((token) => token.length > 0);
+  if (tokens.length === 0) return '';
+
+  const normalized = tokens.map(normalizePrefixToken);
+  let start = 0;
+
+  while (start < normalized.length) {
+    let matchedLength = 0;
+    for (const prefix of MULTI_WORD_COMPANY_PREFIXES) {
+      if (
+        start + prefix.length <= normalized.length &&
+        prefix.every((part, offset) => normalized[start + offset] === part)
+      ) {
+        matchedLength = prefix.length;
+        break;
+      }
+    }
+    if (matchedLength > 0) {
+      start += matchedLength;
+      continue;
+    }
+    if (SINGLE_WORD_COMPANY_PREFIXES.has(normalized[start] ?? '')) {
+      start += 1;
+      continue;
+    }
+    break;
+  }
+
+  const effective = start < tokens.length ? tokens.slice(start) : tokens;
+  if (effective.length === 1) {
+    const chars = Array.from(effective[0] ?? '');
+    return chars.slice(0, 2).join('').toUpperCase();
+  }
+  const first = Array.from(effective[0] ?? '')[0] ?? '';
+  const second = Array.from(effective[1] ?? '')[0] ?? '';
+  return `${first}${second}`.toUpperCase();
+}

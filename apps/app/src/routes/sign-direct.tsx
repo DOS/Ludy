@@ -10,6 +10,7 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect } from '@ludy/ui/components/native-select';
+import { Stepper } from '@ludy/ui/components/stepper';
 import { cn } from '@ludy/ui/lib/utils';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { CounterpartySummaryBanner } from '../components/sign/shared-summary-card.tsx';
@@ -407,27 +408,16 @@ export function SignDirectReadyView({
 
   return (
     <div className="space-y-4" data-testid="sign-direct-ready">
-      <nav
-        aria-label={t('stepperAriaLabel')}
-        className="flex flex-wrap items-center gap-2 rounded-xl border border-border/80 bg-card px-3.5 py-2.5 shadow-sm"
+      <Stepper
+        ariaLabel={t('stepperAriaLabel')}
+        currentStep={0}
+        steps={[
+          { id: 'fill-info', label: t('stepFillInfo') },
+          { id: 'review-sign', label: t('stepReviewAndSign') },
+        ]}
+        className="rounded-xl border border-border/80 bg-card px-3.5 py-2 shadow-sm"
         data-testid="sign-direct-stepper"
-      >
-        <div className="flex items-center gap-2 text-xs font-semibold text-primary sm:text-sm" aria-current="step">
-          <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground">
-            1
-          </span>
-          <span>{t('stepFillInfo')}</span>
-        </div>
-        <span aria-hidden="true" className="text-xs text-muted-foreground">
-          /
-        </span>
-        <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground sm:text-sm">
-          <span className="flex size-6 shrink-0 items-center justify-center rounded-full border border-border bg-muted text-xs font-medium text-muted-foreground">
-            2
-          </span>
-          <span>{t('stepReviewAndSign')}</span>
-        </div>
-      </nav>
+      />
 
       <Card>
         <CardHeader className="space-y-2 pb-3">

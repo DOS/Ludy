@@ -9,7 +9,7 @@ import { useTranslations } from 'use-intl';
 import type { Contact } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { DealSheet, type DealSheetTarget } from './deal-sheet.tsx';
-import { ErrorText } from './ui.tsx';
+import { ErrorText, MoneyText } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
@@ -58,7 +58,7 @@ export function ContactDeals({ contact, canEdit, openOnly = false }: { contact: 
               </button>
               <AiWrittenBadge actorOrigin={d.actorOrigin} tainted={d.tainted} />
               <span className="text-xs text-muted-foreground">{stages.data?.find((s) => s.id === d.stageId)?.name ?? t(`deals.kind.${d.stageKind}`)}</span>
-              <span className="tabular-nums text-muted-foreground">{formatMoney(d.amount, locale, d.currency)}</span>
+              <MoneyText className="text-muted-foreground">{formatMoney(d.amount, locale, d.currency)}</MoneyText>
               {d.expectedClose && <span className="text-xs text-subtle-foreground">{t('deals.close', { date: formatDate(d.expectedClose, locale) })}</span>}
             </li>
           ))}

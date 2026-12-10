@@ -265,16 +265,27 @@ function stillDrafted(aiFields: readonly string[], before: AdsCampaignPlanDraft,
   });
 }
 
-// The Page and the file a plan names are of this org: a foreign key would refuse an unknown one with an error nobody can read. (The Social post a plan
-// came from is another module's table: its id is kept as it is, and the screen that offers it offers the org's own posts.)
+async function refuseUnknownMediaFile(ctx: Db, mediaFileId: string): Promise<void> {
+  const file = await ctx.trx
+    .selectFrom('ludy_kernel.file')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', mediaFileId)
+    .where('source', '=', 'social')
+    .executeTakeFirst();
+  if (!file) throw new DomainError('ADS_DRAFT_REFERENCE', 422, 'Tệp đã chọn không thuộc thư viện media của tổ chức này');
+}
+
+// The Page and the media-library file (`source = 'social'`) a plan names are of this org: a foreign key would refuse an unknown one with an error nobody can read,
+// and requiring `source = 'social'` refuses non-media-library files (such as confidential sign attachments or invoice uploads) at draft-save time as well as launch time.
+// (The Social post a plan came from is another module's table: its id is kept as it is, and the screen that offers it offers the org's own posts.)
 async function refuseUnknownReferences(ctx: Db, plan: AdsCampaignPlanDraft): Promise<void> {
   if (plan.pageConnectionId) {
     const page = await ctx.trx.selectFrom('ludy_kernel.channel_connection').select('id').where('org_id', '=', ctx.orgId).where('id', '=', plan.pageConnectionId).executeTakeFirst();
     if (!page) throw new DomainError('ADS_DRAFT_REFERENCE', 422, 'Kênh hoặc trang đã chọn không thuộc tổ chức này');
   }
   if (plan.mediaFileId) {
-    const file = await ctx.trx.selectFrom('ludy_kernel.file').select('id').where('org_id', '=', ctx.orgId).where('id', '=', plan.mediaFileId).executeTakeFirst();
-    if (!file) throw new DomainError('ADS_DRAFT_REFERENCE', 422, 'Tệp đã chọn không thuộc tổ chức này');
+    await refuseUnknownMediaFile(ctx, plan.mediaFileId);
   }
 }
 
@@ -311,6 +322,10 @@ export async function saveCampaignDraft(ctx: CommandContext, input: AdsCampaignD
       throw new DomainError('ADS_DRAFT_STALE', 409, 'Bản nháp đã được người khác sửa từ lúc bạn mở nó; hãy tải lại rồi sửa tiếp');
     }
     const merged: AdsCampaignPlanDraft = { ...planOf(current), ...Object.fromEntries(Object.entries(input.plan).filter(([, v]) => v !== undefined)) } as AdsCampaignPlanDraft;
+    // A partial edit that omits mediaFileId must not silently preserve a legacy non-'social' file; passing mediaFileId: null clears it.
+    if (input.plan.mediaFileId === undefined && merged.mediaFileId) {
+      await refuseUnknownMediaFile(ctx, merged.mediaFileId);
+    }
     const maxSpend = merged.dailyBudget && flightDays(merged.startOn, merged.endOn) ? maxSpendOf(merged.dailyBudget, flightDays(merged.startOn, merged.endOn) as number) : null;
     await ctx.trx
       .updateTable('ludy_ads.ad_campaign_draft')

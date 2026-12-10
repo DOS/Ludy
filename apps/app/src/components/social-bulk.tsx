@@ -9,19 +9,21 @@
 // are made post by post, and the result names each copy, each post left out and why, and each copy whose text X or
 // LinkedIn would refuse as a repeat.
 import { useMutation } from '@tanstack/react-query';
-import { useId, useState } from 'react';
+import { useId, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
 import { cn } from '@ludy/ui/lib/utils';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateTimeInput } from './date-time-input.tsx';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, queryClient } from '../lib/api.ts';
+import { useScrollRoom } from '../lib/scroll-room.ts';
 import { fromLocalInput } from '../lib/social-assign.ts';
 import { mediaNumber } from '../lib/social-bulk-drafts.ts';
 import {
@@ -141,6 +143,22 @@ export interface BulkMember {
 export interface BulkChannelOption {
   id: string;
   name: string;
+}
+
+// Sticky bulk-action bar wrapper that registers scroll-padding-bottom via useScrollRoom (WCAG 2.4.11) while mounted.
+function BulkStickyBar({ status, actions }: { status: ReactNode; actions: ReactNode }) {
+  const barRef = useRef<HTMLDivElement>(null);
+  useScrollRoom(barRef, 'bottom');
+  return (
+    <StickyActionBar
+      ref={barRef}
+      placement="sticky"
+      data-testid="social-bulk-bar"
+      className="mt-3 rounded-xl border border-border"
+      status={status}
+      actions={actions}
+    />
+  );
 }
 
 export function BulkBar({
@@ -337,8 +355,16 @@ export function BulkBar({
     </div>
   );
   const asked = ASKED[ask.action];
+  const hasExpandedPanel =
+    (moving && canDecide) ||
+    form === 'duplicate' ||
+    (form === 'labels' && labelOptions.length > 0) ||
+    form === 'assign' ||
+    (form === 'addChannel' && channelOptions.length > 0) ||
+    form === 'replace' ||
+    Boolean(progress);
   return (
-    <div className="space-y-2">
+    <>
       <ConfirmDialog
         open={ask.open}
         onOpenChange={(open) => setAsk((a) => ({ ...a, open }))}
@@ -350,18 +376,24 @@ export function BulkBar({
         onConfirm={confirmAsk}
       />
       {posts.length > 0 && (
-        <Card padding="sm" className="block space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm text-foreground">{t('selected', { count: posts.length })}</span>
-            {shown.map((a) => (
-              <Button key={a} size="sm" variant={a === 'cancel' || a === 'archive' || form === a ? 'outline' : 'default'} disabled={busy} aria-expanded={FORMS.includes(a) ? form === a : undefined} onClick={() => start(a)}>
-                {t(`action.${a}`)}
-              </Button>
-            ))}
-            <Button size="sm" variant="ghost" disabled={busy} onClick={onClear}>
-              {t('clear')}
-            </Button>
-          </div>
+        <>
+          <BulkStickyBar
+            status={<span className="font-medium text-foreground">{t('selected', { count: posts.length })}</span>}
+            actions={
+              <>
+                {shown.map((a) => (
+                  <Button key={a} size="sm" variant={a === 'cancel' || a === 'archive' || form === a ? 'outline' : 'default'} disabled={busy} aria-expanded={FORMS.includes(a) ? form === a : undefined} onClick={() => start(a)}>
+                    {t(`action.${a}`)}
+                  </Button>
+                ))}
+                <Button size="sm" variant="ghost" disabled={busy} onClick={onClear}>
+                  {t('clear')}
+                </Button>
+              </>
+            }
+          />
+          {hasExpandedPanel && (
+            <Card padding="sm" className="mt-2 block space-y-2">
           {moving && canDecide && (
             <div className="flex flex-wrap items-end gap-2 text-xs">
               <label>
@@ -542,9 +574,13 @@ export function BulkBar({
               )}
             </p>
           )}
-        </Card>
+            </Card>
+          )}
+        </>
       )}
-      {run.error && <ErrorText>{errorMessage(run.error)}</ErrorText>}
+      {(run.error || previewing.error || result) && (
+        <div className="mt-2 space-y-2">
+          {run.error && <ErrorText>{errorMessage(run.error)}</ErrorText>}
       {previewing.error && <ErrorText>{errorMessage(previewing.error)}</ErrorText>}
       {result?.action === 'move' && (
         <Card padding="sm" className="block space-y-2 text-sm">
@@ -664,7 +700,9 @@ export function BulkBar({
           ))}
         </Card>
       )}
-    </div>
+        </div>
+      )}
+    </>
   );
 }
 

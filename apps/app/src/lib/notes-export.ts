@@ -114,6 +114,58 @@ export function notesMarkdown(data: NotesExport, w: NotesExportWords): string {
   return `${out.join('\n')}\n`;
 }
 
+export interface SingleNoteExportInput {
+  title: string;
+  body: string;
+  visibility: 'private' | 'org';
+  tags?: readonly string[] | undefined;
+  updatedAt?: string | undefined;
+}
+
+export interface SingleNoteExportLabels {
+  visibility: string;
+  private: string;
+  shared: string;
+  tags: string;
+  updated: string;
+  untitled: string;
+}
+
+const MAX_SLUG_LENGTH = 64;
+
+/** Builds a safe ASCII `.md` filename from a note title, folding Vietnamese diacritics with `note.md` fallback. */
+export function noteSlugFilename(title: string): string {
+  const folded = title
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase();
+  const slug = folded
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, MAX_SLUG_LENGTH)
+    .replace(/-+$/g, '');
+  return slug ? `${slug}.md` : 'note.md';
+}
+
+/** Formats a single note as clean portable Markdown (title heading, metadata bullets, and markdown body). */
+export function singleNoteMarkdown(note: SingleNoteExportInput, labels: SingleNoteExportLabels): string {
+  const heading = flat(note.title) || labels.untitled;
+  const visibilityText = note.visibility === 'org' ? labels.shared : labels.private;
+  const out: string[] = [`# ${heading}`, '', line(labels.visibility, visibilityText)];
+  const cleanTags = (note.tags ?? []).map((tag) => flat(tag)).filter(Boolean);
+  if (cleanTags.length > 0) {
+    out.push(line(labels.tags, cleanTags.join(', ')));
+  }
+  if (note.updatedAt) {
+    out.push(line(labels.updated, note.updatedAt));
+  }
+  if (note.body.trim()) {
+    out.push('', note.body.trimEnd());
+  }
+  return `${out.join('\n')}\n`;
+}
+
 /** Saves text as a file through a link the browser clicks. */
 export function saveText(filename: string, text: string, type: string): void {
   const url = URL.createObjectURL(new Blob([text], { type }));

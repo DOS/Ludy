@@ -73,10 +73,10 @@ function FxRevaluationTable({ data, excluded, onToggle }: { data: FxRevaluation;
                     )}
                   </td>
                   <td className="py-2 pr-3 font-mono">{r.account}</td>
-                  <td className="py-2 pr-3 text-right font-mono tabular-nums">{r.foreignBalance} {r.currency}</td>
-                  <td className="py-2 pr-3 text-right font-mono tabular-nums">{f.money(r.bookVnd)}</td>
-                  <td className="py-2 pr-3 text-right font-mono tabular-nums">{r.revaluedVnd === null ? '' : f.money(r.revaluedVnd)}</td>
-                  <td className="py-2 pr-3 text-right font-mono tabular-nums">{r.difference === null ? '' : f.money(r.difference)}</td>
+                  <td className="py-2 pr-3 text-right font-sans tabular-nums whitespace-nowrap">{r.foreignBalance} {r.currency}</td>
+                  <td className="py-2 pr-3 text-right font-sans tabular-nums whitespace-nowrap">{f.money(r.bookVnd)}</td>
+                  <td className="py-2 pr-3 text-right font-sans tabular-nums whitespace-nowrap">{r.revaluedVnd === null ? '' : f.money(r.revaluedVnd)}</td>
+                  <td className="py-2 pr-3 text-right font-sans tabular-nums whitespace-nowrap">{r.difference === null ? '' : f.money(r.difference)}</td>
                   <td className="py-2">{outcome(r)}</td>
                 </tr>
               ))}
@@ -87,11 +87,11 @@ function FxRevaluationTable({ data, excluded, onToggle }: { data: FxRevaluation;
       {data.needsRate > 0 && <p className="mt-2 text-sm" data-testid="fx-needs-rate">{t('needsRate', { count: data.needsRate })}</p>}
       <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1 text-sm" data-testid="fx-totals">
         <dt className="text-subtle-foreground">{t('gain')}</dt>
-        <dd className="text-right font-mono tabular-nums" data-testid="fx-gain">{f.money(data.totals.gain)}</dd>
+        <dd className="text-right font-sans tabular-nums whitespace-nowrap" data-testid="fx-gain">{f.money(data.totals.gain)}</dd>
         <dt className="text-subtle-foreground">{t('loss')}</dt>
-        <dd className="text-right font-mono tabular-nums" data-testid="fx-loss">{f.money(data.totals.loss)}</dd>
+        <dd className="text-right font-sans tabular-nums whitespace-nowrap" data-testid="fx-loss">{f.money(data.totals.loss)}</dd>
         <dt className="font-medium">{t('net')}</dt>
-        <dd className="text-right font-mono font-medium tabular-nums" data-testid="fx-net">{f.money(data.totals.net)}</dd>
+        <dd className="text-right font-sans font-medium tabular-nums whitespace-nowrap" data-testid="fx-net">{f.money(data.totals.net)}</dd>
       </dl>
       {data.byCurrency.length > 1 && (
         <ul className="mt-2 text-xs text-subtle-foreground" data-testid="fx-by-currency">

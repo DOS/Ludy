@@ -199,6 +199,11 @@ import {
   type HrPreboardingAiPorts,
 } from './hr-preboarding-ai.ts';
 import {
+  checkHrShiftScheduleWithLy,
+  hrShiftScheduleAi,
+  type HrShiftScheduleAiPorts,
+} from './hr-shift-schedule-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -256,6 +261,7 @@ import type {
   HrContractorAiSource,
   HrPitFinalizationAiSource,
   HrPreboardingAiSource,
+  HrShiftScheduleAiSource,
   HrRecruitingBriefSnapshot,
   HrRecruitingScreenSnapshot,
   HrSalaryAdvanceAiSource,
@@ -339,6 +345,7 @@ import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
 import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, readVerifiedTaxFilingReceipt, type EInvoiceSuggestSource, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport } from '@ludy/mod-finance';
+import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { askBooks, askBooksAi, askBooksFiscalYearEndMonth, type AskBooksQuery } from './finance-ask-books.ts';
 import { explainOverview, overviewAi } from './finance-overview-ai.ts';
@@ -1177,6 +1184,14 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const shiftScheduleAi = hrShiftScheduleAi(
+    conversationReader?.hrShiftScheduleCheck
+      ? {
+          hrShiftScheduleCheck: conversationReader.hrShiftScheduleCheck.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1728,6 +1743,11 @@ export function createRpcHandler(
   const hrPreboardingAiPorts = (orgId: string, actor: UserActor): HrPreboardingAiPorts => ({
     readSource: (input) => runtime.query<HrPreboardingAiSource>('hr.preboarding.ai_readiness_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.preboarding.ai_readiness', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrShiftScheduleAiPorts = (orgId: string, actor: UserActor): HrShiftScheduleAiPorts => ({
+    readSource: (input) => runtime.query<HrShiftScheduleAiSource>('hr.shift.schedule_ai_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.shift.schedule_ai', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -2438,6 +2458,18 @@ export function createRpcHandler(
           approve: os.hr.shifts.openClaims.approve.handler(hrCommand('hr.shift.open_claim.approve')),
           reject: os.hr.shifts.openClaims.reject.handler(hrCommand('hr.shift.open_claim.reject')),
         },
+        aiScheduleCheck: os.hr.shifts.aiScheduleCheck.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            checkHrShiftScheduleWithLy(
+              shiftScheduleAi,
+              hrShiftScheduleAiPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+            ),
+          ),
+        ),
       },
       team: {
         directory: os.hr.team.directory.handler(hrQuery('hr.team.directory')),
@@ -6099,6 +6131,21 @@ export function createRpcHandler(
     },
     financeFxRevaluation: {
       get: os.financeFxRevaluation.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FxRevaluation>('finance.fx.revaluation', input, { actor, orgId }))),
+    },
+    financeFxRates: {
+      reference: os.financeFxRates.reference.handler(({ context, input }) =>
+        guard(async () => {
+          if (!finance) throw new ORPCError('NOT_FOUND', { status: 404, message: 'Mô-đun tài chính chưa được bật' });
+          // Resolve membership and role in a short DB read; outbound HTTP fetch runs strictly outside any DB transaction.
+          const membership = await resolveMembership(runtime, context.user, context.orgSlug);
+          return lookupFxRates({
+            source: input.source,
+            ...(input.currencies ? { currencies: input.currencies } : {}),
+            ...(input.forceRefresh !== undefined ? { forceRefresh: input.forceRefresh } : {}),
+            actorRole: membership.role,
+          });
+        }),
+      ),
     },
     financeYearEnd: {
       get: os.financeYearEnd.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<YearEnd>('finance.year_end', input, { actor, orgId }))),
@@ -9823,6 +9870,9 @@ export function createRpcHandler(
       installment: {
         list: os.sign.installment.list.handler(({ context, input }) =>
           inSign(context, (orgId, actor) => runtime.query('sign.installment.list', input, { actor, orgId })),
+        ),
+        portfolio_list: os.sign.installment.portfolio_list.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) => runtime.query('sign.installment.portfolio_list', input, { actor, orgId })),
         ),
         replace: os.sign.installment.replace.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>

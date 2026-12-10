@@ -43,6 +43,8 @@ describe('DealFilterBar', () => {
   it('shows search and the Filters popover button with no active count badge when empty', () => {
     for (const view of ['board', 'list'] as const) {
       const html = render(view);
+      expect(html).toContain('data-slot="filter-bar"');
+      expect(html).toContain('data-variant="embedded"');
       expect(html).toContain('id="deal-search"');
       expect(html).toContain('data-testid="deal-filter-button"');
       expect(html).toContain('Bộ lọc');

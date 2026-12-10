@@ -63,35 +63,64 @@ function ActiveFilterChips({
   )
 }
 
+type FilterBarVariant = "standalone" | "embedded"
+
 interface FilterBarProps extends React.ComponentProps<"div"> {
+  variant?: FilterBarVariant | undefined
   search?: React.ReactNode
   filters?: React.ReactNode
   viewSwitch?: React.ReactNode
   actions?: React.ReactNode
   activeChips?: React.ReactNode
+  hasActiveFilters?: boolean | undefined
+  onClearAll?: (() => void) | undefined
+  clearLabel?: string | undefined
 }
 
 function FilterBar({
+  variant = "standalone",
   search,
   filters,
   viewSwitch,
   actions,
   activeChips,
+  hasActiveFilters = false,
+  onClearAll,
+  clearLabel = "Clear filters",
   className,
   ...props
 }: FilterBarProps) {
+  const showInlineClear = Boolean(hasActiveFilters && onClearAll)
   const hasRight = Boolean(viewSwitch || actions)
 
   return (
     <div
       data-slot="filter-bar"
-      className={cn("flex flex-col gap-2", className)}
+      data-variant={variant}
+      className={cn(
+        "flex flex-col gap-2",
+        variant === "embedded" &&
+          "border-b border-border bg-muted/40 px-4 py-2.5",
+        className
+      )}
       {...props}
     >
       <div className="flex min-h-10 flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
           {search}
           {filters}
+          {showInlineClear ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-slot="filter-bar-clear"
+              onClick={onClearAll}
+              className="ml-auto text-muted-foreground hover:text-foreground"
+            >
+              {clearLabel}
+            </Button>
+          ) : null}
         </div>
         {hasRight ? (
           <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -112,5 +141,6 @@ export {
   ActiveFilterChips,
   type FilterChip,
   type FilterBarProps,
+  type FilterBarVariant,
   type ActiveFilterChipsProps,
 }

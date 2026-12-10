@@ -14,8 +14,9 @@ import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { Skeleton } from '@ludy/ui/components/skeleton';
+import { CompanyAvatar } from './company-avatar.tsx';
 import { DealPartyDuplicate, refreshDeals, type Member } from './deal-form.tsx';
-import { Empty, ErrorText, Field } from './ui.tsx';
+import { Empty, ErrorText, Field, MoneyText } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { isDealOverdue, isEmptyBoard, moveCard, type Drop } from '../lib/deal-board.ts';
@@ -146,8 +147,11 @@ function Card({
             {t('followUp')}
           </Badge>
         )}
-        <span className="block text-xs text-muted-foreground">{deal.partyName}</span>
-        <span className="mt-1 block tabular-nums">{formatMoney(deal.amount, locale, deal.currency)}</span>
+        <span className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+          <CompanyAvatar name={deal.partyName} size="xs" />
+          <span className="truncate">{deal.partyName}</span>
+        </span>
+        <MoneyText className="mt-1 block">{formatMoney(deal.amount, locale, deal.currency)}</MoneyText>
         {deal.expectedClose && <span className={`block text-xs ${overdue ? 'text-destructive' : 'text-muted-foreground'}`}>{overdue ? t('board.overdueOn', { date: formatDate(deal.expectedClose, locale) }) : t('board.closeOn', { date: formatDate(deal.expectedClose, locale) })}</span>}
         {step && deal.followUp && (
           <span className="mt-1 block text-xs text-foreground" data-testid="deal-card-next">
@@ -343,7 +347,9 @@ export function DealBoard({
               <h2 className="text-sm font-semibold text-foreground">{column.stage.name}</h2>
               <Badge variant="outline">{column.count}</Badge>
             </header>
-            <p className="mb-2 px-1 text-xs tabular-nums text-muted-foreground">{formatMoney(column.total, locale)}</p>
+            <p className="mb-2 px-1 text-xs text-muted-foreground">
+              <MoneyText>{formatMoney(column.total, locale)}</MoneyText>
+            </p>
             {column.stage.kind !== 'open' && (
               <p className="mb-2 flex flex-wrap items-baseline gap-x-2 px-1 text-xs text-muted-foreground">
                 <span>{t('board.lastDays', { days: String(BOARD_CLOSED_DAYS) })}</span>

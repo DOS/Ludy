@@ -1,7 +1,6 @@
 {
   "_comment": "Ratchet baseline for tools/ci/ui-primitives-ratchet.mjs (#7771). Shrink via --update-baseline as screens migrate to @ludy/ui primitives; never increase.",
   "totals": {
-    "micro-font": 23,
     "native-title": 178,
     "raw-checkbox": 7,
     "raw-details": 10,
@@ -29,7 +28,6 @@
       "native-title": 1
     },
     "apps/app/src/components/app-nav.tsx": {
-      "micro-font": 11,
       "native-title": 7
     },
     "apps/app/src/components/away-auto-reply-card.tsx": {
@@ -76,9 +74,6 @@
     },
     "apps/app/src/components/fx-revaluation-card.tsx": {
       "raw-table": 1
-    },
-    "apps/app/src/components/global-top-bar.tsx": {
-      "micro-font": 4
     },
     "apps/app/src/components/glossary-card.tsx": {
       "raw-details": 1
@@ -162,9 +157,6 @@
     "apps/app/src/components/note-templates-history.tsx": {
       "native-title": 1
     },
-    "apps/app/src/components/notes-meetings-hub.tsx": {
-      "micro-font": 4
-    },
     "apps/app/src/components/notes-panel.tsx": {
       "native-title": 1,
       "raw-checkbox": 1
@@ -213,7 +205,6 @@
       "raw-table": 5
     },
     "apps/app/src/components/quick-create-menu.tsx": {
-      "micro-font": 1,
       "native-title": 1
     },
     "apps/app/src/components/sales-number-gaps.tsx": {
@@ -354,9 +345,6 @@
     "apps/app/src/routes/portal-list.tsx": {
       "raw-details": 1
     },
-    "apps/app/src/routes/portal.$token.tsx": {
-      "micro-font": 2
-    },
     "apps/app/src/routes/quarter-summary-card.tsx": {
       "raw-table": 1
     },
@@ -391,7 +379,6 @@
       "native-title": 1
     },
     "apps/app/src/routes/tasks.tsx": {
-      "micro-font": 1,
       "native-title": 2
     },
     "apps/app/src/routes/unusual-entries-card.tsx": {

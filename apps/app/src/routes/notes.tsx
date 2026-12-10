@@ -42,12 +42,14 @@ import { NoteAttachments, useNoteAttachmentUploader } from '../components/note-a
 import { NoteImportDialog } from '../components/note-import-dialog.tsx';
 import { NoteInspectorPane, NoteInspectorPaneEmpty } from '../components/note-inspector-pane.tsx';
 import { NotebooksSidebar, wikiComboboxAriaProps } from '../components/note-notebooks.tsx';
+import { NotePrintDialog } from '../components/note-print-dialog.tsx';
 import { NoteSelectionBar } from '../components/note-selection-bar.tsx';
 import {
   NoteSelectionVyPanel,
   NoteSelectionVyTriggers,
   NoteSelectionVyUndoBar,
 } from '../components/note-selection-vy.tsx';
+import { NoteShareCommsDialog } from '../components/note-share-comms-dialog.tsx';
 import { NoteSlashMenu, NoteWikilinkMenu } from '../components/note-slash-menu.tsx';
 import { NewFromTemplateButton } from '../components/note-templates-history.tsx';
 import { NotesMeetingsHub } from '../components/notes-meetings-hub.tsx';
@@ -77,8 +79,9 @@ import {
   type NoteSlashCommandId,
   type NoteSlashCommandItem,
 } from '../lib/note-editor-commands.ts';
-import { notesMarkdown, saveText } from '../lib/notes-export.ts';
+import { noteSlugFilename, notesMarkdown, saveText, singleNoteMarkdown } from '../lib/notes-export.ts';
 import { isMeetingNoteStale } from '../lib/notes-meeting-bridge.ts';
+import { projectsInstalled } from '../lib/projects.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
 import {
   NOTES_NAV_SELECT_EVENT,
@@ -178,6 +181,13 @@ function Editor({
   const [saveError, setSaveError] = useState<unknown>(null);
   const [confirmShare, setConfirmShare] = useState(false);
   const [confirmMeetingRefresh, setConfirmMeetingRefresh] = useState(false);
+  const [printOpen, setPrintOpen] = useState(false);
+  const [exportingSingle, setExportingSingle] = useState(false);
+  const [shareCommsState, setShareCommsState] = useState<{
+    open: boolean;
+    excerpt: string;
+    fromSelection: boolean;
+  }>({ open: false, excerpt: '', fromSelection: false });
   const [todoCreatedTitle, setTodoCreatedTitle] = useState<string | null>(null);
   const [todoLineError, setTodoLineError] = useState<string | null>(null);
   const [applyingSummary, setApplyingSummary] = useState(false);
@@ -220,6 +230,54 @@ function Editor({
   const inTrash = note.deletedAt !== null;
   const editable = note.mine && writer && !inTrash;
   const canMakeTodo = writer && !inTrash;
+  const hasProjects = projectsInstalled();
+  const canShareComms = hasProjects && writer && !inTrash;
+  const liveTitle = editable ? values.title : note.title;
+  const liveBody = editable ? values.body : note.body;
+  const liveTags = useMemo(() => (editable ? parseTags(values.tags) : note.tags), [editable, values.tags, note.tags]);
+
+  const exportSingleMd = async () => {
+    if (exportingSingle) return;
+    setExportingSingle(true);
+    try {
+      if (editable) {
+        await saver.settle();
+      }
+      const md = singleNoteMarkdown(
+        {
+          title: liveTitle,
+          body: liveBody,
+          visibility: note.visibility,
+          tags: liveTags,
+          updatedAt: note.updatedAt,
+        },
+        {
+          visibility: t('exportActions.visibilityLabel'),
+          private: t('private'),
+          shared: t('shared'),
+          tags: t('export.tags'),
+          updated: t('export.updated'),
+          untitled: t('printDialog.untitled'),
+        },
+      );
+      saveText(noteSlugFilename(liveTitle), md, 'text/markdown;charset=utf-8');
+    } catch (error) {
+      toast(errorMessage(error), 'error');
+    } finally {
+      setExportingSingle(false);
+    }
+  };
+
+  const openPrintPreview = () => {
+    if (editable) {
+      void saver.flush();
+    }
+    setPrintOpen(true);
+  };
+
+  const openShareComms = (excerpt: string, fromSelection: boolean) => {
+    setShareCommsState({ open: true, excerpt, fromSelection });
+  };
   const attachmentUploader = useNoteAttachmentUploader({ noteId: note.id, slug, enabled: editable && !locked });
 
   // Focus body immediately when opening a newly created Daily Note.
@@ -875,6 +933,50 @@ function Editor({
               </span>
             </div>
 
+            {!inTrash && (
+              <div
+                className="flex flex-wrap items-center gap-1.5"
+                role="group"
+                aria-label={t('exportActions.label')}
+                data-testid="note-export-actions"
+              >
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  loading={exportingSingle}
+                  disabled={exportingSingle}
+                  onClick={() => void exportSingleMd()}
+                  className="max-md:min-h-11"
+                  data-testid="note-export-md"
+                >
+                  {t('exportActions.downloadMd')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={openPrintPreview}
+                  className="max-md:min-h-11"
+                  data-testid="note-print-pdf"
+                >
+                  {t('exportActions.printPdf')}
+                </Button>
+                {canShareComms && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => openShareComms(liveBody, false)}
+                    className="max-md:min-h-11"
+                    data-testid="note-share-comms"
+                  >
+                    {t('exportActions.shareComms')}
+                  </Button>
+                )}
+              </div>
+            )}
+
             {note.tainted && (
               <p role="note" data-testid="note-tainted-hint" className="rounded-md border border-proposal/30 bg-proposal/5 px-3 py-2 text-xs text-foreground">
                 {t('taintedHint')}
@@ -1070,11 +1172,28 @@ function Editor({
                       onFormat={format}
                       onMakeTodo={makeTodoFromSelection}
                       extraActions={
-                        <NoteSelectionVyTriggers
-                          disabled={locked}
-                          pendingMode={vyTransform.isPending ? (vyTransform.variables?.mode ?? null) : null}
-                          onSelectMode={runSelectionVy}
-                        />
+                        <>
+                          <NoteSelectionVyTriggers
+                            disabled={locked}
+                            pendingMode={vyTransform.isPending ? (vyTransform.variables?.mode ?? null) : null}
+                            onSelectMode={runSelectionVy}
+                          />
+                          {canShareComms && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={locked}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => openShareComms(selectedText, true)}
+                              aria-label={t('shareComms.selectionActionAria')}
+                              data-testid="note-selection-share-comms"
+                              className="max-md:min-h-11"
+                            >
+                              {t('shareComms.selectionAction')}
+                            </Button>
+                          )}
+                        </>
                       }
                     />
                     <NoteSelectionVyPanel
@@ -1353,6 +1472,27 @@ function Editor({
             {inTrash && <p className="text-xs text-subtle-foreground">{t('trashHint')}</p>}
           </article>
         </div>
+        <NotePrintDialog
+          open={printOpen}
+          onOpenChange={setPrintOpen}
+          title={liveTitle}
+          body={liveBody}
+          visibility={note.visibility}
+          tags={liveTags}
+          updatedAt={note.updatedAt}
+          calloutLabels={calloutLabels}
+        />
+        {canShareComms && (
+          <NoteShareCommsDialog
+            open={shareCommsState.open}
+            onOpenChange={(open) => setShareCommsState((prev) => ({ ...prev, open }))}
+            slug={slug}
+            noteVisibility={note.visibility}
+            initialTitle={liveTitle}
+            initialExcerpt={shareCommsState.excerpt}
+            fromSelection={shareCommsState.fromSelection}
+          />
+        )}
       </section>
       {!focusMode && inspectorOpen && (
         <NoteInspectorPane

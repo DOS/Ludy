@@ -719,6 +719,8 @@ const APPEND_ONLY = new Set<string>([
   'ludy_finance.marketplace_connection_file',
   // #4303 S3a: the VAT method and rate of an entity's marketplace sales from a date: a change is a new dated row, never an edit (the books of a closed period keep the rate they were posted with).
   'ludy_finance.marketplace_vat_rate',
+  // #7918 (Wave 65a, step 0b; Refs #7892, #7929): idempotency log of generated recurring fixed-expense voucher proposals; append-only (SELECT and INSERT only).
+  'ludy_finance.recurring_expense_generation',
   // #2682 N3: count lines are entered once for a draft count; a mistake cancels the draft instead of editing lines.
   'ludy_finance.stock_count_line',
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): remaining open FIFO cost layers at the end of a closed month; append-only (SELECT and INSERT only) like stock_period and stock_period_item.
@@ -3553,7 +3555,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
               id: proposal,
               kind: 'rls.matrix',
               command: 'rls.matrix',
-              status: 'pending',
+              status: 'rejected',
               title: 'RLS matrix',
               payload: '{}',
             },

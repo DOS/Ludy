@@ -822,7 +822,7 @@ export function EnvelopeObligationsCard({
                   ) : null}
                   {record.expiryDate ? <span>{t('expiryOn', { date: f.date(record.expiryDate) })}</span> : null}
                   {record.contractValue !== null ? (
-                    <span className="font-mono tabular-nums text-foreground">
+                    <span className="font-sans tabular-nums whitespace-nowrap text-foreground">
                       {f.money(record.contractValue, record.currency)}
                     </span>
                   ) : null}

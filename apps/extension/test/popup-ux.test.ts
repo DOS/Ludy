@@ -3,6 +3,7 @@
 // transient /me retry vs 401 sign-in, no internal issue IDs in noticeDraft, ARIA tablist keyboard navigation,
 // and accessible inline consent blocker hint near #start.
 import { describe, expect, it, vi } from 'vitest';
+import { LAST_CONSENT_METHOD_KEY } from '../src/meeting-prefill.ts';
 import { pendingScopeKey } from '../src/messages.ts';
 import { ENGLISH, VIETNAMESE } from '../src/strings.ts';
 
@@ -200,6 +201,8 @@ describe('popup UX & accessibility fixes (#6545)', () => {
     initialPermissions?: string[];
     initialEnabled?: Record<string, boolean>;
     failRemove?: boolean;
+    activeTab?: { id?: number; url?: string; title?: string };
+    extraStorage?: Record<string, unknown>;
     pendingRecordings?: Array<{
       id: string;
       scope: string;
@@ -241,6 +244,7 @@ describe('popup UX & accessibility fixes (#6545)', () => {
             ]),
           )
         : {}),
+      ...opts.extraStorage,
     };
     const pendingItems = [...(opts.pendingRecordings ?? [])].map(({ address: _a, tokenId: _t, ...meta }) => meta);
     const removedIds: string[] = [];
@@ -377,7 +381,7 @@ describe('popup UX & accessibility fixes (#6545)', () => {
         request: async () => true,
         remove: async () => true,
       },
-      tabs: { query: async () => [{ id: 1, url: 'https://meet.google.com/abc' }], create: async () => undefined },
+      tabs: { query: async () => [opts.activeTab ?? { id: 1, url: 'https://meet.google.com/abc' }], create: async () => undefined },
     });
 
     await import('../src/popup.ts');
@@ -686,6 +690,63 @@ describe('popup UX & accessibility fixes (#6545)', () => {
     for (const strings of [ENGLISH, VIETNAMESE]) {
       expect(strings.noticeDraft).not.toContain('#2585');
       expect(strings.noticeDraft.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('places #start-hint above #start, supports 1-click #quick-title, auto-fills meeting tab titles, and restores last consent method without ticking #agreed (#7919)', async () => {
+    const ui = await mountPopup({
+      activeTab: { id: 1, url: 'https://meet.google.com/qxp-egvu-cfr?pli=1', title: 'Meet - qxp-egvu-cfr' },
+      extraStorage: { [LAST_CONSENT_METHOD_KEY]: 'in_call_chat' },
+    });
+    try {
+      await waitForUi(() => {
+        expect(ui.getById('start')).toBeDefined();
+        expect(ui.getById('start-hint')).toBeDefined();
+      });
+
+      const titleInput = ui.getById('title')!;
+      const methodSelect = ui.getById('method')!;
+      const agreedBox = ui.getById('agreed')!;
+      const startBtn = ui.getById('start')!;
+      const startHint = ui.getById('start-hint')!;
+
+      // Auto-filled clean Google Meet title and remembered consent method, while #agreed stays unchecked and #start stays disabled.
+      expect(titleInput.value).toMatch(/^Họp Google Meet \d{2}:\d{2} \d{2}\/\d{2}$/);
+      expect(methodSelect.children.some((c) => typeof c !== 'string' && c.attributes.value === 'in_call_chat' && (c as unknown as { selected?: boolean }).selected === true)).toBe(true);
+      expect(agreedBox.checked).toBe(false);
+      expect(startBtn.disabled).toBe(true);
+      expect(startHint.textContentValue()).toBe(VIETNAMESE.blockers.consentAgreed);
+
+      // Verify #start-hint sits immediately before #start inside the card.
+      let hintIdx = -1;
+      let startIdx = -1;
+      const walk = (node: FakeNode) => {
+        const hi = node.children.indexOf(startHint);
+        const si = node.children.indexOf(startBtn);
+        if (hi >= 0 && si >= 0) {
+          hintIdx = hi;
+          startIdx = si;
+        }
+        for (const child of node.children) {
+          if (typeof child !== 'string') walk(child);
+        }
+      };
+      walk(ui.root);
+      expect(hintIdx).toBeGreaterThanOrEqual(0);
+      expect(hintIdx).toBeLessThan(startIdx);
+
+      // Clicking #quick-title replaces title with timestamped quick title and focuses #title.
+      const quickBtn = ui.getById('quick-title')!;
+      quickBtn.click();
+      expect(titleInput.value).toMatch(/^Cuộc họp \d{2}:\d{2} \d{2}\/\d{2}$/);
+      expect(ui.getActiveElement()).toBe(titleInput);
+
+      // Ticking #agreed enables #start and hides #start-hint.
+      agreedBox.setChecked(true);
+      expect(startBtn.disabled).toBe(false);
+      expect(startHint.hidden).toBe(true);
+    } finally {
+      await ui.cleanup();
     }
   });
 });

@@ -484,7 +484,7 @@ export function Markdown({
                       {synced && syncedTaskLabel && (
                         <span
                           data-testid="note-task-synced-badge"
-                          className="rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground"
+                          className="rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium text-foreground"
                         >
                           {syncedTaskLabel}
                         </span>

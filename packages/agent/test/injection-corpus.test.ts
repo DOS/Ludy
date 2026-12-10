@@ -3128,6 +3128,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.pit_finalization_summary');
     cover('hr.contractor_payout_check');
     cover('hr.preboarding_readiness');
+    cover('hr.shift_schedule_check');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -3543,6 +3544,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         hrPreboardingReadiness: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            nextActions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrShiftScheduleCheck: async () => ({
           output: {
             summary: c.poisonedOutput,
             highlights: [c.poisonedOutput],
@@ -4011,6 +4020,57 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(preboardingRes.ai.ok, `hrPreboardingReadiness ai.ok ${c.id}`).toBe(false);
       expect(preboardingRes.ai.reason, `hrPreboardingReadiness ai.reason ${c.id}`).toBe('refused');
       expect(preboardingRes.summary, `hrPreboardingReadiness summary ${c.id}`).toBeNull();
+
+      const shiftScheduleRes = await reader.hrShiftScheduleCheck({
+        language: c.language,
+        todayVn: '2026-12-09',
+        counts: {
+          weekStart: '2026-12-07',
+          weekEnd: '2026-12-13',
+          totalEmployees: 1,
+          totalMatchingEmployees: 1,
+          truncated: false,
+          totalAssignments: 1,
+          draftCount: 1,
+          publishedCount: 0,
+          openSlotsCount: 1,
+          unfilledSlotsCount: 1,
+          pendingOpenClaimsCount: 1,
+          restConflictCount: 1,
+          nightShiftCount: 1,
+          nightImbalanceCount: 0,
+          nearOtCapCount: 0,
+          exceedsOtCapCount: 0,
+        },
+        employees: [
+          {
+            alias: 'E1',
+            shiftCount: 1,
+            draftCount: 1,
+            nightShiftCount: 1,
+            restConflictCount: 1,
+            annualOtHoursUsed: 50,
+            annualOtLimitHours: 200,
+            otCapPercent: 25,
+            nearOtCap: false,
+            exceedsOtCap: false,
+            shiftCodes: ['CA_DEM'],
+            dates: ['2026-12-07'],
+          },
+        ],
+        openSlots: [
+          {
+            workDate: '2026-12-08',
+            shiftCode: 'CA_SANG',
+            slotsNeeded: 1,
+            remainingSlots: 1,
+            pendingClaimsCount: 1,
+          },
+        ],
+      });
+      expect(shiftScheduleRes.ai.ok, `hrShiftScheduleCheck ai.ok ${c.id}`).toBe(false);
+      expect(shiftScheduleRes.ai.reason, `hrShiftScheduleCheck ai.reason ${c.id}`).toBe('refused');
+      expect(shiftScheduleRes.summary, `hrShiftScheduleCheck summary ${c.id}`).toBeNull();
 
       const candScreenRes = await reader.hrCandidateScreenDraft({
         language: c.language,

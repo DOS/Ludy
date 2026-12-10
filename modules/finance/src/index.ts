@@ -379,6 +379,7 @@ export * from './domain/opening-balance.ts';
 export * from './domain/stock-opening.ts';
 export * from './domain/cash-voucher.ts';
 export * from './domain/foreign-currency.ts';
+export * from './domain/fx-rate-hub.ts';
 export * from './domain/bank-statement.ts';
 export * from './domain/bank-match.ts';
 export * from './domain/tax-risk-audit.ts';
@@ -595,6 +596,9 @@ export {
   type PaymentReminderMail,
 } from './payment-reminder-mail.ts';
 export * from './domain/payment-reminder.ts';
+export * from './domain/vietqr-collection.ts';
+export { extractReceiptTransferTags, matchDescriptionToOpenInvoice } from './named-receipts.ts';
 export * from './reminder-memo.ts';
 export { reminderQr } from './payment-reminders.ts';
+export * from './ly-ops-tools.ts';
 export { financeManifest } from './manifest.ts';

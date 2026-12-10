@@ -9,6 +9,7 @@ import { AGENDA_SCOPE, agendaLine, type AgendaNext } from './agenda.ts';
 import { connectUrl, deviceName, newPkce, parseConnectResult, resolveSignInScopes, sanitizeOrgName } from './auth.ts';
 import { createClient, LudyError } from './api.ts';
 import { CONSENT_METHODS, consentBlocker } from './consent.ts';
+import { clearLastConsentMethod, isConsentMethod, loadLastConsentMethod, quickMeetingTitle, saveLastConsentMethod, suggestMeetingTitle } from './meeting-prefill.ts';
 import { LOST_KEY, pendingScopeKey, readLost, readPendingScope, RECORDING_KEY, tabAddress, type LostState, type RecordingScope, type RecordingState, type StartReply, type StopReply } from './messages.ts';
 import { captureActiveTab, CLIP_BODY_MAX, CLIP_TITLE_MAX, NOTES_SCOPE, parseTagsInput, WEB_CLIPPER_PERMISSIONS } from './page-capture.ts';
 import { formatClock, createIndexedDbChunkStore, noticeToCopy, otherNoticeLanguage, RECORDING_NOTICE, type RecordingMeta, type RecordingNoticeLanguage } from '@ludy/meeting-recorder';
@@ -35,6 +36,9 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = {}, ...
 
 let notice = '';
 let draft = { title: '', consentMethod: '', consentAgreed: false, keepVideo: false, liveNotes: false };
+let titleAutoFilled = false;
+let consentMethodLoaded = false;
+const popupLang = (): 'vi' | 'en' => (T === ENGLISH ? 'en' : 'vi');
 let ticker: ReturnType<typeof setInterval> | undefined;
 let stopping = false;
 let activePanelTab: 'meetings' | 'notes' = 'meetings';
@@ -388,6 +392,8 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
         if (next.activeOrg !== current.activeOrg) {
           notice = '';
           resetDiscardState();
+          titleAutoFilled = false;
+          consentMethodLoaded = false;
         }
         captureDrafts.syncState(next);
         await saveState(area, next);
@@ -419,6 +425,12 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
               notice = '';
               const next = withoutAccount(current, account.orgId);
               captureDrafts.syncState(next);
+              titleAutoFilled = false;
+              consentMethodLoaded = false;
+              if (!activeAccount(next)) {
+                draft.consentMethod = '';
+                await clearLastConsentMethod(area).catch(() => undefined);
+              }
               await saveState(area, next);
               await render();
             })(),
@@ -934,11 +946,30 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
   }
   out.push(...(await agendaView(state, me, token)));
 
+  if (!consentMethodLoaded) {
+    if (draft.consentMethod === '') {
+      const remembered = await loadLastConsentMethod(area, strictOrg);
+      if (draft.consentMethod === '' && remembered !== '') draft.consentMethod = remembered;
+    }
+    consentMethodLoaded = true;
+  }
+  if (strictOrg && draft.consentMethod === 'told_at_start') {
+    draft.consentMethod = '';
+  }
+  if (!titleAutoFilled) {
+    if (draft.title === '') {
+      const tabs = (await chrome.tabs?.query?.({ active: true, currentWindow: true }).catch(() => [])) ?? [];
+      const suggested = suggestMeetingTitle(tabs[0], new Date(), popupLang());
+      if (draft.title === '' && suggested) draft.title = suggested;
+    }
+    titleAutoFilled = true;
+  }
+
   const initialBlocker = consentBlocker(draft);
   const startHint = h(
     'p',
     {
-      class: 'note',
+      class: 'start-hint',
       id: 'start-hint',
       role: 'status',
       'aria-live': 'polite',
@@ -973,6 +1004,22 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
     draft.title = title.value;
     syncStartDisabled();
   });
+  const quickTitleBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn-ghost btn-xs',
+      id: 'quick-title',
+      onclick: () => {
+        draft.title = quickMeetingTitle(new Date(), popupLang());
+        titleAutoFilled = true;
+        title.value = draft.title;
+        syncStartDisabled();
+        title.focus();
+      },
+    },
+    T.quickTitle,
+  );
   const method = h('select', { id: 'method' },
     h('option', { value: '' }, T.consentChoose),
     ...CONSENT_METHODS.filter((m) => !(strictOrg && m === 'told_at_start')).map((m) => h('option', { value: m, selected: draft.consentMethod === m }, T.consentMethods[m])));
@@ -1014,7 +1061,7 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
     h(
       'div',
       { class: 'card' },
-      h('div', {}, h('label', { class: 'block', for: 'title' }, T.meetingTitle), title),
+      h('div', {}, h('div', { class: 'field-header' }, h('label', { class: 'block', for: 'title' }, T.meetingTitle), quickTitleBtn), title),
       h(
         'div',
         { class: 'consent' },
@@ -1032,8 +1079,8 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
         h('div', { class: 'check-row' }, liveNotes, h('label', { for: 'live' }, T.liveNotes)),
         h('p', { class: 'note' }, T.liveNotesHint),
       ),
-      startBtn,
       startHint,
+      startBtn,
       h('button', { class: 'btn-outline btn-block btn-sm', onclick: () => void turnOff() }, T.meetingsOff),
     ),
   );
@@ -1081,6 +1128,7 @@ async function agendaView(state: State, me: Me, token: string): Promise<Node[]> 
 // Puts the event's title in the recording form and nothing else: no consent is ticked, nothing starts.
 async function fillTitle(title: string): Promise<void> {
   draft.title = title.slice(0, 200);
+  titleAutoFilled = true;
   // A new meeting is a new notice: the member confirms it again, whatever they ticked for an earlier one.
   draft.consentAgreed = false;
   agendaNote = T.agendaFilled;
@@ -1145,6 +1193,10 @@ async function turnOff(): Promise<void> {
   const remove = permissionsToRemove('meetings', current.enabled);
   if (remove.length > 0) await chrome.permissions.remove({ permissions: remove }).catch(() => false);
   await activeTab.onPermissionsRemoved(remove, chrome.permissions);
+  titleAutoFilled = false;
+  consentMethodLoaded = false;
+  draft.consentMethod = '';
+  await clearLastConsentMethod(area).catch(() => undefined);
   await saveState(area, withFeature(await loadState(area), 'meetings', false));
   await render();
 }
@@ -1166,8 +1218,12 @@ async function startRecording(): Promise<void> {
     const joinUrl = tabAddress(tab.url);
     const reply = (await chrome.runtime.sendMessage({ type: 'start', ...draft, streamId, ...(joinUrl ? { joinUrl } : {}) })) as StartReply;
     if (reply.ok) {
+      const usedMethod = draft.consentMethod;
       draft = { title: '', consentMethod: '', consentAgreed: false, keepVideo: false, liveNotes: false };
+      titleAutoFilled = false;
+      consentMethodLoaded = false;
       agendaNote = '';
+      if (isConsentMethod(usedMethod)) await saveLastConsentMethod(area, usedMethod).catch(() => undefined);
     } else {
       notice = T.blockers[reply.reason];
       // Another capture of this call exists: which kind of client and since when, in words (ADR-0055 slice 1, #4123).
@@ -1180,7 +1236,10 @@ async function startRecording(): Promise<void> {
       }
       if (reply.reason === 'consentPolicy') {
         strictOrg = true;
-        if (draft.consentMethod === 'told_at_start') draft.consentMethod = '';
+        if (draft.consentMethod === 'told_at_start') {
+          draft.consentMethod = '';
+          await clearLastConsentMethod(area).catch(() => undefined);
+        }
       }
     }
   } catch {

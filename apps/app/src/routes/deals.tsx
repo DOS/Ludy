@@ -5,15 +5,18 @@
 // the list on a phone. Amounts are decimal strings and are shown as the reader's language groups them.
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { DEAL_LOST_REASON_MAX, type Deal, type DealCursor, type FilterAst, type PipelineStage, type SavedViewSort } from '@ludy/kernel-contract';
+import { Decimal } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect } from '@ludy/ui/components/native-select';
+import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { CompanyAvatar } from '../components/company-avatar.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { DealBoard, DealsEmpty } from '../components/deal-board.tsx';
 import { DealFilterBar } from '../components/deal-filter-bar.tsx';
@@ -21,7 +24,7 @@ import { DealPartyDuplicate, refreshDeals, type Member } from '../components/dea
 import { DealSheet, type DealSheetTarget } from '../components/deal-sheet.tsx';
 import { DealNextSteps, useNextStepCount } from '../components/deal-next-steps.tsx';
 import { SALES_PROCESS_ID } from '../components/sales-process-card.tsx';
-import { DataTable, Empty, ErrorText, Field, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, Field, LoadError, MoneyText, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { ViewTabs, type ViewState } from '../components/view-tabs.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -81,7 +84,10 @@ function DealRow({ deal, stages, members, canEdit, canDelete, columns, onOpen }:
           {deal.lostReason && <p className="text-xs text-muted-foreground">{t('lostReason', { reason: deal.lostReason })}</p>}
         </TableCell>
         <TableCell className="text-sm">
-          {deal.partyName}
+          <span className="inline-flex items-center gap-2">
+            <CompanyAvatar name={deal.partyName} size="xs" />
+            <span>{deal.partyName}</span>
+          </span>
           <DealPartyDuplicate deal={deal} canEdit={canEdit} />
         </TableCell>
         <TableCell className="text-sm">
@@ -97,7 +103,9 @@ function DealRow({ deal, stages, members, canEdit, canDelete, columns, onOpen }:
             <Badge variant="outline">{stages.find((s) => s.id === deal.stageId)?.name ?? ''}</Badge>
           )}
         </TableCell>
-        <TableCell className="text-right text-sm tabular-nums">{formatMoney(deal.amount, locale, deal.currency)}</TableCell>
+        <TableCell className="text-right text-sm">
+          <MoneyText>{formatMoney(deal.amount, locale, deal.currency)}</MoneyText>
+        </TableCell>
         <TableCell data-label={t('columns.expectedClose')} className={`text-sm tabular-nums ${overdue ? 'text-destructive' : ''}`}>
           {deal.expectedClose ? formatDate(deal.expectedClose, locale) : ''}
           {/* The word, not only the colour (#3649). */}
@@ -174,6 +182,7 @@ const wideScreen = (): boolean => {
 
 export function DealsPage() {
   const t = useTranslations('deals');
+  const { locale } = useLocaleSetting();
   const org = useQuery(orpc.org.get.queryOptions());
   const role = org.data?.role;
   const canEdit = role === 'owner' || role === 'admin' || role === 'member';
@@ -297,6 +306,72 @@ export function DealsPage() {
   // An org with no deal sees one action, the empty state's: the header's "Thêm cơ hội" waits until there is a deal (#3647). The board's answer is the one DealBoard reads.
   const plainBoard = useQuery({ ...orpc.crm.deals.board.queryOptions({ input: {} }), enabled: view === 'board' });
   const noDeals = view === 'board' ? !filtered && !plainBoard.error && isEmptyBoard(plainBoard.data) : view === 'list' && !filtered && !deals.isPending && !stages.isPending && !deals.error && !stages.error && rows.length === 0;
+  // Snapshot unfiltered list rows for list-view KPIs so mobile/list view does not fire an extra crm.deals.board query.
+  const [unfilteredRows, setUnfilteredRows] = useState<Deal[] | null>(null);
+  useEffect(() => {
+    if (!filtered && applied.all.length === 0 && !deals.isPlaceholderData && deals.data) {
+      setUnfilteredRows(deals.data.pages.flatMap((p) => p.items));
+    }
+  }, [filtered, applied.all.length, deals.data, deals.isPlaceholderData]);
+  const kpi = useMemo(() => {
+    let openCount = 0;
+    let openTotal = new Decimal(0);
+    let overdueCount = 0;
+    let wonCount = 0;
+    let wonTotal = new Decimal(0);
+    let lostCount = 0;
+    let lostTotal = new Decimal(0);
+    if (plainBoard.data) {
+      for (const col of plainBoard.data.columns) {
+        if (col.stage.kind === 'open') {
+          openCount += col.count;
+          openTotal = openTotal.plus(col.total);
+          for (const card of col.cards) {
+            if (isDealOverdue(card)) overdueCount += 1;
+          }
+        } else if (col.stage.kind === 'won') {
+          wonCount += col.count;
+          wonTotal = wonTotal.plus(col.total);
+        } else if (col.stage.kind === 'lost') {
+          lostCount += col.count;
+          lostTotal = lostTotal.plus(col.total);
+        }
+      }
+    } else {
+      const source = unfilteredRows ?? rows;
+      for (const deal of source) {
+        if (deal.stageKind === 'open') {
+          openCount += 1;
+          openTotal = openTotal.plus(deal.amount);
+          if (isDealOverdue(deal)) overdueCount += 1;
+        } else if (deal.stageKind === 'won') {
+          wonCount += 1;
+          wonTotal = wonTotal.plus(deal.amount);
+        } else if (deal.stageKind === 'lost') {
+          lostCount += 1;
+          lostTotal = lostTotal.plus(deal.amount);
+        }
+      }
+    }
+    return {
+      ready: Boolean(plainBoard.data || unfilteredRows || rows.length > 0),
+      openCount,
+      openTotal: openTotal.toFixed(),
+      overdueCount,
+      wonCount,
+      wonTotal: wonTotal.toFixed(),
+      lostCount,
+      lostTotal: lostTotal.toFixed(),
+    };
+  }, [plainBoard.data, unfilteredRows, rows]);
+  const toggleStatusKpi = (status: 'open' | 'won' | 'lost') => {
+    setBar((prev) => ({ ...EMPTY_DEAL_FILTER, status: prev.status === status && prev.close === '' ? '' : status }));
+    setViewClear((n) => n + 1);
+  };
+  const toggleOverdueKpi = () => {
+    setBar((prev) => ({ ...EMPTY_DEAL_FILTER, close: prev.close === 'overdue' ? '' : 'overdue' }));
+    setViewClear((n) => n + 1);
+  };
   const head = [t('columns.title'), t('columns.party'), t('columns.stage'), t('columns.amount'), t('columns.expectedClose'), t('columns.owner'), ...(canEdit ? [''] : [])];
   const stageList = stages.data ?? [];
 
@@ -331,6 +406,45 @@ export function DealsPage() {
         <DealNextSteps canEdit={canEdit} canManage={canManage} slug={slug} />
       ) : (
         <>
+      {!noDeals && kpi.ready && (
+        <StatStrip columns={4} className="mb-4" data-testid="deals-stat-strip">
+          <StatCard
+            density="compact"
+            data-testid="deals-stat-open"
+            label={t('stats.openPipeline')}
+            value={<MoneyText>{formatMoney(kpi.openTotal, locale, 'VND')}</MoneyText>}
+            hint={t('stats.dealCount', { count: kpi.openCount })}
+            active={bar.status === 'open' && bar.close === ''}
+            onClick={() => toggleStatusKpi('open')}
+          />
+          <StatCard
+            density="compact"
+            data-testid="deals-stat-overdue"
+            label={t('stats.overdue')}
+            value={kpi.overdueCount}
+            active={bar.close === 'overdue'}
+            onClick={toggleOverdueKpi}
+          />
+          <StatCard
+            density="compact"
+            data-testid="deals-stat-won"
+            label={t('stats.wonRecent')}
+            value={<MoneyText>{formatMoney(kpi.wonTotal, locale, 'VND')}</MoneyText>}
+            hint={t('stats.dealCount', { count: kpi.wonCount })}
+            active={bar.status === 'won' && bar.close === ''}
+            onClick={() => toggleStatusKpi('won')}
+          />
+          <StatCard
+            density="compact"
+            data-testid="deals-stat-lost"
+            label={t('stats.lostRecent')}
+            value={kpi.lostCount}
+            hint={formatMoney(kpi.lostTotal, locale, 'VND')}
+            active={bar.status === 'lost' && bar.close === ''}
+            onClick={() => toggleStatusKpi('lost')}
+          />
+        </StatStrip>
+      )}
       {!noDeals && (
         <DealFilterBar
           bar={bar}

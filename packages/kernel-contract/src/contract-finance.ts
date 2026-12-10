@@ -333,6 +333,7 @@ import {
   zYearEndNote,
 } from './finance-year-end.ts';
 import { zFxRevaluation, zFxRevaluationInput } from './finance-fx-revaluation.ts';
+import { zFxRatesHubReferenceInput, zFxRatesHubReferenceResult } from './finance-fx-rates.ts';
 import {
   zExpenseVarianceExplanation,
   zFinanceExpenseVariance,
@@ -1138,6 +1139,10 @@ export const financeContractParts = {
   // currency, with the difference and where it goes under the entity's regime. Nothing is posted or stored; the rates, the bank and the typed rows travel with the ask.
   financeFxRevaluation: {
     get: oc.input(zFxRevaluationInput).output(zFxRevaluation),
+  },
+  // Multi-bank & SBV FX rate lookup hub (#7912), read only and run outside any PostgreSQL transaction.
+  financeFxRates: {
+    reference: oc.input(zFxRatesHubReferenceInput).output(zFxRatesHubReferenceResult),
   },
   financeYearEnd: {
     get: oc.input(zFinanceYearEndInput).output(zYearEnd),

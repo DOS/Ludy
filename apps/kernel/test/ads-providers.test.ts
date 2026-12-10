@@ -4,9 +4,10 @@
 // and the adapters' own. This is the one place that depends on both, and keeps them equal (ADR-0043, #2294, W0b).
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config.ts';
-import { adPlatformsOf, channelConnectors, metaWriteAppShared } from '../src/kernel.ts';
-import { AD_PLATFORM_PROVIDERS, META_FORBIDDEN_SCOPES, META_WRITE_PROVIDER, META_WRITE_SCOPES, SANDBOX_WRITE_PROVIDER, SANDBOX_WRITE_SCOPES } from '@ludy/ad-platform';
+import { adPlatformsOf, channelConnectors, channelRefreshers, metaWriteAppShared } from '../src/kernel.ts';
+import { AD_PLATFORM_PROVIDERS, META_FORBIDDEN_SCOPES, META_WRITE_PROVIDER, META_WRITE_SCOPES, SANDBOX_WRITE_PROVIDER, SANDBOX_WRITE_SCOPES, TIKTOK_ADS_SCOPES, X_ADS_SCOPES } from '@ludy/ad-platform';
 import { ADS_SPEND_SCOPES, AD_PROVIDERS, AD_READ_PROVIDERS, AD_WRITE_PROVIDERS, READ_PROVIDER_OF_WRITE, isAdProviderId, isAdWriteProviderId } from '@ludy/kernel-contract';
+import { extraScopesForAdAccount } from '@ludy/mod-ads';
 
 describe('the read and write providers of ads', () => {
   it('keep the contract read list equal to the ad-platform registry and exclude Social _ads providers (#2249)', () => {
@@ -108,6 +109,162 @@ describe('Google Ads configuration and wiring (#2220)', () => {
     expect(Object.keys(adPlatformsOf(configured))).toContain('google_ads');
     expect(adPlatformsOf(configured).google_ads?.capabilities.resultKinds).toEqual(['conversion']);
     expect(Object.keys(channelConnectors(configured))).toContain('google_ads');
+  });
+});
+
+describe('LinkedIn Ads configuration and wiring (#7926)', () => {
+  const baseEnv = {
+    DATABASE_URL: 'postgres://u:p@localhost:5432/ludy',
+    PUBLIC_URL: 'http://localhost:8787',
+    AUTH_ISSUER: 'http://localhost:9999/auth/v1',
+    AUTH_JWT_SECRET: 'a'.repeat(32),
+    AUTH_UPSTREAM_URL: 'http://localhost:9999',
+  };
+  const validClientId = 'li_client_123456';
+
+  it('requires both CHANNEL_LINKEDIN_ADS_CLIENT_ID and CHANNEL_LINKEDIN_ADS_CLIENT_SECRET or neither, and checks client id format', () => {
+    expect(() => loadConfig({ ...baseEnv, CHANNEL_LINKEDIN_ADS_CLIENT_ID: validClientId })).toThrow(
+      'set both CHANNEL_LINKEDIN_ADS_CLIENT_ID and CHANNEL_LINKEDIN_ADS_CLIENT_SECRET, or neither',
+    );
+    expect(() => loadConfig({ ...baseEnv, CHANNEL_LINKEDIN_ADS_CLIENT_SECRET: 'secret-1' })).toThrow(
+      'set both CHANNEL_LINKEDIN_ADS_CLIENT_ID and CHANNEL_LINKEDIN_ADS_CLIENT_SECRET, or neither',
+    );
+    expect(() =>
+      loadConfig({
+        ...baseEnv,
+        CHANNEL_LINKEDIN_ADS_CLIENT_ID: 'bad',
+        CHANNEL_LINKEDIN_ADS_CLIENT_SECRET: 'secret-1',
+      }),
+    ).toThrow('CHANNEL_LINKEDIN_ADS_CLIENT_ID is the client id of the LinkedIn Ads app');
+  });
+
+  it('registers linkedin_ads in adPlatformsOf and channelConnectors only when both LinkedIn Ads OAuth credentials are set', () => {
+    const unconfigured = loadConfig(baseEnv);
+    expect(Object.keys(adPlatformsOf(unconfigured))).not.toContain('linkedin_ads');
+    expect(Object.keys(channelConnectors(unconfigured))).not.toContain('linkedin_ads');
+
+    const configured = loadConfig({
+      ...baseEnv,
+      CHANNEL_LINKEDIN_ADS_CLIENT_ID: validClientId,
+      CHANNEL_LINKEDIN_ADS_CLIENT_SECRET: 'secret-1',
+    });
+    expect(Object.keys(adPlatformsOf(configured))).toContain('linkedin_ads');
+    expect(adPlatformsOf(configured).linkedin_ads?.capabilities.resultKinds).toEqual(['leads', 'conversions', 'clicks']);
+    expect(Object.keys(channelConnectors(configured))).toContain('linkedin_ads');
+  });
+
+  it('treats r_ads and r_ads_reporting as standard read scopes for linkedin_ads and flags anything extra', () => {
+    expect(extraScopesForAdAccount('linkedin_ads', ['r_ads', 'r_ads_reporting'])).toEqual([]);
+    expect(extraScopesForAdAccount('linkedin_ads', ['r_ads', 'r_ads_reporting', 'rw_ads'])).toEqual(['rw_ads']);
+    expect(extraScopesForAdAccount('meta_ads', ['ads_read', 'public_profile', 'pages_manage_posts'])).toEqual(['pages_manage_posts']);
+    expect(extraScopesForAdAccount('google_ads', ['https://www.googleapis.com/auth/adwords'])).toEqual([]);
+  });
+});
+
+describe('TikTok Ads configuration and wiring (#7924)', () => {
+  const baseEnv = {
+    DATABASE_URL: 'postgres://u:p@localhost:5432/ludy',
+    PUBLIC_URL: 'http://localhost:8787',
+    AUTH_ISSUER: 'http://localhost:9999/auth/v1',
+    AUTH_JWT_SECRET: 'a'.repeat(32),
+    AUTH_UPSTREAM_URL: 'http://localhost:9999',
+  };
+  const validAppId = '7123456789012345678';
+
+  it('requires both CHANNEL_TIKTOK_ADS_APP_ID and CHANNEL_TIKTOK_ADS_APP_SECRET or neither, and checks app id format', () => {
+    expect(() => loadConfig({ ...baseEnv, CHANNEL_TIKTOK_ADS_APP_ID: validAppId })).toThrow(
+      'set both CHANNEL_TIKTOK_ADS_APP_ID and CHANNEL_TIKTOK_ADS_APP_SECRET, or neither',
+    );
+    expect(() => loadConfig({ ...baseEnv, CHANNEL_TIKTOK_ADS_APP_SECRET: 'secret-1' })).toThrow(
+      'set both CHANNEL_TIKTOK_ADS_APP_ID and CHANNEL_TIKTOK_ADS_APP_SECRET, or neither',
+    );
+    expect(() =>
+      loadConfig({
+        ...baseEnv,
+        CHANNEL_TIKTOK_ADS_APP_ID: 'bad id!',
+        CHANNEL_TIKTOK_ADS_APP_SECRET: 'secret-1',
+      }),
+    ).toThrow('CHANNEL_TIKTOK_ADS_APP_ID is the app id of the TikTok for Business app');
+  });
+
+  it('registers tiktok_ads in adPlatformsOf and channelConnectors only when both TikTok Ads credentials are set', () => {
+    const unconfigured = loadConfig(baseEnv);
+    expect(Object.keys(adPlatformsOf(unconfigured))).not.toContain('tiktok_ads');
+    expect(Object.keys(channelConnectors(unconfigured))).not.toContain('tiktok_ads');
+
+    const configured = loadConfig({
+      ...baseEnv,
+      CHANNEL_TIKTOK_ADS_APP_ID: validAppId,
+      CHANNEL_TIKTOK_ADS_APP_SECRET: 'secret-1',
+    });
+    expect(Object.keys(adPlatformsOf(configured))).toContain('tiktok_ads');
+    expect(adPlatformsOf(configured).tiktok_ads?.capabilities.resultKinds).toEqual(['conversion', 'complete_payment', 'lead', 'clicks']);
+    expect(Object.keys(channelConnectors(configured))).toContain('tiktok_ads');
+  });
+
+  it('requires https on a public deployment when CHANNEL_TIKTOK_ADS_APP_ID is set, and does not flag TikTok reporting as an extra scope', () => {
+    expect(() =>
+      loadConfig({
+        ...baseEnv,
+        PUBLIC_URL: 'http://app.example.com',
+        EXPORT_ENCRYPTION_KEY: 'a'.repeat(64),
+        ADS_SANDBOX: 'false',
+        EINVOICE_SANDBOX: 'false',
+        BANK_FEED_SANDBOX: 'false',
+        CHANNEL_TIKTOK_ADS_APP_ID: validAppId,
+        CHANNEL_TIKTOK_ADS_APP_SECRET: 'secret-1',
+      }),
+    ).toThrow('on a public deployment it must be https');
+
+    expect(extraScopesForAdAccount('tiktok_ads', [...TIKTOK_ADS_SCOPES])).toEqual([]);
+    expect(extraScopesForAdAccount('tiktok_ads', ['reporting', 'campaign.management'])).toEqual(['campaign.management']);
+    expect(extraScopesForAdAccount('meta_ads', ['reporting'])).toEqual(['reporting']);
+  });
+});
+
+describe('X Ads configuration and wiring (#7925)', () => {
+  const baseEnv = {
+    DATABASE_URL: 'postgres://u:p@localhost:5432/ludy',
+    PUBLIC_URL: 'http://localhost:8787',
+    AUTH_ISSUER: 'http://localhost:9999/auth/v1',
+    AUTH_JWT_SECRET: 'a'.repeat(32),
+    AUTH_UPSTREAM_URL: 'http://localhost:9999',
+  };
+  const validClientId = 'xads_client_0123456789';
+
+  it('requires both CHANNEL_X_ADS_CLIENT_ID and CHANNEL_X_ADS_CLIENT_SECRET or neither, and checks the X OAuth 2.0 client id format', () => {
+    expect(() => loadConfig({ ...baseEnv, CHANNEL_X_ADS_CLIENT_ID: validClientId })).toThrow(
+      'set both CHANNEL_X_ADS_CLIENT_ID and CHANNEL_X_ADS_CLIENT_SECRET, or neither',
+    );
+    expect(() => loadConfig({ ...baseEnv, CHANNEL_X_ADS_CLIENT_SECRET: 'secret-1' })).toThrow(
+      'set both CHANNEL_X_ADS_CLIENT_ID and CHANNEL_X_ADS_CLIENT_SECRET, or neither',
+    );
+    expect(() =>
+      loadConfig({
+        ...baseEnv,
+        CHANNEL_X_ADS_CLIENT_ID: 'short',
+        CHANNEL_X_ADS_CLIENT_SECRET: 'secret-1',
+      }),
+    ).toThrow('CHANNEL_X_ADS_CLIENT_ID is the OAuth 2.0 client id of an X developer app');
+  });
+
+  it('registers x_ads in adPlatformsOf, channelConnectors, and channelRefreshers only when both X Ads OAuth credentials are set', () => {
+    const unconfigured = loadConfig(baseEnv);
+    expect(Object.keys(adPlatformsOf(unconfigured))).not.toContain('x_ads');
+    expect(Object.keys(channelConnectors(unconfigured))).not.toContain('x_ads');
+    expect(Object.keys(channelRefreshers(unconfigured))).not.toContain('x_ads');
+
+    const configured = loadConfig({
+      ...baseEnv,
+      CHANNEL_X_ADS_CLIENT_ID: validClientId,
+      CHANNEL_X_ADS_CLIENT_SECRET: 'secret-1',
+    });
+    expect(Object.keys(adPlatformsOf(configured))).toContain('x_ads');
+    expect(adPlatformsOf(configured).x_ads?.capabilities.resultKinds).toEqual(['engagements', 'clicks', 'conversion_purchases', 'leads']);
+    expect(Object.keys(channelConnectors(configured))).toContain('x_ads');
+    expect(Object.keys(channelRefreshers(configured))).toContain('x_ads');
+    expect(extraScopesForAdAccount('x_ads', [...X_ADS_SCOPES])).toEqual([]);
+    expect(extraScopesForAdAccount('x_ads', [...X_ADS_SCOPES, 'tweet.write'])).toEqual(['tweet.write']);
   });
 });
 

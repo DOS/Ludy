@@ -465,9 +465,9 @@ export function NoteAttachments({
   return (
     <section className="space-y-3" aria-label={t('heading')} data-testid="note-attachments-section">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-xs font-medium text-muted-foreground">
+        <h2 className="text-xs font-medium text-muted-foreground">
           {t('heading')} {attachments.length > 0 ? `(${attachments.length})` : ''}
-        </h3>
+        </h2>
         {canUpload && (
           <>
             <input
@@ -475,6 +475,7 @@ export function NoteAttachments({
               ref={fileInputRef}
               type="file"
               multiple
+              aria-label={t('attachButton')}
               className="sr-only"
               data-testid="note-attachment-file-input"
               onChange={(e) => {

@@ -79,6 +79,9 @@ export const zReminderInvoiceView = z.object({
   foreignAmountDue: z.string().nullable(),
   // An invoice entered behind the opening balance (#6898): no e-invoice series, worded as "số dư đầu kỳ" in the reminder.
   opening: z.boolean().optional(),
+  // Deterministic transfer tag (`LDY <series>-<number>`) and 25-char bank-safe wire tag for VietQR collection (#7910).
+  transferTag: z.string().optional(),
+  wireTag: z.string().optional(),
 });
 // A bank account of the org with a number recorded (#2183) the reminder can ask to be paid into, with the holder's name.
 // `qr` (#6709) is the VietQR payload (EMVCo text) of a transfer of the total due to this account with the draft's memo, or null when none can be made: the account's bank is not recorded, the bank has no verified
@@ -197,3 +200,37 @@ export const zCustomerCollectionSet = z.object({
   pausedUntil: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   keepLongerPausedUntil: z.boolean().optional(),
 });
+
+// Dynamic VietQR payload and deterministic LDY transfer tag for an open sales invoice (#7910).
+export const zPaymentReminderVietQrInput = z.object({
+  documentId: zId,
+  legalEntityId: zId.optional(),
+  payToId: zId.optional(),
+});
+export type PaymentReminderVietQrInput = z.infer<typeof zPaymentReminderVietQrInput>;
+
+export const zPaymentReminderVietQrPayTo = z.object({
+  id: zId,
+  bank: z.string(),
+  number: z.string(),
+  holder: z.string(),
+  qrPayload: z.string().nullable().optional(),
+});
+export type PaymentReminderVietQrPayTo = z.infer<typeof zPaymentReminderVietQrPayTo>;
+
+export const zPaymentReminderVietQr = z.object({
+  documentId: zId,
+  partyId: zId,
+  series: z.string(),
+  number: z.string(),
+  currency: z.string(),
+  total: z.string(),
+  amountDue: z.string(),
+  dueDate: z.string().nullable().optional(),
+  daysOverdue: z.number().int().optional(),
+  transferTag: z.string().nullable().optional(),
+  wireTag: z.string().nullable().optional(),
+  qrPayload: z.string().nullable().optional(),
+  payTo: z.array(zPaymentReminderVietQrPayTo).optional(),
+});
+export type PaymentReminderVietQr = z.infer<typeof zPaymentReminderVietQr>;
