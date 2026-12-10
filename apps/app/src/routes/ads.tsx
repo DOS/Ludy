@@ -23,7 +23,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { AdsBooksStrip } from '../components/ads-books-strip.tsx';
-import { AdsConnectDialog, ConnectGoogle, ConnectLinkedIn, ConnectMeta, ConnectSandboxForm } from '../components/ads-connect-dialog.tsx';
+import { AdsConnectDialog, ConnectGoogle, ConnectLinkedIn, ConnectMeta, ConnectSandboxForm, ConnectTikTok } from '../components/ads-connect-dialog.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { AdsFlagSettingsCard } from '../components/ads-flag-settings.tsx';
 import { AdsRunStatus } from '../components/ads-run-status.tsx';
@@ -72,7 +72,7 @@ import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 
-export { ConnectGoogle, ConnectLinkedIn, ConnectMeta, ConnectSandboxForm };
+export { ConnectGoogle, ConnectLinkedIn, ConnectMeta, ConnectSandboxForm, ConnectTikTok };
 
 // The id of the result kind select, so the prompt in the totals can send the focus to it.
 const RESULT_KIND_FIELD = 'ads-result-kind';
@@ -104,6 +104,7 @@ export function AdsEmpty({
   sandbox,
   meta,
   google,
+  tiktok,
   linkedin,
   entities,
   onConnected,
@@ -112,13 +113,14 @@ export function AdsEmpty({
   sandbox: boolean;
   meta?: { slug: string } | undefined;
   google?: { slug: string } | undefined;
+  tiktok?: { slug: string } | undefined;
   linkedin?: { slug: string } | undefined;
   entities: readonly LegalEntity[];
   onConnected: (adAccountId: string) => void;
 }) {
   const t = useTranslations('ads');
   const [dialogOpen, setDialogOpen] = useState(false);
-  const hasPlatform = sandbox || Boolean(meta) || Boolean(google) || Boolean(linkedin);
+  const hasPlatform = sandbox || Boolean(meta) || Boolean(google) || Boolean(tiktok) || Boolean(linkedin);
   return (
     <div className="space-y-6">
       <Empty
@@ -148,6 +150,7 @@ export function AdsEmpty({
           sandbox={sandbox}
           meta={meta}
           google={google}
+          tiktok={tiktok}
           linkedin={linkedin}
           entities={entities}
           onConnected={onConnected}
@@ -751,6 +754,7 @@ function AccountPanel({
   reconnect,
   googleReconnect,
   linkedinReconnect,
+  tiktokReconnect,
   onRequested,
   section = 'figures',
   onOpenSettings,
@@ -768,6 +772,8 @@ function AccountPanel({
   googleReconnect?: { slug: string } | undefined;
   // Where a paused LinkedIn Ads account is connected again (#7926).
   linkedinReconnect?: { slug: string } | undefined;
+  // Where a paused TikTok Ads account is connected again (#7924).
+  tiktokReconnect?: { slug: string } | undefined;
   onRequested: () => void;
   // The figures (the working screen) or the account's own settings (the Ads settings, #3640); and how an owner gets from the first to the second.
   section?: 'figures' | 'settings';
@@ -807,6 +813,11 @@ function AccountPanel({
       {linkedinReconnect && canManage && account.provider === 'linkedin_ads' && (account.connectionStatus !== 'active' || endsSoon) && account.pausedReason !== 'platform_deletion' && (
         <Card className="block p-4">
           <ConnectLinkedIn slug={linkedinReconnect.slug} another reconnect />
+        </Card>
+      )}
+      {tiktokReconnect && canManage && account.provider === 'tiktok_ads' && account.connectionStatus !== 'active' && account.pausedReason !== 'platform_deletion' && (
+        <Card className="block p-4">
+          <ConnectTikTok slug={tiktokReconnect.slug} another reconnect />
         </Card>
       )}
       {(account.connectionStatus !== 'active' || endsSoon) && !canManage && account.pausedReason !== 'platform_deletion' && (
@@ -868,6 +879,7 @@ export function AdsPage() {
   const metaOffered = readOAuth.includes('meta_ads');
   const googleOffered = readOAuth.includes('google_ads');
   const linkedinOffered = readOAuth.includes('linkedin_ads');
+  const tiktokOffered = readOAuth.includes('tiktok_ads');
   const writeOffer = adWriteOffer(config);
   useModulesVersion(); // the apps of the org can change while this screen is open
   const financeOn = installedModules().includes('finance');
@@ -903,7 +915,7 @@ export function AdsPage() {
     setAdding(false);
     go({ account: adAccountId, ...(search.range ? { range: search.range } : {}) });
   };
-  const connectAnother = inSettings && (sandbox || metaOffered || googleOffered || linkedinOffered) && list.length > 0;
+  const connectAnother = inSettings && (sandbox || metaOffered || googleOffered || tiktokOffered || linkedinOffered) && list.length > 0;
   return (
     <PageCanvas>
       <PageHeader
@@ -941,7 +953,7 @@ export function AdsPage() {
         <div className="space-y-8">
           {/* A permission still being removed at the platform stays on screen when the last ad account is gone (disconnect, then erase). */}
           {canManage && <AdsRevokeNotice />}
-          <AdsEmpty canManage={canManage} sandbox={sandbox} meta={metaOffered ? { slug } : undefined} google={googleOffered ? { slug } : undefined} linkedin={linkedinOffered ? { slug } : undefined} entities={entities.data ?? []} onConnected={connected} />
+          <AdsEmpty canManage={canManage} sandbox={sandbox} meta={metaOffered ? { slug } : undefined} google={googleOffered ? { slug } : undefined} tiktok={tiktokOffered ? { slug } : undefined} linkedin={linkedinOffered ? { slug } : undefined} entities={entities.data ?? []} onConnected={connected} />
         </div>
       ) : inSettings ? (
         <div className="space-y-6">
@@ -951,6 +963,7 @@ export function AdsPage() {
             sandbox={sandbox}
             meta={metaOffered ? { slug } : undefined}
             google={googleOffered ? { slug } : undefined}
+            tiktok={tiktokOffered ? { slug } : undefined}
             linkedin={linkedinOffered ? { slug } : undefined}
             entities={entities.data ?? []}
             onConnected={connected}
@@ -995,6 +1008,7 @@ export function AdsPage() {
                 reconnect={metaOffered ? { slug } : undefined}
                 googleReconnect={googleOffered ? { slug } : undefined}
                 linkedinReconnect={linkedinOffered ? { slug } : undefined}
+                tiktokReconnect={tiktokOffered ? { slug } : undefined}
                 onRequested={() => setWatchUntil(Date.now() + REFRESH_WATCH_MS)}
                 section="settings"
                 onOpenSettings={openSettings}
@@ -1039,6 +1053,7 @@ export function AdsPage() {
             reconnect={metaOffered ? { slug } : undefined}
             googleReconnect={googleOffered ? { slug } : undefined}
             linkedinReconnect={linkedinOffered ? { slug } : undefined}
+            tiktokReconnect={tiktokOffered ? { slug } : undefined}
             onRequested={() => setWatchUntil(Date.now() + REFRESH_WATCH_MS)}
             section="figures"
             onOpenSettings={openSettings}

@@ -55,7 +55,7 @@ vi.mock('../src/lib/api.ts', async () => {
 const { AdsBankLines } = await import('../src/components/ads-bank-lines.tsx');
 const { AdsBooksStrip } = await import('../src/components/ads-books-strip.tsx');
 const { AdsCommittedStrip } = await import('../src/components/ads-committed.tsx');
-const { AccountHeader, AdsEmpty, AdsSettingsCard, Breakdowns, ConnectGoogle, ConnectLinkedIn, ConnectMeta, ConnectSandboxForm, Totals } = await import('../src/routes/ads.tsx');
+const { AccountHeader, AdsEmpty, AdsSettingsCard, Breakdowns, ConnectGoogle, ConnectLinkedIn, ConnectMeta, ConnectSandboxForm, ConnectTikTok, Totals } = await import('../src/routes/ads.tsx');
 const { AdsWeeklyNoteCard } = await import('../src/components/ads-weekly-note.tsx');
 const { AdsWriteCard, CapForm, capAmountOf, isCapAmount } = await import('../src/components/ads-write.tsx');
 const { AdsProposalCard } = await import('../src/components/ads-proposal-card.tsx');
@@ -1762,6 +1762,26 @@ describe('Google Ads connection, short refresh-token warning, and 7-day comparis
 
     const reconnect = render(<ConnectGoogle slug="acme" another reconnect />, 'vi');
     expect(reconnect).toContain(viMessages.ads.connectGoogle.reconnect);
+  });
+
+  it('offers TikTok Ads on the empty screen when configured, renders ConnectTikTok and reconnect labels, and keeps VI/EN keys in parity (#7924)', () => {
+    const withTikTok = render(<AdsEmpty canManage sandbox={false} tiktok={{ slug: 'acme' }} entities={one} onConnected={() => undefined} />);
+    expect(withTikTok).toContain(en.ads.connectDialog.openButton);
+    expect(withTikTok).not.toContain(en.ads.noPlatform);
+
+    const tiktokCard = render(<ConnectTikTok slug="acme" />);
+    expect(tiktokCard).toContain(en.ads.connectTikTok.title);
+    expect(tiktokCard).toContain(en.ads.connectTikTok.action);
+
+    const reconnect = render(<ConnectTikTok slug="acme" another reconnect />, 'vi');
+    expect(reconnect).toContain(viMessages.ads.connectTikTok.reconnect);
+
+    const active = render(<AccountHeader account={account({ provider: 'tiktok_ads' })} canRefresh onRequested={() => undefined} />);
+    expect(active).toContain('TikTok Ads');
+    expect(active).toContain(filled(en.ads.readOnly));
+
+    expect(Object.keys(viMessages.ads.connectTikTok).sort()).toEqual(Object.keys(en.ads.connectTikTok).sort());
+    expect(Object.keys(viMessages.ads.connectDialog.platforms).sort()).toEqual(Object.keys(en.ads.connectDialog.platforms).sort());
   });
 
   it('states Google’s read-only usage on the account header and warns when a Testing consent screen refresh token has an expiry date', () => {

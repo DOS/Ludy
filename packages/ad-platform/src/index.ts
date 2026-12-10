@@ -11,10 +11,12 @@ import { createHash, randomBytes } from 'node:crypto';
 import { GoogleAdsPlatform } from './google.ts';
 import { LinkedInAdsPlatform } from './linkedin-ads.ts';
 import { MetaAdsPlatform } from './meta.ts';
+import { TikTokAdsPlatform } from './tiktok.ts';
 
 export * from './meta.ts';
 export * from './google.ts';
 export * from './linkedin-ads.ts';
+export * from './tiktok.ts';
 // Running ads (ADR-0043, W0b): the write connection's login and the writer. Their provider ids (`metawrite_ads`,
 // `sandboxwrite_ads`) are not ad platforms of the readers' registry below: AD_PLATFORM_PROVIDERS, isAdPlatformProvider and
 // adPlatforms() never see them.
@@ -33,8 +35,8 @@ export * from './launch-writers.ts';
 export * from './writer.ts';
 
 // The provider ids a channel connection of an ad account names. `sandbox_ads` is the offline sandbox, `meta_ads` is Meta
-// (plan slice A2); `google_ads` and `linkedin_ads` join alongside it.
-export const AD_PLATFORM_PROVIDERS = ['sandbox_ads', 'meta_ads', 'google_ads', 'linkedin_ads'] as const;
+// (plan slice A2); `google_ads`, `linkedin_ads` and `tiktok_ads` join alongside it.
+export const AD_PLATFORM_PROVIDERS = ['sandbox_ads', 'meta_ads', 'google_ads', 'linkedin_ads', 'tiktok_ads'] as const;
 export type AdPlatformId = (typeof AD_PLATFORM_PROVIDERS)[number];
 
 export function isAdPlatformProvider(value: string): value is AdPlatformId {
@@ -134,12 +136,17 @@ export function adPlatforms(options: {
   meta?: { appSecret: string; graphVersion?: string };
   google?: { clientId: string; clientSecret: string };
   linkedin?: { clientId: string; clientSecret: string; version?: string };
+  tiktok?: boolean | { appId?: string; appSecret?: string; version?: string };
 }): Readonly<Record<string, AdPlatform>> {
   const out: Record<string, AdPlatform> = {};
   if (options.sandbox) out.sandbox_ads = sandboxAdPlatform(options.now);
   if (options.meta) out.meta_ads = new MetaAdsPlatform({ ...options.meta, ...(options.now ? { now: options.now } : {}) });
   if (options.google) out.google_ads = new GoogleAdsPlatform({ ...options.google, ...(options.now ? { now: options.now } : {}) });
   if (options.linkedin) out.linkedin_ads = new LinkedInAdsPlatform({ ...options.linkedin, ...(options.now ? { now: options.now } : {}) });
+  if (options.tiktok) {
+    const version = typeof options.tiktok === 'object' ? options.tiktok.version : undefined;
+    out.tiktok_ads = new TikTokAdsPlatform({ ...(version ? { version } : {}), ...(options.now ? { now: options.now } : {}) });
+  }
   return out;
 }
 
