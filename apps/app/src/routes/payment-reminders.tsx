@@ -943,7 +943,7 @@ export function PaymentRemindersPage() {
           {list.data?.more && <p className="mt-3 text-xs text-subtle-foreground">{t('more')}</p>}
           <div className="mt-3 flex items-center gap-1.5 text-xs text-subtle-foreground">
             <p>{t('termsNote', { days: String(list.data?.termsDays ?? 30) })}</p>
-            <InfoPopover label={t('title')} side="top" align="start">
+            <InfoPopover label={`${t('title')} (${list.data?.termsDays ?? 30})`} side="top" align="start">
               {t('termsNoteInfo', { days: String(list.data?.termsDays ?? 30) })}
             </InfoPopover>
           </div>

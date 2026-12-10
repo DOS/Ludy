@@ -8,6 +8,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useLocale, useTranslations } from 'use-intl';
 import { TAX_OBLIGATIONS, type CashForecast, type TaxObligation } from '@ludy/kernel-contract';
 import { Card } from '@ludy/ui/components/card';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { CashForecastItems } from './cash-forecast-items.tsx';
 import { CashForecastLine } from './cash-forecast-line.tsx';
@@ -56,9 +57,14 @@ export function CashForecastView({
   const showTaxSection = data.taxEstimates.length > 0 || !includeTaxEstimates;
   return (
     <section aria-labelledby="cash-forecast-title" className="mt-8" data-testid="cash-forecast">
-      <h2 id="cash-forecast-title" className="text-sm font-semibold">
-        {t('title')}
-      </h2>
+      <div className="flex items-center gap-1.5">
+        <h2 id="cash-forecast-title" className="text-sm font-semibold">
+          {t('title')}
+        </h2>
+        <InfoPopover label={t('title')} side="bottom" align="start">
+          {t('subtitleInfo')}
+        </InfoPopover>
+      </div>
       <p className="mt-1 text-xs text-subtle-foreground">{t('subtitle')}</p>
       <Card className="mt-3 p-4">
         <p className="text-sm text-muted-foreground">{t('opening', { date: f.date(data.asOf), amount: f.money(data.openingCash) })}</p>

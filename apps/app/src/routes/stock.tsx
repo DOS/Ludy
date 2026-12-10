@@ -372,7 +372,7 @@ function CloseMonthCard({ month, legalEntityId, slug }: { month: string; legalEn
     <Alert className="mb-4" data-testid="stock-close-1381">
       <AlertDescription className="flex items-center gap-1.5">
         <span>{t('close1381Warning', { amount: f.money(check.data.balance1381, 'VND') })}</span>
-        <InfoPopover label={t('closeSubmit')} side="top" align="start">
+        <InfoPopover label={`${t('closeSubmit')} (1381)`} side="top" align="start">
           {t('close1381WarningInfo', { amount: f.money(check.data.balance1381, 'VND') })}
         </InfoPopover>
       </AlertDescription>

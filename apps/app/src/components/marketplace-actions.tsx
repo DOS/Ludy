@@ -272,8 +272,20 @@ export function PayoutRow({
       {p.proposalId === null && p.adjustable.length > 0 && (
         <TableRow data-testid="marketplace-payout-adjustments">
           <TableCell colSpan={5} className="py-3">
-            <p className="mb-2 text-sm text-subtle-foreground">{t('adjustHint')}</p>
-            {p.adjustable.some((a) => a.source === 'other') && <p className="mb-2 text-sm text-subtle-foreground" data-testid="marketplace-adjustment-note">{t('adjustIncentiveNote')}</p>}
+            <div className="mb-2 flex items-center gap-1.5">
+              <p className="text-sm text-subtle-foreground">{t('adjustHint')}</p>
+              <InfoPopover label={t('payoutsTitle')} side="top" align="start">
+                {t('adjustHintInfo')}
+              </InfoPopover>
+            </div>
+            {p.adjustable.some((a) => a.source === 'other') && (
+              <div className="mb-2 flex items-center gap-1.5" data-testid="marketplace-adjustment-note">
+                <p className="text-sm text-subtle-foreground">{t('adjustIncentiveNote')}</p>
+                <InfoPopover label={t('adjustPending')} side="top" align="start">
+                  {t('adjustIncentiveNoteInfo')}
+                </InfoPopover>
+              </div>
+            )}
             {!ready && (
               <p className="mb-2 text-sm text-subtle-foreground" role="status" data-testid="marketplace-adjustment-pending">
                 {t('adjustPending')}

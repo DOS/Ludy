@@ -1081,7 +1081,12 @@ function QttReturn({ entityId, canEdit }: { entityId: string; canEdit: boolean }
           {data.rate && <p className="mt-2 text-sm text-muted-foreground">{t('qttRate', { percent: data.rate.percent, over: f.money(data.rate.revenueOver) })}</p>}
           {data.flaggedExpenses.length > 0 && (
             <section className="mt-4" data-testid="household-qtt-flagged-expenses">
-              <h3 className="text-sm font-semibold text-foreground">{t('qttExpenses.title')}</h3>
+              <div className="flex items-center gap-1.5">
+                <h3 className="text-sm font-semibold text-foreground">{t('qttExpenses.title')}</h3>
+                <InfoPopover label={t('qttExpenses.title')} side="bottom" align="start">
+                  {t('qttExpenses.hintInfo')}
+                </InfoPopover>
+              </div>
               <p className="mb-2 text-xs text-muted-foreground">{t('qttExpenses.hint')}</p>
               <p className="mb-2 text-xs font-medium text-foreground" data-testid="household-qtt-excluded-summary">
                 {t('qttExpenses.excludedSummary', {
@@ -1713,7 +1718,12 @@ function YearToDateNotes({
               {t(isCustom ? 'ytdDeductionCustomBadge' : 'ytdDeductionDefaultBadge')}
             </Badge>
           </legend>
-          <p className="mb-2 text-xs text-muted-foreground">{t('ytdDeductionAllocationHint', { amount })}</p>
+          <div className="mb-2 flex items-center gap-1.5">
+            <p className="text-xs text-muted-foreground">{t('ytdDeductionAllocationHint', { amount })}</p>
+            <InfoPopover label={t('ytdDeductionAllocationTitle', { amount })} side="top" align="start">
+              {t('ytdDeductionAllocationHintInfo', { amount })}
+            </InfoPopover>
+          </div>
           {badDraft && (
             <p className="mb-2 text-xs text-destructive" role="alert" data-testid={`${prefix}-deduction-invalid`}>
               {t('ytdDeductionInvalid', { amount })}

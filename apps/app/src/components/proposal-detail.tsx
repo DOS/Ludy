@@ -1124,11 +1124,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
           ? journalVoucherCode
             ? undefined
             : t('journalVoucherSubtitleInfo', { date: f.date(journalVoucher.date) })
-          : ads
-            ? t(adsLaunch ? (adsHeldOnly ? 'adsLaunchHeldSubtitleInfo' : 'adsLaunchSubtitleInfo') : adsManage ? 'adsManageSubtitleInfo' : 'adsSubtitleInfo')
-            : engage
-              ? t('engageSubtitleInfo')
-              : undefined;
+          : undefined;
 
   const embedded = mode === 'embedded';
 
