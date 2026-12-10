@@ -256,7 +256,7 @@ function checkTextSafety(
   if (FOREIGN_SCRIPT.test(clean) || HIDDEN.test(clean)) return 'FORMAT';
   if (HTML_TAG.test(clean)) return 'HTML';
   if (MARKDOWN_FORMAT.test(clean)) return 'FORMAT';
-  if (draftLinksOutside(clean, new Set()).length > 0) return 'LINK';
+  if (draftLinksOutside(clean, []).length > 0) return 'LINK';
   if (PROMISE_WORDS.some((re) => re.test(clean))) return 'PROMISE';
   if (hasUngroundedNumber(clean, grounded)) return 'UNGROUNDED_NUMBER';
   return null;
