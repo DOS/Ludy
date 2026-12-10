@@ -171,6 +171,8 @@ export const signSignerInPersonStatusQuery = defineQuery({
       .select([
         'id',
         'status',
+        'seal_status',
+        'certificate_code',
         'source_kind',
         'source_id',
         'created_by',
@@ -293,6 +295,9 @@ export const signSignerInPersonStatusQuery = defineQuery({
     return {
       envelopeId: env.id,
       envelopeStatus: env.status,
+      sealStatus: env.seal_status,
+      certificateCode: env.certificate_code,
+      sourceKind: env.source_kind,
       signerId: signer.id,
       signerName: signer.name,
       signerStatus: signer.status,

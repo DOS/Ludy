@@ -4150,6 +4150,9 @@ const zSignInPersonStatusNextSigner = z.strictObject({
 export const zSignInPersonStatusOutput = z.strictObject({
   envelopeId: zId,
   envelopeStatus: zSignEnvelopeStatus,
+  sealStatus: zSignSealStatus.nullable(),
+  certificateCode: z.string().nullable(),
+  sourceKind: zSignSourceKind,
   signerId: zId,
   signerName: z.string(),
   signerStatus: zSignSignerStatus,
