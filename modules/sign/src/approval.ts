@@ -43,6 +43,7 @@ import {
   SIGN_WRITERS,
   actorLabelOfCtx,
   computeEnvelopeApprovalContentHash,
+  evaluateEnvelopeApprovalThreshold,
   parseFieldCondition,
   parseFieldFormula,
   userIdOf,
@@ -273,10 +274,23 @@ export async function buildApprovalStateResult(
     .map(([round, steps]) => ({ round, steps }));
 
   let contentChangedSinceApproval = false;
+  let precomputedLiveHash: string | undefined;
   if (env.approval_content_hash) {
-    const liveHash = await computeEnvelopeApprovalContentHash(trx, orgId, env.id);
-    contentChangedSinceApproval = liveHash !== env.approval_content_hash;
+    precomputedLiveHash = await computeEnvelopeApprovalContentHash(trx, orgId, env.id);
+    contentChangedSinceApproval = precomputedLiveHash !== env.approval_content_hash;
   }
+
+  const thresholdEval = await evaluateEnvelopeApprovalThreshold(
+    trx,
+    orgId,
+    {
+      id: env.id,
+      approval_status: env.approval_status,
+      approval_round: env.approval_round,
+      approval_content_hash: env.approval_content_hash,
+    },
+    precomputedLiveHash,
+  );
 
   return {
     envelopeId: env.id,
@@ -292,6 +306,10 @@ export async function buildApprovalStateResult(
       ? new Date(env.approval_decided_at).toISOString()
       : null,
     contentChangedSinceApproval,
+    thresholdRequired: thresholdEval.thresholdRequired,
+    thresholdVnd: thresholdEval.thresholdVnd,
+    contractValueVnd: thresholdEval.contractValueVnd,
+    ownerAdminApproved: thresholdEval.ownerAdminApproved,
     configuredApprovers,
     currentRoundSteps,
     rounds,

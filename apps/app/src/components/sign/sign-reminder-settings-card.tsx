@@ -569,6 +569,8 @@ export function SignReminderSettingsCard({
               defaultExpiryDays: null,
               autoRemindBeforeExpiryDefault: true,
               zaloRemindEnabled: true,
+              approvalThresholdEnabled: false,
+              approvalThresholdVnd: null,
               version: 0,
               updatedAt: null,
             },

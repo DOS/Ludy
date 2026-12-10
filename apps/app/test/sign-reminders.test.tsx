@@ -103,6 +103,8 @@ const SAMPLE_ORG_SETTINGS: SignReminderSettings = {
   defaultExpiryDays: null,
   autoRemindBeforeExpiryDefault: true,
   zaloRemindEnabled: true,
+  approvalThresholdEnabled: false,
+  approvalThresholdVnd: null,
   version: 3,
   updatedAt: '2026-12-05T08:00:00.000Z',
 };
