@@ -155,9 +155,17 @@ export function GlossaryCard() {
   const list = useQuery(orpc.meetings.glossary.list.queryOptions({ input: {} }));
   const terms = list.data?.terms ?? [];
   return (
-    <Card role="region" aria-labelledby="glossary-title" className="block p-4" data-testid="glossary-card">
-      <h2 id="glossary-title" className="text-sm font-medium text-muted-foreground">{t('title')}</h2>
-      <DisclosureCard title={t('open')} keepMounted className="mt-2">
+    <Card role="region" aria-labelledby="glossary-title" className="block p-0" data-testid="glossary-card">
+      <DisclosureCard
+        title={
+          <span id="glossary-title" className="text-sm font-medium text-muted-foreground">
+            {t('title')}
+          </span>
+        }
+        summary={t('open')}
+        keepMounted
+        className="border-0"
+      >
         <p className="text-muted-foreground">{t('intro')}</p>
         <p className="mt-1 font-medium">{t('noPersonalData')}</p>
         {list.isLoading ? (
