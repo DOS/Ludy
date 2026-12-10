@@ -35,6 +35,7 @@ import {
   type AiFeature,
   type BankCandidatesLineFacts,
   type CashForecastFacts,
+  type BudgetAlertFacts,
   type CvExtractPromptInput,
   type EInvoiceDraftRequest,
   type EInvoiceRateFacts,
@@ -842,6 +843,23 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
   cases.push(
     cleanCase('finance.cash_forecast_explain.clean', 'finance.cash_forecast_explain', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.cashForecastSentence(cashFacts)), isKindNotNone, 'cash_forecast_explain'),
+    ),
+  );
+
+  const budgetAlertFacts: BudgetAlertFacts = {
+    language: 'vi',
+    month: '2026-10',
+    regime: 'tt133',
+    totalBudget: '50000000',
+    totalActual: '46000000',
+    flaggedCategories: [
+      { category: 'ads', status: 'over', percentUsed: '108.5', remaining: '-850000' },
+      { category: 'logistics', status: 'warning', percentUsed: '84.2', remaining: '1580000' },
+    ],
+  };
+  cases.push(
+    cleanCase('finance.budget_alert.clean', 'finance.budget_alert', 'vi', (rt) =>
+      runCleanChecked(() => unmetered(() => rt.inbox.budgetAlertSentence(budgetAlertFacts)), isKindNotNone, 'budget_alert'),
     ),
   );
 

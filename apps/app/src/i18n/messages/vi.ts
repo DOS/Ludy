@@ -20208,6 +20208,7 @@ export const vi = {
       finance_opening_invoice_draft: 'Gợi ý bảng kê hóa đơn công nợ đầu kỳ',
       finance_advance_settle: 'Gợi ý chứng từ quyết toán tạm ứng',
       finance_cash_forecast_explain: 'Viết ghi chú ngắn về số dư thấp nhất của dự báo dòng tiền',
+      finance_budget_alert: 'Viết cảnh báo ngắn về các nhóm chi phí tiệm cận hoặc vượt ngân sách tháng',
       finance_vat_late_explain: 'Viết một câu nêu các hóa đơn bán ra lập muộn trong bảng kê thuế GTGT',
       finance_vat_working_explain: 'Giải thích dễ hiểu bảng tính tờ khai thuế GTGT 01/GTGT: các chỉ tiêu lấy từ đâu và vì sao một hóa đơn bị cảnh báo',
       finance_bank_match_explain: 'Giải thích một giao dịch ngân hàng (khớp khoản trả lương, các lựa chọn khớp)',
@@ -27529,6 +27530,7 @@ export const vi = {
       HOUSEHOLD_CNKD_QUARTER_OPEN: 'Quý này chưa kết thúc nên chưa xuất được tờ khai 01/CNKD; xuất được từ ngày hôm sau ngày cuối quý',
       HOUSEHOLD_CNKD_MONTH_OPEN: 'Tháng này chưa kết thúc nên chưa xuất được tờ khai 01/CNKD; xuất được từ ngày hôm sau ngày cuối tháng',
       CASH_FORECAST_ITEM_LIMIT: 'Mỗi pháp nhân chỉ nhập được tối đa 100 khoản dự kiến; hãy xóa bớt một khoản trước khi thêm khoản mới.',
+      RECURRING_EXPENSE_TEMPLATE_LIMIT: 'Mỗi pháp nhân chỉ lưu được tối đa 100 mẫu chi phí định kỳ; hãy xóa bớt một mẫu trước khi thêm mới.',
       HOUSEHOLD_RETURN_HELD: 'Bảng tính đang bị giữ lại (doanh thu chưa quá mức không chịu thuế, lỗ, chi phí chưa xếp nhóm, chia doanh thu sàn chưa khớp hoặc năm đã kết chuyển 911); xem lý do trên bảng, chưa xuất file được',
       HOUSEHOLD_QTT_INPUT: 'Số tiền tự nhập (thuế đã khấu trừ, thuế đã tạm nộp, doanh thu sàn không có chức năng thanh toán) phải là số đồng nguyên và không âm',
       HOUSEHOLD_QTT_EXPENSE_NOT_FOUND: 'Không tìm thấy dòng chi phí này trong năm quyết toán đã chọn',
@@ -30190,6 +30192,16 @@ export const vi = {
       expense_budget: {
         set: 'Đặt hoặc sửa hạn mức ngân sách chi phí tháng cho một nhóm chi phí',
         reset_defaults: 'Đặt lại hạn mức ngân sách chi phí tháng về mức trung bình 3 tháng gần nhất',
+      },
+      recurring_expense_templates: {
+        list: 'Xem danh sách mẫu chi phí định kỳ và trạng thái lập chứng từ nháp trong tháng',
+      },
+      recurring_expense_template: {
+        set: 'Tạo hoặc cập nhật một mẫu chứng từ chi phí định kỳ',
+        remove: 'Xóa một mẫu chứng từ chi phí định kỳ',
+      },
+      recurring_expense: {
+        generate_drafts: 'Tạo chứng từ chi nháp chờ duyệt cho tháng từ các mẫu chi phí định kỳ',
       },
       aging: 'Xem công nợ phải thu hoặc phải trả theo số ngày quá hạn',
       party_ranking: 'Xem các khách hàng bán nhiều nhất hoặc nhà cung cấp mua nhiều nhất của một kỳ',

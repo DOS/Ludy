@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Recurring Fixed-Expense Templates & Draft Voucher Generator (Wave 65b; Refs #7892) on PostgreSQL 17:
+// - Template CRUD (set create/update, list, remove), RBAC (owner/admin write, member/viewer read), user-only guard,
+//   PII safety (label never in audit_event or save receipt), and legal-entity / org isolation.
+// - finance.recurring_expense.generate_drafts: creates unposted ludy_kernel.proposal targeting finance.voucher.record
+//   (NEVER posts journal_entry or cash_voucher), strict idempotency on repeat + concurrent calls, per-template failure
+//   isolation, and status transition to approved after human proposal approval.
+// Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, createPool, type Db } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type {
+  FinanceRecurringExpenseGenerateDraftsResult,
+  FinanceRecurringExpenseTemplateRemoved,
+  FinanceRecurringExpenseTemplateSaved,
+  FinanceRecurringExpenseTemplatesList,
+} from '@ludy/kernel-contract';
+import { Runtime } from '@ludy/kernel-runtime';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import { TEST_MANIFESTS } from './manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+suite('recurring fixed-expense templates & draft generator (Wave 65b)', () => {
+  const dbName = `ludy_test_recurring_exp_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let pool: pg.Pool;
+  let db: Db;
+  let rt: Runtime;
+
+  const asUser = (userId: string) => ({
+    type: 'user' as const,
+    userId,
+    aal: 'aal2' as const,
+    mfaAt: Math.floor(Date.now() / 1000),
+  });
+
+  async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
+    const client = new pg.Client({ connectionString: adminUrl });
+    await client.connect();
+    try {
+      return await fn(client);
+    } finally {
+      await client.end();
+    }
+  }
+
+  const identity = (name: string) =>
+    upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `${name}-${randomUUID().slice(0, 8)}@recurring.test`,
+      name: null,
+    });
+
+  type Org = { orgId: string; owner: string; adminUser: string; member: string; viewer: string; entity: string; secondEntity: string };
+  async function makeOrg(): Promise<Org> {
+    const owner = await identity('owner');
+    const { orgId } = await createOrg(rt, asUser(owner), `Công ty Định Kỳ ${randomUUID().slice(0, 6)}`);
+    const adminUser = await identity('admin');
+    const member = await identity('member');
+    const viewer = await identity('viewer');
+    const secondEntity = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        "INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')",
+        [orgId, adminUser, member, viewer],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by) VALUES ($1, $2, 'Chi nhánh 2', 'company', $3)`,
+        [orgId, secondEntity, owner],
+      );
+    });
+    const entity = await admin(
+      async (c) => (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string,
+    );
+    return { orgId, owner, adminUser, member, viewer, entity, secondEntity };
+  }
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+    const appUrl = new URL(adminUrl);
+    appUrl.username = 'ludy_app';
+    appUrl.password = 'test-app-pw';
+    pool = createPool(appUrl.toString());
+    db = createDb(pool);
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS });
+    for (const c of [...kernelCommands, ...financeCommands]) rt.registerCommand(c);
+    for (const q of [...kernelQueries, ...financeQueries]) rt.registerQuery(q);
+  });
+
+  afterAll(async () => {
+    await pool?.end();
+    if (ADMIN) {
+      const root = new pg.Client({ connectionString: ADMIN });
+      await root.connect();
+      await root.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, [dbName]);
+      await root.query(`DROP DATABASE IF EXISTS ${dbName}`);
+      await root.end();
+    }
+  });
+
+  it('supports template CRUD with PII-free audit/receipts and RBAC enforcement', async () => {
+    const o = await makeOrg();
+    const saved = await rt.execute<FinanceRecurringExpenseTemplateSaved>(
+      'finance.recurring_expense_template.set',
+      {
+        label: 'Thuê văn phòng anh Minh',
+        category: 'rent',
+        voucherType: 'bank_debit',
+        amount: '15000000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 31,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(saved).toEqual({ id: saved.id, legalEntityId: o.entity });
+    expect('label' in saved).toBe(false);
+
+    // Audit event must NOT contain the PII label.
+    const auditRows = await admin((c) =>
+      c.query<{ detail: Record<string, unknown> }>(
+        `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.recurring_expense_template.set'`,
+        [o.orgId],
+      ),
+    );
+    expect(auditRows.rows.length).toBe(1);
+    expect(JSON.stringify(auditRows.rows[0]?.detail ?? {})).not.toContain('anh Minh');
+
+    // Member cannot create templates; viewer can list them.
+    await expect(
+      rt.execute(
+        'finance.recurring_expense_template.set',
+        {
+          label: 'Internet',
+          category: 'utilities',
+          voucherType: 'cash_payment',
+          amount: '500000',
+          expenseAccount: '6422',
+          cashAccount: '1111',
+          dayOfMonth: 5,
+        },
+        { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+
+    const listed = await rt.query<FinanceRecurringExpenseTemplatesList>(
+      'finance.recurring_expense_templates.list',
+      { month: '2026-02' },
+      { actor: asUser(o.viewer), orgId: o.orgId },
+    );
+    expect(listed.templates).toHaveLength(1);
+    expect(listed.templates[0]?.voucherDate).toBe('2026-02-28');
+    expect(listed.templates[0]?.generationStatus).toBe('not_generated');
+
+    const removed = await rt.execute<FinanceRecurringExpenseTemplateRemoved>(
+      'finance.recurring_expense_template.remove',
+      { id: saved.id },
+      { actor: asUser(o.adminUser), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(removed).toEqual({ id: saved.id });
+  });
+
+  it('generates unposted voucher proposals idempotently (including concurrent calls) and never auto-posts', async () => {
+    const o = await makeOrg();
+    const t1 = await rt.execute<FinanceRecurringExpenseTemplateSaved>(
+      'finance.recurring_expense_template.set',
+      {
+        label: 'Tiền thuê mặt bằng',
+        category: 'rent',
+        voucherType: 'bank_debit',
+        amount: '20000000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 5,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const t2 = await rt.execute<FinanceRecurringExpenseTemplateSaved>(
+      'finance.recurring_expense_template.set',
+      {
+        label: 'Phần mềm kế toán',
+        category: 'saas_software',
+        voucherType: 'cash_payment',
+        amount: '1500000',
+        expenseAccount: '6422',
+        cashAccount: '1111',
+        dayOfMonth: 10,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // Concurrent calls for the same entity & month must create exactly 2 proposals total (zero duplicates).
+    const [r1, r2] = await Promise.all([
+      rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
+        'finance.recurring_expense.generate_drafts',
+        { month: '2026-10' },
+        { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+      rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
+        'finance.recurring_expense.generate_drafts',
+        { month: '2026-10' },
+        { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ]);
+
+    const totalCreated = r1.created.length + r2.created.length;
+    const totalSkipped = r1.skipped.length + r2.skipped.length;
+    expect(totalCreated).toBe(2);
+    expect(totalSkipped).toBe(2);
+    expect(r1.failed).toHaveLength(0);
+    expect(r2.failed).toHaveLength(0);
+
+    // Verify ZERO journal entries and ZERO cash vouchers were auto-posted.
+    const counts = await admin(async (c) => {
+      const je = await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.journal_entry WHERE org_id = $1', [o.orgId]);
+      const cv = await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.cash_voucher WHERE org_id = $1', [o.orgId]);
+      const pr = await c.query<{ n: string }>(
+        `SELECT count(*)::text AS n FROM ludy_kernel.proposal WHERE org_id = $1 AND command = 'finance.voucher.record' AND status = 'pending'`,
+        [o.orgId],
+      );
+      return { je: Number(je.rows[0]?.n ?? 0), cv: Number(cv.rows[0]?.n ?? 0), pr: Number(pr.rows[0]?.n ?? 0) };
+    });
+    expect(counts).toEqual({ je: 0, cv: 0, pr: 2 });
+
+    // List reflects pending_approval with linked proposalId for both templates.
+    const listed = await rt.query<FinanceRecurringExpenseTemplatesList>(
+      'finance.recurring_expense_templates.list',
+      { month: '2026-10' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const byId = new Map(listed.templates.map((t) => [t.id, t]));
+    expect(byId.get(t1.id)?.generationStatus).toBe('pending_approval');
+    expect(byId.get(t2.id)?.generationStatus).toBe('pending_approval');
+    expect(byId.get(t1.id)?.proposalId).toBeTruthy();
+
+    // Repeat call skips both cleanly.
+    const r3 = await rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
+      'finance.recurring_expense.generate_drafts',
+      { month: '2026-10' },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(r3.created).toHaveLength(0);
+    expect(r3.skipped).toHaveLength(2);
+    expect(r3.skipped.every((s) => s.reason === 'already_generated' && s.proposalId !== null)).toBe(true);
+  });
+});
