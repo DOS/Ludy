@@ -176,15 +176,14 @@ test('eSign Slice 34: 375px PIN & key-terms mobile sheet + post-seal Verificatio
       await mobilePage.getByTestId('ceremony-mobile-terms-close-btn').click();
       await expect(termsSheet).toBeHidden();
 
-      // Existing mobile dock preserved
+      // Existing mobile dock preserved; verify >= 44px touch target on sign button before dock jumps & opens pad
       await expect(mobilePage.getByTestId('ceremony-mobile-dock')).toBeVisible();
       await expect(mobilePage.getByTestId('ceremony-mobile-progress')).toHaveAttribute('role', 'progressbar');
       await expect(mobilePage.getByTestId('ceremony-mobile-counter')).toContainText('0/1');
-      await mobilePage.getByTestId('ceremony-mobile-next-btn').click();
-
       const signBtn = mobilePage.locator('[data-testid^="ceremony-sign-btn-"]').first();
       await assertMinTouchHeight(signBtn);
-      await signBtn.click();
+
+      await mobilePage.getByTestId('ceremony-mobile-next-btn').click();
       await expect(mobilePage.getByTestId('signature-pad-dialog')).toBeVisible();
       await mobilePage.getByRole('tab', { name: /Gõ tên|Type/i }).click();
       await mobilePage.locator('#typed-signature-input').fill('Nguyen Van Mobile');
