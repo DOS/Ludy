@@ -403,10 +403,21 @@ suite('eSign Slice 39 zero-login customer status portal on PostgreSQL 17 (#7962)
       await signWithToken(tok);
       await sealEnvelope(created.envelopeId, `conf-${sourceKind}`);
       if (sourceKind === 'meeting_minutes') {
-        await adminPool!.query(
-          `UPDATE ludy_sign.envelope SET source_kind = 'meeting_minutes', source_id = $2::uuid, source_revision = 'legacy' WHERE id = $1::uuid`,
-          [created.envelopeId, randomUUID()],
-        );
+        const adminClient = await adminPool!.connect();
+        try {
+          await adminClient.query('BEGIN');
+          await adminClient.query('SET LOCAL session_replication_role = replica');
+          await adminClient.query(
+            `UPDATE ludy_sign.envelope SET source_kind = 'meeting_minutes', source_id = $2::uuid, source_revision = 'legacy' WHERE id = $1::uuid`,
+            [created.envelopeId, randomUUID()],
+          );
+          await adminClient.query('COMMIT');
+        } catch (err) {
+          await adminClient.query('ROLLBACK');
+          throw err;
+        } finally {
+          adminClient.release();
+        }
       }
 
       const res = await runtime.orgless(async (db) => {
