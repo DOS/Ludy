@@ -41,12 +41,12 @@ export function monthEndSummaryAi(
  * Zero customer/supplier/employee names, tax codes, bank accounts, or voucher memos.
  */
 export function buildMonthEndSummaryFacts(
-  audit: TaxRiskAuditReport,
+  auditReport: TaxRiskAuditReport,
   pnl: ManagerialPnlReport,
   filingStatus: TaxFilingLifecycleState,
   language: 'vi' | 'en',
 ): MonthEndSummaryFacts {
-  const openPairs = audit.pairs
+  const openPairs = auditReport.pairs
     .filter((p) => p.status === 'finding' && p.highestSeverity !== null)
     .map((p) => ({
       code: p.key,
@@ -62,14 +62,14 @@ export function buildMonthEndSummaryFacts(
 
   return {
     language,
-    regime: audit.regime,
-    riskBand: audit.riskBand,
-    riskScore: audit.score,
+    regime: auditReport.regime,
+    riskBand: auditReport.riskBand,
+    riskScore: auditReport.score,
     severityCounts: {
-      high: audit.counts.high,
-      medium: audit.counts.medium,
-      low: audit.counts.low,
-      hardBlockers: audit.counts.hardBlockers,
+      high: auditReport.counts.high,
+      medium: auditReport.counts.medium,
+      low: auditReport.counts.low,
+      hardBlockers: auditReport.counts.hardBlockers,
     },
     openPairs,
     filingStatus,
@@ -91,13 +91,13 @@ export async function explainMonthEndSummary(
   ai: MonthEndSummaryAi,
   orgId: string,
   userId: string,
-  audit: TaxRiskAuditReport,
+  auditReport: TaxRiskAuditReport,
   pnl: ManagerialPnlReport,
   filingStatus: TaxFilingLifecycleState,
   language: 'vi' | 'en',
   now: () => number = Date.now,
 ): Promise<FinanceMonthEndSummaryOut> {
-  const facts = buildMonthEndSummaryFacts(audit, pnl, filingStatus, language);
+  const facts = buildMonthEndSummaryFacts(auditReport, pnl, filingStatus, language);
   const fallbackResult = deterministicMonthEndSummaryFallback(facts);
   const asFallback = (state: Exclude<FinanceMonthEndSummaryOut['ai'], 'used'>): FinanceMonthEndSummaryOut => ({
     ai: state,

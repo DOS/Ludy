@@ -46,6 +46,7 @@ export const KEPT: Readonly<Record<string, string>> = {
   'ludy_finance.period_lock': 'the rest of the books',
   'ludy_finance.period_balance_delta': 'the rest of the books',
   'ludy_finance.vat_return_filed': 'the rest of the books (#1400)',
+  'ludy_finance.tax_filing_receipt': 'archived electronic tax filing receipts (PDF/XML), append-only and kept with the books (Accounting Law 88/2015, Art. 41) (#7930)',
   'ludy_finance.channel_order': 'the marketplace orders the stock moves of shipments and returns name, kept with the stock book (#2515)',
   'ludy_finance.channel_order_line': 'the lines of those orders, which the stock moves reference, kept with the stock book (#2515)',
   'ludy_finance.channel_settlement': 'the income reports of the marketplaces a member confirmed, which the entry that posts them will name, kept with the books (#2516)',
