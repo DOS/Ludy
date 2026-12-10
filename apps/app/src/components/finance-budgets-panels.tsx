@@ -67,7 +67,11 @@ export function LyBudgetAlertView({
   const t = useTranslations('financeBudgets');
   if (flagged.length === 0) return null;
 
-  const usingAi = aiStatus !== 'off' && aiStatus !== 'budgetStop' && explanation?.ai === 'used' && Boolean(explanation.text);
+  const aiText =
+    aiStatus !== 'off' && aiStatus !== 'budgetStop' && explanation?.ai === 'used' && explanation.text
+      ? explanation.text
+      : null;
+  const usingAi = aiText !== null;
   const itemsText = flagged
     .map((row) => {
       const category = t(`categories.${row.category}`);
@@ -80,7 +84,7 @@ export function LyBudgetAlertView({
     month,
     items: itemsText,
   });
-  const bodyText = usingAi ? explanation.text : (explanation?.fallbackText ?? clientFallback);
+  const bodyText = aiText ?? explanation?.fallbackText ?? clientFallback;
 
   return (
     <ProposalSurface as="section" proposed={false} className="mb-6" data-testid="budget-ly-alert">
@@ -232,15 +236,16 @@ export function BudgetEditDialog({
             hint={t('editDialog.defaultHint', { amount: f.money(row.defaultBudget) })}
             error={invalid ? t('editDialog.amountInvalid') : null}
           >
-            <Input
-              id={fieldId}
-              inputMode="decimal"
-              className="font-mono tabular-nums"
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-              aria-invalid={invalid || undefined}
-              data-testid="budget-edit-amount"
-            />
+            {(control) => (
+              <Input
+                {...control}
+                inputMode="decimal"
+                className="font-mono tabular-nums"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                data-testid="budget-edit-amount"
+              />
+            )}
           </Field>
           {save.error ? <ErrorText>{errorMessage(save.error)}</ErrorText> : null}
           {resetOne.error ? <ErrorText>{errorMessage(resetOne.error)}</ErrorText> : null}
@@ -396,45 +401,50 @@ export function RecurringTemplateSheet({
           label={t('recurring.sheet.label')}
           error={errors.label ? t('recurring.sheet.labelInvalid') : null}
         >
-          <Input
-            id={`${baseId}-label`}
-            value={draft.label}
-            placeholder={t('recurring.sheet.labelPlaceholder')}
-            onChange={(e) => patch({ label: e.target.value })}
-            aria-invalid={Boolean(errors.label) || undefined}
-            data-testid="recurring-input-label"
-          />
+          {(control) => (
+            <Input
+              {...control}
+              value={draft.label}
+              placeholder={t('recurring.sheet.labelPlaceholder')}
+              onChange={(e) => patch({ label: e.target.value })}
+              data-testid="recurring-input-label"
+            />
+          )}
         </Field>
 
         <div className="grid gap-4 sm:grid-cols-2">
           <Field id={`${baseId}-category`} label={t('recurring.sheet.category')}>
-            <NativeSelect
-              id={`${baseId}-category`}
-              value={draft.category}
-              onChange={(e) => onCategoryChange(e.target.value as ExpenseBudgetCategory)}
-              data-testid="recurring-input-category"
-            >
-              {EXPENSE_BUDGET_CATEGORIES.map((cat) => (
-                <NativeSelectOption key={cat} value={cat}>
-                  {t(`categories.${cat}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
+            {(control) => (
+              <NativeSelect
+                {...control}
+                value={draft.category}
+                onChange={(e) => onCategoryChange(e.target.value as ExpenseBudgetCategory)}
+                data-testid="recurring-input-category"
+              >
+                {EXPENSE_BUDGET_CATEGORIES.map((cat) => (
+                  <NativeSelectOption key={cat} value={cat}>
+                    {t(`categories.${cat}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            )}
           </Field>
 
           <Field id={`${baseId}-voucher-type`} label={t('recurring.sheet.voucherType')}>
-            <NativeSelect
-              id={`${baseId}-voucher-type`}
-              value={draft.voucherType}
-              onChange={(e) => onVoucherTypeChange(e.target.value as RecurringExpenseVoucherType)}
-              data-testid="recurring-input-voucher-type"
-            >
-              {RECURRING_EXPENSE_VOUCHER_TYPES.map((vt) => (
-                <NativeSelectOption key={vt} value={vt}>
-                  {t(`recurring.voucherTypes.${vt}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
+            {(control) => (
+              <NativeSelect
+                {...control}
+                value={draft.voucherType}
+                onChange={(e) => onVoucherTypeChange(e.target.value as RecurringExpenseVoucherType)}
+                data-testid="recurring-input-voucher-type"
+              >
+                {RECURRING_EXPENSE_VOUCHER_TYPES.map((vt) => (
+                  <NativeSelectOption key={vt} value={vt}>
+                    {t(`recurring.voucherTypes.${vt}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            )}
           </Field>
         </div>
 
@@ -444,15 +454,16 @@ export function RecurringTemplateSheet({
             label={t('recurring.sheet.amount')}
             error={errors.amount ? t('recurring.sheet.amountInvalid') : null}
           >
-            <Input
-              id={`${baseId}-amount`}
-              inputMode="decimal"
-              className="font-mono tabular-nums"
-              value={draft.amount}
-              onChange={(e) => patch({ amount: e.target.value })}
-              aria-invalid={Boolean(errors.amount) || undefined}
-              data-testid="recurring-input-amount"
-            />
+            {(control) => (
+              <Input
+                {...control}
+                inputMode="decimal"
+                className="font-mono tabular-nums"
+                value={draft.amount}
+                onChange={(e) => patch({ amount: e.target.value })}
+                data-testid="recurring-input-amount"
+              />
+            )}
           </Field>
 
           <Field
@@ -460,17 +471,18 @@ export function RecurringTemplateSheet({
             label={t('recurring.sheet.dayOfMonth')}
             error={errors.dayOfMonth ? t('recurring.sheet.dayInvalid') : null}
           >
-            <Input
-              id={`${baseId}-day`}
-              type="number"
-              min={1}
-              max={31}
-              className="font-mono tabular-nums"
-              value={draft.dayOfMonth}
-              onChange={(e) => patch({ dayOfMonth: e.target.value })}
-              aria-invalid={Boolean(errors.dayOfMonth) || undefined}
-              data-testid="recurring-input-day"
-            />
+            {(control) => (
+              <Input
+                {...control}
+                type="number"
+                min={1}
+                max={31}
+                className="font-mono tabular-nums"
+                value={draft.dayOfMonth}
+                onChange={(e) => patch({ dayOfMonth: e.target.value })}
+                data-testid="recurring-input-day"
+              />
+            )}
           </Field>
         </div>
 
@@ -480,14 +492,15 @@ export function RecurringTemplateSheet({
             label={t('recurring.sheet.expenseAccount')}
             error={errors.expenseAccount ? t('recurring.sheet.expenseAccountInvalid') : null}
           >
-            <Input
-              id={`${baseId}-expense-acc`}
-              className="font-mono"
-              value={draft.expenseAccount}
-              onChange={(e) => patch({ expenseAccount: e.target.value })}
-              aria-invalid={Boolean(errors.expenseAccount) || undefined}
-              data-testid="recurring-input-expense-account"
-            />
+            {(control) => (
+              <Input
+                {...control}
+                className="font-mono"
+                value={draft.expenseAccount}
+                onChange={(e) => patch({ expenseAccount: e.target.value })}
+                data-testid="recurring-input-expense-account"
+              />
+            )}
           </Field>
 
           <Field
@@ -495,14 +508,15 @@ export function RecurringTemplateSheet({
             label={t('recurring.sheet.cashAccount')}
             error={errors.cashAccount ? t('recurring.sheet.cashAccountInvalid') : null}
           >
-            <Input
-              id={`${baseId}-cash-acc`}
-              className="font-mono"
-              value={draft.cashAccount}
-              onChange={(e) => patch({ cashAccount: e.target.value })}
-              aria-invalid={Boolean(errors.cashAccount) || undefined}
-              data-testid="recurring-input-cash-account"
-            />
+            {(control) => (
+              <Input
+                {...control}
+                className="font-mono"
+                value={draft.cashAccount}
+                onChange={(e) => patch({ cashAccount: e.target.value })}
+                data-testid="recurring-input-cash-account"
+              />
+            )}
           </Field>
         </div>
 
@@ -511,20 +525,21 @@ export function RecurringTemplateSheet({
           label={t('recurring.sheet.party')}
           error={errors.partyId ? t('recurring.sheet.partyRequired') : null}
         >
-          <NativeSelect
-            id={`${baseId}-party`}
-            value={draft.partyId}
-            onChange={(e) => patch({ partyId: e.target.value })}
-            aria-invalid={Boolean(errors.partyId) || undefined}
-            data-testid="recurring-input-party"
-          >
-            <NativeSelectOption value="">{t('recurring.sheet.partyNone')}</NativeSelectOption>
-            {(partiesQuery.data ?? []).map((party) => (
-              <NativeSelectOption key={party.id} value={party.id}>
-                {party.name}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
+          {(control) => (
+            <NativeSelect
+              {...control}
+              value={draft.partyId}
+              onChange={(e) => patch({ partyId: e.target.value })}
+              data-testid="recurring-input-party"
+            >
+              <NativeSelectOption value="">{t('recurring.sheet.partyNone')}</NativeSelectOption>
+              {(partiesQuery.data ?? []).map((party) => (
+                <NativeSelectOption key={party.id} value={party.id}>
+                  {party.name}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          )}
         </Field>
 
         {template ? (
