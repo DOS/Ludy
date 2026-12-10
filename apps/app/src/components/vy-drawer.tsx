@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Global Top Bar Vy quick drawer (#4926): opens a right-hand Sheet grounded in `vy.use` and AI meter state,
-// providing a deterministic today summary and workflow shortcuts when AI is off or out of budget.
+// Global Top Bar Vy quick drawer (#4926, #7940): renders a non-modal docked right rail on desktop (>= 1024px)
+// so main content reflows side-by-side without a dimmed backdrop, and falls back to a slide-over Sheet on
+// mobile/tablet (< 1024px). Grounded in `vy.use` and AI meter state, with deterministic shortcuts when AI is off.
+import { useEffect, useRef, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { todayCount, type AiMeter as AiMeterData, type TodayItem } from '@ludy/kernel-contract';
-import { buttonVariants } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
-import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
 import type { Role } from '../lib/members.ts';
@@ -16,6 +18,33 @@ import { AiMeter } from './ai-meter.tsx';
 import { CoworkerChatPanel } from './coworker-chat-drawer.tsx';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { ErrorText } from './ui.tsx';
+
+const DESKTOP_LG_QUERY = '(min-width: 1024px)';
+
+export function isDesktopLgViewport(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia(DESKTOP_LG_QUERY).matches
+    : false;
+}
+
+// SSR-safe desktop breakpoint hook (>= 1024px) so only one VyDrawer mode mounts at a time (#7940).
+export function useIsDesktopLg(): boolean {
+  const [isDesktop, setIsDesktop] = useState<boolean>(isDesktopLgViewport);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mql = window.matchMedia(DESKTOP_LG_QUERY);
+    setIsDesktop(mql.matches);
+    const onChange = (event: MediaQueryListEvent) => setIsDesktop(event.matches);
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', onChange);
+      return () => mql.removeEventListener('change', onChange);
+    }
+    return undefined;
+  }, []);
+
+  return isDesktop;
+}
 
 export function VyDrawerBody({
   orgId,
@@ -38,7 +67,7 @@ export function VyDrawerBody({
   orgId?: string | undefined;
   slug: string;
   open: boolean;
-  onClose: () => void;
+  onClose?: (() => void) | undefined;
   gmName: string;
   canUseVy: boolean;
   permissionsLoaded: boolean;
@@ -70,7 +99,7 @@ export function VyDrawerBody({
   );
 
   return (
-    <SheetBody className="space-y-4">
+    <div data-slot="vy-drawer-body" className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
       {prompt && status !== 'noPermission' && (
         <ProposalSurface proposed={false} className="space-y-2 p-3" data-testid="vy-drawer-prompt">
           <h3 className="text-xs font-medium text-subtle-foreground">{t('promptHeading')}</h3>
@@ -189,7 +218,7 @@ export function VyDrawerBody({
           )}
         </div>
       </section>
-    </SheetBody>
+    </div>
   );
 }
 
@@ -230,11 +259,95 @@ export function VyDrawer({
 }) {
   const t = useTranslations('nav.vyDrawer');
   const tc = useTranslations('common');
+  const isDesktop = useIsDesktopLg();
+  const asideRef = useRef<HTMLElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
   const close = () => onOpenChange(false);
+
+  useEffect(() => {
+    if (open && isDesktop && typeof document !== 'undefined') {
+      const active = document.activeElement;
+      openerRef.current = active instanceof HTMLElement ? active : null;
+    }
+  }, [open, isDesktop]);
+
+  const closeDocked = () => {
+    const hadFocus =
+      typeof document !== 'undefined' &&
+      asideRef.current !== null &&
+      asideRef.current.contains(document.activeElement);
+    onOpenChange(false);
+    if (hadFocus && typeof document !== 'undefined') {
+      const opener = openerRef.current;
+      requestAnimationFrame(() => {
+        if (opener && opener.isConnected) {
+          opener.focus({ preventScroll: true });
+          return;
+        }
+        const trigger = document.querySelector<HTMLElement>('[data-testid="topbar-vy-btn"]');
+        trigger?.focus({ preventScroll: true });
+      });
+    }
+  };
+
+  if (isDesktop) {
+    if (!open) return null;
+    return (
+      <aside
+        ref={asideRef}
+        data-testid="vy-drawer"
+        data-mode="docked"
+        aria-label={t('title', { name: gmName })}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+            event.stopPropagation();
+            closeDocked();
+          }
+        }}
+        className="sticky top-12 flex h-[calc(100dvh-3rem)] w-[380px] shrink-0 flex-col border-l border-border bg-card xl:w-[420px] print:hidden"
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-4">
+          <div className="flex min-w-0 flex-col gap-1">
+            <CoworkerAttribution coworker="gm" name={gmName} showRole />
+            <h2 className="text-base leading-snug font-medium text-foreground">{t('title', { name: gmName })}</h2>
+            <p className="text-sm text-muted-foreground">{t('subtitle')}</p>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            onClick={closeDocked}
+            aria-label={tc('close')}
+            data-testid="vy-drawer-close"
+            className="min-h-11 min-w-11 shrink-0"
+          >
+            <NavIcon name="close" className="size-4" aria-hidden="true" />
+          </Button>
+        </div>
+        <VyDrawerBody
+          orgId={orgId}
+          slug={slug}
+          open={open}
+          gmName={gmName}
+          canUseVy={canUseVy}
+          permissionsLoaded={permissionsLoaded}
+          canViewAiBudgets={canViewAiBudgets}
+          aiMeter={aiMeter}
+          todayItems={todayItems}
+          todayLoading={todayLoading}
+          todayError={todayError}
+          role={role}
+          modules={modules}
+          prompt={prompt}
+          canApproveFinance={canApproveFinance}
+        />
+      </aside>
+    );
+  }
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent closeLabel={tc('close')} className="sm:max-w-lg" data-testid="vy-drawer">
+      <SheetContent closeLabel={tc('close')} className="sm:max-w-lg" data-testid="vy-drawer" data-mode="sheet">
         <SheetHeader>
           <CoworkerAttribution coworker="gm" name={gmName} showRole />
           <SheetTitle>{t('title', { name: gmName })}</SheetTitle>
