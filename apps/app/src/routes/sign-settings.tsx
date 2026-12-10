@@ -20,6 +20,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/ta
 import { AiActionButton } from '../components/ai-action-button.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { PlaybookRulesCard } from '../components/sign/playbook-rules-card.tsx';
+import { SignApprovalThresholdCard } from '../components/sign/sign-approval-threshold-card.tsx';
 import { SignBrandingCard } from '../components/sign/sign-branding-card.tsx';
 import { SignDepositProfileSettingsCard } from '../components/sign/sign-deposit-profile-card.tsx';
 import { SignReminderSettingsCard } from '../components/sign/sign-reminder-settings-card.tsx';
@@ -1964,7 +1965,10 @@ export function SignSettingsPage() {
             </TabsContent>
             <TabsContent value="settings-reminders" keepMounted>
               <SettingsCollapsibleSection id="settings-reminders" title={tReminders('title')}>
-                <SignReminderSettingsCard slug={slug} role={orgQuery.data?.role} />
+                <div className="space-y-6">
+                  <SignReminderSettingsCard slug={slug} role={orgQuery.data?.role} />
+                  <SignApprovalThresholdCard slug={slug} role={orgQuery.data?.role} />
+                </div>
               </SettingsCollapsibleSection>
             </TabsContent>
           </>

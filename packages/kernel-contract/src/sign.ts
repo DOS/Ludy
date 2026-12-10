@@ -4958,6 +4958,8 @@ export const zSignReminderSettings = z.strictObject({
   defaultExpiryDays: z.number().int().min(SIGN_DEFAULT_EXPIRY_DAYS_MIN).max(SIGN_DEFAULT_EXPIRY_DAYS_MAX).nullable(),
   autoRemindBeforeExpiryDefault: z.boolean(),
   zaloRemindEnabled: z.boolean(),
+  approvalThresholdEnabled: z.boolean(),
+  approvalThresholdVnd: z.string().nullable(),
   version: z.number().int(),
   updatedAt: z.string().nullable(),
 });
@@ -4984,6 +4986,8 @@ export const zSignReminderSettingsSaveInput = z.strictObject({
     .optional(),
   autoRemindBeforeExpiryDefault: z.boolean().optional(),
   zaloRemindEnabled: z.boolean().optional(),
+  approvalThresholdEnabled: z.boolean().optional(),
+  approvalThresholdVnd: z.string().max(32).nullable().optional(),
   idempotencyKey: zId.optional(),
 });
 export type SignReminderSettingsSaveInput = z.infer<typeof zSignReminderSettingsSaveInput>;
