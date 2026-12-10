@@ -17,7 +17,7 @@ vi.mock('../src/lib/auth.ts', () => ({
 vi.mock('../src/lib/api-base.ts', () => ({ serverOrigin: () => 'https://app.ludy.vn' }));
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ to, params, children, ...rest }: { to: string; params?: Record<string, string>; children: React.ReactNode } & Record<string, unknown>) => {
-    const { activeOptions: _a, search: _s, ...anchor } = rest;
+    const { activeOptions: _a, activeProps: _ap, search: _s, ...anchor } = rest;
     return (
       <a href={to.replace('$slug', params?.slug ?? '')} {...anchor}>
         {children}
@@ -179,10 +179,10 @@ describe('the menu: a collapsed "Thêm" group at the foot, open on one of its sc
     }
   });
 
-  it('draws one icon for the toggle, none extra on the flagged item beyond its own', () => {
-    const html = shell('/o/acme/journal');
+  it('draws one icon for the toggle, none extra on a plain flagged item beyond its own', () => {
+    const html = shell('/o/acme/hr/recruiting');
     const section = html.slice(html.indexOf('-more"'), html.indexOf('</section>', html.indexOf('-more"')));
-    expect(section.match(/<svg/g)?.length).toBe(3); // the chevron and one icon for each of the two items
+    expect(section.match(/<svg/g)?.length).toBe(2); // the chevron and one icon for the recruiting item
   });
 
   it('draws no group in an app with no flagged item, and none on the rail', () => {
@@ -244,11 +244,15 @@ describe('the menu: a collapsed "Thêm" group at the foot, open on one of its sc
 describe('the Tài chính menu: Tổng quan, Chứng từ, Bán hàng, Mua hàng, Ngân hàng, Thuế, and "Thêm" (Hàng hóa, Sổ sách)', () => {
   const menuNames = (html: string) => [...html.matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]);
 
-  it('draws one group of the jobs by name (six, the vouchers being a tab of Chứng từ), then "Thêm" with the goods and the books, and no group heading', () => {
+  it('draws one group of the jobs by name with 5 collapsible Finance trees collapsed by default (#7886), then "Thêm" with stock and books, and no group heading', () => {
     const html = shell('/o/acme/accounting');
     expect(menuNames(html)).toEqual(['Tổng quan tài chính', 'Chứng từ', 'Bán hàng', 'Mua hàng', 'Ngân hàng', 'Thuế', 'Hàng hóa', 'Sổ sách']);
     expect(html).not.toMatch(/<p id="[^"]*-(sell|buy|ledger)"/);
     expect(html).not.toContain('Sổ sách &amp; Thuế');
+    for (const group of ['documents', 'sales', 'tax', 'stock', 'books']) {
+      expect(html, group).toContain(`data-testid="sidebar-finance-${group}-toggle"`);
+      expect(html, group).not.toContain(`data-testid="sidebar-finance-${group}-list"`);
+    }
     for (const gone of ['customers', 'ledger', 'fixed-assets', 'payment-reminders', 'vouchers']) expect(html, gone).not.toContain(`href="/o/acme/${gone}"`);
     expect(Object.keys(viMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more', 'reports']);
     expect(Object.keys(enMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more', 'reports']);

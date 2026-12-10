@@ -35,7 +35,12 @@ import { CardSkeleton, DataTable, Empty, ErrorText, PageCanvas, PageHeader } fro
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { cnkdAvailableFrom, cnkdDefaultMonth, cnkdDefaultPeriod, cnkdQuarterOpen, worksheetRequest } from '../lib/household-worksheet.ts';
+import { useUrlTab } from '../lib/finance-nav-prefs.ts';
 import { HouseholdCalendar } from './household-calendar-card.tsx';
+
+const HOUSEHOLD_TABS = ['books', 'returns', 'profile'] as const;
+const HOUSEHOLD_BOOK_KEYS = ['S1a', 'S2a', 'S2b', 'S2c', 'S2d', 'S2e'] as const;
+type HouseholdBookKey = (typeof HOUSEHOLD_BOOK_KEYS)[number];
 
 type Kind = 'month' | 'quarter' | 'year';
 
@@ -1756,14 +1761,14 @@ function YearToDateNotes({
       {pay && (
         <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm" data-testid={`${prefix}-payable`}>
           <dt className="text-subtle-foreground">{t('ytdVatPayable')}</dt>
-          <dd className="tabular-nums" data-testid={`${prefix}-vat`}>
+          <dd className="tabular-nums whitespace-nowrap" data-testid={`${prefix}-vat`}>
             {f.money(pay.vat)}
             {mark}
           </dd>
           {!isZeroAmount(pay.vatCut) && (
             <>
               <dt className="text-subtle-foreground">{t('ytdVatCut')}</dt>
-              <dd className="tabular-nums" data-testid={`${prefix}-vatcut`}>
+              <dd className="tabular-nums whitespace-nowrap" data-testid={`${prefix}-vatcut`}>
                 {f.money(pay.vatCut)}
                 {mark}
               </dd>
@@ -1772,7 +1777,7 @@ function YearToDateNotes({
           {withPit && (
             <>
               <dt className="text-subtle-foreground">{t(separatePitCut ? 'ytdPitPayableCnkd' : 'ytdPitPayable')}</dt>
-              <dd className="tabular-nums" data-testid={`${prefix}-pit`}>
+              <dd className="tabular-nums whitespace-nowrap" data-testid={`${prefix}-pit`}>
                 {f.money(separatePitCut ? pay.pitBefore : pay.pit)}
                 {mark}
               </dd>
@@ -1781,7 +1786,7 @@ function YearToDateNotes({
           {withPit && ytd.pitCut && (ytd.pitCut.applied || !isZeroAmount(pay.pitCut)) && (
             <>
               <dt className="text-subtle-foreground">{t(separatePitCut ? 'ytdPitCutSeparate' : 'ytdPitCut', { percent: ytd.pitCut.percent })}</dt>
-              <dd className="tabular-nums" data-testid={`${prefix}-pitcut`}>
+              <dd className="tabular-nums whitespace-nowrap" data-testid={`${prefix}-pitcut`}>
                 {f.money(pay.pitCut)}
                 {mark}
               </dd>
@@ -1990,6 +1995,19 @@ export function HouseholdPage({ initialEntityId }: { initialEntityId?: string | 
   const qttIncome = view.data?.profile?.pitMethod === 'income';
   const profile = view.data?.profile ?? null;
   const bookCount = view.data?.books.length ?? 0;
+  const [activeTab, setActiveTab] = useUrlTab(HOUSEHOLD_TABS, 'books');
+  const [bookTab, setBookTab] = useUrlTab(HOUSEHOLD_BOOK_KEYS, 'S1a', 'book');
+  const activeBooks: ReadonlyArray<{ key: HouseholdBookKey; node: ReactNode }> = entity
+    ? [
+        ...(hasS1a ? [{ key: 'S1a' as const, node: <S1aBook key={entity.id} entityId={entity.id} /> }] : []),
+        ...(hasS2a ? [{ key: 'S2a' as const, node: <S2aBook key={entity.id} entityId={entity.id} /> }] : []),
+        ...(hasS2b ? [{ key: 'S2b' as const, node: <S2aBook key={`${entity.id}-s2b`} entityId={entity.id} variant="S2b" /> }] : []),
+        ...(hasS2c ? [{ key: 'S2c' as const, node: <S2cBook key={entity.id} entityId={entity.id} /> }] : []),
+        ...(hasS2d ? [{ key: 'S2d' as const, node: <S2dBook key={`${entity.id}-s2d`} entityId={entity.id} /> }] : []),
+        ...(hasS2e ? [{ key: 'S2e' as const, node: <S2eBook key={`${entity.id}-s2e`} entityId={entity.id} /> }] : []),
+      ]
+    : [];
+  const resolvedBookTab: HouseholdBookKey | undefined = activeBooks.some((b) => b.key === bookTab) ? bookTab : activeBooks[0]?.key;
   return (
     <PageCanvas>
       <PageHeader title={t('title')} subtitle={t('subtitle')} info={t('subtitleInfo')} />
@@ -2033,27 +2051,45 @@ export function HouseholdPage({ initialEntityId }: { initialEntityId?: string | 
               />
             </StatStrip>
           )}
-          <Tabs defaultValue="books">
+          <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as (typeof HOUSEHOLD_TABS)[number])}>
             <div className="-mb-1 overflow-x-auto pb-1">
               <TabsList variant="line" className="w-max min-w-full justify-start border-b border-border">
-                <TabsTrigger value="books" className="flex-none px-3">
+                <TabsTrigger value="books" className="flex-none px-3" data-testid="household-tab-books">
                   {t('tabs.books')}
                 </TabsTrigger>
-                <TabsTrigger value="returns" className="flex-none px-3">
+                <TabsTrigger value="returns" className="flex-none px-3" data-testid="household-tab-returns">
                   {t('tabs.returns')}
                 </TabsTrigger>
-                <TabsTrigger value="profile" className="flex-none px-3">
+                <TabsTrigger value="profile" className="flex-none px-3" data-testid="household-tab-profile">
                   {t('tabs.profile')}
                 </TabsTrigger>
               </TabsList>
             </div>
             <TabsContent value="books" keepMounted className="pt-4">
-              {hasS1a && <S1aBook key={entity.id} entityId={entity.id} />}
-              {hasS2a && <S2aBook key={entity.id} entityId={entity.id} />}
-              {hasS2b && <S2aBook key={`${entity.id}-s2b`} entityId={entity.id} variant="S2b" />}
-              {hasS2c && <S2cBook key={entity.id} entityId={entity.id} />}
-              {hasS2d && <S2dBook key={`${entity.id}-s2d`} entityId={entity.id} />}
-              {hasS2e && <S2eBook key={`${entity.id}-s2e`} entityId={entity.id} />}
+              {activeBooks.length > 1 && resolvedBookTab ? (
+                <Tabs
+                  value={resolvedBookTab}
+                  onValueChange={(v) => setBookTab(v as HouseholdBookKey)}
+                  data-testid="household-book-tabs"
+                >
+                  <div className="mb-4 overflow-x-auto pb-1">
+                    <TabsList className="w-max">
+                      {activeBooks.map((b) => (
+                        <TabsTrigger key={b.key} value={b.key} className="flex-none px-3" data-testid={`household-book-tab-${b.key.toLowerCase()}`}>
+                          {t(`bookTabs.${b.key}`)}
+                        </TabsTrigger>
+                      ))}
+                    </TabsList>
+                  </div>
+                  {activeBooks.map((b) => (
+                    <TabsContent key={b.key} value={b.key} keepMounted>
+                      {b.node}
+                    </TabsContent>
+                  ))}
+                </Tabs>
+              ) : (
+                activeBooks.map((b) => b.node)
+              )}
             </TabsContent>
             <TabsContent value="returns" keepMounted className="pt-4">
               {cnkdTrades && <CnkdReturn key={`${entity.id}-${cnkdIncome ? 'income' : 'percentage'}`} entityId={entity.id} trades={cnkdTrades} income={cnkdIncome} />}

@@ -11,7 +11,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@ludy/ui/components/dropdown-menu';
-import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { NavIcon, type NavIconName } from '@ludy/ui/components/nav-icon';
 import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Sheet, SheetClose, SheetContent } from '@ludy/ui/components/sheet';
@@ -75,6 +75,14 @@ import {
   activeEngageSocialItem,
   useEngageSidebarGroupExpanded,
 } from '../lib/engage-nav-prefs.ts';
+import {
+  activeFinanceBooksItem,
+  activeFinanceDocumentsItem,
+  activeFinanceSalesItem,
+  activeFinanceStockItem,
+  activeFinanceTaxItem,
+  useFinanceSidebarGroupExpanded,
+} from '../lib/finance-nav-prefs.ts';
 import type { ProjectViewMode } from '../lib/projects.ts';
 import { AppSidebarTree } from './app-sidebar-tree.tsx';
 import { ProjectNavCustomizeDialog } from './project-nav-customize-dialog.tsx';
@@ -224,6 +232,11 @@ export function ShellNav({
   const [engageInboxExpanded, setEngageInboxExpanded] = useEngageSidebarGroupExpanded('inbox');
   const [engageContactsExpanded, setEngageContactsExpanded] = useEngageSidebarGroupExpanded('contacts');
   const [engageSocialExpanded, setEngageSocialExpanded] = useEngageSidebarGroupExpanded('social');
+  const [financeDocumentsExpanded, setFinanceDocumentsExpanded] = useFinanceSidebarGroupExpanded('documents');
+  const [financeSalesExpanded, setFinanceSalesExpanded] = useFinanceSidebarGroupExpanded('sales');
+  const [financeTaxExpanded, setFinanceTaxExpanded] = useFinanceSidebarGroupExpanded('tax');
+  const [financeStockExpanded, setFinanceStockExpanded] = useFinanceSidebarGroupExpanded('stock');
+  const [financeBooksExpanded, setFinanceBooksExpanded] = useFinanceSidebarGroupExpanded('books');
   const [customizeNavOpen, setCustomizeNavOpen] = useState(false);
   const activeProjectId = activeProjectIdFromPath(pathname);
   const activeProjectView = useActiveProjectView(activeProjectId, searchStr);
@@ -234,6 +247,11 @@ export function ShellNav({
   const activeEngageInbox = activeEngageInboxBucket(pathname, searchStr);
   const activeEngageContacts = activeEngageContactsItem(pathname);
   const activeEngageSocial = activeEngageSocialItem(pathname);
+  const activeFinanceDocuments = activeFinanceDocumentsItem(pathname);
+  const activeFinanceSales = activeFinanceSalesItem(pathname);
+  const activeFinanceTax = activeFinanceTaxItem(pathname);
+  const activeFinanceStock = activeFinanceStockItem(pathname);
+  const activeFinanceBooks = activeFinanceBooksItem(pathname);
   const [expandedProjectIds, setExpandedProjectIds] = useState<Record<string, boolean>>({});
   const isProjectAccordionExpanded = (projectId: string) =>
     expandedProjectIds[projectId] ?? (activeProjectId === projectId);
@@ -314,6 +332,12 @@ export function ShellNav({
       const nestedEngageContactsId = `${groupIdBase}-nested-engage-contacts`;
       const isEngageSocialRoot = item.to === '/o/$slug/social' && current?.id === 'engage';
       const nestedEngageSocialId = `${groupIdBase}-nested-engage-social`;
+      const isFinanceApp = current?.id === 'finance';
+      const isFinanceDocumentsRoot = item.to === '/o/$slug/inbox' && isFinanceApp;
+      const isFinanceSalesRoot = item.to === '/o/$slug/sales-invoices' && isFinanceApp;
+      const isFinanceTaxRoot = item.to === '/o/$slug/vat' && isFinanceApp;
+      const isFinanceStockRoot = item.to === '/o/$slug/stock' && isFinanceApp;
+      const isFinanceBooksRoot = item.to === '/o/$slug/journal' && isFinanceApp;
       const hasActiveMyWorkChild = isMyWorkRoot && myWorkExpanded && onMyWorkRoute && activeMyWorkNav !== null;
       const hasActiveNotesChild = isNotesRoot && notesExpanded && onNotesRoute && activeNotesNav !== null;
       const hasActiveNestedChild =
@@ -322,7 +346,12 @@ export function ShellNav({
         hasActiveNotesChild ||
         (isEngageInboxRoot && engageInboxExpanded && activeEngageInbox !== null) ||
         (isEngageContactsRoot && engageContactsExpanded && activeEngageContacts !== null) ||
-        (isEngageSocialRoot && engageSocialExpanded && activeEngageSocial !== null);
+        (isEngageSocialRoot && engageSocialExpanded && activeEngageSocial !== null) ||
+        (isFinanceDocumentsRoot && financeDocumentsExpanded && activeFinanceDocuments !== null) ||
+        (isFinanceSalesRoot && financeSalesExpanded && activeFinanceSales !== null) ||
+        (isFinanceTaxRoot && financeTaxExpanded && activeFinanceTax !== null) ||
+        (isFinanceStockRoot && financeStockExpanded && activeFinanceStock !== null) ||
+        (isFinanceBooksRoot && financeBooksExpanded && activeFinanceBooks !== null);
       const engageInboxItems: ReadonlyArray<{
         key: 'new' | 'pending' | 'resolved';
         label: string;
@@ -378,6 +407,7 @@ export function ShellNav({
         <Link
           to={item.to}
           params={{ slug }}
+          {...(isFinanceApp ? { preload: 'intent' as const } : {})}
           onClick={onNavigate}
           className={`flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-3 py-1.5 text-sm hover:bg-sidebar-accent hover:text-foreground md:min-h-0 md:py-0.5 ${isCurrent && !hasActiveNestedChild ? 'bg-primary/15 text-foreground' : isCurrent && hasActiveNestedChild ? 'font-medium text-foreground' : 'text-muted-foreground'}`}
           activeOptions={{ exact: true }}
@@ -388,6 +418,141 @@ export function ShellNav({
           {badge ? <span className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">{badge}</span> : null}
         </Link>
       );
+
+      type FinanceChildEntry = {
+        key: string;
+        to:
+          | '/o/$slug/inbox'
+          | '/o/$slug/documents'
+          | '/o/$slug/vouchers'
+          | '/o/$slug/sales-invoices'
+          | '/o/$slug/customers'
+          | '/o/$slug/payment-reminders'
+          | '/o/$slug/vat'
+          | '/o/$slug/portal-invoices'
+          | '/o/$slug/household'
+          | '/o/$slug/stock'
+          | '/o/$slug/marketplace'
+          | '/o/$slug/journal'
+          | '/o/$slug/ledger'
+          | '/o/$slug/fixed-assets';
+        label: string;
+        icon: NavIconName;
+        testId: string;
+        active: boolean;
+      };
+      const renderFinanceTree = (config: {
+        groupKey: string;
+        expanded: boolean;
+        onExpandedChange: (next: boolean) => void;
+        toggleLabel: string;
+        entries: readonly FinanceChildEntry[];
+      }) => (
+        <li key={item.to}>
+          <AppSidebarTree
+            treeId={`finance:${config.groupKey}`}
+            expanded={config.expanded}
+            onExpandedChange={config.onExpandedChange}
+            toggleLabel={config.toggleLabel}
+            toggleTestId={`sidebar-finance-${config.groupKey}-toggle`}
+            listTestId={`sidebar-finance-${config.groupKey}-list`}
+            listId={`${groupIdBase}-nested-finance-${config.groupKey}`}
+            trigger={rootLink}
+          >
+            {config.entries.map((entry) => (
+              <li key={entry.key}>
+                <Link
+                  to={entry.to}
+                  params={{ slug }}
+                  preload="intent"
+                  onClick={onNavigate}
+                  data-testid={entry.testId}
+                  data-active={entry.active ? 'true' : undefined}
+                  className={cn(
+                    'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                    entry.active ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
+                  )}
+                  activeOptions={{ exact: true }}
+                  activeProps={{ 'aria-current': 'location' as const }}
+                  {...(entry.active ? { 'aria-current': 'location' as const } : {})}
+                >
+                  <NavIcon name={entry.icon} className="size-3.5 shrink-0" />
+                  <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+                </Link>
+              </li>
+            ))}
+          </AppSidebarTree>
+        </li>
+      );
+
+      if (isFinanceDocumentsRoot) {
+        return renderFinanceTree({
+          groupKey: 'documents',
+          expanded: financeDocumentsExpanded,
+          onExpandedChange: setFinanceDocumentsExpanded,
+          toggleLabel: t('financeSidebar.toggleDocuments'),
+          entries: [
+            { key: 'inbox', to: '/o/$slug/inbox', label: t('financeSidebar.documentsInbox'), icon: 'inbox', testId: 'sidebar-finance-documents-inbox', active: activeFinanceDocuments === 'inbox' },
+            { key: 'documents', to: '/o/$slug/documents', label: t('financeSidebar.documentsAll'), icon: 'documents', testId: 'sidebar-finance-documents-all', active: activeFinanceDocuments === 'documents' },
+            { key: 'vouchers', to: '/o/$slug/vouchers', label: t('financeSidebar.documentsVouchers'), icon: 'vouchers', testId: 'sidebar-finance-documents-vouchers', active: activeFinanceDocuments === 'vouchers' },
+          ],
+        });
+      }
+
+      if (isFinanceSalesRoot) {
+        return renderFinanceTree({
+          groupKey: 'sales',
+          expanded: financeSalesExpanded,
+          onExpandedChange: setFinanceSalesExpanded,
+          toggleLabel: t('financeSidebar.toggleSales'),
+          entries: [
+            { key: 'salesInvoices', to: '/o/$slug/sales-invoices', label: t('financeSidebar.salesInvoices'), icon: 'salesInvoices', testId: 'sidebar-finance-sales-invoices', active: activeFinanceSales === 'salesInvoices' },
+            { key: 'customers', to: '/o/$slug/customers', label: t('financeSidebar.salesCustomers'), icon: 'customers', testId: 'sidebar-finance-sales-customers', active: activeFinanceSales === 'customers' },
+            { key: 'paymentReminders', to: '/o/$slug/payment-reminders', label: t('financeSidebar.salesReminders'), icon: 'alerts', testId: 'sidebar-finance-sales-reminders', active: activeFinanceSales === 'paymentReminders' },
+          ],
+        });
+      }
+
+      if (isFinanceTaxRoot) {
+        return renderFinanceTree({
+          groupKey: 'tax',
+          expanded: financeTaxExpanded,
+          onExpandedChange: setFinanceTaxExpanded,
+          toggleLabel: t('financeSidebar.toggleTax'),
+          entries: [
+            { key: 'vat', to: '/o/$slug/vat', label: t('financeSidebar.taxVat'), icon: 'vat', testId: 'sidebar-finance-tax-vat', active: activeFinanceTax === 'vat' },
+            { key: 'portalInvoices', to: '/o/$slug/portal-invoices', label: t('financeSidebar.taxPortal'), icon: 'portalList', testId: 'sidebar-finance-tax-portal', active: activeFinanceTax === 'portalInvoices' },
+            { key: 'household', to: '/o/$slug/household', label: t('financeSidebar.taxHousehold'), icon: 'appHome', testId: 'sidebar-finance-tax-household', active: activeFinanceTax === 'household' },
+          ],
+        });
+      }
+
+      if (isFinanceStockRoot) {
+        return renderFinanceTree({
+          groupKey: 'stock',
+          expanded: financeStockExpanded,
+          onExpandedChange: setFinanceStockExpanded,
+          toggleLabel: t('financeSidebar.toggleStock'),
+          entries: [
+            { key: 'stock', to: '/o/$slug/stock', label: t('financeSidebar.stockLevels'), icon: 'stock', testId: 'sidebar-finance-stock-levels', active: activeFinanceStock === 'stock' },
+            { key: 'marketplace', to: '/o/$slug/marketplace', label: t('financeSidebar.stockMarketplace'), icon: 'settingsSales', testId: 'sidebar-finance-stock-marketplace', active: activeFinanceStock === 'marketplace' },
+          ],
+        });
+      }
+
+      if (isFinanceBooksRoot) {
+        return renderFinanceTree({
+          groupKey: 'books',
+          expanded: financeBooksExpanded,
+          onExpandedChange: setFinanceBooksExpanded,
+          toggleLabel: t('financeSidebar.toggleBooks'),
+          entries: [
+            { key: 'journal', to: '/o/$slug/journal', label: t('financeSidebar.booksJournal'), icon: 'journal', testId: 'sidebar-finance-books-journal', active: activeFinanceBooks === 'journal' },
+            { key: 'ledger', to: '/o/$slug/ledger', label: t('financeSidebar.booksLedger'), icon: 'ledger', testId: 'sidebar-finance-books-ledger', active: activeFinanceBooks === 'ledger' },
+            { key: 'fixedAssets', to: '/o/$slug/fixed-assets', label: t('financeSidebar.booksFixedAssets'), icon: 'fixedAssets', testId: 'sidebar-finance-books-fixed-assets', active: activeFinanceBooks === 'fixedAssets' },
+          ],
+        });
+      }
 
       if (isEngageInboxRoot) {
         return (

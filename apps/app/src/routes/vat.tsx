@@ -6,6 +6,7 @@ import { vatDueDate, vatLateFacts, vatLateKey, vatLateTemplate, type VAT_RATES, 
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Card } from '@ludy/ui/components/card';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
@@ -20,6 +21,7 @@ import { periodParts } from '../lib/clients.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 import { nextVoucherCursor } from '../lib/vouchers.ts';
+import { useUrlTab } from '../lib/finance-nav-prefs.ts';
 import {
   DEDUCT_CHOICES,
   canMarkFiled,
@@ -63,7 +65,8 @@ interface Invoice {
 }
 
 // A money cell: right-aligned with tabular figures, under a header DataTable aligns the same way (DESIGN.md §4.3, #2001).
-const NUM = 'text-right tabular-nums';
+const NUM = 'text-right tabular-nums whitespace-nowrap';
+const VAT_TABS = ['return', 'invoices', 'rules'] as const;
 
 export function InvoiceTable({ invoices, partyLabel }: { invoices: Invoice[]; partyLabel: string }) {
   const t = useTranslations('vat');
@@ -769,7 +772,7 @@ export function ResultStrip({
       <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
         <div>
           <p className="text-xs font-medium text-muted-foreground">{t(result?.kind ?? 'carried')}</p>
-          <p className="mt-1 text-3xl font-semibold tabular-nums text-foreground" data-testid="vat-strip-result" data-kind={result?.kind ?? 'unknown'}>
+          <p className="mt-1 text-3xl font-semibold tabular-nums whitespace-nowrap text-foreground" data-testid="vat-strip-result" data-kind={result?.kind ?? 'unknown'}>
             {result ? f.money(result.amount) : '-'}
           </p>
         </div>
@@ -782,11 +785,11 @@ export function ResultStrip({
         </div>
         <div>
           <dt className="text-xs text-muted-foreground">{t('inputVat')}</dt>
-          <dd className="tabular-nums text-foreground" data-testid="vat-strip-input">{f.money(amountOf('24'))}</dd>
+          <dd className="tabular-nums whitespace-nowrap text-foreground" data-testid="vat-strip-input">{f.money(amountOf('24'))}</dd>
         </div>
         <div>
           <dt className="text-xs text-muted-foreground">{t('outputVat')}</dt>
-          <dd className="tabular-nums text-foreground" data-testid="vat-strip-output">{f.money(amountOf('35'))}</dd>
+          <dd className="tabular-nums whitespace-nowrap text-foreground" data-testid="vat-strip-output">{f.money(amountOf('35'))}</dd>
         </div>
         <div>
           <dt className="text-xs text-muted-foreground">{t('deadline')}</dt>
@@ -833,6 +836,7 @@ export function VatPage() {
 
   // What [25] holds in the XML (#692, #917): 0 by default, the accountant's choice per download.
   const [deduct, setDeduct] = useState<DeductChoice>('none');
+  const [activeTab, setActiveTab] = useUrlTab(VAT_TABS, 'return');
   // [22] (#1400): the previous return's [43] as the server found it, until the accountant edits it for this period.
   const [carriedEdit, setCarriedEdit] = useState<{ period: string; text: string } | null>(null);
   const carriedText = carriedEdit?.period === period ? carriedEdit.text : (data?.carryForward.amount ?? '0');
@@ -938,16 +942,16 @@ export function VatPage() {
             fileDeduct25={deductAmount(deduct, data.indicators.find((i) => i.code === '24')?.amount ?? '0', data.paymentChecks.suggested25)}
             action={xmlButton}
           />
-          <Tabs defaultValue="return">
+          <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as (typeof VAT_TABS)[number])}>
             <div className="-mb-1 overflow-x-auto pb-1">
               <TabsList variant="line" className="w-max min-w-full justify-start border-b border-border">
-                <TabsTrigger value="return" className="flex-none px-3">
+                <TabsTrigger value="return" className="flex-none px-3" data-testid="vat-tab-return">
                   {t('tabs.return')}
                 </TabsTrigger>
-                <TabsTrigger value="invoices" className="flex-none px-3">
+                <TabsTrigger value="invoices" className="flex-none px-3" data-testid="vat-tab-invoices">
                   {t('tabs.invoices')}
                 </TabsTrigger>
-                <TabsTrigger value="rules" className="flex-none px-3">
+                <TabsTrigger value="rules" className="flex-none px-3" data-testid="vat-tab-rules">
                   {t('tabs.rules')}
                 </TabsTrigger>
               </TabsList>
@@ -1044,12 +1048,10 @@ export function VatPage() {
             </TabsContent>
 
             <TabsContent value="rules" className="space-y-4 pt-4">
-              <DisclosureCard title={t('rules.title')} defaultOpen data-testid="vat-rules">
-                <p className="text-xs text-subtle-foreground">{t('indicatorsNote')}</p>
-                <p className="mt-1 text-xs text-subtle-foreground">{t('xmlNote')}</p>
-                <label className="mt-2 block text-xs">
-                  <span className="text-subtle-foreground">{t('xmlDeduct')}</span>
-                  <NativeSelect aria-label={t('xmlDeduct')} className="mt-1 w-full max-w-md" value={deduct} onChange={(e) => setDeduct(e.target.value as DeductChoice)}>
+              <Card className="p-4" data-testid="vat-xml-deduct-card">
+                <label className="block text-xs">
+                  <span className="font-medium text-foreground">{t('xmlDeduct')}</span>
+                  <NativeSelect aria-label={t('xmlDeduct')} className="mt-1.5 w-full max-w-md" value={deduct} onChange={(e) => setDeduct(e.target.value as DeductChoice)}>
                     {DEDUCT_CHOICES.map((c) => (
                       <NativeSelectOption key={c} value={c}>
                         {c === 'suggested' ? t('xmlDeductSuggested', { amount: f.money(data.paymentChecks.suggested25) }) : t(c === 'all' ? 'xmlDeductAll' : 'xmlDeductNone')}
@@ -1058,8 +1060,12 @@ export function VatPage() {
                   </NativeSelect>
                 </label>
                 {deduct === 'suggested' && data.paymentChecks.unchecked > 0 && (
-                  <p className="mt-1 text-xs text-warning">{t('xmlDeductUnchecked', { count: data.paymentChecks.unchecked })}</p>
+                  <p className="mt-1.5 text-xs text-warning">{t('xmlDeductUnchecked', { count: data.paymentChecks.unchecked })}</p>
                 )}
+              </Card>
+              <DisclosureCard title={t('rules.title')} defaultOpen data-testid="vat-rules">
+                <p className="text-xs text-subtle-foreground">{t('indicatorsNote')}</p>
+                <p className="mt-1 text-xs text-subtle-foreground">{t('xmlNote')}</p>
               </DisclosureCard>
             </TabsContent>
           </Tabs>

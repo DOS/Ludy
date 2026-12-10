@@ -35,8 +35,10 @@ import { DataTable, Empty, ErrorText, LoadError, PageCanvas, PageHeader, TableSk
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, getCurrentOrg, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
+import { useUrlTab } from '../lib/finance-nav-prefs.ts';
 
-const NUM = 'text-right tabular-nums';
+const NUM = 'text-right tabular-nums whitespace-nowrap';
+const STOCK_TABS = ['inventory', 'movements', 'warehouses', 'settings'] as const;
 
 const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.stock.key() });
 
@@ -166,7 +168,7 @@ function MovesPanel({ item, canWrite, onClose }: { item: StockItem; canWrite: bo
   });
   return (
     <Card className="mb-6 block p-4" data-testid="stock-moves">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-start justify-between gap-2">
         <h2 className="text-base font-medium text-foreground">{t('movesTitle', { name: item.name })}</h2>
         <Button variant="ghost" size="sm" onClick={onClose}>
           {t('close')}
@@ -312,7 +314,7 @@ function CardPanel({
   const card = useQuery(orpc.stock.card.queryOptions({ input: { itemId: item.id, month, ...(warehouseId ? { warehouseId } : {}) } }));
   return (
     <Card className="mb-6 block p-4" data-testid="stock-card">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-start justify-between gap-2">
         <h3 className="text-base font-medium text-foreground">
           {t('cardTitle', { name: item.name, month })}{' '}
           {card.data && <Badge variant={card.data.provisional ? 'secondary' : 'success'}>{card.data.provisional ? t('provisional') : t('closedBadge')}</Badge>}
@@ -499,7 +501,7 @@ function ReportSection({
   const closable = canWrite && valid && closeEntity !== undefined && month < vietnamToday().slice(0, 7) && !closedAll && report.data !== undefined;
   return (
     <section className="mt-10" aria-label={t('reportTitle')} data-testid="stock-report">
-      <div className="mb-2 flex flex-wrap items-end justify-between gap-3">
+      <div className="mb-2 flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-base font-medium text-foreground">
             {t('reportTitle')}{' '}
@@ -712,6 +714,7 @@ export function StockPage() {
   const canWrite = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
   const canRecordOpening = org.data?.role === 'owner' || org.data?.role === 'admin';
   const [showInactive, setShowInactive] = useState(false);
+  const [activeTab, setActiveTab] = useUrlTab(STOCK_TABS, 'inventory');
   const items = useQuery({ ...orpc.stock.items.list.queryOptions({ input: { legalEntityId: entity.legalEntityId, includeInactive: showInactive } }), enabled: entity.ready });
   const unassigned = useQuery({ ...orpc.stock.unassigned.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
   const warehousesQuery = useQuery({ ...orpc.stock.warehouses.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
@@ -762,19 +765,19 @@ export function StockPage() {
         <StockItemNames key={viewingNames.id} item={viewingNames} canWrite={canWrite} onClose={() => setViewingNames(null)} />
       )}
 
-      <Tabs defaultValue="inventory">
+      <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as (typeof STOCK_TABS)[number])}>
         <div className="-mb-1 overflow-x-auto pb-1">
           <TabsList variant="line" className="w-max min-w-full justify-start border-b border-border">
-            <TabsTrigger value="inventory" className="flex-none px-3">
+            <TabsTrigger value="inventory" className="flex-none px-3" data-testid="stock-tab-inventory">
               {t('tabs.inventory')}
             </TabsTrigger>
-            <TabsTrigger value="movements" className="flex-none px-3">
+            <TabsTrigger value="movements" className="flex-none px-3" data-testid="stock-tab-movements">
               {t('tabs.movements')}
             </TabsTrigger>
-            <TabsTrigger value="warehouses" className="flex-none px-3">
+            <TabsTrigger value="warehouses" className="flex-none px-3" data-testid="stock-tab-warehouses">
               {t('tabs.warehouses')}
             </TabsTrigger>
-            <TabsTrigger value="settings" className="flex-none px-3">
+            <TabsTrigger value="settings" className="flex-none px-3" data-testid="stock-tab-settings">
               {t('tabs.settings')}
             </TabsTrigger>
           </TabsList>

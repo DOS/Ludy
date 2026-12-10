@@ -32,6 +32,9 @@ import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import { OVERVIEW_CARDS, chartBars, chartHasData, directionOf, monthNumber, percentSize, toneOf, type Direction, type OverviewCard } from '../lib/finance-overview.ts';
+import { useUrlTab } from '../lib/finance-nav-prefs.ts';
+
+const OVERVIEW_TABS = ['overview', 'books'] as const;
 
 const TONE_CLASS = { good: 'text-success', bad: 'text-destructive', neutral: 'text-muted-foreground' } as const;
 const ARROW: Record<Direction, string> = { up: '▲', down: '▼', flat: '■' };
@@ -64,7 +67,7 @@ export function FigureCard({ card, figure, slug, comparison }: { card: OverviewC
   return (
     <Card className="flex h-full flex-col gap-1.5 p-4" data-testid={`overview-card-${card}`}>
       <span className="text-sm font-medium text-muted-foreground">{t(`cards.${card}.label`)}</span>
-      <span className="font-mono text-2xl font-semibold tabular-nums text-foreground">{f.money(figure.amount)}</span>
+      <span className="text-2xl font-semibold tabular-nums whitespace-nowrap text-foreground">{f.money(figure.amount)}</span>
       <span className={cn('text-xs tabular-nums', tone)}>
         <span aria-hidden="true">{ARROW[direction]} </span>
         {change}
@@ -134,7 +137,7 @@ function ResultsChart({ months }: { months: FinanceOverview['months'] }) {
                     <div className={cn('w-1/3 rounded-t-sm', bar.costsNegative ? 'bg-destructive/60' : 'bg-muted-foreground/40')} style={{ height: `${bar.costs}%` }} />
                   </div>
                   <span className="text-xs text-muted-foreground">{t('results.month', { month: String(monthNumber(bar.month)) })}</span>
-                  <span className={cn('text-xs tabular-nums', bar.profitNegative ? 'text-destructive' : 'text-foreground')}>{f.money(months[i]?.profit ?? '0')}</span>
+                  <span className={cn('text-xs tabular-nums whitespace-nowrap', bar.profitNegative ? 'text-destructive' : 'text-foreground')}>{f.money(months[i]?.profit ?? '0')}</span>
                 </div>
               ))}
             </div>
@@ -189,7 +192,7 @@ function ExpenseMix({ expenses }: { expenses: FinanceOverview['expenses'] }) {
               <li key={e.group}>
                 <div className="flex items-baseline justify-between gap-3 text-sm">
                   <span className="text-foreground">{t(`expenses.groups.${e.group}`)}</span>
-                  <span className="tabular-nums text-muted-foreground">
+                  <span className="tabular-nums whitespace-nowrap text-muted-foreground">
                     {f.money(e.amount)} <span className="text-xs">({f.decimal(e.percent, 1)}%)</span>
                   </span>
                 </div>
@@ -250,6 +253,7 @@ export function AccountingOverviewPage() {
   const entity = useChosenEntity();
   const chosenKind = (entity.entities.find((e) => e.id === entity.legalEntityId) ?? (entity.entities.length === 1 ? entity.entities[0] : undefined))?.kind;
   const [range, setRange] = useState<OverviewRange>('last_30_days');
+  const [activeTab, setActiveTab] = useUrlTab(OVERVIEW_TABS, 'overview');
   const input = { range, ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}) };
   const live = useStreamLive();
   const overview = useQuery({ ...orpc.financeOverview.get.queryOptions({ input }), enabled: entity.ready, refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS) });
@@ -299,13 +303,13 @@ export function AccountingOverviewPage() {
               <FirstSteps slug={slug} />
             </div>
           ) : (
-            <Tabs defaultValue="overview" className="mt-2">
+            <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as (typeof OVERVIEW_TABS)[number])} className="mt-2">
               <div className="-mb-1 overflow-x-auto pb-1">
                 <TabsList variant="line" className="w-max min-w-full justify-start border-b border-border">
-                  <TabsTrigger value="overview" className="flex-none px-3">
+                  <TabsTrigger value="overview" className="flex-none px-3" data-testid="overview-tab-overview">
                     {t('tabs.overview')}
                   </TabsTrigger>
-                  <TabsTrigger value="books" className="flex-none px-3">
+                  <TabsTrigger value="books" className="flex-none px-3" data-testid="overview-tab-books">
                     {t('tabs.books')}
                   </TabsTrigger>
                 </TabsList>
