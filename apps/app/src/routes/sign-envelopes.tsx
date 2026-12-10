@@ -91,6 +91,7 @@ import { buildInPersonSigningUrl, buildSigningUrl, copyTextToClipboard } from '.
 import { buildSignZaloRemindDraft, isConfidentialSignSourceKind } from '../lib/sign-zalo-handoff.ts';
 import { toast } from '../lib/toast.ts';
 import { ArchiveExternalDialog } from '../components/sign/archive-external-dialog.tsx';
+import { BulkArchiveExternalDialog } from '../components/sign/bulk-archive-external-dialog.tsx';
 import { DataTable, Empty, ErrorText, PageCanvas, PageHeader, PeekSheet, TableSkeleton } from '../components/ui.tsx';
 
 export type RadarFilterKind = 'all' | 'expiring' | 'obligations' | 'deposits';
@@ -2019,6 +2020,7 @@ export function SignEnvelopesPage() {
   const [starPendingId, setStarPendingId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [archiveExternalOpen, setArchiveExternalOpen] = useState(false);
+  const [bulkArchiveOpen, setBulkArchiveOpen] = useState(false);
   const [droppedFile, setDroppedFile] = useState<File | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [pendingDocxNotices, setPendingDocxNotices] = useState<CreatedDocxListNotice[]>(() =>
@@ -2950,6 +2952,14 @@ export function SignEnvelopesPage() {
                     >
                       {t('diff.openButton')}
                     </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onClick={() => setBulkArchiveOpen(true)}
+                      data-testid="sign-open-bulk-archive-btn"
+                    >
+                      {locale.startsWith('en')
+                        ? 'Bulk archive signed PDFs (up to 20)'
+                        : 'Lưu hàng loạt PDF đã ký (tối đa 20)'}
+                    </DropdownMenuItem>
                   </>
                 ) : null}
               </DropdownMenuContent>
@@ -3794,6 +3804,23 @@ export function SignEnvelopesPage() {
               queryClient.invalidateQueries({ queryKey: ['sign', 'folders'] }),
             ]);
             await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+          }}
+        />
+      ) : null}
+
+      {bulkArchiveOpen ? (
+        <BulkArchiveExternalDialog
+          key={`bulk-archive-${slug}`}
+          orgSlug={slug || undefined}
+          folders={folders}
+          onClose={() => setBulkArchiveOpen(false)}
+          onOpenRenewalRadar={() => {
+            setBulkArchiveOpen(false);
+            setTab('renewals');
+          }}
+          onOpenEnvelope={(envelopeId) => {
+            setBulkArchiveOpen(false);
+            void navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
           }}
         />
       ) : null}
