@@ -937,10 +937,17 @@ export function SignCeremonyPage() {
         setInPersonMode(true);
       }
       setViewState(view);
-      const keepDepositToken =
-        view.state === 'already_completed' && Boolean(view.deposit) && !(view.inPerson === true);
+      const keepPortalToken =
+        view.state === 'already_completed' &&
+        !(view.inPerson === true) &&
+        Boolean(
+          view.deposit ||
+            (view.installments && view.installments.length > 0) ||
+            view.hasSealedPdf ||
+            view.hasCertificate,
+        );
       if (
-        (view.state === 'already_completed' && !keepDepositToken) ||
+        (view.state === 'already_completed' && !keepPortalToken) ||
         view.state === 'declined' ||
         view.state === 'delegated' ||
         view.state === 'voided' ||
@@ -1422,8 +1429,9 @@ export function SignCeremonyPage() {
         if (wasInPerson) {
           setInPersonMode(true);
         }
-        const keepDepositToken = !wasInPerson && Boolean(submitRes.deposit);
-        if (!keepDepositToken) {
+        const hasInstallments = Boolean(viewState.installments && viewState.installments.length > 0);
+        const keepPortalToken = !wasInPerson && Boolean(submitRes.deposit || hasInstallments);
+        if (!keepPortalToken) {
           forgetSignToken();
         }
         toast(t(isApproverCeremony ? 'approverSubmitSuccessToast' : 'submitSuccessToast'));
@@ -1434,7 +1442,9 @@ export function SignCeremonyPage() {
           status: 'completed',
           signerRole: isApproverCeremony ? 'approver' : 'signer',
           ...(wasInPerson ? { inPerson: true } : {}),
-          ...(keepDepositToken ? { deposit: submitRes.deposit ?? null } : {}),
+          ...(keepPortalToken && submitRes.deposit ? { deposit: submitRes.deposit } : {}),
+          ...(hasInstallments && viewState.installments ? { installments: viewState.installments } : {}),
+          ...(hasInstallments && viewState.installmentBank ? { installmentBank: viewState.installmentBank } : {}),
         });
         setPdfBytes(null);
       },
@@ -1768,17 +1778,7 @@ export function SignCeremonyPage() {
           />
         ) : viewState?.state === 'already_completed' ? (
           <div className="space-y-4">
-            <Card className="mx-auto max-w-lg text-center" data-testid="sign-ceremony-completed">
-              <CardHeader className="py-6">
-                <CeremonyStatusIcon kind="check" tone="success" />
-                <CardTitle className="text-lg">
-                  {t(viewState.signerRole === 'approver' ? 'approverCompletedTitle' : 'completedTitle')}
-                </CardTitle>
-                <CardDescription>
-                  {t(viewState.signerRole === 'approver' ? 'approverCompletedHint' : 'completedHint')}
-                </CardDescription>
-              </CardHeader>
-            </Card>
+            <SignCustomerStatusPortalCard view={viewState} token={token} />
             {viewState.deposit && token ? (
               <SignCeremonyDepositCard token={token} deposit={viewState.deposit} />
             ) : null}
@@ -4154,5 +4154,226 @@ export function CeremonyMobileTermsSheet({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function buildSafeArtifactFilename(title: string, artifact: 'sealed' | 'certificate'): string {
+  const slug = title
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48)
+    .toLowerCase();
+  const base = slug || 'document';
+  return artifact === 'sealed' ? `${base}-sealed.pdf` : `${base}-certificate.pdf`;
+}
+
+function formatPortalTimestamp(iso: string | null | undefined, locale: string): string | null {
+  if (!iso) return null;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return new Intl.DateTimeFormat(locale === 'vi' ? 'vi-VN' : 'en-GB', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(parsed);
+}
+
+export interface SignCustomerStatusPortalCardProps {
+  view: Extract<PublicSignViewState, { state: 'already_completed' }>;
+  token: string | null;
+  onDownloadArtifact?: (token: string, artifact: 'sealed' | 'certificate') => Promise<Uint8Array>;
+}
+
+export function SignCustomerStatusPortalCard({
+  view,
+  token,
+  onDownloadArtifact,
+}: SignCustomerStatusPortalCardProps) {
+  const t = useTranslations('sign.ceremony');
+  const locale = useLocale();
+  const [downloading, setDownloading] = useState<'sealed' | 'certificate' | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+
+  const hasSealedPdf = view.hasSealedPdf === true;
+  const hasCertificate = view.hasCertificate === true;
+  const canDownloadAny = Boolean(token && (hasSealedPdf || hasCertificate));
+  const completedAtText = formatPortalTimestamp(view.completedAt, locale);
+  const signers = view.signers ?? [];
+  const signedCount = signers.filter((s) => s.status === 'signed').length;
+
+  const statusBadge =
+    hasSealedPdf || hasCertificate
+      ? { variant: 'success' as const, label: t('portalStatusSealed') }
+      : view.status === 'completed'
+        ? { variant: 'success' as const, label: t('portalStatusCompleted') }
+        : { variant: 'warning' as const, label: t('portalStatusInProgress') };
+
+  const handleDownload = useCallback(
+    async (artifact: 'sealed' | 'certificate') => {
+      if (!token || downloading) return;
+      setDownloading(artifact);
+      setDownloadError(null);
+      try {
+        const fetcher = onDownloadArtifact ?? publicSignApi.downloadArtifact;
+        const bytes = await fetcher(token, artifact);
+        const copy = new Uint8Array(bytes.byteLength);
+        copy.set(bytes);
+        const blob = new Blob([copy], { type: 'application/pdf' });
+        const url = URL.createObjectURL(blob);
+        try {
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = buildSafeArtifactFilename(view.title, artifact);
+          link.rel = 'noopener noreferrer';
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      } catch (error) {
+        setDownloadError(publicErrorMessage(error, t('portalDownloadError')));
+      } finally {
+        setDownloading(null);
+      }
+    },
+    [downloading, onDownloadArtifact, t, token, view.title],
+  );
+
+  const signerStatusMeta = (signer: { status: string; signerRole: 'signer' | 'approver' }) => {
+    switch (signer.status) {
+      case 'signed':
+        return {
+          variant: 'success' as const,
+          label: t(signer.signerRole === 'approver' ? 'portalSignerApproved' : 'portalSignerSigned'),
+        };
+      case 'viewed':
+        return { variant: 'brand' as const, label: t('portalSignerViewed') };
+      case 'pending':
+        return { variant: 'outline' as const, label: t('portalSignerPending') };
+      case 'waiting':
+        return { variant: 'outline' as const, label: t('portalSignerWaiting') };
+      case 'declined':
+        return { variant: 'destructive' as const, label: t('portalSignerDeclined') };
+      default:
+        return { variant: 'outline' as const, label: signer.status };
+    }
+  };
+
+  return (
+    <Card className="mx-auto max-w-lg" data-testid="sign-ceremony-completed">
+      <CardHeader className="py-6 text-center">
+        <CeremonyStatusIcon kind="check" tone="success" />
+        <div className="flex justify-center">
+          <Badge variant={statusBadge.variant} data-testid="portal-status-badge">
+            {statusBadge.label}
+          </Badge>
+        </div>
+        <CardTitle className="text-lg">
+          {t(view.signerRole === 'approver' ? 'approverCompletedTitle' : 'completedTitle')}
+        </CardTitle>
+        <CardDescription>
+          {t(view.signerRole === 'approver' ? 'approverCompletedHint' : 'completedHint')}
+        </CardDescription>
+        {completedAtText ? (
+          <p className="text-xs text-muted-foreground tabular-nums" data-testid="portal-completed-at">
+            {t('portalCompletedAt', { time: completedAtText })}
+          </p>
+        ) : null}
+      </CardHeader>
+
+      {canDownloadAny || signers.length > 0 || (view.status === 'completed' && !hasSealedPdf && !hasCertificate) ? (
+        <CardContent className="space-y-4 border-t border-border pt-4">
+          {canDownloadAny ? (
+            <div className="space-y-2" data-testid="portal-downloads-section">
+              <p className="text-xs font-semibold text-foreground">{t('portalDownloadsTitle')}</p>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                {hasSealedPdf ? (
+                  <Button
+                    type="button"
+                    className="min-h-11 w-full sm:flex-1"
+                    disabled={downloading !== null}
+                    loading={downloading === 'sealed'}
+                    onClick={() => void handleDownload('sealed')}
+                    data-testid="portal-download-sealed-btn"
+                  >
+                    {downloading === 'sealed' ? t('portalDownloading') : t('portalDownloadSealed')}
+                  </Button>
+                ) : null}
+                {hasCertificate ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11 w-full sm:flex-1"
+                    disabled={downloading !== null}
+                    loading={downloading === 'certificate'}
+                    onClick={() => void handleDownload('certificate')}
+                    data-testid="portal-download-certificate-btn"
+                  >
+                    {downloading === 'certificate' ? t('portalDownloading') : t('portalDownloadCertificate')}
+                  </Button>
+                ) : null}
+              </div>
+              {downloadError ? (
+                <ErrorText data-testid="portal-download-error">{downloadError}</ErrorText>
+              ) : null}
+            </div>
+          ) : view.status === 'completed' && !hasSealedPdf && !hasCertificate ? (
+            <p className="text-xs text-muted-foreground" data-testid="portal-sealing-pending">
+              {t('portalSealingPending')}
+            </p>
+          ) : null}
+
+          {signers.length > 0 ? (
+            <div className="space-y-2" data-testid="portal-signers-progress">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-foreground">{t('portalSignersTitle')}</p>
+                <span className="text-xs text-muted-foreground tabular-nums" data-testid="portal-signers-count">
+                  {t('portalSignersCount', {
+                    signed: String(signedCount),
+                    total: String(signers.length),
+                  })}
+                </span>
+              </div>
+              <ul className="space-y-2">
+                {signers.map((signer, idx) => {
+                  const meta = signerStatusMeta(signer);
+                  const signedTime = formatPortalTimestamp(signer.signedAt, locale);
+                  return (
+                    <li
+                      key={`${signer.routingOrder}-${idx}-${signer.name}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2.5"
+                      data-testid={`portal-signer-row-${idx}`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium text-foreground [overflow-wrap:anywhere]">
+                          {signer.name}
+                        </p>
+                        {signer.roleLabel ? (
+                          <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                            {signer.roleLabel}
+                          </p>
+                        ) : null}
+                        {signedTime ? (
+                          <p className="text-xs text-muted-foreground tabular-nums">{signedTime}</p>
+                        ) : null}
+                      </div>
+                      <Badge variant={meta.variant} className="shrink-0">
+                        {meta.label}
+                      </Badge>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : null}
+        </CardContent>
+      ) : null}
+    </Card>
   );
 }
