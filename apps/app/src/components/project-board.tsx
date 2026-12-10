@@ -1606,6 +1606,43 @@ export function ProjectBoardView({
     moveAcrossBuckets(droppedId, targetBucket, !customSortActive && onReorderTask ? { place, anchorId: targetTask.id } : undefined);
   };
 
+  const boardScrollRef = useRef<HTMLDivElement>(null);
+  const columnRefs = useRef<Record<string, HTMLElement | null>>({});
+  const [activeMobileColKey, setActiveMobileColKey] = useState<string | null>(null);
+
+  const effectiveMobileColKey =
+    activeMobileColKey && buckets.some((b) => b.key === activeMobileColKey)
+      ? activeMobileColKey
+      : (buckets[0]?.key ?? null);
+
+  const scrollToMobileColumn = (bucketKey: string) => {
+    setActiveMobileColKey(bucketKey);
+    const targetEl = columnRefs.current[bucketKey];
+    if (targetEl && typeof targetEl.scrollIntoView === 'function') {
+      targetEl.scrollIntoView({ behavior: 'smooth', inline: 'start', block: 'nearest' });
+    }
+  };
+
+  const handleBoardScroll = () => {
+    const container = boardScrollRef.current;
+    if (!container || buckets.length === 0) return;
+    const containerLeft = container.getBoundingClientRect().left;
+    let closestKey: string | null = null;
+    let closestDist = Number.POSITIVE_INFINITY;
+    for (const bucket of buckets) {
+      const el = columnRefs.current[bucket.key];
+      if (!el) continue;
+      const dist = Math.abs(el.getBoundingClientRect().left - containerLeft);
+      if (dist < closestDist) {
+        closestDist = dist;
+        closestKey = bucket.key;
+      }
+    }
+    if (closestKey && closestKey !== activeMobileColKey) {
+      setActiveMobileColKey(closestKey);
+    }
+  };
+
   return (
     <>
       {confirmRemove && (
@@ -1681,14 +1718,49 @@ export function ProjectBoardView({
             )}
           </div>
         ) : (
-        <div
-          data-testid="project-board"
-          className={
-            hasCustomColumns || hasCollapsedColumns
-              ? 'flex flex-col gap-3 pb-2 md:flex-row md:overflow-x-auto'
-              : `grid gap-3 sm:grid-cols-2 lg:grid-cols-3 ${buckets.length === 6 ? '2xl:grid-cols-6' : '2xl:grid-cols-5'}`
-          }
-        >
+        <div className="min-w-0 space-y-2">
+          <nav
+            data-testid="board-mobile-column-pills"
+            aria-label={t('board.mobileColumnJumpLabel')}
+            className="flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-1 md:hidden"
+          >
+            {buckets.map((bucket) => {
+              const isCustom = bucket.kind === 'custom';
+              const title = isCustom ? bucket.column.name : tt(`status.${bucket.status}`);
+              const dotClass = isCustom ? COLUMN_COLOR_DOT_CLASS[bucket.column.color] : COLUMN_DOT_CLASS[bucket.status];
+              const isActive = effectiveMobileColKey === bucket.key;
+              return (
+                <button
+                  key={bucket.key}
+                  type="button"
+                  data-testid={`board-mobile-column-pill-${bucket.key}`}
+                  aria-pressed={isActive}
+                  onClick={() => scrollToMobileColumn(bucket.key)}
+                  className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
+                    isActive
+                      ? 'border-primary/40 bg-primary/10 text-primary'
+                      : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground'
+                  }`}
+                >
+                  <span className={`size-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
+                  <span>{title}</span>
+                  <Badge variant="secondary" className="h-5 px-1.5 text-xs tabular-nums">
+                    {String(bucket.tasks.length)}
+                  </Badge>
+                </button>
+              );
+            })}
+          </nav>
+          <div
+            ref={boardScrollRef}
+            onScroll={handleBoardScroll}
+            data-testid="project-board"
+            className={
+              hasCustomColumns || hasCollapsedColumns
+                ? 'max-md:flex max-md:flex-nowrap max-md:snap-x max-md:snap-mandatory max-md:overflow-x-auto max-md:gap-3 max-md:pb-2 md:flex md:flex-row md:gap-3 md:overflow-x-auto md:pb-2'
+                : `max-md:flex max-md:flex-nowrap max-md:snap-x max-md:snap-mandatory max-md:overflow-x-auto max-md:gap-3 max-md:pb-2 md:grid md:grid-cols-2 md:gap-3 lg:grid-cols-3 ${buckets.length === 6 ? '2xl:grid-cols-6' : '2xl:grid-cols-5'}`
+            }
+          >
           {buckets.map((bucket) => {
             const items = bucket.tasks;
             const isOver = overBucketKey === bucket.key;
@@ -1705,6 +1777,9 @@ export function ProjectBoardView({
             return (
               <section
                 key={bucket.key}
+                ref={(el) => {
+                  columnRefs.current[bucket.key] = el;
+                }}
                 aria-label={t('board.columnLabel', { status: title })}
                 data-testid="project-column"
                 data-column-id={isCustom ? bucket.column.id : undefined}
@@ -1725,11 +1800,11 @@ export function ProjectBoardView({
                   }
                 }}
                 onDrop={(e) => handleDropOnBucket(e, bucket)}
-                className={`flex min-w-0 flex-col rounded-xl border bg-muted/35 transition-colors ${
+                className={`flex min-w-0 flex-col rounded-xl border bg-muted/35 transition-colors max-md:w-[85vw] max-md:max-w-[320px] max-md:shrink-0 max-md:snap-start ${
                   isCollapsed
                     ? 'p-1.5 md:w-12 md:shrink-0 md:items-center md:py-2.5'
                     : hasCustomColumns
-                      ? 'w-72 shrink-0 p-2.5 md:w-80'
+                      ? 'p-2.5 md:w-80 md:shrink-0'
                       : hasCollapsedColumns
                         ? 'p-2.5 md:min-w-64 md:flex-1'
                         : 'p-2.5'
@@ -1930,6 +2005,7 @@ export function ProjectBoardView({
               </section>
             );
           })}
+          </div>
         </div>
         )
       ) : (
