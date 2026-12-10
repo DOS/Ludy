@@ -50,6 +50,10 @@ import {
   upsertPendingDocxListNotice,
 } from '../lib/sign-docx-notices.ts';
 import { VersionDiffDialog } from '../components/sign/version-diff-dialog.tsx';
+import {
+  SignCounterpartyLineagePanel,
+  type CounterpartyCompareEnvelopeOption,
+} from '../components/sign/sign-counterparty-lineage-panel.tsx';
 import { SignConversionPulseStrip } from '../components/sign/conversion-pulse-strip.tsx';
 import { AiActionButton } from '../components/ai-action-button.tsx';
 import { FormDialog } from '../components/form-dialog.tsx';
@@ -626,7 +630,15 @@ export function SignRenewalRadarSection({
   );
 }
 
-export type EnvelopeFilterTab = 'all' | 'actionNeeded' | 'approvals' | 'waiting' | 'completed' | 'renewals' | 'closed';
+export type EnvelopeFilterTab =
+  | 'all'
+  | 'actionNeeded'
+  | 'approvals'
+  | 'waiting'
+  | 'completed'
+  | 'renewals'
+  | 'counterparties'
+  | 'closed';
 
 const ENVELOPE_BADGE_VARIANT = {
   draft: 'secondary',
@@ -645,6 +657,7 @@ const TAB_STATUS_FILTERS: Record<EnvelopeFilterTab, readonly SignEnvelopeStatus[
   waiting: ['sent', 'in_progress'],
   completed: ['completed'],
   renewals: ['completed'],
+  counterparties: null,
   closed: ['declined', 'voided', 'expired'],
 };
 
@@ -691,6 +704,7 @@ const VALID_TABS: ReadonlySet<string> = new Set([
   'waiting',
   'completed',
   'renewals',
+  'counterparties',
   'closed',
 ]);
 
@@ -831,6 +845,8 @@ export function filterEnvelopesByTab(items: readonly SignEnvelopeSummary[], tab:
     case 'completed':
     case 'renewals':
       return items.filter((item) => item.status === 'completed');
+    case 'counterparties':
+      return [...items];
     case 'closed':
       return items.filter((item) => item.status === 'voided' || item.status === 'declined' || item.status === 'expired');
   }
@@ -2033,6 +2049,11 @@ export function SignEnvelopesPage() {
   );
   const [authVerifyEpoch, setAuthVerifyEpoch] = useState(0);
   const [diffOpen, setDiffOpen] = useState(false);
+  const [diffInitialPair, setDiffInitialPair] = useState<{
+    v1EnvelopeId: string;
+    v2EnvelopeId: string;
+    envelopes: readonly CounterpartyCompareEnvelopeOption[];
+  } | null>(null);
   const [drafterOpen, setDrafterOpen] = useState(false);
   const [drafterInitialKind, setDrafterInitialKind] = useState<SignStarterTemplateKind | undefined>(undefined);
   const [dossierOpen, setDossierOpen] = useState(false);
@@ -2285,6 +2306,7 @@ export function SignEnvelopesPage() {
       createdBy: item.createdBy,
     });
   const isRenewalsTab = tab === 'renewals';
+  const isCounterpartiesTab = tab === 'counterparties';
 
   useEffect(() => {
     syncWorkspaceFiltersToUrl({ tab, folderId: activeFolderId, starredOnly, stuckOnly });
@@ -2345,7 +2367,7 @@ export function SignEnvelopesPage() {
             stuckViewed48h: stuckOnly,
           })
         : fetchEnvelopesForTab(tab),
-    enabled: !isRenewalsTab,
+    enabled: !isRenewalsTab && !isCounterpartiesTab,
   });
 
   const refreshFoldersAndEnvelopes = async () => {
@@ -3276,6 +3298,9 @@ export function SignEnvelopesPage() {
           <TabsTrigger value="renewals" data-testid="sign-tab-renewals">
             {t('tabs.renewals')}
           </TabsTrigger>
+          <TabsTrigger value="counterparties" data-testid="sign-tab-counterparties">
+            {t('tabs.counterparties')}
+          </TabsTrigger>
           <TabsTrigger value="closed">{t('tabs.closed')}</TabsTrigger>
         </TabsList>
       </Tabs>
@@ -3321,6 +3346,21 @@ export function SignEnvelopesPage() {
             pendingRowAction={pendingRowAction}
             renderEnvelopeTitleControl={renderEnvelopeTitleControl}
             onCopyDepositReminder={(dep) => void handleCopyDepositReminder(dep)}
+          />
+        ) : isCounterpartiesTab ? (
+          <SignCounterpartyLineagePanel
+            slug={slug}
+            canCreateFollowupFor={canCreateFollowupFor}
+            onOpenEnvelope={(envelopeId) => {
+              if (slug) {
+                void navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+              }
+            }}
+            onCreateFollowup={(target) => setFollowupTarget(target)}
+            onCompareVersions={(pair) => {
+              setDiffInitialPair(pair);
+              setDiffOpen(true);
+            }}
           />
         ) : (
         <>
@@ -4002,8 +4042,13 @@ export function SignEnvelopesPage() {
       {diffOpen ? (
         <VersionDiffDialog
           open={diffOpen}
-          onOpenChange={setDiffOpen}
-          existingEnvelopes={items}
+          onOpenChange={(next) => {
+            setDiffOpen(next);
+            if (!next) setDiffInitialPair(null);
+          }}
+          existingEnvelopes={diffInitialPair ? diffInitialPair.envelopes : items}
+          initialV1EnvelopeId={diffInitialPair?.v1EnvelopeId}
+          initialV2EnvelopeId={diffInitialPair?.v2EnvelopeId}
           onEnvelopeCreated={async (envelopeId) => {
             await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
             if (slug) {

@@ -37,6 +37,7 @@ import {
   type SignApprovalStepStatus,
   type SignAuditReadinessAiInput,
   type SignAuditReadinessAiResult,
+  type SignCounterpartyLineageResult,
   type SignEnvelopeApprovalConfigureInput,
   type SignEnvelopeApprovalDecideInput,
   type SignEnvelopeApprovalReopenInput,
@@ -1376,6 +1377,8 @@ export const signApi = {
   }): Promise<SignCommentDraftReplyResult> => client.sign.comment.draft_reply(input),
   getEnvelopeLineage: (envelopeId: string): Promise<SignEnvelopeLineageResult> =>
     client.sign.envelope.lineage({ envelopeId }),
+  getCounterpartyLineage: (input: { search?: string | undefined; limit?: number | undefined } = {}): Promise<SignCounterpartyLineageResult> =>
+    client.sign.envelope.counterparty_lineage(input),
   starterCatalog: (): Promise<SignStarterCatalogResult> => client.sign.template.starterCatalog(),
   installStarter: (input: SignTemplateInstallStarterInput): Promise<SignTemplateInstallStarterResult> =>
     client.sign.template.installStarter(input),

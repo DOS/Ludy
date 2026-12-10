@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Public entrypoint of @ludy/mod-sign (#3323).
+import { signCounterpartyLineageQueries } from './counterparty-lineage.ts';
+import { signQueries as baseSignQueries } from './queries.ts';
+
+export const signQueries = [...baseSignQueries, ...signCounterpartyLineageQueries];
+
 export {
   DEFAULT_OTP_RETENTION_HOURS,
   DEFAULT_RETENTION_DAYS,
@@ -68,7 +73,6 @@ export {
   type SignPacketConsistencySource,
 } from './envelope-documents.ts';
 export {
-  signQueries,
   type SignDiffSourceResult,
   type SignFollowupAiSourceResult,
   type SignInspectJobData,
@@ -76,6 +80,18 @@ export {
   type SignSealJobData,
   type SignSealJobDocument,
 } from './queries.ts';
+export {
+  buildCounterpartyLineage,
+  envelopeCounterpartyLineage,
+  foldCounterpartySearchText,
+  normalizeCounterpartyNameKey,
+  resolveEnvelopeCounterparty,
+  signCounterpartyLineageQueries,
+  type BuildCounterpartyLineageInput,
+  type CounterpartyLineageEnvelopeInput,
+  type CounterpartyLineageObligationInput,
+  type CounterpartyLineageSignerInput,
+} from './counterparty-lineage.ts';
 export { signOpenedSignals, signSignalQueries } from './signals.ts';
 export { signPartyBriefQueries, signPartyBriefSummaryQuery } from './party-brief-summary.ts';
 export {

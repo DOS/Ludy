@@ -5604,3 +5604,77 @@ export const zSignInstallmentReminderDraftResult = z.strictObject({
   language: z.enum(['vi', 'en']),
 });
 export type SignInstallmentReminderDraftResult = z.infer<typeof zSignInstallmentReminderDraftResult>;
+
+// Counterparty contract lineage view (Slice 37, #7882).
+export const SIGN_COUNTERPARTY_LINEAGE_LIMIT_DEFAULT = 25;
+export const SIGN_COUNTERPARTY_LINEAGE_LIMIT_MAX = 50;
+
+export const zSignCounterpartyLineageInput = z.strictObject({
+  search: z.string().trim().max(SIGN_ENVELOPE_SEARCH_MAX).optional(),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(SIGN_COUNTERPARTY_LINEAGE_LIMIT_MAX)
+    .default(SIGN_COUNTERPARTY_LINEAGE_LIMIT_DEFAULT),
+});
+export type SignCounterpartyLineageInput = z.infer<typeof zSignCounterpartyLineageInput>;
+
+export const zSignCounterpartyLineageNode = z.strictObject({
+  id: zId,
+  title: z.string(),
+  status: zSignEnvelopeStatus,
+  sourceKind: zSignSourceKind,
+  parentEnvelopeId: zId.nullable(),
+  relationshipKind: zSignRelationshipKind.nullable(),
+  depth: z.number().int().min(0),
+  createdAt: z.string(),
+  completedAt: z.string().nullable(),
+  effectiveDate: z.string().nullable(),
+  expiryDate: z.string().nullable(),
+  contractValue: z.string().nullable(),
+  currency: z.string().nullable(),
+  obligationStatus: z.string().nullable(),
+  sourceFileId: zId.nullable(),
+});
+export type SignCounterpartyLineageNode = z.infer<typeof zSignCounterpartyLineageNode>;
+
+export const zSignCounterpartyLatestTerms = z.strictObject({
+  sourceEnvelopeId: zId,
+  sourceTitle: z.string(),
+  sourceStatus: zSignEnvelopeStatus,
+  relationshipKind: zSignRelationshipKind.nullable(),
+  effectiveDate: z.string().nullable(),
+  expiryDate: z.string().nullable(),
+  contractValue: z.string().nullable(),
+  currency: z.string().nullable(),
+  isExpiringSoon: z.boolean(),
+  isExpired: z.boolean(),
+});
+export type SignCounterpartyLatestTerms = z.infer<typeof zSignCounterpartyLatestTerms>;
+
+export const zSignCounterpartyChain = z.strictObject({
+  rootEnvelopeId: zId,
+  nodes: z.array(zSignCounterpartyLineageNode),
+  latestTerms: zSignCounterpartyLatestTerms,
+});
+export type SignCounterpartyChain = z.infer<typeof zSignCounterpartyChain>;
+
+export const zSignCounterpartyGroup = z.strictObject({
+  counterpartyKey: z.string(),
+  displayName: z.string(),
+  email: z.string().nullable(),
+  totalContracts: z.number().int().min(0),
+  activeCount: z.number().int().min(0),
+  expiringCount: z.number().int().min(0),
+  chains: z.array(zSignCounterpartyChain),
+  latestActivityAt: z.string(),
+});
+export type SignCounterpartyGroup = z.infer<typeof zSignCounterpartyGroup>;
+
+export const zSignCounterpartyLineageResult = z.strictObject({
+  groups: z.array(zSignCounterpartyGroup),
+  totalGroups: z.number().int().min(0),
+  truncated: z.boolean(),
+});
+export type SignCounterpartyLineageResult = z.infer<typeof zSignCounterpartyLineageResult>;
