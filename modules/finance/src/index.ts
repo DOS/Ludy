@@ -576,4 +576,5 @@ export {
 export * from './domain/payment-reminder.ts';
 export * from './reminder-memo.ts';
 export { reminderQr } from './payment-reminders.ts';
+export * from './ly-ops-tools.ts';
 export { financeManifest } from './manifest.ts';
