@@ -383,7 +383,7 @@ export function HrShiftsPanel({
   const handleCreateOpenSlot = (e: FormEvent) => {
     e.preventDefault();
     if (!openSlotTemplateId || !openSlotWorkDate) return;
-    const count = Math.min(50, Math.max(1, Number(openSlotCount) || 1));
+    const count = Math.min(50, Math.max(1, Math.floor(Number(openSlotCount)) || 1));
     createOpenSlotMut.mutate({
       ...(legalEntityId ? { legalEntityId } : {}),
       shiftTemplateId: openSlotTemplateId,

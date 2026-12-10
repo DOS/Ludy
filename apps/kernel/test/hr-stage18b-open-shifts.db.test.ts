@@ -382,10 +382,10 @@ suite('HR Stage 18 S18-2 Open Shifts & Bidding (#7865)', () => {
       o.exec(o.staffA, 'hr.self.shift.open_claim.submit', { openSlotId: slotFriOrg.id }),
     ).rejects.toMatchObject({ code: 'HR_SHIFT_OPEN_CLAIM_DUPLICATE', status: 409 });
 
-    // staffB cannot cancel staffA's claim
+    // staffB cannot cancel staffA's claim (shift_open_claim_select RLS hides another employee's claim as 404 NOT_FOUND)
     await expect(
       o.exec(o.staffB, 'hr.self.shift.open_claim.cancel', { claimId: claimAInitial.id }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
 
     const cancelledA = await o.exec<HrSelfShiftOpenClaimResult>(o.staffA, 'hr.self.shift.open_claim.cancel', {
       claimId: claimAInitial.id,

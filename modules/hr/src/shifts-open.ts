@@ -1462,12 +1462,20 @@ export const selfShiftOpenSlotList = defineQuery({
     const [rawSlots, myClaims, assignWindowsByEmp, leaveRows, tripRows, holidayOverrides] = await Promise.all([
       slotQ.orderBy('work_date', 'asc').orderBy('created_at', 'desc').limit(200).execute(),
       ctx.trx
-        .selectFrom('ludy_hr.shift_open_claim')
-        .selectAll()
-        .where('org_id', '=', ctx.orgId)
-        .where('legal_entity_id', '=', emp.legal_entity_id)
-        .where('employee_id', '=', emp.id)
-        .orderBy('created_at', 'desc')
+        .selectFrom('ludy_hr.shift_open_claim as c')
+        .innerJoin('ludy_hr.shift_open_slot as s', (join) =>
+          join
+            .onRef('s.org_id', '=', 'c.org_id')
+            .onRef('s.legal_entity_id', '=', 'c.legal_entity_id')
+            .onRef('s.id', '=', 'c.open_slot_id'),
+        )
+        .selectAll('c')
+        .where('c.org_id', '=', ctx.orgId)
+        .where('c.legal_entity_id', '=', emp.legal_entity_id)
+        .where('c.employee_id', '=', emp.id)
+        .where('s.work_date', '>=', weekStart)
+        .where('s.work_date', '<=', weekEnd)
+        .orderBy('c.created_at', 'desc')
         .execute(),
       computeEmployeeAssignmentWindows(ctx.trx, ctx.orgId, emp.legal_entity_id, [emp.id], extStart, extEnd, true),
       ctx.trx
