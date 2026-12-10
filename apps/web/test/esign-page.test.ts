@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783):
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848):
 // enforces visual-first scannability budgets, zero developer jargon on public copy, core business coverage (Zalo, QR, VietQR, CCCD, 6 templates, Vy), bilingual group/visual parity, interactive hero wiring, GPU-only CSS keyframes, 4-vendor 9-row comparison, ASCII font-mono tokens, and DESIGN.md rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -135,6 +135,8 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       // Live v0.3.34 eSign packages: Folders/Starred, Guided Signing & 2-step form, Renewal & VietQR Deposit Radar (#7616)
       // Live Wave 2 eSign packages (#7783): Viewed status & 1-tap Zalo reminder, saved signer directory & 1-click duplicate (#7722),
       // interactive pricing table -> VAT & dynamic VietQR (#7723), reusable clause snippets (#7731), 2-step PDF form + Vy field suggest (#7736).
+      // Live Wave 3 eSign packages (#7848): saved signature/stamp cleanup & 1-tap countersign (#7784), supporting document checklist (#7785),
+      // conversion pulse + stuck >48h filter + 1-tap Zalo nudge (#7786), signed pricing table -> 1-click Finance draft invoice + payment memo (#7787).
       const packageMarkers =
         lang === 'vi'
           ? [
@@ -152,6 +154,13 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'VietQR cọc động',
               'kho điều khoản',
               'PDF form 2 bước',
+              'Làm sạch nền ảnh chữ ký',
+              'đối ký 1 chạm',
+              'danh sách giấy tờ đính kèm',
+              'Nhịp chuyển đổi ký',
+              'lọc kẹt >48h',
+              'nháp hoá đơn 1 chạm',
+              'ghi chú thanh toán',
             ]
           : [
               'Folders',
@@ -168,6 +177,13 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Dynamic 36-bank VietQR',
               'clause snippets',
               '2-step PDF',
+              'Signature & stamp photo cleanup',
+              '1-tap countersign',
+              'supporting document checklist',
+              'Conversion pulse',
+              'stuck >48h filter',
+              '1-click Finance draft invoice',
+              'payment memos',
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);
