@@ -3,7 +3,8 @@
 // 1. Archived electronic tax filing receipts (record, list, verified download).
 // 2. Ly's 1-page Month-End Executive Summary (finance.month_end_summary) with deterministic fallback.
 import { z } from 'zod';
-import { zId, zMonth } from './common.ts';
+import { zMonth } from './journal-voucher.ts';
+import { zId } from './schemas.ts';
 
 export const TAX_FILING_RETURN_KIND_VALUES = [
   'vat_01_gtgt',
