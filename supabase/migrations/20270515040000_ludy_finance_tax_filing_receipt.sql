@@ -3,7 +3,7 @@
 -- Archived electronic tax filing receipts (PDF/XML) linked to a period, return kind, and verified ludy_kernel.file
 -- row (SHA-256 integrity). Append-only evidence retained for 10-year Vietnamese accounting retention (Law on
 -- Accounting 88/2015/QH13 Art. 41); kept with the books on org purge (ludy_kernel.org_purge preserves its
--- referenced ludy_kernel.file rows in 20270514200000_ludy_kernel_org_purge_tax_filing_receipt.sql).
+-- referenced ludy_kernel.file rows in 20270515050000_ludy_kernel_org_purge_tax_filing_receipt.sql).
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
 
