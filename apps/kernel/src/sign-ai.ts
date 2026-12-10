@@ -24,6 +24,7 @@ import {
   deterministicPrefillTemplateVariables,
   evaluateDeterministicBulkList,
   evaluateDeterministicSignatureKit,
+  extractSignInstallmentsDeterministic,
   withAiScope,
   type AiMeter,
   type SignAiPageInput,
@@ -61,6 +62,8 @@ import {
   type SignApprovalBriefResult,
   type SignAuditReadinessAiInput,
   type SignAuditReadinessAiResult,
+  type SignInstallmentExtractInput,
+  type SignInstallmentExtractResult,
   type SignBulkCheckListInput,
   type SignBulkCheckListResult,
   type SignCommentDraftReplyInput,
@@ -153,6 +156,7 @@ import {
   type SignPacketConsistencySource,
   type SignPlaybookSource,
   type SignPostSealSource,
+  type SignInstallmentExtractSource,
   type SignTemplateAiSource,
 } from '@ludy/mod-sign';
 import type { DraftBudget } from './ai-draft-limit.ts';
@@ -186,6 +190,7 @@ export type SignAiReaderPort = Pick<SignAiReader, 'proposeFields' | 'summarizeRi
       | 'checkAttachmentChecklist'
       | 'checkSignatureKit'
       | 'summarizePipelinePulseBrief'
+      | 'extractInstallments'
     >
   >;
 
@@ -3486,7 +3491,9 @@ export async function draftSignInviteMessage(params: {
 
   const source = await runtime.query<SignInviteDraftSource>(
     'sign.ai.invite_draft_source',
-    input.envelopeId ? { envelopeId: input.envelopeId } : {},
+    input.envelopeId
+      ? { envelopeId: input.envelopeId, ...(input.signerId ? { signerId: input.signerId } : {}) }
+      : {},
     { actor, orgId },
   );
 
@@ -3498,6 +3505,9 @@ export async function draftSignInviteMessage(params: {
   }
   const recipientRoleLabel =
     input.recipientRoleLabel ?? source.defaultRoleLabel ?? (language === 'en' ? 'Signer' : 'Người ký');
+  const hasPasscode = input.hasPasscode ?? Boolean(source.hasPasscode);
+  const passcodeHint = hasPasscode ? (input.passcodeHint ?? source.passcodeHint ?? null) : null;
+  // Security invariant (#7839): raw passcode/PIN is NEVER accepted or passed to the LLM prompt.
   const request = {
     orgName: source.orgName,
     docTitle,
@@ -3509,6 +3519,36 @@ export async function draftSignInviteMessage(params: {
   };
   const fallback = buildDeterministicSignInviteDraft(request);
 
+  const buildPasscodeBubble = (): string | null => {
+    if (!hasPasscode) return null;
+    const cleanHint = passcodeHint?.trim() || null;
+    if (language === 'en') {
+      return cleanHint
+        ? `Access PIN for "${docTitle}": [PIN CODE]\nHint: ${cleanHint}\nPlease send this PIN in a separate message from the signing link.`
+        : `Access PIN for "${docTitle}": [PIN CODE]\nPlease send this PIN in a separate message from the signing link.`;
+    }
+    return cleanHint
+      ? `Mã PIN mở tài liệu "${docTitle}": [MÃ PIN]\nGợi ý: ${cleanHint}\nVui lòng gửi mã PIN này ở một tin nhắn riêng (hoặc SMS/gọi điện) tách biệt với đường link ký.`
+      : `Mã PIN mở tài liệu "${docTitle}": [MÃ PIN]\nVui lòng gửi mã PIN này ở một tin nhắn riêng (hoặc SMS/gọi điện) tách biệt với đường link ký.`;
+  };
+
+  const formatBubble1Message = (baseMessage: string): string => {
+    if (!hasPasscode) return baseMessage;
+    const cleanHint = passcodeHint?.trim() || null;
+    if (language === 'en') {
+      const note = cleanHint
+        ? `Note: This link is protected by an access PIN (hint: ${cleanHint}). I will send the PIN in a separate message.`
+        : 'Note: This link is protected by an access PIN. I will send the PIN in a separate message.';
+      return `${baseMessage}\n\n${note}`;
+    }
+    const note = cleanHint
+      ? `Lưu ý: Tài liệu có mã PIN bảo vệ (gợi ý: ${cleanHint}). Em/mình sẽ gửi mã PIN ở tin nhắn riêng ngay sau đây.`
+      : 'Lưu ý: Tài liệu có mã PIN bảo vệ. Em/mình sẽ gửi mã PIN ở tin nhắn riêng ngay sau đây.';
+    return `${baseMessage}\n\n${note}`;
+  };
+
+  const passcodeBubble = buildPasscodeBubble();
+
   const buildResult = (
     aiStatus: SignInviteDraftResult['ai'],
     subject = fallback.subject,
@@ -3517,7 +3557,8 @@ export async function draftSignInviteMessage(params: {
     ai: aiStatus,
     tainted: true,
     subject,
-    message,
+    message: formatBubble1Message(message),
+    ...(passcodeBubble !== null ? { passcodeBubble } : {}),
     tone,
     language,
   });
@@ -4317,6 +4358,124 @@ export async function getSignPipelinePulseBrief(params: {
       throw error;
     }
     console.error('[sign-ai] pipeline pulse brief failed', error instanceof Error ? error.name : typeof error);
+    return buildResult('failed');
+  } finally {
+    ticket.release();
+  }
+}
+
+export async function extractSignInstallments(params: {
+  ai: SignAi;
+  runtime: Pick<Runtime, 'query'>;
+  orgId: string;
+  actor: Actor;
+  input: SignInstallmentExtractInput;
+  meter: 'runtime' | AiMeter;
+  meterOptions?: Parameters<typeof memberMeter>[2];
+}): Promise<SignInstallmentExtractResult> {
+  const { ai, runtime, orgId, actor, input } = params;
+  if (actor.type !== 'user') {
+    throw new DomainError('FORBIDDEN', 403, 'Workspace user context required');
+  }
+
+  const language = input.language ?? 'vi';
+  const source = await runtime.query<SignInstallmentExtractSource>(
+    'sign.installment.extract_source',
+    { envelopeId: input.envelopeId },
+    { actor, orgId },
+  );
+
+  const request = {
+    envelopeTitle: source.title,
+    contractText: source.contractText,
+    totalAmountHint: input.totalAmount ?? null,
+    language,
+  };
+  const fallback = extractSignInstallmentsDeterministic(request);
+
+  const buildResult = (
+    aiStatus: SignInstallmentExtractResult['ai'],
+    data: {
+      totalAmount: string | null;
+      items: SignInstallmentExtractResult['items'];
+      note: string | null;
+    } = fallback,
+    proposedByAi = false,
+  ): SignInstallmentExtractResult => ({
+    envelopeId: source.envelopeId,
+    ai: aiStatus,
+    source: proposedByAi ? 'ai' : 'deterministic',
+    tainted: true,
+    proposedByAi,
+    totalAmount: data.totalAmount,
+    items: data.items,
+    note: data.note,
+    language,
+  });
+
+  if (input.includeAi === false || !ai.reader?.extractInstallments || source.aiStopped) {
+    return buildResult('off');
+  }
+  if (!source.contractText.trim()) {
+    return buildResult('no_text');
+  }
+
+  const ticket = ai.budget.take(orgId, actorRateKey(actor));
+  if (!ticket.allowed) {
+    return buildResult('busy');
+  }
+
+  const isAiStopped = async (): Promise<boolean> => {
+    const latest = await runtime.query<SignInstallmentExtractSource>(
+      'sign.installment.extract_source',
+      { envelopeId: input.envelopeId },
+      { actor, orgId },
+    );
+    return latest.aiStopped;
+  };
+
+  const baseMeter =
+    params.meter === 'runtime'
+      ? memberMeter(runtime as Runtime, actor, params.meterOptions ?? {})
+      : params.meter;
+  const guardedMeter = guardAiMeter(baseMeter, {
+    isStopped: isAiStopped,
+    stoppedError: () => new SignAiStoppedError(),
+  });
+
+  try {
+    const runExtract = ai.reader.extractInstallments.bind(ai.reader);
+    const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () => runExtract(request));
+
+    if (await isAiStopped()) {
+      return buildResult('off');
+    }
+    if (aiRes.kind === 'none' || aiRes.items.length === 0) {
+      return buildResult('failed');
+    }
+    return buildResult(
+      'used',
+      {
+        totalAmount: aiRes.totalAmount,
+        items: aiRes.items,
+        note: aiRes.note,
+      },
+      true,
+    );
+  } catch (error: unknown) {
+    if (error instanceof SignAiStoppedError) {
+      return buildResult('off');
+    }
+    if (error instanceof AiBudgetExhaustedError) {
+      return buildResult('budget');
+    }
+    if (error instanceof AiMeterMissingError) {
+      throw error;
+    }
+    if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
+      throw error;
+    }
+    console.error('[sign-ai] installment extract failed', error instanceof Error ? error.name : typeof error);
     return buildResult('failed');
   } finally {
     ticket.release();

@@ -194,6 +194,11 @@ import {
   type HrContractorAiPorts,
 } from './hr-contractor-ai.ts';
 import {
+  checkHrPreboardingWithLy,
+  hrPreboardingAi,
+  type HrPreboardingAiPorts,
+} from './hr-preboarding-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -250,6 +255,7 @@ import type {
   HrC12AiSource,
   HrContractorAiSource,
   HrPitFinalizationAiSource,
+  HrPreboardingAiSource,
   HrRecruitingBriefSnapshot,
   HrRecruitingScreenSnapshot,
   HrSalaryAdvanceAiSource,
@@ -308,6 +314,7 @@ import {
   suggestSignEnvelopeFolder,
   checkSignAttachmentChecklist,
   getSignPipelinePulseBrief,
+  extractSignInstallments,
   getSignRenewalBrief,
   suggestSignTemplateFields,
   checkSignSignatureKit,
@@ -1159,6 +1166,14 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const preboardingAi = hrPreboardingAi(
+    conversationReader?.hrPreboardingReadiness
+      ? {
+          hrPreboardingReadiness: conversationReader.hrPreboardingReadiness.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1705,6 +1720,11 @@ export function createRpcHandler(
   const hrContractorAiPorts = (orgId: string, actor: UserActor): HrContractorAiPorts => ({
     readSource: (input) => runtime.query<HrContractorAiSource>('hr.contractor.ai_check_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.contractor.ai_check', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrPreboardingAiPorts = (orgId: string, actor: UserActor): HrPreboardingAiPorts => ({
+    readSource: (input) => runtime.query<HrPreboardingAiSource>('hr.preboarding.ai_readiness_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.preboarding.ai_readiness', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -2469,6 +2489,27 @@ export function createRpcHandler(
         list: os.hr.onboarding.list.handler(hrQuery('hr.onboarding.list')),
         approve: os.hr.onboarding.approve.handler(hrCommand('hr.onboarding.approve')),
         reject: os.hr.onboarding.reject.handler(hrCommand('hr.onboarding.reject')),
+      },
+      preboarding: {
+        list: os.hr.preboarding.list.handler(hrQuery('hr.preboarding.invite.list')),
+        create: os.hr.preboarding.create.handler(hrCommand('hr.preboarding.invite.create')),
+        get: os.hr.preboarding.get.handler(hrQuery('hr.preboarding.invite.get')),
+        revoke: os.hr.preboarding.revoke.handler(hrCommand('hr.preboarding.invite.revoke')),
+        approve: os.hr.preboarding.approve.handler(hrCommand('hr.preboarding.invite.approve')),
+        reject: os.hr.preboarding.reject.handler(hrCommand('hr.preboarding.invite.reject')),
+        aiReadiness: os.hr.preboarding.aiReadiness.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            checkHrPreboardingWithLy(
+              preboardingAi,
+              hrPreboardingAiPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+            ),
+          ),
+        ),
       },
       overtimeRequests: {
         list: os.hr.overtimeRequests.list.handler(hrQuery('hr.overtime.list')),
@@ -9482,6 +9523,7 @@ export function createRpcHandler(
         lineage: os.sign.envelope.lineage.handler(signQuery('sign.envelope.lineage')),
         verify: os.sign.envelope.verify.handler(signQuery('sign.envelope.verify')),
         create: os.sign.envelope.create.handler(signCommand('sign.envelope.create')),
+        archive_external: os.sign.envelope.archive_external.handler(signCommand('sign.envelope.archive_external')),
         create_followup: os.sign.envelope.create_followup.handler(signCommand('sign.envelope.create_followup')),
         create_revision: os.sign.envelope.create_revision.handler(signCommand('sign.envelope.create_revision')),
         duplicate: os.sign.envelope.duplicate.handler(signCommand('sign.envelope.duplicate')),
@@ -9668,6 +9710,51 @@ export function createRpcHandler(
               input,
               meter: aiMeter ? aiMeter(actor) : 'runtime',
               ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
+        installment_extract: os.sign.ai.installment_extract.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            extractSignInstallments({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
+      },
+      installment: {
+        list: os.sign.installment.list.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) => runtime.query('sign.installment.list', input, { actor, orgId })),
+        ),
+        replace: os.sign.installment.replace.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            runtime.execute('sign.installment.replace', input, {
+              actor,
+              orgId,
+              ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+            }),
+          ),
+        ),
+        mark_paid: os.sign.installment.mark_paid.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            runtime.execute('sign.installment.mark_paid', input, {
+              actor,
+              orgId,
+              ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+            }),
+          ),
+        ),
+        waive: os.sign.installment.waive.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            runtime.execute('sign.installment.waive', input, {
+              actor,
+              orgId,
+              ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
             }),
           ),
         ),

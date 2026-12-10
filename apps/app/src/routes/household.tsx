@@ -69,7 +69,7 @@ function S1aBook({ entityId }: { entityId: string }) {
     },
   });
   return (
-    <Card className="mb-6 block p-4" data-testid="household-s1a">
+    <Card padding="md" className="mb-6 block" data-testid="household-s1a">
       <h2 className="text-sm font-semibold text-foreground">{t('s1aTitle')}</h2>
       <p className="mb-3 text-sm text-muted-foreground">{t('s1aHint')}</p>
       <div className="mb-3 flex flex-wrap items-end gap-3">
@@ -212,7 +212,7 @@ function S2aBook({ entityId, variant = 'S2a' }: { entityId: string; variant?: 'S
   ) : null;
   const provisionalForReader = data?.commentary ? <span className="sr-only">{t('cnkdProvisional')}</span> : null;
   return (
-    <Card className="mb-6 block p-4" data-testid={`household-${p}`}>
+    <Card padding="md" className="mb-6 block" data-testid={`household-${p}`}>
       <h2 className="text-sm font-semibold text-foreground">{t(withPit ? 's2aTitle' : 's2bTitle')}</h2>
       <p className="mb-3 text-sm text-muted-foreground">{t(withPit ? 's2aHint' : 's2bHint')}</p>
       <div className="mb-3 flex flex-wrap items-end gap-3">
@@ -438,7 +438,7 @@ function S2cBook({ entityId }: { entityId: string }) {
   ) : null;
   const provisionalForReader = data?.commentary ? <span className="sr-only">{t('cnkdProvisional')}</span> : null;
   return (
-    <Card className="mb-6 block p-4" data-testid="household-s2c">
+    <Card padding="md" className="mb-6 block" data-testid="household-s2c">
       <h2 className="text-sm font-semibold text-foreground">{t('s2cTitle')}</h2>
       <p className="mb-3 text-sm text-muted-foreground">{t('s2cHint')}</p>
       <div className="mb-3 flex flex-wrap items-end gap-3">
@@ -616,7 +616,7 @@ function S2eBook({ entityId }: { entityId: string }) {
     </span>
   ) : null;
   return (
-    <Card className="mb-6 block p-4" data-testid="household-s2e">
+    <Card padding="md" className="mb-6 block" data-testid="household-s2e">
       <h2 className="text-sm font-semibold text-foreground">{t('s2eTitle')}</h2>
       <p className="mb-3 text-sm text-muted-foreground">{t('s2eHint')}</p>
       <div className="mb-3 flex flex-wrap items-end gap-3">
@@ -777,7 +777,7 @@ function S2dBook({ entityId }: { entityId: string }) {
     </span>
   ) : null;
   return (
-    <Card className="mb-6 block p-4" data-testid="household-s2d">
+    <Card padding="md" className="mb-6 block" data-testid="household-s2d">
       <h2 className="text-sm font-semibold text-foreground">{t('s2dTitle')}</h2>
       <p className="mb-3 text-sm text-muted-foreground">{t('s2dHint')}</p>
       <div className="mb-3 flex flex-wrap items-end gap-3">
@@ -988,7 +988,7 @@ function QttReturn({ entityId, canEdit }: { entityId: string; canEdit: boolean }
   );
   const reduction = data?.reduction ?? null;
   return (
-    <Card className="mb-6 block p-4" data-testid="household-qtt">
+    <Card padding="md" className="mb-6 block" data-testid="household-qtt">
       <h2 className="text-sm font-semibold text-foreground">{t('qttTitle')}</h2>
       <p className="mb-3 text-sm text-muted-foreground">{t('qttHint')}</p>
       <div className="mb-3 flex flex-wrap items-end gap-3">
@@ -1347,7 +1347,7 @@ export function CnkdReturn({ entityId, trades, income = false, initialCadence = 
   // The same words for a screen reader, in the VAT and PIT cells, so a person who reaches the amount directly hears them (the visible label is once per row, in the trade cell).
   const provisionalForReader = data?.commentary ? <span className="sr-only">{t('cnkdProvisional')}</span> : null;
   return (
-    <Card className="mb-6 block p-4" data-testid="household-cnkd">
+    <Card padding="md" className="mb-6 block" data-testid="household-cnkd">
       <h2 className="text-sm font-semibold text-foreground">{t(cadence === 'month' ? 'cnkdMonthlyTitle' : 'cnkdTitle')}</h2>
       <p className="mb-3 text-sm text-muted-foreground">{t(held ? 'cnkdIncomeHint' : 'cnkdHint')}</p>
       <div className="mb-3 flex flex-wrap items-end gap-3">
@@ -1903,7 +1903,7 @@ function ProfileCard({ entityId, canEdit }: { entityId: string; canEdit: boolean
   const view = useQuery(orpc.household.profile.queryOptions({ input: { legalEntityId: entityId } }));
   const p = view.data?.profile ?? null;
   return (
-    <Card className="mb-6 block p-4" data-testid="household-profile">
+    <Card padding="md" className="mb-6 block" data-testid="household-profile">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h2 className="text-sm font-semibold text-foreground">{t('profileTitle')}</h2>

@@ -11,6 +11,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -45,17 +46,23 @@ export function TaskChecklistBadge({
   if (total === 0) return null;
   const accessibleLabel = label ?? t('checklistProgress', { done: String(done), total: String(total) });
   return (
-    <span
-      data-testid="task-checklist-badge"
-      className={className ?? 'inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground'}
-      title={accessibleLabel}
-      aria-label={accessibleLabel}
-    >
-      <ProjectIcon name="checklist" className="size-3" />
-      <span>
-        {done}/{total}
-      </span>
-    </span>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span
+            data-testid="task-checklist-badge"
+            className={className ?? 'inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground'}
+            aria-label={accessibleLabel}
+          />
+        }
+      >
+        <ProjectIcon name="checklist" className="size-3" />
+        <span>
+          {done}/{total}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>{accessibleLabel}</TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -109,51 +116,69 @@ function ChecklistRows({
                 }
               }}
             />
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              className="size-8 shrink-0 max-md:size-11"
-              disabled={disabled || index === 0}
-              aria-label={t('checklistMoveUp')}
-              title={t('checklistMoveUp')}
-              onMouseDown={(e) => {
-                if (onCommitText) e.preventDefault();
-              }}
-              onClick={() => onMove(index, index - 1)}
-            >
-              <ProjectIcon name="arrowUp" className="size-3.5" />
-            </Button>
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              className="size-8 shrink-0 max-md:size-11"
-              disabled={disabled || index === steps.length - 1}
-              aria-label={t('checklistMoveDown')}
-              title={t('checklistMoveDown')}
-              onMouseDown={(e) => {
-                if (onCommitText) e.preventDefault();
-              }}
-              onClick={() => onMove(index, index + 1)}
-            >
-              <ProjectIcon name="arrowDown" className="size-3.5" />
-            </Button>
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              className="size-8 shrink-0 max-md:size-11"
-              disabled={disabled}
-              aria-label={t('checklistRemove')}
-              title={t('checklistRemove')}
-              onMouseDown={(e) => {
-                if (onCommitText) e.preventDefault();
-              }}
-              onClick={() => onRemove(index)}
-            >
-              <ProjectIcon name="remove" className="size-3.5" />
-            </Button>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    className="size-8 shrink-0 max-md:size-11"
+                    disabled={disabled || index === 0}
+                    aria-label={t('checklistMoveUp')}
+                    onMouseDown={(e) => {
+                      if (onCommitText) e.preventDefault();
+                    }}
+                    onClick={() => onMove(index, index - 1)}
+                  />
+                }
+              >
+                <ProjectIcon name="arrowUp" className="size-3.5" />
+              </TooltipTrigger>
+              <TooltipContent>{t('checklistMoveUp')}</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    className="size-8 shrink-0 max-md:size-11"
+                    disabled={disabled || index === steps.length - 1}
+                    aria-label={t('checklistMoveDown')}
+                    onMouseDown={(e) => {
+                      if (onCommitText) e.preventDefault();
+                    }}
+                    onClick={() => onMove(index, index + 1)}
+                  />
+                }
+              >
+                <ProjectIcon name="arrowDown" className="size-3.5" />
+              </TooltipTrigger>
+              <TooltipContent>{t('checklistMoveDown')}</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    className="size-8 shrink-0 max-md:size-11"
+                    disabled={disabled}
+                    aria-label={t('checklistRemove')}
+                    onMouseDown={(e) => {
+                      if (onCommitText) e.preventDefault();
+                    }}
+                    onClick={() => onRemove(index)}
+                  />
+                }
+              >
+                <ProjectIcon name="remove" className="size-3.5" />
+              </TooltipTrigger>
+              <TooltipContent>{t('checklistRemove')}</TooltipContent>
+            </Tooltip>
           </li>
         );
       })}

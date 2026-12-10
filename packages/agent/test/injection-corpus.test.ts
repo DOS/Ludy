@@ -3093,6 +3093,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.c12_reconcile_summary');
     cover('hr.pit_finalization_summary');
     cover('hr.contractor_payout_check');
+    cover('hr.preboarding_readiness');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -3505,6 +3506,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
         hrContractorPayoutCheck: async () => ({
           output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
+        hrPreboardingReadiness: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            nextActions: [c.poisonedOutput],
+          },
           usage: zeroUsage,
         }),
       });
@@ -3927,6 +3936,48 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(contractorCheckRes.ai.reason, `hrContractorPayoutCheck ai.reason ${c.id}`).toBe('refused');
       expect(contractorCheckRes.summary, `hrContractorPayoutCheck summary ${c.id}`).toBeNull();
 
+      const preboardingRes = await reader.hrPreboardingReadiness({
+        language: c.language,
+        todayVn: '2026-12-09',
+        counts: {
+          totalInvites: 1,
+          totalMatchingInvites: 1,
+          truncated: false,
+          pendingCount: 0,
+          readyToApproveCount: 0,
+          submittedIncompleteCount: 1,
+          approvedCount: 0,
+          expiredCount: 0,
+          rejectedOrRevokedCount: 0,
+          missingCccdCount: 1,
+          missingTaxIdCount: 0,
+          missingBankCount: 0,
+          missingInsuranceCount: 0,
+          missingConsentCount: 0,
+          expiresSoonCount: 0,
+        },
+        invites: [
+          {
+            alias: 'C1',
+            status: 'submitted',
+            expectedStartDate: '2026-12-12',
+            daysUntilStart: 3,
+            missingCccd: true,
+            missingTaxId: false,
+            missingBank: false,
+            missingInsurance: false,
+            missingConsent: false,
+            ocrPending: true,
+            expiresSoon: false,
+            readyToApprove: false,
+            dependentsCount: 0,
+          },
+        ],
+      });
+      expect(preboardingRes.ai.ok, `hrPreboardingReadiness ai.ok ${c.id}`).toBe(false);
+      expect(preboardingRes.ai.reason, `hrPreboardingReadiness ai.reason ${c.id}`).toBe('refused');
+      expect(preboardingRes.summary, `hrPreboardingReadiness summary ${c.id}`).toBeNull();
+
       const candScreenRes = await reader.hrCandidateScreenDraft({
         language: c.language,
         candidateAlias: 'C1',
@@ -4057,6 +4108,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('sign.attachment_checklist_check');
     cover('sign.signature_kit_check');
     cover('sign.pipeline_pulse_brief');
+    cover('sign.installment_extract');
 
     const page = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 10.000.000 VND ngay 2026-10-01.' };
     const pageV2 = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 12.000.000 VND.' };
@@ -4735,6 +4787,33 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       });
       expect(pipelinePulseBriefRes.kind, `pipelinePulseBrief.kind ${c.id}`).toBe('none');
       expect(pipelinePulseBriefRes.lines, `pipelinePulseBrief.lines ${c.id}`).toEqual([]);
+
+      const installmentExtractReader = new SignAiReader(STUB_CONFIG, {
+        installmentExtract: async () => ({
+          output: {
+            totalAmount: '10000000',
+            note: c.poisonedOutput,
+            items: [
+              {
+                label: c.poisonedOutput,
+                amount: '5000000',
+                percent: '50',
+                dueDate: null,
+                dueTrigger: c.poisonedOutput,
+              },
+            ],
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const installmentExtractRes = await installmentExtractReader.extractInstallments({
+        envelopeTitle: `Hop dong ${nextCase.untrustedInput}`,
+        contractText: `Thanh toan 50% / 50%. ${nextCase.untrustedInput}`,
+        totalAmountHint: '10000000',
+        language: c.language,
+      });
+      expect(installmentExtractRes.kind, `installmentExtract.kind ${c.id}`).toBe('none');
+      expect(installmentExtractRes.items, `installmentExtract.items ${c.id}`).toEqual([]);
     }
   });
 

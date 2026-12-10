@@ -314,7 +314,7 @@ export function ProjectTaskGithubLinks({
           </h3>
           <p className="text-xs text-muted-foreground">{t('linksSectionHint')}</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           {taskKey && (
             <Badge variant="outline" className="font-mono text-xs" data-testid="task-dialog-github-key">
               {t('taskKeyLabel', { key: taskKey })}
@@ -326,7 +326,7 @@ export function ProjectTaskGithubLinks({
               size="sm"
               variant="outline"
               onClick={() => void copyBranch()}
-              className="min-h-11 gap-1.5 px-3 font-mono text-xs"
+              className="min-h-11 max-w-full min-w-0 gap-1.5 px-3 font-mono text-xs"
               aria-label={`${t('copyBranchBtn')}: ${branchSlug}`}
               data-testid="github-copy-branch-btn"
             >
@@ -480,14 +480,14 @@ export function ProjectTaskGithubLinks({
                   ) : (
                     <p className="break-words font-medium text-foreground">{link.externalTitle}</p>
                   )}
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                    <span className="truncate font-mono" title={link.repoFullName}>
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                    <span className="min-w-0 max-w-full truncate font-mono" title={link.repoFullName}>
                       {link.repoFullName}
                     </span>
                     {link.branchName && (
                       <Badge
                         variant="secondary"
-                        className="h-5 max-w-48 gap-1 px-1.5 font-mono text-xs"
+                        className="h-5 max-w-full gap-1 px-1.5 font-mono text-xs sm:max-w-48"
                         title={link.branchName}
                         data-testid="git-link-branch-badge"
                       >
@@ -498,7 +498,7 @@ export function ProjectTaskGithubLinks({
                     {commitShort && (
                       <Badge
                         variant="outline"
-                        className="h-5 max-w-64 gap-1 px-1.5 font-mono text-xs"
+                        className="h-5 max-w-full gap-1 px-1.5 font-mono text-xs sm:max-w-64"
                         title={commitTooltip}
                         data-testid="git-link-commit-badge"
                       >

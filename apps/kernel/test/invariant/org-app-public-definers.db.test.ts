@@ -46,52 +46,7 @@ interface PendingEntry {
 // Two-step escape hatches (docs/security/invariant-suite.md): pre-register an upcoming definer here in step 1
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
-  {
-    fn: 'ludy_hr.public_preboarding_resolve_org(text)',
-    app: 'hr',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'hr-preboarding-http.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#7793 / #7795 (Stage 17B Step 0): orgless lookup for public pre-boarding invite token hash enforcing org_app_on(org_id, hr)',
-    expires: '2027-02-28',
-  },
-  {
-    fn: 'ludy_hr.public_preboarding_view(text)',
-    app: 'hr',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'hr-preboarding-http.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#7793 / #7795 (Stage 17B Step 0): public pre-boarding portal view enforcing org_app_on(org_id, hr) with zero PII leakage',
-    expires: '2027-02-28',
-  },
-  {
-    fn: 'ludy_hr.public_preboarding_submit(text,jsonb)',
-    app: 'hr',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'hr-preboarding-http.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#7793 / #7795 (Stage 17B Step 0): public pre-boarding portal submission enforcing org_app_on(org_id, hr) and PDPL consent',
-    expires: '2027-02-28',
-  },
-  {
-    fn: 'ludy_sign.public_verify_passcode(text,text,text,text)',
-    app: 'sign',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'sign-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#7829 (Wave 4 Slice 28 Step 0): public signer passcode verification enforcing org_app_on(org_id, sign) and constant-time digest check',
-    expires: '2027-02-28',
-  },
-];
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
 // enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
@@ -168,6 +123,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_sign.public_record_view(text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_request_otp(text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_verify_otp(text,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_verify_passcode(text,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_submit(text,boolean,text,text,jsonb,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_submit_context(text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_submit_evaluated(text,boolean,text,text,jsonb,text,text,text,jsonb)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
@@ -231,6 +187,9 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_hr.public_interview_booking_resolve(text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-interview-booking-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_hr.public_interview_booking_view(text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-interview-booking-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_hr.public_interview_booking_consume(text,timestamp with time zone,timestamp with time zone)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-interview-booking-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_hr.public_preboarding_resolve_org(text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-preboarding-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_hr.public_preboarding_view(text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-preboarding-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_hr.public_preboarding_submit(text,jsonb)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-preboarding-http.ts', secdef: true, appExecutable: true },
 ];
 
 // Every SECURITY DEFINER in ludy_* schemas executable by ludy_app that is not a public/webhook org-lookup definer.

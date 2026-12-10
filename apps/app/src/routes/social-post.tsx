@@ -2329,7 +2329,7 @@ function ChannelEditor({
     (isProvider(provider) && Boolean(COMMENT_RULES[provider]) && postType !== 'story');
   const advancedUsed = own.settings.removeAt !== undefined || own.settings.autoReply !== undefined || own.settings.repost !== undefined || typeof own.settings.firstComment === 'string' || Boolean(threadPartsOf(own.settings));
   return (
-    <Card className="block space-y-3 p-4" data-testid="channel-card">
+    <Card padding="md" className="block space-y-3" data-testid="channel-card">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <Badge variant="outline">{providerName(provider)}</Badge>
@@ -2572,7 +2572,7 @@ function SharedFields({
   const t = useTranslations('social');
   const banned = wordsForChannels(useBannedWords(), connectionIds);
   return (
-    <Card className="block space-y-3 p-4">
+    <Card padding="md" className="block space-y-3">
       <div className="space-y-1.5">
         <Label htmlFor="social-body">{t('sharedText')}</Label>
         <Textarea id="social-body" autoFocus={autoFocus} value={base.body} disabled={disabled} rows={7} placeholder={t('sharedTextPlaceholder')} onChange={(e) => onChange({ ...base, body: e.target.value })} />
@@ -2972,7 +2972,7 @@ export function SocialComposePage() {
       )}
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <div className="space-y-4">
-          <Card className="block p-4">
+          <Card padding="md" className="block">
             <p className="mb-3 text-sm font-medium text-foreground">{t('pickChannels')}</p>
             <ChannelSetPicker live={live} onPick={setChosen} />
             {live.length === 0 ? (
@@ -3005,7 +3005,7 @@ export function SocialComposePage() {
               </div>
             )}
           </Card>
-          <Card className="block space-y-2 p-4">
+          <Card padding="md" className="block space-y-2">
             <Label htmlFor="social-ai-brief">{t('aiDraftTitle')}</Label>
             {aiEnabled ? (
               <>
@@ -3087,7 +3087,7 @@ export function SocialComposePage() {
             providers={selected.map((c) => c.provider)}
           />
           {base.linkUrl.trim() && (
-            <Card className="block p-4">
+            <Card padding="md" className="block">
               <UtmFields utm={utm} onChange={setUtm} disabled={create.isPending} />
             </Card>
           )}
@@ -3263,7 +3263,7 @@ function ReviewPanel({
   if (inReview.length === 0) return null;
 
   return (
-    <Card className="block space-y-3 border-warning/40 p-4">
+    <Card padding="md" className="block space-y-3 border-warning/40">
       <p className="text-sm font-medium text-foreground">{t('reviewTitle')}</p>
       {others.length > 0 && <p className="text-xs text-subtle-foreground">{t('reviewFourEyes', { channels: others.map((v) => names.get(v.connectionId) ?? providerName(v.provider)).join(', ') })}</p>}
       {done.length > 0 && <p className="text-xs text-subtle-foreground">{t('reviewYouApproved', { channels: done.map((v) => names.get(v.connectionId) ?? providerName(v.provider)).join(', ') })}</p>}
@@ -3349,7 +3349,7 @@ function SchedulePanel({ post, names, onDone }: { post: Post; names: Map<string,
   const only = ready.length === 1 ? ready[0] : undefined;
   const min = toLocalInput(new Date().toISOString());
   return (
-    <Card className="block space-y-3 border-primary/40 p-4">
+    <Card padding="md" className="block space-y-3 border-primary/40">
       <p className="text-sm font-medium text-foreground">{t('scheduleTitle', { count: ready.length })}</p>
       <div className="flex flex-wrap gap-2" role="group" aria-label={t('scheduleTitle', { count: ready.length })}>
         {(['time', 'queue'] as const).map((m) => (
@@ -3410,7 +3410,7 @@ function EvergreenPanel({ post, onDone }: { post: Post; onDone: () => void }) {
   const set = useMutation({ mutationFn: (days: number | null) => client.social.posts.setEvergreen({ postId: post.id, days }), onSuccess: onDone });
   const current = post.evergreenDays;
   return (
-    <Card className="block space-y-2 p-4">
+    <Card padding="md" className="block space-y-2">
       <Label htmlFor="evergreen" className="text-sm font-medium text-foreground">
         {t('evergreenTitle')}
       </Label>
@@ -3485,7 +3485,7 @@ function RecurrencePanel({ post, published, onDone }: { post: Post; published: b
   const busy = save.isPending || clear.isPending;
   const toggle = (day: number, on: boolean) => setWeekdays(on ? [...new Set([...weekdays, day])].sort((a, b) => a - b) : weekdays.filter((d) => d !== day));
   return (
-    <Card className="block space-y-3 p-4">
+    <Card padding="md" className="block space-y-3">
       <p className="text-sm font-medium text-foreground">{t('recurrence.title')}</p>
       <div className="space-y-1.5">
         <Label htmlFor={`${id}-every`} className="text-xs">
@@ -3931,7 +3931,7 @@ function PublishedSummary({ post, names, metricsOf }: { post: Post; names: Map<s
   const f = useFormat();
   const out = post.variants.filter((v) => v.status === 'published');
   return (
-    <Card className="mb-6 block space-y-3 p-4" data-testid="published-summary">
+    <Card padding="md" className="mb-6 block space-y-3" data-testid="published-summary">
       <h2 className="text-sm font-semibold text-foreground">{t('results.title')}</h2>
       {out.map((v) => {
         const channel = names.get(v.connectionId) ?? providerName(v.provider);
@@ -3976,7 +3976,7 @@ function AutoRepostPanel({ post, published, onDone }: { post: Post; published: b
   const choices: Mode[] = ['none', ...(published || post.evergreenDays !== null ? (['cycle'] as const) : []), 'weekly'];
   return (
     <div className="space-y-4" data-testid="auto-repost">
-      <Card className="block space-y-2 p-4">
+      <Card padding="md" className="block space-y-2">
         <p id={`${id}-label`} className="text-sm font-medium text-foreground">
           {t('autoRepost.title')}
         </p>
@@ -4479,7 +4479,7 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
             suggest={editable && team ? <SuggestEdit postId={p.id} targetId="social-body" field="post" saved={origin.body} current={base.body} /> : null}
           />
           {base.linkUrl.trim() && editable && (
-            <Card className="block p-4">
+            <Card padding="md" className="block">
               <UtmFields utm={shownUtm} onChange={setUtm} disabled={save.isPending} />
             </Card>
           )}

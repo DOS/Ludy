@@ -200,7 +200,7 @@ export function HrExecutiveDashboard({
 
   return (
     <section className="mb-6 min-w-0 space-y-4" aria-label={t('title')} data-testid="hr-executive-dashboard">
-      <Card className="block min-w-0 p-4">
+      <Card padding="md" className="block min-w-0">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
@@ -315,7 +315,7 @@ export function HrExecutiveDashboard({
           <div className="mt-4 space-y-4">
             {/* 4 Deterministic KPI Cards */}
             <div className="grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-4" data-testid="hr-exec-kpis">
-              <Card className="min-w-0 p-3" data-testid="hr-exec-kpi-headcount">
+              <Card padding="sm" className="min-w-0" data-testid="hr-exec-kpi-headcount">
                 <p className="text-xs text-muted-foreground">{t('kpiHeadcount')}</p>
                 <p className="mt-1 text-xl font-semibold tabular-nums text-foreground">
                   {data.kpis.activeHeadcount}
@@ -328,7 +328,7 @@ export function HrExecutiveDashboard({
                 </p>
               </Card>
 
-              <Card className="min-w-0 p-3" data-testid="hr-exec-kpi-turnover">
+              <Card padding="sm" className="min-w-0" data-testid="hr-exec-kpi-turnover">
                 <p className="text-xs text-muted-foreground">{t('kpiTurnover')}</p>
                 <p className="mt-1 text-xl font-semibold tabular-nums text-foreground">
                   {formatDecimalPct(data.kpis.turnoverRatePct, locale)}
@@ -341,7 +341,7 @@ export function HrExecutiveDashboard({
                 </p>
               </Card>
 
-              <Card className="min-w-0 p-3" data-testid="hr-exec-kpi-payroll">
+              <Card padding="sm" className="min-w-0" data-testid="hr-exec-kpi-payroll">
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <p className="text-xs text-muted-foreground">{t('kpiPayrollEmployerCost')}</p>
                   {data.kpis.latestPayrollStatus === 'draft' && (
@@ -361,7 +361,7 @@ export function HrExecutiveDashboard({
                 </p>
               </Card>
 
-              <Card className="min-w-0 p-3" data-testid="hr-exec-kpi-leave">
+              <Card padding="sm" className="min-w-0" data-testid="hr-exec-kpi-leave">
                 <p className="text-xs text-muted-foreground">{t('kpiLeaveLiability')}</p>
                 <p className="mt-1 text-xl font-semibold tabular-nums text-foreground">
                   {f.money(data.kpis.leaveLiabilityAmount, 'VND')}
@@ -541,7 +541,7 @@ export function HrExecutiveDashboard({
             </div>
 
             {/* AI Coworker Ly Executive Digest */}
-            <Card className="block border-dashed border-proposal/70 p-4" data-testid="hr-exec-digest-card">
+            <Card padding="md" className="block border-dashed border-proposal/70" data-testid="hr-exec-digest-card">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-sm font-semibold text-foreground">{tc('executiveDigestTitle')}</h3>

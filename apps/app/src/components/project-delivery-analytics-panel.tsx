@@ -195,7 +195,7 @@ export function ProjectDeliveryAnalyticsPanel({
 
   if (analyticsQuery.isError) {
     return (
-      <Card className="border-border bg-card p-4" data-testid="project-delivery-analytics-error">
+      <Card padding="md" className="border-border bg-card" data-testid="project-delivery-analytics-error">
         <div className="space-y-3">
           <ErrorText>{errorMessage(analyticsQuery.error)}</ErrorText>
           <Button
@@ -235,7 +235,7 @@ export function ProjectDeliveryAnalyticsPanel({
       className="space-y-4"
       data-testid="project-delivery-analytics-panel"
     >
-      <Card className="border-border bg-card p-4">
+      <Card padding="md" className="border-border bg-card">
         <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
           <div>
             <h2 className="text-base font-semibold text-foreground">{t('analytics.heading')}</h2>
@@ -324,7 +324,7 @@ export function ProjectDeliveryAnalyticsPanel({
 
       {/* Risk Counters + Lead Time + Average Predictability */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5" data-testid="analytics-kpi-grid">
-        <Card className="border-border bg-card p-3">
+        <Card padding="sm" className="border-border bg-card">
           <p className="text-xs text-muted-foreground">{t('analytics.kpi.predictabilityAvg')}</p>
           <p className="mt-1 text-xl font-semibold text-primary tabular-nums" data-testid="analytics-predictability-avg">
             {`${f.number(analytics.predictability.averagePredictabilityPct)}%`}
@@ -334,7 +334,7 @@ export function ProjectDeliveryAnalyticsPanel({
           </p>
         </Card>
 
-        <Card className="border-border bg-card p-3">
+        <Card padding="sm" className="border-border bg-card">
           <p className="text-xs text-muted-foreground">{t('analytics.kpi.leadTimeMedian')}</p>
           <p className="mt-1 text-xl font-semibold text-foreground tabular-nums" data-testid="analytics-leadtime-median">
             {formatHours(
@@ -357,7 +357,7 @@ export function ProjectDeliveryAnalyticsPanel({
           </p>
         </Card>
 
-        <Card className="border-border bg-card p-3">
+        <Card padding="sm" className="border-border bg-card">
           <p className="text-xs text-muted-foreground">{t('analytics.kpi.overdue')}</p>
           <p
             className={`mt-1 text-xl font-semibold tabular-nums ${
@@ -370,7 +370,7 @@ export function ProjectDeliveryAnalyticsPanel({
           <p className="mt-0.5 text-xs text-subtle-foreground">{t('analytics.kpi.overdueHint')}</p>
         </Card>
 
-        <Card className="border-border bg-card p-3">
+        <Card padding="sm" className="border-border bg-card">
           <p className="text-xs text-muted-foreground">{t('analytics.kpi.blocked')}</p>
           <p
             className={`mt-1 text-xl font-semibold tabular-nums ${
@@ -383,7 +383,7 @@ export function ProjectDeliveryAnalyticsPanel({
           <p className="mt-0.5 text-xs text-subtle-foreground">{t('analytics.kpi.blockedHint')}</p>
         </Card>
 
-        <Card className="border-border bg-card p-3">
+        <Card padding="sm" className="border-border bg-card">
           <p className="text-xs text-muted-foreground">{t('analytics.kpi.stalledPrs')}</p>
           <p
             className={`mt-1 text-xl font-semibold tabular-nums ${
@@ -398,7 +398,7 @@ export function ProjectDeliveryAnalyticsPanel({
       </div>
 
       {/* Scope Creep Card */}
-      <Card className="border-border bg-card p-4" data-testid="analytics-scope-creep-card">
+      <Card padding="md" className="border-border bg-card" data-testid="analytics-scope-creep-card">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-semibold text-foreground">{t('analytics.scopeCreep.title')}</h3>
@@ -465,7 +465,7 @@ export function ProjectDeliveryAnalyticsPanel({
 
       {/* Burndown & Predictability Charts (with unconditional accessible tables) */}
       <div className="grid gap-4 lg:grid-cols-2">
-        <Card className="border-border bg-card p-4">
+        <Card padding="md" className="border-border bg-card">
           <div className="mb-2 flex items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-foreground">{t('cycles.metrics.burndownTitle')}</h3>
             <div className="flex items-center gap-3 text-xs text-muted-foreground">
@@ -506,7 +506,7 @@ export function ProjectDeliveryAnalyticsPanel({
           )}
         </Card>
 
-        <Card className="border-border bg-card p-4">
+        <Card padding="md" className="border-border bg-card">
           <div className="mb-2 flex items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-foreground">{t('analytics.predictability.title')}</h3>
             <span className="text-xs text-muted-foreground tabular-nums">
@@ -556,7 +556,7 @@ export function ProjectDeliveryAnalyticsPanel({
 
       {/* Distribution Breakdowns (Priority, Issue Type, Milestone) */}
       <div className="grid gap-4 md:grid-cols-3" data-testid="analytics-distribution-grid">
-        <Card className="border-border bg-card p-4">
+        <Card padding="md" className="border-border bg-card">
           <h3 className="mb-3 text-sm font-semibold text-foreground">{t('analytics.distribution.byPriorityTitle')}</h3>
           <ul className="space-y-2">
             {analytics.distribution.byPriority.map((b) => (
@@ -576,7 +576,7 @@ export function ProjectDeliveryAnalyticsPanel({
           </ul>
         </Card>
 
-        <Card className="border-border bg-card p-4">
+        <Card padding="md" className="border-border bg-card">
           <h3 className="mb-3 text-sm font-semibold text-foreground">{t('analytics.distribution.byTypeTitle')}</h3>
           <ul className="space-y-2">
             {analytics.distribution.byIssueType.map((b) => (
@@ -596,7 +596,7 @@ export function ProjectDeliveryAnalyticsPanel({
           </ul>
         </Card>
 
-        <Card className="border-border bg-card p-4">
+        <Card padding="md" className="border-border bg-card">
           <h3 className="mb-3 text-sm font-semibold text-foreground">{t('analytics.distribution.byMilestoneTitle')}</h3>
           {analytics.distribution.byMilestone.length === 0 ? (
             <p className="text-xs text-muted-foreground">{t('analytics.distribution.emptyMilestones')}</p>
@@ -768,7 +768,7 @@ export function ProjectDeliveryAnalyticsPanel({
       </div>
 
       {/* Explicit Human-Triggered Metered Vy Delivery Insights + Human-Confirmed Project Note Save */}
-      <Card className="border-border bg-card p-4" data-testid="analytics-vy-insights-card">
+      <Card padding="md" className="border-border bg-card" data-testid="analytics-vy-insights-card">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-semibold text-foreground">{t('analytics.vy.title')}</h3>

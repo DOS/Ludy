@@ -50,7 +50,7 @@ export function SettingsOrgPage() {
     <SettingsFrame>
       {({ org, canManage, modules }) => (
         <>
-          <Card className="block p-4">
+          <Card padding="md" className="block">
             <p className="text-sm font-semibold text-foreground">{t('org')}</p>
             <dl className="mt-3 space-y-3 text-sm">
               <div>
@@ -84,7 +84,7 @@ export function SettingsOrgPage() {
           {/* What the tax office knows of the org: its tax code, VAT filing period and tax calendar, one value then "Sửa" each (ST-6). */}
           {modules.includes('finance') && (
           <Anchor id={SETTINGS_CARD.taxProfile}>
-            <Card className="block p-4">
+            <Card padding="md" className="block">
               <h2 className="text-sm font-semibold text-foreground">{t('taxProfile')}</h2>
               <dl className="mt-3 space-y-3 text-sm">
                 <TaxCodeField key={`tax-code:${org.slug}:${org.taxCode ?? ''}`} taxCode={org.taxCode ?? null} canManage={canManage} name={org.name} address={org.address ?? null} />
@@ -262,7 +262,7 @@ export function SettingsConnectionsPage() {
           {/* eSign CA, company stamps, playbook rules, API keys, and deposit profile (#4797): one click from Settings when eSign is installed. */}
           {modules.includes('sign') && (
             <Anchor id={SETTINGS_CARD.signSettings}>
-              <Card className="flex-row flex-wrap items-center justify-between gap-3 p-4" data-testid="settings-sign-card">
+              <Card padding="md" className="flex-row flex-wrap items-center justify-between gap-3" data-testid="settings-sign-card">
                 <div className="min-w-0 flex-1 space-y-1">
                   <h2 className="text-sm font-semibold text-foreground">{root('nav.apps.sign')}</h2>
                   <p className="text-sm text-subtle-foreground">{t('signSettingsHint')}</p>
@@ -280,7 +280,7 @@ export function SettingsConnectionsPage() {
           )}
           {/* The connections of other AI tools (MCP) sit here with the other integrations (lean nav F8, #4798); the route keeps its address, and the deployment's rule (`aiConnectionsVisible`) still decides whether it shows. */}
           {aiConnectionsVisible(getConfig().mcpEnabled) && (
-            <Card className="flex-row flex-wrap items-center justify-between gap-3 p-4" data-testid="settings-ai-connections-card">
+            <Card padding="md" className="flex-row flex-wrap items-center justify-between gap-3" data-testid="settings-ai-connections-card">
               <div className="min-w-0 flex-1 space-y-1">
                 <h2 className="text-sm font-semibold text-foreground">{root('nav.apps.ai')}</h2>
                 <p className="text-sm text-subtle-foreground">{t('aiConnectionsHint')}</p>
@@ -358,7 +358,7 @@ export function SettingsDataPage() {
       {({ org, canManage, isOwner }) => (
         <>
           {canManage && (
-            <Card className="block p-4">
+            <Card padding="md" className="block">
               <h2 className="text-sm font-semibold text-foreground">{t('dataRecords')}</h2>
               <p className="mt-1 text-sm text-subtle-foreground">{t('dataRecordsHint')}</p>
               <div className="mt-3 flex flex-wrap gap-2">
@@ -374,7 +374,7 @@ export function SettingsDataPage() {
           {isOwner ? (
             <Offboarding name={org.name} slug={org.slug} />
           ) : (
-            <Card className="block p-4">
+            <Card padding="md" className="block">
               <p className="text-sm text-muted-foreground">{t('dataOwnerOnly')}</p>
             </Card>
           )}

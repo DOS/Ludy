@@ -24,6 +24,7 @@ import {
   zSignPublicDelegateInput,
   zSignPublicOtpRequestInput,
   zSignPublicOtpVerifyInput,
+  zSignPublicPasscodeVerifyInput,
   zSignPublicPdfInput,
   zSignPublicSubmitInput,
   zSignPublicVerifyInput,
@@ -43,9 +44,12 @@ import {
   type SignPublicDeclineResult,
   type SignPublicDelegateResult,
   type SignPublicDepositNoticeResult,
+  type SignPublicInstallmentBank,
+  type SignPublicInstallmentItem,
   type SignPublicDepositSummary,
   type SignPublicOtpRequestResult,
   type SignPublicOtpVerifyResult,
+  type SignPublicPasscodeVerifyResult,
   type SignPublicSubmitResult,
   type SignPublicVerifyResult,
   type SignPublicView,
@@ -53,6 +57,7 @@ import {
 import { DomainError, entitledTo, fileKey, putFile, readVerified, sha256Hex, type BlobStore, type ErrorStatus, type Runtime } from '@ludy/kernel-runtime';
 import {
   buildVietQrEmvcoPayload,
+  deriveSignPasscodeKey,
   expectedPngIdatByteLength,
   normalizeSignPageDimensions,
   parseSharedSummary,
@@ -74,6 +79,8 @@ export const SIGN_OTP_REQUESTS_PER_MINUTE = 10;
 export const SIGN_TOKEN_OTP_REQUESTS_PER_MINUTE = 3;
 export const SIGN_OTP_VERIFIES_PER_MINUTE = 20;
 export const SIGN_TOKEN_OTP_VERIFIES_PER_MINUTE = 10;
+export const SIGN_PASSCODE_VERIFIES_PER_MINUTE = 20;
+export const SIGN_TOKEN_PASSCODE_VERIFIES_PER_MINUTE = 10;
 export const SIGN_SUBMITS_PER_MINUTE = 20;
 export const SIGN_TOKEN_SUBMITS_PER_MINUTE = 10;
 export const SIGN_DELEGATES_PER_MINUTE = 10;
@@ -151,6 +158,8 @@ function throwSqlDomainError(row: SqlErrorPayload): never {
       throw new DomainError('SIGN_OTP_RATE_LIMITED', status, message);
     case 'SIGN_OTP_REQUIRED':
       throw new DomainError('SIGN_OTP_REQUIRED', status, message);
+    case 'PASSCODE_REQUIRED':
+      throw new DomainError('PASSCODE_REQUIRED', status, message);
     case 'SIGN_DELEGATION_DISABLED':
       throw new DomainError('SIGN_DELEGATION_DISABLED', status, message);
     case 'SIGN_DELEGATION_LIMIT_REACHED':
@@ -192,8 +201,13 @@ export interface SignResolvedToken {
   signerRole: string;
   routingMode: string;
   routingOrder: number;
-  requireEmailOtp: boolean;
-  otpVerifiedAt: string | null;
+  requireEmailOtp?: boolean;
+  otpVerifiedAt?: string | null;
+  passcodeRequired?: boolean;
+  /** Strictly server-internal scrypt salt; NEVER include in any HTTP response. */
+  passcodeSalt?: string | null;
+  passcodeHint?: string | null;
+  passcodeLockedUntil?: string | null;
   allowDelegation?: boolean;
   delegationCount?: number;
   delegatedFromName?: string | null;
@@ -274,6 +288,7 @@ export async function resolvePublicToken(
 export type SignPdfLookup =
   | { status: 'not_found' }
   | { status: 'rate_limited'; retryAfterSeconds: number }
+  | { status: 'passcode_required' }
   | { status: 'otp_required' }
   | { status: 'preparing' }
   | { status: 'prepare_failed' }
@@ -297,6 +312,7 @@ export async function resolvePublicPdf(
       source: {
         orgId: string;
         otpRequired: boolean;
+        passcodeRequired?: boolean;
         preparing?: boolean;
         prepareFailed?: boolean;
         storageKey?: string;
@@ -310,6 +326,7 @@ export async function resolvePublicPdf(
   });
   if (!row) return { status: 'not_found' };
   if (!(await isEntitled(billing, row.orgId))) return { status: 'not_found' };
+  if (row.passcodeRequired) return { status: 'passcode_required' };
   if (row.otpRequired) return { status: 'otp_required' };
   if (row.preparing) return { status: 'preparing' };
   if (row.prepareFailed) return { status: 'prepare_failed' };
@@ -334,6 +351,69 @@ export async function readPublicPdfBytes(store: BlobStore, source: SignPdfSource
     },
     SIGN_PDF_MAX_BYTES,
   );
+}
+
+function parsePublicInstallmentBank(raw: unknown): SignPublicInstallmentBank | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (
+    typeof r.bankCode !== 'string' ||
+    typeof r.bankName !== 'string' ||
+    typeof r.accountNumber !== 'string' ||
+    typeof r.accountHolder !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    bankCode: r.bankCode,
+    bankName: r.bankName,
+    accountNumber: r.accountNumber,
+    accountHolder: r.accountHolder,
+  };
+}
+
+function parsePublicInstallments(
+  raw: unknown,
+  bank: SignPublicInstallmentBank | null,
+): SignPublicInstallmentItem[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const items: SignPublicInstallmentItem[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const e = entry as Record<string, unknown>;
+    if (
+      typeof e.seq !== 'number' ||
+      typeof e.label !== 'string' ||
+      typeof e.amount !== 'string' ||
+      typeof e.paymentCode !== 'string' ||
+      (e.status !== 'pending' && e.status !== 'paid' && e.status !== 'waived')
+    ) {
+      continue;
+    }
+    const emvcoPayload =
+      bank && e.status === 'pending'
+        ? buildVietQrEmvcoPayload({
+            bankCode: bank.bankCode,
+            accountNumber: bank.accountNumber,
+            amount: e.amount,
+            memoToken: e.paymentCode,
+          })
+        : null;
+    items.push({
+      seq: e.seq,
+      label: e.label,
+      amount: e.amount,
+      currency: 'VND',
+      percent: typeof e.percent === 'string' ? e.percent : null,
+      dueDate: typeof e.dueDate === 'string' ? e.dueDate : null,
+      dueTrigger: typeof e.dueTrigger === 'string' ? e.dueTrigger : null,
+      paymentCode: e.paymentCode,
+      status: e.status,
+      paidAt: typeof e.paidAt === 'string' ? e.paidAt : null,
+      emvcoPayload,
+    });
+  }
+  return items.length > 0 ? items : undefined;
 }
 
 export async function runSignView(
@@ -372,6 +452,8 @@ export async function runSignView(
   const inPerson = Boolean(('inPerson' in view && view.inPerson) || resolved.inPerson);
   if (view.state === 'ready') {
     const sharedSummary = parseSharedSummary(view.sharedSummary ?? null, view.pageCount);
+    const installmentBank = parsePublicInstallmentBank((view as { installmentBank?: unknown }).installmentBank ?? null);
+    const installments = parsePublicInstallments((view as { installments?: unknown }).installments ?? null, installmentBank);
     const normalizedDocs = Array.isArray(view.documents)
       ? view.documents.map((doc) => ({
           ...doc,
@@ -388,7 +470,23 @@ export async function runSignView(
         ...(normalizedDocs ? { documents: normalizedDocs } : {}),
         ...(typeof view.commentsEnabled === 'boolean' ? { commentsEnabled: view.commentsEnabled } : {}),
         ...(Array.isArray(view.comments) ? { comments: view.comments } : {}),
+        ...(installments ? { installments, installmentBank } : {}),
         sharedSummary,
+        ...(inPerson ? { inPerson: true } : {}),
+      },
+    };
+  }
+  if (view.state === 'passcode_required') {
+    return {
+      status: 'ok',
+      view: {
+        state: 'passcode_required',
+        passcodeRequired: true,
+        orgName: view.orgName,
+        ...brandingProp,
+        title: view.title,
+        passcodeHint: view.passcodeHint ?? null,
+        passcodeLockedUntil: view.passcodeLockedUntil ?? null,
         ...(inPerson ? { inPerson: true } : {}),
       },
     };
@@ -406,6 +504,8 @@ export async function runSignView(
   }
   if (view.state === 'already_completed') {
     const deposit = parsePublicDepositSummary((view as { deposit?: unknown }).deposit ?? null);
+    const installmentBank = parsePublicInstallmentBank((view as { installmentBank?: unknown }).installmentBank ?? null);
+    const installments = parsePublicInstallments((view as { installments?: unknown }).installments ?? null, installmentBank);
     return {
       status: 'ok',
       view: {
@@ -415,6 +515,7 @@ export async function runSignView(
         status: view.status,
         signerRole: view.signerRole === 'approver' || resolved.signerRole === 'approver' ? 'approver' : 'signer',
         deposit,
+        ...(installments ? { installments, installmentBank } : {}),
       },
     };
   }
@@ -523,6 +624,77 @@ export async function runSignOtpVerify(
   return { status: 'result', result: result as SignPublicOtpVerifyResult };
 }
 
+export async function runSignPasscodeVerify(
+  runtime: Runtime,
+  billing: SignBilling,
+  body: unknown,
+  meta: SignRequestMeta,
+  limitToken?: SignTokenLimiterFn,
+): Promise<
+  | { status: 'not_found' }
+  | { status: 'rate_limited'; retryAfterSeconds: number }
+  | { status: 'validation_error'; message: string }
+  | { status: 'result'; result: SignPublicPasscodeVerifyResult }
+> {
+  const rawToken = typeof body === 'object' && body !== null ? (body as Record<string, unknown>).token : undefined;
+  if (!zSignToken.safeParse(rawToken).success) {
+    return { status: 'not_found' };
+  }
+  const tokenHash = tokenHashOf(rawToken as string);
+  const decision = limitToken?.(tokenHash);
+  if (decision && !decision.allowed) {
+    return { status: 'rate_limited', retryAfterSeconds: decision.retryAfterSeconds };
+  }
+  const resolved = await resolvePublicToken(runtime, billing, tokenHash, true);
+  if (!resolved) return { status: 'not_found' };
+
+  const parsed = zSignPublicPasscodeVerifyInput.safeParse(body);
+  if (!parsed.success) {
+    return {
+      status: 'validation_error',
+      message: parsed.error.issues[0]?.message ?? 'Passcode must be 4 to 12 characters',
+    };
+  }
+
+  if (!resolved.passcodeRequired) {
+    return {
+      status: 'result',
+      result: {
+        verified: true,
+        locked: false,
+        lockedUntil: null,
+        remainingAttempts: 5,
+      },
+    };
+  }
+  if (!resolved.passcodeSalt || !/^[0-9a-f]{32}$/.test(resolved.passcodeSalt)) {
+    return { status: 'not_found' };
+  }
+
+  const derivedKeyHex = await deriveSignPasscodeKey(parsed.data.passcode, resolved.passcodeSalt);
+
+  type SqlPasscodeVerifyRow =
+    | SignPublicPasscodeVerifyResult
+    | { status: 'validation_error'; message: string }
+    | null;
+  const result = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ result: SqlPasscodeVerifyRow }>`
+      SELECT ludy_sign.public_verify_passcode(
+        ${tokenHash},
+        ${derivedKeyHex},
+        ${signIpHash(meta.ip)},
+        ${sanitizeSignUserAgent(meta.userAgent)}
+      ) AS result
+    `.execute(db);
+    return rows[0]?.result ?? null;
+  });
+  if (!result) return { status: 'not_found' };
+  if ('status' in result && result.status === 'validation_error') {
+    return { status: 'validation_error', message: result.message };
+  }
+  return { status: 'result', result: result as SignPublicPasscodeVerifyResult };
+}
+
 export async function runSignSubmit(
   runtime: Runtime,
   billing: SignBilling,
@@ -564,6 +736,13 @@ export async function runSignSubmit(
       'SIGN_CONSENT_REQUIRED',
       422,
       'Electronic signature consent must be accepted before submitting',
+    );
+  }
+  if (resolved.passcodeRequired) {
+    throw new DomainError(
+      'PASSCODE_REQUIRED',
+      403,
+      'Passcode verification is required before signing',
     );
   }
   if (resolved.requireEmailOtp && !resolved.otpVerifiedAt) {
@@ -612,6 +791,7 @@ export async function runSignSubmit(
 
   type SubmitContextRow =
     | { status: 'already_used' }
+    | { status: 'passcode_required' }
     | { status: 'otp_required' }
     | { status: 'not_inspected' }
     | {
@@ -845,6 +1025,13 @@ export async function runSignSubmit(
         'SIGN_DOCUMENT_NOT_INSPECTED',
         409,
         'Document inspection has not passed yet',
+      );
+    }
+    if (ctx.status === 'passcode_required') {
+      throw new DomainError(
+        'PASSCODE_REQUIRED',
+        403,
+        'Passcode verification is required before signing',
       );
     }
     if (ctx.status === 'otp_required') {
@@ -2048,6 +2235,7 @@ export type SignDepositQrSource = {
 export type SignDepositQrLookup =
   | { status: 'not_found' }
   | { status: 'rate_limited'; retryAfterSeconds: number }
+  | { status: 'passcode_required' }
   | { status: 'otp_required' }
   | { status: 'ok'; source: SignDepositQrSource };
 
@@ -2070,6 +2258,7 @@ export async function resolvePublicDepositQr(
       source: {
         orgId: string;
         otpRequired: boolean;
+        passcodeRequired?: boolean;
         storageKey?: string;
         generation?: string;
         sha256?: string;
@@ -2082,6 +2271,7 @@ export async function resolvePublicDepositQr(
 
   if (!row) return { status: 'not_found' };
   if (!(await isEntitled(billing, row.orgId))) return { status: 'not_found' };
+  if (row.passcodeRequired) return { status: 'passcode_required' };
   if (row.otpRequired) return { status: 'otp_required' };
   if (!row.storageKey || !row.generation || !row.sha256) return { status: 'not_found' };
 
@@ -2150,7 +2340,7 @@ export async function runSignDepositNotice(
 
   type SqlNoticePreflightRow =
     | { status: 'not_found' }
-    | { status: 'ok'; orgId: string; otpRequired: boolean; alreadyNoticed?: boolean; deposit?: unknown };
+    | { status: 'ok'; orgId: string; otpRequired: boolean; passcodeRequired?: boolean; alreadyNoticed?: boolean; deposit?: unknown };
 
   const preflight = await runtime.orgless(async (db) => {
     const { rows } = await sql<{ result: SqlNoticePreflightRow }>`
@@ -2164,6 +2354,9 @@ export async function runSignDepositNotice(
   }
   if (!(await isEntitled(billing, preflight.orgId))) {
     return { status: 'not_found' };
+  }
+  if (preflight.passcodeRequired) {
+    throw new DomainError('PASSCODE_REQUIRED', 403, 'Passcode verification is required before reporting transfer');
   }
   if (preflight.otpRequired) {
     throw new DomainError('SIGN_OTP_REQUIRED', 403, 'Email OTP verification is required before reporting transfer');
@@ -2287,6 +2480,13 @@ export async function runSignComment(
   }
   if (parsed.data.body.includes('\u0000') || parsed.data.quoteExcerpt?.includes('\u0000')) {
     return { status: 'validation_error', message: 'NUL is not allowed' };
+  }
+  if (resolved.passcodeRequired) {
+    throw new DomainError(
+      'PASSCODE_REQUIRED',
+      403,
+      'Passcode verification is required before commenting',
+    );
   }
   if (!resolved.requireEmailOtp || !resolved.otpVerifiedAt) {
     throw new DomainError(

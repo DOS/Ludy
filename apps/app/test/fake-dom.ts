@@ -488,6 +488,30 @@ export function createScopedDomHarness(onTeardown?: () => void) {
 
   const installScopedDom = () => {
     setGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const winListeners = new Map<string, Set<{ fn: (e: unknown) => void; capture: boolean }>>();
+    setGlobal(
+      'addEventListener',
+      (type: string, fn: (e: unknown) => void, options?: boolean | { capture?: boolean }) => {
+        const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+        let set = winListeners.get(type);
+        if (!set) {
+          set = new Set();
+          winListeners.set(type, set);
+        }
+        set.add({ fn, capture });
+      },
+    );
+    setGlobal(
+      'removeEventListener',
+      (type: string, fn: (e: unknown) => void, options?: boolean | { capture?: boolean }) => {
+        const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+        const set = winListeners.get(type);
+        if (!set) return;
+        for (const entry of set) {
+          if (entry.fn === fn && entry.capture === capture) set.delete(entry);
+        }
+      },
+    );
     setGlobal('window', globalThis);
     setGlobal('HTMLElement', FakeDomNode);
     setGlobal('HTMLButtonElement', FakeDomNode);

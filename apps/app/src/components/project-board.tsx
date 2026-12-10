@@ -25,6 +25,7 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
 import { applyIssueTemplateTitle } from './project-issue-templates-dialog.tsx';
@@ -616,19 +617,25 @@ function TaskSoftwareMetaBadges({
   return (
     <>
       {hasParent && (
-        <Badge
-          variant="outline"
-          className="h-5 max-w-44 gap-1 px-1.5 text-xs"
-          title={parentTitle ?? t('softwareMeta.subIssues.parentBannerLabel')}
-          data-testid="task-parent-ref-badge"
-        >
-          <ProjectIcon name="cornerDownRight" className="size-3 shrink-0" />
-          <span className="truncate">
-            {parentTitle
-              ? t('softwareMeta.subIssues.parentRefChip', { title: parentTitle })
-              : t('softwareMeta.subIssues.parentBannerLabel')}
-          </span>
-        </Badge>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Badge
+                variant="outline"
+                className="h-5 max-w-44 gap-1 px-1.5 text-xs"
+                data-testid="task-parent-ref-badge"
+              />
+            }
+          >
+            <ProjectIcon name="cornerDownRight" className="size-3 shrink-0" />
+            <span className="truncate">
+              {parentTitle
+                ? t('softwareMeta.subIssues.parentRefChip', { title: parentTitle })
+                : t('softwareMeta.subIssues.parentBannerLabel')}
+            </span>
+          </TooltipTrigger>
+          <TooltipContent>{parentTitle ?? t('softwareMeta.subIssues.parentBannerLabel')}</TooltipContent>
+        </Tooltip>
       )}
       {showPriority && (
         <Badge
@@ -653,15 +660,21 @@ function TaskSoftwareMetaBadges({
         </Badge>
       )}
       {hasMilestone && task.milestoneName && (
-        <Badge
-          variant="outline"
-          className="h-5 max-w-36 gap-1 px-1.5 text-xs"
-          title={task.milestoneName}
-          data-testid="task-milestone-badge"
-        >
-          <ProjectIcon name="target" className="size-3 shrink-0" />
-          <span className="truncate">{task.milestoneName}</span>
-        </Badge>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Badge
+                variant="outline"
+                className="h-5 max-w-36 gap-1 px-1.5 text-xs"
+                data-testid="task-milestone-badge"
+              />
+            }
+          >
+            <ProjectIcon name="target" className="size-3 shrink-0" />
+            <span className="truncate">{task.milestoneName}</span>
+          </TooltipTrigger>
+          <TooltipContent>{task.milestoneName}</TooltipContent>
+        </Tooltip>
       )}
       {visibleLabels.map((lbl) => (
         <span
@@ -674,17 +687,25 @@ function TaskSoftwareMetaBadges({
         </span>
       ))}
       {overflowCount > 0 && (
-        <Badge
-          variant="outline"
-          className="h-5 px-1.5 text-xs tabular-nums"
-          title={labels
-            .slice(3)
-            .map((l) => l.name)
-            .join(', ')}
-          data-testid="task-label-overflow-badge"
-        >
-          {t('softwareMeta.labelsOverflow', { count: String(overflowCount) })}
-        </Badge>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Badge
+                variant="outline"
+                className="h-5 px-1.5 text-xs tabular-nums"
+                data-testid="task-label-overflow-badge"
+              />
+            }
+          >
+            {t('softwareMeta.labelsOverflow', { count: String(overflowCount) })}
+          </TooltipTrigger>
+          <TooltipContent>
+            {labels
+              .slice(3)
+              .map((l) => l.name)
+              .join(', ')}
+          </TooltipContent>
+        </Tooltip>
       )}
       {subIssueCount > 0 && (
         <Badge
@@ -782,15 +803,21 @@ function TaskMetaBadges({
         </Badge>
       )}
       {task.tainted && (
-        <Badge variant="warning" className="h-5 px-1.5 text-xs" title={t('task.taintedHint')}>
-          {t('task.tainted')}
-        </Badge>
+        <Tooltip>
+          <TooltipTrigger render={<Badge variant="warning" className="h-5 px-1.5 text-xs" />}>
+            {t('task.tainted')}
+          </TooltipTrigger>
+          <TooltipContent>{t('task.taintedHint')}</TooltipContent>
+        </Tooltip>
       )}
       {task.checkedOut && (
-        <Badge variant="brand" className="h-5 gap-1 px-1.5 text-xs" title={t('task.checkedOutLocked')}>
-          <ProjectIcon name="bot" className="size-3" />
-          <span>{t('task.checkedOut')}</span>
-        </Badge>
+        <Tooltip>
+          <TooltipTrigger render={<Badge variant="brand" className="h-5 gap-1 px-1.5 text-xs" />}>
+            <ProjectIcon name="bot" className="size-3" />
+            <span>{t('task.checkedOut')}</span>
+          </TooltipTrigger>
+          <TooltipContent>{t('task.checkedOutLocked')}</TooltipContent>
+        </Tooltip>
       )}
       {displayPrefs.showSubIssues && <TaskChecklistBadge steps={task.checklist ?? []} />}
       <ProjectCustomFieldCardPills
@@ -834,29 +861,41 @@ function TaskMetaBadges({
         </Badge>
       )}
       {githubEnabled && task.githubBranchName && (
-        <Badge
-          variant="secondary"
-          className="h-5 max-w-32 gap-1 px-1.5 font-mono text-xs"
-          title={task.githubBranchName}
-          data-testid="task-git-branch-badge"
-        >
-          <ProjectIcon name="gitBranch" className="size-3 shrink-0" />
-          <span className="truncate">{task.githubBranchName}</span>
-        </Badge>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Badge
+                variant="secondary"
+                className="h-5 max-w-32 gap-1 px-1.5 font-mono text-xs"
+                data-testid="task-git-branch-badge"
+              />
+            }
+          >
+            <ProjectIcon name="gitBranch" className="size-3 shrink-0" />
+            <span className="truncate">{task.githubBranchName}</span>
+          </TooltipTrigger>
+          <TooltipContent>{task.githubBranchName}</TooltipContent>
+        </Tooltip>
       )}
       {githubEnabled && shortCommitSha(task.githubLatestCommitSha) && (
         (() => {
           const sha = shortCommitSha(task.githubLatestCommitSha) ?? '';
-          const title = task.githubLatestCommitMessage ? `${sha} ${task.githubLatestCommitMessage}` : sha;
+          const commitLabel = task.githubLatestCommitMessage ? `${sha} ${task.githubLatestCommitMessage}` : sha;
           return (
-            <Badge
-              variant="outline"
-              className="h-5 px-1.5 font-mono text-xs"
-              title={title}
-              data-testid="task-git-commit-badge"
-            >
-              {sha}
-            </Badge>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Badge
+                    variant="outline"
+                    className="h-5 px-1.5 font-mono text-xs"
+                    data-testid="task-git-commit-badge"
+                  />
+                }
+              >
+                {sha}
+              </TooltipTrigger>
+              <TooltipContent>{commitLabel}</TooltipContent>
+            </Tooltip>
           );
         })()
       )}
@@ -1070,26 +1109,32 @@ function TaskBoardCard({
             </Badge>
           )}
           {cardBranchName && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                if (!navigator.clipboard?.writeText) return;
-                void navigator.clipboard
-                  .writeText(cardBranchName)
-                  .then(() => {
-                    setCopiedCardBranch(true);
-                    setTimeout(() => setCopiedCardBranch(false), 2000);
-                  })
-                  .catch(() => {});
-              }}
-              aria-label={`${t('github.copyBranchBtn')}: ${cardBranchName}`}
-              title={copiedCardBranch ? t('github.copyBranchCopied') : cardBranchName}
-              data-testid="card-copy-branch-btn"
-              className="grid size-11 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6"
-            >
-              <ProjectIcon name={copiedCardBranch ? 'check' : 'gitBranch'} className="size-3.5" />
-            </button>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (!navigator.clipboard?.writeText) return;
+                      void navigator.clipboard
+                        .writeText(cardBranchName)
+                        .then(() => {
+                          setCopiedCardBranch(true);
+                          setTimeout(() => setCopiedCardBranch(false), 2000);
+                        })
+                        .catch(() => {});
+                    }}
+                    aria-label={`${t('github.copyBranchBtn')}: ${cardBranchName}`}
+                    data-testid="card-copy-branch-btn"
+                    className="grid size-11 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6"
+                  />
+                }
+              >
+                <ProjectIcon name={copiedCardBranch ? 'check' : 'gitBranch'} className="size-3.5" />
+              </TooltipTrigger>
+              <TooltipContent>{copiedCardBranch ? t('github.copyBranchCopied') : cardBranchName}</TooltipContent>
+            </Tooltip>
           )}
           <Link
             to="/o/$slug/tasks/$id"
@@ -1104,34 +1149,46 @@ function TaskBoardCard({
           <div className="flex shrink-0 items-center gap-0.5">
             {showReorder && (
               <>
-                <button
-                  type="button"
-                  disabled={!canMoveUp}
-                  onClick={(e) => {
-                    if (isSecondInColumn) focusSiblingAfterBoundaryMove(e.currentTarget, 'up');
-                    onMoveUp();
-                  }}
-                  aria-label={t('task.moveUpOf', { title: taskTitleText(task) })}
-                  title={customSortActive ? t('task.reorderDisabledBySort') : t('task.moveUp')}
-                  data-testid="move-task-up"
-                  className="grid size-11 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 md:size-7"
-                >
-                  <ProjectIcon name="arrowUp" className="size-3.5" />
-                </button>
-                <button
-                  type="button"
-                  disabled={!canMoveDown}
-                  onClick={(e) => {
-                    if (isSecondToLastInColumn) focusSiblingAfterBoundaryMove(e.currentTarget, 'down');
-                    onMoveDown();
-                  }}
-                  aria-label={t('task.moveDownOf', { title: taskTitleText(task) })}
-                  title={customSortActive ? t('task.reorderDisabledBySort') : t('task.moveDown')}
-                  data-testid="move-task-down"
-                  className="grid size-11 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 md:size-7"
-                >
-                  <ProjectIcon name="arrowDown" className="size-3.5" />
-                </button>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <button
+                        type="button"
+                        disabled={!canMoveUp}
+                        onClick={(e) => {
+                          if (isSecondInColumn) focusSiblingAfterBoundaryMove(e.currentTarget, 'up');
+                          onMoveUp();
+                        }}
+                        aria-label={t('task.moveUpOf', { title: taskTitleText(task) })}
+                        data-testid="move-task-up"
+                        className="grid size-11 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 md:size-7"
+                      />
+                    }
+                  >
+                    <ProjectIcon name="arrowUp" className="size-3.5" />
+                  </TooltipTrigger>
+                  <TooltipContent>{customSortActive ? t('task.reorderDisabledBySort') : t('task.moveUp')}</TooltipContent>
+                </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <button
+                        type="button"
+                        disabled={!canMoveDown}
+                        onClick={(e) => {
+                          if (isSecondToLastInColumn) focusSiblingAfterBoundaryMove(e.currentTarget, 'down');
+                          onMoveDown();
+                        }}
+                        aria-label={t('task.moveDownOf', { title: taskTitleText(task) })}
+                        data-testid="move-task-down"
+                        className="grid size-11 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 md:size-7"
+                      />
+                    }
+                  >
+                    <ProjectIcon name="arrowDown" className="size-3.5" />
+                  </TooltipTrigger>
+                  <TooltipContent>{customSortActive ? t('task.reorderDisabledBySort') : t('task.moveDown')}</TooltipContent>
+                </Tooltip>
               </>
             )}
             <button
@@ -1686,19 +1743,25 @@ export function ProjectBoardView({
               >
                 {isCollapsed ? (
                   <div className="flex items-center justify-between gap-2 md:flex-col md:justify-start md:gap-2.5">
-                    <button
-                      type="button"
-                      aria-expanded={false}
-                      aria-label={t('board.expandColumn', { status: title })}
-                      title={t('board.expandColumn', { status: title })}
-                      data-testid={`column-collapse-toggle-${bucket.key}`}
-                      onClick={() => toggleColumnCollapsed(bucket.key)}
-                      className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
-                    >
-                      <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
-                        <path d="M6 3.5L10.5 8L6 12.5" strokeLinecap="round" strokeLinejoin="round" />
-                      </svg>
-                    </button>
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <button
+                            type="button"
+                            aria-expanded={false}
+                            aria-label={t('board.expandColumn', { status: title })}
+                            data-testid={`column-collapse-toggle-${bucket.key}`}
+                            onClick={() => toggleColumnCollapsed(bucket.key)}
+                            className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
+                          />
+                        }
+                      >
+                        <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+                          <path d="M6 3.5L10.5 8L6 12.5" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                      </TooltipTrigger>
+                      <TooltipContent>{t('board.expandColumn', { status: title })}</TooltipContent>
+                    </Tooltip>
                     <div className="flex min-w-0 items-center gap-2 md:flex-col">
                       <span className={`size-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
                       <Badge
@@ -1715,12 +1778,16 @@ export function ProjectBoardView({
                       >
                         {wipLimit !== null ? `${items.length}/${wipLimit}` : items.length}
                       </Badge>
-                      <h2
-                        className="truncate text-xs font-semibold text-foreground md:[writing-mode:vertical-rl] md:rotate-180 md:py-1"
-                        title={isCustom ? `${title} · ${tt(`status.${status}`)}` : title}
-                      >
-                        {title}
-                      </h2>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <h2 className="truncate text-xs font-semibold text-foreground md:[writing-mode:vertical-rl] md:rotate-180 md:py-1" />
+                          }
+                        >
+                          {title}
+                        </TooltipTrigger>
+                        <TooltipContent>{isCustom ? `${title} · ${tt(`status.${status}`)}` : title}</TooltipContent>
+                      </Tooltip>
                     </div>
                   </div>
                 ) : (
@@ -1728,12 +1795,12 @@ export function ProjectBoardView({
                 <header className="mb-2.5 flex items-center justify-between gap-1.5 px-1">
                   <div className="flex min-w-0 items-center gap-2">
                     <span className={`size-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
-                    <h2
-                      className="truncate text-xs font-semibold text-foreground"
-                      title={isCustom ? `${title} · ${tt(`status.${status}`)}` : title}
-                    >
-                      {title}
-                    </h2>
+                    <Tooltip>
+                      <TooltipTrigger render={<h2 className="truncate text-xs font-semibold text-foreground" />}>
+                        {title}
+                      </TooltipTrigger>
+                      <TooltipContent>{isCustom ? `${title} · ${tt(`status.${status}`)}` : title}</TooltipContent>
+                    </Tooltip>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
                     {wipLimit !== null ? (
@@ -1756,19 +1823,25 @@ export function ProjectBoardView({
                         {items.length}
                       </Badge>
                     )}
-                    <button
-                      type="button"
-                      aria-expanded={true}
-                      aria-label={t('board.collapseColumn', { status: title })}
-                      title={t('board.collapseColumn', { status: title })}
-                      data-testid={`column-collapse-toggle-${bucket.key}`}
-                      onClick={() => toggleColumnCollapsed(bucket.key)}
-                      className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6 md:min-h-0 md:min-w-0"
-                    >
-                      <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
-                        <path d="M10 3.5L5.5 8L10 12.5" strokeLinecap="round" strokeLinejoin="round" />
-                      </svg>
-                    </button>
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <button
+                            type="button"
+                            aria-expanded={true}
+                            aria-label={t('board.collapseColumn', { status: title })}
+                            data-testid={`column-collapse-toggle-${bucket.key}`}
+                            onClick={() => toggleColumnCollapsed(bucket.key)}
+                            className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6 md:min-h-0 md:min-w-0"
+                          />
+                        }
+                      >
+                        <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+                          <path d="M10 3.5L5.5 8L10 12.5" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                      </TooltipTrigger>
+                      <TooltipContent>{t('board.collapseColumn', { status: title })}</TooltipContent>
+                    </Tooltip>
                   </div>
                 </header>
 
@@ -1983,15 +2056,21 @@ export function ProjectBoardView({
                           </Badge>
                         )}
                         {task.tainted && (
-                          <Badge variant="warning" className="h-5 px-1.5 text-xs" title={t('task.taintedHint')}>
-                            {t('task.tainted')}
-                          </Badge>
+                          <Tooltip>
+                            <TooltipTrigger render={<Badge variant="warning" className="h-5 px-1.5 text-xs" />}>
+                              {t('task.tainted')}
+                            </TooltipTrigger>
+                            <TooltipContent>{t('task.taintedHint')}</TooltipContent>
+                          </Tooltip>
                         )}
                         {task.checkedOut && (
-                          <Badge variant="brand" className="h-5 gap-1 px-1.5 text-xs" title={t('task.checkedOutLocked')}>
-                            <ProjectIcon name="bot" className="size-3" />
-                            <span>{t('task.checkedOut')}</span>
-                          </Badge>
+                          <Tooltip>
+                            <TooltipTrigger render={<Badge variant="brand" className="h-5 gap-1 px-1.5 text-xs" />}>
+                              <ProjectIcon name="bot" className="size-3" />
+                              <span>{t('task.checkedOut')}</span>
+                            </TooltipTrigger>
+                            <TooltipContent>{t('task.checkedOutLocked')}</TooltipContent>
+                          </Tooltip>
                         )}
                         {task.recurrence && (
                           <Badge variant="outline" className="h-5 gap-1 px-1.5 text-xs" data-testid="task-recurrence-badge">
@@ -2069,16 +2148,22 @@ export function ProjectBoardView({
                         {githubEnabled && shortCommitSha(task.githubLatestCommitSha) && (
                           (() => {
                             const sha = shortCommitSha(task.githubLatestCommitSha) ?? '';
-                            const title = task.githubLatestCommitMessage ? `${sha} ${task.githubLatestCommitMessage}` : sha;
+                            const commitLabel = task.githubLatestCommitMessage ? `${sha} ${task.githubLatestCommitMessage}` : sha;
                             return (
-                              <Badge
-                                variant="outline"
-                                className="h-5 px-1.5 font-mono text-xs"
-                                title={title}
-                                data-testid="task-git-commit-badge"
-                              >
-                                {sha}
-                              </Badge>
+                              <Tooltip>
+                                <TooltipTrigger
+                                  render={
+                                    <Badge
+                                      variant="outline"
+                                      className="h-5 px-1.5 font-mono text-xs"
+                                      data-testid="task-git-commit-badge"
+                                    />
+                                  }
+                                >
+                                  {sha}
+                                </TooltipTrigger>
+                                <TooltipContent>{commitLabel}</TooltipContent>
+                              </Tooltip>
                             );
                           })()
                         )}
@@ -2164,40 +2249,52 @@ export function ProjectBoardView({
                         <div className="flex items-center gap-1">
                           {showReorder && (
                             <>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="ghost"
-                                disabled={customSortActive || prev === undefined}
-                                aria-label={t('task.moveUpOf', { title: taskTitleText(task) })}
-                                title={customSortActive ? t('task.reorderDisabledBySort') : t('task.moveUp')}
-                                data-testid="move-task-up"
-                                onClick={(e) => {
-                                  if (!customSortActive && onReorderTask && prev) {
-                                    if (isSecondInGroup) focusSiblingAfterBoundaryMove(e.currentTarget, 'up');
-                                    onReorderTask(task.id, { place: 'before', anchorId: prev.id });
+                              <Tooltip>
+                                <TooltipTrigger
+                                  render={
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      disabled={customSortActive || prev === undefined}
+                                      aria-label={t('task.moveUpOf', { title: taskTitleText(task) })}
+                                      data-testid="move-task-up"
+                                      onClick={(e) => {
+                                        if (!customSortActive && onReorderTask && prev) {
+                                          if (isSecondInGroup) focusSiblingAfterBoundaryMove(e.currentTarget, 'up');
+                                          onReorderTask(task.id, { place: 'before', anchorId: prev.id });
+                                        }
+                                      }}
+                                    />
                                   }
-                                }}
-                              >
-                                <ProjectIcon name="arrowUp" />
-                              </Button>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="ghost"
-                                disabled={customSortActive || next === undefined}
-                                aria-label={t('task.moveDownOf', { title: taskTitleText(task) })}
-                                title={customSortActive ? t('task.reorderDisabledBySort') : t('task.moveDown')}
-                                data-testid="move-task-down"
-                                onClick={(e) => {
-                                  if (!customSortActive && onReorderTask && next) {
-                                    if (isSecondToLastInGroup) focusSiblingAfterBoundaryMove(e.currentTarget, 'down');
-                                    onReorderTask(task.id, { place: 'after', anchorId: next.id });
+                                >
+                                  <ProjectIcon name="arrowUp" />
+                                </TooltipTrigger>
+                                <TooltipContent>{customSortActive ? t('task.reorderDisabledBySort') : t('task.moveUp')}</TooltipContent>
+                              </Tooltip>
+                              <Tooltip>
+                                <TooltipTrigger
+                                  render={
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      disabled={customSortActive || next === undefined}
+                                      aria-label={t('task.moveDownOf', { title: taskTitleText(task) })}
+                                      data-testid="move-task-down"
+                                      onClick={(e) => {
+                                        if (!customSortActive && onReorderTask && next) {
+                                          if (isSecondToLastInGroup) focusSiblingAfterBoundaryMove(e.currentTarget, 'down');
+                                          onReorderTask(task.id, { place: 'after', anchorId: next.id });
+                                        }
+                                      }}
+                                    />
                                   }
-                                }}
-                              >
-                                <ProjectIcon name="arrowDown" />
-                              </Button>
+                                >
+                                  <ProjectIcon name="arrowDown" />
+                                </TooltipTrigger>
+                                <TooltipContent>{customSortActive ? t('task.reorderDisabledBySort') : t('task.moveDown')}</TooltipContent>
+                              </Tooltip>
                             </>
                           )}
                           <Button

@@ -1506,7 +1506,7 @@ export function ProjectTimeTab({
       ) : summary ? (
         <>
           <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4" data-testid="project-time-summary-cards">
-            <Card className="p-3">
+            <Card padding="sm">
               <dt className="text-xs text-subtle-foreground">{t('summaryTotalHours')}</dt>
               <dd className="mt-1 text-xl font-semibold text-foreground tabular-nums">
                 {formatDecimalHours(summary.totals.totalHours, locale)} h
@@ -1515,19 +1515,19 @@ export function ProjectTimeTab({
                 {t('summaryEntryCount', { count: summary.totals.entryCount })}
               </p>
             </Card>
-            <Card className="p-3">
+            <Card padding="sm">
               <dt className="text-xs text-subtle-foreground">{t('summaryBillableHours')}</dt>
               <dd className="mt-1 text-xl font-semibold text-foreground tabular-nums">
                 {formatDecimalHours(summary.totals.billableHours, locale)} h
               </dd>
             </Card>
-            <Card className="p-3">
+            <Card padding="sm">
               <dt className="text-xs text-subtle-foreground">{t('summaryNonBillableHours')}</dt>
               <dd className="mt-1 text-xl font-semibold text-foreground tabular-nums">
                 {formatDecimalHours(summary.totals.nonBillableHours, locale)} h
               </dd>
             </Card>
-            <Card className="p-3">
+            <Card padding="sm">
               <dt className="text-xs text-subtle-foreground">{t('summaryBillableAmount')}</dt>
               <dd className="mt-1 text-xl font-semibold text-primary tabular-nums">
                 {formatDecimalMoney(summary.totals.billableAmount, locale)} {t('currencyUnit')}
@@ -1537,7 +1537,7 @@ export function ProjectTimeTab({
 
           {(summary.byTask.length > 0 || summary.byMember.length > 0) && (
             <div className="grid gap-3 md:grid-cols-2">
-              <Card className="space-y-2 p-3">
+              <Card padding="sm" className="space-y-2">
                 <h3 className="text-xs font-semibold text-foreground">{t('breakdownByTask')}</h3>
                 <ul className="space-y-1.5 text-xs">
                   {summary.byTask.map((row) => (
@@ -1556,7 +1556,7 @@ export function ProjectTimeTab({
                 </ul>
               </Card>
 
-              <Card className="space-y-2 p-3">
+              <Card padding="sm" className="space-y-2">
                 <h3 className="text-xs font-semibold text-foreground">{t('breakdownByMember')}</h3>
                 <ul className="space-y-1.5 text-xs">
                   {summary.byMember.map((row) => (

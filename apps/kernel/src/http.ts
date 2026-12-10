@@ -7,6 +7,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { bodyLimit } from 'hono/body-limit';
 import { secureHeaders } from 'hono/secure-headers';
 import type pg from 'pg';
+import type { ExtractClient } from '@ludy/extract-contract';
 import { schemaMissing } from '@ludy/db/migrate';
 import {
   brandSlug,
@@ -257,6 +258,17 @@ import {
   runPublicInterviewBookingBook,
   runPublicInterviewBookingView,
 } from './hr-interview-booking-http.ts';
+import {
+  PREBOARDING_OCR_JSON_MAX_BYTES,
+  PREBOARDING_OCR_PER_MINUTE,
+  PREBOARDING_SUBMITS_PER_MINUTE,
+  PREBOARDING_SUBMIT_JSON_MAX_BYTES,
+  PREBOARDING_VIEWS_PER_MINUTE,
+  PREBOARDING_VIEW_JSON_MAX_BYTES,
+  runPublicPreboardingOcrId,
+  runPublicPreboardingSubmit,
+  runPublicPreboardingView,
+} from './hr-preboarding-http.ts';
 import { quoteLogo, quoteView, readLogoFile, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
 import { reportView, REPORT_VIEWS_PER_MINUTE } from './report-link.ts';
 import { registerSignDossierRoutes } from './sign-dossier-http.ts';
@@ -343,6 +355,7 @@ import {
   SIGN_DEPOSIT_QR_PER_MINUTE,
   SIGN_OTP_REQUESTS_PER_MINUTE,
   SIGN_OTP_VERIFIES_PER_MINUTE,
+  SIGN_PASSCODE_VERIFIES_PER_MINUTE,
   SIGN_PDF_READS_MAX,
   SIGN_PDFS_PER_MINUTE,
   SIGN_SUBMITS_PER_MINUTE,
@@ -353,6 +366,7 @@ import {
   SIGN_TOKEN_DEPOSIT_QR_PER_MINUTE,
   SIGN_TOKEN_OTP_REQUESTS_PER_MINUTE,
   SIGN_TOKEN_OTP_VERIFIES_PER_MINUTE,
+  SIGN_TOKEN_PASSCODE_VERIFIES_PER_MINUTE,
   SIGN_TOKEN_PDFS_PER_MINUTE,
   SIGN_TOKEN_SUBMITS_PER_MINUTE,
   SIGN_TOKEN_VIEWS_PER_MINUTE,
@@ -369,6 +383,7 @@ import {
   runSignDepositNotice,
   runSignOtpRequest,
   runSignOtpVerify,
+  runSignPasscodeVerify,
   runSignSubmit,
   runSignVerify,
   runSignView,
@@ -490,6 +505,7 @@ export interface HttpDeps {
   runtime: Runtime;
   store: BlobStore;
   broker?: CredentialBroker;
+  extract?: ExtractClient;
   // Measures the length of meeting media in crove-media (#2985). Unset: made from config.MEDIA_URL (none when that is unset too).
   mediaMeasurer?: MediaMeasurer;
   // Takes the audio out of a video uploaded as a meeting's audio (#3337); none without MEDIA_URL.
@@ -687,6 +703,9 @@ export interface HttpDeps {
     cvUploads: ConcurrencyLimiter;
     interviewBookingViews: RateLimiter;
     interviewBookingBooks: RateLimiter;
+    preboardingViews: RateLimiter;
+    preboardingSubmits: RateLimiter;
+    preboardingOcr: RateLimiter;
   }>;
   // The posting calendar feed's budget per client (#862). Unset: CALENDAR_FEED_HITS_PER_MINUTE.
   calendarFeedLimit?: RateLimiter;
@@ -2601,6 +2620,8 @@ export function createHttpApp(deps: HttpDeps) {
     const signTokenOtpReqLimit = deps.signLimits?.tokenOtpRequest ?? new RateLimiter({ perMinute: SIGN_TOKEN_OTP_REQUESTS_PER_MINUTE });
     const signOtpVerifyLimit = deps.signLimits?.otpVerify ?? new RateLimiter({ perMinute: SIGN_OTP_VERIFIES_PER_MINUTE });
     const signTokenOtpVerifyLimit = deps.signLimits?.tokenOtpVerify ?? new RateLimiter({ perMinute: SIGN_TOKEN_OTP_VERIFIES_PER_MINUTE });
+    const signPasscodeVerifyLimit = new RateLimiter({ perMinute: SIGN_PASSCODE_VERIFIES_PER_MINUTE });
+    const signTokenPasscodeVerifyLimit = new RateLimiter({ perMinute: SIGN_TOKEN_PASSCODE_VERIFIES_PER_MINUTE });
     const signSubmitLimit = deps.signLimits?.submit ?? new RateLimiter({ perMinute: SIGN_SUBMITS_PER_MINUTE });
     const signTokenSubmitLimit = deps.signLimits?.tokenSubmit ?? new RateLimiter({ perMinute: SIGN_TOKEN_SUBMITS_PER_MINUTE });
     const signDelegateLimit = deps.signLimits?.delegate ?? new RateLimiter({ perMinute: SIGN_DELEGATES_PER_MINUTE });
@@ -2670,6 +2691,9 @@ export function createHttpApp(deps: HttpDeps) {
         const lookup = await resolvePublicPdf(runtime, signBilling, await c.req.json().catch(() => null), (hash) => signTokenPdfLimit.take(hash));
         if (lookup.status === 'not_found') return signOpaqueNotFound(c);
         if (lookup.status === 'rate_limited') return signRateLimited(c, lookup.retryAfterSeconds);
+        if (lookup.status === 'passcode_required') {
+          return c.json({ code: 'PASSCODE_REQUIRED', message: 'Passcode verification is required before viewing document' }, 403);
+        }
         if (lookup.status === 'otp_required') {
           return c.json({ code: 'OTP_REQUIRED', message: 'Email OTP verification is required before viewing document' }, 403);
         }
@@ -2726,6 +2750,26 @@ export function createHttpApp(deps: HttpDeps) {
         if (res.status === 'rate_limited') return signRateLimited(c, res.retryAfterSeconds);
         if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
         if (res.result.ok) return c.json(res.result, 200);
+        if (res.result.locked) return c.json(res.result, 423);
+        return c.json(res.result, 401);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/sign/passcode-verify', signEdgeGuard(signPasscodeVerifyLimit), signBodyLimit(2048), async (c) => {
+      try {
+        const res = await runSignPasscodeVerify(
+          runtime,
+          signBilling,
+          await c.req.json().catch(() => null),
+          signMeta(c),
+          (hash) => signTokenPasscodeVerifyLimit.take(hash),
+        );
+        if (res.status === 'not_found') return signOpaqueNotFound(c);
+        if (res.status === 'rate_limited') return signRateLimited(c, res.retryAfterSeconds);
+        if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        if (res.result.verified) return c.json(res.result, 200);
         if (res.result.locked) return c.json(res.result, 423);
         return c.json(res.result, 401);
       } catch (error) {
@@ -2872,6 +2916,9 @@ export function createHttpApp(deps: HttpDeps) {
         );
         if (lookup.status === 'not_found') return signOpaqueNotFound(c);
         if (lookup.status === 'rate_limited') return signRateLimited(c, lookup.retryAfterSeconds);
+        if (lookup.status === 'passcode_required') {
+          return c.json({ code: 'PASSCODE_REQUIRED', message: 'Passcode verification is required before viewing deposit QR' }, 403);
+        }
         if (lookup.status === 'otp_required') {
           return c.json({ code: 'OTP_REQUIRED', message: 'Email OTP verification is required before viewing deposit QR' }, 403);
         }
@@ -3012,6 +3059,9 @@ export function createHttpApp(deps: HttpDeps) {
         const lookup = await resolvePublicDirectPdf(runtime, signBilling, await c.req.json().catch(() => null), (hash) => signDirectTokenPdfLimit.take(hash));
         if (lookup.status === 'not_found') return signOpaqueNotFound(c);
         if (lookup.status === 'rate_limited') return signRateLimited(c, lookup.retryAfterSeconds);
+        if (lookup.status === 'passcode_required') {
+          return c.json({ code: 'PASSCODE_REQUIRED', message: 'Passcode verification is required before viewing document' }, 403);
+        }
         if (lookup.status === 'otp_required') {
           return c.json({ code: 'OTP_REQUIRED', message: 'Email OTP verification is required before viewing document' }, 403);
         }
@@ -3117,6 +3167,9 @@ export function createHttpApp(deps: HttpDeps) {
           const lookup = await resolvePublicHubPdf(runtime, signBilling, orgSlug, rawBody, (bucket) => signPublicHubTemplateLimit.take(bucket), signMeta(c));
           if (lookup.status === 'not_found') return signOpaqueNotFound(c);
           if (lookup.status === 'rate_limited') return signRateLimited(c, lookup.retryAfterSeconds);
+          if (lookup.status === 'passcode_required') {
+            return c.json({ code: 'PASSCODE_REQUIRED', message: 'Passcode verification is required before viewing document' }, 403);
+          }
           if (lookup.status === 'otp_required') {
             return c.json({ code: 'OTP_REQUIRED', message: 'Email OTP verification is required before viewing document' }, 403);
           }
@@ -3758,6 +3811,12 @@ export function createHttpApp(deps: HttpDeps) {
       deps.careersLimits?.interviewBookingViews ?? new RateLimiter({ perMinute: INTERVIEW_BOOKING_VIEWS_PER_MINUTE });
     const interviewBookingBookLimit =
       deps.careersLimits?.interviewBookingBooks ?? new RateLimiter({ perMinute: INTERVIEW_BOOKING_BOOKS_PER_MINUTE });
+    const preboardingViewLimit =
+      deps.careersLimits?.preboardingViews ?? new RateLimiter({ perMinute: PREBOARDING_VIEWS_PER_MINUTE });
+    const preboardingSubmitLimit =
+      deps.careersLimits?.preboardingSubmits ?? new RateLimiter({ perMinute: PREBOARDING_SUBMITS_PER_MINUTE });
+    const preboardingOcrLimit =
+      deps.careersLimits?.preboardingOcr ?? new RateLimiter({ perMinute: PREBOARDING_OCR_PER_MINUTE });
 
     const setCareersSecurityHeaders = (c: Context) => {
       c.header('referrer-policy', 'no-referrer');
@@ -3982,6 +4041,71 @@ export function createHttpApp(deps: HttpDeps) {
           if (res.status === 'not_found') {
             return c.json(
               { code: 'HR_INTERVIEW_BOOKING_INVALID', message: 'Liên kết đặt lịch phỏng vấn không hợp lệ, đã được sử dụng hoặc đã hết hạn' },
+              404,
+            );
+          }
+          return c.json(res.result);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    // Stage 17B (#7795): 1-time public pre-boarding portal capability endpoints (zero CAPTCHA, token in POST body only).
+    app.post(
+      '/api/hr/preboarding/view',
+      careersEdgeGuard(preboardingViewLimit),
+      bodyLimit({ maxSize: PREBOARDING_VIEW_JSON_MAX_BYTES }),
+      async (c) => {
+        try {
+          const body = await c.req.json().catch(() => null);
+          const res = await runPublicPreboardingView(runtime, roadmapBilling, body);
+          if (res.status === 'not_found') {
+            return c.json(
+              { code: 'HR_PREBOARDING_INVALID', message: 'Liên kết tiếp nhận nhân viên không hợp lệ, đã được sử dụng hoặc đã hết hạn' },
+              404,
+            );
+          }
+          return c.json(res.result);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    app.post(
+      '/api/hr/preboarding/submit',
+      careersEdgeGuard(preboardingSubmitLimit),
+      bodyLimit({ maxSize: PREBOARDING_SUBMIT_JSON_MAX_BYTES }),
+      async (c) => {
+        try {
+          const body = await c.req.json().catch(() => null);
+          const preboardingBroker = deps.broker ?? createCredentialBroker(config);
+          const res = await runPublicPreboardingSubmit(runtime, roadmapBilling, preboardingBroker, body);
+          if (res.status === 'not_found') {
+            return c.json(
+              { code: 'HR_PREBOARDING_INVALID', message: 'Liên kết tiếp nhận nhân viên không hợp lệ, đã được sử dụng hoặc đã hết hạn' },
+              404,
+            );
+          }
+          return c.json(res.result);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    app.post(
+      '/api/hr/preboarding/ocr-id',
+      careersEdgeGuard(preboardingOcrLimit),
+      bodyLimit({ maxSize: PREBOARDING_OCR_JSON_MAX_BYTES }),
+      async (c) => {
+        try {
+          const body = await c.req.json().catch(() => null);
+          const res = await runPublicPreboardingOcrId(runtime, roadmapBilling, deps.extract, body);
+          if (res.status === 'not_found') {
+            return c.json(
+              { code: 'HR_PREBOARDING_INVALID', message: 'Liên kết tiếp nhận nhân viên không hợp lệ, đã được sử dụng hoặc đã hết hạn' },
               404,
             );
           }

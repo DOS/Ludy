@@ -59,6 +59,7 @@ import { SignPacketManager } from '../components/sign/sign-packet-manager.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { PostSealBridgeCard } from '../components/sign/post-seal-bridge-card.tsx';
 import { SignDepositConfigCard } from '../components/sign/sign-deposit-config-card.tsx';
+import { InstallmentScheduleCard } from '../components/sign/installment-schedule-card.tsx';
 import { SignEnvelopeCadenceCard } from '../components/sign/sign-envelope-cadence-card.tsx';
 import { SignExtendExpiryDialog } from '../components/sign/sign-extend-expiry-dialog.tsx';
 import { SignSmartRemindDialog } from '../components/sign/sign-smart-remind-dialog.tsx';
@@ -2294,12 +2295,17 @@ export function SignEnvelopeDetailPage() {
             {isDraft || envelope.inspectStatus !== 'passed' ? (
               <Badge variant="secondary">{t(`inspectStatuses.${envelope.inspectStatus}`)}</Badge>
             ) : null}
+            {envelope.sourceKind === 'external_archived' ? (
+              <Badge variant="outline" data-testid="sign-external-archived-badge">
+                {t('externalArchive.badge')}
+              </Badge>
+            ) : null}
             {envelope.allowDelegation ? (
               <Badge variant="outline" data-testid="sign-allow-delegation-badge">
                 {t('allowDelegationBadge')}
               </Badge>
             ) : null}
-            {envelope.sealStatus || envelope.status === 'completed' ? (
+            {envelope.sourceKind !== 'external_archived' && (envelope.sealStatus || envelope.status === 'completed') ? (
               <Badge variant="secondary">{t(`sealStatuses.${envelope.sealStatus ?? 'pending'}`)}</Badge>
             ) : null}
           </div>
@@ -2608,13 +2614,38 @@ export function SignEnvelopeDetailPage() {
         />
       ) : null}
 
+      {envelope.sourceKind === 'external_archived' ? (
+        <Alert data-testid="sign-external-archived-banner">
+          <AlertTitle>{t('externalArchive.bannerTitle')}</AlertTitle>
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
+            <span>{t('externalArchive.bannerBody')}</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 sm:min-h-9"
+              onClick={() => setDetailTab('obligations')}
+              data-testid="sign-external-extract-obligations-btn"
+            >
+              {t('externalArchive.extractCta')}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       {envelope.inspectStatus === 'pending' ? (
         <Alert>
-          <AlertDescription>{t('inspectPendingBanner')}</AlertDescription>
+          <AlertDescription>
+            {envelope.sourceKind === 'external_archived'
+              ? t('externalArchive.inspectPendingHint')
+              : t('inspectPendingBanner')}
+          </AlertDescription>
         </Alert>
       ) : null}
       {envelope.inspectStatus === 'failed' ? <ErrorText>{t('inspectFailedBanner')}</ErrorText> : null}
-      {envelope.status === 'completed' && (envelope.sealStatus === null || envelope.sealStatus === 'pending') ? (
+      {envelope.sourceKind !== 'external_archived' &&
+      envelope.status === 'completed' &&
+      (envelope.sealStatus === null || envelope.sealStatus === 'pending') ? (
         <Alert>
           <AlertDescription>{t('sealPendingBanner')}</AlertDescription>
         </Alert>
@@ -3534,6 +3565,23 @@ export function SignEnvelopeDetailPage() {
                 deposit={detailQuery.data?.deposit ?? null}
                 fields={draftFields}
                 onDownloadFile={(fileId, filename) => handleDownload(fileId, filename)}
+              />
+            </DetailSidebarSection>
+          ) : null}
+
+          {envelope.sourceKind !== 'hr_contract' && envelope.sourceKind !== 'meeting_minutes' ? (
+            <DetailSidebarSection
+              key={`${envelope.id}-installments`}
+              title={t('installments.sectionTitle')}
+              defaultOpen
+              testId="sign-detail-installments-section"
+            >
+              <InstallmentScheduleCard
+                slug={slug}
+                envelopeId={envelope.id}
+                envelopeStatus={envelope.status}
+                sourceKind={envelope.sourceKind}
+                canEdit={hasWriterRole}
               />
             </DetailSidebarSection>
           ) : null}

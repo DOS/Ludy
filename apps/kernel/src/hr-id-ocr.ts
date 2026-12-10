@@ -23,7 +23,7 @@ export function getRuntimeExtractClient(runtime: Runtime): ExtractClient | undef
   return extractClientByRuntime.get(runtime);
 }
 
-function matchesMimeMagic(mimeType: HrIdOcrAllowedMime, bytes: Uint8Array): boolean {
+export function matchesMimeMagic(mimeType: HrIdOcrAllowedMime, bytes: Uint8Array): boolean {
   if (mimeType === 'application/pdf') {
     return (
       bytes.byteLength >= 5 &&
@@ -63,7 +63,7 @@ function matchesMimeMagic(mimeType: HrIdOcrAllowedMime, bytes: Uint8Array): bool
   );
 }
 
-function decodeBase64Strict(rawBase64: string): Uint8Array {
+export function decodeBase64Strict(rawBase64: string): Uint8Array {
   const cleaned = rawBase64.replace(/\s+/g, '');
   if (!cleaned || cleaned.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) {
     throw new DomainError('HR_ID_OCR_INVALID', 422, 'Dữ liệu tài liệu CCCD/BHXH không đúng định dạng base64');

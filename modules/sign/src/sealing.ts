@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Token helpers, canonical certificate.json builder, and @ludy/extract-contract pdf_seal payload encoder (#3323).
 // Never imports a PDF parser directly; all PDF parsing and sealing happens in crove-extract.
-import { randomBytes } from 'node:crypto';
+import { randomBytes, scrypt } from 'node:crypto';
 import type { SignDeliveryMode, SignFieldType, SignSignatureKind } from '@ludy/db';
 import {
   EXTRACT_LIMITS,
@@ -93,6 +93,23 @@ export function generateRawSigningToken(): string {
 
 export function hashSigningToken(rawToken: string): string {
   return sha256Hex(rawToken);
+}
+
+export async function deriveSignPasscodeKey(rawPasscode: string, saltHex: string): Promise<string> {
+  const normalized = rawPasscode.trim();
+  const dk = await new Promise<Buffer>((resolve, reject) => {
+    scrypt(normalized, Buffer.from(saltHex, 'hex'), 32, { N: 16384, r: 8, p: 1 }, (err, derivedKey) => {
+      if (err) reject(err);
+      else resolve(derivedKey);
+    });
+  });
+  return dk.toString('hex');
+}
+
+export async function hashSignPasscode(rawPasscode: string): Promise<string> {
+  const saltHex = randomBytes(16).toString('hex');
+  const dkHex = await deriveSignPasscodeKey(rawPasscode, saltHex);
+  return `scrypt$16384$8$1$${saltHex}$${dkHex}`;
 }
 
 export function generateCertificateCode(envelopeId: string, completedAtIso: string, tipHash: string): string {

@@ -50,6 +50,9 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'sign.envelopeDeclinedDays', params: { days: 3 } },
   { key: 'sign.envelopeExpiringHours', params: { hours: 18 } },
   { key: 'sign.envelopeStalledAfterReminders', params: { count: 3, days: 2 } },
+  { key: 'sign.installmentOverdueDays', params: { days: 4 } },
+  { key: 'sign.installmentDueToday', params: {} },
+  { key: 'sign.installmentDueDays', params: { days: 3 } },
   { key: 'sign.more', params: { count: 4 } },
 ];
 

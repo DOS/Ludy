@@ -912,6 +912,14 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrPreboardingReadiness: async () => ({
+      output: {
+        summary: 'Tính đến 2026-12-09 có 2 lời mời tiếp nhận: 1 hồ sơ sẵn sàng HR duyệt và 1 liên kết sắp hết hạn.',
+        highlights: ['C1: đã đủ thông tin, sẵn sàng duyệt.', 'C2: sắp hết hạn trong 48 giờ.'],
+        nextActions: ['HR mở xem thông tin C1 và duyệt tạo hồ sơ nhân viên.'],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {
@@ -1302,6 +1310,17 @@ function createStubRuntime() {
           lines: [
             'Ty le ky 30 ngay dat muc tot va thoi gian hoan tat trung vi on dinh.',
             'Uu tien sao chep tin nhac Zalo cho Bao gia dich vu thiet ke Q1 da xem 62 gio truoc.',
+          ],
+        },
+        usage: zeroUsage,
+      }),
+      installmentExtract: async () => ({
+        output: {
+          totalAmount: '10000000',
+          note: 'Da trich xuat 2 dot thanh toan tu hop dong.',
+          items: [
+            { label: 'Dot 1 - Dat coc', amount: '5000000', percent: '50', dueDate: null, dueTrigger: 'Khi ky hop dong' },
+            { label: 'Dot 2 - Nghiem thu', amount: '5000000', percent: '50', dueDate: null, dueTrigger: 'Khi nghiem thu' },
           ],
         },
         usage: zeroUsage,

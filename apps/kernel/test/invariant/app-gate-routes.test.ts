@@ -84,7 +84,7 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/sign/direct/otp/verify': { app: 'sign', gate: 'sql', why: 'ludy_sign.public_direct_verify_otp gates org_app_on + entitlement -> 404' },
   '/api/sign/direct/start': { app: 'sign', gate: 'sql', why: 'ludy_sign.public_direct_start gates org_app_on + entitlement -> 404' },
   '/api/sign/public-hub/:orgSlug': { app: 'sign', gate: 'sql', why: 'ludy_sign.public_hub_* definers gate org_app_on + entitlement -> 404' },
-  '/api/sign/passcode-verify': { app: 'sign', gate: 'pending', why: '#7839 (Slice 28 moves to sql via ludy_sign.public_verify_passcode + org_app_on + entitlement -> 404)' },
+  '/api/sign/passcode-verify': { app: 'sign', gate: 'sql', why: 'ludy_sign.public_verify_passcode gates org_app_on + entitlement -> 404' },
   // #4398 / #4399 (Projects Public Roadmap, ADR-0057): Slice 1 (#4399) moves each route from 'pending' to 'sql' (ludy_projects.public_roadmap_* definers gate org_app_on + entitlement + board.enabled -> opaque 404).
   '/api/projects/public-roadmap/:orgSlug/:boardSlug': { app: 'projects', gate: 'sql', why: '#4399 (ADR-0057 public roadmap view gated in SQL via ludy_projects.public_roadmap_view + org_app_on + entitlement -> 404)' },
   '/api/projects/public-roadmap/:orgSlug/:boardSlug/otp/request': { app: 'projects', gate: 'sql', why: '#4399 (ADR-0057 public roadmap OTP request gated in SQL via ludy_projects.public_roadmap_* + org_app_on + entitlement -> 404)' },
@@ -118,10 +118,10 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   // #6012 (HR Stage 9D S9-4, 1-time candidate interview slot picker): public_interview_booking_* definers + edge entitlement gate -> opaque 404.
   '/api/hr/interview-booking/view': { app: 'hr', gate: 'sql', why: '#6012 Stage 9D S9-4 (ludy_hr.public_interview_booking_resolve + public_interview_booking_view gate org_app_on + entitlement -> opaque 404)' },
   '/api/hr/interview-booking/book': { app: 'hr', gate: 'sql', why: '#6012 Stage 9D S9-4 (ludy_hr.public_interview_booking_resolve + public_interview_booking_consume gate org_app_on + entitlement -> opaque 404)' },
-  // #7793 / #7795 (HR Stage 17B Step 0, public pre-boarding portal): S17-2 moves from 'pending' to 'sql' via public_preboarding_* definers + edge entitlement gate -> opaque 404.
-  '/api/hr/preboarding/view': { app: 'hr', gate: 'pending', why: '#7793 / #7795 Stage 17B Step 0 (S17-2 moves to sql gate via ludy_hr.public_preboarding_resolve_org + public_preboarding_view + org_app_on + entitlement -> opaque 404)' },
-  '/api/hr/preboarding/submit': { app: 'hr', gate: 'pending', why: '#7793 / #7795 Stage 17B Step 0 (S17-2 moves to sql gate via ludy_hr.public_preboarding_resolve_org + public_preboarding_submit + org_app_on + entitlement -> opaque 404)' },
-  '/api/hr/preboarding/ocr-id': { app: 'hr', gate: 'pending', why: '#7793 / #7795 Stage 17B Step 0 (S17-2 moves to sql gate via ludy_hr.public_preboarding_resolve_org + org_app_on + entitlement -> opaque 404)' },
+  // #7793 / #7795 (HR Stage 17B, public pre-boarding portal): gated via public_preboarding_* definers + edge entitlement gate -> opaque 404.
+  '/api/hr/preboarding/view': { app: 'hr', gate: 'sql', why: '#7793 / #7795 Stage 17B (ludy_hr.public_preboarding_resolve_org + public_preboarding_view + org_app_on + entitlement -> opaque 404)' },
+  '/api/hr/preboarding/submit': { app: 'hr', gate: 'sql', why: '#7793 / #7795 Stage 17B (ludy_hr.public_preboarding_resolve_org + public_preboarding_submit + org_app_on + entitlement -> opaque 404)' },
+  '/api/hr/preboarding/ocr-id': { app: 'hr', gate: 'sql', why: '#7793 / #7795 Stage 17B (ludy_hr.public_preboarding_resolve_org + org_app_on + entitlement -> opaque 404)' },
   '/api/bot/exchange': { app: 'meetings', gate: 'sql', why: '#6081 (L4b-3, ADR-0052 meeting bot grant exchange; 404 while MEETINGS_BOT is off, ludy_meetings.bot_grant_exchange checks org_app_on before spending + auth-bot.ts enforces entitledTo(meetings) before issuing the token, and the session is gated again by the runtime when meetings.bot.chunk runs)' },
   '/api/bot/chunk': { app: 'meetings', gate: 'sql', why: '#6081 (L4b-3, ADR-0052 meeting bot audio piece; 404 while MEETINGS_BOT is off, ludy_meetings.bot_session_verify checks org_app_on + auth-bot.ts enforces entitledTo(meetings), and meetings.bot.chunk is a Meetings command gated by runtime MODULE_OFF and bot_session_use org_app_on)' },
   // #6022 Slice 7c-2 (eSign Wave 2): /api/sign/comment gated in SQL via ludy_sign.public_add_comment + org_app_on + entitlement -> opaque 404.

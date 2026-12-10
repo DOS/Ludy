@@ -110,7 +110,7 @@ export function PublicCareersLinkBar({ orgSlug }: { orgSlug?: string | null | un
   };
 
   return (
-    <Card className="mb-4 flex flex-wrap items-center justify-between gap-3 p-3" data-testid="hr-public-careers-bar">
+    <Card padding="sm" className="mb-4 flex flex-wrap items-center justify-between gap-3" data-testid="hr-public-careers-bar">
       <div className="min-w-0">
         <p className="text-xs font-medium text-muted-foreground">{t('publicLinkLabel')}</p>
         <a
@@ -328,7 +328,7 @@ export function InterviewScorecardsPanel({
       </div>
 
       {formOpen && (
-        <Card className="block space-y-3 p-3" data-testid="hr-scorecard-form">
+        <Card padding="sm" className="block space-y-3" data-testid="hr-scorecard-form">
           <div className="grid gap-3 sm:grid-cols-2">
             {!editingScorecard && (
               <div className="space-y-1">
@@ -479,7 +479,7 @@ export function InterviewScorecardsPanel({
       ) : (
         <div className="space-y-2">
           {scorecards.map((sc) => (
-            <Card key={sc.id} className="block space-y-2 p-3 text-xs" data-testid="hr-scorecard-card">
+            <Card key={sc.id} padding="sm" className="block space-y-2 text-xs" data-testid="hr-scorecard-card">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-medium text-foreground">{sc.interviewerName ?? '-'}</span>
@@ -513,7 +513,7 @@ export function InterviewScorecardsPanel({
           ))}
 
           <Card
-            className="block space-y-3 border-dashed border-proposal/70 bg-proposal/10 p-3 text-xs"
+            padding="sm" className="block space-y-3 border-dashed border-proposal/70 bg-proposal/10 text-xs"
             data-testid="hr-scorecard-ly-summary"
           >
             <div className="flex flex-wrap items-start justify-between gap-2">
@@ -769,7 +769,7 @@ export function JobOffersPanel({
       <Alert className="text-xs">{t('manualSendNotice')}</Alert>
 
       {formOpen && (
-        <Card className="block space-y-3 p-3" data-testid="hr-offer-form">
+        <Card padding="sm" className="block space-y-3" data-testid="hr-offer-form">
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <div className="space-y-1">
               <Label htmlFor={`${uid}-title`}>{t('jobTitleLabel')}</Label>
@@ -933,7 +933,7 @@ export function JobOffersPanel({
       ) : (
         <div className="space-y-2">
           {offers.map((offer) => (
-            <Card key={offer.id} className="block space-y-2 p-3 text-xs" data-testid="hr-offer-card">
+            <Card key={offer.id} padding="sm" className="block space-y-2 text-xs" data-testid="hr-offer-card">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono font-medium text-foreground">{offer.offerNumber}</span>

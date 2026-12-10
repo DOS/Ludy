@@ -226,6 +226,8 @@ export {
   buildSignVerifyUrl,
   generateCertificateCode,
   generateRawSigningToken,
+  deriveSignPasscodeKey,
+  hashSignPasscode,
   hashSigningToken,
   maskEmail,
   type CanonicalCertificateArtifactInput,
@@ -356,6 +358,19 @@ export {
   trimDepositDecimalString,
   type SignDepositMatchCandidate,
 } from './deposit.ts';
+export {
+  buildInstallmentPresetItems,
+  formatInstallmentRow,
+  generateUniqueInstallmentMemoToken,
+  signInstallmentCommands,
+  signInstallmentExtractSource,
+  signInstallmentList,
+  signInstallmentMarkPaid,
+  signInstallmentQueries,
+  signInstallmentReplace,
+  signInstallmentWaive,
+  type SignInstallmentExtractSource,
+} from './installments.ts';
 export {
   buildDossierZipWithManifest,
   sanitizeZipSegment,
