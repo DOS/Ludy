@@ -8,8 +8,6 @@ import { z } from 'zod';
 import { PAYABLE_ACCOUNT } from '@ludy/l10n-vn';
 import {
   EXPORT_TEMPLATE_BUILTIN_IDS,
-  EXPORT_TEMPLATE_DATE_FORMATS,
-  EXPORT_TEMPLATE_VOUCHER_KINDS,
   zExportTemplateColumn,
   zExportTemplateCreate,
   zExportTemplateDelete,
@@ -612,6 +610,7 @@ export const exportTemplateCreate = defineCommand({
   name: 'finance.export_template.create',
   input: zExportTemplateCreate,
   risk: 'R1',
+  sideEffect: 'internal',
   access: MANAGERS,
   handler: async (ctx, input): Promise<ExportTemplate> => {
     if (ctx.actor.type !== 'user') {
@@ -650,7 +649,7 @@ export const exportTemplateCreate = defineCommand({
       }
       throw error;
     }
-    ctx.audit({ template_id: row.id, legal_entity_id: legalEntityId, voucher_kind: input.voucherKind, column_count: input.columns.length }, { type: 'finance.export_template', id: row.id });
+    ctx.audit({ template_id: row.id, legal_entity_id: legalEntityId, voucher_kind: input.voucherKind, column_count: input.columns.length });
     return toView(row);
   },
 });
@@ -659,6 +658,7 @@ export const exportTemplateUpdate = defineCommand({
   name: 'finance.export_template.update',
   input: zExportTemplateUpdate,
   risk: 'R1',
+  sideEffect: 'internal',
   access: MANAGERS,
   handler: async (ctx, input): Promise<ExportTemplate> => {
     if (ctx.actor.type !== 'user') {
@@ -690,7 +690,7 @@ export const exportTemplateUpdate = defineCommand({
     if (!row) {
       throw new DomainError('EXPORT_TEMPLATE_NOT_FOUND', 404, 'Không tìm thấy mẫu xuất Excel này');
     }
-    ctx.audit({ template_id: row.id, voucher_kind: input.voucherKind, column_count: input.columns.length }, { type: 'finance.export_template', id: row.id });
+    ctx.audit({ template_id: row.id, voucher_kind: input.voucherKind, column_count: input.columns.length });
     return toView(row);
   },
 });
@@ -699,6 +699,7 @@ export const exportTemplateDelete = defineCommand({
   name: 'finance.export_template.delete',
   input: zExportTemplateDelete,
   risk: 'R1',
+  sideEffect: 'internal',
   access: MANAGERS,
   handler: async (ctx, input): Promise<{ removed: boolean }> => {
     if (ctx.actor.type !== 'user') {
@@ -711,12 +712,10 @@ export const exportTemplateDelete = defineCommand({
       .returning('id')
       .executeTakeFirst();
     if (!deleted) return { removed: false };
-    ctx.audit({ template_id: deleted.id }, { type: 'finance.export_template', id: deleted.id });
+    ctx.audit({ template_id: deleted.id });
     return { removed: true };
   },
 });
 
 export const exportTemplateCommands = [exportTemplateCreate, exportTemplateUpdate, exportTemplateDelete];
 export const exportTemplateQueries = [exportTemplateList, exportTemplateGet];
-
-export { EXPORT_TEMPLATE_BUILTIN_IDS, EXPORT_TEMPLATE_DATE_FORMATS, EXPORT_TEMPLATE_VOUCHER_KINDS };

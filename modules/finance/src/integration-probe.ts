@@ -83,13 +83,14 @@ export const integrationProbeRecord = defineCommand({
       return { key };
     }
 
-    const ok = input.outcome === 'OK';
+    const errorKind = input.outcome === 'OK' ? null : ERROR_KIND_OF[input.outcome];
+    const errorCode = input.outcome === 'OK' ? null : input.outcome;
     const updated = await ctx.trx
       .updateTable('ludy_kernel.external_call')
       .set({
-        state: ok ? 'succeeded' : 'failed',
-        error_kind: ok ? null : ERROR_KIND_OF[input.outcome],
-        error_code: ok ? null : input.outcome,
+        state: input.outcome === 'OK' ? 'succeeded' : 'failed',
+        error_kind: errorKind,
+        error_code: errorCode,
         finished_at: ctx.now,
         updated_at: ctx.now,
       })
