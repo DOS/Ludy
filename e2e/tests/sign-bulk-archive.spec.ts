@@ -80,10 +80,12 @@ test('Slice 33: bulk archive 2 legacy paper-signed PDFs into Contract Vault and 
 
   await page.getByTestId('sign-bulk-archive-submit-btn').click();
 
-  await expect(page.getByTestId('sign-bulk-archive-summary-banner')).toBeVisible({ timeout: 45_000 });
+  const summaryBanner = page.getByTestId('sign-bulk-archive-summary-banner');
+  await expect(summaryBanner).toBeVisible({ timeout: 45_000 });
+  await expect(summaryBanner).toContainText('2/2', { timeout: 45_000 });
   await expect(page.getByTestId('sign-bulk-archive-vy-extract-btn')).toBeVisible();
 
-  await page.keyboard.press('Escape');
+  await dialog.getByRole('button', { name: /^(Đóng|Close|Hủy|Cancel)$/i }).first().click();
   await expect(dialog).not.toBeVisible({ timeout: 10_000 });
 
   await expect(page.getByText('Hợp đồng thuê kho Q1 2026')).toBeVisible({ timeout: 30_000 });

@@ -542,7 +542,7 @@ export function BulkArchiveExternalDialog({
           </div>
         </div>
 
-        {archivedCount > 0 ? (
+        {!isArchiving && archivedCount > 0 ? (
           <div
             data-testid="sign-bulk-archive-summary-banner"
             className="space-y-2 rounded-lg border border-border bg-muted/40 p-3"
