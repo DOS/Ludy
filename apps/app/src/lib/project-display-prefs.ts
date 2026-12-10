@@ -1,6 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Per-user Projects Display preferences and per-project collapsed Kanban columns (Wave 14B Slice 2, #6947).
+// Per-user Projects Display preferences and per-project collapsed Board/List state (Wave 14B Slice 2 #6947, Wave 16B Slice 2 #7976).
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
+
+export const PROJECT_GROUP_BY_VALUES = [
+  'status',
+  'priority',
+  'assignee',
+  'milestone',
+  'issueType',
+  'none',
+] as const;
+
+export type ProjectGroupBy = (typeof PROJECT_GROUP_BY_VALUES)[number];
+
+export const PROJECT_SWIMLANE_BY_VALUES = [
+  'none',
+  'priority',
+  'assignee',
+  'milestone',
+] as const;
+
+export type ProjectSwimlaneBy = (typeof PROJECT_SWIMLANE_BY_VALUES)[number];
 
 export const PROJECT_DISPLAY_PROPERTIES = [
   'id',
@@ -9,19 +29,31 @@ export const PROJECT_DISPLAY_PROPERTIES = [
   'labels',
   'dueDate',
   'assignee',
+  'issueType',
+  'subIssues',
+  'github',
+  'estimates',
+  'dependencies',
+  'customFields',
 ] as const;
 
 export type ProjectDisplayProperty = (typeof PROJECT_DISPLAY_PROPERTIES)[number];
 
 export interface ProjectDisplayPrefs {
+  groupBy: ProjectGroupBy;
+  swimlaneBy: ProjectSwimlaneBy;
   showEmptyCols: boolean;
   showSubIssues: boolean;
+  showCompleted: boolean;
   properties: Record<ProjectDisplayProperty, boolean>;
 }
 
 export const DEFAULT_PROJECT_DISPLAY_PREFS: ProjectDisplayPrefs = {
+  groupBy: 'status',
+  swimlaneBy: 'none',
   showEmptyCols: true,
   showSubIssues: true,
+  showCompleted: true,
   properties: {
     id: true,
     priority: true,
@@ -29,30 +61,37 @@ export const DEFAULT_PROJECT_DISPLAY_PREFS: ProjectDisplayPrefs = {
     labels: true,
     dueDate: true,
     assignee: true,
+    issueType: true,
+    subIssues: true,
+    github: true,
+    estimates: true,
+    dependencies: true,
+    customFields: true,
   },
 };
 
 export const PROJECT_DISPLAY_PREFS_STORAGE_KEY = 'ludy:projects:display-prefs';
 export const PROJECT_COLLAPSED_COLS_STORAGE_KEY_PREFIX = 'ludy:projects:collapsed-cols:';
+export const PROJECT_COLLAPSED_SWIMLANES_STORAGE_KEY_PREFIX = 'ludy:projects:collapsed-swimlanes:';
+export const PROJECT_COLLAPSED_LIST_GROUPS_STORAGE_KEY_PREFIX = 'ludy:projects:collapsed-list-groups:';
+
 const DISPLAY_PREFS_EVENT = 'ludy:projects-display-prefs';
 const COLLAPSED_COLS_EVENT = 'ludy:projects-collapsed-cols';
+const COLLAPSED_SWIMLANES_EVENT = 'ludy:projects-collapsed-swimlanes';
+const COLLAPSED_LIST_GROUPS_EVENT = 'ludy:projects-collapsed-list-groups';
 
-const EMPTY_COLLAPSED_COLS: readonly string[] = [];
+const EMPTY_STRING_LIST: readonly string[] = [];
+
+const GROUP_BY_SET: ReadonlySet<string> = new Set(PROJECT_GROUP_BY_VALUES);
+const SWIMLANE_BY_SET: ReadonlySet<string> = new Set(PROJECT_SWIMLANE_BY_VALUES);
 
 let cachedPrefsRaw: string | null | undefined;
 let cachedPrefsValue: ProjectDisplayPrefs = DEFAULT_PROJECT_DISPLAY_PREFS;
 let prefsStorageWriteFailed = false;
 
-const collapsedColsCache = new Map<string, { raw: string | null; value: readonly string[]; writeFailed?: boolean }>();
-
-function emitDisplayPrefsChange(): void {
+function emitWindowEvent(eventName: string): void {
   if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
-  window.dispatchEvent(new Event(DISPLAY_PREFS_EVENT));
-}
-
-function emitCollapsedColsChange(): void {
-  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
-  window.dispatchEvent(new Event(COLLAPSED_COLS_EVENT));
+  window.dispatchEvent(new Event(eventName));
 }
 
 function subscribeDisplayPrefs(onStoreChange: () => void): () => void {
@@ -71,18 +110,29 @@ function subscribeDisplayPrefs(onStoreChange: () => void): () => void {
   };
 }
 
-function parseProjectDisplayPrefs(raw: string | null): ProjectDisplayPrefs {
+export function parseProjectDisplayPrefs(raw: string | null): ProjectDisplayPrefs {
   if (!raw) return DEFAULT_PROJECT_DISPLAY_PREFS;
   try {
-    const parsed = JSON.parse(raw) as Partial<ProjectDisplayPrefs> | null;
+    const parsed = JSON.parse(raw) as Partial<Record<string, unknown>> | null;
     if (!parsed || typeof parsed !== 'object') return DEFAULT_PROJECT_DISPLAY_PREFS;
     const rawProps =
       parsed.properties && typeof parsed.properties === 'object'
         ? (parsed.properties as Partial<Record<ProjectDisplayProperty, unknown>>)
         : {};
+    const groupBy: ProjectGroupBy =
+      typeof parsed.groupBy === 'string' && GROUP_BY_SET.has(parsed.groupBy)
+        ? (parsed.groupBy as ProjectGroupBy)
+        : DEFAULT_PROJECT_DISPLAY_PREFS.groupBy;
+    const swimlaneBy: ProjectSwimlaneBy =
+      typeof parsed.swimlaneBy === 'string' && SWIMLANE_BY_SET.has(parsed.swimlaneBy)
+        ? (parsed.swimlaneBy as ProjectSwimlaneBy)
+        : DEFAULT_PROJECT_DISPLAY_PREFS.swimlaneBy;
     return {
+      groupBy,
+      swimlaneBy,
       showEmptyCols: typeof parsed.showEmptyCols === 'boolean' ? parsed.showEmptyCols : true,
       showSubIssues: typeof parsed.showSubIssues === 'boolean' ? parsed.showSubIssues : true,
+      showCompleted: typeof parsed.showCompleted === 'boolean' ? parsed.showCompleted : true,
       properties: {
         id: typeof rawProps.id === 'boolean' ? rawProps.id : true,
         priority: typeof rawProps.priority === 'boolean' ? rawProps.priority : true,
@@ -90,6 +140,12 @@ function parseProjectDisplayPrefs(raw: string | null): ProjectDisplayPrefs {
         labels: typeof rawProps.labels === 'boolean' ? rawProps.labels : true,
         dueDate: typeof rawProps.dueDate === 'boolean' ? rawProps.dueDate : true,
         assignee: typeof rawProps.assignee === 'boolean' ? rawProps.assignee : true,
+        issueType: typeof rawProps.issueType === 'boolean' ? rawProps.issueType : true,
+        subIssues: typeof rawProps.subIssues === 'boolean' ? rawProps.subIssues : true,
+        github: typeof rawProps.github === 'boolean' ? rawProps.github : true,
+        estimates: typeof rawProps.estimates === 'boolean' ? rawProps.estimates : true,
+        dependencies: typeof rawProps.dependencies === 'boolean' ? rawProps.dependencies : true,
+        customFields: typeof rawProps.customFields === 'boolean' ? rawProps.customFields : true,
       },
     };
   } catch {
@@ -124,7 +180,7 @@ export function setProjectDisplayPrefs(next: ProjectDisplayPrefs): void {
   }
   cachedPrefsRaw = serialized;
   cachedPrefsValue = next;
-  emitDisplayPrefsChange();
+  emitWindowEvent(DISPLAY_PREFS_EVENT);
 }
 
 export function resetProjectDisplayPrefs(): void {
@@ -137,17 +193,32 @@ export function resetProjectDisplayPrefs(): void {
   prefsStorageWriteFailed = false;
   cachedPrefsRaw = null;
   cachedPrefsValue = DEFAULT_PROJECT_DISPLAY_PREFS;
-  emitDisplayPrefsChange();
+  emitWindowEvent(DISPLAY_PREFS_EVENT);
 }
 
 export function isDefaultProjectDisplayPrefs(prefs: ProjectDisplayPrefs): boolean {
-  if (!prefs.showEmptyCols || !prefs.showSubIssues) return false;
+  if (
+    prefs.groupBy !== DEFAULT_PROJECT_DISPLAY_PREFS.groupBy ||
+    prefs.swimlaneBy !== DEFAULT_PROJECT_DISPLAY_PREFS.swimlaneBy ||
+    !prefs.showEmptyCols ||
+    !prefs.showSubIssues ||
+    !prefs.showCompleted
+  ) {
+    return false;
+  }
   return PROJECT_DISPLAY_PROPERTIES.every((prop) => prefs.properties[prop]);
 }
 
+export function hasNonDefaultDisplayPrefs(prefs: ProjectDisplayPrefs): boolean {
+  return !isDefaultProjectDisplayPrefs(prefs);
+}
+
 export interface ProjectDisplayPrefsActions {
+  setGroupBy: (groupBy: ProjectGroupBy) => void;
+  setSwimlaneBy: (swimlaneBy: ProjectSwimlaneBy) => void;
   setShowEmptyCols: (show: boolean) => void;
   setShowSubIssues: (show: boolean) => void;
+  setShowCompleted: (show: boolean) => void;
   toggleProperty: (prop: ProjectDisplayProperty) => void;
   reset: () => void;
 }
@@ -159,6 +230,16 @@ export function useProjectDisplayPrefs(): readonly [ProjectDisplayPrefs, Project
     () => DEFAULT_PROJECT_DISPLAY_PREFS,
   );
 
+  const setGroupBy = useCallback((groupBy: ProjectGroupBy) => {
+    const current = getProjectDisplayPrefs();
+    setProjectDisplayPrefs({ ...current, groupBy });
+  }, []);
+
+  const setSwimlaneBy = useCallback((swimlaneBy: ProjectSwimlaneBy) => {
+    const current = getProjectDisplayPrefs();
+    setProjectDisplayPrefs({ ...current, swimlaneBy });
+  }, []);
+
   const setShowEmptyCols = useCallback((show: boolean) => {
     const current = getProjectDisplayPrefs();
     setProjectDisplayPrefs({ ...current, showEmptyCols: show });
@@ -167,6 +248,11 @@ export function useProjectDisplayPrefs(): readonly [ProjectDisplayPrefs, Project
   const setShowSubIssues = useCallback((show: boolean) => {
     const current = getProjectDisplayPrefs();
     setProjectDisplayPrefs({ ...current, showSubIssues: show });
+  }, []);
+
+  const setShowCompleted = useCallback((show: boolean) => {
+    const current = getProjectDisplayPrefs();
+    setProjectDisplayPrefs({ ...current, showCompleted: show });
   }, []);
 
   const toggleProperty = useCallback((prop: ProjectDisplayProperty) => {
@@ -185,119 +271,161 @@ export function useProjectDisplayPrefs(): readonly [ProjectDisplayPrefs, Project
   }, []);
 
   const actions = useMemo<ProjectDisplayPrefsActions>(
-    () => ({ setShowEmptyCols, setShowSubIssues, toggleProperty, reset }),
-    [setShowEmptyCols, setShowSubIssues, toggleProperty, reset],
+    () => ({
+      setGroupBy,
+      setSwimlaneBy,
+      setShowEmptyCols,
+      setShowSubIssues,
+      setShowCompleted,
+      toggleProperty,
+      reset,
+    }),
+    [setGroupBy, setSwimlaneBy, setShowEmptyCols, setShowSubIssues, setShowCompleted, toggleProperty, reset],
   );
 
   return [prefs, actions] as const;
 }
 
-function collapsedColsKey(projectId: string): string {
-  return `${PROJECT_COLLAPSED_COLS_STORAGE_KEY_PREFIX}${projectId}`;
+interface CollapsedListStore {
+  get: (projectId: string) => readonly string[];
+  set: (projectId: string, keys: readonly string[]) => void;
+  toggle: (projectId: string, key: string) => void;
+  useStore: (projectId: string | undefined) => readonly [readonly string[], (key: string) => void];
 }
 
-function parseCollapsedCols(raw: string | null): readonly string[] {
-  if (!raw) return EMPTY_COLLAPSED_COLS;
+function parseCollapsedList(raw: string | null): readonly string[] {
+  if (!raw) return EMPTY_STRING_LIST;
   try {
     const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return EMPTY_COLLAPSED_COLS;
+    if (!Array.isArray(parsed)) return EMPTY_STRING_LIST;
     const valid = parsed.filter((item): item is string => typeof item === 'string' && item.length > 0);
-    return valid.length > 0 ? Array.from(new Set(valid)) : EMPTY_COLLAPSED_COLS;
+    return valid.length > 0 ? Array.from(new Set(valid)) : EMPTY_STRING_LIST;
   } catch {
-    return EMPTY_COLLAPSED_COLS;
+    return EMPTY_STRING_LIST;
   }
 }
 
-export function getCollapsedBoardColumns(projectId: string): readonly string[] {
-  if (typeof window === 'undefined' || !projectId) return EMPTY_COLLAPSED_COLS;
-  const cached = collapsedColsCache.get(projectId);
-  if (cached?.writeFailed) return cached.value;
-  const key = collapsedColsKey(projectId);
-  let raw: string | null = null;
-  try {
-    raw = window.localStorage.getItem(key);
-  } catch {
-    return cached?.value ?? EMPTY_COLLAPSED_COLS;
-  }
-  if (cached && cached.raw === raw) return cached.value;
-  const parsed = parseCollapsedCols(raw);
-  collapsedColsCache.set(projectId, { raw, value: parsed });
-  return parsed;
-}
+function createPerProjectCollapsedStore(keyPrefix: string, eventName: string): CollapsedListStore {
+  const cache = new Map<string, { raw: string | null; value: readonly string[]; writeFailed?: boolean }>();
 
-export function setCollapsedBoardColumns(projectId: string, keys: readonly string[]): void {
-  if (typeof window === 'undefined' || !projectId) return;
-  const unique = Array.from(new Set(keys.filter((k) => k.length > 0)));
-  const storageKey = collapsedColsKey(projectId);
-  if (unique.length === 0) {
-    let writeFailed = false;
+  const storageKeyOf = (projectId: string): string => `${keyPrefix}${projectId}`;
+
+  const get = (projectId: string): readonly string[] => {
+    if (typeof window === 'undefined' || !projectId) return EMPTY_STRING_LIST;
+    const cached = cache.get(projectId);
+    if (cached?.writeFailed) return cached.value;
+    const key = storageKeyOf(projectId);
+    let raw: string | null = null;
     try {
-      window.localStorage.removeItem(storageKey);
+      raw = window.localStorage.getItem(key);
     } catch {
-      writeFailed = true;
+      return cached?.value ?? EMPTY_STRING_LIST;
     }
-    collapsedColsCache.set(projectId, { raw: null, value: EMPTY_COLLAPSED_COLS, writeFailed });
-  } else {
-    const serialized = JSON.stringify(unique);
-    let writeFailed = false;
-    try {
-      window.localStorage.setItem(storageKey, serialized);
-    } catch {
-      writeFailed = true;
-    }
-    collapsedColsCache.set(projectId, { raw: serialized, value: unique, writeFailed });
-  }
-  emitCollapsedColsChange();
-}
+    if (cached && cached.raw === raw) return cached.value;
+    const parsed = parseCollapsedList(raw);
+    cache.set(projectId, { raw, value: parsed });
+    return parsed;
+  };
 
-export function toggleCollapsedBoardColumn(projectId: string, columnKey: string): void {
-  if (!projectId || !columnKey) return;
-  const current = getCollapsedBoardColumns(projectId);
-  const next = current.includes(columnKey)
-    ? current.filter((k) => k !== columnKey)
-    : [...current, columnKey];
-  setCollapsedBoardColumns(projectId, next);
-}
-
-export function useCollapsedBoardColumns(
-  projectId: string | undefined,
-): readonly [readonly string[], (columnKey: string) => void] {
-  const subscribe = useCallback(
-    (onStoreChange: () => void) => {
-      if (typeof window === 'undefined' || typeof window.addEventListener !== 'function' || !projectId) {
-        return () => {};
+  const set = (projectId: string, keys: readonly string[]): void => {
+    if (typeof window === 'undefined' || !projectId) return;
+    const unique = Array.from(new Set(keys.filter((k) => k.length > 0)));
+    const storageKey = storageKeyOf(projectId);
+    if (unique.length === 0) {
+      let writeFailed = false;
+      try {
+        window.localStorage.removeItem(storageKey);
+      } catch {
+        writeFailed = true;
       }
-      const key = collapsedColsKey(projectId);
-      const onStorage = (event: StorageEvent) => {
-        if (event.key === null || event.key === key) {
-          onStoreChange();
+      cache.set(projectId, { raw: null, value: EMPTY_STRING_LIST, writeFailed });
+    } else {
+      const serialized = JSON.stringify(unique);
+      let writeFailed = false;
+      try {
+        window.localStorage.setItem(storageKey, serialized);
+      } catch {
+        writeFailed = true;
+      }
+      cache.set(projectId, { raw: serialized, value: unique, writeFailed });
+    }
+    emitWindowEvent(eventName);
+  };
+
+  const toggle = (projectId: string, itemKey: string): void => {
+    if (!projectId || !itemKey) return;
+    const current = get(projectId);
+    const next = current.includes(itemKey) ? current.filter((k) => k !== itemKey) : [...current, itemKey];
+    set(projectId, next);
+  };
+
+  const useStore = (projectId: string | undefined): readonly [readonly string[], (key: string) => void] => {
+    const subscribe = useCallback(
+      (onStoreChange: () => void) => {
+        if (typeof window === 'undefined' || typeof window.addEventListener !== 'function' || !projectId) {
+          return () => {};
         }
-      };
-      window.addEventListener(COLLAPSED_COLS_EVENT, onStoreChange);
-      window.addEventListener('storage', onStorage);
-      return () => {
-        if (typeof window === 'undefined' || typeof window.removeEventListener !== 'function') return;
-        window.removeEventListener(COLLAPSED_COLS_EVENT, onStoreChange);
-        window.removeEventListener('storage', onStorage);
-      };
-    },
-    [projectId],
-  );
+        const key = storageKeyOf(projectId);
+        const onStorage = (event: StorageEvent) => {
+          if (event.key === null || event.key === key) {
+            onStoreChange();
+          }
+        };
+        window.addEventListener(eventName, onStoreChange);
+        window.addEventListener('storage', onStorage);
+        return () => {
+          if (typeof window === 'undefined' || typeof window.removeEventListener !== 'function') return;
+          window.removeEventListener(eventName, onStoreChange);
+          window.removeEventListener('storage', onStorage);
+        };
+      },
+      [projectId],
+    );
 
-  const getSnapshot = useCallback(
-    () => (projectId ? getCollapsedBoardColumns(projectId) : EMPTY_COLLAPSED_COLS),
-    [projectId],
-  );
+    const getSnapshot = useCallback(() => (projectId ? get(projectId) : EMPTY_STRING_LIST), [projectId]);
 
-  const collapsed = useSyncExternalStore(subscribe, getSnapshot, () => EMPTY_COLLAPSED_COLS);
+    const collapsed = useSyncExternalStore(subscribe, getSnapshot, () => EMPTY_STRING_LIST);
 
-  const toggle = useCallback(
-    (columnKey: string) => {
-      if (!projectId) return;
-      toggleCollapsedBoardColumn(projectId, columnKey);
-    },
-    [projectId],
-  );
+    const onToggle = useCallback(
+      (itemKey: string) => {
+        if (!projectId) return;
+        toggle(projectId, itemKey);
+      },
+      [projectId],
+    );
 
-  return [collapsed, toggle] as const;
+    return [collapsed, onToggle] as const;
+  };
+
+  return { get, set, toggle, useStore };
 }
+
+const collapsedColsStore = createPerProjectCollapsedStore(
+  PROJECT_COLLAPSED_COLS_STORAGE_KEY_PREFIX,
+  COLLAPSED_COLS_EVENT,
+);
+
+const collapsedSwimlanesStore = createPerProjectCollapsedStore(
+  PROJECT_COLLAPSED_SWIMLANES_STORAGE_KEY_PREFIX,
+  COLLAPSED_SWIMLANES_EVENT,
+);
+
+const collapsedListGroupsStore = createPerProjectCollapsedStore(
+  PROJECT_COLLAPSED_LIST_GROUPS_STORAGE_KEY_PREFIX,
+  COLLAPSED_LIST_GROUPS_EVENT,
+);
+
+export const getCollapsedBoardColumns = collapsedColsStore.get;
+export const setCollapsedBoardColumns = collapsedColsStore.set;
+export const toggleCollapsedBoardColumn = collapsedColsStore.toggle;
+export const useCollapsedBoardColumns = collapsedColsStore.useStore;
+
+export const getCollapsedBoardSwimlanes = collapsedSwimlanesStore.get;
+export const setCollapsedBoardSwimlanes = collapsedSwimlanesStore.set;
+export const toggleCollapsedBoardSwimlane = collapsedSwimlanesStore.toggle;
+export const useCollapsedBoardSwimlanes = collapsedSwimlanesStore.useStore;
+
+export const getCollapsedListGroups = collapsedListGroupsStore.get;
+export const setCollapsedListGroups = collapsedListGroupsStore.set;
+export const toggleCollapsedListGroup = collapsedListGroupsStore.toggle;
+export const useCollapsedListGroups = collapsedListGroupsStore.useStore;

@@ -1,21 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Linear-style Display popover for Projects (Wave 14B Slice 2, #6947):
-// Persists Show empty columns, Show sub-issues, and individual card property pills per user.
+// Plane/Linear-style Display popover for Projects (Wave 14B Slice 2 #6947, Wave 16B Slice 2 #7976):
+// Controls Group by, Swimlanes, Ordering, visibility toggles, and 12 card/row property pills.
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Switch } from '@ludy/ui/components/switch';
 import { cn } from '@ludy/ui/lib/utils';
 import {
   PROJECT_DISPLAY_PROPERTIES,
-  isDefaultProjectDisplayPrefs,
+  PROJECT_GROUP_BY_VALUES,
+  PROJECT_SWIMLANE_BY_VALUES,
+  hasNonDefaultDisplayPrefs,
   type ProjectDisplayPrefs,
   type ProjectDisplayPrefsActions,
   type ProjectDisplayProperty,
+  type ProjectGroupBy,
+  type ProjectSwimlaneBy,
 } from '../lib/project-display-prefs.ts';
 
 type DisplayPropertyLabelKey = `display.props.${ProjectDisplayProperty}`;
+type GroupByLabelKey = `display.groupByOptions.${ProjectGroupBy}`;
+type SwimlaneByLabelKey = `display.swimlaneByOptions.${ProjectSwimlaneBy}`;
 
 const PROPERTY_LABEL_KEYS: Record<ProjectDisplayProperty, DisplayPropertyLabelKey> = {
   id: 'display.props.id',
@@ -24,20 +32,76 @@ const PROPERTY_LABEL_KEYS: Record<ProjectDisplayProperty, DisplayPropertyLabelKe
   labels: 'display.props.labels',
   dueDate: 'display.props.dueDate',
   assignee: 'display.props.assignee',
+  issueType: 'display.props.issueType',
+  subIssues: 'display.props.subIssues',
+  github: 'display.props.github',
+  estimates: 'display.props.estimates',
+  dependencies: 'display.props.dependencies',
+  customFields: 'display.props.customFields',
 };
+
+const GROUP_BY_LABEL_KEYS: Record<ProjectGroupBy, GroupByLabelKey> = {
+  status: 'display.groupByOptions.status',
+  priority: 'display.groupByOptions.priority',
+  assignee: 'display.groupByOptions.assignee',
+  milestone: 'display.groupByOptions.milestone',
+  issueType: 'display.groupByOptions.issueType',
+  none: 'display.groupByOptions.none',
+};
+
+const SWIMLANE_BY_LABEL_KEYS: Record<ProjectSwimlaneBy, SwimlaneByLabelKey> = {
+  none: 'display.swimlaneByOptions.none',
+  priority: 'display.swimlaneByOptions.priority',
+  assignee: 'display.swimlaneByOptions.assignee',
+  milestone: 'display.swimlaneByOptions.milestone',
+};
+
+const BOARD_GROUP_BY_OPTIONS: readonly ProjectGroupBy[] = [
+  'status',
+  'priority',
+  'assignee',
+  'milestone',
+  'issueType',
+];
+
+export interface ProjectDisplaySortOption {
+  value: string;
+  label: string;
+}
+
+export interface ProjectDisplayPopoverProps {
+  prefs: ProjectDisplayPrefs;
+  actions: ProjectDisplayPrefsActions;
+  view?: 'board' | 'list' | 'timeline' | undefined;
+  sortValue?: string | undefined;
+  sortOptions?: readonly ProjectDisplaySortOption[] | undefined;
+  onSortChange?: ((value: string) => void) | undefined;
+  includeCancelled?: boolean | undefined;
+  onIncludeCancelledChange?: ((checked: boolean) => void) | undefined;
+  defaultOpen?: boolean | undefined;
+}
 
 export function ProjectDisplayPopover({
   prefs,
   actions,
-}: {
-  prefs: ProjectDisplayPrefs;
-  actions: ProjectDisplayPrefsActions;
-}) {
+  view,
+  sortValue = '',
+  sortOptions,
+  onSortChange,
+  includeCancelled = false,
+  onIncludeCancelledChange,
+  defaultOpen,
+}: ProjectDisplayPopoverProps) {
   const t = useTranslations('projects');
-  const customized = !isDefaultProjectDisplayPrefs(prefs);
+  const customized = hasNonDefaultDisplayPrefs(prefs);
+  const isBoardView = view === 'board';
+  const showSwimlanes = view === undefined || view === 'board';
+  const groupOptions = isBoardView ? BOARD_GROUP_BY_OPTIONS : PROJECT_GROUP_BY_VALUES;
+  const effectiveGroupValue: ProjectGroupBy =
+    isBoardView && prefs.groupBy === 'none' ? 'status' : prefs.groupBy;
 
   return (
-    <Popover>
+    <Popover defaultOpen={defaultOpen}>
       <PopoverTrigger
         data-testid="project-display-button"
         aria-label={t('display.button')}
@@ -63,7 +127,11 @@ export function ProjectDisplayPopover({
           />
         )}
       </PopoverTrigger>
-      <PopoverContent data-testid="project-display-popover" align="end" className="w-80 p-3.5">
+      <PopoverContent
+        data-testid="project-display-popover"
+        align="end"
+        className="max-h-[min(75vh,36rem)] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto p-3.5"
+      >
         <div className="flex items-center justify-between gap-2">
           <PopoverTitle className="text-xs font-semibold">{t('display.title')}</PopoverTitle>
           <Button
@@ -77,6 +145,72 @@ export function ProjectDisplayPopover({
           >
             {t('display.reset')}
           </Button>
+        </div>
+
+        <div className="mt-3 space-y-2.5 border-b border-border pb-3">
+          <div className="flex items-center justify-between gap-2">
+            <Label htmlFor="display-group-by-select" className="shrink-0 text-xs text-muted-foreground">
+              {t('display.groupBy')}
+            </Label>
+            <NativeSelect
+              id="display-group-by-select"
+              data-testid="display-group-by"
+              aria-label={t('display.groupBy')}
+              value={effectiveGroupValue}
+              onChange={(e) => actions.setGroupBy(e.target.value as ProjectGroupBy)}
+              className="w-40 text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
+            >
+              {groupOptions.map((option) => (
+                <NativeSelectOption key={option} value={option}>
+                  {t(GROUP_BY_LABEL_KEYS[option])}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+
+          {showSwimlanes && (
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="display-swimlane-by-select" className="shrink-0 text-xs text-muted-foreground">
+                {t('display.swimlaneBy')}
+              </Label>
+              <NativeSelect
+                id="display-swimlane-by-select"
+                data-testid="display-swimlane-by"
+                aria-label={t('display.swimlaneBy')}
+                value={prefs.swimlaneBy}
+                onChange={(e) => actions.setSwimlaneBy(e.target.value as ProjectSwimlaneBy)}
+                className="w-40 text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
+              >
+                {PROJECT_SWIMLANE_BY_VALUES.map((option) => (
+                  <NativeSelectOption key={option} value={option}>
+                    {t(SWIMLANE_BY_LABEL_KEYS[option])}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
+
+          {sortOptions && sortOptions.length > 0 && onSortChange && (
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="display-sort-by-select" className="shrink-0 text-xs text-muted-foreground">
+                {t('display.orderBy')}
+              </Label>
+              <NativeSelect
+                id="display-sort-by-select"
+                data-testid="display-sort-by"
+                aria-label={t('display.orderBy')}
+                value={sortValue}
+                onChange={(e) => onSortChange(e.target.value)}
+                className="w-40 text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
+              >
+                {sortOptions.map((opt) => (
+                  <NativeSelectOption key={opt.value || '__default__'} value={opt.value}>
+                    {opt.label}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
         </div>
 
         <div className="mt-3 space-y-1 border-b border-border pb-3">
@@ -96,6 +230,24 @@ export function ProjectDisplayPopover({
               onCheckedChange={(checked) => actions.setShowSubIssues(checked)}
             />
           </label>
+          <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md px-1 text-xs text-foreground hover:bg-muted/50 md:min-h-8">
+            <span>{t('display.showCompleted')}</span>
+            <Switch
+              data-testid="display-toggle-completed"
+              checked={prefs.showCompleted}
+              onCheckedChange={(checked) => actions.setShowCompleted(checked)}
+            />
+          </label>
+          {onIncludeCancelledChange && (
+            <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md px-1 text-xs text-foreground hover:bg-muted/50 md:min-h-8">
+              <span>{t('display.showCancelled')}</span>
+              <Switch
+                data-testid="display-toggle-cancelled"
+                checked={includeCancelled}
+                onCheckedChange={(checked) => onIncludeCancelledChange(checked)}
+              />
+            </label>
+          )}
         </div>
 
         <div className="mt-3">

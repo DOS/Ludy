@@ -164,13 +164,16 @@ import {
 import { EMPTY_PROJECT_TIME_FILTER, type ProjectTimeFilterState } from '../lib/projects-time.ts';
 import {
   EMPTY_TASK_FILTER,
+  TASK_SORT_OPTIONS,
   astToTaskFilter,
   taskConditionLabel,
   taskFilterToAst,
+  taskSortOfValue,
   taskSortValue,
   type TaskFilterState,
 } from '../lib/task-filter.ts';
 import { useProjectDisplayPrefs } from '../lib/project-display-prefs.ts';
+import type { TaskGroupSeedPatch } from '../lib/project-board-grouping.ts';
 import {
   PROJECT_VIEW_SELECT_EVENT,
   clearPendingProjectView,
@@ -1231,6 +1234,51 @@ export function ProjectDetailView({
     }),
   );
 
+  const setTaskGroupMetadata = useMutation(
+    orpc.projects.task.setMetadata.mutationOptions({
+      onSuccess: refreshProjectQueries,
+    }),
+  );
+
+  const updateTaskGroupAssignee = useMutation(
+    orpc.tasks.update.mutationOptions({
+      onSuccess: refreshProjectQueries,
+    }),
+  );
+
+  const handleUpdateTaskGroupFields = (taskId: string, patch: TaskGroupSeedPatch) => {
+    setMoveError(null);
+    const hasMetaPatch =
+      patch.priority !== undefined ||
+      patch.milestoneId !== undefined ||
+      patch.issueType !== undefined;
+    const hasAssigneePatch = patch.assigneePositionId !== undefined;
+    if (!hasMetaPatch && !hasAssigneePatch) return;
+    void (async () => {
+      try {
+        if (hasMetaPatch) {
+          await setTaskGroupMetadata.mutateAsync({
+            projectId: id,
+            taskId,
+            ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+            ...(patch.milestoneId !== undefined ? { milestoneId: patch.milestoneId } : {}),
+            ...(patch.issueType !== undefined ? { issueType: patch.issueType } : {}),
+            idempotencyKey: crypto.randomUUID(),
+          });
+        }
+        if (hasAssigneePatch) {
+          await updateTaskGroupAssignee.mutateAsync({
+            id: taskId,
+            assigneePositionId: patch.assigneePositionId ?? null,
+            idempotencyKey: crypto.randomUUID(),
+          });
+        }
+      } catch (err) {
+        setMoveError(err);
+      }
+    })();
+  };
+
   const [savingTimelineTaskId, setSavingTimelineTaskId] = useState<string | null>(null);
   const setTaskDates = useMutation(
     orpc.projects.setTaskDates.mutationOptions({
@@ -1465,6 +1513,30 @@ export function ProjectDetailView({
     { value: 'priority:asc', label: t('softwareMeta.sort.priorityAsc') },
     { value: 'story_points:desc', label: t('softwareMeta.sort.storyPointsDesc') },
     { value: 'story_points:asc', label: t('softwareMeta.sort.storyPointsAsc') },
+  ];
+
+  const displaySortOptions = [
+    { value: '', label: tt('sort.default') },
+    ...TASK_SORT_OPTIONS.map((value) => {
+      const labelKey =
+        value === 'due:asc'
+          ? 'sort.due_asc'
+          : value === 'due:desc'
+            ? 'sort.due_desc'
+            : value === 'created:asc'
+              ? 'sort.created_asc'
+              : value === 'created:desc'
+                ? 'sort.created_desc'
+                : value === 'updated:asc'
+                  ? 'sort.updated_asc'
+                  : value === 'updated:desc'
+                    ? 'sort.updated_desc'
+                    : value === 'title:asc'
+                      ? 'sort.title_asc'
+                      : 'sort.title_desc';
+      return { value, label: tt(labelKey) };
+    }),
+    ...extraSortOptions,
   ];
 
   const clearAllProjectFilters = () => {
@@ -2652,7 +2724,29 @@ export function ProjectDetailView({
                 </PopoverContent>
               </Popover>
             }
-            displaySlot={<ProjectDisplayPopover prefs={displayPrefs} actions={displayPrefsActions} />}
+            displaySlot={
+              <ProjectDisplayPopover
+                prefs={displayPrefs}
+                actions={displayPrefsActions}
+                view={view === 'board' || view === 'list' || view === 'timeline' ? view : 'board'}
+                sortValue={taskSortValue(sort)}
+                sortOptions={displaySortOptions}
+                onSortChange={(nextVal) => {
+                  const nextSort = taskSortOfValue(
+                    nextVal,
+                    extraSortOptions.map((o) => o.value),
+                  );
+                  setSort(nextSort);
+                  if (nextSort !== null) {
+                    setSortByCustomFieldId('');
+                  }
+                }}
+                includeCancelled={view === 'timeline' ? timelineIncludeCancelled : includeCancelled}
+                onIncludeCancelledChange={(checked) =>
+                  view === 'timeline' ? setTimelineIncludeCancelled(checked) : setIncludeCancelled(checked)
+                }
+              />
+            }
           />
       )}
 
@@ -3113,6 +3207,7 @@ export function ProjectDetailView({
                 },
               );
             }}
+            onUpdateTaskGroupFields={project.canWrite ? handleUpdateTaskGroupFields : undefined}
             onCreateTask={handleBoardCreateTask}
             onEditTask={setEditingTask}
             onRemoveTask={(taskId) => {
