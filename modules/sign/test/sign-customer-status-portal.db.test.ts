@@ -64,7 +64,10 @@ suite('eSign Slice 39 zero-login customer status portal on PostgreSQL 17 (#7962)
     const sha256 = sha256Hex(bytes);
     const storageKey = fileKey(orgId, sha256);
     const generation = contentGeneration(sha256);
-    const { fileId } = await runtime.execute<{ fileId: string }>(
+    const isSystemSource = source === 'sign_sealed' || source === 'sign_certificate';
+    const targetRuntime = isSystemSource ? workerRuntime : runtime;
+    const actor = isSystemSource ? asSystem('sign-worker') : asUser(actorUserId);
+    const { fileId } = await targetRuntime.execute<{ fileId: string }>(
       'kernel.file.ingest',
       {
         filename: `${tag}-${source}.pdf`,
@@ -75,7 +78,7 @@ suite('eSign Slice 39 zero-login customer status portal on PostgreSQL 17 (#7962)
         generation,
         source,
       },
-      { actor: asUser(actorUserId), orgId },
+      { actor, orgId },
     );
     return { fileId, sha256, storageKey, generation };
   }
