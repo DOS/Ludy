@@ -63,6 +63,7 @@ import { financeOverviewQuery } from './overview.ts';
 import { financeCashFlowsQuery } from './cash-flows.ts';
 import { financeHomeMoneyQuery } from './home-money.ts';
 import { financeMonthCloseQuery } from './month-close.ts';
+import { financeManagerialPnlQuery, financeTaxRiskAuditQuery } from './tax-risk-audit.ts';
 import { financeYearEndQuery } from './year-end.ts';
 import { financeFxRevaluationQuery } from './fx-revaluation.ts';
 import { financeExpenseVarianceQuery } from './expense-variance.ts';
@@ -379,6 +380,15 @@ export * from './domain/cash-voucher.ts';
 export * from './domain/foreign-currency.ts';
 export * from './domain/bank-statement.ts';
 export * from './domain/bank-match.ts';
+export * from './domain/tax-risk-audit.ts';
+export {
+  financeManagerialPnlPeriod,
+  financeTaxRiskAuditPeriod,
+  zManagerialPnlPeriodInput,
+  zTaxRiskAuditPeriodInput,
+  type ManagerialPnlPeriodInput,
+  type TaxRiskAuditPeriodInput,
+} from './tax-risk-audit.ts';
 export { type OrgChartAccount } from './accounts.ts';
 export { REVERSAL_COMMAND, REVERSAL_KIND, postReversal, zJournalReversal, type JournalReversal } from './reversal.ts';
 export { JOURNAL_EXPORT_LIMIT, VOIDED_PROPOSALS_QUERY, type JournalEntryView } from './queries.ts';
@@ -454,6 +464,8 @@ export const financeQueries = [
   financeCashFlowsQuery,
   financeHomeMoneyQuery,
   financeMonthCloseQuery,
+  financeTaxRiskAuditQuery,
+  financeManagerialPnlQuery,
   financeYearEndQuery,
   financeFxRevaluationQuery,
   financeExpenseVarianceQuery,
