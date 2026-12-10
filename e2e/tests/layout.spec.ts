@@ -38,7 +38,8 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(topBar.getByTestId('topbar-vy-btn')).toBeInViewport();
   await expect(topBar.getByTestId('shell-quick-capture-btn')).toBeInViewport();
   await expect(topBar.getByTestId('topbar-notifications-link')).toBeInViewport();
-  await expect(topBar.getByRole('link', { name: 'Cài đặt', exact: true })).toBeInViewport();
+  await expect(topBar.getByTestId('topbar-settings-link')).toHaveCount(0);
+  await expect(desktopSidebar.getByTestId('rail-settings-link')).toBeInViewport();
   // A new org opens on the overview, which belongs to no app: the 64px rail shows with no 224px secondary panel (#3588, #4519, #4926, #7771).
   const sidebarWidth = () => desktopSidebar.boundingBox().then((box) => Math.round(box?.width ?? 0));
   await expect.poll(sidebarWidth).toBe(64);
@@ -50,7 +51,8 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   const apps = sidebar.getByRole('list', { name: 'Ứng dụng' });
   const overviewY = Math.round((await apps.getByRole('link', { name: 'Tổng quan', exact: true }).boundingBox())?.y ?? -1);
   const financeY = Math.round((await apps.getByRole('link', { name: 'Tài chính', exact: true }).boundingBox())?.y ?? -1);
-  const settingsLinkX = Math.round((await topBar.getByTestId('topbar-settings-link').boundingBox())?.x ?? -1);
+  const notificationsLinkX = Math.round((await topBar.getByTestId('topbar-notifications-link').boundingBox())?.x ?? -1);
+  const railSettingsY = Math.round((await desktopSidebar.getByTestId('rail-settings-link').boundingBox())?.y ?? -1);
 
   // A deep link opens with its app selected, and only that app's menu shows (288px expanded sidebar) with 0px rail icon jump.
   await page.goto(`/o/${slug}/journal`);
@@ -58,7 +60,8 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect.poll(sidebarWidth).toBe(288);
   expect(Math.round((await apps.getByRole('link', { name: 'Tổng quan', exact: true }).boundingBox())?.y ?? -1)).toBe(overviewY);
   expect(Math.round((await apps.getByRole('link', { name: 'Tài chính', exact: true }).boundingBox())?.y ?? -1)).toBe(financeY);
-  expect(Math.round((await topBar.getByTestId('topbar-settings-link').boundingBox())?.x ?? -1)).toBe(settingsLinkX);
+  expect(Math.round((await topBar.getByTestId('topbar-notifications-link').boundingBox())?.x ?? -1)).toBe(notificationsLinkX);
+  expect(Math.round((await desktopSidebar.getByTestId('rail-settings-link').boundingBox())?.y ?? -1)).toBe(railSettingsY);
   await expect(sidebar.getByRole('link', { name: 'Sổ sách' })).toBeVisible();
   await expect(sidebar.getByRole('link', { name: 'Việc', exact: true })).toHaveCount(0);
 
@@ -222,7 +225,7 @@ test('every sidebar screen and the detail pages pass the 360px and axe walk on a
   const problems: string[] = [];
 
   await test.step('make the org the invoice seller, so the invoice is a sale and its buyer a customer', async () => {
-    await page.getByRole('banner').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
     await page.getByRole('button', { name: 'Nhập', exact: true }).click();
     const taxForm = page.getByRole('form', { name: 'Mã số thuế' });
     await taxForm.getByLabel('Mã số thuế').fill(SELLER_TAX_CODE);
@@ -290,7 +293,7 @@ test('the agents screen with its legal-entity pickers passes the 360px and axe w
   test.setTimeout(120_000);
   await signInNewUser(page, newEmail('layout-a11y-entities'));
   const slug = await createOrg(page, 'Công ty Hai pháp nhân');
-  await page.getByRole('banner').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+  await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
   await page.getByRole('button', { name: 'Thêm pháp nhân' }).click();
   const add = page.getByRole('form', { name: 'Thêm pháp nhân' });
   await add.getByLabel('Tên pháp nhân').fill('Chi nhánh Đà Nẵng');

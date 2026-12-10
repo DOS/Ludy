@@ -173,7 +173,7 @@ export interface ShellNavProps {
   onOpenQuickCapture?: (() => void) | undefined;
   // Called after a link or the org switch navigates: the phone drawer closes then.
   onNavigate?: () => void;
-  // Desktop sidebar mode renders strictly navigation destinations on the 80px rail and contextual 208px submenus (#4926, #6924).
+  // Desktop sidebar mode renders navigation destinations on the 64px rail (Tổng quan, org Apps, and bottom-pinned Settings) and contextual 224px submenus (#4926, #6924, #7958).
   // Mobile drawer mode always stays expanded with full labels, Bell, Settings, Search, `+`, AccountPopover, and 44px targets.
   mode?: 'sidebar' | 'drawer';
   secondaryCollapsed?: boolean;
@@ -208,9 +208,9 @@ export function resolveOptimisticPath(pathname: string, pendingPath: string | nu
 const railItemClass = (selected: boolean) =>
   `relative flex min-h-14 w-14 flex-col items-center justify-center gap-0.5 rounded-lg px-0.5 py-1.5 text-center text-xs leading-tight hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-10 md:py-0.5 md:leading-[1.15] ${selected ? 'bg-primary/15 font-medium text-primary hover:text-primary' : 'text-muted-foreground hover:text-foreground'}`;
 
-// What the desktop sidebar and mobile phone drawer hold (#1245, #1528, #4926):
-// Desktop (>= md) rail holds strictly navigation destinations (`Tổng quan` + active org Apps) with constant md:py-3 padding,
-// while GlobalTopBar owns Logo, `[` toggle, Search, Vy, `+`, Bell, Settings, AI meter, and AccountPopover.
+// What the desktop sidebar and mobile phone drawer hold (#1245, #1528, #4926, #7958):
+// Desktop (>= md) rail holds navigation destinations (`Tổng quan`, active org Apps, and bottom-pinned `Cài đặt`) with constant md:py-3 padding,
+// while GlobalTopBar owns Logo, `[` toggle, Search, Vy, `+`, Bell, AI meter, and AccountPopover.
 // Mobile drawer (< md) holds the full rail (including Bell & Settings), Search, `+`, submenu, and AccountPopover with >= 44px targets.
 export function ShellNav({
   slug,
@@ -1132,36 +1132,35 @@ export function ShellNav({
               );
             })}
           </ul>
-          {isDrawer && (
-            <div className="mt-auto flex flex-col items-center gap-1 pt-2">
-              <ul className="flex flex-col items-center gap-1">
-                {BELL_ITEM && railLink(BELL_ITEM, t('bell'), badges[BELL_ITEM.label] as string | number | null | undefined)}
-                {ADMIN_ITEMS.map((item) => {
-                  if (item.to !== '/o/$slug/settings') return railLink(item, t(item.label));
-                  // Use a plain anchor with router navigate so TanStack Router does not overwrite aria-current="true"
-                  // to "page" on /o/<slug>/settings, and omit onNavigate so the phone drawer stays open (#4499).
-                  return (
-                    <li key={item.to}>
-                      <a
-                        href={`/o/${encodeURIComponent(slug)}/settings`}
-                        aria-current={settingsSelected ? 'true' : undefined}
-                        onClick={(event) => {
-                          if (!isPlainLeftClick(event)) return;
-                          markPendingPath(resolveRoutePath(item.to), event);
-                          event.preventDefault();
-                          void navigate({ to: item.to, params: { slug } });
-                        }}
-                        className={railItemClass(settingsSelected)}
-                      >
-                        <NavIcon name={menuIcon(item.label)} className="size-5 md:size-4" />
-                        <span className="whitespace-nowrap">{t(item.label)}</span>
-                      </a>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          )}
+          <div className="mt-auto flex flex-col items-center gap-1 pt-2">
+            <ul className="flex flex-col items-center gap-1">
+              {isDrawer && BELL_ITEM && railLink(BELL_ITEM, t('bell'), badges[BELL_ITEM.label] as string | number | null | undefined)}
+              {ADMIN_ITEMS.map((item) => {
+                if (item.to !== '/o/$slug/settings') return railLink(item, t(item.label));
+                // Use a plain anchor with router navigate so TanStack Router does not overwrite aria-current="true"
+                // to "page" on /o/<slug>/settings, and omit onNavigate so the phone drawer stays open (#4499, #7958).
+                return (
+                  <li key={item.to}>
+                    <a
+                      href={`/o/${encodeURIComponent(slug)}/settings`}
+                      data-testid="rail-settings-link"
+                      aria-current={settingsSelected ? 'true' : undefined}
+                      onClick={(event) => {
+                        if (!isPlainLeftClick(event)) return;
+                        markPendingPath(resolveRoutePath(item.to), event);
+                        event.preventDefault();
+                        void navigate({ to: item.to, params: { slug } });
+                      }}
+                      className={railItemClass(settingsSelected)}
+                    >
+                      <NavIcon name={menuIcon(item.label)} className="size-5 md:size-4" />
+                      <span className="whitespace-nowrap">{t(item.label)}</span>
+                    </a>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
         </div>
         {!railOnly && (
           <div ref={secondaryRef} className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 px-3 py-0 md:py-3">
