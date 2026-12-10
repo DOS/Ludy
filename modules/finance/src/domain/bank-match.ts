@@ -22,6 +22,7 @@
 import { BANK_MATCH_REASONS, type BankMatchReason } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { foldVietnamese } from './portal-status.ts';
+import { matchesInvoiceTransferTag } from './vietqr-collection.ts';
 
 export interface MatchParty {
   id: string;
@@ -205,11 +206,22 @@ export function matchLine(
   for (const party of parties) {
     if (party.taxCode && codes.some((c) => sameTaxCode(c, party.taxCode as string))) add({ partyId: party.id, reason: 'tax_code' });
   }
-  const numbers = numbersIn(line.description);
+  // Deterministic LDY invoice transfer tag (#7910): matches both full and partial remaining amountDue payments
+  // without colliding with another party's invoice of the same number under a different series.
+  let matchedByLdyTag = false;
   for (const invoice of invoices) {
-    const number = invoice.number.replace(/^0+(?=[0-9])/, '');
-    if (numbers.has(number) && new Decimal(invoice.total).equals(amount)) {
+    if (matchesInvoiceTransferTag(line.description, invoice) && new Decimal(invoice.total).greaterThanOrEqualTo(amount)) {
       add({ partyId: invoice.partyId, reason: 'invoice', invoice: { series: invoice.series, number: invoice.number } });
+      matchedByLdyTag = true;
+    }
+  }
+  if (!matchedByLdyTag) {
+    const numbers = numbersIn(line.description);
+    for (const invoice of invoices) {
+      const number = invoice.number.replace(/^0+(?=[0-9])/, '');
+      if (numbers.has(number) && new Decimal(invoice.total).equals(amount)) {
+        add({ partyId: invoice.partyId, reason: 'invoice', invoice: { series: invoice.series, number: invoice.number } });
+      }
     }
   }
   // An account that several parties were matched to (a payment gateway's settlement account, a shared account) points at none of them.

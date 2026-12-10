@@ -59,6 +59,7 @@ import {
   type MatchCandidate,
   type OpenInvoices,
 } from './domain/bank-match.ts';
+import { hasLdyInvoiceTag, matchesInvoiceTransferTag } from './domain/vietqr-collection.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { loadOpenForeignInvoices } from './fx-settlement.ts';
@@ -397,6 +398,32 @@ export async function lineMatchFor(
     .orderBy('d.invoice_date', 'desc')
     .limit(CANDIDATE_ROWS)
     .execute();
+  // When a money-in bank line carries a deterministic LDY invoice tag (#7910), also inspect open sales invoices
+  // whose total is at least the line amount so partial remaining amountDue payments via dynamic VietQR match cleanly.
+  const matchedInvoices = [...invoices];
+  if (inflow && hasLdyInvoiceTag(line.description)) {
+    const ldyCandidates = await ctx.trx
+      .selectFrom('ludy_finance.purchase_document as d')
+      .leftJoin('ludy_finance.purchase_document_void as x', (join) => join.onRef('x.org_id', '=', 'd.org_id').onRef('x.document_id', '=', 'd.id'))
+      .select(['d.party_id', 'd.invoice_series', 'd.invoice_number', 'd.currency', 'd.total'])
+      .where('d.org_id', '=', ctx.orgId)
+      .where('d.legal_entity_id', '=', line.legalEntityId)
+      .where('d.direction', '=', 'sale')
+      .where('d.total', '>=', amount.toFixed())
+      .where('d.invoice_date', '<=', line.date)
+      .where('x.document_id', 'is', null)
+      .orderBy('d.invoice_date', 'desc')
+      .limit(OPEN_INVOICE_ROWS)
+      .execute();
+    const seenKeys = new Set(matchedInvoices.map((i) => `${i.party_id}:${i.invoice_series}:${i.invoice_number}`));
+    for (const candidate of ldyCandidates) {
+      if (!matchesInvoiceTransferTag(line.description, { series: candidate.invoice_series, number: candidate.invoice_number })) continue;
+      const key = `${candidate.party_id}:${candidate.invoice_series}:${candidate.invoice_number}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      matchedInvoices.push(candidate);
+    }
+  }
   // Parties whose open balance on the line's side equals the amount on the line's date: owed to the org on 131 for
   // money in, owed by the org on 331 for money out.
   const side = inflow ? sql<string>`pg_catalog.sum(l.debit) - pg_catalog.sum(l.credit)` : sql<string>`pg_catalog.sum(l.credit) - pg_catalog.sum(l.debit)`;
@@ -423,7 +450,7 @@ export async function lineMatchFor(
   const match = matchLine(
     { description: line.description, amount: line.amount },
     parties.map((p) => ({ id: p.id, name: p.name, taxCode: p.tax_code })),
-    invoices.map((i) => ({ partyId: i.party_id, series: i.invoice_series, number: i.invoice_number, total: i.total })),
+    matchedInvoices.map((i) => ({ partyId: i.party_id, series: i.invoice_series, number: i.invoice_number, total: i.total })),
     balances.flatMap((b) => (b.party_id ? [{ partyId: b.party_id, balance: b.balance }] : [])),
     learnedHits.text,
     learnedHits.account,
@@ -459,7 +486,7 @@ export async function lineMatchFor(
   // counts a party's invoices must not trust the count.
   return {
     made,
-    invoices: invoices.map((i) => ({ partyId: i.party_id, series: i.invoice_series, number: i.invoice_number, currency: i.currency.trim().toUpperCase() })),
+    invoices: matchedInvoices.map((i) => ({ partyId: i.party_id, series: i.invoice_series, number: i.invoice_number, currency: i.currency.trim().toUpperCase() })),
     truncated: invoices.length >= CANDIDATE_ROWS,
   };
 }
