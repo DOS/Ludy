@@ -113,7 +113,7 @@ suite('invariant: ludy_hr.count_approved_open_slot_claims fail-closed boundaries
 
     adminPool = createPool({ connectionString: adminUrl, max: 2, resetOnRelease: false });
     appPool = createPool({ connectionString: appUrl.toString(), max: 4 });
-    dbIds = await resolveDbIdentifiers(adminPool);
+    dbIds = await resolveDbIdentifiers(adminUrl);
 
     rt = new Runtime(createDb(appPool), {
       manifests: TEST_MANIFESTS,
@@ -360,8 +360,8 @@ suite('invariant: ludy_hr.count_approved_open_slot_claims fail-closed boundaries
       ]),
     );
 
-    // Dual-role deptA manager (without payroll_employee) + active L1 delegate of deptB sees deptA + org-wide,
-    // and MUST NOT read deptB open slot counts.
+    // Dual-role deptA manager (without payroll_employee) + active L1 delegate of deptB sees ONLY deptA,
+    // and MUST NOT read org-wide slots or deptB open slot counts.
     const mgrARows = await queryCountHelper(
       { v: 1, org: o.orgId, actor: 'user', user: o.manager, role: 'member', le_scope: ['*'], flags: [] },
       o.orgId,
@@ -369,11 +369,16 @@ suite('invariant: ludy_hr.count_approved_open_slot_claims fail-closed boundaries
       allSlots,
     );
     expect(new Map(mgrARows.map((r) => [r.open_slot_id, r.approved_count]))).toEqual(
-      new Map([
-        [slotDeptA.id, 2],
-        [slotOrgWide.id, 1],
-      ]),
+      new Map([[slotDeptA.id, 2]]),
     );
+    expect(
+      await queryCountHelper(
+        { v: 1, org: o.orgId, actor: 'user', user: o.manager, role: 'member', le_scope: ['*'], flags: [] },
+        o.orgId,
+        defaultEntityId,
+        [slotOrgWide.id],
+      ),
+    ).toEqual([]);
 
     // Cross-org p_org_id fails closed
     expect(

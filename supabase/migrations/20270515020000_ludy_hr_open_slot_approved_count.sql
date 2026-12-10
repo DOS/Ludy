@@ -96,7 +96,7 @@ BEGIN
      AND c.status = 'approved'
      AND (
        v_role IN ('owner', 'admin')
-       OR s.department_id IS NULL
+       OR (v_is_active_emp AND s.department_id IS NULL)
        OR (v_is_active_emp AND v_emp_dept_id IS NOT NULL AND s.department_id = v_emp_dept_id)
        OR (v_has_managed AND s.department_id IS NOT NULL AND ludy_hr.is_active_dept_manager(v_org, s.department_id))
      )

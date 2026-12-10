@@ -1669,7 +1669,6 @@ export const selfShiftOpenClaimSubmit = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', emp.legal_entity_id)
       .where('id', '=', parsed.openSlotId)
-      .forUpdate()
       .executeTakeFirst();
     if (!slot) throw openSlotNotFound();
 
