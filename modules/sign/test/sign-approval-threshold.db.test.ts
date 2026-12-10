@@ -145,114 +145,93 @@ suite('eSign Slice 42 VND monetary threshold pre-send approval on PostgreSQL 17 
   }
 
   beforeAll(async () => {
-    const base = new URL(ADMIN!);
-    adminPool = createPool(ADMIN!, { max: 2 });
-    await adminPool.query(`CREATE DATABASE "${dbName}"`);
+    const rootPool = createPool({ connectionString: ADMIN as string, max: 1 });
+    await rootPool.query(`CREATE DATABASE ${dbName}`);
+    await rootPool.end();
 
-    const dbUrl = new URL(base.toString());
-    dbUrl.pathname = `/${dbName}`;
-    adminUrl = dbUrl.toString();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
 
-    await migrate(adminUrl, MIGRATIONS);
+    await migrate({ adminUrl, dir: MIGRATIONS });
     await setRolePasswords(adminUrl, {
-      app: 'ludy_app_pw',
-      worker: 'ludy_worker_pw',
+      ludy_app: 's42-app-pw',
+      ludy_worker: 's42-worker-pw',
     });
 
-    const appUrl = new URL(adminUrl);
-    appUrl.username = 'ludy_app';
-    appUrl.password = 'ludy_app_pw';
-    appPool = createPool(appUrl.toString(), { max: 5 });
-
-    const workerUrl = new URL(adminUrl);
-    workerUrl.username = 'ludy_worker';
-    workerUrl.password = 'ludy_worker_pw';
-    workerPool = createPool(workerUrl.toString(), { max: 4 });
-
-    const makeRuntime = (pool: Pool) => {
-      const rt = new Runtime(createDb(pool), {
-        modules: [kernelManifest, signManifest],
-        commands: [...kernelCommands, ...signCommands],
-        queries: [...kernelQueries, ...signQueries],
-      });
-      return rt;
+    const login = (username: string, password: string) => {
+      const u = new URL(adminUrl);
+      u.username = username;
+      u.password = password;
+      return u.toString();
     };
-    runtime = makeRuntime(appPool);
-    workerRuntime = makeRuntime(workerPool);
+    adminPool = createPool({ connectionString: adminUrl, max: 3 });
+    appPool = createPool({ connectionString: login('ludy_app', 's42-app-pw'), max: 6 });
+    workerPool = createPool({ connectionString: login('ludy_worker', 's42-worker-pw'), max: 3 });
 
-    const db = createDb(adminPool);
-    const adminDbPool = createPool(adminUrl, { max: 2 });
-    try {
-      const targetDb = createDb(adminDbPool);
-      const ownerId = await upsertIdentity(targetDb, {
-        provider: 'supabase',
-        subject: 'sign-threshold-owner',
-        email: 'owner-threshold@example.test',
-        name: 'Owner Threshold',
-      });
-      ownerA = ownerId.id;
-      const adminId = await upsertIdentity(targetDb, {
-        provider: 'supabase',
-        subject: 'sign-threshold-admin',
-        email: 'admin-threshold@example.test',
-        name: 'Admin Threshold',
-      });
-      adminA = adminId.id;
-      const member1Id = await upsertIdentity(targetDb, {
-        provider: 'supabase',
-        subject: 'sign-threshold-member1',
-        email: 'member1-threshold@example.test',
-        name: 'Member One',
-      });
-      member1A = member1Id.id;
-      const member2Id = await upsertIdentity(targetDb, {
-        provider: 'supabase',
-        subject: 'sign-threshold-member2',
-        email: 'member2-threshold@example.test',
-        name: 'Member Two',
-      });
-      member2A = member2Id.id;
-      const viewerId = await upsertIdentity(targetDb, {
-        provider: 'supabase',
-        subject: 'sign-threshold-viewer',
-        email: 'viewer-threshold@example.test',
-        name: 'Viewer Threshold',
-      });
-      viewerA = viewerId.id;
+    const manifests = [kernelManifest.tables, signManifest.tables];
+    const appDb = createDb(appPool);
+    const workerDb = createDb(workerPool);
 
-      const createdOrg = await createOrg(targetDb, {
-        slug: 'sign-threshold-org',
-        name: 'Sign Threshold Co',
-        ownerUserId: ownerA,
-      });
-      orgA = createdOrg.orgId;
+    runtime = new Runtime(appDb, { manifests })
+      .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
+      .register({ commands: signCommands, queries: signQueries });
 
-      await targetDb
-        .insertInto('ludy_kernel.tenant_member')
-        .values([
-          { org_id: orgA, user_id: adminA, role: 'admin' },
-          { org_id: orgA, user_id: member1A, role: 'member' },
-          { org_id: orgA, user_id: member2A, role: 'member' },
-          { org_id: orgA, user_id: viewerA, role: 'viewer' },
-        ])
-        .execute();
-    } finally {
-      void db;
-      await adminDbPool.end();
-    }
-  });
+    workerRuntime = new Runtime(workerDb, { manifests })
+      .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
+      .register({ commands: signCommands, queries: signQueries });
+
+    ownerA = await upsertIdentity(appDb, {
+      issuer: 's42',
+      subject: 'owner',
+      email: 'owner-threshold@example.test',
+      name: 'Owner Threshold',
+    });
+    adminA = await upsertIdentity(appDb, {
+      issuer: 's42',
+      subject: 'admin',
+      email: 'admin-threshold@example.test',
+      name: 'Admin Threshold',
+    });
+    member1A = await upsertIdentity(appDb, {
+      issuer: 's42',
+      subject: 'member1',
+      email: 'member1-threshold@example.test',
+      name: 'Member One',
+    });
+    member2A = await upsertIdentity(appDb, {
+      issuer: 's42',
+      subject: 'member2',
+      email: 'member2-threshold@example.test',
+      name: 'Member Two',
+    });
+    viewerA = await upsertIdentity(appDb, {
+      issuer: 's42',
+      subject: 'viewer',
+      email: 'viewer-threshold@example.test',
+      name: 'Viewer Threshold',
+    });
+
+    orgA = (await createOrg(runtime, asUser(ownerA), 'Sign Threshold Co')).orgId;
+
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1::uuid, $2::uuid, 'admin'),
+              ($1::uuid, $3::uuid, 'member'),
+              ($1::uuid, $4::uuid, 'member'),
+              ($1::uuid, $5::uuid, 'viewer')`,
+      [orgA, adminA, member1A, member2A, viewerA],
+    );
+  }, 120_000);
 
   afterAll(async () => {
     await appPool?.end();
     await workerPool?.end();
-    if (adminPool) {
-      await adminPool.query(
-        `SELECT pg_catalog.pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity WHERE datname = $1 AND pid <> pg_catalog.pg_backend_pid()`,
-        [dbName],
-      );
-      await adminPool.query(`DROP DATABASE IF EXISTS "${dbName}"`);
-      await adminPool.end();
-    }
+    await adminPool?.end();
+    if (!ADMIN) return;
+    const rootPool = createPool({ connectionString: ADMIN, max: 1 });
+    await rootPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await rootPool.end();
   });
 
   it('persists approvalThresholdEnabled and approvalThresholdVnd with RBAC and positive VND validation', async () => {
