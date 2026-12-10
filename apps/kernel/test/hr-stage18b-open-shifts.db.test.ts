@@ -567,4 +567,137 @@ suite('HR Stage 18 S18-2 Open Shifts & Bidding (#7865)', () => {
       reviewNote: 'slot_closed',
     });
   });
+
+  it('tracks multi-slot remainingSlots without peer PII and blocks over-capacity submit (#7909)', async () => {
+    const o = await setupOrg('n7909');
+
+    const defaultEntityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at, id LIMIT 1`,
+        [o.orgId],
+      )
+    ).rows[0]!.id;
+
+    const { departmentId: deptA } = await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
+      name: 'Cửa hàng Quận 1',
+      payFunction: 'sales',
+    });
+    await o.exec(o.owner, 'hr.department.set_manager', { departmentId: deptA, managerUserId: o.manager });
+
+    const { employeeId: empA } = await o.exec<HrWritten>(
+      o.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Nguyễn Văn An',
+        departmentId: deptA,
+        jobTitle: 'Nhân viên bán hàng',
+        employment: { effectiveFrom: '2026-01-01', contractType: 'indefinite', region: 'I', baseWage: '9000000' },
+      },
+      asMfa(o.owner),
+    );
+    await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: empA, userId: o.staffA }, asMfa(o.owner));
+
+    const { employeeId: empB } = await o.exec<HrWritten>(
+      o.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Trần Thị Bình',
+        departmentId: deptA,
+        jobTitle: 'Thu ngân',
+        employment: { effectiveFrom: '2026-01-01', contractType: 'indefinite', region: 'I', baseWage: '9000000' },
+      },
+      asMfa(o.owner),
+    );
+    await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: empB, userId: o.staffB }, asMfa(o.owner));
+
+    const seeded = await o.exec<HrShiftTemplateSeedResult>(o.admin, 'hr.shift.template.seed_defaults', {});
+    const tplSang = seeded.templates.find((t) => t.code === 'CA_SANG')!;
+
+    // 1. Multi-employee slotsNeeded=2 flow
+    const multiSlot = await o.exec<HrShiftOpenSlotView>(o.manager, 'hr.shift.open_slot.create', {
+      shiftTemplateId: tplSang.id,
+      workDate: '2027-05-10',
+      departmentId: deptA,
+      slotsNeeded: 2,
+    });
+
+    const claimA = await o.exec<HrSelfShiftOpenClaimResult>(o.staffA, 'hr.self.shift.open_claim.submit', {
+      openSlotId: multiSlot.id,
+      note: 'Nhân viên A đăng ký ca 2 người',
+    });
+    const approveA = await o.exec<HrShiftOpenClaimDecisionResult>(o.manager, 'hr.shift.open_claim.approve', {
+      claimId: claimA.id,
+    });
+    expect(approveA.slot.status).toBe('open');
+    expect(approveA.slot.approvedCount).toBe(1);
+    expect(approveA.slot.remainingSlots).toBe(1);
+
+    // Employee B sees remainingSlots === 1, slotsNeeded === 2, eligible === true, and ZERO peer PII
+    const selfBView = await o.query<HrSelfShiftOpenSlotListResult>(o.staffB, 'hr.self.shift.open_slot.list', {
+      weekStart: '2027-05-10',
+    });
+    const multiForB = selfBView.slots.find((s) => s.id === multiSlot.id)!;
+    expect(multiForB).toMatchObject({
+      slotsNeeded: 2,
+      remainingSlots: 1,
+      status: 'open',
+      claimId: null,
+      claimStatus: null,
+      claimNote: null,
+      eligible: true,
+      ineligibleReason: null,
+    });
+    const serializedForB = JSON.stringify(multiForB);
+    expect(serializedForB).not.toContain('Nguyễn Văn An');
+    expect(serializedForB).not.toContain(empA!);
+    expect(serializedForB).not.toContain(claimA.id);
+
+    // Employee B claims & gets approved -> transitions to 'filled', remainingSlots === 0
+    const claimB = await o.exec<HrSelfShiftOpenClaimResult>(o.staffB, 'hr.self.shift.open_claim.submit', {
+      openSlotId: multiSlot.id,
+    });
+    const approveB = await o.exec<HrShiftOpenClaimDecisionResult>(o.manager, 'hr.shift.open_claim.approve', {
+      claimId: claimB.id,
+    });
+    expect(approveB.slot.status).toBe('filled');
+    expect(approveB.slot.approvedCount).toBe(2);
+    expect(approveB.slot.remainingSlots).toBe(0);
+
+    const selfBFilled = await o.query<HrSelfShiftOpenSlotListResult>(o.staffB, 'hr.self.shift.open_slot.list', {
+      weekStart: '2027-05-10',
+    });
+    expect(selfBFilled.slots.find((s) => s.id === multiSlot.id)).toMatchObject({
+      status: 'filled',
+      remainingSlots: 0,
+      eligible: false,
+      ineligibleReason: 'already_claimed',
+    });
+
+    // 2. Capacity blocking on hr.self.shift.open_claim.submit when open slot already has approvedCount >= slotsNeeded
+    const capSlot = await o.exec<HrShiftOpenSlotView>(o.manager, 'hr.shift.open_slot.create', {
+      shiftTemplateId: tplSang.id,
+      workDate: '2027-05-13',
+      departmentId: deptA,
+      slotsNeeded: 1,
+    });
+    await adminPool.query(
+      `INSERT INTO ludy_hr.shift_open_claim
+         (org_id, legal_entity_id, open_slot_id, employee_id, status, reviewed_by, reviewed_at, created_by)
+       VALUES ($1, $2, $3, $4, 'approved', $5, now(), $6)`,
+      [o.orgId, defaultEntityId, capSlot.id, empA, o.manager, o.staffA],
+    );
+    const selfBCapView = await o.query<HrSelfShiftOpenSlotListResult>(o.staffB, 'hr.self.shift.open_slot.list', {
+      weekStart: '2027-05-10',
+    });
+    expect(selfBCapView.slots.find((s) => s.id === capSlot.id)).toMatchObject({
+      status: 'open',
+      slotsNeeded: 1,
+      remainingSlots: 0,
+      eligible: false,
+      ineligibleReason: 'slot_unavailable',
+    });
+    await expect(
+      o.exec(o.staffB, 'hr.self.shift.open_claim.submit', { openSlotId: capSlot.id }),
+    ).rejects.toMatchObject({ code: 'HR_SHIFT_OPEN_SLOT_NOT_OPEN', status: 409 });
+  });
 });

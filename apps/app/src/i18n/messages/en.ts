@@ -20775,6 +20775,18 @@ export const en = {
       allColumnsEmptyTitle: 'All columns are empty',
       allColumnsEmptyHint: 'Empty columns are hidden by your Display preferences.',
       showEmptyColsBtn: 'Show empty columns',
+      mobileColumnJumpLabel: 'Jump to column',
+    },
+    workToolbar: {
+      label: 'Work items toolbar',
+      searchLabel: 'Search work items',
+      searchPlaceholder: 'Search work items...',
+      clearSearch: 'Clear search',
+      savedViewsLabel: 'Saved views quick switch',
+      vyLabel: '{gm}',
+      vyMenuAria: '{gm} quick actions',
+      vyWeeklyStatus: 'Weekly status and overdue summary',
+      vyProposeFromSource: 'Propose tasks from notes or meetings',
     },
     filterPopover: {
       button: 'Filter',
@@ -20784,6 +20796,9 @@ export const en = {
       addFilter: 'Filter',
       clearAll: 'Clear filters',
       removeChip: 'Remove filter {filter}',
+      sectionQuick: 'Quick filters',
+      sectionAttributes: 'Attributes',
+      sectionViews: 'Saved views',
     },
     display: {
       button: 'Display',
