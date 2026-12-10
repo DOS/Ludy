@@ -142,8 +142,8 @@ suite('eSign Slice 36 portfolio VietQR receivables query on PostgreSQL 17 (#7881
         envelopeId: envelopeA,
         outcome: 'passed',
         pageCount: 1,
-        pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842 }],
-        sourceSha256: sha256Hex(Uint8Array.from(Buffer.from('s36-a'))),
+        pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+        pages: [{ page: 1, text: 'Hop dong Thiet ke Website Alpha' }],
       },
       { actor: asSystem, orgId: orgA },
     );
@@ -152,12 +152,12 @@ suite('eSign Slice 36 portfolio VietQR receivables query on PostgreSQL 17 (#7881
       'sign.signer.add',
       {
         envelopeId: envelopeA,
-        roleKey: 'party_b',
         routingOrder: 1,
         signerRole: 'signer',
         roleLabel: 'Ben B',
         name: 'Tran Thi Bich',
         email: 'bich@example.com',
+        deliveryMode: 'email',
       },
       { actor: asUser(ownerA), orgId: orgA },
     );
@@ -167,12 +167,12 @@ suite('eSign Slice 36 portfolio VietQR receivables query on PostgreSQL 17 (#7881
       'sign.signer.add',
       {
         envelopeId: envelopeA,
-        roleKey: 'cc_accountant',
         routingOrder: 1,
         signerRole: 'cc',
         roleLabel: 'Ke toan',
         name: 'CC Accountant',
         email: 'cc@example.com',
+        deliveryMode: 'email',
       },
       { actor: asUser(ownerA), orgId: orgA },
     );
@@ -184,12 +184,12 @@ suite('eSign Slice 36 portfolio VietQR receivables query on PostgreSQL 17 (#7881
         fields: [
           {
             signerId: signerA,
-            kind: 'signature',
-            page: 1,
-            x: 100,
-            y: 100,
-            w: 160,
-            h: 48,
+            fieldType: 'signature',
+            pageNumber: 1,
+            xNorm: 0.1,
+            yNorm: 0.1,
+            wNorm: 0.25,
+            hNorm: 0.08,
             required: true,
           },
         ],
