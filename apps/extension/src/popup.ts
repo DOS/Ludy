@@ -947,22 +947,22 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
   out.push(...(await agendaView(state, me, token)));
 
   if (!consentMethodLoaded) {
-    consentMethodLoaded = true;
     if (draft.consentMethod === '') {
       const remembered = await loadLastConsentMethod(area, strictOrg);
       if (draft.consentMethod === '' && remembered !== '') draft.consentMethod = remembered;
     }
+    consentMethodLoaded = true;
   }
   if (strictOrg && draft.consentMethod === 'told_at_start') {
     draft.consentMethod = '';
   }
   if (!titleAutoFilled) {
-    titleAutoFilled = true;
     if (draft.title === '') {
       const tabs = (await chrome.tabs?.query?.({ active: true, currentWindow: true }).catch(() => [])) ?? [];
       const suggested = suggestMeetingTitle(tabs[0], new Date(), popupLang());
       if (draft.title === '' && suggested) draft.title = suggested;
     }
+    titleAutoFilled = true;
   }
 
   const initialBlocker = consentBlocker(draft);
