@@ -21,7 +21,6 @@ import {
   zSignInstallmentSetAutoRemindInput,
   zSignInstallmentWaiveInput,
   type SignEnvelopeInstallmentRecordContract,
-  type SignEnvelopeStatus,
   type SignInstallmentBankSummaryContract,
   type SignInstallmentDraftItemInput,
   type SignInstallmentListResult,
@@ -1517,7 +1516,7 @@ export const signInstallmentPortfolioList = defineQuery({
   input: zSignInstallmentPortfolioListInput,
   access: READERS,
   handler: async (ctx, input): Promise<SignInstallmentPortfolioListResult> => {
-    const todayYmd = vnTodayYmd(ctx.now);
+    const todayYmd = vnTodayYmd(new Date());
     const dueSoonCutoffYmd = addDaysYmd(todayYmd, PORTFOLIO_DUE_SOON_DAYS);
 
     const rawRows = await ctx.trx
@@ -1640,7 +1639,7 @@ export const signInstallmentPortfolioList = defineQuery({
         id: row.id,
         envelopeId: row.envelope_id,
         envelopeTitle: row.envelope_title,
-        envelopeStatus: row.envelope_status as SignEnvelopeStatus,
+        envelopeStatus: row.envelope_status as SignInstallmentPortfolioItem['envelopeStatus'],
         seq: row.seq,
         label: row.label,
         amount,
