@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Multi-Bank & SBV FX Rate Lookup Hub service (#7912).
-// Fetches public daily FX rates strictly from hardcoded allowlisted HTTPS endpoints via guardedRequest (zero user-supplied URLs),
+// Multi-Bank & SBV FX Rate Lookup Hub network adapter (#7912, kept in apps/kernel per #1653 job-egress invariant).
+// Fetches public daily JSON FX rates strictly from hardcoded allowlisted HTTPS endpoints via guardedRequest (zero user-supplied URLs),
 // enforces 5s timeout and 512 KB response limit, coalesces concurrent upstream fetches per source, enforces a 60s cooldown and
 // role guard on forceRefresh, and falls back gracefully to cached stale rates or an empty unavailable response offline.
 // Callers invoke lookupFxRates strictly outside any PostgreSQL transaction (see apps/kernel/src/rpc.ts financeFxRates.reference).
@@ -17,7 +17,7 @@ import {
   type FxRateFeedResult,
   type FxRateQuote,
   type FxRateSource,
-} from './domain/fx-rate-hub.ts';
+} from '@ludy/mod-finance';
 
 export const FX_RATE_FETCH_TIMEOUT_MS = 5_000;
 export const FX_RATE_MAX_RESPONSE_BYTES = 512 * 1024;

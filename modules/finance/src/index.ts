@@ -378,23 +378,6 @@ export * from './domain/stock-opening.ts';
 export * from './domain/cash-voucher.ts';
 export * from './domain/foreign-currency.ts';
 export * from './domain/fx-rate-hub.ts';
-export {
-  FX_RATE_ENDPOINTS,
-  FX_RATE_FETCH_TIMEOUT_MS,
-  FX_RATE_FORCE_REFRESH_COOLDOWN_MS,
-  FX_RATE_FORCE_REFRESH_ROLES,
-  FX_RATE_MAX_RESPONSE_BYTES,
-  buildFxRateEgressOptions,
-  lookupFxRates,
-  zFxRatesReferenceInput,
-  type FxRateEndpoint,
-  type FxRateFetcher,
-  type FxRateHubDeps,
-  type FxRateLookupParams,
-  type FxRateUnavailableReason,
-  type FxRatesReferenceInput,
-  type FxRatesReferenceResult,
-} from './fx-rate-hub.ts';
 export * from './domain/bank-statement.ts';
 export * from './domain/bank-match.ts';
 export { type OrgChartAccount } from './accounts.ts';
