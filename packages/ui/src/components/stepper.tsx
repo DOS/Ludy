@@ -39,10 +39,11 @@ function Stepper({
   currentStep,
   onStepClick,
   ariaLabel,
+  "aria-label": ariaLabelProp,
   className,
   ...props
 }: StepperProps) {
-  const navLabel = ariaLabel ?? props["aria-label"] ?? "Progress"
+  const navLabel = ariaLabel ?? ariaLabelProp ?? "Progress"
 
   return (
     <nav

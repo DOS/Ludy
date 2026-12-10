@@ -62,7 +62,7 @@ function CollapsibleAlertBar({
           type="button"
           data-slot="collapsible-alert-bar-trigger"
           aria-expanded={isOpen}
-          aria-controls={contentId}
+          aria-controls={isOpen && children ? contentId : undefined}
           onClick={handleToggle}
           className="flex min-h-9 min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left transition-colors outline-none hover:bg-muted/40 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset max-md:min-h-11"
         >
@@ -85,7 +85,7 @@ function CollapsibleAlertBar({
               data-slot="collapsible-alert-bar-count"
               className={cn(
                 "inline-flex shrink-0 items-center justify-center rounded-full px-2 py-0.5 text-xs font-medium tabular-nums whitespace-nowrap",
-                tone === "warning" && "bg-warning/15 text-warning",
+                tone === "warning" && "bg-warning/15 text-foreground",
                 tone === "info" && "bg-muted text-muted-foreground"
               )}
             >

@@ -146,7 +146,7 @@ function StatCard({
             type="button"
             aria-pressed={active}
             onClick={onClick}
-            className="cursor-pointer text-left text-xs font-medium text-muted-foreground outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-3 focus-visible:after:ring-ring/50 max-md:min-h-11"
+            className="cursor-pointer text-left text-xs font-medium text-muted-foreground outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-3 focus-visible:after:ring-ring/50"
           >
             {label}
           </button>
