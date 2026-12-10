@@ -229,6 +229,7 @@ function createStubRuntime() {
 
   const inbox = new InboxReader(STUB_CONFIG, {
     reminder: async () => ({ output: { lead: 'Kinh gui quy khach thanh toan hoa don den han.', closing: 'Tran trong.' }, usage: zeroUsage }),
+    reminderDraft: async () => ({ output: { lead: 'Xin nhac nhe hoa don sap den han thanh toan.', closing: 'Cam on quy khach.' }, usage: zeroUsage }),
     overview: async () => ({ output: { sentence: 'Tien mat tang len 12.000.000 dong so voi 10.000.000 dong ky truoc.' }, usage: zeroUsage }),
     monthClose: async () => ({
       output: {

@@ -66,27 +66,45 @@ suite('Wave 63b smart payment reminders (#7985)', () => {
   }
 
   async function sale(o: Org, partyId: string, number: string, date: string, total: string): Promise<void> {
-    const { proposalId } = await execute<{ proposalId: string }>(o, 'finance.sale.propose', {
-      partyId,
-      invoiceSeries: '1C26TAA',
-      invoiceNumber: number,
-      invoiceDate: date,
-      currency: 'VND',
-      lines: [{ description: 'Dịch vụ', amount: total, vatRate: '0', creditAccount: '5111' }],
+    await admin(async (c) => {
+      const doc = randomUUID();
+      const entry = randomUUID();
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+         VALUES ($1, $2, $3, '1C26TAA', $4, $5, 'VND', $6, 0, $6, 'sale', $7)`,
+        [o.orgId, doc, partyId, number, date, total, o.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, $3, $4, 'finance.purchase_document', $5, $6)`,
+        [o.orgId, entry, date, `HĐ bán ${number}`, doc, o.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '131', $3, 0, $4, $5), ($1, $2, 2, '511', 0, $3, NULL, $5)`,
+        [o.orgId, entry, total, partyId, o.entity],
+      );
+      await c.query('COMMIT');
     });
-    await execute(o, 'kernel.proposal.approve', { proposalId });
   }
 
   async function receipt(o: Org, partyId: string, date: string, amount: string): Promise<void> {
-    const { proposalId } = await execute<{ proposalId: string }>(o, 'finance.cash_voucher.propose', {
-      voucherType: 'receipt',
-      voucherDate: date,
-      cashAccount: '1121',
-      partyId,
-      description: 'Khách thanh toán',
-      lines: [{ accountCode: '131', amount }],
+    await admin(async (c) => {
+      const entry = randomUUID();
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, $3, 'Thu tiền khách hàng', 'finance.journal_voucher', $4, $5)`,
+        [o.orgId, entry, date, randomUUID(), o.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '112', $3, 0, NULL, $5), ($1, $2, 2, '131', 0, $3, $4, $5)`,
+        [o.orgId, entry, amount, partyId, o.entity],
+      );
+      await c.query('COMMIT');
     });
-    await execute(o, 'kernel.proposal.approve', { proposalId });
   }
 
   beforeAll(async () => {
@@ -271,7 +289,7 @@ suite('Wave 63b smart payment reminders (#7985)', () => {
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, connected_by)
-         VALUES ($1, $2, 'zalo_oa', 'oa_123456', 'Ludy Test OA', 'connected', $3)`,
+         VALUES ($1, $2, 'zalo_oa', 'oa_123456', 'Ludy Test OA', 'active', $3)`,
         [o.orgId, connId, o.owner],
       );
       await c.query(

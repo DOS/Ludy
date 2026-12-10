@@ -328,7 +328,7 @@ async function zaloAvailability(ctx: QueryContext, partyIds: readonly string[]):
     .select('id')
     .where('org_id', '=', ctx.orgId)
     .where('provider', '=', 'zalo_oa')
-    .where('status', '=', 'connected')
+    .where('status', '=', 'active')
     .orderBy('connected_at', 'desc')
     .orderBy('id', 'desc')
     .limit(1)
