@@ -265,16 +265,23 @@ function stillDrafted(aiFields: readonly string[], before: AdsCampaignPlanDraft,
   });
 }
 
-// The Page and the file a plan names are of this org: a foreign key would refuse an unknown one with an error nobody can read. (The Social post a plan
-// came from is another module's table: its id is kept as it is, and the screen that offers it offers the org's own posts.)
+// The Page and the media-library file (`source = 'social'`) a plan names are of this org: a foreign key would refuse an unknown one with an error nobody can read,
+// and requiring `source = 'social'` refuses non-media-library files (such as confidential sign attachments or invoice uploads) at draft-save time as well as launch time.
+// (The Social post a plan came from is another module's table: its id is kept as it is, and the screen that offers it offers the org's own posts.)
 async function refuseUnknownReferences(ctx: Db, plan: AdsCampaignPlanDraft): Promise<void> {
   if (plan.pageConnectionId) {
     const page = await ctx.trx.selectFrom('ludy_kernel.channel_connection').select('id').where('org_id', '=', ctx.orgId).where('id', '=', plan.pageConnectionId).executeTakeFirst();
     if (!page) throw new DomainError('ADS_DRAFT_REFERENCE', 422, 'Kênh hoặc trang đã chọn không thuộc tổ chức này');
   }
   if (plan.mediaFileId) {
-    const file = await ctx.trx.selectFrom('ludy_kernel.file').select('id').where('org_id', '=', ctx.orgId).where('id', '=', plan.mediaFileId).executeTakeFirst();
-    if (!file) throw new DomainError('ADS_DRAFT_REFERENCE', 422, 'Tệp đã chọn không thuộc tổ chức này');
+    const file = await ctx.trx
+      .selectFrom('ludy_kernel.file')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', plan.mediaFileId)
+      .where('source', '=', 'social')
+      .executeTakeFirst();
+    if (!file) throw new DomainError('ADS_DRAFT_REFERENCE', 422, 'Tệp đã chọn không thuộc thư viện media của tổ chức này');
   }
 }
 
