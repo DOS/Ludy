@@ -117,7 +117,8 @@ export const taxFilingReceiptRecord = defineCommand({
     if (file.sha256.toLowerCase() !== input.fileSha256) {
       throw new DomainError('INVALID', 422, 'Mã băm SHA-256 của tệp biên nhận không khớp với bản đã tải lên');
     }
-    if (file.size_bytes <= 0 || file.size_bytes > TAX_FILING_RECEIPT_MAX_BYTES) {
+    const sizeBytes = Number(file.size_bytes);
+    if (!Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > TAX_FILING_RECEIPT_MAX_BYTES) {
       throw new DomainError('INVALID', 422, 'Kích thước tệp biên nhận phải lớn hơn 0 và không vượt quá 10 MB');
     }
     if (file.content_type && !isAllowedReceiptContentType(file.content_type)) {
@@ -362,6 +363,11 @@ export const taxFilingReceiptMeta = defineQuery({
       throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy biên nhận nộp thuế');
     }
 
+    const sizeBytes = Number(row.size_bytes);
+    if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) {
+      throw new DomainError('INVALID', 422, 'Kích thước tệp biên nhận không hợp lệ');
+    }
+
     return {
       receiptId: row.id,
       legalEntityId: row.legal_entity_id,
@@ -373,7 +379,7 @@ export const taxFilingReceiptMeta = defineQuery({
       sha256: row.file_sha256,
       storageKey: row.storage_key,
       generation: row.generation,
-      sizeBytes: row.size_bytes,
+      sizeBytes,
     };
   },
 });
