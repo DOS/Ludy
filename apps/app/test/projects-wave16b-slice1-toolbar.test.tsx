@@ -137,7 +137,7 @@ describe('Wave 16B Slice 1: Unified Work Items Toolbar & Mobile Snap Board (#797
     const emptyHtml = renderToStaticMarkup(wrap('vi', <ProjectWorkToolbar {...baseToolbarProps} search="" />));
     expect(emptyHtml).toContain('data-testid="project-work-toolbar"');
     expect(emptyHtml).toContain('data-testid="project-inline-search"');
-    expect(emptyHtml).toContain('maxlength="100"');
+    expect(emptyHtml).toMatch(/maxlength="100"/i);
     expect(emptyHtml).toContain('>/<');
     expect(emptyHtml).not.toContain('data-testid="project-inline-search-clear"');
     expect(emptyHtml).toContain('data-testid="view-toggle-board"');

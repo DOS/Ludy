@@ -1443,11 +1443,11 @@ export function ProjectDetailView({
 
   const clearAllProjectFilters = () => {
     if (view === 'timeline') {
-    setTimelinePositionId('');
-    setTimelineIncludeCancelled(false);
-    setSelectedSavedViewId(null);
-    setSavedViewClearKey((n) => n + 1);
-    return;
+      setTimelinePositionId('');
+      setTimelineIncludeCancelled(false);
+      setSelectedSavedViewId(null);
+      setSavedViewClearKey((n) => n + 1);
+      return;
     }
     setBar(EMPTY_TASK_FILTER);
     setSort(null);
@@ -2208,9 +2208,10 @@ export function ProjectDetailView({
             )}
           </div>
         </div>
+      </header>
 
-        {isWorkItemsView && (
-          <ProjectWorkToolbar
+      {isWorkItemsView && (
+        <ProjectWorkToolbar
             view={view as ProjectWorkViewMode}
             onViewChange={(next) => handleViewChange(next)}
             search={bar.search}
@@ -2569,8 +2570,7 @@ export function ProjectDetailView({
             }
             displaySlot={<ProjectDisplayPopover prefs={displayPrefs} actions={displayPrefsActions} />}
           />
-        )}
-      </header>
+      )}
 
       {isWorkItemsView && (
         <ProjectActiveFilterChips
@@ -2689,6 +2689,8 @@ export function ProjectDetailView({
           onApply={applySavedView}
           clearKey={savedViewClearKey}
           archived={project.status === 'archived'}
+          activeId={activeSavedViewId}
+          onActiveIdChange={setSelectedSavedViewId}
         />
       )}
 
