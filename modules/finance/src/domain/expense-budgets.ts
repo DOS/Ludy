@@ -102,8 +102,8 @@ export function classifyExpenseAccount(
   accountCode: string,
   regime: ExpenseBudgetRegime,
   options?: {
-    orgRules?: readonly OrgAccountCategoryRule[];
-    templateCategory?: ExpenseBudgetCategory | null;
+    orgRules?: readonly OrgAccountCategoryRule[] | undefined;
+    templateCategory?: ExpenseBudgetCategory | null | undefined;
   },
 ): ExpenseBudgetCategory {
   if (options?.orgRules && options.orgRules.length > 0) {
@@ -198,7 +198,7 @@ export interface BuildExpenseBudgetsInput {
   booksStart: string | null;
   monthlyAmounts: readonly MonthAmounts[];
   manualBudgets: ReadonlyMap<ExpenseBudgetCategory, string>;
-  orgRules?: readonly OrgAccountCategoryRule[];
+  orgRules?: readonly OrgAccountCategoryRule[] | undefined;
 }
 
 export interface BuildExpenseBudgetsOutput {
