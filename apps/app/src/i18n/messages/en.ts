@@ -7820,7 +7820,6 @@ export const en = {
   marketplaceBalance: {
     title: 'Marketplaces',
     subtitle: 'Marketplace sales, cleared payouts, and pending fees from ledger.',
-    subtitleInfo: 'Where each marketplace platform stands in the books: sales posted, what payouts have cleared, what the platform still owes and the fees awaiting an invoice. Read from the ledger only, nothing to press.',
     platform: 'Platform',
     salesPosted: 'Sales posted (131)',
     paidOut: 'Cleared by payouts',
@@ -8333,7 +8332,7 @@ export const en = {
     // Items running low and the reorder message (#2514).
     low: {
       title: 'Running low',
-      subtitle: 'Items below {days, plural, one {# day} other {# days}} lead time.',
+      subtitle: 'Items short of delivery time ({days, plural, one {# day} other {# days}}).',
       subtitleInfo: 'Items whose stock will not last the supplier\'s delivery time ({days, plural, one {# day} other {# days}}) at the pace of the last 8 weeks. The suggested quantity covers two delivery times of sales, and you can change it. The reorder message is only a draft: you read it, edit it and send it yourself.',
       capped: 'Showing the {count, number} items that run out first; deal with some for the others to show.',
       leadDaysFailed: "The supplier delivery time could not be read from the settings, so this list assumes {days, plural, one {# day} other {# days}}. Reload the page to try again.",
@@ -17374,7 +17373,7 @@ export const en = {
   },
   yearArchive: {
     title: 'Fiscal year archive',
-    intro: 'Archive a fully locked year for 10-year statutory retention.',
+    intro: 'Package a fully locked year for 10-year statutory retention.',
     year: 'Year',
     build: 'Archive {year}',
     stepUp: 'archive {year}',
