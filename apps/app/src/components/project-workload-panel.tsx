@@ -1063,31 +1063,31 @@ export function ProjectWorkloadView({
       )}
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5" data-testid="workload-kpi-strip">
-        <Card className="p-3">
+        <Card padding="sm">
           <p className="text-xs text-muted-foreground">{t('workload.kpiOverloaded')}</p>
           <p className={cn('mt-1 text-xl font-semibold tabular-nums', summary.totals.overloadedMembersCount > 0 ? 'text-destructive' : 'text-foreground')}>
             {summary.totals.overloadedMembersCount}
           </p>
         </Card>
-        <Card className="p-3">
+        <Card padding="sm">
           <p className="text-xs text-muted-foreground">{t('workload.kpiOverdue')}</p>
           <p className={cn('mt-1 text-xl font-semibold tabular-nums', summary.totals.overdueTasks > 0 ? 'text-destructive' : 'text-foreground')}>
             {summary.totals.overdueTasks}
           </p>
         </Card>
-        <Card className="p-3">
+        <Card padding="sm">
           <p className="text-xs text-muted-foreground">{t('workload.kpiBlocked')}</p>
           <p className={cn('mt-1 text-xl font-semibold tabular-nums', summary.totals.blockedTasks > 0 ? 'text-warning' : 'text-foreground')}>
             {summary.totals.blockedTasks}
           </p>
         </Card>
-        <Card className="p-3">
+        <Card padding="sm">
           <p className="text-xs text-muted-foreground">{t('workload.kpiUnassigned')}</p>
           <p className="mt-1 text-xl font-semibold tabular-nums text-foreground">
             {summary.totals.unassignedTasks}
           </p>
         </Card>
-        <Card className="col-span-2 p-3 sm:col-span-1">
+        <Card padding="sm" className="col-span-2 sm:col-span-1">
           <p className="text-xs text-muted-foreground">{t('workload.kpiEstimatedLogged')}</p>
           <p className="mt-1 text-xl font-semibold tabular-nums text-foreground">
             {formatWorkloadHours(summary.totals.estimatedMinutesInWindow)}h / {formatWorkloadHours(summary.totals.loggedMinutesInWindow)}h
@@ -1096,7 +1096,7 @@ export function ProjectWorkloadView({
       </div>
 
       {unscheduledOpen && (
-        <Card className="space-y-3 p-4" data-testid="workload-unscheduled-drawer">
+        <Card padding="md" className="space-y-3" data-testid="workload-unscheduled-drawer">
           <div className="space-y-0.5">
             <h3 className="text-sm font-semibold text-foreground">{t('workload.unscheduledTitle')}</h3>
             <p className="text-xs text-muted-foreground">{t('workload.unscheduledHint')}</p>
@@ -1225,7 +1225,7 @@ export function ProjectWorkloadView({
                   ? t('workload.capacityCustomHint', { hours: capHours, tasks: String(member.capacity.maxActiveTasks) })
                   : t('workload.capacityDefaultHint', { hours: capHours, tasks: String(member.capacity.maxActiveTasks) });
               return (
-                <Card key={member.userId} className="space-y-3 p-4">
+                <Card key={member.userId} padding="md" className="space-y-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <h3 className="truncate font-semibold text-foreground">{name}</h3>
@@ -1293,7 +1293,7 @@ export function ProjectWorkloadView({
         </>
       )}
 
-      <Card className="space-y-3 p-4" data-testid="workload-unassigned-section">
+      <Card padding="md" className="space-y-3" data-testid="workload-unassigned-section">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-semibold text-foreground">
@@ -1324,7 +1324,7 @@ export function ProjectWorkloadView({
       </Card>
 
       {summary.aiAgents.length > 0 && (
-        <Card className="space-y-3 p-4" data-testid="workload-ai-agents-strip">
+        <Card padding="md" className="space-y-3" data-testid="workload-ai-agents-strip">
           <div>
             <h3 className="text-sm font-semibold text-foreground">{t('workload.aiAgentsTitle')}</h3>
             <p className="text-xs text-muted-foreground">{t('workload.aiAgentsHint')}</p>

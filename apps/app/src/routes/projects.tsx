@@ -55,6 +55,7 @@ import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { VisibilityIcon } from '@ludy/ui/components/visibility-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { ProjectBoardView, type BoardColumnStatus } from '../components/project-board.tsx';
@@ -1653,23 +1654,31 @@ export function ProjectDetailView({
         className="z-20 flex min-h-11.5 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border bg-background/95 px-3 py-1 backdrop-blur-sm md:sticky md:top-12 md:px-4"
       >
         <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
-          <Link
-            to="/o/$slug/projects"
-            params={{ slug }}
-            aria-label={t('backToList')}
-            title={t('backToList')}
-            className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
-          >
-            <ProjectIcon name="back" className="size-3.5" />
-          </Link>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Link
+                  to="/o/$slug/projects"
+                  params={{ slug }}
+                  aria-label={t('backToList')}
+                  className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
+                />
+              }
+            >
+              <ProjectIcon name="back" className="size-3.5" />
+            </TooltipTrigger>
+            <TooltipContent>{t('backToList')}</TooltipContent>
+          </Tooltip>
           <div className="flex min-w-0 items-center gap-1.5">
             <NavIcon name="projects" className="size-4 shrink-0 text-primary" />
-            <h1
-              className="max-w-44 truncate text-sm font-semibold text-foreground sm:max-w-56"
-              title={project.name}
-            >
-              {project.name}
-            </h1>
+            <Tooltip>
+              <TooltipTrigger
+                render={<h1 className="max-w-44 truncate text-sm font-semibold text-foreground sm:max-w-56" />}
+              >
+                {project.name}
+              </TooltipTrigger>
+              <TooltipContent>{project.name}</TooltipContent>
+            </Tooltip>
             {project.status !== 'active' && (
               <Badge variant={projectStatusVariant(project.status)} className="h-5 px-1.5 text-xs">
                 {t(`status.${project.status}`)}
@@ -1964,33 +1973,54 @@ export function ProjectDetailView({
                 aria-label={t('detail.viewSwitchLabel')}
                 className="flex h-auto items-center gap-0.5 p-0.5 group-data-horizontal/tabs:h-auto"
               >
-                <TabsTrigger
-                  value="board"
-                  data-testid="view-toggle-board"
-                  title={t('detail.viewBoard')}
-                  className="h-auto min-h-11 flex-none gap-1 px-2 text-xs md:min-h-7"
-                >
-                  <ProjectIcon name="board" className="size-3.5" />
-                  <span className="hidden xl:inline">{t('detail.viewBoard')}</span>
-                </TabsTrigger>
-                <TabsTrigger
-                  value="list"
-                  data-testid="view-toggle-list"
-                  title={t('detail.viewList')}
-                  className="h-auto min-h-11 flex-none gap-1 px-2 text-xs md:min-h-7"
-                >
-                  <ProjectIcon name="list" className="size-3.5" />
-                  <span className="hidden xl:inline">{t('detail.viewList')}</span>
-                </TabsTrigger>
-                <TabsTrigger
-                  value="timeline"
-                  data-testid="view-toggle-timeline"
-                  title={t('detail.viewTimeline')}
-                  className="h-auto min-h-11 flex-none gap-1 px-2 text-xs md:min-h-7"
-                >
-                  <ProjectIcon name="calendar" className="size-3.5" />
-                  <span className="hidden xl:inline">{t('detail.viewTimeline')}</span>
-                </TabsTrigger>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <TabsTrigger
+                        value="board"
+                        data-testid="view-toggle-board"
+                        aria-label={t('detail.viewBoard')}
+                        className="h-auto min-h-11 flex-none gap-1 px-2 text-xs md:min-h-7"
+                      />
+                    }
+                  >
+                    <ProjectIcon name="board" className="size-3.5" />
+                    <span className="hidden xl:inline">{t('detail.viewBoard')}</span>
+                  </TooltipTrigger>
+                  <TooltipContent>{t('detail.viewBoard')}</TooltipContent>
+                </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <TabsTrigger
+                        value="list"
+                        data-testid="view-toggle-list"
+                        aria-label={t('detail.viewList')}
+                        className="h-auto min-h-11 flex-none gap-1 px-2 text-xs md:min-h-7"
+                      />
+                    }
+                  >
+                    <ProjectIcon name="list" className="size-3.5" />
+                    <span className="hidden xl:inline">{t('detail.viewList')}</span>
+                  </TooltipTrigger>
+                  <TooltipContent>{t('detail.viewList')}</TooltipContent>
+                </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <TabsTrigger
+                        value="timeline"
+                        data-testid="view-toggle-timeline"
+                        aria-label={t('detail.viewTimeline')}
+                        className="h-auto min-h-11 flex-none gap-1 px-2 text-xs md:min-h-7"
+                      />
+                    }
+                  >
+                    <ProjectIcon name="calendar" className="size-3.5" />
+                    <span className="hidden xl:inline">{t('detail.viewTimeline')}</span>
+                  </TooltipTrigger>
+                  <TooltipContent>{t('detail.viewTimeline')}</TooltipContent>
+                </Tooltip>
               </TabsList>
             </Tabs>
           )}

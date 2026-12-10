@@ -256,7 +256,7 @@ function DomainCard({ domain, onChecked }: { domain: EmailSenderDomain; onChecke
     }),
   );
   return (
-    <Card className="space-y-3 p-4" data-testid="email-domain">
+    <Card padding="md" className="space-y-3" data-testid="email-domain">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-base font-medium text-foreground">{domain.domain}</h2>
@@ -756,7 +756,7 @@ function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topi
   return (
     <div className="space-y-6">
       {canManage && (
-        <Card className="p-4">
+        <Card padding="md">
           <form
             className="space-y-3"
             onSubmit={(e) => {
@@ -798,7 +798,7 @@ function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topi
       ) : (
         <div className="grid gap-3 sm:grid-cols-2">
           {topics.map((tp) => (
-            <Card key={tp.id} className="space-y-1 p-4" data-testid="email-topic-card">
+            <Card key={tp.id} padding="md" className="space-y-1" data-testid="email-topic-card">
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="font-medium text-foreground">{tp.name}</h3>
                 {tp.isDefault && <Badge variant="secondary">{t('topicDefault')}</Badge>}
@@ -811,7 +811,7 @@ function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topi
       )}
 
       {canManage && activeTopics.length > 0 && (
-        <Card className="p-4">
+        <Card padding="md">
           <form
             className="space-y-3"
             onSubmit={(e) => {
@@ -874,7 +874,7 @@ function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topi
           {forms.map((form) => {
             const path = `/-/f/${form.slug}`;
             return (
-              <Card key={form.id} className="space-y-2 p-4" data-testid="email-signup-form-card">
+              <Card key={form.id} padding="md" className="space-y-2" data-testid="email-signup-form-card">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="font-medium text-foreground">{form.title}</h3>
@@ -1048,7 +1048,7 @@ export function CsvImportTab({
   };
 
   return (
-    <Card className="space-y-4 p-4">
+    <Card padding="md" className="space-y-4">
       <div>
         <h2 className="text-sm font-medium text-foreground">{t('title')}</h2>
         <p className="text-sm text-muted-foreground">{t('hint')}</p>
@@ -1299,7 +1299,7 @@ export function EmailPage() {
             </p>
           ) : (
             <div className="space-y-6">
-              <Card className="p-4">
+              <Card padding="md">
                 <AddDomain />
               </Card>
               {domains.isError ? (

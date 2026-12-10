@@ -47,6 +47,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/pop
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { RepeatIcon } from '@ludy/ui/components/repeat-icon';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import { DateInput } from '../components/date-input.tsx';
 import { meetingsInstalled } from '../components/linked-meetings.tsx';
@@ -131,12 +132,17 @@ function PriorityBadge({ priority }: { priority: TodoPriority }) {
   if (priority === 4) return null;
   const label = t(`priorities.p${priority}`);
   return (
-    <Badge variant={PRIORITY_BADGE_VARIANT[priority]} title={label} aria-label={label} data-testid="todo-priority-badge">
-      <svg viewBox="0 0 12 12" className="size-3 shrink-0" fill="none" stroke="currentColor" strokeWidth={1.5} aria-hidden="true">
-        <path d="M2.5 1.5v9M2.5 2h6.5l-1.5 2.5L9 7H2.5" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-      {t('priorityShort', { level: String(priority) })}
-    </Badge>
+    <Tooltip>
+      <TooltipTrigger
+        render={<Badge variant={PRIORITY_BADGE_VARIANT[priority]} aria-label={label} data-testid="todo-priority-badge" />}
+      >
+        <svg viewBox="0 0 12 12" className="size-3 shrink-0" fill="none" stroke="currentColor" strokeWidth={1.5} aria-hidden="true">
+          <path d="M2.5 1.5v9M2.5 2h6.5l-1.5 2.5L9 7H2.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+        {t('priorityShort', { level: String(priority) })}
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -530,9 +536,10 @@ function TaskRow({ task, slug, chart, projectsActive }: { task: MyWorkTask; slug
         </Link>
       )}
       {task.tainted && (
-        <Badge variant="warning" title={tt('taintedHint')}>
-          {tt('tainted')}
-        </Badge>
+        <Tooltip>
+          <TooltipTrigger render={<Badge variant="warning" />}>{tt('tainted')}</TooltipTrigger>
+          <TooltipContent>{tt('taintedHint')}</TooltipContent>
+        </Tooltip>
       )}
       <span className="text-xs text-subtle-foreground">{positionTitle(chart, task.positionId, rootAssignee, tt('unknownPosition'))}</span>
       {task.steps && task.steps.total > 0 && (
@@ -584,9 +591,10 @@ function TaskTableRow({ task, slug, chart, projectsActive }: { task: MyWorkTask;
             </Link>
           )}
           {task.tainted && (
-            <Badge variant="warning" title={tt('taintedHint')}>
-              {tt('tainted')}
-            </Badge>
+            <Tooltip>
+              <TooltipTrigger render={<Badge variant="warning" />}>{tt('tainted')}</TooltipTrigger>
+              <TooltipContent>{tt('taintedHint')}</TooltipContent>
+            </Tooltip>
           )}
           <span className="text-xs text-subtle-foreground">{positionTitle(chart, task.positionId, rootAssignee, tt('unknownPosition'))}</span>
           {task.steps && task.steps.total > 0 && (
@@ -1710,9 +1718,12 @@ export function MyWorkPage() {
         )}
         <TodoSourceBadge sourceNote={todo.sourceNote} slug={slug} />
         {todo.tainted && (
-          <Badge variant="proposal" title={t('taintedTodoHint')} data-testid="todo-tainted-badge">
-            {t('proposalMark')}
-          </Badge>
+          <Tooltip>
+            <TooltipTrigger render={<Badge variant="proposal" data-testid="todo-tainted-badge" />}>
+              {t('proposalMark')}
+            </TooltipTrigger>
+            <TooltipContent>{t('taintedTodoHint')}</TooltipContent>
+          </Tooltip>
         )}
         <TodoRecurrenceBadge recurrence={todo.recurrence} />
         <DueChip todo={todo} />
@@ -1974,9 +1985,12 @@ export function MyWorkPage() {
             )}
             <TodoSourceBadge sourceNote={todo.sourceNote} slug={slug} />
             {todo.tainted && (
-              <Badge variant="proposal" title={t('taintedTodoHint')} data-testid="todo-tainted-badge">
-                {t('proposalMark')}
-              </Badge>
+              <Tooltip>
+                <TooltipTrigger render={<Badge variant="proposal" data-testid="todo-tainted-badge" />}>
+                  {t('proposalMark')}
+                </TooltipTrigger>
+                <TooltipContent>{t('taintedTodoHint')}</TooltipContent>
+              </Tooltip>
             )}
             <TodoRecurrenceBadge recurrence={todo.recurrence} />
             {needsWork && todo.status === 'open' && writer && (

@@ -350,7 +350,7 @@ export function BulkBar({
         onConfirm={confirmAsk}
       />
       {posts.length > 0 && (
-        <Card className="block space-y-2 p-3">
+        <Card padding="sm" className="block space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm text-foreground">{t('selected', { count: posts.length })}</span>
             {shown.map((a) => (
@@ -547,7 +547,7 @@ export function BulkBar({
       {run.error && <ErrorText>{errorMessage(run.error)}</ErrorText>}
       {previewing.error && <ErrorText>{errorMessage(previewing.error)}</ErrorText>}
       {result?.action === 'move' && (
-        <Card className="block space-y-2 p-3 text-sm">
+        <Card padding="sm" className="block space-y-2 text-sm">
           <p className="text-foreground">
             {t('move.result', {
               ...moveSummary(result.results),
@@ -575,7 +575,7 @@ export function BulkBar({
       )}
       {result?.action === 'duplicate' && <DuplicateOutcome duplicate={result.duplicate} results={result.results} postName={postName} channelName={channelName} />}
       {result?.action === 'addChannel' && (
-        <Card className="block space-y-1 p-3 text-sm">
+        <Card padding="sm" className="block space-y-1 text-sm">
           <p className="text-foreground">
             {t('addChannel.result', {
               channel: channelOptions.find((c) => c.id === result.connectionId)?.name ?? channelName(result.connectionId),
@@ -605,7 +605,7 @@ export function BulkBar({
         </Card>
       )}
       {result?.action === 'submit' && (
-        <Card className="block space-y-1 p-3 text-sm">
+        <Card padding="sm" className="block space-y-1 text-sm">
           <p className="text-foreground">
             {t('submit.result', {
               done: result.result.done.length,
@@ -640,7 +640,7 @@ export function BulkBar({
         </Card>
       )}
       {(result?.action === 'labels' || result?.action === 'assign' || result?.action === 'replace' || result?.action === 'archive' || result?.action === 'restore') && (
-        <Card className="block space-y-1 p-3 text-sm">
+        <Card padding="sm" className="block space-y-1 text-sm">
           <p className="text-foreground">{t('edit.result', { action: t(`action.${result.action}`), done: result.result.done.length, skipped: result.result.skipped.length, refused: result.result.refused.length })}</p>
           {result.result.skipped.map((s) => (
             <p key={s.postId} className="text-xs text-muted-foreground">
@@ -655,7 +655,7 @@ export function BulkBar({
         </Card>
       )}
       {result && (result.action === 'approve' || result.action === 'queue' || result.action === 'retry' || result.action === 'cancel') && (
-        <Card className="block space-y-1 p-3 text-sm">
+        <Card padding="sm" className="block space-y-1 text-sm">
           <p className="text-foreground">{t('result', { action: t(`action.${result.action}`), done: result.result.done.length, skipped: result.result.skipped.length, refused: result.result.refused.length })}</p>
           {result.result.refused.map((r) => (
             <p key={r.postId} className="text-xs text-muted-foreground">
@@ -684,7 +684,7 @@ export function DuplicateOutcome({
   const t = useTranslations('social.bulk');
   const f = useFormat();
   return (
-    <Card className="block space-y-2 p-3 text-sm">
+    <Card padding="sm" className="block space-y-2 text-sm">
       <p className="text-foreground">
         {t('duplicate.result', {
           ...duplicateSummary(results),

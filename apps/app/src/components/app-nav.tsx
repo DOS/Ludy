@@ -15,6 +15,7 @@ import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Sheet, SheetClose, SheetContent } from '@ludy/ui/components/sheet';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import { LocaleSwitcher } from '../i18n/provider.tsx';
 import { APP_ICON, menuIcon } from '../lib/menu-icons.ts';
@@ -961,18 +962,24 @@ export function ShellNav({
                   />
                 ) : (
                   onOpenQuickCapture && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="icon"
-                      onClick={onOpenQuickCapture}
-                      aria-label={tmw('quickCaptureTrigger')}
-                      title={tmw('quickCaptureTrigger')}
-                      data-testid="drawer-quick-capture-btn"
-                      className="min-h-11 min-w-11 shrink-0 md:size-8 md:min-h-0 md:min-w-0"
-                    >
-                      <ProjectIcon name="plus" className="size-4" />
-                    </Button>
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="icon"
+                            onClick={onOpenQuickCapture}
+                            aria-label={tmw('quickCaptureTrigger')}
+                            data-testid="drawer-quick-capture-btn"
+                            className="min-h-11 min-w-11 shrink-0 md:size-8 md:min-h-0 md:min-w-0"
+                          />
+                        }
+                      >
+                        <ProjectIcon name="plus" className="size-4" />
+                      </TooltipTrigger>
+                      <TooltipContent>{tmw('quickCaptureTrigger')}</TooltipContent>
+                    </Tooltip>
                   )
                 )}
               </div>

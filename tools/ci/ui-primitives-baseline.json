@@ -1,35 +1,23 @@
 {
   "_comment": "Ratchet baseline for tools/ci/ui-primitives-ratchet.mjs (#7771). Shrink via --update-baseline as screens migrate to @ludy/ui primitives; never increase.",
   "totals": {
-    "micro-font": 338,
-    "native-title": 231,
-    "raw-checkbox": 61,
-    "raw-details": 35,
-    "raw-dialog": 2,
-    "raw-select": 4,
-    "raw-table": 46,
+    "micro-font": 23,
+    "native-title": 178,
+    "raw-checkbox": 7,
+    "raw-details": 10,
+    "raw-select": 1,
+    "raw-table": 12,
     "raw-textarea": 1
   },
   "files": {
-    "apps/app/src/components/ads-bank-lines.tsx": {
-      "raw-details": 1
-    },
     "apps/app/src/components/ads-campaign-builder.tsx": {
-      "native-title": 3,
-      "raw-details": 1
+      "native-title": 3
     },
     "apps/app/src/components/ads-manage.tsx": {
       "native-title": 2
     },
-    "apps/app/src/components/ads-plan-preview.tsx": {
-      "raw-details": 1
-    },
-    "apps/app/src/components/ads-platform-invoices.tsx": {
-      "raw-details": 1
-    },
     "apps/app/src/components/ads-write.tsx": {
-      "native-title": 2,
-      "raw-details": 1
+      "native-title": 2
     },
     "apps/app/src/components/advance-settle-panel.tsx": {
       "raw-checkbox": 1
@@ -42,8 +30,7 @@
     },
     "apps/app/src/components/app-nav.tsx": {
       "micro-font": 11,
-      "native-title": 8,
-      "raw-dialog": 1
+      "native-title": 7
     },
     "apps/app/src/components/away-auto-reply-card.tsx": {
       "raw-textarea": 1
@@ -51,16 +38,11 @@
     "apps/app/src/components/booking-feed.tsx": {
       "native-title": 2
     },
-    "apps/app/src/components/booking-zns-setting.tsx": {
-      "raw-select": 1
-    },
     "apps/app/src/components/cash-forecast-card.tsx": {
-      "native-title": 1,
-      "raw-table": 1
+      "native-title": 1
     },
     "apps/app/src/components/command-palette.tsx": {
-      "native-title": 1,
-      "raw-dialog": 1
+      "native-title": 1
     },
     "apps/app/src/components/company-link.tsx": {
       "native-title": 1
@@ -87,115 +69,22 @@
       "native-title": 1
     },
     "apps/app/src/components/email-campaigns-panel.tsx": {
-      "micro-font": 1,
       "native-title": 8
     },
     "apps/app/src/components/email-templates-panel.tsx": {
       "native-title": 2
     },
-    "apps/app/src/components/extension-devices.tsx": {
-      "raw-details": 1
-    },
     "apps/app/src/components/fx-revaluation-card.tsx": {
       "raw-table": 1
     },
     "apps/app/src/components/global-top-bar.tsx": {
-      "micro-font": 4,
-      "native-title": 8
+      "micro-font": 4
     },
     "apps/app/src/components/glossary-card.tsx": {
       "raw-details": 1
     },
     "apps/app/src/components/home-customize-panel.tsx": {
       "native-title": 1
-    },
-    "apps/app/src/components/hr-appraisal-panels.tsx": {
-      "raw-checkbox": 3
-    },
-    "apps/app/src/components/hr-approval-hub-panel.tsx": {
-      "raw-checkbox": 1
-    },
-    "apps/app/src/components/hr-bhxh-c12-panel.tsx": {
-      "raw-checkbox": 1
-    },
-    "apps/app/src/components/hr-certificates-panels.tsx": {
-      "raw-table": 2
-    },
-    "apps/app/src/components/hr-contract-renewal-drawer.tsx": {
-      "raw-checkbox": 1
-    },
-    "apps/app/src/components/hr-contractors-workspace.tsx": {
-      "raw-checkbox": 1
-    },
-    "apps/app/src/components/hr-department-cost-panel.tsx": {
-      "raw-checkbox": 1
-    },
-    "apps/app/src/components/hr-employee-bulk-modal.tsx": {
-      "raw-checkbox": 1,
-      "raw-table": 1
-    },
-    "apps/app/src/components/hr-employee-documents-panels.tsx": {
-      "raw-table": 3
-    },
-    "apps/app/src/components/hr-geofence-panel.tsx": {
-      "raw-checkbox": 2
-    },
-    "apps/app/src/components/hr-leave-carryover-panel.tsx": {
-      "raw-checkbox": 1
-    },
-    "apps/app/src/components/hr-leave-panel.tsx": {
-      "raw-checkbox": 1
-    },
-    "apps/app/src/components/hr-okr-panel.tsx": {
-      "raw-checkbox": 2
-    },
-    "apps/app/src/components/hr-onboarding-ot-card.tsx": {
-      "micro-font": 1,
-      "raw-checkbox": 6,
-      "raw-table": 2
-    },
-    "apps/app/src/components/hr-payroll-vietqr-panel.tsx": {
-      "raw-checkbox": 1
-    },
-    "apps/app/src/components/hr-probation-panel.tsx": {
-      "raw-table": 1
-    },
-    "apps/app/src/components/hr-recognition-discipline-panels.tsx": {
-      "raw-checkbox": 1
-    },
-    "apps/app/src/components/hr-record-minutes-panel.tsx": {
-      "native-title": 1
-    },
-    "apps/app/src/components/hr-recruiting-stage12c.tsx": {
-      "raw-checkbox": 1
-    },
-    "apps/app/src/components/hr-recruiting-stage14b.tsx": {
-      "raw-checkbox": 1
-    },
-    "apps/app/src/components/hr-recruiting-stage7f.tsx": {
-      "raw-checkbox": 1
-    },
-    "apps/app/src/components/hr-self-chat-link-card.tsx": {
-      "raw-checkbox": 1
-    },
-    "apps/app/src/components/hr-shifts-panel.tsx": {
-      "raw-checkbox": 1,
-      "raw-table": 1
-    },
-    "apps/app/src/components/hr-stage11c-cards.tsx": {
-      "raw-checkbox": 1
-    },
-    "apps/app/src/components/hr-stage6b-cards.tsx": {
-      "micro-font": 1
-    },
-    "apps/app/src/components/hr-stage6c-panels.tsx": {
-      "raw-table": 3
-    },
-    "apps/app/src/components/hr-stage8c-panels.tsx": {
-      "raw-checkbox": 2
-    },
-    "apps/app/src/components/hr-thirteenth-month-panel.tsx": {
-      "raw-checkbox": 1
     },
     "apps/app/src/components/inbox-action-strip.tsx": {
       "native-title": 1
@@ -231,9 +120,6 @@
     "apps/app/src/components/meeting-live.tsx": {
       "native-title": 1
     },
-    "apps/app/src/components/meeting-load.tsx": {
-      "raw-table": 1
-    },
     "apps/app/src/components/meeting-notes.tsx": {
       "native-title": 1
     },
@@ -249,20 +135,11 @@
     "apps/app/src/components/meeting-sales-insight.tsx": {
       "native-title": 1
     },
-    "apps/app/src/components/meeting-speaking-style.tsx": {
-      "raw-table": 1
-    },
-    "apps/app/src/components/meeting-talk-time.tsx": {
-      "raw-table": 1
-    },
     "apps/app/src/components/meeting-template-suggest.tsx": {
       "native-title": 1
     },
     "apps/app/src/components/meeting-trackers.tsx": {
       "raw-checkbox": 1
-    },
-    "apps/app/src/components/meeting-transcript.tsx": {
-      "native-title": 1
     },
     "apps/app/src/components/minutes-link.tsx": {
       "native-title": 1
@@ -279,26 +156,11 @@
     "apps/app/src/components/money-tiles.tsx": {
       "native-title": 3
     },
-    "apps/app/src/components/my-work-day-strip.tsx": {
-      "micro-font": 2
-    },
-    "apps/app/src/components/my-work-split-calendar-rail.tsx": {
-      "micro-font": 5
-    },
     "apps/app/src/components/note-notebooks.tsx": {
-      "micro-font": 8,
-      "raw-checkbox": 1,
-      "raw-select": 2
-    },
-    "apps/app/src/components/note-slash-menu.tsx": {
-      "micro-font": 4
+      "raw-select": 1
     },
     "apps/app/src/components/note-templates-history.tsx": {
-      "micro-font": 4,
       "native-title": 1
-    },
-    "apps/app/src/components/note-vy-panel.tsx": {
-      "micro-font": 2
     },
     "apps/app/src/components/notes-meetings-hub.tsx": {
       "micro-font": 4
@@ -310,66 +172,20 @@
     "apps/app/src/components/notification-detail.tsx": {
       "native-title": 2
     },
-    "apps/app/src/components/org-extension-devices.tsx": {
-      "raw-details": 1
-    },
-    "apps/app/src/components/org-mcp-grants.tsx": {
-      "raw-checkbox": 1,
-      "raw-details": 1
-    },
     "apps/app/src/components/party-balance-confirmation-dialog.tsx": {
       "raw-table": 2
-    },
-    "apps/app/src/components/phone-header.tsx": {
-      "native-title": 4
-    },
-    "apps/app/src/components/project-automation-studio.tsx": {
-      "micro-font": 2
-    },
-    "apps/app/src/components/project-board.tsx": {
-      "micro-font": 42,
-      "native-title": 18
     },
     "apps/app/src/components/project-columns-dialog.tsx": {
       "native-title": 1
     },
-    "apps/app/src/components/project-custom-fields-dialog.tsx": {
-      "micro-font": 19
-    },
-    "apps/app/src/components/project-cycles.tsx": {
-      "micro-font": 8,
-      "raw-table": 2
-    },
     "apps/app/src/components/project-delivery-analytics-panel.tsx": {
-      "micro-font": 7,
-      "raw-checkbox": 1,
-      "raw-table": 3
-    },
-    "apps/app/src/components/project-dependencies.tsx": {
-      "micro-font": 2
-    },
-    "apps/app/src/components/project-display-popover.tsx": {
-      "micro-font": 1
+      "raw-checkbox": 1
     },
     "apps/app/src/components/project-github-settings.tsx": {
-      "micro-font": 14,
       "native-title": 1
-    },
-    "apps/app/src/components/project-goals-panel.tsx": {
-      "micro-font": 2
-    },
-    "apps/app/src/components/project-issue-templates-dialog.tsx": {
-      "micro-font": 4
-    },
-    "apps/app/src/components/project-issue-triage-card.tsx": {
-      "micro-font": 2
     },
     "apps/app/src/components/project-labels-dialog.tsx": {
-      "micro-font": 1,
       "native-title": 1
-    },
-    "apps/app/src/components/project-milestones-panel.tsx": {
-      "micro-font": 1
     },
     "apps/app/src/components/project-roadmap-panel.tsx": {
       "native-title": 1
@@ -378,40 +194,18 @@
       "native-title": 3
     },
     "apps/app/src/components/project-sub-issues.tsx": {
-      "micro-font": 6,
       "native-title": 1
     },
-    "apps/app/src/components/project-task-attachments.tsx": {
-      "micro-font": 1
-    },
-    "apps/app/src/components/project-task-dialog.tsx": {
-      "micro-font": 6
-    },
     "apps/app/src/components/project-task-github-links.tsx": {
-      "micro-font": 22,
       "native-title": 5
-    },
-    "apps/app/src/components/project-task-vy-assist-panel.tsx": {
-      "micro-font": 1
-    },
-    "apps/app/src/components/project-template-dialog.tsx": {
-      "micro-font": 2
-    },
-    "apps/app/src/components/project-time-panel.tsx": {
-      "micro-font": 5
     },
     "apps/app/src/components/project-timeline.tsx": {
       "native-title": 2
     },
-    "apps/app/src/components/project-weekly-status.tsx": {
-      "micro-font": 1
-    },
     "apps/app/src/components/project-workload-panel.tsx": {
-      "micro-font": 6,
       "native-title": 4
     },
     "apps/app/src/components/projects/project-comms-workspace.tsx": {
-      "micro-font": 13,
       "native-title": 1
     },
     "apps/app/src/components/proposal-detail.tsx": {
@@ -426,91 +220,6 @@
       "native-title": 1
     },
     "apps/app/src/components/sessions.tsx": {
-      "raw-details": 1
-    },
-    "apps/app/src/components/sign/audit-dossier-dialog.tsx": {
-      "raw-table": 1
-    },
-    "apps/app/src/components/sign/ceremony-comments-drawer.tsx": {
-      "micro-font": 1
-    },
-    "apps/app/src/components/sign/ceremony-pricing-table-field.tsx": {
-      "micro-font": 1
-    },
-    "apps/app/src/components/sign/contract-vault-bar.tsx": {
-      "micro-font": 1
-    },
-    "apps/app/src/components/sign/envelope-approval-card.tsx": {
-      "micro-font": 1
-    },
-    "apps/app/src/components/sign/envelope-comments-card.tsx": {
-      "micro-font": 1
-    },
-    "apps/app/src/components/sign/envelope-kyc-card.tsx": {
-      "micro-font": 26
-    },
-    "apps/app/src/components/sign/envelope-lineage-card.tsx": {
-      "micro-font": 1
-    },
-    "apps/app/src/components/sign/envelope-obligations-card.tsx": {
-      "micro-font": 3
-    },
-    "apps/app/src/components/sign/field-options-editor.tsx": {
-      "micro-font": 2
-    },
-    "apps/app/src/components/sign/field-placer.tsx": {
-      "micro-font": 6
-    },
-    "apps/app/src/components/sign/pricing-table-config-editor.tsx": {
-      "micro-font": 6,
-      "raw-checkbox": 1
-    },
-    "apps/app/src/components/sign/sign-branding-card.tsx": {
-      "micro-font": 3
-    },
-    "apps/app/src/components/sign/sign-counter-qr-dialog.tsx": {
-      "micro-font": 2
-    },
-    "apps/app/src/components/sign/sign-envelope-cadence-card.tsx": {
-      "micro-font": 3
-    },
-    "apps/app/src/components/sign/sign-extend-expiry-dialog.tsx": {
-      "micro-font": 2
-    },
-    "apps/app/src/components/sign/sign-packet-manager.tsx": {
-      "micro-font": 4
-    },
-    "apps/app/src/components/sign/sign-packet-tabs.tsx": {
-      "micro-font": 1
-    },
-    "apps/app/src/components/sign/sign-quote-table-editor.tsx": {
-      "micro-font": 1
-    },
-    "apps/app/src/components/sign/sign-starter-gallery.tsx": {
-      "micro-font": 1
-    },
-    "apps/app/src/components/sign/sign-template-packet-manager.tsx": {
-      "micro-font": 2
-    },
-    "apps/app/src/components/sign/sign-webhooks-card.tsx": {
-      "raw-table": 1
-    },
-    "apps/app/src/components/sign/sign-zalo-handoff-panel.tsx": {
-      "micro-font": 3
-    },
-    "apps/app/src/components/sign/signer-panel.tsx": {
-      "micro-font": 7
-    },
-    "apps/app/src/components/sign/version-diff-dialog.tsx": {
-      "micro-font": 2
-    },
-    "apps/app/src/components/sign/vy-clause-panel.tsx": {
-      "micro-font": 1
-    },
-    "apps/app/src/components/sign/vy-invite-composer.tsx": {
-      "micro-font": 1
-    },
-    "apps/app/src/components/social-advanced-options.tsx": {
       "raw-details": 1
     },
     "apps/app/src/components/social-ai-photos.tsx": {
@@ -538,21 +247,16 @@
       "native-title": 3
     },
     "apps/app/src/components/social-calendar.tsx": {
-      "micro-font": 2,
       "native-title": 6
     },
     "apps/app/src/components/social-comment-pins.tsx": {
       "native-title": 1
     },
-    "apps/app/src/components/social-connect-dialog.tsx": {
-      "raw-details": 1
-    },
     "apps/app/src/components/social-engagement-rate.tsx": {
       "native-title": 1
     },
     "apps/app/src/components/social-growth.tsx": {
-      "native-title": 2,
-      "raw-table": 1
+      "native-title": 2
     },
     "apps/app/src/components/social-insights.tsx": {
       "native-title": 1
@@ -565,9 +269,6 @@
     },
     "apps/app/src/components/social-media.tsx": {
       "native-title": 3
-    },
-    "apps/app/src/components/social-metrics.tsx": {
-      "raw-table": 1
     },
     "apps/app/src/components/social-preview.tsx": {
       "native-title": 1
@@ -587,29 +288,14 @@
     "apps/app/src/components/social-suggest.tsx": {
       "native-title": 1
     },
-    "apps/app/src/components/social-team-report.tsx": {
-      "raw-table": 1
-    },
     "apps/app/src/components/social-text-style.tsx": {
       "native-title": 2
     },
-    "apps/app/src/components/social-text-variations.tsx": {
-      "native-title": 4
-    },
     "apps/app/src/components/social-thread-split.tsx": {
-      "micro-font": 1,
-      "native-title": 1,
-      "raw-details": 1
-    },
-    "apps/app/src/components/staged-marketplace-columns.tsx": {
-      "raw-table": 1
+      "native-title": 1
     },
     "apps/app/src/components/stock-counts.tsx": {
       "native-title": 1
-    },
-    "apps/app/src/components/task-checklist.tsx": {
-      "micro-font": 1,
-      "native-title": 4
     },
     "apps/app/src/components/todo-detail-modal.tsx": {
       "native-title": 2
@@ -623,32 +309,17 @@
     "apps/app/src/components/view-tabs.tsx": {
       "native-title": 3
     },
-    "apps/app/src/routes/accounting-overview.tsx": {
-      "raw-table": 1
-    },
     "apps/app/src/routes/ads.tsx": {
-      "native-title": 2,
-      "raw-details": 1
-    },
-    "apps/app/src/routes/bank-account-rules.tsx": {
-      "raw-details": 1
-    },
-    "apps/app/src/routes/bank-party-rules.tsx": {
-      "raw-details": 1
+      "native-title": 2
     },
     "apps/app/src/routes/books-regime.tsx": {
       "raw-details": 1
     },
     "apps/app/src/routes/calendar-connections.tsx": {
-      "micro-font": 1,
-      "native-title": 1,
-      "raw-details": 1
+      "native-title": 1
     },
     "apps/app/src/routes/careers-public.tsx": {
       "raw-checkbox": 1
-    },
-    "apps/app/src/routes/cit-estimate-card.tsx": {
-      "raw-details": 1
     },
     "apps/app/src/routes/documents.tsx": {
       "native-title": 1
@@ -656,32 +327,8 @@
     "apps/app/src/routes/email.tsx": {
       "native-title": 1
     },
-    "apps/app/src/routes/expense-variance-card.tsx": {
-      "raw-details": 1,
-      "raw-table": 1
-    },
     "apps/app/src/routes/fixed-assets.tsx": {
       "native-title": 2
-    },
-    "apps/app/src/routes/guide.tsx": {
-      "raw-details": 1
-    },
-    "apps/app/src/routes/hr-attendance.tsx": {
-      "raw-checkbox": 2
-    },
-    "apps/app/src/routes/hr-employees.tsx": {
-      "raw-checkbox": 6
-    },
-    "apps/app/src/routes/hr-my.tsx": {
-      "raw-table": 1
-    },
-    "apps/app/src/routes/hr-payroll.tsx": {
-      "raw-checkbox": 3,
-      "raw-details": 1,
-      "raw-table": 1
-    },
-    "apps/app/src/routes/hr-recruiting.tsx": {
-      "raw-checkbox": 4
     },
     "apps/app/src/routes/legal-entities.tsx": {
       "native-title": 1
@@ -689,23 +336,14 @@
     "apps/app/src/routes/marketplace-vat-rate.tsx": {
       "raw-details": 1
     },
-    "apps/app/src/routes/meeting-minutes.tsx": {
-      "raw-table": 1
-    },
     "apps/app/src/routes/meeting-record.tsx": {
       "native-title": 1
-    },
-    "apps/app/src/routes/my-work.tsx": {
-      "native-title": 5
     },
     "apps/app/src/routes/notes.tsx": {
       "native-title": 1
     },
     "apps/app/src/routes/notifications.tsx": {
       "native-title": 2
-    },
-    "apps/app/src/routes/oauth-consent.tsx": {
-      "raw-checkbox": 1
     },
     "apps/app/src/routes/overview.tsx": {
       "native-title": 1
@@ -719,10 +357,6 @@
     "apps/app/src/routes/portal.$token.tsx": {
       "micro-font": 2
     },
-    "apps/app/src/routes/projects.tsx": {
-      "micro-font": 14,
-      "native-title": 5
-    },
     "apps/app/src/routes/quarter-summary-card.tsx": {
       "raw-table": 1
     },
@@ -731,29 +365,6 @@
     },
     "apps/app/src/routes/sales-invoices.tsx": {
       "native-title": 1
-    },
-    "apps/app/src/routes/settings/frame.tsx": {
-      "raw-details": 1
-    },
-    "apps/app/src/routes/sign-ceremony.tsx": {
-      "micro-font": 2
-    },
-    "apps/app/src/routes/sign-direct.tsx": {
-      "micro-font": 1,
-      "raw-checkbox": 1,
-      "raw-select": 1
-    },
-    "apps/app/src/routes/sign-envelope-detail.tsx": {
-      "micro-font": 12,
-      "raw-details": 1
-    },
-    "apps/app/src/routes/sign-envelopes.tsx": {
-      "micro-font": 3,
-      "native-title": 2
-    },
-    "apps/app/src/routes/sign-settings.tsx": {
-      "raw-checkbox": 2,
-      "raw-details": 1
     },
     "apps/app/src/routes/social-channels.tsx": {
       "native-title": 3
@@ -767,14 +378,8 @@
     "apps/app/src/routes/social-labels.tsx": {
       "native-title": 1
     },
-    "apps/app/src/routes/social-notifications.tsx": {
-      "raw-details": 2
-    },
     "apps/app/src/routes/social-post.tsx": {
       "native-title": 7
-    },
-    "apps/app/src/routes/social-report.tsx": {
-      "raw-table": 1
     },
     "apps/app/src/routes/social-snippets.tsx": {
       "native-title": 1
@@ -793,8 +398,7 @@
       "raw-details": 1
     },
     "apps/app/src/routes/vat.tsx": {
-      "native-title": 1,
-      "raw-details": 1
+      "native-title": 1
     },
     "apps/app/src/routes/voucher-print.tsx": {
       "raw-table": 1

@@ -8,6 +8,7 @@ import { useTranslations } from 'use-intl';
 import type { AiMeter } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import { isSettingsPath } from '../lib/apps.ts';
 import type { QuickCreateItem } from '../lib/quick-create.ts';
@@ -110,78 +111,102 @@ export function GlobalTopBar({
     >
       {/* Left slot: persistent Logo -> /overview + optional `[` secondary menu toggle */}
       <div className="flex shrink-0 items-center gap-1.5">
-        <Link
-          to="/o/$slug/overview"
-          params={{ slug }}
-          title={t('overview')}
-          data-testid="topbar-home-link"
-          className="inline-flex h-8 items-center rounded-lg px-2 hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-        >
-          <Logo />
-          <span className="sr-only">, {t('overview')}</span>
-        </Link>
-        {hasSecondary && onToggleSecondary && (
-          <Button
-            ref={toggleRef}
-            type="button"
-            variant="ghost"
-            size="icon"
-            onClick={onToggleSecondary}
-            aria-label={secondaryCollapsed ? t('expandSidebar') : t('collapseSidebar')}
-            title={secondaryCollapsed ? t('expandSidebar') : t('collapseSidebar')}
-            aria-expanded={!secondaryCollapsed}
-            data-testid="sidebar-toggle-btn"
-            className="text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Link
+                to="/o/$slug/overview"
+                params={{ slug }}
+                data-testid="topbar-home-link"
+                className="inline-flex h-8 items-center rounded-lg px-2 hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+              />
+            }
           >
-            <NavIcon name={secondaryCollapsed ? 'sidebarExpand' : 'sidebarCollapse'} className="size-4" />
-          </Button>
+            <Logo />
+            <span className="sr-only">, {t('overview')}</span>
+          </TooltipTrigger>
+          <TooltipContent>{t('overview')}</TooltipContent>
+        </Tooltip>
+        {hasSecondary && onToggleSecondary && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  ref={toggleRef}
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={onToggleSecondary}
+                  aria-label={secondaryCollapsed ? t('expandSidebar') : t('collapseSidebar')}
+                  aria-expanded={!secondaryCollapsed}
+                  data-testid="sidebar-toggle-btn"
+                  className="text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
+                />
+              }
+            >
+              <NavIcon name={secondaryCollapsed ? 'sidebarExpand' : 'sidebarCollapse'} className="size-4" />
+            </TooltipTrigger>
+            <TooltipContent>{secondaryCollapsed ? t('expandSidebar') : t('collapseSidebar')}</TooltipContent>
+          </Tooltip>
         )}
       </div>
 
       {/* Center slot: global Cmd+K / Ctrl K search trigger */}
       <div className="flex min-w-0 flex-1 justify-center px-2">
-        <button
-          type="button"
-          onClick={onOpenPalette}
-          title={`${tp('open')} (${paletteKeys})`}
-          data-testid="topbar-search-btn"
-          className="flex h-8 w-full max-w-md items-center justify-between gap-2 rounded-lg border border-field-border bg-background px-3 text-left text-sm text-subtle-foreground hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-        >
-          <span className="flex min-w-0 items-center gap-2">
-            <NavIcon name="search" className="size-4 shrink-0" />
-            <span className="truncate">{tp('open')}</span>
-            <span className="sr-only"> ({paletteKeys})</span>
-          </span>
-          <kbd aria-hidden="true" className="shrink-0 rounded-sm border bg-muted/50 px-1.5 py-0.5 font-mono text-[11px] leading-none whitespace-nowrap text-muted-foreground">
-            {paletteKeys}
-          </kbd>
-        </button>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                onClick={onOpenPalette}
+                data-testid="topbar-search-btn"
+                className="flex h-8 w-full max-w-md items-center justify-between gap-2 rounded-lg border border-field-border bg-background px-3 text-left text-sm text-subtle-foreground hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+              />
+            }
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <NavIcon name="search" className="size-4 shrink-0" />
+              <span className="truncate">{tp('open')}</span>
+              <span className="sr-only"> ({paletteKeys})</span>
+            </span>
+            <kbd aria-hidden="true" className="shrink-0 rounded-sm border bg-muted/50 px-1.5 py-0.5 font-mono text-[11px] leading-none whitespace-nowrap text-muted-foreground">
+              {paletteKeys}
+            </kbd>
+          </TooltipTrigger>
+          <TooltipContent>{`${tp('open')} (${paletteKeys})`}</TooltipContent>
+        </Tooltip>
       </div>
 
       {/* Right fixed utility cluster: Vy -> + -> Bell -> Settings -> AI budget pill -> AccountPopover */}
       <div className="flex shrink-0 items-center gap-1" data-testid="topbar-utility-cluster">
-        <Button
-          type="button"
-          variant="ghost"
-          size="default"
-          onClick={onOpenVy}
-          aria-expanded={vyOpen}
-          title={t('vyDrawer.trigger', { name: gmName })}
-          data-testid="topbar-vy-btn"
-          data-vy-allowed={canUseVy ? 'true' : 'false'}
-          data-ai-state={aiState}
-          className="h-8 gap-1.5 px-2.5 text-xs font-medium text-foreground hover:bg-sidebar-accent"
-        >
-          <NavIcon
-            name="appAi"
-            className={cn(
-              'size-4',
-              canUseVy && aiMeter?.aiOn && aiMeter.state !== 'stop' ? 'text-proposal' : 'text-muted-foreground',
-            )}
-          />
-          <span aria-hidden="true">{gmName}</span>
-          <span className="sr-only">{t('vyDrawer.trigger', { name: gmName })}</span>
-        </Button>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="default"
+                onClick={onOpenVy}
+                aria-expanded={vyOpen}
+                data-testid="topbar-vy-btn"
+                data-vy-allowed={canUseVy ? 'true' : 'false'}
+                data-ai-state={aiState}
+                className="h-8 gap-1.5 px-2.5 text-xs font-medium text-foreground hover:bg-sidebar-accent"
+              />
+            }
+          >
+            <NavIcon
+              name="appAi"
+              className={cn(
+                'size-4',
+                canUseVy && aiMeter?.aiOn && aiMeter.state !== 'stop' ? 'text-proposal' : 'text-muted-foreground',
+              )}
+            />
+            <span aria-hidden="true">{gmName}</span>
+            <span className="sr-only">{t('vyDrawer.trigger', { name: gmName })}</span>
+          </TooltipTrigger>
+          <TooltipContent>{t('vyDrawer.trigger', { name: gmName })}</TooltipContent>
+        </Tooltip>
 
         <QuickCreateMenu
           slug={slug}
@@ -191,76 +216,100 @@ export function GlobalTopBar({
           testId="shell-quick-capture-btn"
         />
 
-        <Link
-          to="/o/$slug/notifications"
-          params={{ slug }}
-          activeOptions={{ exact: true }}
-          title={unreadNotices ? `${t('bell')} (${unreadNotices})` : t('bell')}
-          aria-current={notificationsSelected ? 'page' : undefined}
-          data-testid="topbar-notifications-link"
-          className={iconLinkClass(notificationsSelected)}
-        >
-          <span className="sr-only">{unreadNotices ? `${t('bell')} (${unreadNotices})` : t('bell')}</span>
-          <NavIcon name="alerts" className="size-4" />
-          {unreadNotices && (
-            <span
-              aria-hidden="true"
-              data-testid="topbar-notifications-badge"
-              className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 font-mono text-[10px] leading-none font-medium text-primary-foreground tabular-nums"
-            >
-              {unreadNotices}
-            </span>
-          )}
-        </Link>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Link
+                to="/o/$slug/notifications"
+                params={{ slug }}
+                activeOptions={{ exact: true }}
+                aria-current={notificationsSelected ? 'page' : undefined}
+                data-testid="topbar-notifications-link"
+                className={iconLinkClass(notificationsSelected)}
+              />
+            }
+          >
+            <span className="sr-only">{unreadNotices ? `${t('bell')} (${unreadNotices})` : t('bell')}</span>
+            <NavIcon name="alerts" className="size-4" />
+            {unreadNotices && (
+              <span
+                aria-hidden="true"
+                data-testid="topbar-notifications-badge"
+                className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 font-mono text-[10px] leading-none font-medium text-primary-foreground tabular-nums"
+              >
+                {unreadNotices}
+              </span>
+            )}
+          </TooltipTrigger>
+          <TooltipContent>{unreadNotices ? `${t('bell')} (${unreadNotices})` : t('bell')}</TooltipContent>
+        </Tooltip>
 
         {/* Plain anchor with router navigate preserves aria-current="true" on /settings and /settings/* (#4499). */}
-        <a
-          href={`/o/${encodeURIComponent(slug)}/settings`}
-          aria-label={t('settings')}
-          title={t('settings')}
-          aria-current={settingsSelected ? 'true' : undefined}
-          data-testid="topbar-settings-link"
-          onClick={(event) => {
-            if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return;
-            event.preventDefault();
-            void navigate({ to: '/o/$slug/settings', params: { slug } });
-          }}
-          className={iconLinkClass(settingsSelected)}
-        >
-          <NavIcon name="settings" className="size-4" />
-        </a>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <a
+                href={`/o/${encodeURIComponent(slug)}/settings`}
+                aria-label={t('settings')}
+                aria-current={settingsSelected ? 'true' : undefined}
+                data-testid="topbar-settings-link"
+                onClick={(event) => {
+                  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return;
+                  event.preventDefault();
+                  void navigate({ to: '/o/$slug/settings', params: { slug } });
+                }}
+                className={iconLinkClass(settingsSelected)}
+              />
+            }
+          >
+            <NavIcon name="settings" className="size-4" />
+          </TooltipTrigger>
+          <TooltipContent>{t('settings')}</TooltipContent>
+        </Tooltip>
 
         {showAiPill &&
           (canViewAiBudgets ? (
-            <Link
-              to="/o/$slug/ai-usage"
-              params={{ slug }}
-              title={aiPillTitle}
-              data-testid="topbar-ai-meter"
-              data-state={aiMeter.state}
-              className={cn(
-                'inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2 font-mono text-[11px] font-medium tabular-nums transition-colors motion-reduce:transition-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
-                aiPillTone,
-              )}
-            >
-              <NavIcon name="appAi" className="size-3.5" />
-              <span aria-hidden="true">{t('aiPill.short', { percent: String(aiMeter.percent) })}</span>
-              <span className="sr-only">{aiPillTitle}</span>
-            </Link>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Link
+                    to="/o/$slug/ai-usage"
+                    params={{ slug }}
+                    data-testid="topbar-ai-meter"
+                    data-state={aiMeter.state}
+                    className={cn(
+                      'inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2 font-mono text-[11px] font-medium tabular-nums transition-colors motion-reduce:transition-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
+                      aiPillTone,
+                    )}
+                  />
+                }
+              >
+                <NavIcon name="appAi" className="size-3.5" />
+                <span aria-hidden="true">{t('aiPill.short', { percent: String(aiMeter.percent) })}</span>
+                <span className="sr-only">{aiPillTitle}</span>
+              </TooltipTrigger>
+              {aiPillTitle && <TooltipContent>{aiPillTitle}</TooltipContent>}
+            </Tooltip>
           ) : (
-            <span
-              title={aiPillTitle}
-              data-testid="topbar-ai-meter"
-              data-state={aiMeter.state}
-              className={cn(
-                'inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2 font-mono text-[11px] font-medium tabular-nums',
-                aiPillTone,
-              )}
-            >
-              <NavIcon name="appAi" className="size-3.5" />
-              <span aria-hidden="true">{t('aiPill.short', { percent: String(aiMeter.percent) })}</span>
-              <span className="sr-only">{aiPillTitle}</span>
-            </span>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <span
+                    data-testid="topbar-ai-meter"
+                    data-state={aiMeter.state}
+                    className={cn(
+                      'inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2 font-mono text-[11px] font-medium tabular-nums',
+                      aiPillTone,
+                    )}
+                  />
+                }
+              >
+                <NavIcon name="appAi" className="size-3.5" />
+                <span aria-hidden="true">{t('aiPill.short', { percent: String(aiMeter.percent) })}</span>
+                <span className="sr-only">{aiPillTitle}</span>
+              </TooltipTrigger>
+              {aiPillTitle && <TooltipContent>{aiPillTitle}</TooltipContent>}
+            </Tooltip>
           ))}
 
         <AccountPopover slug={slug} orgs={orgs} email={email} variant="topbar" />
