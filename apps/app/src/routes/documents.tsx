@@ -6,15 +6,18 @@ import type { z } from 'zod';
 import { UNCLASSIFIED_ACCOUNT_CODE, type zPurchaseDocument } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { Card, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
-import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
-import { DataTable, Empty, ErrorText, LoadError, PageHeader, PeekSheet, TableSkeleton } from '../components/ui.tsx';
+import { CodeText, DataTable, Empty, ErrorText, LoadError, MoneyText, PageHeader, PeekSheet, TableSkeleton } from '../components/ui.tsx';
 import { errorMessage, fetchFile, orpc } from '../lib/api.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
+import { isXmlInvoiceFile, parseEInvoiceXmlPreview, type EInvoiceXmlPreview } from '../lib/einvoice-xml-preview.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import { useListPeekNav } from '../lib/list-peek-nav.ts';
 import { installedModules } from '../lib/org-modules.ts';
@@ -46,6 +49,8 @@ function DocumentPeekContent({
   fileMeta,
   fileLoading,
   fileQueryError,
+  xmlPreview,
+  xmlLoading,
   proposal,
   journal,
   exportsList,
@@ -57,6 +62,8 @@ function DocumentPeekContent({
   fileMeta: { id: string; filename: string; contentType: string; version: number | null; createdAt: string; proposalId: string | null } | null;
   fileLoading: boolean;
   fileQueryError?: string | null;
+  xmlPreview: EInvoiceXmlPreview | null;
+  xmlLoading: boolean;
   proposal: {
     id: string;
     requestedByAgent: { name: string } | null;
@@ -157,6 +164,84 @@ function DocumentPeekContent({
         )}
       </section>
 
+      {(xmlLoading || xmlPreview) && (
+        <section className="space-y-2" data-testid="document-peek-xml-preview">
+          <h3 className="text-xs font-semibold text-muted-foreground">{t('peek.xmlPreviewSection')}</h3>
+          {xmlLoading ? (
+            <p className="text-xs text-subtle-foreground">{t('peek.xmlLoading')}</p>
+          ) : xmlPreview ? (
+            <div className="space-y-3 rounded-lg border border-border bg-card p-3 text-xs">
+              {(xmlPreview.series || xmlPreview.number) ? (
+                <p className="text-subtle-foreground">
+                  {t('peek.xmlSeriesNumber')}:{' '}
+                  <CodeText className="text-foreground">
+                    {[xmlPreview.series, xmlPreview.number].filter(Boolean).join('-')}
+                  </CodeText>
+                </p>
+              ) : null}
+              <div className="grid gap-3 sm:grid-cols-2">
+                {xmlPreview.seller.name ? (
+                  <div>
+                    <p className="text-subtle-foreground">{t('peek.xmlSeller')}</p>
+                    <p className="font-medium text-foreground">{xmlPreview.seller.name}</p>
+                    {xmlPreview.seller.taxCode ? (
+                      <p className="text-subtle-foreground">
+                        {t('peek.xmlTaxCode')}: <CodeText>{xmlPreview.seller.taxCode}</CodeText>
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+                {xmlPreview.buyer.name ? (
+                  <div>
+                    <p className="text-subtle-foreground">{t('peek.xmlBuyer')}</p>
+                    <p className="font-medium text-foreground">{xmlPreview.buyer.name}</p>
+                    {xmlPreview.buyer.taxCode ? (
+                      <p className="text-subtle-foreground">
+                        {t('peek.xmlTaxCode')}: <CodeText>{xmlPreview.buyer.taxCode}</CodeText>
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+              {xmlPreview.lines.length > 0 ? (
+                <div className="overflow-x-auto rounded-md border border-border">
+                  <Table className="w-full text-xs">
+                    <TableHeader className="bg-muted/60">
+                      <TableRow className="hover:bg-transparent">
+                        <TableHead>{t('peek.xmlItem')}</TableHead>
+                        <TableHead>{t('peek.xmlUnit')}</TableHead>
+                        <TableHead className="text-right">{t('peek.xmlQty')}</TableHead>
+                        <TableHead className="text-right">{t('peek.xmlUnitPrice')}</TableHead>
+                        <TableHead className="text-right">{t('peek.xmlVatRate')}</TableHead>
+                        <TableHead className="text-right">{t('peek.xmlAmount')}</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {xmlPreview.lines.map((line, idx) => (
+                        <TableRow key={`${line.lineNo}-${idx}`}>
+                          <TableCell className="whitespace-normal text-foreground">{line.description}</TableCell>
+                          <TableCell className="text-muted-foreground">{line.unit}</TableCell>
+                          <TableCell className="text-right tabular-nums text-muted-foreground">{line.quantity}</TableCell>
+                          <TableCell className="text-right">
+                            {line.unitPrice ? <MoneyText>{f.money(line.unitPrice, xmlPreview.currency)}</MoneyText> : ''}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums text-muted-foreground">{line.vatRate}</TableCell>
+                          <TableCell className="text-right font-medium text-foreground">
+                            {line.amount ? <MoneyText>{f.money(line.amount, xmlPreview.currency)}</MoneyText> : ''}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              ) : (
+                <p className="text-subtle-foreground">{t('peek.xmlEmptyLines')}</p>
+              )}
+            </div>
+          ) : null}
+        </section>
+      )}
+
       <section className="space-y-2">
         <h3 className="text-xs font-semibold text-muted-foreground">{t('peek.provenanceSection')}</h3>
         <ProposalSurface proposed={false} className="p-3" data-testid="document-peek-provenance">
@@ -195,11 +280,11 @@ function DocumentPeekContent({
                 {journal.lines.slice(0, 4).map((line) => (
                   <li key={line.lineNo} className="flex items-center justify-between gap-2 tabular-nums">
                     <span className="truncate text-muted-foreground">
-                      <span className="font-mono">{line.accountCode}</span> {line.accountName}
+                      <CodeText>{line.accountCode}</CodeText> {line.accountName}
                     </span>
-                    <span className="shrink-0 font-mono text-foreground">
+                    <MoneyText className="shrink-0 text-foreground">
                       {!isZeroAmount(line.debit) ? f.money(line.debit) : f.money(line.credit)}
-                    </span>
+                    </MoneyText>
                   </li>
                 ))}
                 {journal.lines.length > 4 && (
@@ -367,6 +452,18 @@ export function DocumentsPage() {
     enabled: Boolean(peek.open && activeDoc?.sourceFileId && filesBatchSupported),
   });
   const fileMeta = fileQuery.data?.[0] ?? null;
+  const isXml = isXmlInvoiceFile(fileMeta);
+  const xmlPreviewQuery = useQuery({
+    queryKey: ['documents', 'xml-preview', slug, activeDoc?.sourceFileId ?? ''],
+    queryFn: async () => {
+      if (!activeDoc?.sourceFileId) return null;
+      const blob = await fetchFile(activeDoc.sourceFileId);
+      return parseEInvoiceXmlPreview(await blob.text());
+    },
+    enabled: Boolean(peek.open && activeDoc?.sourceFileId && isXml),
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
 
   const inboxGetSupported = Boolean((orpc as { inbox?: { get?: { queryOptions?: unknown } } }).inbox?.get?.queryOptions);
   const proposalQuery = useQuery({
@@ -448,50 +545,69 @@ export function DocumentsPage() {
 
   return (
     <>
-      <PageHeader title={t('title')} subtitle={t('subtitle')} />
-      {(docs.data?.length ?? 0) > 0 && (
-        <div className="mb-4 max-w-sm">
-          <Input placeholder={t('search')} aria-label={t('search')} value={q} onChange={(e) => setQ(e.target.value)} />
-        </div>
-      )}
+      <PageHeader title={t('title')} subtitle={t('subtitle')} info={t('subtitleInfo')} />
       {docs.isPending ? (
         <TableSkeleton columns={6} />
       ) : docs.error ? (
         <LoadError error={docs.error} refetch={docs.refetch} isFetching={docs.isFetching} />
       ) : (docs.data?.length ?? 0) === 0 ? (
         <Empty title={t('empty')} hint={t('emptyHint')} />
-      ) : (shown?.length ?? 0) === 0 ? (
-        <Empty title={t('noMatch')} />
       ) : (
-        <div ref={tableRef} data-testid="documents-list">
-          <DataTable
-            stacked
-            numeric={[4, 5, 6]}
-            head={[
-              t('columns.issueDate'),
-              t('columns.number'),
-              t('columns.direction'),
-              t('columns.party'),
-              t('columns.subtotal'),
-              t('columns.vat'),
-              t('columns.total'),
-              t('columns.status'),
-              '',
-            ]}
-          >
-            {visibleDocs.map((d) => (
-              <DocumentRow
-                key={d.id}
-                d={d}
-                slug={slug}
-                notes={notes}
-                selected={peek.selectedId === d.id}
-                onInspect={peek.openPeek}
-                onRowClick={peek.onRowClick}
+        <Card className="overflow-hidden gap-0 py-0">
+          <CardHeader className="border-b py-3">
+            <CardTitle className="text-sm font-medium">{t('listTitle')}</CardTitle>
+          </CardHeader>
+          <FilterBar
+            variant="embedded"
+            search={
+              <Input
+                className="w-full max-w-sm"
+                placeholder={t('search')}
+                aria-label={t('search')}
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
               />
-            ))}
-          </DataTable>
-        </div>
+            }
+            hasActiveFilters={q.trim().length > 0}
+            onClearAll={() => setQ('')}
+            clearLabel={t('clearFilter')}
+          />
+          {(shown?.length ?? 0) === 0 ? (
+            <div className="p-4">
+              <Empty title={t('noMatch')} compact />
+            </div>
+          ) : (
+            <div ref={tableRef} data-testid="documents-list" className="[&>div]:rounded-none [&>div]:border-0">
+              <DataTable
+                stacked
+                numeric={[4, 5, 6]}
+                head={[
+                  t('columns.issueDate'),
+                  t('columns.number'),
+                  t('columns.direction'),
+                  t('columns.party'),
+                  t('columns.subtotal'),
+                  t('columns.vat'),
+                  t('columns.total'),
+                  t('columns.status'),
+                  '',
+                ]}
+              >
+                {visibleDocs.map((d) => (
+                  <DocumentRow
+                    key={d.id}
+                    d={d}
+                    slug={slug}
+                    notes={notes}
+                    selected={peek.selectedId === d.id}
+                    onInspect={peek.openPeek}
+                    onRowClick={peek.onRowClick}
+                  />
+                ))}
+              </DataTable>
+            </div>
+          )}
+        </Card>
       )}
 
       {activeDoc && (
@@ -499,6 +615,7 @@ export function DocumentsPage() {
           open={peek.open}
           onClose={peek.closePeek}
           peekId={peek.peekId}
+          size="wide"
           data-testid="document-peek-sheet"
           title={documentNumber(activeDoc)}
           description={`${t(activeDoc.direction === 'sale' ? 'direction.sale' : 'direction.purchase')} · ${activeDoc.partyName} · ${f.date(activeDoc.issueDate)}`}
@@ -567,6 +684,8 @@ export function DocumentsPage() {
             fileMeta={fileMeta}
             fileLoading={fileQuery.isLoading}
             fileQueryError={fileQuery.isError ? errorMessage(fileQuery.error) : null}
+            xmlPreview={xmlPreviewQuery.data ?? null}
+            xmlLoading={xmlPreviewQuery.isLoading}
             proposal={proposalQuery.data ?? null}
             journal={journalQuery.data ?? null}
             exportsList={exportsQuery.data ?? []}
