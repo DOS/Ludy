@@ -5,15 +5,15 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { openMoreItem } from '../lib/finance-nav.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 test('a new owner reaches a copyable booking link from Lịch hẹn, and "Mở thử" opens the page clients see', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.goto('/');
   await signInNewUser(page, newEmail('booking-link'));
   const slug = await createOrg(page, 'Công ty Liên Kết Đặt Lịch');
-  const nav = page.getByRole('navigation');
   const openBookings = async () => {
-    await nav.getByRole('link', { name: 'Engage', exact: true }).click();
+    await openApp(page, 'Engage');
     await openMoreItem(page, 'Lịch hẹn');
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/bookings$`));
   };

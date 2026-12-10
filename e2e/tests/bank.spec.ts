@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 const HEADER = 'SAO KÊ TÀI KHOẢN\nSố tài khoản: 0011000000000\n\nNgày giao dịch;Số tham chiếu;Nội dung;Số tiền ghi nợ;Số tiền ghi có;Số dư';
 const LINES = [
@@ -29,7 +30,7 @@ test('import a bank statement, then an overlapping one, and find each line once'
   };
 
   await test.step('the first export: checked line by line, then imported', async () => {
-    await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await page.getByRole('navigation').getByRole('link', { name: 'Ngân hàng' }).click();
     await expect(page.getByRole('heading', { name: 'Sao kê ngân hàng' })).toBeVisible();
     await expect(page.getByLabel('Tài khoản ngân hàng')).toHaveValue('1121');
@@ -78,7 +79,7 @@ test('import a bank statement, then an overlapping one, and find each line once'
   });
 
   await test.step('the Inbox lists the lines still without a voucher and opens their account and month', async () => {
-    await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await page.getByRole('navigation').getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
     const stripToggle = page.getByTestId('inbox-action-strip-toggle');
     await expect(stripToggle).toBeVisible();

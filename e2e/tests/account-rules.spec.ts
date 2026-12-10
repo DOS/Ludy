@@ -9,6 +9,7 @@ import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { confirmUnverifiedSignature } from '../lib/inbox.ts';
 import { nextTotp } from '../lib/totp.ts';
 import { openSettingsTab } from '../lib/settings.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 const FIXTURE = readFileSync(fileURLToPath(new URL('../../apps/extract/test/fixtures/einvoice-basic.xml', import.meta.url)), 'utf8');
 const SELLER = 'CÔNG TY TNHH DỊCH VỤ MẪU';
@@ -23,7 +24,7 @@ const invoice = (number: number, month: string) => ({
 const internetRow = (page: Page) => page.getByRole('row').filter({ hasText: 'Cước dịch vụ internet' });
 
 async function openProposal(page: Page, file: ReturnType<typeof invoice>) {
-  await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
+  await openApp(page, 'Tài chính');
   await page.getByRole('navigation').getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
   await page.locator('input[type=file]').setInputFiles(file);
   await expect(page.getByRole('link', { name: SELLER })).toBeVisible({ timeout: 60_000 });

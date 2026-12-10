@@ -5,11 +5,12 @@ import { expect, test } from '@playwright/test';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { nextTotp } from '../lib/totp.ts';
 import { openAiBudget } from '../lib/ai-nav.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 test('the agents screen asks for a second factor in place, then does what was asked', async ({ page }) => {
   await signUp(page, newEmail('agents'));
   await createOrg(page, 'Công ty Đội ngũ AI');
-  await page.getByRole('navigation').getByRole('link', { name: 'Ludy AI', exact: true }).click();
+  await openApp(page, 'Ludy AI');
   await page.getByRole('navigation').getByRole('link', { name: 'Đồng nghiệp AI' }).click();
   await expect(page.getByRole('heading', { name: 'Đội ngũ AI' })).toBeVisible();
   await page.getByRole('tab', { name: 'Sơ đồ & Quyền hạn' }).click();
@@ -36,7 +37,7 @@ test('the agents screen asks for a second factor in place, then does what was as
 test('the budget form locks while it waits for a second factor, then saves the budget once', async ({ page }) => {
   await signUp(page, newEmail('budget'));
   await createOrg(page, 'Công ty Ngân sách');
-  await page.getByRole('navigation').getByRole('link', { name: 'Ludy AI', exact: true }).click();
+  await openApp(page, 'Ludy AI');
   await openAiBudget(page);
   await expect(page.getByRole('heading', { name: 'Ngân sách AI hằng tháng' })).toBeVisible();
 

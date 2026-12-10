@@ -2,15 +2,17 @@
 // Per-user Engage secondary sidebar expand/collapse preferences and active sub-item helpers.
 import { useCallback, useSyncExternalStore } from 'react';
 
-export type EngageSidebarGroup = 'inbox' | 'contacts' | 'social';
+export type EngageSidebarGroup = 'inbox' | 'contacts' | 'social' | 'ads';
 export type EngageInboxBucket = 'new' | 'pending' | 'resolved';
 export type EngageContactsSubItem = 'contacts' | 'companies';
-export type EngageSocialSubItem = 'calendar' | 'channels' | 'ideas' | 'bio' | 'feeds';
+export type EngageSocialSubItem = 'calendar' | 'notifications' | 'channels' | 'ideas' | 'bio' | 'feeds';
+export type EngageAdsSubItem = 'figures' | 'campaigns';
 
 export const ENGAGE_SIDEBAR_EXPANDED_KEYS: Record<EngageSidebarGroup, string> = {
   inbox: 'ludy:engage:sidebar-inbox-expanded',
   contacts: 'ludy:engage:sidebar-contacts-expanded',
   social: 'ludy:engage:sidebar-social-expanded',
+  ads: 'ludy:engage:sidebar-ads-expanded',
 };
 
 const PREFS_EVENT = 'ludy:engage-nav-prefs';
@@ -103,6 +105,7 @@ export function activeEngageSocialItem(pathname: string): EngageSocialSubItem | 
   const rel = orgRelativePath(pathname);
   if (!rel) return null;
   if (rel === 'social' || rel.startsWith('social/')) {
+    if (rel === 'social/notifications' || rel.startsWith('social/notifications/')) return 'notifications';
     if (rel === 'social/channels' || rel.startsWith('social/channels/')) return 'channels';
     if (rel === 'social/ideas' || rel.startsWith('social/ideas/')) return 'ideas';
     if (rel === 'social/bio' || rel.startsWith('social/bio/')) return 'bio';
@@ -110,5 +113,13 @@ export function activeEngageSocialItem(pathname: string): EngageSocialSubItem | 
     if (rel === 'social/inbox' || rel.startsWith('social/inbox/')) return null;
     return 'calendar';
   }
+  return null;
+}
+
+export function activeEngageAdsItem(pathname: string): EngageAdsSubItem | null {
+  const rel = orgRelativePath(pathname);
+  if (!rel) return null;
+  if (rel === 'ads/campaigns' || rel.startsWith('ads/campaigns/')) return 'campaigns';
+  if (rel === 'ads' || rel.startsWith('ads/')) return 'figures';
   return null;
 }

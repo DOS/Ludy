@@ -13,6 +13,7 @@ import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { openMoreItem } from '../lib/finance-nav.ts';
 import { connectSandboxAdAccount } from '../lib/ads-accounts.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 const CAMPAIGN = 'Chiến dịch quản lý E2E';
@@ -26,8 +27,7 @@ test('an owner sees a live launch under Manage, reads its changes in words, and 
   const launchId = randomUUID();
 
   await test.step('connect a test ad account in dong and wait for its first read (the launch needs its currency and time zone)', async () => {
-    const nav = page.getByRole('navigation');
-    await nav.getByRole('link', { name: 'Engage' }).click();
+    await openApp(page, 'Engage');
     await openMoreItem(page, 'Quảng cáo');
     await connectSandboxAdAccount(page, 'Quảng cáo quản lý E2E', 'VND');
     await expect(page.getByText('Tiền tệ VND, giờ Việt Nam (UTC+7)')).toBeVisible({ timeout: 90_000 });

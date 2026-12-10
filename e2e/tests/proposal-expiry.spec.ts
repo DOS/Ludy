@@ -8,6 +8,7 @@ import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { openSettingsTab } from '../lib/settings.ts';
 import { openMoreItem } from '../lib/finance-nav.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 test('set an expiry, find an expired proposal with its reason and ask for it again', async ({ page }) => {
   const email = newEmail('expiry');
@@ -40,7 +41,7 @@ test('set an expiry, find an expired proposal with its reason and ask for it aga
   });
 
   await test.step('ask for a general journal voucher', async () => {
-    await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openMoreItem(page, 'Sổ sách');
     await page.getByRole('button', { name: 'Lập phiếu kế toán' }).click();
     const form = page.getByRole('form', { name: 'Phiếu kế toán khác' });
@@ -66,7 +67,7 @@ test('set an expiry, find an expired proposal with its reason and ask for it aga
   });
 
   await test.step('the Inbox lists it under "Hết hạn" with its reason, and it cannot be approved', async () => {
-    await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await page.getByRole('navigation').getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
     await expect(page.getByText('Trích trước tiền điện tháng 10')).toHaveCount(0);
     await page.getByRole('tab', { name: 'Hết hạn' }).click();

@@ -6,6 +6,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { connectSandboxChannel } from '../lib/social-channels.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 const TIME_ZONE = 'Asia/Ho_Chi_Minh';
 test.use({ timezoneId: TIME_ZONE });
@@ -30,7 +31,7 @@ test('splits a 1,200-character text into a thread and posts it on the sandbox (#
   await createOrg(page, 'Công ty Chuỗi Bài');
   const channel = 'Trang Chuỗi Bài';
 
-  await page.getByRole('navigation').getByRole('link', { name: 'Engage' }).click();
+  await openApp(page, 'Engage');
   await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
   await connectSandboxChannel(page, channel);
