@@ -160,8 +160,8 @@ export const financeManifest = defineModule({
     { type: 'finance.stock_warehouse', table: 'stock_warehouse', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.supplier_bank_account', table: 'supplier_bank_account', legalEntityScoped: false, audit: 'command' },
     { type: 'finance.supplier_bank_account_change', table: 'supplier_bank_account_change', legalEntityScoped: false, audit: 'command' },
-    { type: 'finance.tax_filing_receipt', table: 'tax_filing_receipt', legalEntityScoped: true, audit: 'append_only' },
     { type: 'finance.supplier_payment', table: 'supplier_payment', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.tax_filing_receipt', table: 'tax_filing_receipt', legalEntityScoped: true, audit: 'append_only' },
   ],
   // Its screens in the app and its menu items (#1652), kept with the other modules' in @ludy/kernel-contract.
   ...MODULE_SCREENS.finance,
