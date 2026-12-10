@@ -10,9 +10,8 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { PaymentReminderDraft, PaymentReminderList, PaymentReminderSent } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import { CredentialVault, Runtime, generateVaultKey, parseVaultKey } from '@ludy/kernel-runtime';
 import { addDays, financeCommands, financeQueries } from '@ludy/mod-finance';
-import { createCredentialBroker } from '../src/credentials.ts';
 import { deliverZaloPaymentReminder, formatZaloReminderText } from '../src/payment-reminder-zalo.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -263,7 +262,7 @@ suite('Wave 63b smart payment reminders (#7985)', () => {
     ).rejects.toMatchObject({ code: 'ZALO_OA_NOT_CONNECTED', status: 409 });
 
     // Seed a connected Zalo OA + sealed credential + linked customer conversation_identity.
-    const broker = createCredentialBroker({ currentKeyId: 'k1', keys: { k1: Buffer.alloc(32, 7) } });
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
     const connId = randomUUID();
     const sealed = broker.seal(
       JSON.stringify({ accessToken: 'zalo-oa-test-token-12345', refreshToken: 'zalo-oa-refresh-12345' }),

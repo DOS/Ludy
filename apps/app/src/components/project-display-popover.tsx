@@ -80,6 +80,8 @@ export interface ProjectDisplayPopoverProps {
   onSortChange?: ((value: string) => void) | undefined;
   includeCancelled?: boolean | undefined;
   onIncludeCancelledChange?: ((checked: boolean) => void) | undefined;
+  open?: boolean | undefined;
+  onOpenChange?: ((open: boolean) => void) | undefined;
   defaultOpen?: boolean | undefined;
 }
 
@@ -115,7 +117,7 @@ export function ProjectDisplayPanel({
   includeCancelled = false,
   onIncludeCancelledChange,
   headingAsPopoverTitle = false,
-}: Omit<ProjectDisplayPopoverProps, 'defaultOpen'> & { headingAsPopoverTitle?: boolean | undefined }) {
+}: Omit<ProjectDisplayPopoverProps, 'defaultOpen' | 'open' | 'onOpenChange'> & { headingAsPopoverTitle?: boolean | undefined }) {
   const t = useTranslations('projects');
   const isTimelineView = view === 'timeline';
   const isBoardView = view === 'board';
@@ -321,6 +323,8 @@ export function ProjectDisplayPopover({
   onSortChange,
   includeCancelled = false,
   onIncludeCancelledChange,
+  open,
+  onOpenChange,
   defaultOpen,
 }: ProjectDisplayPopoverProps) {
   const t = useTranslations('projects');
@@ -334,7 +338,7 @@ export function ProjectDisplayPopover({
   });
 
   return (
-    <Popover defaultOpen={defaultOpen}>
+    <Popover open={open} onOpenChange={onOpenChange} defaultOpen={defaultOpen}>
       <PopoverTrigger
         data-testid="project-display-button"
         aria-label={t('display.button')}

@@ -3,10 +3,9 @@
 // All outbound network calls stay in apps/kernel (never inside modules/finance, obeying #1653 job-egress).
 // Delivery routes strictly through @ludy/channel sendZaloOaCsText over an allowlisted openapi.zalo.me fetch.
 import { ZALO_REPLY_MAX, sendZaloOaCsText, zaloSecretOf, type Fetch } from '@ludy/channel';
+import type { SealedChannelCredential } from '@ludy/kernel';
 import type { PaymentReminderDraft } from '@ludy/kernel-contract';
-import type { Runtime } from '@ludy/kernel-runtime';
-import type { CredentialBroker, SealedChannelCredential } from './credentials.ts';
-import { egressFetch, type EgressOptions } from './egress.ts';
+import { egressFetch, type CredentialBroker, type EgressOptions, type Runtime } from '@ludy/kernel-runtime';
 
 const SYSTEM_ACTOR = { type: 'system' as const, component: 'finance.payment_reminder.zalo' };
 
