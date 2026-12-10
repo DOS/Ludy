@@ -15,7 +15,7 @@ export const privacyEn: PrivacyCopy = {
   crumbLabel: 'Breadcrumb',
   title: 'Privacy policy',
   lead: 'This page explains how Ludy handles data when you use the Ludy browser extension and when you use Ludy Cloud. The extension comes first, because it is the part to read before you press record.',
-  versionLine: 'Version 1.4, effective 10 December 2026.',
+  versionLine: 'Version 1.5, effective 10 December 2026.',
   reviewNotice: 'This policy is being reviewed and may be updated.',
   contentsTitle: 'Contents',
   sections: [
@@ -27,7 +27,7 @@ export const privacyEn: PrivacyCopy = {
           kind: 'list',
           items: [
             'The extension records only when you press "Start recording" on the meeting tab, after you confirm that everyone taking part was told and agreed.',
-            'A recording goes to one Ludy address that you chose: app.ludy.vn, or your company\'s own Ludy server.',
+            'The store extension connects to Ludy Cloud (sign-in on app.ludy.vn, API requests to api.ludy.vn, and direct media uploads over https to the storage address granted by the server when configured).',
             'The audio and video of each meeting are stored encrypted with their own key. When the retention period ends the key is destroyed and the recording can no longer be read; the text is deleted at its own date.',
             'Ludy does not sell data, run ads, track you, or use data to decide credit or lending.',
             'You can revoke the extension at any time in Ludy, under connected devices.',
@@ -81,9 +81,9 @@ export const privacyEn: PrivacyCopy = {
         {
           kind: 'list',
           items: [
-            'The extension talks to one address only: app.ludy.vn (Ludy Cloud), or the address of your company\'s own Ludy server that you type at setup. For your own server, the browser asks for permission for exactly that address. The extension contacts no other address and accepts only https addresses (or localhost).',
+            'The store extension connects only to Ludy Cloud: browser sign-in happens on app.ludy.vn, API requests go to api.ludy.vn, and when Ludy Cloud uses direct object storage, media files upload over https to the single time-limited presigned storage URL granted by api.ludy.vn. The store build has no custom-server address setting and contacts no other address.',
             'A recording that is not uploaded yet stays on your computer, in the extension\'s own storage, and is deleted once the upload is done. If the upload fails it stays until you retry or remove it from the device.',
-            'Sign-in happens on the Ludy sign-in page, opened in a normal browser tab (returning to the extension\'s own landing page for app.ludy.vn and localhost) or a browser window fallback. The extension never sees your password or the app\'s session.',
+            'Sign-in happens on the Ludy sign-in page, opened in a normal browser tab (returning to the extension\'s own landing page for app.ludy.vn) or a browser window fallback. The extension never sees your password or the app\'s session.',
             'The extension\'s token is valid for one organization, one member and the features you turned on. It expires after 90 days, stops working at once if you are removed from the organization, and every use leaves a row in the audit log.',
           ],
         },
@@ -92,11 +92,10 @@ export const privacyEn: PrivacyCopy = {
           kind: 'list',
           items: [
             'Storage: keeps the Ludy address, the token and the features you turned on, and keeps a recording on the device until it is uploaded.',
-            'Identity: opens the Ludy sign-in page in the fallback browser window (for a self-hosted address or when a tab cannot open) so you can sign in and allow the extension.',
-            'The address app.ludy.vn: sends the recording, meeting details, and member-clipped notes or tasks to Ludy Cloud, and gets the list of features.',
+            'Identity: opens the Ludy sign-in page in the fallback browser window (when a normal browser tab cannot open) so you can sign in and allow the extension.',
+            'The address api.ludy.vn (host_permissions): sends recordings, meeting details, and member-clipped notes or tasks to Ludy Cloud, requests upload grants, and gets the list of features; sign-in consent opens app.ludy.vn in a tab (web_accessible_resources allows connected.html for app.ludy.vn only). The extension never asks for host permission on a site you are browsing.',
             'Tab capture (tabCapture), offscreen document (offscreen), and active tab (activeTab) for Meetings: asked for only when you turn on "Record meetings"; when you turn it off, tabCapture and offscreen are given back at once, and activeTab is given back unless Web Clipper is still turned on. They record the audio of the tab where you pressed record and read that active https tab origin and path on click to detect duplicate calls, and never record another tab.',
             'Active tab (activeTab) and scripting (scripting) for Web Clipper: optional permissions asked for only when you turn on Web Clipper inside Notes; when you turn Web Clipper off, scripting is given back at once, while activeTab is given back only when both "Record meetings" and Web Clipper are off. Scripts run once on the active http or https tab when you click "Clip & save this page" or "Capture into form", never in the background.',
-            'One own-server address: only for companies that run Ludy themselves, and only the single address you type for API requests to that server. The extension never asks for host permission on a site you are browsing.',
           ],
         },
         { kind: 'p', text: 'The extension uses no remote code: all of its code is in the installed package.' },
