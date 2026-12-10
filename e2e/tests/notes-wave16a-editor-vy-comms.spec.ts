@@ -289,6 +289,7 @@ test('Wave 16A full flow: slash commands, split preview, @Vy selection AI-off, .
       await page.getByTestId('note-print-pdf').click();
       const printDialog = page.getByTestId('note-print-dialog');
       await expect(printDialog).toBeVisible();
+      await expect.poll(() => printDialog.evaluate((n) => getComputedStyle(n).opacity)).toBe('1');
       problems.push(...(await checkHorizontalOverflow(page, `${viewportLabel} ${theme} print-dialog`, 'note-print-dialog')));
       problems.push(...(await runAxeAudit(page, `${viewportLabel} ${theme} print-dialog`, false)));
       await page.keyboard.press('Escape');
@@ -300,6 +301,7 @@ test('Wave 16A full flow: slash commands, split preview, @Vy selection AI-off, .
       await expect(shareDialog).toBeVisible();
       await expect(shareDialog.getByTestId('note-share-comms-private-warning')).toBeVisible();
       await expect(shareDialog.getByTestId('note-share-comms-project')).toBeVisible();
+      await expect.poll(() => shareDialog.evaluate((n) => getComputedStyle(n).opacity)).toBe('1');
       problems.push(...(await checkHorizontalOverflow(page, `${viewportLabel} ${theme} share-comms-dialog`, 'note-share-comms-dialog')));
       problems.push(...(await runAxeAudit(page, `${viewportLabel} ${theme} share-comms-dialog`, false)));
       await page.keyboard.press('Escape');

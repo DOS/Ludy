@@ -402,6 +402,7 @@ export function EditProjectTaskDialog({
   customFields = [],
   goalsEnabled = false,
   projectGoals = [],
+  initialSection,
   open,
   onOpenChange,
 }: {
@@ -420,13 +421,14 @@ export function EditProjectTaskDialog({
   customFields?: readonly ProjectCustomField[] | undefined;
   goalsEnabled?: boolean;
   projectGoals?: readonly ProjectGoalAlignmentBadge[] | undefined;
+  initialSection?: 'vy' | undefined;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
   if (!open || !task) return null;
   return (
     <EditProjectTaskPanel
-      key={task.id}
+      key={`${task.id}-${initialSection ?? 'default'}`}
       slug={slug}
       projectId={projectId}
       canWrite={canWrite}
@@ -442,6 +444,7 @@ export function EditProjectTaskDialog({
       customFields={customFields}
       goalsEnabled={goalsEnabled}
       projectGoals={projectGoals}
+      initialSection={initialSection}
       onOpenChange={onOpenChange}
     />
   );
@@ -463,6 +466,7 @@ export function EditProjectTaskPanel({
   customFields = [],
   goalsEnabled = false,
   projectGoals = [],
+  initialSection,
   onOpenChange,
   initialEstimateError = false,
 }: {
@@ -481,6 +485,7 @@ export function EditProjectTaskPanel({
   customFields?: readonly ProjectCustomField[] | undefined;
   goalsEnabled?: boolean;
   projectGoals?: readonly ProjectGoalAlignmentBadge[] | undefined;
+  initialSection?: 'vy' | undefined;
   onOpenChange: (open: boolean) => void;
   initialEstimateError?: boolean;
 }) {
@@ -545,12 +550,31 @@ export function EditProjectTaskPanel({
   const [recurrenceOverride, setRecurrenceOverride] = useState<ProjectTaskRecurrenceView | null>(null);
 
   const activeRef = useRef(true);
+  const vySectionRef = useRef<HTMLDivElement>(null);
   useEffect(
     () => () => {
       activeRef.current = false;
     },
     [],
   );
+
+  useEffect(() => {
+    if (initialSection !== 'vy') return;
+    const raf = requestAnimationFrame(() => {
+      const container = vySectionRef.current;
+      if (!container) return;
+      if (typeof container.scrollIntoView === 'function') {
+        container.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      const focusable = container.querySelector<HTMLElement>('button:not(:disabled), select:not(:disabled)');
+      if (focusable) {
+        focusable.focus();
+      } else {
+        container.focus();
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [initialSection]);
 
   const update = useMutation(orpc.tasks.update.mutationOptions());
   const setTaskCycle = useMutation(orpc.projects.setTaskCycle.mutationOptions());
@@ -1015,7 +1039,7 @@ export function EditProjectTaskPanel({
         <Label htmlFor={titleField.id}>{t('modals.taskTitleLabel')}</Label>
         <Input
           {...titleField}
-          autoFocus={!task.checkedOut}
+          autoFocus={!task.checkedOut && initialSection !== 'vy'}
           required
           disabled={task.checkedOut}
           maxLength={300}
@@ -1156,11 +1180,18 @@ export function EditProjectTaskPanel({
         />
       )}
       {canWrite && (
-        <ProjectTaskVyAssistPanel
-          projectId={projectId}
-          taskId={task.id}
-          disabled={task.checkedOut}
-        />
+        <div
+          ref={vySectionRef}
+          tabIndex={-1}
+          data-testid="edit-task-vy-section"
+          className="scroll-mt-4 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <ProjectTaskVyAssistPanel
+            projectId={projectId}
+            taskId={task.id}
+            disabled={task.checkedOut}
+          />
+        </div>
       )}
       {(cyclesEnabled || pointsEnabled) && (
         <div className="grid gap-3 sm:grid-cols-2">
