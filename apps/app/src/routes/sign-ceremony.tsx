@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Mobile-first public signing ceremony (/-/sign#<token>, zero query tokens, zero CAPTCHA, OTP gate, PNG signature pad) (#3325).
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -786,6 +786,7 @@ export function SignCeremonyPage() {
   const [passcodeVerifying, setPasscodeVerifying] = useState(false);
   const [passcodeError, setPasscodeError] = useState<string | null>(null);
   const [passcodeLockedUntil, setPasscodeLockedUntil] = useState<string | null>(null);
+  const [passcodeRemainingAttempts, setPasscodeRemainingAttempts] = useState<number | null>(null);
 
   const [pageNumber, setPageNumber] = useState(1);
   const [scale, setScale] = useState(0.95);
@@ -1288,15 +1289,23 @@ export function SignCeremonyPage() {
         setPasscodeInput('');
         setPasscodeError(null);
         setPasscodeLockedUntil(null);
+        setPasscodeRemainingAttempts(null);
         await loadView(token);
         return;
       }
       if (res.locked) {
         setPasscodeLockedUntil(res.lockedUntil);
+        setPasscodeRemainingAttempts(0);
         setPasscodeError(t('passcodeLocked'));
         return;
       }
-      setPasscodeError(t('passcodeWrong', { remaining: String(res.remainingAttempts) }));
+      if (typeof res.remainingAttempts === 'number' && Number.isFinite(res.remainingAttempts) && res.remainingAttempts > 0) {
+        setPasscodeRemainingAttempts(res.remainingAttempts);
+        setPasscodeError(t('passcodeWrong', { remaining: String(res.remainingAttempts) }));
+      } else {
+        setPasscodeRemainingAttempts(null);
+        setPasscodeError(t('passcodeWrongFallback'));
+      }
     } catch {
       setPasscodeError(t('passcodeError'));
     } finally {
@@ -1698,7 +1707,7 @@ export function SignCeremonyPage() {
         }
       />
 
-      <main className="mx-auto w-full max-w-3xl flex-1 px-3 py-5 pb-28 sm:px-6">
+      <main className="mx-auto w-full max-w-3xl flex-1 overflow-x-clip px-3 py-5 pb-28 sm:px-6">
         {qrHandoffEndedTitle !== null ? (
           <SignCeremonyQrEndedCard title={qrHandoffEndedTitle} />
         ) : !token || viewError ? (
@@ -1817,60 +1826,17 @@ export function SignCeremonyPage() {
             </CardHeader>
           </Card>
         ) : viewState?.state === 'passcode_required' ? (
-          <Card className="mx-auto max-w-md" data-testid="sign-ceremony-passcode">
-            <CardHeader className="pt-6 text-center">
-              <CeremonyStatusIcon kind="shield" tone="brand" />
-              <CardTitle className="text-lg">{t('passcodeTitle')}</CardTitle>
-              <CardDescription>{t('passcodeSubtitle')}</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              {viewState.passcodeHint ? (
-                <p
-                  className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground"
-                  data-testid="passcode-hint"
-                >
-                  {t('passcodeHintPrefix', { hint: viewState.passcodeHint })}
-                </p>
-              ) : null}
-              {passcodeError || viewState.passcodeLockedUntil || passcodeLockedUntil ? (
-                <div data-testid="passcode-error">
-                  <ErrorText>
-                    {passcodeError ?? t('passcodeLocked')}
-                  </ErrorText>
-                </div>
-              ) : null}
-              <form onSubmit={(e) => void handleVerifyPasscode(e)} className="space-y-3">
-                <div className="space-y-1.5">
-                  <Label htmlFor="sign-passcode-input">{t('passcodeInputLabel')}</Label>
-                  <Input
-                    id="sign-passcode-input"
-                    type="password"
-                    autoComplete="off"
-                    maxLength={12}
-                    value={passcodeInput}
-                    onChange={(e) => setPasscodeInput(e.target.value)}
-                    placeholder={t('passcodeInputPlaceholder')}
-                    className="min-h-11 text-center font-mono text-lg tracking-widest"
-                    data-testid="passcode-input"
-                  />
-                </div>
-                <Button
-                  type="submit"
-                  className={cn('min-h-11 w-full', otpCtaBrand.className)}
-                  style={otpCtaBrand.style}
-                  {...(otpCtaBrand['data-sign-branded-cta'] ? { 'data-sign-branded-cta': otpCtaBrand['data-sign-branded-cta'] } : {})}
-                  disabled={
-                    passcodeInput.trim().length < 4 ||
-                    Boolean(viewState.passcodeLockedUntil || passcodeLockedUntil)
-                  }
-                  loading={passcodeVerifying}
-                  data-testid="passcode-unlock-btn"
-                >
-                  {t('passcodeUnlockButton')}
-                </Button>
-              </form>
-            </CardContent>
-          </Card>
+          <SignCeremonyPasscodeCard
+            passcodeHint={viewState.passcodeHint}
+            passcodeInput={passcodeInput}
+            onPasscodeInputChange={setPasscodeInput}
+            passcodeError={passcodeError}
+            passcodeLocked={Boolean(viewState.passcodeLockedUntil || passcodeLockedUntil)}
+            passcodeRemainingAttempts={passcodeRemainingAttempts}
+            passcodeVerifying={passcodeVerifying}
+            ctaBrand={otpCtaBrand}
+            onSubmit={(e) => void handleVerifyPasscode(e)}
+          />
         ) : viewState?.state === 'otp_required' ? (
           <Card className="mx-auto max-w-md" data-testid="sign-ceremony-otp">
             <CardHeader className="pt-6 text-center">
@@ -2261,6 +2227,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
   const tQr = useTranslations('sign.qrHandoff');
   const tField = useTranslations('sign.fields');
   const common = useTranslations('common');
+  const [mobileTermsOpen, setMobileTermsOpen] = useState(false);
 
   const packetDocuments = useMemo(
     () =>
@@ -2465,7 +2432,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
 
   return (
     <div
-      className={cn('space-y-4', !isApproverCeremony ? 'pb-28 sm:pb-8' : '')}
+      className={cn('space-y-4 overflow-x-clip', !isApproverCeremony ? 'pb-28 sm:pb-8' : '')}
       data-testid="sign-ceremony-ready"
     >
       <div className="sticky top-2 z-20 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border/80 bg-card/95 px-3 py-2.5 shadow-sm backdrop-blur sm:static sm:px-4 sm:py-3">
@@ -2489,6 +2456,16 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-11 sm:hidden"
+            onClick={() => setMobileTermsOpen(true)}
+            data-testid="ceremony-mobile-terms-btn"
+          >
+            {t('mobileTermsButton')}
+          </Button>
           {viewState.commentsEnabled && !isInPerson && props.onCommentsOpenChange ? (
             <CeremonyCommentsTrigger
               count={(viewState.comments ?? []).length}
@@ -3204,7 +3181,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                       <Button
                         type="button"
                         variant={complete ? 'outline' : 'default'}
-                        className="min-h-11"
+                        className="min-h-11 scroll-mt-24 scroll-mb-32"
                         onClick={() => props.onOpenPad(field.id)}
                         data-testid={`ceremony-sign-btn-${field.id}`}
                       >
@@ -3596,6 +3573,19 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
       </Card>
       </div>
 
+      <CeremonyMobileTermsSheet
+        open={mobileTermsOpen}
+        onOpenChange={setMobileTermsOpen}
+        viewState={viewState}
+        documentCount={packetDocuments.length}
+        totalPageCount={packetDocuments.reduce((sum, doc) => sum + Math.max(1, doc.pageCount), 0)}
+        isApproverCeremony={isApproverCeremony}
+        onJumpToPage={(page) => {
+          setMobileTermsOpen(false);
+          jumpToCounterpartySummaryPage(selectDoc, doc1Id, page);
+        }}
+      />
+
       {!isApproverCeremony ? (
         <div
           className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-card/95 px-3 py-2.5 backdrop-blur sm:hidden"
@@ -3830,5 +3820,339 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         />
       ) : null}
     </div>
+  );
+}
+
+function formatCeremonyDeadline(expiresAt: string | null | undefined, locale: string): string | null {
+  if (!expiresAt) return null;
+  const date = new Date(expiresAt);
+  if (!Number.isFinite(date.getTime())) return null;
+  try {
+    return new Intl.DateTimeFormat(locale.startsWith('en') ? 'en-GB' : 'vi-VN', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    }).format(date);
+  } catch {
+    return expiresAt;
+  }
+}
+
+interface SignCeremonyPasscodeCardProps {
+  passcodeHint: string | null;
+  passcodeInput: string;
+  onPasscodeInputChange: (val: string) => void;
+  passcodeError: string | null;
+  passcodeLocked: boolean;
+  passcodeRemainingAttempts?: number | null | undefined;
+  passcodeVerifying: boolean;
+  ctaBrand?: ReturnType<typeof getBrandedCtaAttributes> | undefined;
+  initialShowPin?: boolean | undefined;
+  onSubmit: (event: React.FormEvent<HTMLFormElement>) => void;
+}
+
+export function SignCeremonyPasscodeCard({
+  passcodeHint,
+  passcodeInput,
+  onPasscodeInputChange,
+  passcodeError,
+  passcodeLocked,
+  passcodeRemainingAttempts = null,
+  passcodeVerifying,
+  ctaBrand,
+  initialShowPin = false,
+  onSubmit,
+}: SignCeremonyPasscodeCardProps) {
+  const t = useTranslations('sign.ceremony');
+  const [showPin, setShowPin] = useState(initialShowPin);
+  const resolvedBrand = ctaBrand ?? getBrandedCtaAttributes(null);
+  const hasRemainingAttempts =
+    !passcodeLocked &&
+    typeof passcodeRemainingAttempts === 'number' &&
+    Number.isFinite(passcodeRemainingAttempts) &&
+    passcodeRemainingAttempts > 0;
+
+  return (
+    <Card className="mx-auto max-w-md overflow-x-clip" data-testid="sign-ceremony-passcode">
+      <CardHeader className="pt-6 text-center">
+        <CeremonyStatusIcon kind="shield" tone="brand" />
+        <CardTitle className="text-lg">{t('passcodeTitle')}</CardTitle>
+        <CardDescription>{t('passcodeSubtitle')}</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {passcodeHint ? (
+          <p
+            className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground [overflow-wrap:anywhere]"
+            data-testid="passcode-hint"
+          >
+            {t('passcodeHintPrefix', { hint: passcodeHint })}
+          </p>
+        ) : null}
+        {passcodeError || passcodeLocked ? (
+          <div className="space-y-1.5" data-testid="passcode-error">
+            <ErrorText>{passcodeError ?? t('passcodeLocked')}</ErrorText>
+            {hasRemainingAttempts ? (
+              <p
+                className="text-xs font-medium text-muted-foreground"
+                role="status"
+                data-testid="passcode-remaining-attempts"
+              >
+                {t('passcodeRemainingBadge', { remaining: String(passcodeRemainingAttempts) })}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+        <form onSubmit={onSubmit} className="space-y-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="sign-passcode-input">{t('passcodeInputLabel')}</Label>
+            <div className="flex items-center gap-1.5">
+              <Input
+                id="sign-passcode-input"
+                type={showPin ? 'text' : 'password'}
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={12}
+                value={passcodeInput}
+                onChange={(e) => onPasscodeInputChange(e.target.value)}
+                placeholder={t('passcodeInputPlaceholder')}
+                className="min-h-11 min-w-0 flex-1 text-center font-mono text-lg tracking-widest"
+                data-testid="passcode-input"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                className="min-h-11 min-w-11 shrink-0"
+                aria-label={showPin ? t('passcodeHide') : t('passcodeShow')}
+                aria-pressed={showPin}
+                onClick={() => setShowPin((prev) => !prev)}
+                data-testid="passcode-visibility-toggle"
+              >
+                {showPin ? (
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.75"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                    className="size-4"
+                  >
+                    <path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" />
+                    <path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" />
+                    <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" />
+                    <path d="m2 2 20 20" />
+                  </svg>
+                ) : (
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.75"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                    className="size-4"
+                  >
+                    <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                )}
+              </Button>
+            </div>
+          </div>
+          <Button
+            type="submit"
+            className={cn('min-h-11 w-full', resolvedBrand.className)}
+            style={resolvedBrand.style}
+            {...(resolvedBrand['data-sign-branded-cta']
+              ? { 'data-sign-branded-cta': resolvedBrand['data-sign-branded-cta'] }
+              : {})}
+            disabled={passcodeInput.trim().length < 4 || passcodeLocked}
+            loading={passcodeVerifying}
+            data-testid="passcode-unlock-btn"
+          >
+            {t('passcodeUnlockButton')}
+          </Button>
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
+
+interface CeremonyMobileTermsSheetProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  viewState: Extract<PublicSignViewState, { state: 'ready' }>;
+  documentCount: number;
+  totalPageCount: number;
+  isApproverCeremony: boolean;
+  onJumpToPage: (pageNumber: number) => void;
+}
+
+export function CeremonyMobileTermsSheet({
+  open,
+  onOpenChange,
+  viewState,
+  documentCount,
+  totalPageCount,
+  isApproverCeremony,
+  onJumpToPage,
+}: CeremonyMobileTermsSheetProps) {
+  const t = useTranslations('sign.ceremony');
+  const tShared = useTranslations('sign.sharedSummary');
+  const common = useTranslations('common');
+  const locale = useLocale();
+
+  const deadlineText = formatCeremonyDeadline(viewState.expiresAt, locale);
+  const roleDisplay =
+    viewState.roleLabel?.trim() ||
+    (isApproverCeremony ? t('approverBadge') : t('mobileTermsSignerRoleFallback'));
+  const hasSharedSummary = Boolean(
+    viewState.sharedSummary &&
+      (viewState.sharedSummary.summaryText?.trim() || viewState.sharedSummary.keyTerms.length > 0),
+  );
+  const maxPage = Math.max(1, viewState.documents?.[0]?.pageCount ?? viewState.pageCount);
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        className="max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:top-auto max-sm:max-w-none max-sm:translate-x-0 max-sm:translate-y-0 max-sm:rounded-b-none max-sm:rounded-t-2xl max-h-[85vh] overflow-y-auto overflow-x-hidden sm:max-w-md"
+        closeLabel={common('close')}
+        data-testid="ceremony-mobile-terms-sheet"
+      >
+        <DialogHeader>
+          <DialogTitle className="text-base [overflow-wrap:anywhere]">{t('mobileTermsTitle')}</DialogTitle>
+          <DialogDescription className="text-xs [overflow-wrap:anywhere]">
+            {t('mobileTermsSubtitle')}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-3 text-sm">
+          {hasSharedSummary && viewState.sharedSummary ? (
+            <div
+              className="space-y-2.5 rounded-lg border border-border bg-muted/30 p-3"
+              data-testid="ceremony-mobile-terms-vy-section"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="text-xs font-semibold text-foreground">{tShared('publicHeading')}</span>
+                <Badge variant="brand" data-testid="ceremony-mobile-terms-vy-badge">
+                  {t('mobileTermsVyBadge')}
+                </Badge>
+              </div>
+              {viewState.sharedSummary.summaryText ? (
+                <p className="whitespace-pre-line text-xs leading-relaxed text-foreground [overflow-wrap:anywhere]">
+                  {viewState.sharedSummary.summaryText}
+                </p>
+              ) : null}
+              {viewState.sharedSummary.keyTerms.length > 0 ? (
+                <ul className="space-y-2" data-testid="ceremony-mobile-terms-vy-list">
+                  {viewState.sharedSummary.keyTerms.map((term, idx) => {
+                    const validPage =
+                      term.pageNumber !== null && term.pageNumber >= 1 && term.pageNumber <= maxPage
+                        ? term.pageNumber
+                        : null;
+                    return (
+                      <li
+                        key={`${idx}-${term.label}`}
+                        className="rounded-md border border-border/80 bg-card px-2.5 py-2 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                            <span className="font-semibold text-foreground">{term.label}: </span>
+                            <span className="text-foreground">{term.value}</span>
+                          </div>
+                          {validPage !== null ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="min-h-11 shrink-0 px-3 text-xs text-link"
+                              onClick={() => onJumpToPage(validPage)}
+                              data-testid={`ceremony-mobile-terms-jump-${validPage}`}
+                            >
+                              {tShared('jumpPageButton', { page: String(validPage) })}
+                            </Button>
+                          ) : null}
+                        </div>
+                        {term.quoteExcerpt ? (
+                          <p className="mt-1 italic text-muted-foreground [overflow-wrap:anywhere]">
+                            &ldquo;{term.quoteExcerpt}&rdquo;
+                          </p>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
+
+          <div
+            className="space-y-2 rounded-lg border border-border bg-card p-3"
+            data-testid="ceremony-mobile-terms-fallback"
+          >
+            <p className="text-xs font-semibold text-foreground">{t('mobileTermsFallbackHeading')}</p>
+            <dl className="space-y-1.5 text-xs">
+              <div className="flex items-start justify-between gap-3">
+                <dt className="shrink-0 text-muted-foreground">{t('mobileTermsTitleLabel')}</dt>
+                <dd className="min-w-0 text-right font-medium text-foreground [overflow-wrap:anywhere]">
+                  {viewState.title}
+                </dd>
+              </div>
+              <div className="flex items-start justify-between gap-3">
+                <dt className="shrink-0 text-muted-foreground">{t('mobileTermsSenderLabel')}</dt>
+                <dd className="min-w-0 text-right font-medium text-foreground [overflow-wrap:anywhere]">
+                  {viewState.orgName}
+                </dd>
+              </div>
+              <div className="flex items-start justify-between gap-3">
+                <dt className="shrink-0 text-muted-foreground">{t('mobileTermsRoleLabel')}</dt>
+                <dd className="min-w-0 text-right font-medium text-foreground [overflow-wrap:anywhere]">
+                  {roleDisplay}
+                </dd>
+              </div>
+              {deadlineText ? (
+                <div className="flex items-start justify-between gap-3">
+                  <dt className="shrink-0 text-muted-foreground">{t('mobileTermsDeadlineLabel')}</dt>
+                  <dd className="min-w-0 text-right font-medium text-foreground tabular-nums [overflow-wrap:anywhere]">
+                    {deadlineText}
+                  </dd>
+                </div>
+              ) : null}
+              <div className="flex items-start justify-between gap-3">
+                <dt className="shrink-0 text-muted-foreground">{t('mobileTermsDocCountLabel')}</dt>
+                <dd className="min-w-0 text-right font-medium text-foreground tabular-nums [overflow-wrap:anywhere]">
+                  {t('mobileTermsDocCountValue', {
+                    docs: String(Math.max(1, documentCount)),
+                    pages: String(Math.max(1, totalPageCount)),
+                  })}
+                </dd>
+              </div>
+            </dl>
+            {viewState.message ? (
+              <div className="border-t border-border/70 pt-2">
+                <p className="text-xs font-medium text-muted-foreground">{t('senderMessageLabel')}</p>
+                <p className="mt-0.5 whitespace-pre-wrap text-xs text-foreground [overflow-wrap:anywhere]">
+                  {viewState.message}
+                </p>
+              </div>
+            ) : null}
+          </div>
+        </div>
+
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            className="min-h-11 w-full sm:w-auto"
+            onClick={() => onOpenChange(false)}
+            data-testid="ceremony-mobile-terms-close-btn"
+          >
+            {common('close')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
