@@ -329,7 +329,7 @@ suite('the Ads campaign drafts MCP read: projection, privacy, filters, bounds an
     const fileSha = 'b'.repeat(64);
     await sqlAdmin(
       `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, created_by)
-       VALUES ($1, $2, $3, $4, 'canary-file-6708.jpg', 'image/jpeg', 1024, 'upload', $5)`,
+       VALUES ($1, $2, $3, $4, 'canary-file-6708.jpg', 'image/jpeg', 1024, 'social', $5)`,
       [orgA, hiddenIds.mediaFileId, fileSha, `org/${orgA}/${fileSha}`, users.owner],
     );
     await sqlAdmin(
