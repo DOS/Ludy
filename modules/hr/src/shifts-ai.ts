@@ -462,7 +462,11 @@ export const shiftScheduleAiSource = defineQuery({
         weekEnd,
         totalEmployees: empRows.length,
         totalMatchingEmployees,
-        truncated: totalMatchingEmployees > empRows.length,
+        truncated:
+          totalMatchingEmployees > empRows.length ||
+          assignRows.length >= SCHEDULE_FETCH_LIMIT ||
+          openSlotRows.length >= SCHEDULE_FETCH_LIMIT ||
+          claimRows.length >= SCHEDULE_FETCH_LIMIT,
         totalAssignments,
         draftCount,
         publishedCount,

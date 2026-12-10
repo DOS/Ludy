@@ -152,6 +152,11 @@ export function HrShiftScheduleAiPanel({
                     {item.alias}: {item.displayName?.trim() || t('unnamedEmployee')}
                   </Badge>
                 ))}
+                {result.employees.length > 20 && (
+                  <span className="self-center pl-1 text-xs text-muted-foreground">
+                    +{result.employees.length - 20}
+                  </span>
+                )}
               </div>
             </div>
           )}

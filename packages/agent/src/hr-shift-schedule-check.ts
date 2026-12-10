@@ -429,7 +429,10 @@ function assertNoPromptPii(
       nightShiftCount: Math.max(0, Math.trunc(emp.nightShiftCount)),
       restConflictCount: Math.max(0, Math.trunc(emp.restConflictCount)),
       annualOtHoursUsed: Math.max(0, Number.isFinite(emp.annualOtHoursUsed) ? emp.annualOtHoursUsed : 0),
-      annualOtLimitHours: emp.annualOtLimitHours === 300 ? 300 : 200,
+      annualOtLimitHours:
+        Number.isFinite(emp.annualOtLimitHours) && emp.annualOtLimitHours > 0
+          ? Math.min(300, Math.round(emp.annualOtLimitHours))
+          : 200,
       otCapPercent: Math.max(0, Number.isFinite(emp.otCapPercent) ? emp.otCapPercent : 0),
       nearOtCap: Boolean(emp.nearOtCap),
       exceedsOtCap: Boolean(emp.exceedsOtCap),
