@@ -20,6 +20,7 @@ interface StepperProps extends React.ComponentProps<"nav"> {
   currentStep?: number | undefined
   onStepClick?: ((stepIndex: number, step: StepperStep) => void) | undefined
   ariaLabel?: string | undefined
+  completedLabel?: string | undefined
 }
 
 function resolveStatus(
@@ -39,6 +40,7 @@ function Stepper({
   currentStep,
   onStepClick,
   ariaLabel,
+  completedLabel = "Completed",
   "aria-label": ariaLabelProp,
   className,
   ...props
@@ -99,6 +101,9 @@ function Stepper({
                 )}
               >
                 {step.label}
+                {status === "completed" ? (
+                  <span className="sr-only">{` (${completedLabel})`}</span>
+                ) : null}
               </span>
               {step.description ? (
                 <span className="text-xs text-muted-foreground whitespace-nowrap">

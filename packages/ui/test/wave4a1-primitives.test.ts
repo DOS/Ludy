@@ -156,7 +156,7 @@ describe('FilterBar', () => {
 });
 
 describe('StatCard', () => {
-  it('supports compact density and tabular-nums whitespace-nowrap values', () => {
+  it('supports compact density and tabular-nums values without breaking long text wrapping', () => {
     const html = renderToStaticMarkup(
       createElement(StatCard, {
         label: 'Overdue',
@@ -167,7 +167,7 @@ describe('StatCard', () => {
     expect(html).toContain('data-density="compact"');
     expect(html).toContain('px-3 py-2.5');
     expect(html).toContain('text-lg');
-    expect(html).toContain('tabular-nums whitespace-nowrap');
+    expect(html).toContain('tabular-nums');
   });
 
   it('renders as a button with aria-pressed and 44px mobile target when clickable', () => {

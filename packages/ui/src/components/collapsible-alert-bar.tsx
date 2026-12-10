@@ -42,11 +42,44 @@ function CollapsibleAlertBar({
     onOpenChange?.(next)
   }
 
+  const hasContent = Boolean(children)
+
+  const headerContent = (
+    <>
+      {tone === "warning" ? (
+        <AlertTriangle
+          aria-hidden="true"
+          className="size-4 shrink-0 text-warning"
+        />
+      ) : (
+        <Info
+          aria-hidden="true"
+          className="size-4 shrink-0 text-muted-foreground"
+        />
+      )}
+      <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+        {title}
+      </span>
+      {count !== undefined ? (
+        <span
+          data-slot="collapsible-alert-bar-count"
+          className={cn(
+            "inline-flex shrink-0 items-center justify-center rounded-full px-2 py-0.5 text-xs font-medium tabular-nums whitespace-nowrap",
+            tone === "warning" && "bg-warning/15 text-foreground",
+            tone === "info" && "bg-muted text-muted-foreground"
+          )}
+        >
+          {count}
+        </span>
+      ) : null}
+    </>
+  )
+
   return (
     <div
       data-slot="collapsible-alert-bar"
       data-tone={tone}
-      data-open={isOpen ? "" : undefined}
+      data-open={hasContent && isOpen ? "" : undefined}
       className={cn(
         "overflow-hidden rounded-lg border text-sm",
         tone === "warning" &&
@@ -57,59 +90,43 @@ function CollapsibleAlertBar({
       {...props}
     >
       <div className="flex items-center gap-2">
-        <button
-          id={triggerId}
-          type="button"
-          data-slot="collapsible-alert-bar-trigger"
-          aria-expanded={isOpen}
-          aria-controls={isOpen && children ? contentId : undefined}
-          onClick={handleToggle}
-          className="flex min-h-9 min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left transition-colors outline-none hover:bg-muted/40 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset max-md:min-h-11"
-        >
-          {tone === "warning" ? (
-            <AlertTriangle
+        {hasContent ? (
+          <button
+            id={triggerId}
+            type="button"
+            data-slot="collapsible-alert-bar-trigger"
+            aria-expanded={isOpen}
+            aria-controls={isOpen ? contentId : undefined}
+            onClick={handleToggle}
+            className="flex min-h-9 min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left transition-colors outline-none hover:bg-muted/40 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset max-md:min-h-11"
+          >
+            {headerContent}
+            <ChevronDown
               aria-hidden="true"
-              className="size-4 shrink-0 text-warning"
-            />
-          ) : (
-            <Info
-              aria-hidden="true"
-              className="size-4 shrink-0 text-muted-foreground"
-            />
-          )}
-          <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-            {title}
-          </span>
-          {count !== undefined ? (
-            <span
-              data-slot="collapsible-alert-bar-count"
               className={cn(
-                "inline-flex shrink-0 items-center justify-center rounded-full px-2 py-0.5 text-xs font-medium tabular-nums whitespace-nowrap",
-                tone === "warning" && "bg-warning/15 text-foreground",
-                tone === "info" && "bg-muted text-muted-foreground"
+                "size-4 shrink-0 text-muted-foreground transition-transform duration-150",
+                isOpen && "rotate-180"
               )}
-            >
-              {count}
-            </span>
-          ) : null}
-          <ChevronDown
-            aria-hidden="true"
-            className={cn(
-              "size-4 shrink-0 text-muted-foreground transition-transform duration-150",
-              isOpen && "rotate-180"
-            )}
-          />
-        </button>
+            />
+          </button>
+        ) : (
+          <div
+            data-slot="collapsible-alert-bar-header"
+            className="flex min-h-9 min-w-0 flex-1 items-center gap-2 px-3 py-2"
+          >
+            {headerContent}
+          </div>
+        )}
         {actions ? (
           <div
             data-slot="collapsible-alert-bar-actions"
-            className="flex shrink-0 items-center gap-1.5 pr-2 [&_a]:max-md:min-h-11 [&_button]:max-md:min-h-11"
+            className="flex shrink-0 items-center gap-1.5 pr-2 [&_a]:max-md:min-h-11 [&_a]:max-md:min-w-11 [&_button]:max-md:min-h-11 [&_button]:max-md:min-w-11"
           >
             {actions}
           </div>
         ) : null}
       </div>
-      {isOpen && children ? (
+      {hasContent && isOpen ? (
         <div
           id={contentId}
           role="region"

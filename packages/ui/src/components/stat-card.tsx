@@ -44,7 +44,7 @@ interface StatCardProps
   info?: React.ReactNode
   href?: string | undefined
   density?: StatCardDensity | undefined
-  onClick?: ((event: React.MouseEvent<HTMLButtonElement>) => void) | undefined
+  onClick?: (() => void) | undefined
   active?: boolean | undefined
 }
 
@@ -74,7 +74,7 @@ function StatCard({
   )
 
   const valueClasses = cn(
-    "font-semibold tracking-tight text-foreground tabular-nums whitespace-nowrap",
+    "font-semibold tracking-tight text-foreground tabular-nums",
     density === "default" && "text-2xl",
     density === "compact" && "text-lg"
   )
@@ -137,6 +137,7 @@ function StatCard({
         {href ? (
           <a
             href={href}
+            onClick={onClick ? () => onClick() : undefined}
             className="text-xs font-medium text-muted-foreground outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-3 focus-visible:after:ring-ring/50"
           >
             {label}

@@ -42,7 +42,7 @@ function StickyActionBar({
       </div>
       <div
         data-slot="sticky-action-bar-actions"
-        className="ml-auto flex flex-wrap items-center gap-2 [&_a]:max-md:min-h-11 [&_button]:max-md:min-h-11"
+        className="ml-auto flex flex-wrap items-center gap-2 [&_a]:max-md:min-h-11 [&_a]:max-md:min-w-11 [&_button]:max-md:min-h-11 [&_button]:max-md:min-w-11"
       >
         {actions}
         {children}
