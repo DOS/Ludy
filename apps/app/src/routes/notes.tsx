@@ -13,11 +13,14 @@ import { useLocale, useTranslations } from 'use-intl';
 import {
   NOTE_BODY_MAX,
   NOTE_LIST_VIEWS,
+  NOTE_SELECTION_MAX_CHARS,
   formatMeetingSummaryNote,
   type EnexImportResult,
   type Note,
   type NoteLinkTargetInput,
   type NoteListView,
+  type NoteSelectionTransformMode,
+  type NoteSelectionTransformResult,
   type NoteSummary,
   type NotebookSummary,
 } from '@ludy/kernel-contract';
@@ -40,6 +43,11 @@ import { NoteImportDialog } from '../components/note-import-dialog.tsx';
 import { NoteInspectorPane, NoteInspectorPaneEmpty } from '../components/note-inspector-pane.tsx';
 import { NotebooksSidebar, wikiComboboxAriaProps } from '../components/note-notebooks.tsx';
 import { NoteSelectionBar } from '../components/note-selection-bar.tsx';
+import {
+  NoteSelectionVyPanel,
+  NoteSelectionVyTriggers,
+  NoteSelectionVyUndoBar,
+} from '../components/note-selection-vy.tsx';
 import { NoteSlashMenu, NoteWikilinkMenu } from '../components/note-slash-menu.tsx';
 import { NewFromTemplateButton } from '../components/note-templates-history.tsx';
 import { NotesMeetingsHub } from '../components/notes-meetings-hub.tsx';
@@ -51,6 +59,11 @@ import { client, clientForOrg, errorMessage, orpc, queryClient } from '../lib/ap
 import { Markdown, toggleMarkdownTaskLine, type CalloutVariant, type WikiLinkResolver } from '../lib/markdown.tsx';
 import { applyFormat, shortcutFormat, type MarkdownFormat } from '../lib/markdown-edit.ts';
 import { createAutosaver, type Autosaver, type NoteValues, type SaveState } from '../lib/note-autosave.ts';
+import {
+  insertAfterSelectionRange,
+  replaceSelectionRange,
+  transformSelectionDeterministic,
+} from '../lib/note-selection-tools.ts';
 import {
   NOTE_SLASH_COMMANDS,
   applySlashCommand,
@@ -171,6 +184,13 @@ function Editor({
   const [summarySyncError, setSummarySyncError] = useState(false);
   const [cursorPos, setCursorPos] = useState(0);
   const [selection, setSelection] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
+  const [vyResult, setVyResult] = useState<NoteSelectionTransformResult | null>(null);
+  const [vyRange, setVyRange] = useState<{ start: number; end: number } | null>(null);
+  const [vySourceBody, setVySourceBody] = useState<string | null>(null);
+  const [vyUndoBody, setVyUndoBody] = useState<string | null>(null);
+  const vyRequestIdRef = useRef(0);
+  const latestBodyRef = useRef(values.body);
+  latestBodyRef.current = values.body;
   const [wikiDismissedAt, setWikiDismissedAt] = useState<number | null>(null);
   const [wikiIndex, setWikiIndex] = useState(0);
   const [slashDismissedAt, setSlashDismissedAt] = useState<number | null>(null);
@@ -239,8 +259,18 @@ function Editor({
     };
   }, [saver]);
 
+  const invalidateSelectionVy = () => {
+    vyRequestIdRef.current += 1;
+    setVyResult(null);
+    setVyRange(null);
+    setVySourceBody(null);
+  };
+
   const edit = (patch: Partial<NoteValues>) => {
     if (locked) return;
+    if (patch.body !== undefined) {
+      invalidateSelectionVy();
+    }
     const next = { ...values, ...patch };
     setValues(next);
     saver.edit(next);
@@ -274,6 +304,8 @@ function Editor({
     saver.reset(fresh.revision);
     setValues(valuesOf(fresh));
     setSummarySyncError(false);
+    invalidateSelectionVy();
+    setVyUndoBody(null);
   };
 
   const act = useMutation({
@@ -466,6 +498,8 @@ function Editor({
     const nextBody = toggleMarkdownTaskLine(values.body, lineIndex, nextChecked);
     if (nextBody === null) return;
     const next = { ...values, body: nextBody };
+    invalidateSelectionVy();
+    setVyUndoBody(null);
     setValues(next);
     saver.edit(next);
     void saver.flush();
@@ -678,6 +712,113 @@ function Editor({
     editable && showEditor && !locked && selection.end > selection.start
       ? values.body.slice(selection.start, selection.end)
       : '';
+
+  const vyTransform = useMutation({
+    mutationFn: async (vars: {
+      mode: NoteSelectionTransformMode;
+      text: string;
+      range: { start: number; end: number };
+      sourceBody: string;
+      requestId: number;
+    }) => {
+      const lang: 'vi' | 'en' = locale.startsWith('en') ? 'en' : 'vi';
+      const clipped = vars.text.slice(0, NOTE_SELECTION_MAX_CHARS);
+      try {
+        return await api.notes.transformSelection({
+          noteId: note.id,
+          selection: clipped,
+          mode: vars.mode,
+          language: lang,
+        });
+      } catch {
+        const det = transformSelectionDeterministic(clipped, vars.mode, lang);
+        return {
+          ai: 'unavailable' as const,
+          mode: vars.mode,
+          outputText: det.outputText,
+          actionItems: det.actionItems,
+          tainted: false,
+        };
+      }
+    },
+    onSuccess: (res, vars) => {
+      if (vars.requestId !== vyRequestIdRef.current || latestBodyRef.current !== vars.sourceBody) return;
+      setVyResult(res);
+      setVyRange(vars.range);
+      setVySourceBody(vars.sourceBody);
+    },
+  });
+
+  const vyCreateTodos = useMutation({
+    mutationFn: async (items: readonly string[]) => {
+      const tz = browserTimeZone();
+      let created = 0;
+      for (const title of items) {
+        const trimmed = title.trim();
+        if (!trimmed) continue;
+        await api.notes.todos.create({
+          title: trimmed,
+          timeZone: tz,
+          sourceNoteId: note.id,
+        });
+        created += 1;
+      }
+      return created;
+    },
+    onSuccess: (created) => {
+      void queryClient.invalidateQueries({ queryKey: orpc.notes.todos.key() });
+      toast(t('selectionVy.todosCreated', { count: String(created) }), 'success');
+    },
+    onError: (err) => {
+      toast(t('selectionVy.todosFailed', { reason: errorMessage(err) }), 'error');
+    },
+  });
+
+  const runSelectionVy = (mode: NoteSelectionTransformMode) => {
+    if (locked || !selectedText.trim()) return;
+    const requestId = vyRequestIdRef.current + 1;
+    vyRequestIdRef.current = requestId;
+    vyTransform.mutate({
+      mode,
+      text: selectedText,
+      range: { ...selection },
+      sourceBody: values.body,
+      requestId,
+    });
+  };
+
+  const applyVyReplace = () => {
+    if (locked || !vyResult || !vyRange || vySourceBody !== values.body) {
+      invalidateSelectionVy();
+      return;
+    }
+    const next = replaceSelectionRange(values.body, vyRange, vyResult.outputText);
+    if (!next) return;
+    setVyUndoBody(values.body);
+    edit({ body: next.value });
+    setCursorPos(next.end);
+    setSelection({ start: next.start, end: next.end });
+  };
+
+  const applyVyInsert = () => {
+    if (locked || !vyResult || !vyRange || vySourceBody !== values.body) {
+      invalidateSelectionVy();
+      return;
+    }
+    const next = insertAfterSelectionRange(values.body, vyRange, vyResult.outputText);
+    if (!next) return;
+    setVyUndoBody(values.body);
+    edit({ body: next.value });
+    setCursorPos(next.end);
+    setSelection({ start: next.start, end: next.end });
+  };
+
+  const undoVyApply = () => {
+    if (locked || vyUndoBody === null) return;
+    const prev = vyUndoBody;
+    setVyUndoBody(null);
+    edit({ body: prev });
+  };
 
   const renderMarkdownPreview = () =>
     values.body.trim() === '' ? (
@@ -928,6 +1069,35 @@ function Editor({
                       makeTodoPending={makeTodo.isPending}
                       onFormat={format}
                       onMakeTodo={makeTodoFromSelection}
+                      extraActions={
+                        <NoteSelectionVyTriggers
+                          disabled={locked}
+                          pendingMode={vyTransform.isPending ? (vyTransform.variables?.mode ?? null) : null}
+                          onSelectMode={runSelectionVy}
+                        />
+                      }
+                    />
+                    <NoteSelectionVyPanel
+                      result={vyResult}
+                      pending={vyTransform.isPending}
+                      pendingMode={vyTransform.isPending ? (vyTransform.variables?.mode ?? null) : null}
+                      canCreateTodos={canMakeTodo}
+                      creatingTodos={vyCreateTodos.isPending}
+                      disabled={locked}
+                      onReplace={applyVyReplace}
+                      onInsert={applyVyInsert}
+                      onCreateTodos={
+                        vyResult && vyResult.actionItems.length > 0
+                          ? () => vyCreateTodos.mutate(vyResult.actionItems)
+                          : undefined
+                      }
+                      onDismiss={invalidateSelectionVy}
+                    />
+                    <NoteSelectionVyUndoBar
+                      visible={vyUndoBody !== null}
+                      disabled={locked}
+                      onUndo={undoVyApply}
+                      onDismiss={() => setVyUndoBody(null)}
                     />
                     <div className={cn(editorMode === 'split' ? 'grid grid-cols-1 gap-4 lg:grid-cols-2' : 'space-y-2')}>
                       <div className="min-w-0 space-y-2">
@@ -961,6 +1131,7 @@ function Editor({
                             const nextPos = e.target.selectionStart ?? e.target.value.length;
                             setCursorPos(nextPos);
                             setSelection({ start: nextPos, end: nextPos });
+                            setVyUndoBody(null);
                             setWikiDismissedAt(null);
                             setWikiIndex(0);
                             setSlashDismissedAt(null);

@@ -1570,3 +1570,28 @@ export const zTodoAcceptSuggestionsResult = z.object({
   todoIds: z.array(z.string()),
 });
 export type TodoAcceptSuggestionsResult = z.infer<typeof zTodoAcceptSuggestionsResult>;
+
+// Inline Selection Vy transform (Wave 16A Slice 2, #7873, ADR-0049): rewrite, summarize, or extract action items
+// from a highlighted note passage with deterministic fallback when AI is off, over budget, or unavailable.
+export const NOTE_SELECTION_MAX_CHARS = 4_000;
+export const NOTE_SELECTION_TRANSFORM_MODES = ['shorten', 'polish', 'summarize', 'action_items'] as const;
+export type NoteSelectionTransformMode = (typeof NOTE_SELECTION_TRANSFORM_MODES)[number];
+export const NOTE_SELECTION_TRANSFORM_AI_STATES = ['used', 'off', 'budget', 'unavailable'] as const;
+export type NoteSelectionTransformAiState = (typeof NOTE_SELECTION_TRANSFORM_AI_STATES)[number];
+
+export const zNoteSelectionTransformInput = z.strictObject({
+  noteId: zId,
+  selection: z.string().trim().min(1).max(NOTE_SELECTION_MAX_CHARS),
+  mode: z.enum(NOTE_SELECTION_TRANSFORM_MODES),
+  language: zNoteAiLanguage.default('vi'),
+});
+export type NoteSelectionTransformInput = z.input<typeof zNoteSelectionTransformInput>;
+
+export const zNoteSelectionTransformResult = z.object({
+  ai: z.enum(NOTE_SELECTION_TRANSFORM_AI_STATES),
+  mode: z.enum(NOTE_SELECTION_TRANSFORM_MODES),
+  outputText: z.string(),
+  actionItems: z.array(z.string()),
+  tainted: z.boolean(),
+});
+export type NoteSelectionTransformResult = z.infer<typeof zNoteSelectionTransformResult>;
