@@ -27,8 +27,8 @@ export const esignVi = {
     steps: [
       { name: 'Chọn mẫu hoặc tải tệp', body: 'Dùng 6 mẫu SME, kho điều khoản dùng lại, nhân bản 1 chạm hoặc tải PDF/Word.', outcome: 'Hồ sơ sẵn sàng', tone: 'neutral' as const },
       { name: 'Đặt ô ký và duyệt', body: 'Đặt ô ký, bảng giá VAT, danh sách giấy tờ đính kèm và rà sổ tay trước khi gửi.', outcome: 'Sẵn sàng gửi', tone: 'accent' as const },
-      { name: 'Gửi qua Zalo hoặc QR', body: 'Gửi Zalo, QR hoặc form 2 bước; lọc hồ sơ kẹt >48h & nhắc ký Zalo 1 chạm.', outcome: 'Đã gửi ký', tone: 'ok' as const },
-      { name: 'Niêm phong & thu cọc', body: 'Đối ký 1 chạm, khoá SHA-256, hiện VietQR cọc động & mở nháp hoá đơn Kế toán.', outcome: 'Niêm phong xong', tone: 'ok' as const },
+      { name: 'Gửi qua Zalo hoặc QR', body: 'Gửi Zalo kèm mã PIN, QR hay form 2 bước; lọc kẹt >48h & nhắc ký Zalo 1 chạm.', outcome: 'Đã gửi ký', tone: 'ok' as const },
+      { name: 'Niêm phong & thu cọc', body: 'Đối ký 1 chạm, quét QR xác minh SHA-256, VietQR nhiều đợt & mở Ludy Projects.', outcome: 'Niêm phong xong', tone: 'ok' as const },
     ],
   },
   groups: {
@@ -47,16 +47,16 @@ export const esignVi = {
       {
         id: 'chuyen-tu-quy-trinh-ludy',
         title: 'Bảng giá tương tác, Zalo OA & VietQR động',
-        lead: 'Khách chọn gói tự tính VAT, hiện VietQR cọc động và mở nháp hoá đơn Kế toán 1 chạm.',
+        lead: 'Chọn gói tính VAT, lịch thu VietQR nhiều đợt, nháp hoá đơn & mở dự án 1 chạm.',
         points: [
-          'Bảng giá tương tác trên trang ký tự tính VAT, nối báo giá Engage & Zalo OA',
-          'VietQR cọc động 36 ngân hàng & chuyển bảng giá đã ký sang nháp hoá đơn 1 chạm',
+          'Bảng giá tương tác tự tính VAT, nối Engage, Zalo OA & mở Ludy Projects 1 chạm',
+          'VietQR cọc động 36 ngân hàng nhiều đợt (QR từng mốc) & nháp hoá đơn 1 chạm',
         ],
       },
       {
         id: 'ky-qua-zalo-truc-tiep-va-tai-quay',
         title: 'Ký dẫn đường, form 2 bước & giấy tờ',
-        lead: 'Ký dẫn đường, form 2 bước, thu danh sách giấy tờ đính kèm và đối ký 1 chạm.',
+        lead: 'Ký dẫn đường, mã PIN qua Zalo, form 2 bước, giấy tờ đính kèm & đối ký 1 chạm.',
         points: [
           'Link PDF form 2 bước (kiểm SĐT/CCCD/MST), danh sách giấy tờ đính kèm & QR quầy',
           'Ký dẫn đường, trạng thái đã xem, nhắc ký Zalo 1 chạm & bộ đối ký lưu sẵn',
@@ -64,11 +64,11 @@ export const esignVi = {
       },
       {
         id: 'niem-phong-kyc-va-xac-minh',
-        title: 'Niêm phong SHA-256, lọc nền dấu & ZIP',
-        lead: 'Lọc nền ảnh chữ ký và con dấu đỏ, khoá chứng chỉ SHA-256 và xuất ZIP kiểm toán.',
+        title: 'Niêm phong SHA-256, xác minh QR & Kho',
+        lead: 'Xác minh QR không cần đăng nhập, lưu hợp đồng ký giấy vào Kho & xuất ZIP quý.',
         points: [
-          'Làm sạch nền ảnh chữ ký, dấu đỏ để đối ký 1 chạm; khoá Chứng nhận SHA-256',
-          'Chụp CCCD xoá GPS (che ********XXXX), xếp thư mục gắn sao và xuất ZIP quý',
+          'Làm sạch nền ảnh chữ ký để đối ký 1 chạm; quét QR hoặc tải PDF xác minh SHA-256',
+          'Lưu hợp đồng ký giấy ngoài vào Kho, CCCD xoá GPS, thư mục gắn sao & xuất ZIP',
         ],
       },
       {
@@ -113,11 +113,11 @@ export const esignVi = {
     does: [
       'Kiểm tra độ rõ ảnh chữ ký, dấu đỏ và đối chiếu đủ danh sách giấy tờ đính kèm',
       'Rà sổ tay 6 quy tắc SME, gợi ý câu sửa và tóm tắt 3 dòng tỷ lệ ký, gia hạn, cọc',
-      'Gợi ý ô ký PDF form 2 bước, soạn ghi chú thanh toán hoá đơn và đọc ảnh CCCD',
+      'Gợi ý ô ký PDF form 2 bước, soạn nháp việc Ludy Projects & ghi chú thanh toán',
     ],
     doesNotTitle: `${N.gm} không làm`,
     doesNot: [
-      'Không tự gửi hợp đồng, tự duyệt nội bộ hay tự tạo hoá đơn Kế toán',
+      'Không tự gửi hợp đồng, tự duyệt nội bộ, tự tạo dự án hay hoá đơn Kế toán',
       'Không tự sửa công thức tiền, tài khoản VietQR hay tệp PDF đã niêm phong',
       'Không chạy AI trên trang ký công khai, không lộ hồ sơ mật hay thay luật sư',
     ],
@@ -127,7 +127,7 @@ export const esignVi = {
     lead: 'Gọn nhẹ cho chủ doanh nghiệp nhỏ, nối liền phòng ban hoặc tự host.',
     items: [
       { title: 'Chủ doanh nghiệp nhỏ & hộ kinh doanh', body: 'Dùng 6 mẫu SME, gửi Zalo hoặc QR tại quầy, đóng dấu đỏ và thu cọc VietQR không cần AI.' },
-      { title: 'Bán hàng, dự án, kế toán & nhân sự', body: 'Nối báo giá Engage, nhắn Zalo OA, mở nháp hoá đơn, xuất ZIP quý và khoá hồ sơ HR.' },
+      { title: 'Bán hàng, dự án, kế toán & nhân sự', body: 'Nối Engage, Zalo OA, mở Ludy Projects 1 chạm, nháp hoá đơn, lưu bản giấy & khoá HR.' },
       { title: 'Đội kỹ thuật & tổ chức tự cài đặt', body: 'Mã nguồn mở AGPL-3.0 chạy bằng Docker Compose, sẵn Webhook, MCP và REST API.' },
     ],
   },
@@ -136,11 +136,11 @@ export const esignVi = {
     items: [
       {
         q: 'Chữ ký trên Ludy eSign có giá trị pháp lý như thế nào?',
-        a: 'Cung cấp chữ ký điện tử kèm nhật ký SHA-256, OTP email và niêm phong PDF theo Luật GDĐT 20/2023/QH15. CA công cộng (PAdES-LTV) đang chờ bật kết nối.',
+        a: 'Chữ ký điện tử kèm SHA-256, quét QR hoặc tải PDF xác minh không cần đăng nhập theo Luật GDĐT 20/2023/QH15. CA công cộng (PAdES-LTV) đang chờ bật kết nối.',
       },
       {
         q: 'Khách ký qua Zalo hoặc quét QR có cần tài khoản không?',
-        a: 'Không. Khách mở link Zalo, email hoặc quét QR tại quầy để ký ngay trên điện thoại, không cần tài khoản hay vượt CAPTCHA.',
+        a: 'Không. Khách mở link Zalo (có thể khoá mã PIN), email hoặc quét QR tại quầy để ký ngay trên điện thoại, không cần tài khoản hay vượt CAPTCHA.',
       },
       {
         q: 'Tắt AI thì các tính năng ký có chạy bình thường không?',
@@ -148,7 +148,7 @@ export const esignVi = {
       },
       {
         q: 'VietQR sau ký có giữ tiền hộ hay chặn việc ký không?',
-        a: 'Không. Bảng giá tự tính VAT khi ký, thẻ VietQR cọc động 36 ngân hàng chỉ hiện sau khi ký xong. Tiền về thẳng tài khoản bạn, không giữ hộ.',
+        a: 'Không. Bảng giá tự tính VAT khi ký; thẻ VietQR cọc động nhiều đợt (QR từng mốc) chỉ hiện sau ký xong. Tiền về thẳng tài khoản bạn, không giữ hộ.',
       },
     ],
   },
@@ -240,10 +240,10 @@ export const esignVi = {
     },
     sealing: {
       title: 'Niêm phong SHA-256',
-      sub: 'Chống sửa đổi · ZIP kiểm toán',
+      sub: 'Xác minh QR công khai · ZIP kiểm toán',
       badge: 'SHA-256',
       certCode: 'CS-7F3A-91C2',
-      nodes: ['Đã ký', 'Niêm phong', 'ZIP quý'],
+      nodes: ['Đã ký', 'Xác minh QR', 'ZIP quý'],
     },
     obligationsAndPlaybook: {
       title: 'Radar gia hạn, cọc VietQR & rà rủi ro',
@@ -277,14 +277,14 @@ export const esignVi = {
     ],
     rows: [
       { id: 'self-host-licensing', label: 'Tự cài đặt & thương hiệu riêng', values: ['AGPL-3.0, 0 phí ghế, logo riêng', 'Bản CE tự cài; logo trả phí', 'Chỉ SaaS đóng, phí theo năm', 'SaaS năm + gói lượt ký & CA'] },
-      { id: 'zalo-qr-handoff', label: 'Zalo OA, ký dẫn đường & form 2 bước', values: ['Zalo OA, đã xem, nhắc 1 chạm, form 2 bước & QR', 'Chỉ email và link trực tiếp', 'Email/SMS, không Zalo OA', 'Email, SMS và Zalo ZNS trả phí'] },
+      { id: 'zalo-qr-handoff', label: 'Zalo OA, ký dẫn đường & form 2 bước', values: ['Zalo OA, mã PIN, đã xem, nhắc 1 chạm & form 2 bước', 'Chỉ email và link trực tiếp', 'Email/SMS, không Zalo OA', 'Email, SMS và Zalo ZNS trả phí'] },
       { id: 'docx-multi-doc', label: 'Word (.docx), kho điều khoản & bảng giá', values: ['Word, kho điều khoản, nhân bản & bảng giá VAT', 'LibreOffice; chưa gửi lô/VAT', 'Đủ tính năng ở gói Pro/IAM', 'Word & ký lô; chưa có VAT'] },
-      { id: 'post-sign-vietqr', label: 'Đặt cọc VietQR động & kế toán', values: ['VietQR cọc động 36 NH + nháp hoá đơn 1 chạm', 'Không hỗ trợ thu tiền/VietQR', 'Thẻ/ACH gói cao, không VietQR', 'Tách riêng sang AMIS Kế toán'] },
+      { id: 'post-sign-vietqr', label: 'Đặt cọc VietQR động & kế toán', values: ['VietQR nhiều đợt 36 NH + nháp hoá đơn & Projects', 'Không hỗ trợ thu tiền/VietQR', 'Thẻ/ACH gói cao, không VietQR', 'Tách riêng sang AMIS Kế toán'] },
       { id: 'vn-signatures-kyc', label: 'Ký nháy, con dấu đỏ & CCCD', values: ['Lọc nền dấu đỏ, đối ký 1 chạm, giấy tờ & CCCD', 'Ký nháy tay, không kiểm KYC', 'Dấu gói cao, không kiểm CCCD', 'Ký nháy, dấu đỏ & eKYC CCCD'] },
       { id: 'public-ca-decree-337', label: 'Chữ ký số công cộng VN (CA)', values: ['Sandbox PAdES; CA sắp mở', 'X.509 chung, không CA VN', 'CA quốc tế, không Bộ Nội vụ', 'Tích hợp sẵn MISA eSign CA'] },
       { id: 'ai-coworker-parity', label: 'Đồng nghiệp AI & tắt AI', values: [`${N.gm} theo ngân sách; tắt AI đủ`, 'AI giới hạn, không sổ tay VN', 'Iris AI gói IAM, không tắt AI', 'Trình ký mẫu, chưa kèm AI'] },
       { id: 'renewal-addendum-chain', label: 'Radar gia hạn, cọc & so sánh sửa', values: ['Nhịp ký, lọc >48h, Radar gia hạn & tóm tắt 3 dòng', 'Hồ sơ rời, không so sánh sửa', 'Gia hạn ở gói IAM cao cấp', 'Có phụ lục, không so sánh từ'] },
-      { id: 'audit-dossier-zip', label: 'Thư mục, gắn sao & ZIP kiểm toán', values: ['Thư mục, gắn sao, tìm trang & ZIP quý', 'Tìm tiêu đề và tải PDF lẻ', 'Tìm AI & xuất lô ở gói cao', 'Tra cứu trạng thái trên AMIS'] },
+      { id: 'audit-dossier-zip', label: 'Kho hợp đồng, xác minh QR & ZIP', values: ['Kho hợp đồng giấy, xác minh QR, thư mục & ZIP quý', 'Tìm tiêu đề và tải PDF lẻ', 'Tìm AI & xuất lô ở gói cao', 'Tra cứu trạng thái trên AMIS'] },
     ],
     note: 'Đối chiếu tính năng đang chạy trên Ludy eSign và tài liệu công khai tháng 12/2026. CA công cộng nằm ở mục Sắp ra mắt.',
   },

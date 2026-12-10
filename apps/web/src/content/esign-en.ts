@@ -26,8 +26,8 @@ export const esignEn: EsignCopy = {
     steps: [
       { name: 'Pick template or file', body: 'Use 6 SME templates, clause snippets, 1-click duplicate or upload PDF/Word.', outcome: 'Packet ready', tone: 'neutral' },
       { name: 'Place fields & approve', body: 'Place fields, interactive pricing with VAT, document checklist & playbook check.', outcome: 'Approved to send', tone: 'accent' },
-      { name: 'Send via Zalo or QR', body: 'Send via Zalo, QR or 2-step form; filter stuck >48h & 1-tap Zalo reminders.', outcome: 'Sent to signers', tone: 'ok' },
-      { name: 'Seal & collect deposit', body: '1-tap countersign, SHA-256 seal, dynamic VietQR & 1-click Finance draft invoice.', outcome: 'Sealed & archived', tone: 'ok' },
+      { name: 'Send via Zalo or QR', body: 'Send via Zalo with PIN, QR or 2-step form; filter stuck >48h & Zalo reminders.', outcome: 'Sent to signers', tone: 'ok' },
+      { name: 'Seal & collect deposit', body: '1-tap countersign, public QR verify, installment VietQR & Projects kickoff.', outcome: 'Sealed & archived', tone: 'ok' },
     ],
   },
   groups: {
@@ -46,16 +46,16 @@ export const esignEn: EsignCopy = {
       {
         id: 'suite-handoffs',
         title: 'Pricing table, Zalo OA & dynamic VietQR',
-        lead: 'Signers pick items with auto VAT, dynamic VietQR & 1-click Finance draft invoice.',
+        lead: 'Auto VAT pricing, installment VietQR, 1-click Finance invoice & Projects kickoff.',
         points: [
-          'Interactive pricing table with server VAT, Engage quotes & Zalo OA invites',
-          'Dynamic 36-bank VietQR (zero escrow) & 1-click Finance draft invoice from table',
+          'Interactive pricing table with VAT, Zalo OA & 1-click Ludy Projects kickoff',
+          'Dynamic 36-bank VietQR (per-milestone QR) & 1-click Finance draft invoice',
         ],
       },
       {
         id: 'signing-links-and-ceremony',
         title: 'Guided signing, 2-step forms & checklist',
-        lead: 'Guided signing on any phone, 2-step PDF forms, document checklist & countersign.',
+        lead: 'Guided signing, Zalo-first signer PIN, 2-step PDF forms & document checklist.',
         points: [
           '2-step PDF forms (VN phone/ID/tax check), supporting document checklist & QR',
           'Guided signing, Viewed status, 1-tap Zalo reminder & 1-tap countersign kit',
@@ -63,11 +63,11 @@ export const esignEn: EsignCopy = {
       },
       {
         id: 'sealing-kyc-and-verify',
-        title: 'SHA-256 sealing, stamp cleanup & ZIPs',
-        lead: 'Clean signature & red stamp photos, seal tamper-evident hashes & export ZIPs.',
+        title: 'SHA-256 seal, QR verify & Contract Vault',
+        lead: 'Zero-login public QR verification, paper-signed contract archive & audit ZIPs.',
         points: [
-          'Signature & stamp photo cleanup for 1-tap countersign, plus SHA-256 certificate',
-          'GPS-free CCCD/Tax ID checks (********XXXX), Folders, Starred & quarterly ZIPs',
+          'Signature & stamp photo cleanup for 1-tap countersign; public QR SHA-256 verify',
+          'Archive paper-signed contracts in Vault, GPS-free CCCD, Folders, Starred & ZIP',
         ],
       },
       {
@@ -112,11 +112,11 @@ export const esignEn: EsignCopy = {
     does: [
       'Checks signature/stamp photo clarity and verifies supporting document checklists',
       'Reviews 6 SME rules, drafts redlines & writes 3-line conversion and radar briefs',
-      'Suggests 2-step PDF fields, drafts payment memos for invoices & reads masked IDs',
+      'Suggests 2-step PDF fields, drafts Projects tasks & invoice payment memos',
     ],
     doesNotTitle: `${N.gm} does not`,
     doesNot: [
-      'Never sends envelopes, approves internal reviews or creates Finance invoices',
+      'Never sends envelopes, approves reviews, creates projects or Finance invoices',
       'Never overrides formula totals, alters VietQR bank details or edits sealed PDFs',
       'Never runs AI on public signing pages, exposes HR docs or replaces lawyers',
     ],
@@ -126,7 +126,7 @@ export const esignEn: EsignCopy = {
     lead: 'Simple for solo founders, connected across teams or ready to self-host.',
     items: [
       { title: 'Solo founders & small businesses', body: 'Start with 6 SME templates, send via Zalo or counter QR and collect VietQR with AI off.' },
-      { title: 'Sales, project, finance & HR teams', body: 'Hand off Engage quotes, message in Zalo OA, open invoice drafts and isolate HR.' },
+      { title: 'Sales, project, finance & HR teams', body: 'Hand off Engage quotes, Zalo OA, 1-click Projects kickoff, invoices & paper archive.' },
       { title: 'Technical teams who self-host', body: 'AGPL-3.0 open source on Docker Compose with signed webhooks, MCP and REST API.' },
     ],
   },
@@ -135,11 +135,11 @@ export const esignEn: EsignCopy = {
     items: [
       {
         q: 'What legal standing do Ludy eSign signatures have today?',
-        a: 'Provides electronic signatures with a SHA-256 ledger, email OTP and sealed PDFs under Law 20/2023/QH15. Public CA PAdES-LTV awaits partner activation.',
+        a: 'Electronic signatures with SHA-256, zero-login QR or PDF verification under Law 20/2023/QH15. Live public CA (PAdES-LTV) awaits partner activation.',
       },
       {
         q: 'Do signers via Zalo or counter QR need an account?',
-        a: 'No. Recipients open a link from Zalo or email, or scan a counter QR on their own phone to sign immediately, with zero accounts or CAPTCHAs.',
+        a: 'No. Signers open a Zalo link (with optional passcode PIN), email or counter QR on their phone to sign immediately, with zero accounts or CAPTCHAs.',
       },
       {
         q: 'Does everything keep working when AI is switched off?',
@@ -147,7 +147,7 @@ export const esignEn: EsignCopy = {
       },
       {
         q: 'Does post-sign VietQR hold funds or block signing?',
-        a: 'No. The interactive pricing table computes VAT during signing, and the dynamic 36-bank VietQR card appears only after signing. Funds go straight to you.',
+        a: 'No. Pricing computes VAT during signing; dynamic 36-bank VietQR (single or multi-installment per-milestone QR) appears only after signing. Funds go to you.',
       },
     ],
   },
@@ -239,10 +239,10 @@ export const esignEn: EsignCopy = {
     },
     sealing: {
       title: 'SHA-256 sealing',
-      sub: 'Tamper-evident · Audit ZIP',
+      sub: 'Public QR verify · Audit ZIP',
       badge: 'SHA-256',
       certCode: 'CS-7F3A-91C2',
-      nodes: ['Signed', 'Sealed', 'Quarterly ZIP'],
+      nodes: ['Signed', 'QR verify', 'Quarterly ZIP'],
     },
     obligationsAndPlaybook: {
       title: 'Renewal & Deposit Radar + Playbook',
@@ -276,14 +276,14 @@ export const esignEn: EsignCopy = {
     ],
     rows: [
       { id: 'self-host-licensing', label: 'Self-host & custom branding', values: ['AGPL-3.0, zero seat fees, custom logo', 'Community self-host; branding paid', 'Closed SaaS, annual per-user fees', 'Closed SaaS + doc packs & CA'] },
-      { id: 'zalo-qr-handoff', label: 'Zalo OA, Viewed status & 2-step forms', values: ['Zalo OA, Viewed, 1-tap reminder, 2-step & QR', 'Email and direct links only', 'Email/SMS first, no Zalo OA', 'Email, SMS and paid Zalo ZNS'] },
+      { id: 'zalo-qr-handoff', label: 'Zalo OA, Viewed status & 2-step forms', values: ['Zalo OA, signer PIN, Viewed, 2-step & counter QR', 'Email and direct links only', 'Email/SMS first, no Zalo OA', 'Email, SMS and paid Zalo ZNS'] },
       { id: 'docx-multi-doc', label: 'Word, clause snippets & pricing table', values: ['Word, clause snippets, duplicate & VAT table', 'LibreOffice; no bulk send/VAT', 'Included on Business Pro/IAM', 'Word & batch sign; no VAT'] },
-      { id: 'post-sign-vietqr', label: 'Dynamic VietQR deposits & accounting', values: ['Dynamic 36-bank VietQR + 1-click invoice draft', 'No payment collection or VietQR', 'Card/ACH upper tiers, no VietQR', 'Handled separately in AMIS'] },
+      { id: 'post-sign-vietqr', label: 'Dynamic VietQR deposits & accounting', values: ['Installment 36-bank VietQR + invoice & Projects', 'No payment collection or VietQR', 'Card/ACH upper tiers, no VietQR', 'Handled separately in AMIS'] },
       { id: 'vn-signatures-kyc', label: 'Initials, red stamp & ID check', values: ['Stamp cleanup, 1-tap countersign, docs & CCCD', 'Manual initials, no KYC check', 'Stamps upper tiers, no CCCD', 'Initials, seal & eKYC'] },
       { id: 'public-ca-decree-337', label: 'Vietnam Public CA signing', values: ['Sandbox PAdES; live CA soon', 'Generic X.509, no Vietnam CA', 'Global CAs, no VN labor sync', 'Built-in MISA eSign CA'] },
       { id: 'ai-coworker-parity', label: 'AI coworker & AI-off parity', values: [`Metered ${N.gm}; 100% parity AI off`, 'Rate-limited AI, no VN playbook', 'Paid Iris AI, no AI-off mode', 'Templates without AI review'] },
       { id: 'renewal-addendum-chain', label: 'Renewal & Deposit Radar + redlines', values: ['Conversion pulse, >48h filter, Radar & 3-line', 'Standalone envelopes, no diff', 'Renewals on upper IAM tiers', 'Addendum templates, no diff'] },
-      { id: 'audit-dossier-zip', label: 'Folders, Starred & Audit ZIP', values: ['Folders, Starred, page search & ZIP', 'Title search & single PDF', 'AI search & bulk upper tiers', 'Status lookup in AMIS'] },
+      { id: 'audit-dossier-zip', label: 'Contract Vault, QR verify & Audit ZIP', values: ['Paper-signed Vault, QR verify, Folders & Audit ZIP', 'Title search & single PDF', 'AI search & bulk upper tiers', 'Status lookup in AMIS'] },
     ],
     note: 'Comparison reflects live Ludy eSign capabilities and public vendor docs as of December 2026. Live public CA stays under Coming soon.',
   },

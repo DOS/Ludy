@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848):
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879):
 // enforces visual-first scannability budgets, zero developer jargon on public copy, core business coverage (Zalo, QR, VietQR, CCCD, 6 templates, Vy), bilingual group/visual parity, interactive hero wiring, GPU-only CSS keyframes, 4-vendor 9-row comparison, ASCII font-mono tokens, and DESIGN.md rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -137,6 +137,8 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       // interactive pricing table -> VAT & dynamic VietQR (#7723), reusable clause snippets (#7731), 2-step PDF form + Vy field suggest (#7736).
       // Live Wave 3 eSign packages (#7848): saved signature/stamp cleanup & 1-tap countersign (#7784), supporting document checklist (#7785),
       // conversion pulse + stuck >48h filter + 1-tap Zalo nudge (#7786), signed pricing table -> 1-click Finance draft invoice + payment memo (#7787).
+      // Live Wave 4 eSign packages (#7879): zero-login public QR document verification, 1-click post-seal Ludy Projects kickoff with Vy task draft,
+      // Zalo-first signer passcode PIN protection, multi-installment VietQR payment schedule & per-milestone QR, external paper-signed contract archive in Contract Vault.
       const packageMarkers =
         lang === 'vi'
           ? [
@@ -161,6 +163,13 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'lọc kẹt >48h',
               'nháp hoá đơn 1 chạm',
               'ghi chú thanh toán',
+              'Xác minh QR không cần đăng nhập',
+              'mở Ludy Projects 1 chạm',
+              'nháp việc Ludy Projects',
+              'mã PIN qua Zalo',
+              'lịch thu VietQR nhiều đợt',
+              'QR từng mốc',
+              'lưu hợp đồng ký giấy vào Kho',
             ]
           : [
               'Folders',
@@ -184,6 +193,13 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'stuck >48h filter',
               '1-click Finance draft invoice',
               'payment memos',
+              'Zero-login public QR verification',
+              '1-click Ludy Projects kickoff',
+              'drafts Projects tasks',
+              'Zalo-first signer PIN',
+              'multi-installment',
+              'per-milestone QR',
+              'paper-signed contract archive',
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);
