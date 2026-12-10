@@ -1,14 +1,38 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Stage 15 (S15-1, #7126): Worker sweep for queued, retryable, expired, and lost HR chat deliveries.
+// Stage 15 (S15-1, #7126; #7267 cron sweep): Worker sweeps for HR chat reminders and queued/retryable/expired/lost deliveries.
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
+import {
+  HR_CHAT_QUIET_END_HOUR_VN,
+  HR_CHAT_QUIET_START_HOUR_VN,
+  type HrChatRemindersResult,
+} from '@ludy/kernel-contract';
+import type { Runtime } from '@ludy/kernel-runtime';
 import { runHrChatJob, type HrChatJobDeps } from './hr-chat-job.ts';
 
 const ACTOR = { type: 'system' as const, component: 'hr.chat.sweep' };
+const REMINDERS_ACTOR = { type: 'system' as const, component: 'hr.chat.reminders_sweep' };
 const SWEEP_BATCH = 50;
+const REMINDERS_DUE_BATCH = 200;
+const VN_OFFSET_MS = 7 * 60 * 60_000;
 
 export interface HrChatSweepDeps extends HrChatJobDeps {
   workerDb: Db;
+}
+
+export interface HrChatRemindersSweepDeps {
+  runtime: Runtime;
+  workerDb: Db;
+  now?: Date;
+}
+
+export interface HrChatRemindersSweepTotals {
+  skippedQuietHours: boolean;
+  orgs: number;
+  attendanceQueued: number;
+  approvalDigestQueued: number;
+  deduplicated: number;
+  failed: number;
 }
 
 export async function runHrChatSweep(
@@ -59,4 +83,63 @@ export async function runHrChatSweep(
   }
 
   return summary;
+}
+
+export async function runHrChatRemindersSweep(
+  deps: HrChatRemindersSweepDeps,
+): Promise<HrChatRemindersSweepTotals> {
+  const now = deps.now ?? new Date();
+  const hourVn = new Date(now.getTime() + VN_OFFSET_MS).getUTCHours();
+  if (hourVn >= HR_CHAT_QUIET_START_HOUR_VN || hourVn < HR_CHAT_QUIET_END_HOUR_VN) {
+    return {
+      skippedQuietHours: true,
+      orgs: 0,
+      attendanceQueued: 0,
+      approvalDigestQueued: 0,
+      deduplicated: 0,
+      failed: 0,
+    };
+  }
+
+  const totals: HrChatRemindersSweepTotals = {
+    skippedQuietHours: false,
+    orgs: 0,
+    attendanceQueued: 0,
+    approvalDigestQueued: 0,
+    deduplicated: 0,
+    failed: 0,
+  };
+
+  const { rows } = await sql<{ org_id: string }>`
+    SELECT org_id
+    FROM ludy_hr.chat_reminders_due_orgs(${REMINDERS_DUE_BATCH}::int)
+    ORDER BY org_id ASC
+  `.execute(deps.workerDb);
+
+  for (const row of rows) {
+    try {
+      const hrOn = await deps.runtime.appOn(row.org_id, 'hr', { fresh: true });
+      if (!hrOn) {
+        continue;
+      }
+
+      const res = await deps.runtime.execute<HrChatRemindersResult>(
+        'hr.chat.reminders_sweep',
+        deps.now ? { atIso: deps.now.toISOString() } : {},
+        { actor: REMINDERS_ACTOR, orgId: row.org_id },
+      );
+      totals.orgs += 1;
+      totals.attendanceQueued += res.attendanceQueued;
+      totals.approvalDigestQueued += res.approvalDigestQueued;
+      totals.deduplicated += res.deduplicated;
+    } catch (error) {
+      console.error(
+        `[hr-chat-reminders-sweep] org ${row.org_id.slice(0, 8)}`,
+        error instanceof Error ? error.name : typeof error,
+      );
+      totals.failed += 1;
+    }
+  }
+
+  return totals;
 }

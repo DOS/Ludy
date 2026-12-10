@@ -18,7 +18,7 @@ import {
   saveHrChatChannel,
   type HrChatDeps,
 } from '../src/hr-chat-save.ts';
-import { runHrChatSweep } from '../src/hr-chat-sweep.ts';
+import { runHrChatRemindersSweep, runHrChatSweep } from '../src/hr-chat-sweep.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -39,6 +39,8 @@ suite('HR Stage 15B deterministic attendance & approval digest reminders (#7127)
   let deptId = '';
   let runtime: Runtime;
   let worker: Runtime;
+  let appPool: pg.Pool;
+  let workerPool: pg.Pool;
   let workerDb: Db;
   const users: Record<string, string> = {};
   const employees: Record<string, string> = {};
@@ -141,8 +143,8 @@ suite('HR Stage 15B deterministic attendance & approval digest reminders (#7127)
       u.password = password;
       return u.toString();
     };
-    const appPool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 });
-    const workerPool = createPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 4 });
+    appPool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 });
+    workerPool = createPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 4 });
     pools.push(appPool, workerPool);
     workerDb = createDb(workerPool);
 
@@ -499,5 +501,185 @@ suite('HR Stage 15B deterministic attendance & approval digest reminders (#7127)
     await expect(exec('owner', 'hr.chat.reminders_run', {})).rejects.toMatchObject({
       code: 'MODULE_OFF',
     });
+  });
+
+  it('enforces worker-only grants on reminders cron definers and system-only actor on hr.chat.reminders_sweep (#7267)', async () => {
+    const fns = [
+      'ludy_hr.chat_reminders_due_orgs(integer)',
+      'ludy_hr.chat_reminders_snapshot(date)',
+      'ludy_hr.chat_delivery_enqueue_system(uuid, uuid, text, text, text, jsonb)',
+    ];
+    const roles = ['ludy_worker', 'ludy_app', 'ludy_tenant', 'ludy_definer_tenant', 'public'];
+    const matrix = await sqlAdmin<{ fn: string; role: string; can: boolean }>(
+      `SELECT f AS fn, r AS role, has_function_privilege(r, f, 'EXECUTE') AS can
+       FROM unnest($1::text[]) f
+       CROSS JOIN unnest($2::text[]) r`,
+      [fns, roles],
+    );
+
+    for (const fn of fns) {
+      const allowed = matrix.rows
+        .filter((row) => row.fn === fn && row.can)
+        .map((row) => row.role);
+      expect(allowed).toEqual(['ludy_worker']);
+    }
+
+    await expect(appPool.query('SELECT * FROM ludy_hr.chat_reminders_due_orgs(10)')).rejects.toMatchObject({
+      code: '42501',
+    });
+
+    await expect(exec('owner', 'hr.chat.reminders_sweep', {})).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
+  it('runs unattended reminders sweep -> chat delivery sweep end-to-end and deduplicates repeat runs (#7267)', async () => {
+    const tg = await saveHrChatChannel(
+      apiDeps(),
+      { orgId, orgSlug: 'cty-15b', actor: asUser('owner'), role: 'owner' },
+      { kind: 'telegram', label: 'HR Telegram', botToken: TG_TOKEN, chatId: '-1001234567890' },
+    );
+    await saveHrChatChannel(
+      apiDeps(),
+      { orgId, orgSlug: 'cty-15b', actor: asUser('owner'), role: 'owner' },
+      { kind: 'slack', label: 'HR Slack', webhookUrl: SLACK_URL },
+    );
+
+    await exec<HrSelfChatLinkState>('empOptIn', 'hr.self.chat_link.save', {
+      channelId: tg.id,
+      externalChatId: '111222333',
+      consentAccepted: true,
+    });
+    await exec<HrSelfChatLinkState>('l1', 'hr.self.chat_link.save', {
+      channelId: tg.id,
+      externalChatId: '777888999',
+      consentAccepted: true,
+    });
+
+    // Pending L1 leave with sensitive text that must NEVER reach chat payload.
+    await sqlAdmin(
+      `INSERT INTO ludy_hr.leave_request
+         (org_id, legal_entity_id, employee_id, department_id, month, start_on, end_on, kind, days, status, reason)
+       VALUES ($1, $2, $3, $4, '2026-12', '2026-12-15', '2026-12-15', 'annual_leave', 1, 'pending_l1', 'Secret luong reason')`,
+      [orgId, legalEntityId, employees.empOptIn, deptId],
+    );
+
+    const first = await runHrChatRemindersSweep({
+      runtime: worker,
+      workerDb,
+      now: new Date('2026-12-07T09:30:00+07:00'),
+    });
+    expect(first.skippedQuietHours).toBe(false);
+    expect(first.orgs).toBeGreaterThanOrEqual(1);
+    expect(first.attendanceQueued).toBe(2);
+    expect(first.approvalDigestQueued).toBe(2);
+    expect(first.deduplicated).toBe(0);
+    expect(first.failed).toBe(0);
+
+    const deliveries = await sqlAdmin<{
+      kind: string;
+      dedupe_key: string;
+      deep_link_path: string;
+      summary_meta: Record<string, unknown>;
+    }>(
+      `SELECT kind, dedupe_key, deep_link_path, summary_meta
+       FROM ludy_hr.chat_delivery
+       WHERE org_id = $1
+       ORDER BY kind ASC, dedupe_key ASC`,
+      [orgId],
+    );
+    expect(deliveries.rows).toHaveLength(4);
+    for (const row of deliveries.rows) {
+      expect(JSON.stringify(row.summary_meta)).not.toContain('Secret');
+      expect(JSON.stringify(row.summary_meta)).not.toContain('luong');
+      if (row.kind === 'attendance_reminder') {
+        expect(row.deep_link_path).toMatch(/^\/o\/.*\/hr\/my\?tab=checkin$/);
+      } else {
+        expect(row.deep_link_path).toMatch(/^\/o\/.*\/hr\/attendance\?tab=approvals$/);
+      }
+    }
+
+    // Second unattended sweep on the same day must deduplicate cleanly.
+    const second = await runHrChatRemindersSweep({
+      runtime: worker,
+      workerDb,
+      now: new Date('2026-12-07T10:00:00+07:00'),
+    });
+    expect(second.attendanceQueued).toBe(0);
+    expect(second.approvalDigestQueued).toBe(0);
+    expect(second.deduplicated).toBeGreaterThanOrEqual(4);
+    expect(second.failed).toBe(0);
+
+    // Worker chat delivery sweep sends Telegram + Slack link-only notifications.
+    tgRequests.length = 0;
+    slackRequests.length = 0;
+    const delivered = await runHrChatSweep({ ...jobDeps(), workerDb });
+    expect(delivered.sent).toBe(4);
+    expect(tgRequests.filter((r) => r.url.endsWith('/sendMessage'))).toHaveLength(3);
+    expect(slackRequests).toHaveLength(1);
+    expect(slackRequests[0]!.body).toContain('/hr/attendance?tab=approvals');
+    expect(slackRequests[0]!.body).not.toContain('Secret');
+  });
+
+  it('skips quiet hours (22:00 VN) and excludes orgs with HR in apps_off (#7267)', async () => {
+    const tg = await saveHrChatChannel(
+      apiDeps(),
+      { orgId, orgSlug: 'cty-15b', actor: asUser('owner'), role: 'owner' },
+      { kind: 'telegram', label: 'HR Telegram', botToken: TG_TOKEN, chatId: '-1001234567890' },
+    );
+    await exec<HrSelfChatLinkState>('empOptIn', 'hr.self.chat_link.save', {
+      channelId: tg.id,
+      externalChatId: '111222333',
+      consentAccepted: true,
+    });
+
+    // Quiet hours skip without touching due orgs or queuing deliveries.
+    const quietTotals = await runHrChatRemindersSweep({
+      runtime: worker,
+      workerDb,
+      now: new Date('2026-12-07T22:00:00+07:00'),
+    });
+    expect(quietTotals).toEqual({
+      skippedQuietHours: true,
+      orgs: 0,
+      attendanceQueued: 0,
+      approvalDigestQueued: 0,
+      deduplicated: 0,
+      failed: 0,
+    });
+
+    const dueBefore = await workerPool.query<{ org_id: string }>(
+      'SELECT org_id FROM ludy_hr.chat_reminders_due_orgs(200) ORDER BY org_id ASC',
+    );
+    expect(dueBefore.rows.map((r) => r.org_id)).toContain(orgId);
+
+    // Disable HR app on orgId -> excluded from due_orgs, skipped by sweep, and refused with MODULE_OFF on direct execute.
+    await sqlAdmin(
+      `UPDATE ludy_kernel.tenant SET apps_off = ARRAY['hr'], apps_version = apps_version + 1 WHERE org_id = $1`,
+      [orgId],
+    );
+
+    const dueAfter = await workerPool.query<{ org_id: string }>(
+      'SELECT org_id FROM ludy_hr.chat_reminders_due_orgs(200) ORDER BY org_id ASC',
+    );
+    expect(dueAfter.rows.map((r) => r.org_id)).not.toContain(orgId);
+
+    const sweepAfterOff = await runHrChatRemindersSweep({
+      runtime: worker,
+      workerDb,
+      now: new Date('2026-12-07T09:30:00+07:00'),
+    });
+    expect(sweepAfterOff.skippedQuietHours).toBe(false);
+    expect(sweepAfterOff.attendanceQueued).toBe(0);
+    expect(sweepAfterOff.approvalDigestQueued).toBe(0);
+    expect(sweepAfterOff.failed).toBe(0);
+
+    await expect(
+      worker.execute(
+        'hr.chat.reminders_sweep',
+        { atIso: '2026-12-07T09:30:00+07:00' },
+        { actor: { type: 'system', component: 'hr.chat.reminders_sweep' }, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'MODULE_OFF' });
   });
 });
