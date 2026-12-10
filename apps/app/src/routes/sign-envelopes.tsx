@@ -2100,6 +2100,7 @@ export function SignEnvelopesPage() {
   } | null>(null);
   const inPersonReqRef = useRef(0);
   const rowActionReqRef = useRef(0);
+  const bulkActionReqRef = useRef(0);
   const docxNoticeReqRef = useRef(0);
   const activeSlugRef = useRef(slug);
   activeSlugRef.current = slug;
@@ -2111,6 +2112,7 @@ export function SignEnvelopesPage() {
     let cancelled = false;
     inPersonReqRef.current += 1;
     rowActionReqRef.current += 1;
+    bulkActionReqRef.current += 1;
     docxNoticeReqRef.current += 1;
     setInPersonModal(null);
     setSharedLinkDialog(null);
@@ -2148,6 +2150,7 @@ export function SignEnvelopesPage() {
       mountedRef.current = false;
       inPersonReqRef.current += 1;
       rowActionReqRef.current += 1;
+      bulkActionReqRef.current += 1;
       docxNoticeReqRef.current += 1;
     };
   }, []);
@@ -2728,14 +2731,20 @@ export function SignEnvelopesPage() {
 
   const handleBulkStar = async (nextStarred: boolean) => {
     if (bulkActionPending !== null || selectedEnvelopes.length === 0) return;
+    const reqId = (bulkActionReqRef.current += 1);
+    const capturedSlug = slug;
+    const isBulkCurrent = () =>
+      mountedRef.current && bulkActionReqRef.current === reqId && activeSlugRef.current === capturedSlug;
     setBulkActionPending('star');
+    let updated = 0;
     try {
-      let updated = 0;
       for (const item of selectedEnvelopes) {
+        if (!isBulkCurrent()) return;
         if (Boolean(item.starred) === nextStarred) continue;
         await signApi.setEnvelopeStar({ envelopeId: item.id, starred: nextStarred });
         updated += 1;
       }
+      if (!isBulkCurrent()) return;
       if (updated > 0) {
         toast(
           nextStarred
@@ -2744,21 +2753,32 @@ export function SignEnvelopesPage() {
         );
         await refreshFoldersAndEnvelopes();
       }
-      setSelectedEnvelopeIds(new Set());
+      if (isBulkCurrent()) setSelectedEnvelopeIds(new Set());
     } catch (error) {
-      toast(errorMessage(error), 'error');
+      if (isBulkCurrent()) {
+        if (updated > 0) {
+          void refreshFoldersAndEnvelopes();
+        }
+        toast(errorMessage(error), 'error');
+      }
     } finally {
-      setBulkActionPending(null);
+      if (isBulkCurrent()) setBulkActionPending(null);
     }
   };
 
   const handleBulkRemind = async () => {
     if (bulkActionPending !== null || selectedRemindableEnvelopes.length === 0) return;
+    const reqId = (bulkActionReqRef.current += 1);
+    const capturedSlug = slug;
+    const isBulkCurrent = () =>
+      mountedRef.current && bulkActionReqRef.current === reqId && activeSlugRef.current === capturedSlug;
     setBulkActionPending('remind');
     try {
       let reminded = 0;
       for (const item of selectedRemindableEnvelopes) {
+        if (!isBulkCurrent()) return;
         const detail = await signApi.getEnvelope(item.id);
+        if (!isBulkCurrent()) return;
         const dueSigners = getDueSigners(detail.signers);
         const emailDue = dueSigners.filter((s) => s.deliveryMode === 'email' && Boolean(s.email));
         if (emailDue.length > 0) {
@@ -2766,12 +2786,14 @@ export function SignEnvelopesPage() {
             await signApi.remindEnvelope(item.id);
           } else {
             for (const signer of emailDue) {
+              if (!isBulkCurrent()) return;
               await signApi.remindEnvelope(item.id, signer.id);
             }
           }
           reminded += 1;
         }
       }
+      if (!isBulkCurrent()) return;
       if (reminded > 0) {
         toast(t('bulkSelection.remindedBatchToast', { count: String(reminded) }));
       } else {
@@ -2779,9 +2801,9 @@ export function SignEnvelopesPage() {
       }
       setSelectedEnvelopeIds(new Set());
     } catch (error) {
-      toast(errorMessage(error), 'error');
+      if (isBulkCurrent()) toast(errorMessage(error), 'error');
     } finally {
-      setBulkActionPending(null);
+      if (isBulkCurrent()) setBulkActionPending(null);
     }
   };
 

@@ -138,7 +138,7 @@ export function CeremonyPricingTableField({
               {pkg.description ? (
                 <p className="w-full break-words text-xs text-muted-foreground">{pkg.description}</p>
               ) : null}
-              <span className="font-mono text-sm font-semibold tabular-nums text-foreground">
+              <span className="font-sans text-sm font-semibold tabular-nums whitespace-nowrap text-foreground">
                 {formatSignNumericValue(pkg.unitPrice, { decimals: 0, currency: 'VND' })}
               </span>
             </button>
@@ -165,7 +165,7 @@ export function CeremonyPricingTableField({
                 >
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-medium text-foreground">{addon.name}</p>
-                    <p className="font-mono text-xs tabular-nums text-muted-foreground">
+                    <p className="font-sans text-xs tabular-nums whitespace-nowrap text-muted-foreground">
                       + {formatSignNumericValue(addon.unitPrice, { decimals: 0, currency: 'VND' })}
                     </p>
                   </div>

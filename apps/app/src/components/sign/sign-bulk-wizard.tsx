@@ -814,6 +814,7 @@ export function SignBulkWizard({
 
         <Stepper
           ariaLabel={t('stepProgressLabel')}
+          completedLabel={t('statuses.completed')}
           currentStep={step - 1}
           steps={stepItems.map((item) => ({
             id: String(item.id),
