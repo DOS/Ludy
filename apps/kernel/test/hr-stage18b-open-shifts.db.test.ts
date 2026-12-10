@@ -401,10 +401,10 @@ suite('HR Stage 18 S18-2 Open Shifts & Bidding (#7865)', () => {
       openSlotId: slotFriOrg.id,
     });
 
-    // L1 manager cannot approve org-wide slot (departmentId null)
+    // L1 manager cannot approve org-wide slot (departmentId null; shift_open_claim_select RLS hides non-managed-dept claims as 404 NOT_FOUND)
     await expect(
       o.exec(o.manager, 'hr.shift.open_claim.approve', { claimId: claimA.id }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
 
     // Setup Telegram chat channel & staffA opt-in link
     const sentTexts: string[] = [];
