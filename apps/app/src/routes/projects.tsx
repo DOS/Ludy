@@ -61,7 +61,12 @@ import { cn } from '@ludy/ui/lib/utils';
 import { ProjectBoardView, type BoardColumnStatus } from '../components/project-board.tsx';
 import { ProjectActiveFilterChips, type ActiveProjectFilterChip } from '../components/project-active-filters.tsx';
 import { ProjectDisplayPopover } from '../components/project-display-popover.tsx';
-import { ProjectWorkToolbar, type ProjectWorkViewMode } from '../components/project-work-toolbar.tsx';
+import {
+  ProjectWorkToolbar,
+  resolveSavedViewDeselectState,
+  type ProjectWorkViewMode,
+  type WorkViewFilterSnapshot,
+} from '../components/project-work-toolbar.tsx';
 import { ProjectTimelineView } from '../components/project-timeline.tsx';
 import { ProjectAcceptanceSignHandoff, useSignAppEnabled } from '../components/project-acceptance-sign-handoff.tsx';
 import { ProjectNavCustomizeDialog } from '../components/project-nav-customize-dialog.tsx';
@@ -869,6 +874,25 @@ export function ProjectDetailView({
   const [selectedMetricsCycleId, setSelectedMetricsCycleId] = useState('');
   const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
   const [selectedSavedViewId, setSelectedSavedViewId] = useState<string | null>(null);
+  const preSavedViewSnapshotRef = useRef<WorkViewFilterSnapshot<
+    ProjectViewMode,
+    {
+      bar: TaskFilterState;
+      sort: SavedViewSort | null;
+      positionId: string;
+      includeCancelled: boolean;
+      timelinePositionId: string;
+      timelineIncludeCancelled: boolean;
+      priorityFilters: ProjectTaskPriority[];
+      issueTypeFilters: ProjectTaskIssueType[];
+      labelFilters: string[];
+      milestoneFilter: string;
+      cycleFilter: ProjectCycleFilter;
+      customFieldFilters: ProjectCustomFieldFilter[];
+      sortByCustomFieldId: string;
+      sortDirection: ProjectCustomFieldSortDirection;
+    }
+  > | null>(null);
   const [savedViewClearKey, setSavedViewClearKey] = useState(0);
   const [kernelViewClearKey, setKernelViewClearKey] = useState(0);
   const lastSelectedTaskIdRef = useRef<string | null>(null);
@@ -901,6 +925,7 @@ export function ProjectDetailView({
     setSort(nextSort);
     setSortByCustomFieldId('');
     setSortDirection('asc');
+    preSavedViewSnapshotRef.current = null;
     setSelectedSavedViewId(null);
     setSavedViewClearKey((n) => n + 1);
   };
@@ -970,6 +995,7 @@ export function ProjectDetailView({
     setSortDirection('asc');
     setSelectedMetricsCycleId('');
     setSelectedTaskIds([]);
+    preSavedViewSnapshotRef.current = null;
     setSelectedSavedViewId(null);
     setSavedViewClearKey((n) => n + 1);
     setKernelViewClearKey((n) => n + 1);
@@ -1445,6 +1471,7 @@ export function ProjectDetailView({
     if (view === 'timeline') {
       setTimelinePositionId('');
       setTimelineIncludeCancelled(false);
+      preSavedViewSnapshotRef.current = null;
       setSelectedSavedViewId(null);
       setSavedViewClearKey((n) => n + 1);
       return;
@@ -1460,6 +1487,7 @@ export function ProjectDetailView({
     setCustomFieldFilters([]);
     setSortByCustomFieldId('');
     setSortDirection('asc');
+    preSavedViewSnapshotRef.current = null;
     setSelectedSavedViewId(null);
     setSavedViewClearKey((n) => n + 1);
     setKernelViewClearKey((n) => n + 1);
@@ -2220,9 +2248,65 @@ export function ProjectDetailView({
             activeSavedViewId={activeSavedViewId}
             onSelectSavedView={(saved) => {
               if (!saved) {
+                const restored = resolveSavedViewDeselectState(preSavedViewSnapshotRef.current, view, {
+                  bar: EMPTY_TASK_FILTER,
+                  sort: null,
+                  positionId: '',
+                  includeCancelled: false,
+                  timelinePositionId: '',
+                  timelineIncludeCancelled: false,
+                  priorityFilters: [],
+                  issueTypeFilters: [],
+                  labelFilters: [],
+                  milestoneFilter: '',
+                  cycleFilter: { mode: 'all' },
+                  customFieldFilters: [],
+                  sortByCustomFieldId: '',
+                  sortDirection: 'asc',
+                });
+                preSavedViewSnapshotRef.current = null;
                 setSelectedSavedViewId(null);
-                applySavedView({ viewMode: 'board', filters: {}, sort: null });
+                userPickedView.current = true;
+                setView(restored.view);
+                setBar(restored.filters.bar);
+                setSort(restored.filters.sort);
+                setPositionId(restored.filters.positionId);
+                setIncludeCancelled(restored.filters.includeCancelled);
+                setTimelinePositionId(restored.filters.timelinePositionId);
+                setTimelineIncludeCancelled(restored.filters.timelineIncludeCancelled);
+                setPriorityFilters(restored.filters.priorityFilters);
+                setIssueTypeFilters(restored.filters.issueTypeFilters);
+                setLabelFilters(restored.filters.labelFilters);
+                setMilestoneFilter(restored.filters.milestoneFilter);
+                setCycleFilter(restored.filters.cycleFilter);
+                setCustomFieldFilters(restored.filters.customFieldFilters);
+                setSortByCustomFieldId(restored.filters.sortByCustomFieldId);
+                setSortDirection(restored.filters.sortDirection);
+                setSelectedTaskIds([]);
+                setKernelViewClearKey((n) => n + 1);
+                lastSelectedTaskIdRef.current = null;
                 return;
+              }
+              if (activeSavedViewId === null) {
+                preSavedViewSnapshotRef.current = {
+                  view,
+                  filters: {
+                    bar,
+                    sort,
+                    positionId,
+                    includeCancelled,
+                    timelinePositionId,
+                    timelineIncludeCancelled,
+                    priorityFilters: [...priorityFilters],
+                    issueTypeFilters: [...issueTypeFilters],
+                    labelFilters: [...labelFilters],
+                    milestoneFilter,
+                    cycleFilter,
+                    customFieldFilters: [...customFieldFilters],
+                    sortByCustomFieldId,
+                    sortDirection,
+                  },
+                };
               }
               setSelectedSavedViewId(saved.id);
               applySavedView({ viewMode: saved.viewMode, filters: saved.filters, sort: saved.sort });

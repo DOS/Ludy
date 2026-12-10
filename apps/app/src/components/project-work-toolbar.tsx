@@ -20,6 +20,20 @@ import { cn } from '@ludy/ui/lib/utils';
 
 export type ProjectWorkViewMode = 'board' | 'list' | 'timeline';
 
+export interface WorkViewFilterSnapshot<TView extends string = ProjectWorkViewMode, TFilters = unknown> {
+  view: TView;
+  filters: TFilters;
+}
+
+export function resolveSavedViewDeselectState<TView extends string, TFilters>(
+  snapshot: WorkViewFilterSnapshot<TView, TFilters> | null,
+  currentView: TView,
+  emptyFilters: TFilters,
+): WorkViewFilterSnapshot<TView, TFilters> {
+  if (snapshot !== null) return snapshot;
+  return { view: currentView, filters: emptyFilters };
+}
+
 export type VyQuickMenuActionId = 'weekly_status' | 'propose_from_source';
 
 export function resolveVyQuickMenuActions({

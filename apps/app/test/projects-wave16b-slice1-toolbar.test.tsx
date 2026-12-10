@@ -28,7 +28,9 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
 });
 
 const { ProjectBoardView } = await import('../src/components/project-board.tsx');
-const { ProjectWorkToolbar, resolveVyQuickMenuActions } = await import('../src/components/project-work-toolbar.tsx');
+const { ProjectWorkToolbar, resolveSavedViewDeselectState, resolveVyQuickMenuActions } = await import(
+  '../src/components/project-work-toolbar.tsx'
+);
 
 const qc = new QueryClient();
 
@@ -179,6 +181,20 @@ describe('Wave 16B Slice 1: Unified Work Items Toolbar & Mobile Snap Board (#797
     expect(withViewsHtml).toContain('Việc khẩn cấp');
     expect(withViewsHtml).toContain('Của tôi');
     expect(withViewsHtml).not.toContain('data-testid="project-saved-views-bar"');
+  });
+
+  it('restores prior view and filters when toggling off an active saved view pill without forcing board', () => {
+    const priorSnapshot = {
+      view: 'list' as const,
+      filters: { search: 'hợp đồng', priorityFilters: ['high'] as const },
+    };
+    const emptyFilters = { search: '', priorityFilters: [] as const };
+
+    expect(resolveSavedViewDeselectState(priorSnapshot, 'board', emptyFilters)).toEqual(priorSnapshot);
+    expect(resolveSavedViewDeselectState(null, 'timeline', emptyFilters)).toEqual({
+      view: 'timeline',
+      filters: emptyFilters,
+    });
   });
 
   it('resolves Vy quick menu actions for editor vs viewer', () => {
