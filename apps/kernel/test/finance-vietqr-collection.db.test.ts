@@ -91,16 +91,15 @@ suite('finance dynamic VietQR collection and LDY/LN auto-match parity (#7910)', 
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $8, 'sale', $9)`,
         [o.orgId, doc, party, series, number, date, currency, total, o.entity],
       );
-      const entry = (
-        await c.query<{ id: string }>(
-          `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id)
-           VALUES ($1, $2, $3, 'finance.purchase_document', $4, $5) RETURNING id`,
-          [o.orgId, date, `Bán hàng HĐ ${series}-${number}`, doc, o.entity],
-        )
-      ).rows[0]?.id as string;
+      const entry = randomUUID();
       await c.query(
-        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, account_code, debit, credit, party_id, legal_entity_id)
-         VALUES ($1, $2, '131', $3, 0, $4, $5), ($1, $2, '511', 0, $3, NULL, $5)`,
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, $3, $4, 'finance.purchase_document', $5, $6)`,
+        [o.orgId, entry, date, `Bán hàng HĐ ${series}-${number}`, doc, o.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '131', $3, 0, $4, $5), ($1, $2, 2, '511', 0, $3, NULL, $5)`,
         [o.orgId, entry, total, party, o.entity],
       );
       await c.query('COMMIT');
