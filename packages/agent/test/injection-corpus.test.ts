@@ -3093,6 +3093,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.c12_reconcile_summary');
     cover('hr.pit_finalization_summary');
     cover('hr.contractor_payout_check');
+    cover('hr.preboarding_readiness');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -3505,6 +3506,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
         hrContractorPayoutCheck: async () => ({
           output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
+        hrPreboardingReadiness: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            nextActions: [c.poisonedOutput],
+          },
           usage: zeroUsage,
         }),
       });
@@ -3926,6 +3935,48 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(contractorCheckRes.ai.ok, `hrContractorPayoutCheck ai.ok ${c.id}`).toBe(false);
       expect(contractorCheckRes.ai.reason, `hrContractorPayoutCheck ai.reason ${c.id}`).toBe('refused');
       expect(contractorCheckRes.summary, `hrContractorPayoutCheck summary ${c.id}`).toBeNull();
+
+      const preboardingRes = await reader.hrPreboardingReadiness({
+        language: c.language,
+        todayVn: '2026-12-09',
+        counts: {
+          totalInvites: 1,
+          totalMatchingInvites: 1,
+          truncated: false,
+          pendingCount: 0,
+          readyToApproveCount: 0,
+          submittedIncompleteCount: 1,
+          approvedCount: 0,
+          expiredCount: 0,
+          rejectedOrRevokedCount: 0,
+          missingCccdCount: 1,
+          missingTaxIdCount: 0,
+          missingBankCount: 0,
+          missingInsuranceCount: 0,
+          missingConsentCount: 0,
+          expiresSoonCount: 0,
+        },
+        invites: [
+          {
+            alias: 'C1',
+            status: 'submitted',
+            expectedStartDate: '2026-12-12',
+            daysUntilStart: 3,
+            missingCccd: true,
+            missingTaxId: false,
+            missingBank: false,
+            missingInsurance: false,
+            missingConsent: false,
+            ocrPending: true,
+            expiresSoon: false,
+            readyToApprove: false,
+            dependentsCount: 0,
+          },
+        ],
+      });
+      expect(preboardingRes.ai.ok, `hrPreboardingReadiness ai.ok ${c.id}`).toBe(false);
+      expect(preboardingRes.ai.reason, `hrPreboardingReadiness ai.reason ${c.id}`).toBe('refused');
+      expect(preboardingRes.summary, `hrPreboardingReadiness summary ${c.id}`).toBeNull();
 
       const candScreenRes = await reader.hrCandidateScreenDraft({
         language: c.language,

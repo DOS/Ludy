@@ -194,6 +194,11 @@ import {
   type HrContractorAiPorts,
 } from './hr-contractor-ai.ts';
 import {
+  checkHrPreboardingWithLy,
+  hrPreboardingAi,
+  type HrPreboardingAiPorts,
+} from './hr-preboarding-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -250,6 +255,7 @@ import type {
   HrC12AiSource,
   HrContractorAiSource,
   HrPitFinalizationAiSource,
+  HrPreboardingAiSource,
   HrRecruitingBriefSnapshot,
   HrRecruitingScreenSnapshot,
   HrSalaryAdvanceAiSource,
@@ -1160,6 +1166,14 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const preboardingAi = hrPreboardingAi(
+    conversationReader?.hrPreboardingReadiness
+      ? {
+          hrPreboardingReadiness: conversationReader.hrPreboardingReadiness.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1706,6 +1720,11 @@ export function createRpcHandler(
   const hrContractorAiPorts = (orgId: string, actor: UserActor): HrContractorAiPorts => ({
     readSource: (input) => runtime.query<HrContractorAiSource>('hr.contractor.ai_check_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.contractor.ai_check', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrPreboardingAiPorts = (orgId: string, actor: UserActor): HrPreboardingAiPorts => ({
+    readSource: (input) => runtime.query<HrPreboardingAiSource>('hr.preboarding.ai_readiness_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.preboarding.ai_readiness', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -2478,6 +2497,19 @@ export function createRpcHandler(
         revoke: os.hr.preboarding.revoke.handler(hrCommand('hr.preboarding.invite.revoke')),
         approve: os.hr.preboarding.approve.handler(hrCommand('hr.preboarding.invite.approve')),
         reject: os.hr.preboarding.reject.handler(hrCommand('hr.preboarding.invite.reject')),
+        aiReadiness: os.hr.preboarding.aiReadiness.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            checkHrPreboardingWithLy(
+              preboardingAi,
+              hrPreboardingAiPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+            ),
+          ),
+        ),
       },
       overtimeRequests: {
         list: os.hr.overtimeRequests.list.handler(hrQuery('hr.overtime.list')),

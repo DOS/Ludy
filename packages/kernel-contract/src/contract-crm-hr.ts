@@ -490,6 +490,10 @@ import {
   zHrPreboardingInviteSummary,
 } from './hr-stage17b.ts';
 import {
+  zHrPreboardingAiReadinessAsk,
+  zHrPreboardingAiReadinessResult,
+} from './hr-stage17c.ts';
+import {
   zHrOvertimeActionResult,
   zHrOvertimeDecide,
   zHrOvertimeList,
@@ -1259,6 +1263,7 @@ export const hrContract = {
     revoke: oc.input(zHrPreboardingInviteRef).output(zHrPreboardingInviteActionResult),
     approve: oc.input(zHrPreboardingInviteApprove).output(zHrPreboardingInviteApproveResult),
     reject: oc.input(zHrPreboardingInviteRef).output(zHrPreboardingInviteActionResult),
+    aiReadiness: oc.input(zHrPreboardingAiReadinessAsk).output(zHrPreboardingAiReadinessResult),
   },
   overtimeRequests: {
     list: oc.input(zHrOvertimeList).output(z.array(zHrOvertimeRequestView)),

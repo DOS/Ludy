@@ -912,6 +912,14 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrPreboardingReadiness: async () => ({
+      output: {
+        summary: 'Tính đến 2026-12-09 có 2 lời mời tiếp nhận: 1 hồ sơ sẵn sàng HR duyệt và 1 liên kết sắp hết hạn.',
+        highlights: ['C1: đã đủ thông tin, sẵn sàng duyệt.', 'C2: sắp hết hạn trong 48 giờ.'],
+        nextActions: ['HR mở xem thông tin C1 và duyệt tạo hồ sơ nhân viên.'],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {
