@@ -29,7 +29,7 @@ import {
 import { useRootAssigneeLabel } from '../lib/root-assignee.ts';
 import { toast } from '../lib/toast.ts';
 import { refreshProjectQueries, seatOptionLabel } from './project-task-dialog.tsx';
-import { taskRevisionPrecondition } from './task-checklist.tsx';
+import { isTaskStaleRevision, taskRevisionPrecondition } from './task-checklist.tsx';
 
 function formatSeatDisplay(
   assigneePositionId: string | null,
@@ -141,6 +141,7 @@ export function InlinePriorityEditor({
       </PopoverTrigger>
       <PopoverContent
         data-testid="inline-priority-popover"
+        aria-label={t('softwareMeta.priorityLabel')}
         align="start"
         className="w-44 p-1"
         onClick={(e) => e.stopPropagation()}
@@ -205,6 +206,7 @@ export function InlineAssigneeEditor({
         void refreshProjectQueries();
       },
       onError: (err) => {
+        if (isTaskStaleRevision(err)) void refreshProjectQueries();
         toast(errorMessage(err), 'error');
       },
     }),
@@ -281,6 +283,7 @@ export function InlineAssigneeEditor({
       </PopoverTrigger>
       <PopoverContent
         data-testid="inline-assignee-popover"
+        aria-label={t('modals.taskSeatLabel')}
         align="start"
         className="max-h-72 w-60 overflow-y-auto p-1"
         onClick={(e) => e.stopPropagation()}
@@ -447,6 +450,7 @@ export function InlineMilestoneEditor({
       </PopoverTrigger>
       <PopoverContent
         data-testid="inline-milestone-popover"
+        aria-label={t('softwareMeta.milestonesLabel')}
         align="start"
         className="max-h-72 w-56 overflow-y-auto p-1"
         onClick={(e) => e.stopPropagation()}
@@ -512,9 +516,9 @@ export function InlineDueDateEditor({
 }) {
   const t = useTranslations('projects');
   const f = useFormat();
-  const tz = browserTimeZone();
   const [open, setOpen] = useState(false);
-  const [draftDay, setDraftDay] = useState(() => taskDueDay(task.due, tz));
+  const [draftDay, setDraftDay] = useState('');
+  const [initialDay, setInitialDay] = useState('');
 
   const overdue = isTaskOverdue(task);
   const editable = canEdit && !task.checkedOut;
@@ -525,6 +529,7 @@ export function InlineDueDateEditor({
         void refreshProjectQueries();
       },
       onError: (err) => {
+        if (isTaskStaleRevision(err)) void refreshProjectQueries();
         toast(errorMessage(err), 'error');
       },
     }),
@@ -578,14 +583,22 @@ export function InlineDueDateEditor({
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     e.stopPropagation();
-    commitDue(taskDueFromDay(draftDay, tz));
+    if (draftDay === initialDay) {
+      setOpen(false);
+      return;
+    }
+    commitDue(taskDueFromDay(draftDay, browserTimeZone()));
   };
 
   return (
     <Popover
       open={open}
       onOpenChange={(next) => {
-        if (next) setDraftDay(taskDueDay(task.due, tz));
+        if (next) {
+          const day = taskDueDay(task.due, browserTimeZone());
+          setDraftDay(day);
+          setInitialDay(day);
+        }
         setOpen(next);
       }}
     >
@@ -628,6 +641,7 @@ export function InlineDueDateEditor({
       </PopoverTrigger>
       <PopoverContent
         data-testid="inline-due-popover"
+        aria-label={t('modals.taskDueLabel')}
         align="start"
         className="w-60 p-3"
         onClick={(e) => e.stopPropagation()}

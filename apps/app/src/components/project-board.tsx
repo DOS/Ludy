@@ -1074,6 +1074,7 @@ function TaskBoardCard({
       data-task-status={task.status}
       data-column-id={resolvedColumnId ?? undefined}
       data-kbd-active={kbdActive ? 'true' : undefined}
+      tabIndex={kbdActive ? 0 : -1}
       draggable={draggable}
       onDragStart={(e) => {
         if (!draggable) return;
@@ -1441,6 +1442,7 @@ export function ProjectBoardView({
   activeTaskId = null,
   visibleTaskIdsRef,
   columnMoveRequest = null,
+  onColumnMoveHandled,
   onToggleTaskSelect,
   onSetTaskPoints,
   onMoveStatus,
@@ -1477,6 +1479,7 @@ export function ProjectBoardView({
   activeTaskId?: string | null | undefined;
   visibleTaskIdsRef?: MutableRefObject<readonly string[]> | undefined;
   columnMoveRequest?: { taskId: string; delta: -1 | 1; seq: number } | null | undefined;
+  onColumnMoveHandled?: (() => void) | undefined;
   onToggleTaskSelect?: ((taskId: string, opts: { shiftKey: boolean; orderedIds: readonly string[] }) => void) | undefined;
   onSetTaskPoints?: ((taskId: string, storyPoints: number | null) => void) | undefined;
   onMoveStatus: (taskId: string, nextStatus: TaskStatus, placement?: TaskPlacement) => void;
@@ -1685,8 +1688,12 @@ export function ProjectBoardView({
     const activeEl = document.querySelector<HTMLElement>(
       `[data-task-id="${activeTaskId}"][data-kbd-active="true"]`,
     );
-    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+    if (!activeEl) return;
+    if (typeof activeEl.scrollIntoView === 'function') {
       activeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+    }
+    if (typeof activeEl.focus === 'function') {
+      activeEl.focus({ preventScroll: true });
     }
   }, [activeTaskId, view]);
 
@@ -1751,9 +1758,20 @@ export function ProjectBoardView({
   useEffect(() => {
     if (!columnMoveRequest || columnMoveRequest.seq === lastHandledMoveSeqRef.current) return;
     lastHandledMoveSeqRef.current = columnMoveRequest.seq;
+    onColumnMoveHandled?.();
     if (!canEdit) return;
     const task = tasks.find((item) => item.id === columnMoveRequest.taskId);
     if (!task || task.checkedOut) return;
+    if (view === 'board' && effectiveBoardGroupBy !== 'status') {
+      if (!onUpdateTaskGroupFields) return;
+      const currentKey = taskGroupKeyForField(task, effectiveBoardGroupBy, knownSeatIds);
+      const currentIdx = dynamicBoardBuckets.findIndex((b) => b.key === currentKey);
+      if (currentIdx === -1) return;
+      const targetDynamic = dynamicBoardBuckets[currentIdx + columnMoveRequest.delta];
+      if (!targetDynamic || targetDynamic.readOnly) return;
+      onUpdateTaskGroupFields(task.id, targetDynamic.seedPatch);
+      return;
+    }
     const currentKey = bucketKeyOfTask(task, customColumns);
     const currentIdx = allBuckets.findIndex((b) => b.key === currentKey);
     if (currentIdx === -1) return;
@@ -2163,6 +2181,7 @@ export function ProjectBoardView({
         data-testid={indentedChild ? 'list-sub-issue-row' : 'project-list-row'}
         data-task-id={task.id}
         data-kbd-active={rowKbdActive ? 'true' : undefined}
+        tabIndex={rowKbdActive ? 0 : -1}
         className={`flex flex-col gap-2.5 p-3.5 transition-colors hover:bg-muted/30 sm:flex-row sm:items-center sm:justify-between sm:gap-4 ${
           indentedChild ? 'border-l-2 border-l-primary/40 bg-muted/10 pl-8' : ''
         } ${rowSelected ? 'bg-primary/5 ring-1 ring-inset ring-primary/50' : ''} ${
@@ -2472,7 +2491,7 @@ export function ProjectBoardView({
                     e.stopPropagation();
                     onQuickVyTask(task);
                   }}
-                  className="text-primary hover:bg-primary/10 hover:text-primary"
+                  className="max-sm:min-h-11 max-sm:min-w-11 text-primary hover:bg-primary/10 hover:text-primary"
                 >
                   <ProjectIcon name="sparkles" />
                   <span className="sr-only sm:not-sr-only">{t('workToolbar.vyLabel')}</span>

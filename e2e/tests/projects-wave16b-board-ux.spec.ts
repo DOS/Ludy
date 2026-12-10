@@ -8,6 +8,7 @@
 //   5) 360px mobile viewport (List default + Board snap view with mobile column pills): 0 overflow & 0 Axe WCAG 2.2 AA serious/critical issues in light & dark
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
 const STRUCTURE_RULES = ['landmark-one-main', 'region', 'landmark-unique', 'page-has-heading-one', 'heading-order'];
@@ -94,6 +95,23 @@ test('Wave 16B full flow: toolbar, display grouping/swimlanes, inline metadata p
   await signInNewUser(page, email);
   const slug = await createOrg(page, 'Wave 16B Projects Co');
 
+  // Seed one active seat in the org so Step 3 exercises a real assignee mutation & DB persistence.
+  exec(
+    `INSERT INTO ludy_kernel.position (org_id, id, title, module, role_key, holder_user_id)
+     SELECT t.org_id, gen_random_uuid(), 'Trưởng nhóm kỹ thuật', 'kernel', 'member', u.id
+       FROM ludy_kernel.tenant t, ludy_kernel.user_account u
+      WHERE t.slug = :'slug' AND lower(u.email) = lower(:'email')`,
+    { slug, email },
+  );
+  const [{ id: techLeadSeatId }] = sql<{ id: string }>(
+    `SELECT p.id
+       FROM ludy_kernel.position p
+       JOIN ludy_kernel.tenant t ON t.org_id = p.org_id
+      WHERE t.slug = :'slug' AND p.title = 'Trưởng nhóm kỹ thuật'`,
+    { slug },
+  ) as [{ id: string }];
+  expect(techLeadSeatId).toBeTruthy();
+
   const project = await createProjectViaUi(page, slug, 'Wave 16B UX Board');
   const taskAlpha = 'Alpha chuẩn bị báo giá Q4';
   const taskBeta = 'Beta kiểm tra nghiệm thu';
@@ -172,15 +190,21 @@ test('Wave 16B full flow: toolbar, display grouping/swimlanes, inline metadata p
     // Reset to defaults.
     await popover.getByTestId('project-display-reset').click();
     await expect(popover.getByTestId('display-group-by')).toHaveValue('status');
-    await expect(popover.getByTestId('display-swimlane-by')).toHaveValue('none');
     await expect(popover.getByTestId('display-prop-dueDate')).toHaveAttribute('aria-pressed', 'true');
     await page.keyboard.press('Escape');
     await expect(popover).toBeHidden();
     await expect(page.getByTestId('project-display-active-dot')).toHaveCount(0);
+
+    // Switch back to Board and verify swimlanes also reset to none.
+    await page.getByTestId('view-toggle-board').click();
+    await page.getByTestId('project-display-button').click();
+    await waitOpacitySettled(popover);
+    await expect(popover.getByTestId('display-swimlane-by')).toHaveValue('none');
+    await page.keyboard.press('Escape');
+    await expect(popover).toBeHidden();
   });
 
   await test.step('Step 3: Inline click-to-edit Priority & Assignee directly from Board card and verify reload persistence', async () => {
-    await page.getByTestId('view-toggle-board').click();
     const alphaCard = page.getByTestId('project-task-card').filter({ hasText: taskAlpha }).first();
     await expect(alphaCard).toBeVisible();
 
@@ -192,19 +216,20 @@ test('Wave 16B full flow: toolbar, display grouping/swimlanes, inline metadata p
     await expect(priorityPopover).toBeHidden();
     await expect(alphaCard.getByTestId('task-priority-badge')).toContainText('Cao');
 
-    // Click assignee inline trigger and confirm popover opens and saves cleanly.
+    // Click assignee inline trigger and assign to the seeded seat (a real tasks.update mutation).
     await alphaCard.getByTestId('task-assignee-chip').click();
     const assigneePopover = page.getByTestId('inline-assignee-popover');
     await waitOpacitySettled(assigneePopover);
-    await expect(assigneePopover.getByTestId('inline-assignee-option-unassigned')).toBeVisible();
-    await assigneePopover.getByTestId('inline-assignee-option-unassigned').click();
+    await assigneePopover.getByTestId(`inline-assignee-option-${techLeadSeatId}`).click();
     await expect(assigneePopover).toBeHidden();
+    await expect(alphaCard.getByTestId('task-assignee-chip')).toContainText('Trưởng nhóm kỹ thuật');
 
-    // Reload and verify priority persisted in DB.
+    // Reload and verify both priority and assignee persisted in DB.
     await page.reload();
     await page.waitForLoadState('networkidle');
     const reloadedCard = page.getByTestId('project-task-card').filter({ hasText: taskAlpha }).first();
     await expect(reloadedCard.getByTestId('task-priority-badge')).toContainText('Cao');
+    await expect(reloadedCard.getByTestId('task-assignee-chip')).toContainText('Trưởng nhóm kỹ thuật');
   });
 
   await test.step('Step 4: Keyboard navigation (/, Escape, j/k, ?, c, [ and ])', async () => {

@@ -651,7 +651,7 @@ export function EditProjectTaskPanel({
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (task.checkedOut || busy) return;
+    if (!canWrite || task.checkedOut || busy) return;
     const nextTitle = title.trim();
     if (!nextTitle) {
       setTitleError(true);

@@ -1430,74 +1430,78 @@ export function ProjectDetailView({
     shortcutsDialogOpen: shortcutsOpen,
     onAction: (action) => {
       const currentBoard = boardQuery.data;
-      if (!currentBoard) return;
+      if (!currentBoard) return false;
       const canWriteProject = currentBoard.project.canWrite && currentBoard.project.status !== 'archived';
+      const isBoardOrList = view === 'board' || view === 'list';
+      const visibleActiveId =
+        isBoardOrList && activeTaskId && visibleTaskIdsRef.current.includes(activeTaskId)
+          ? activeTaskId
+          : null;
       switch (action) {
         case 'new_task':
-          if (canWriteProject) setQuickAddOpen(true);
-          break;
+          if (!canWriteProject) return false;
+          setQuickAddOpen(true);
+          return true;
         case 'focus_search':
-          if (view === 'board' || view === 'list') inlineSearchRef.current?.focus();
-          break;
+          if (!isBoardOrList) return false;
+          inlineSearchRef.current?.focus();
+          return true;
         case 'next_task':
+          if (!isBoardOrList || visibleTaskIdsRef.current.length === 0) return false;
           setActiveTaskId((cur) => stepActiveTaskIndex(visibleTaskIdsRef.current, cur, 'next'));
-          break;
+          return true;
         case 'prev_task':
+          if (!isBoardOrList || visibleTaskIdsRef.current.length === 0) return false;
           setActiveTaskId((cur) => stepActiveTaskIndex(visibleTaskIdsRef.current, cur, 'prev'));
-          break;
+          return true;
         case 'edit_task': {
-          if (!activeTaskId) break;
-          const target = currentBoard.tasks.find((item) => item.id === activeTaskId);
-          if (target) {
-            setEditingTaskInitialSection(undefined);
-            setEditingTask(target);
-          }
-          break;
+          if (!canWriteProject || !visibleActiveId) return false;
+          const target = currentBoard.tasks.find((item) => item.id === visibleActiveId);
+          if (!target) return false;
+          setEditingTaskInitialSection(undefined);
+          setEditingTask(target);
+          return true;
         }
         case 'toggle_select':
-          if (currentBoard.project.canWrite && activeTaskId) {
-            handleToggleTaskSelect(activeTaskId, {
-              shiftKey: false,
-              orderedIds: visibleTaskIdsRef.current,
-            });
-          }
-          break;
+          if (!canWriteProject || !visibleActiveId) return false;
+          handleToggleTaskSelect(visibleActiveId, {
+            shiftKey: false,
+            orderedIds: visibleTaskIdsRef.current,
+          });
+          return true;
         case 'toggle_filter':
           setFilterPopoverOpen((prev) => !prev);
-          break;
+          return true;
         case 'toggle_display':
           setDisplayPopoverOpen((prev) => !prev);
-          break;
+          return true;
         case 'view_board':
           handleViewChange('board');
-          break;
+          return true;
         case 'view_list':
           handleViewChange('list');
-          break;
+          return true;
         case 'move_col_prev':
-          if (canWriteProject && activeTaskId) {
-            columnMoveSeqRef.current += 1;
-            setColumnMoveRequest({ taskId: activeTaskId, delta: -1, seq: columnMoveSeqRef.current });
-          }
-          break;
+          if (!canWriteProject || !visibleActiveId) return false;
+          columnMoveSeqRef.current += 1;
+          setColumnMoveRequest({ taskId: visibleActiveId, delta: -1, seq: columnMoveSeqRef.current });
+          return true;
         case 'move_col_next':
-          if (canWriteProject && activeTaskId) {
-            columnMoveSeqRef.current += 1;
-            setColumnMoveRequest({ taskId: activeTaskId, delta: 1, seq: columnMoveSeqRef.current });
-          }
-          break;
+          if (!canWriteProject || !visibleActiveId) return false;
+          columnMoveSeqRef.current += 1;
+          setColumnMoveRequest({ taskId: visibleActiveId, delta: 1, seq: columnMoveSeqRef.current });
+          return true;
         case 'open_vy': {
-          if (!currentBoard.project.canWrite || !activeTaskId) break;
-          const target = currentBoard.tasks.find((item) => item.id === activeTaskId);
-          if (target) {
-            setEditingTaskInitialSection('vy');
-            setEditingTask(target);
-          }
-          break;
+          if (!canWriteProject || !visibleActiveId) return false;
+          const target = currentBoard.tasks.find((item) => item.id === visibleActiveId);
+          if (!target) return false;
+          setEditingTaskInitialSection('vy');
+          setEditingTask(target);
+          return true;
         }
         case 'toggle_shortcuts':
           setShortcutsOpen((prev) => !prev);
-          break;
+          return true;
       }
     },
   });
@@ -3278,6 +3282,7 @@ export function ProjectDetailView({
             activeTaskId={activeTaskId}
             visibleTaskIdsRef={visibleTaskIdsRef}
             columnMoveRequest={columnMoveRequest}
+            onColumnMoveHandled={() => setColumnMoveRequest(null)}
             onToggleTaskSelect={project.canWrite ? handleToggleTaskSelect : undefined}
             onSetTaskPoints={(taskId, storyPoints) => {
               setTaskPoints.mutate({

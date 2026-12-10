@@ -155,7 +155,8 @@ export function stepActiveTaskIndex(
 export interface UseProjectBoardShortcutsOptions {
   enabled: boolean;
   shortcutsDialogOpen: boolean;
-  onAction: (action: ProjectBoardShortcutAction) => void;
+  /** Returns true if the shortcut was consumed (suppressing default browser / layout handlers). */
+  onAction: (action: ProjectBoardShortcutAction) => boolean;
 }
 
 export function useProjectBoardShortcuts({
@@ -166,6 +167,7 @@ export function useProjectBoardShortcuts({
   useEffect(() => {
     if (!enabled) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       const hasOpenOverlay =
         typeof document !== 'undefined' &&
         document.querySelector('[role="dialog"], [role="alertdialog"], [data-slot="dialog-content"]') !== null;
@@ -174,10 +176,12 @@ export function useProjectBoardShortcuts({
         hasOpenOverlay,
       });
       if (!action) return;
-      event.preventDefault();
-      onAction(action);
+      if (onAction(action)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [enabled, shortcutsDialogOpen, onAction]);
 }
