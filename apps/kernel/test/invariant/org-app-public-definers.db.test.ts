@@ -68,6 +68,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'orgless launch claim for the bot agent (claims one bound, unlaunched session and replaces its grant hash in one statement; only a waiting, unexpired session; org_app_on, active tenant and recorder checked in SQL; reached only through the launch route behind the deployment secret, which waits for the owner decision on ADR-0052)',
     BOT_RTMS_PENDING,
   ],
+  [
+    'ludy_hr.count_approved_open_slot_claims(uuid,uuid,uuid[])',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id/le_scope/dept scope); returns aggregate approved claim counts only, zero PII; only reachable after Runtime enforces MODULE_OFF and entitlement',
+    { reason: '#7909 (privacy-safe approved-claim count helper for multi-slot open shift views, step 0)', expires: '2027-01-31' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [

@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import zlib from 'node:zlib';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser, storedSession } from '../lib/session.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 /**
  * Playwright E2E coverage for eSign Slice 6a-6d (DOS/Ludy #5110).
@@ -600,7 +601,7 @@ test.describe('eSign Slice 6a-6d E2E', () => {
     const slug = await createOrg(page, 'E2E eSign S6bc');
 
     const nav = page.getByRole('navigation');
-    await nav.getByRole('link', { name: 'eSign', exact: true }).click();
+    await openApp(page, 'eSign');
     await nav.getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes$`));
 
@@ -850,7 +851,7 @@ test.describe('eSign Slice 6a-6d E2E', () => {
 
     // 1. Configure & persist org VietQR deposit profile in /o/<slug>/sign/settings.
     const nav = page.getByRole('navigation');
-    await page.getByRole('banner').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
     await nav.getByRole('link', { name: 'Kết nối', exact: true }).click();
     await page.getByRole('link', { name: 'Chữ ký số & con dấu', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/settings`));

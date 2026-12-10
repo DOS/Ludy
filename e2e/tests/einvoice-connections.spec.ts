@@ -5,12 +5,13 @@ import { expect, test } from '@playwright/test';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { openSettingsTab } from '../lib/settings.ts';
 import { openMenu } from '../lib/finance-nav.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 test('connects the offline e-invoice provider from Settings, tests it, picks the default series and disconnects', async ({ page }) => {
   await page.goto('/');
   await signUp(page, newEmail('einvoice-connect'));
   await createOrg(page, 'Công ty Kết nối E2E');
-  await page.getByRole('banner').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+  await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
   await openSettingsTab(page, 'connections');
   const card = page.getByLabel('Hóa đơn điện tử: nhà cung cấp của bạn');
 
@@ -59,19 +60,19 @@ test('connects the offline e-invoice provider from Settings, tests it, picks the
   });
 
   await test.step('the series are the ones the invoice form offers', async () => {
-    await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openMenu(page, 'Bán hàng');
     await expect(page.getByTestId('invoice-no-series')).toBeHidden();
   });
 
   await test.step('disconnecting asks first, then drops the connection and keeps the series', async () => {
-    await page.getByRole('banner').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
     await openSettingsTab(page, 'connections');
     await card.getByRole('button', { name: 'Ngắt kết nối' }).click();
     await card.getByRole('button', { name: 'Ngắt kết nối' }).last().click();
     await expect(card.getByText('Chưa kết nối nhà cung cấp nào.')).toBeVisible();
     // The series are the entity's and stay: the invoice form still offers them.
-    await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openMenu(page, 'Bán hàng');
     await expect(page.getByTestId('invoice-no-series')).toBeHidden();
   });

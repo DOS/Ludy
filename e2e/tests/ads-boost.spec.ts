@@ -9,6 +9,7 @@ import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { connectSandboxAdAccount } from '../lib/ads-accounts.ts';
 import { connectSandboxChannel } from '../lib/social-channels.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
@@ -39,7 +40,7 @@ test('an owner boosts a published post: no action while running ads is off, then
   let postId = '';
 
   await test.step('a post published to the test channel', async () => {
-    await nav.getByRole('link', { name: 'Engage' }).click();
+    await openApp(page, 'Engage');
     await nav.getByRole('link', { name: 'Bài đăng', exact: true }).click();
     await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
     await connectSandboxChannel(page, 'Trang Đẩy bài E2E');

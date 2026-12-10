@@ -13,6 +13,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -615,9 +616,8 @@ function CustomerSettings({ draft }: { draft: PaymentReminderDraft }) {
   const changed = Object.keys(changes).length > 0;
   const id = `reminder-own-${draft.partyId}`;
   return (
-    <details className="mt-3 rounded-lg border border-dashed p-3 text-sm">
-      <summary className="cursor-pointer text-muted-foreground">{t('customer.title')}</summary>
-      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+    <DisclosureCard title={t('customer.title')} keepMounted className="mt-3 border-dashed">
+      <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1">
           <Label htmlFor={`${id}-terms`}>{t('customer.terms')}</Label>
           <Input id={`${id}-terms`} type="number" inputMode="numeric" min={1} max={365} placeholder={String(draft.orgTermsDays)} value={terms} aria-invalid={!valid} onChange={(e) => setTerms(e.target.value)} />
@@ -647,7 +647,7 @@ function CustomerSettings({ draft }: { draft: PaymentReminderDraft }) {
         )}
       </div>
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
-    </details>
+    </DisclosureCard>
   );
 }
 

@@ -10,12 +10,14 @@ import { z } from 'zod';
 import type { Quote, QuoteStatus, SignEnvelopeBySourceItem } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { quoteLabel } from './quote-send.tsx';
 import { ErrorText } from './ui.tsx';
 import { apiFetch, client, clientForOrg, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
-import { uploadSignPdf } from '../lib/sign-api.ts';
+import { uploadSignPdf, type SignInstallmentPreset } from '../lib/sign-api.ts';
 import type { SignEnvelopeStatus } from '../lib/sign-fields.ts';
+import { buildInstallmentHandoffSearch, isSignInstallmentPreset } from '../lib/sign-installment-invoice.ts';
 
 const HANDOFF_ELIGIBLE_QUOTE_STATUSES = new Set<QuoteStatus>(['draft', 'sent', 'accepted']);
 const RETRYABLE_ENVELOPE_STATUSES = new Set<SignEnvelopeStatus>(['voided', 'expired', 'declined']);
@@ -42,6 +44,7 @@ export interface QuoteSignSource {
   expired: boolean;
   dealTitle: string;
   partyName: string;
+  total?: string | null;
   sentAt?: string | null;
   updatedAt?: string;
   buyerName?: string | null;
@@ -205,8 +208,13 @@ export interface QuoteSignHandoffDeps {
   slug: string;
   envelopeTitle: string;
   signerRoleLabel: string;
-  navigate: (opts: { to: '/o/$slug/sign/envelopes/$id'; params: { slug: string; id: string } }) => unknown;
+  navigate: (opts: {
+    to: '/o/$slug/sign/envelopes/$id';
+    params: { slug: string; id: string };
+    search?: Record<string, string>;
+  }) => unknown;
   attempt?: QuoteSignHandoffAttempt;
+  installmentPreset?: SignInstallmentPreset | null | undefined;
   onCreated?: (envelopeId: string) => void;
 }
 
@@ -233,6 +241,7 @@ export async function performQuoteSignHandoff({
   signerRoleLabel,
   navigate,
   attempt: givenAttempt,
+  installmentPreset,
   onCreated,
 }: QuoteSignHandoffDeps): Promise<string> {
   const pinnedOrg = slug || currentActiveOrg() || null;
@@ -311,7 +320,15 @@ export async function performQuoteSignHandoff({
   assertSameOrgActive(pinnedOrg);
   const envelopeId = attempt.envelopeId;
   if (slug) {
-    await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+    const search = buildInstallmentHandoffSearch({
+      preset: installmentPreset,
+      totalAmount: quote.total ?? null,
+    });
+    await navigate({
+      to: '/o/$slug/sign/envelopes/$id',
+      params: { slug, id: envelopeId },
+      ...(search ? { search } : {}),
+    });
   }
   return envelopeId;
 }
@@ -345,6 +362,7 @@ function QuoteSignHandoffView({
     pendingCreate: boolean;
     priorEnvelopeId: string | null;
   } | null>(null);
+  const [installmentPreset, setInstallmentPreset] = useState<SignInstallmentPreset | ''>('');
 
   const handoff = useMutation({
     mutationFn: () => {
@@ -367,6 +385,7 @@ function QuoteSignHandoffView({
         signerRoleLabel: t('signerRoleLabel'),
         navigate: (opts) => navigate(opts),
         attempt: attemptRef.current.attempt,
+        ...(installmentPreset ? { installmentPreset } : {}),
         ...(onCreated ? { onCreated } : {}),
       });
     },
@@ -407,18 +426,37 @@ function QuoteSignHandoffView({
         </Link>
       )}
       {showButton && (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          loading={handoff.isPending}
-          onClick={() => {
-            if (!handoff.isPending) handoff.mutate();
-          }}
-          data-testid="quote-send-esign"
-        >
-          {t('send')}
-        </Button>
+        <div className="inline-flex flex-wrap items-center gap-1.5" data-testid="quote-sign-handoff-actions">
+          <NativeSelect
+            value={installmentPreset}
+            onChange={(e) => {
+              const val = e.target.value;
+              setInstallmentPreset(isSignInstallmentPreset(val) ? val : '');
+            }}
+            disabled={handoff.isPending}
+            aria-label={t('installmentPresetLabel')}
+            className="h-8 max-md:min-h-11 w-auto text-xs"
+            data-testid="quote-sign-installment-preset"
+          >
+            <NativeSelectOption value="">{t('installmentPresetNone')}</NativeSelectOption>
+            <NativeSelectOption value="50_50">{t('installmentPreset5050')}</NativeSelectOption>
+            <NativeSelectOption value="30_40_30">{t('installmentPreset304030')}</NativeSelectOption>
+            <NativeSelectOption value="30_70">{t('installmentPreset3070')}</NativeSelectOption>
+          </NativeSelect>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="max-md:min-h-11"
+            loading={handoff.isPending}
+            onClick={() => {
+              if (!handoff.isPending) handoff.mutate();
+            }}
+            data-testid="quote-send-esign"
+          >
+            {t('send')}
+          </Button>
+        </div>
       )}
       {handoff.error && (
         <div className="w-full" data-testid="quote-sign-error">

@@ -8,6 +8,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import { MISA_AMIS_BLOCKERS, MISA_AMIS_KINDS, type MisaAmisBlockerNotes, type MisaAmisKind, type MisaAmisMatchCheckQueued, type MisaAmisMatchStatus, type MisaAmisPreview, type MisaAmisPreviewItem } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -129,9 +130,8 @@ export function MisaAmisPreviewPanel({
     });
   };
   return (
-    <details className="mt-3 rounded-md border border-border p-3 text-sm" data-testid="misa-amis-preview">
-      <summary className="cursor-pointer font-medium text-foreground">{t('title')}</summary>
-      <p className="mt-2 text-muted-foreground">{t('hint')}</p>
+    <DisclosureCard title={t('title')} keepMounted className="mt-3" data-testid="misa-amis-preview">
+      <p className="text-muted-foreground">{t('hint')}</p>
       <div className="mt-3 flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">
           <Label htmlFor={`${id}-kind`} className="text-xs font-normal text-muted-foreground">
@@ -240,7 +240,7 @@ export function MisaAmisPreviewPanel({
         />
       )}
       {result && push && <MisaAmisPushConfirm key={`${runs}:${result.digest}`} result={result} ask={ask} connectionId={push.connectionId} offer={push.offer} />}
-    </details>
+    </DisclosureCard>
   );
 }
 

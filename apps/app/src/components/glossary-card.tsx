@@ -7,6 +7,7 @@ import { useTranslations } from 'use-intl';
 import { GLOSSARY_TERMS_MAX, GLOSSARY_TERM_MAX, type GlossaryTermView } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Input } from '@ludy/ui/components/input';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
@@ -154,11 +155,18 @@ export function GlossaryCard() {
   const list = useQuery(orpc.meetings.glossary.list.queryOptions({ input: {} }));
   const terms = list.data?.terms ?? [];
   return (
-    <Card role="region" aria-labelledby="glossary-title" className="block p-4" data-testid="glossary-card">
-      <h2 id="glossary-title" className="text-sm font-medium text-muted-foreground">{t('title')}</h2>
-      <details className="mt-2 text-sm">
-        <summary className="cursor-pointer py-1 font-medium">{t('open')}</summary>
-        <p className="mt-2 text-muted-foreground">{t('intro')}</p>
+    <Card role="region" aria-labelledby="glossary-title" className="block p-0" data-testid="glossary-card">
+      <DisclosureCard
+        title={
+          <span id="glossary-title" className="text-sm font-medium text-muted-foreground">
+            {t('title')}
+          </span>
+        }
+        summary={t('open')}
+        keepMounted
+        className="border-0"
+      >
+        <p className="text-muted-foreground">{t('intro')}</p>
         <p className="mt-1 font-medium">{t('noPersonalData')}</p>
         {list.isLoading ? (
           <RowsSkeleton />
@@ -181,7 +189,7 @@ export function GlossaryCard() {
             <NewTerm count={terms.length} />
           </>
         )}
-      </details>
+      </DisclosureCard>
     </Card>
   );
 }

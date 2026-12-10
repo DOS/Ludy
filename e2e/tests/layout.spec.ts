@@ -38,62 +38,63 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(topBar.getByTestId('topbar-vy-btn')).toBeInViewport();
   await expect(topBar.getByTestId('shell-quick-capture-btn')).toBeInViewport();
   await expect(topBar.getByTestId('topbar-notifications-link')).toBeInViewport();
-  await expect(topBar.getByRole('link', { name: 'Cài đặt', exact: true })).toBeInViewport();
-  // A new org opens on the overview, which belongs to no app: the 64px rail shows with no 224px secondary panel (#3588, #4519, #4926, #7771).
+  await expect(topBar.getByTestId('topbar-settings-link')).toHaveCount(0);
+  await expect(desktopSidebar.getByTestId('rail-settings-link')).toBeInViewport();
+  // A new org opens on the overview with the unified 240px single-column sidebar (#7972).
   const sidebarWidth = () => desktopSidebar.boundingBox().then((box) => Math.round(box?.width ?? 0));
-  await expect.poll(sidebarWidth).toBe(64);
-  await expect(topBar.getByTestId('sidebar-toggle-btn')).toHaveCount(0);
+  await expect.poll(sidebarWidth).toBe(240);
+  const toggleBtn = topBar.getByTestId('sidebar-toggle-btn');
+  await expect(toggleBtn).toBeVisible();
+  await expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+  await expect(sidebar.getByTestId('app-switcher-trigger')).toBeVisible();
   await expect(sidebar.getByRole('list', { name: 'Ứng dụng' })).toBeVisible();
   await expect(sidebar.getByRole('link', { name: 'Việc', exact: true })).toHaveCount(0);
   await expect(sidebar.getByRole('list', { name: 'Ứng dụng' }).locator('[aria-current="true"]')).toHaveCount(0);
 
-  const apps = sidebar.getByRole('list', { name: 'Ứng dụng' });
-  const overviewY = Math.round((await apps.getByRole('link', { name: 'Tổng quan', exact: true }).boundingBox())?.y ?? -1);
-  const financeY = Math.round((await apps.getByRole('link', { name: 'Tài chính', exact: true }).boundingBox())?.y ?? -1);
-  const settingsLinkX = Math.round((await topBar.getByTestId('topbar-settings-link').boundingBox())?.x ?? -1);
+  const switcherY = Math.round((await desktopSidebar.getByTestId('app-switcher-trigger').boundingBox())?.y ?? -1);
+  const notificationsLinkX = Math.round((await topBar.getByTestId('topbar-notifications-link').boundingBox())?.x ?? -1);
+  const railSettingsY = Math.round((await desktopSidebar.getByTestId('rail-settings-link').boundingBox())?.y ?? -1);
 
-  // A deep link opens with its app selected, and only that app's menu shows (288px expanded sidebar) with 0px rail icon jump.
+  // A deep link opens with its app selected in the App Switcher, keeping the exact 240px sidebar width and 0px chrome shift.
   await page.goto(`/o/${slug}/journal`);
-  await expect(apps.getByRole('link', { name: 'Tài chính', exact: true })).toHaveAttribute('aria-current', 'true');
-  await expect.poll(sidebarWidth).toBe(288);
-  expect(Math.round((await apps.getByRole('link', { name: 'Tổng quan', exact: true }).boundingBox())?.y ?? -1)).toBe(overviewY);
-  expect(Math.round((await apps.getByRole('link', { name: 'Tài chính', exact: true }).boundingBox())?.y ?? -1)).toBe(financeY);
-  expect(Math.round((await topBar.getByTestId('topbar-settings-link').boundingBox())?.x ?? -1)).toBe(settingsLinkX);
+  await expect(desktopSidebar.getByTestId('app-switcher-trigger')).toContainText('Tài chính');
+  await expect.poll(sidebarWidth).toBe(240);
+  expect(Math.round((await desktopSidebar.getByTestId('app-switcher-trigger').boundingBox())?.y ?? -1)).toBe(switcherY);
+  expect(Math.round((await topBar.getByTestId('topbar-notifications-link').boundingBox())?.x ?? -1)).toBe(notificationsLinkX);
+  expect(Math.round((await desktopSidebar.getByTestId('rail-settings-link').boundingBox())?.y ?? -1)).toBe(railSettingsY);
   await expect(sidebar.getByRole('link', { name: 'Sổ sách' })).toBeVisible();
   await expect(sidebar.getByRole('link', { name: 'Việc', exact: true })).toHaveCount(0);
 
-  const toggleBtn = topBar.getByTestId('sidebar-toggle-btn');
-  // Pressing `[` while focus sits inside the secondary sidebar restores focus to sidebar-toggle-btn instead of dropping to body.
+  // Pressing `[` while focus sits inside the sidebar collapses to 0px and restores focus to sidebar-toggle-btn instead of dropping to body.
   const ledgerLink = sidebar.getByRole('link', { name: 'Sổ sách', exact: true });
   await ledgerLink.focus();
   await page.keyboard.press('[');
   await expect(sidebar.getByRole('link', { name: 'Sổ sách' })).toHaveCount(0);
-  await expect.poll(sidebarWidth).toBe(64);
+  await expect.poll(sidebarWidth).toBe(0);
   await expect(toggleBtn).toBeFocused();
   await page.keyboard.press('[');
   await expect(ledgerLink).toBeVisible();
-  await expect.poll(sidebarWidth).toBe(288);
+  await expect.poll(sidebarWidth).toBe(240);
 
-  // Activating the collapse toggle keeps keyboard focus on the counterpart button and persists across reload (#4519).
+  // Activating the collapse toggle keeps keyboard focus on the toggle button and persists across reload (#4519, #7972).
   await toggleBtn.focus();
   await page.keyboard.press('Enter');
   await expect(sidebar.getByRole('link', { name: 'Sổ sách' })).toHaveCount(0);
-  await expect.poll(sidebarWidth).toBe(64);
+  await expect.poll(sidebarWidth).toBe(0);
   await expect(toggleBtn).toBeFocused();
   await page.reload();
-  await expect(apps.getByRole('link', { name: 'Tài chính', exact: true })).toBeVisible();
-  await expect.poll(sidebarWidth).toBe(64);
+  await expect.poll(sidebarWidth).toBe(0);
   // `[` inside an input field does not toggle the sidebar.
   await page.goto(`/o/${slug}/my-work`);
   const quickInput = page.getByRole('textbox', { name: 'Thêm việc, Enter để lưu' });
   await quickInput.focus();
   await page.keyboard.press('[');
   await expect(quickInput).toHaveValue('[');
-  await expect.poll(sidebarWidth).toBe(64);
+  await expect.poll(sidebarWidth).toBe(0);
   await quickInput.evaluate((el) => (el as HTMLElement).blur());
   await page.keyboard.press('[');
   await expect(desktopSidebar.getByRole('link', { name: 'Việc', exact: true })).toBeVisible();
-  await expect.poll(sidebarWidth).toBe(288);
+  await expect.poll(sidebarWidth).toBe(240);
   await page.goto(`/o/${slug}/journal`);
 
   // On a 1366x768 laptop no app's menu scrolls.
@@ -103,19 +104,20 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
 
   // Every screen of every app, each opened from a fresh document so the listener sees its first render.
   const links = new Set<string>();
-  const appCount = await apps.getByRole('link').count();
+  const switcherTrigger = desktopSidebar.getByTestId('app-switcher-trigger');
+  await switcherTrigger.click();
+  const switcherPopover = page.getByTestId('app-switcher-popover');
+  await expect(switcherPopover).toBeVisible();
+  const appCount = await switcherPopover.getByRole('link').count();
   expect(appCount).toBeGreaterThan(1);
+  await page.keyboard.press('Escape');
   for (let i = 0; i < appCount; i++) {
-    const link = apps.getByRole('link').nth(i);
-    const href = (await link.getAttribute('href')) ?? '';
+    await switcherTrigger.click();
+    await expect(switcherPopover).toBeVisible();
+    const link = switcherPopover.getByRole('link').nth(i);
     await link.click();
     await page.waitForLoadState('networkidle');
-    // Overview (first entry of the switcher) collapses to the 64px rail with no secondary menu (#4519, #7771).
-    if (href.endsWith('/overview')) {
-      await expect.poll(sidebarWidth).toBe(64);
-    } else {
-      expect(await menuScrolls(), `app ${i}`).toBe(false);
-    }
+    await expect.poll(sidebarWidth).toBe(240);
     await unfoldMore(desktopSidebar);
     for (const container of [topBar, desktopSidebar]) {
       for (const path of await container
@@ -151,14 +153,19 @@ async function unfoldMore(sidebar: Locator): Promise<void> {
 async function appScreens(page: Page): Promise<string[]> {
   const topBar = page.getByRole('banner');
   const sidebar = page.getByRole('complementary');
-  const apps = sidebar.getByRole('list', { name: 'Ứng dụng' });
+  const switcherTrigger = sidebar.getByTestId('app-switcher-trigger');
+  const switcherPopover = page.getByTestId('app-switcher-popover');
   const links = new Set<string>();
   // The switcher fills once the org and its modules load: count only then, or a slow load counts none.
-  await expect(apps.getByRole('link').nth(1)).toBeVisible();
-  const appCount = await apps.getByRole('link').count();
+  await switcherTrigger.click();
+  await expect(switcherPopover.getByRole('link').nth(1)).toBeVisible();
+  const appCount = await switcherPopover.getByRole('link').count();
   expect(appCount).toBeGreaterThan(1);
+  await page.keyboard.press('Escape');
   for (let i = 0; i < appCount; i++) {
-    await apps.getByRole('link').nth(i).click();
+    await switcherTrigger.click();
+    await expect(switcherPopover).toBeVisible();
+    await switcherPopover.getByRole('link').nth(i).click();
     await page.waitForLoadState('networkidle');
     await unfoldMore(sidebar);
     for (const container of [topBar, sidebar]) {
@@ -222,7 +229,7 @@ test('every sidebar screen and the detail pages pass the 360px and axe walk on a
   const problems: string[] = [];
 
   await test.step('make the org the invoice seller, so the invoice is a sale and its buyer a customer', async () => {
-    await page.getByRole('banner').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
     await page.getByRole('button', { name: 'Nhập', exact: true }).click();
     const taxForm = page.getByRole('form', { name: 'Mã số thuế' });
     await taxForm.getByLabel('Mã số thuế').fill(SELLER_TAX_CODE);
@@ -290,7 +297,7 @@ test('the agents screen with its legal-entity pickers passes the 360px and axe w
   test.setTimeout(120_000);
   await signInNewUser(page, newEmail('layout-a11y-entities'));
   const slug = await createOrg(page, 'Công ty Hai pháp nhân');
-  await page.getByRole('banner').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+  await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
   await page.getByRole('button', { name: 'Thêm pháp nhân' }).click();
   const add = page.getByRole('form', { name: 'Thêm pháp nhân' });
   await add.getByLabel('Tên pháp nhân').fill('Chi nhánh Đà Nẵng');
@@ -355,7 +362,8 @@ test.describe('at phone width', () => {
     await expect(drawer.getByRole('link', { name: 'Việc', exact: true })).toHaveCount(0);
     await drawer.getByRole('link', { name: 'Cộng tác', exact: true }).click();
     await expect(drawer.getByRole('region', { name: 'Ludy Cộng tác' }).getByRole('link', { name: 'Việc', exact: true })).toBeVisible();
-    await drawer.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await drawer.getByTestId('app-switcher-trigger').click();
+    await page.getByTestId('app-switcher-popover').getByRole('link', { name: 'Tài chính', exact: true }).click();
     await expect(page).toHaveURL(/\/accounting$/);
     // Tài chính is one group of job-named items, with Hàng hóa and Sổ sách folded under "Thêm" (lean nav F2, #4792).
     const jobs = drawer.getByRole('region', { name: 'Ludy Tài chính' });

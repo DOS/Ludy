@@ -9,6 +9,7 @@ import type { ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { dongInWords } from '@ludy/l10n-vn';
 import { Button } from '@ludy/ui/components/button';
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { ErrorText, RowsSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
@@ -126,31 +127,31 @@ export function VoucherPrintPage() {
           </Row>
         </dl>
         {lines.length > 0 && (
-          <table className="relative mt-6 w-full text-sm">
-            <caption className="mb-1 text-left font-medium">{t('print.linesTitle')}</caption>
-            <thead>
-              <tr className="border-b text-left text-muted-foreground">
-                <th scope="col" className="py-1 pr-2 font-medium">
+          <Table container={{ className: 'mt-6 print:overflow-visible' }} className="relative caption-top [&_td]:whitespace-normal">
+            <TableCaption className="mt-0 mb-1 text-left font-medium text-foreground">{t('print.linesTitle')}</TableCaption>
+            <TableHeader>
+              <TableRow className="text-left text-muted-foreground hover:bg-transparent">
+                <TableHead scope="col" className="h-auto py-1 pr-2 pl-0 font-medium text-muted-foreground">
                   {t('print.account')}
-                </th>
-                <th scope="col" className="px-2 py-1 text-right font-medium">
+                </TableHead>
+                <TableHead scope="col" className="h-auto px-2 py-1 text-right font-medium text-muted-foreground">
                   {t('print.debit')}
-                </th>
-                <th scope="col" className="py-1 pl-2 text-right font-medium">
+                </TableHead>
+                <TableHead scope="col" className="h-auto py-1 pr-0 pl-2 text-right font-medium text-muted-foreground">
                   {t('print.credit')}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {lines.map((l) => (
-                <tr key={l.lineNo} className="border-b border-border">
-                  <td className="py-1 pr-2">{l.account}</td>
-                  <td className="px-2 py-1 text-right tabular-nums">{l.debit ? f.money(l.debit) : ''}</td>
-                  <td className="py-1 pl-2 text-right tabular-nums">{l.credit ? f.money(l.credit) : ''}</td>
-                </tr>
+                <TableRow key={l.lineNo}>
+                  <TableCell className="py-1 pr-2 pl-0">{l.account}</TableCell>
+                  <TableCell className="px-2 py-1 text-right tabular-nums">{l.debit ? f.money(l.debit) : ''}</TableCell>
+                  <TableCell className="py-1 pr-0 pl-2 text-right tabular-nums">{l.credit ? f.money(l.credit) : ''}</TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         )}
         <ul className="relative mt-10 flex flex-wrap gap-6 text-center text-sm print:flex-nowrap" data-testid="voucher-print-signatures">
           {VOUCHER_SIGNATURES[v.type].map((key) => (

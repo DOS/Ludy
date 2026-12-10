@@ -9,6 +9,7 @@ import { engage, REHEARSAL_BY, release, releaseAll, status } from '../lib/kill-s
 import { MAILPIT_URL } from '../lib/mail.ts';
 import { createOrg, newEmail, signInNewUser, storedSession } from '../lib/session.ts';
 import { nextTotp } from '../lib/totp.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 const REASON = 'Diễn tập tiêu chí 8';
 // The relay type the rehearsal holds: a visitor's booking, which the worker confirms only once it is relayed.
@@ -76,7 +77,7 @@ test('the org switch on the Agents page and the deployment ai switch refuse agen
   const slug = await createOrg(page, 'Công ty Diễn Tập Dừng AI');
 
   const positionId = await test.step('an owner installs an agent, with a second factor (R3)', async () => {
-    await page.getByRole('navigation').getByRole('link', { name: 'Ludy AI', exact: true }).click();
+    await openApp(page, 'Ludy AI');
     await page.getByRole('navigation').getByRole('link', { name: 'Đồng nghiệp AI' }).click();
     await expect(page.getByRole('heading', { name: 'Đội ngũ AI' })).toBeVisible();
     await page.getByRole('tab', { name: 'Sơ đồ & Quyền hạn' }).click();

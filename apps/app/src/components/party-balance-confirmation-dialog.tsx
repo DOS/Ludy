@@ -10,6 +10,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { balanceSide } from '../lib/ledger.ts';
@@ -220,42 +221,40 @@ export function PartyBalanceConfirmationDialog({
 
               <section className="space-y-2">
                 <h3 className="text-sm font-semibold text-foreground">{t('summaryHeading')}</h3>
-                <div className="overflow-x-auto print:overflow-visible">
-                  <table className="w-full border-collapse text-sm">
-                    <thead>
-                      <tr className="border-b border-border text-xs text-muted-foreground">
-                        <th scope="col" className="py-2 pr-4 text-left font-medium">
-                          {t('summaryItem')}
-                        </th>
-                        <th scope="col" className="py-2 text-right font-medium">
-                          {t('summaryAmount')} ({data.currency})
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border">
-                      <tr>
-                        <td className="py-2 pr-4">{t('openingBalance', { date: f.date(data.fromDate) })}</td>
-                        <td className="py-2 text-right tabular-nums">
-                          <SignedBalance value={data.summary.openingBalance} currency={data.currency} />
-                        </td>
-                      </tr>
-                      <tr>
-                        <td className="py-2 pr-4">{t('periodDebit')}</td>
-                        <td className="py-2 text-right tabular-nums">{f.money(data.summary.periodDebit, data.currency)}</td>
-                      </tr>
-                      <tr>
-                        <td className="py-2 pr-4">{t('periodCredit')}</td>
-                        <td className="py-2 text-right tabular-nums">{f.money(data.summary.periodCredit, data.currency)}</td>
-                      </tr>
-                      <tr className="font-semibold">
-                        <td className="py-2 pr-4">{t('closingBalance', { date: f.date(data.asOfDate) })}</td>
-                        <td className="py-2 text-right tabular-nums">
-                          <SignedBalance value={data.summary.closingBalance} currency={data.currency} />
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
+                <Table container={{ className: 'print:overflow-visible' }} className="border-collapse [&_td]:whitespace-normal">
+                  <TableHeader>
+                    <TableRow className="text-xs text-muted-foreground hover:bg-transparent">
+                      <TableHead scope="col" className="py-2 pr-4 pl-0 text-left font-medium text-muted-foreground">
+                        {t('summaryItem')}
+                      </TableHead>
+                      <TableHead scope="col" className="py-2 px-0 text-right font-medium text-muted-foreground">
+                        {t('summaryAmount')} ({data.currency})
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    <TableRow>
+                      <TableCell className="py-2 pr-4 pl-0">{t('openingBalance', { date: f.date(data.fromDate) })}</TableCell>
+                      <TableCell className="py-2 px-0 text-right tabular-nums">
+                        <SignedBalance value={data.summary.openingBalance} currency={data.currency} />
+                      </TableCell>
+                    </TableRow>
+                    <TableRow>
+                      <TableCell className="py-2 pr-4 pl-0">{t('periodDebit')}</TableCell>
+                      <TableCell className="py-2 px-0 text-right tabular-nums">{f.money(data.summary.periodDebit, data.currency)}</TableCell>
+                    </TableRow>
+                    <TableRow>
+                      <TableCell className="py-2 pr-4 pl-0">{t('periodCredit')}</TableCell>
+                      <TableCell className="py-2 px-0 text-right tabular-nums">{f.money(data.summary.periodCredit, data.currency)}</TableCell>
+                    </TableRow>
+                    <TableRow className="font-semibold">
+                      <TableCell className="py-2 pr-4 pl-0">{t('closingBalance', { date: f.date(data.asOfDate) })}</TableCell>
+                      <TableCell className="py-2 px-0 text-right tabular-nums">
+                        <SignedBalance value={data.summary.closingBalance} currency={data.currency} />
+                      </TableCell>
+                    </TableRow>
+                  </TableBody>
+                </Table>
               </section>
 
               <section className="space-y-2">
@@ -263,46 +262,44 @@ export function PartyBalanceConfirmationDialog({
                 {data.openInvoices.length === 0 ? (
                   <p className="text-xs text-muted-foreground">{t('noOpenInvoices')}</p>
                 ) : (
-                  <div className="overflow-x-auto print:overflow-visible">
-                    <table className="w-full border-collapse text-xs">
-                      <thead>
-                        <tr className="border-b border-border text-muted-foreground">
-                          <th scope="col" className="py-1.5 pr-3 text-left font-medium">
-                            {t('colInvoice')}
-                          </th>
-                          <th scope="col" className="py-1.5 pr-3 text-left font-medium">
-                            {t('colDate')}
-                          </th>
-                          <th scope="col" className="py-1.5 pr-3 text-left font-medium">
-                            {t('colDueDate')}
-                          </th>
-                          <th scope="col" className="py-1.5 pr-3 text-right font-medium">
-                            {t('colTotal')}
-                          </th>
-                          <th scope="col" className="py-1.5 pr-3 text-right font-medium">
-                            {t('colSettled')}
-                          </th>
-                          <th scope="col" className="py-1.5 text-right font-medium">
-                            {t('colRemaining')}
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border">
-                        {data.openInvoices.map((inv) => (
-                          <tr key={inv.id} className="print:break-inside-avoid">
-                            <td className="py-1.5 pr-3 font-mono">
-                              {[inv.series, inv.number].filter(Boolean).join(' / ') || inv.id.slice(0, 8)}
-                            </td>
-                            <td className="py-1.5 pr-3 tabular-nums">{f.date(inv.date)}</td>
-                            <td className="py-1.5 pr-3 tabular-nums">{f.date(inv.dueDate)}</td>
-                            <td className="py-1.5 pr-3 text-right tabular-nums">{f.money(inv.total, data.currency)}</td>
-                            <td className="py-1.5 pr-3 text-right tabular-nums">{f.money(inv.settled, data.currency)}</td>
-                            <td className="py-1.5 text-right font-medium tabular-nums">{f.money(inv.remaining, data.currency)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                  <Table container={{ className: 'print:overflow-visible' }} className="border-collapse text-xs [&_td]:text-xs [&_td]:whitespace-normal">
+                    <TableHeader>
+                      <TableRow className="text-muted-foreground hover:bg-transparent">
+                        <TableHead scope="col" className="h-auto py-1.5 pr-3 pl-0 text-left font-medium text-muted-foreground">
+                          {t('colInvoice')}
+                        </TableHead>
+                        <TableHead scope="col" className="h-auto py-1.5 pr-3 pl-0 text-left font-medium text-muted-foreground">
+                          {t('colDate')}
+                        </TableHead>
+                        <TableHead scope="col" className="h-auto py-1.5 pr-3 pl-0 text-left font-medium text-muted-foreground">
+                          {t('colDueDate')}
+                        </TableHead>
+                        <TableHead scope="col" className="h-auto py-1.5 pr-3 pl-0 text-right font-medium text-muted-foreground">
+                          {t('colTotal')}
+                        </TableHead>
+                        <TableHead scope="col" className="h-auto py-1.5 pr-3 pl-0 text-right font-medium text-muted-foreground">
+                          {t('colSettled')}
+                        </TableHead>
+                        <TableHead scope="col" className="h-auto py-1.5 px-0 text-right font-medium text-muted-foreground">
+                          {t('colRemaining')}
+                        </TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {data.openInvoices.map((inv) => (
+                        <TableRow key={inv.id} className="print:break-inside-avoid">
+                          <TableCell className="py-1.5 pr-3 pl-0 font-mono">
+                            {[inv.series, inv.number].filter(Boolean).join(' / ') || inv.id.slice(0, 8)}
+                          </TableCell>
+                          <TableCell className="py-1.5 pr-3 pl-0 tabular-nums">{f.date(inv.date)}</TableCell>
+                          <TableCell className="py-1.5 pr-3 pl-0 tabular-nums">{f.date(inv.dueDate)}</TableCell>
+                          <TableCell className="py-1.5 pr-3 pl-0 text-right tabular-nums">{f.money(inv.total, data.currency)}</TableCell>
+                          <TableCell className="py-1.5 pr-3 pl-0 text-right tabular-nums">{f.money(inv.settled, data.currency)}</TableCell>
+                          <TableCell className="py-1.5 px-0 text-right font-medium tabular-nums">{f.money(inv.remaining, data.currency)}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
                 )}
                 {data.summary.unlinkedBalance !== '0' && (
                   <p className="text-xs text-muted-foreground">

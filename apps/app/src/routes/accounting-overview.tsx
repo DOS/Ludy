@@ -28,9 +28,9 @@ import { QuarterSummaryCard } from './quarter-summary-card.tsx';
 import { CitEstimateCard } from './cit-estimate-card.tsx';
 import { ReceivableReviewCard } from './receivable-review-card.tsx';
 import { StaffAdvancesCard } from './staff-advances-card.tsx';
-import { CardSkeleton, Empty, ErrorText, PageCanvas, PageHeader } from '../components/ui.tsx';
+import { CardSkeleton, Empty, LoadError, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, orpc } from '../lib/api.ts';
+import { orpc } from '../lib/api.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import { OVERVIEW_CARDS, chartBars, chartHasData, directionOf, monthNumber, percentSize, toneOf, type Direction, type OverviewCard } from '../lib/finance-overview.ts';
 import { useUrlTab } from '../lib/finance-nav-prefs.ts';
@@ -296,14 +296,7 @@ export function AccountingOverviewPage() {
           </label>
         }
       />
-      {overview.isError && (
-        <ErrorText>
-          {errorMessage(overview.error)}{' '}
-          <button type="button" className="underline" onClick={() => void overview.refetch()}>
-            {t('retry')}
-          </button>
-        </ErrorText>
-      )}
+      {overview.isError && <LoadError error={overview.error} refetch={overview.refetch} isFetching={overview.isFetching} />}
       {!data && !overview.isError && (
         <StatStrip columns={4} aria-busy="true">
           {OVERVIEW_CARDS.map((card) => (

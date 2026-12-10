@@ -5,6 +5,7 @@
 // in apps/kernel/test/finance-overview.db.test.ts.
 import { expect, test } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 test('the Kế toán app opens on Tổng quan, with no cards for a new org and the first steps linked', async ({ page }) => {
   await page.goto('/');
@@ -13,7 +14,7 @@ test('the Kế toán app opens on Tổng quan, with no cards for a new org and t
   const nav = page.getByRole('navigation');
 
   await test.step('opening the app lands on Tổng quan, the first item of its menu', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/accounting$`));
     // Not the same name as Home's "Tổng quan" (#3591): the heading and the tab title tell them apart.
     await expect(page.getByRole('heading', { name: 'Tổng quan tài chính', exact: true })).toBeVisible();

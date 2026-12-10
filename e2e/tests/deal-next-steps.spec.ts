@@ -6,6 +6,7 @@
 import { expect, test } from '@playwright/test';
 import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 test.use({ timezoneId: 'Asia/Ho_Chi_Minh' });
 
@@ -16,7 +17,7 @@ test('stale deals show a badge and a next steps list, done and snooze are one cl
   const slug = await createOrg(page, 'Công ty Theo Dõi');
   exec(`INSERT INTO ludy_kernel.party (org_id, name, kind) SELECT org_id, 'Khách hàng ABC', 'organization' FROM ludy_kernel.tenant WHERE slug = :'slug'`, { slug });
 
-  await page.getByRole('navigation').getByRole('link', { name: 'Engage', exact: true }).click();
+  await openApp(page, 'Engage');
   await page.getByRole('navigation').getByRole('link', { name: 'Cơ hội' }).click();
   await expect(page).toHaveURL(new RegExp(`/o/${slug}/deals$`));
 

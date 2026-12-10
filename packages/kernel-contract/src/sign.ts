@@ -1180,6 +1180,60 @@ export const zSignPipelinePulseBriefResult = z.strictObject({
 });
 export type SignPipelinePulseBriefResult = z.infer<typeof zSignPipelinePulseBriefResult>;
 
+export const SIGN_SIGNER_PROGRESS_BUCKETS = [
+  'not_opened',
+  'opened_not_signed',
+  'expiring_soon',
+  'signed',
+] as const;
+export type SignSignerProgressBucket = (typeof SIGN_SIGNER_PROGRESS_BUCKETS)[number];
+export const zSignSignerProgressBucket = z.enum(SIGN_SIGNER_PROGRESS_BUCKETS);
+
+export const zSignEnvelopeSignerProgressInput = z.strictObject({
+  bucket: zSignSignerProgressBucket.optional(),
+  expiringWithinHours: z.number().int().min(1).max(720).optional(),
+  search: z.string().max(SIGN_ENVELOPE_SEARCH_MAX).optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+});
+export type SignEnvelopeSignerProgressInput = z.infer<typeof zSignEnvelopeSignerProgressInput>;
+
+export const zSignSignerProgressCounts = z.strictObject({
+  all: z.number().int().nonnegative(),
+  not_opened: z.number().int().nonnegative(),
+  opened_not_signed: z.number().int().nonnegative(),
+  expiring_soon: z.number().int().nonnegative(),
+  signed: z.number().int().nonnegative(),
+});
+export type SignSignerProgressCounts = z.infer<typeof zSignSignerProgressCounts>;
+
+export const zSignSignerProgressItem = z.strictObject({
+  signerId: zId,
+  envelopeId: zId,
+  envelopeTitle: z.string(),
+  envelopeStatus: zSignEnvelopeStatus,
+  signerName: z.string(),
+  signerEmail: z.string().nullable(),
+  signerRole: z.enum(['signer', 'approver']),
+  signerStatus: zSignSignerStatus,
+  deliveryMode: zSignDeliveryMode,
+  bucket: zSignSignerProgressBucket,
+  hasEmail: z.boolean(),
+  hasZalo: z.boolean(),
+  autoPaused: z.boolean(),
+  viewedAt: z.string().nullable(),
+  signedAt: z.string().nullable(),
+  lastRemindedAt: z.string().nullable(),
+  expiresAt: z.string().nullable(),
+});
+export type SignSignerProgressItem = z.infer<typeof zSignSignerProgressItem>;
+
+export const zSignEnvelopeSignerProgressResult = z.strictObject({
+  items: z.array(zSignSignerProgressItem),
+  counts: zSignSignerProgressCounts,
+  expiringWithinHours: z.number().int().min(1).max(720),
+});
+export type SignEnvelopeSignerProgressResult = z.infer<typeof zSignEnvelopeSignerProgressResult>;
+
 export const zSignEnvelopeBySourceInput = z.strictObject({
   sourceKind: zSignSourceKind,
   sourceIds: z.array(zId).min(1).max(SIGN_BY_SOURCE_MAX),
@@ -4885,6 +4939,8 @@ export const zSignReminderSettings = z.strictObject({
   defaultExpiryDays: z.number().int().min(SIGN_DEFAULT_EXPIRY_DAYS_MIN).max(SIGN_DEFAULT_EXPIRY_DAYS_MAX).nullable(),
   autoRemindBeforeExpiryDefault: z.boolean(),
   zaloRemindEnabled: z.boolean(),
+  approvalThresholdEnabled: z.boolean(),
+  approvalThresholdVnd: z.string().nullable(),
   version: z.number().int(),
   updatedAt: z.string().nullable(),
 });
@@ -4911,6 +4967,8 @@ export const zSignReminderSettingsSaveInput = z.strictObject({
     .optional(),
   autoRemindBeforeExpiryDefault: z.boolean().optional(),
   zaloRemindEnabled: z.boolean().optional(),
+  approvalThresholdEnabled: z.boolean().optional(),
+  approvalThresholdVnd: z.string().max(32).nullable().optional(),
   idempotencyKey: zId.optional(),
 });
 export type SignReminderSettingsSaveInput = z.infer<typeof zSignReminderSettingsSaveInput>;

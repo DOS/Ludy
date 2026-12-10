@@ -97,9 +97,9 @@ describe('BooksRegimeCard', () => {
   it('is closed by default with one status line that says where the books stand', () => {
     const status = (html: string) => /data-testid="books-regime-status">([^<]*)</.exec(html)?.[1] ?? '';
     const closed = render([entity()], 'owner');
-    expect(closed).toContain('<details');
-    expect(closed).not.toMatch(/<details[^>]*\sopen/);
-    expect(closed).toContain('<summary');
+    expect(closed).toContain('data-slot="disclosure-card"');
+    expect(closed).not.toContain('data-open=');
+    expect(closed).toContain('aria-expanded="false"');
     expect(closed).toMatch(/aria-labelledby="[^"]+"/);
     expect(status(closed)).toBe('Circular 133');
     expect(status(render([entity({ regime: 'tt99', since: '2027-01-01', nextSwitchDate: null, nextSwitchRegime: null })], 'owner'))).toMatch(/^Circular 99 since .*2027/);

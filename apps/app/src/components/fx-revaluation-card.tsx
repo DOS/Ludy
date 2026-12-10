@@ -14,6 +14,7 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { FX_CURRENCIES, defaultFxDate, emptyFxRow, fxItemsOf, fxRatesOf, type FxRowDraft } from '../lib/fx-revaluation.ts';
@@ -46,43 +47,41 @@ function FxRevaluationTable({ data, excluded, onToggle }: { data: FxRevaluation;
       {data.rows.length === 0 ? (
         <p className="py-3 text-sm text-subtle-foreground" data-testid="fx-empty">{t('empty')}</p>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[44rem] text-sm">
-            <caption className="sr-only">{t('tableCaption')}</caption>
-            <thead>
-              <tr className="border-b text-left text-xs text-subtle-foreground">
-                <th scope="col" className="py-2 pr-3 font-medium">{t('col.item')}</th>
-                <th scope="col" className="py-2 pr-3 font-medium">{t('col.account')}</th>
-                <th scope="col" className="py-2 pr-3 text-right font-medium">{t('col.foreign')}</th>
-                <th scope="col" className="py-2 pr-3 text-right font-medium">{t('col.book')}</th>
-                <th scope="col" className="py-2 pr-3 text-right font-medium">{t('col.revalued')}</th>
-                <th scope="col" className="py-2 pr-3 text-right font-medium">{t('col.difference')}</th>
-                <th scope="col" className="py-2 font-medium">{t('col.outcome')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.rows.map((r, index) => (
-                <tr key={`${r.documentId ?? 'typed'}-${index}`} className={`border-b ${r.excluded ? 'text-subtle-foreground' : ''}`} data-testid="fx-row" data-outcome={r.excluded ? 'excluded' : r.outcome}>
-                  <td className="py-2 pr-3">
-                    {r.label}
-                    {r.documentId && (
-                      <span className="mt-1 flex items-center gap-2 text-xs">
-                        <Checkbox id={`fx-ex-${r.documentId}`} aria-label={`${t('leaveOut')}: ${r.label}`} checked={excluded.has(r.documentId)} onCheckedChange={() => onToggle(r.documentId as string)} />
-                        <Label htmlFor={`fx-ex-${r.documentId}`} className="text-xs">{t('leaveOut')}</Label>
-                      </span>
-                    )}
-                  </td>
-                  <td className="py-2 pr-3 font-mono">{r.account}</td>
-                  <td className="py-2 pr-3 text-right font-sans tabular-nums whitespace-nowrap">{r.foreignBalance} {r.currency}</td>
-                  <td className="py-2 pr-3 text-right font-sans tabular-nums whitespace-nowrap">{f.money(r.bookVnd)}</td>
-                  <td className="py-2 pr-3 text-right font-sans tabular-nums whitespace-nowrap">{r.revaluedVnd === null ? '' : f.money(r.revaluedVnd)}</td>
-                  <td className="py-2 pr-3 text-right font-sans tabular-nums whitespace-nowrap">{r.difference === null ? '' : f.money(r.difference)}</td>
-                  <td className="py-2">{outcome(r)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <Table className="min-w-[44rem] [&_td]:whitespace-normal">
+          <TableCaption className="sr-only">{t('tableCaption')}</TableCaption>
+          <TableHeader>
+            <TableRow className="text-left text-xs text-subtle-foreground hover:bg-transparent">
+              <TableHead scope="col" className="py-2 pr-3 pl-0 font-medium text-subtle-foreground">{t('col.item')}</TableHead>
+              <TableHead scope="col" className="py-2 pr-3 pl-0 font-medium text-subtle-foreground">{t('col.account')}</TableHead>
+              <TableHead scope="col" className="py-2 pr-3 pl-0 text-right font-medium text-subtle-foreground">{t('col.foreign')}</TableHead>
+              <TableHead scope="col" className="py-2 pr-3 pl-0 text-right font-medium text-subtle-foreground">{t('col.book')}</TableHead>
+              <TableHead scope="col" className="py-2 pr-3 pl-0 text-right font-medium text-subtle-foreground">{t('col.revalued')}</TableHead>
+              <TableHead scope="col" className="py-2 pr-3 pl-0 text-right font-medium text-subtle-foreground">{t('col.difference')}</TableHead>
+              <TableHead scope="col" className="py-2 px-0 font-medium text-subtle-foreground">{t('col.outcome')}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {data.rows.map((r, index) => (
+              <TableRow key={`${r.documentId ?? 'typed'}-${index}`} className={r.excluded ? 'text-subtle-foreground' : undefined} data-testid="fx-row" data-outcome={r.excluded ? 'excluded' : r.outcome}>
+                <TableCell className="py-2 pr-3 pl-0">
+                  {r.label}
+                  {r.documentId && (
+                    <span className="mt-1 flex items-center gap-2 text-xs">
+                      <Checkbox id={`fx-ex-${r.documentId}`} aria-label={`${t('leaveOut')}: ${r.label}`} checked={excluded.has(r.documentId)} onCheckedChange={() => onToggle(r.documentId as string)} />
+                      <Label htmlFor={`fx-ex-${r.documentId}`} className="text-xs">{t('leaveOut')}</Label>
+                    </span>
+                  )}
+                </TableCell>
+                <TableCell className="py-2 pr-3 pl-0 font-mono">{r.account}</TableCell>
+                <TableCell className="py-2 pr-3 pl-0 text-right font-sans tabular-nums whitespace-nowrap">{r.foreignBalance} {r.currency}</TableCell>
+                <TableCell className="py-2 pr-3 pl-0 text-right font-sans tabular-nums whitespace-nowrap">{f.money(r.bookVnd)}</TableCell>
+                <TableCell className="py-2 pr-3 pl-0 text-right font-sans tabular-nums whitespace-nowrap">{r.revaluedVnd === null ? '' : f.money(r.revaluedVnd)}</TableCell>
+                <TableCell className="py-2 pr-3 pl-0 text-right font-sans tabular-nums whitespace-nowrap">{r.difference === null ? '' : f.money(r.difference)}</TableCell>
+                <TableCell className="py-2 px-0">{outcome(r)}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       )}
       {data.needsRate > 0 && <p className="mt-2 text-sm" data-testid="fx-needs-rate">{t('needsRate', { count: data.needsRate })}</p>}
       <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1 text-sm" data-testid="fx-totals">

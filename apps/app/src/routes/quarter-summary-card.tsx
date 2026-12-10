@@ -9,11 +9,12 @@ import { useLocale, useTranslations } from 'use-intl';
 import { vietnamToday, type FinanceQuarterSummary, type QuarterSummaryFigure, type QuarterSummaryRow, type QuarterTrend } from '@ludy/kernel-contract';
 import { Card } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, orpc } from '../lib/api.ts';
+import { orpc } from '../lib/api.ts';
 import { TREND_ARROW, defaultQuarter, hasComparison, pickerQuarters, quarterParts } from '../lib/quarter-summary.ts';
-import { ErrorText } from '../components/ui.tsx';
+import { LoadError } from '../components/ui.tsx';
 
 // How a figure moved against one basis, in words as well as a mark (never colour alone).
 function Trend({ label, basis }: { label: QuarterTrend; basis: string }) {
@@ -44,19 +45,19 @@ function FigureRow({ figure, data, noted }: { figure: QuarterSummaryFigure; data
       </>
     );
   return (
-    <tr className="border-b align-top" data-testid={`quarter-row-${row}`} data-has-note={noted} aria-describedby={noted ? `quarter-note-${row}` : undefined}>
-      <th scope="row" className="py-3 pr-3 text-left text-sm font-medium">
+    <TableRow className="align-top" data-testid={`quarter-row-${row}`} data-has-note={noted} aria-describedby={noted ? `quarter-note-${row}` : undefined}>
+      <TableHead scope="row" className="h-auto py-3 pr-3 pl-0 text-left text-sm font-medium whitespace-normal">
         <span className="block text-foreground">
           {noted && <span aria-hidden="true">◆ </span>}
           {t(`rows.${row}`)}
         </span>
         {row === 'cash' && figure.previous !== null && <span className="mt-0.5 block text-xs font-normal text-subtle-foreground">{t('cashStart', { amount: f.money(figure.previous) })}</span>}
         {row === 'stock' && data.stockProvisional === true && <span className="mt-0.5 block text-xs font-normal text-warning">{t('stockProvisional')}</span>}
-      </th>
-      <td className="px-2 py-3 text-right font-sans text-sm tabular-nums whitespace-nowrap">{f.money(figure.amount)}</td>
-      <td className="px-2 py-3 text-right text-sm tabular-nums">{cell(figure.previous, figure.vsPrevious, t('columns.previous'))}</td>
-      <td className="px-2 py-3 text-right text-sm tabular-nums">{row === 'stock' ? <span className="text-xs text-subtle-foreground">{t('stockNoLastYear')}</span> : cell(figure.lastYear, figure.vsLastYear, t('columns.lastYear'))}</td>
-    </tr>
+      </TableHead>
+      <TableCell className="px-2 py-3 text-right font-sans text-sm tabular-nums whitespace-nowrap">{f.money(figure.amount)}</TableCell>
+      <TableCell className="px-2 py-3 text-right text-sm tabular-nums">{cell(figure.previous, figure.vsPrevious, t('columns.previous'))}</TableCell>
+      <TableCell className="px-2 py-3 text-right text-sm tabular-nums">{row === 'stock' ? <span className="text-xs text-subtle-foreground">{t('stockNoLastYear')}</span> : cell(figure.lastYear, figure.vsLastYear, t('columns.lastYear'))}</TableCell>
+    </TableRow>
   );
 }
 
@@ -143,32 +144,33 @@ export function QuarterSummaryTable({ data, notes }: { data: FinanceQuarterSumma
       ) : (
         // The table scrolls sideways on a phone and holds nothing a keyboard can focus, so the scroller itself is focusable and named (axe: scrollable-region-focusable). It is a group, not a region: the
         // section around it is already the landmark with this name, and a second landmark of the same name fails axe (landmark-unique).
-        <div role="group" tabIndex={0} aria-label={t('title')} className="w-full overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-          <table className="w-full min-w-[34rem] text-sm">
-            <caption className="sr-only">{t('title')}</caption>
-            <thead>
-              <tr className="border-b text-xs text-muted-foreground">
-                <th scope="col" className="py-2 pr-3 text-left font-medium">
-                  {t('columns.figure')}
-                </th>
-                <th scope="col" className="px-2 py-2 text-right font-medium">
-                  {t('columns.amount')}
-                </th>
-                <th scope="col" className="px-2 py-2 text-right font-medium">
-                  {named('previous', data.previousQuarter)}
-                </th>
-                <th scope="col" className="px-2 py-2 text-right font-medium">
-                  {named('lastYear', data.lastYearQuarter)}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.figures.map((figure) => (
-                <FigureRow key={figure.key} figure={figure} data={data} noted={noted.has(figure.key)} />
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <Table
+          container={{ role: 'group', tabIndex: 0, 'aria-label': t('title'), className: 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring' }}
+          className="min-w-[34rem] [&_td]:whitespace-normal"
+        >
+          <TableCaption className="sr-only">{t('title')}</TableCaption>
+          <TableHeader>
+            <TableRow className="text-xs text-muted-foreground hover:bg-transparent">
+              <TableHead scope="col" className="h-auto py-2 pr-3 pl-0 text-left font-medium text-muted-foreground">
+                {t('columns.figure')}
+              </TableHead>
+              <TableHead scope="col" className="h-auto px-2 py-2 text-right font-medium text-muted-foreground">
+                {t('columns.amount')}
+              </TableHead>
+              <TableHead scope="col" className="h-auto px-2 py-2 text-right font-medium text-muted-foreground">
+                {named('previous', data.previousQuarter)}
+              </TableHead>
+              <TableHead scope="col" className="h-auto px-2 py-2 text-right font-medium text-muted-foreground">
+                {named('lastYear', data.lastYearQuarter)}
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {data.figures.map((figure) => (
+              <FigureRow key={figure.key} figure={figure} data={data} noted={noted.has(figure.key)} />
+            ))}
+          </TableBody>
+        </Table>
       )}
       {data.partialBasis && !data.empty && (
         <p className="mt-2 text-xs text-warning" data-testid="quarter-partial">
@@ -226,12 +228,7 @@ export function QuarterSummaryCard({ legalEntityId, ready }: { legalEntityId?: s
       </div>
       <Card className="mt-3 p-4">
         {read.isError ? (
-          <ErrorText>
-            {errorMessage(read.error)}{' '}
-            <button type="button" className="min-h-11 underline md:min-h-8" onClick={() => void read.refetch()}>
-              {t('retry')}
-            </button>
-          </ErrorText>
+          <LoadError error={read.error} refetch={read.refetch} isFetching={read.isFetching} />
         ) : !data ? (
           <p className="text-sm text-muted-foreground" aria-busy="true">
             {t('loading')}

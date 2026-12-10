@@ -7,6 +7,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { connectSandboxChannel } from '../lib/social-channels.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 const TIME_ZONE = 'Asia/Ho_Chi_Minh';
 test.use({ timezoneId: TIME_ZONE });
@@ -24,7 +25,7 @@ async function selectByKeyboard(page: Page, body: string, quote: string): Promis
 test('a reviewer suggests an edit, the author accepts it by keyboard, and the post is reviewed again (#1236)', async ({ page, browser }) => {
   await signInNewUser(page, newEmail('social-suggest-owner'));
   const slug = await createOrg(page, 'Công ty Đề Xuất Sửa');
-  await page.getByRole('navigation').getByRole('link', { name: 'Engage' }).click();
+  await openApp(page, 'Engage');
   await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
   await connectSandboxChannel(page, 'Trang Đề Xuất');
