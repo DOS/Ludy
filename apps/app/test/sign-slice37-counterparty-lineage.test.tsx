@@ -6,13 +6,34 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import type { SignCounterpartyLineageResult } from '@ludy/kernel-contract';
-import {
-  SignCounterpartyLineagePanel,
-  buildCounterpartyComparePair,
-} from '../src/components/sign/sign-counterparty-lineage-panel.tsx';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viCatalog } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
+
+vi.mock('../src/lib/api-base.ts', () => ({
+  apiBase: () => 'http://localhost',
+  apiUrl: (path: string) => path,
+  rpcUrl: () => 'http://localhost/api/rpc',
+}));
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  return {
+    queryClient: new QC({ defaultOptions: { queries: { retry: false } } }),
+    errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    getCurrentOrg: () => 'acme',
+  };
+});
+
+vi.mock('../src/lib/sign-api.ts', () => ({
+  signApi: {
+    getCounterpartyLineage: vi.fn(),
+  },
+}));
+
+const { SignCounterpartyLineagePanel, buildCounterpartyComparePair } = await import(
+  '../src/components/sign/sign-counterparty-lineage-panel.tsx'
+);
 
 const ID_MASTER = '01900000-0000-7000-8000-000000000101';
 const ID_RENEWAL = '01900000-0000-7000-8000-000000000103';

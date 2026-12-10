@@ -261,10 +261,10 @@ suite('eSign Slice 37 counterparty contract lineage on PostgreSQL 17 (#7882)', (
       { id: renewalId, depth: 2, kind: 'renewal' },
     ]);
 
-    // Latest effective terms come from the completed renewal
+    // Latest effective terms come from the completed renewal (Postgres NUMERIC(18,4) string)
     expect(chain.latestTerms.sourceEnvelopeId).toBe(renewalId);
     expect(chain.latestTerms.expiryDate).toBe('2027-12-31');
-    expect(chain.latestTerms.contractValue).toBe('150000000');
+    expect(chain.latestTerms.contractValue).toBe('150000000.0000');
     expect(chain.latestTerms.currency).toBe('VND');
 
     // 2. Member A must NOT see confidential hr_contract counterparty
