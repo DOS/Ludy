@@ -18,7 +18,7 @@ import {
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { applyEnvelopeVisibilityFilter, canAccessEnvelopeRow } from './hr-visibility.ts';
 import { applyMeetingMinutesVisibilityFilter } from './meeting-visibility.ts';
-import { OBLIGATION_DUE_SOON_DAYS, addDaysIso } from './obligations.ts';
+import { RENEWAL_NOTICE_ALERT_WINDOW_DAYS, addDaysIso } from './obligations.ts';
 
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const COUNTERPARTY_LINEAGE_ENVELOPE_LIMIT = 250;
@@ -173,7 +173,7 @@ function computeChainLatestTerms(
 
   const expiryDate = latestExpiryNode?.expiryDate ?? null;
   const isTerminated = primary.relationshipKind === 'termination' && primary.status === 'completed';
-  const dueSoonCutoff = addDaysIso(todayIso, OBLIGATION_DUE_SOON_DAYS);
+  const dueSoonCutoff = addDaysIso(todayIso, RENEWAL_NOTICE_ALERT_WINDOW_DAYS);
   const isExpired = !isTerminated && expiryDate !== null && expiryDate < todayIso;
   const isExpiringSoon = !isTerminated && expiryDate !== null && !isExpired && expiryDate <= dueSoonCutoff;
 

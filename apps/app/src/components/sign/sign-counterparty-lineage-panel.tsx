@@ -358,7 +358,7 @@ export function SignCounterpartyLineagePanel({
                                           {t(relationshipLabelKey(node.relationshipKind, node.depth))}
                                         </Badge>
                                         <Badge variant={STATUS_BADGE_VARIANT[node.status]} className="text-xs">
-                                          {t(`status.${node.status}`)}
+                                          {t(`statuses.${node.status}`)}
                                         </Badge>
                                       </div>
                                       <p className="break-words text-sm font-medium text-foreground">

@@ -32228,6 +32228,7 @@ export const en = {
         inspect_complete: 'Record PDF inspection results for an envelope (system)',
         inspect_job_data: 'Read PDF inspection input for an envelope (system)',
         lineage: 'Read the parent and follow-up contract lineage chain',
+        counterparty_lineage: 'Read contract lineage chains grouped by counterparty',
         list: 'List signing envelopes',
         pre_expiry_remind_sweep: 'Send 24-hour pre-expiry reminder emails to pending signers (system)',
         propose_fields: 'Save Vy proposed fields and clause review on a draft envelope',

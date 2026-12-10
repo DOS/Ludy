@@ -32233,6 +32233,7 @@ export const vi = {
         inspect_complete: 'Ghi kết quả kiểm tra tệp PDF của hồ sơ ký (hệ thống)',
         inspect_job_data: 'Đọc dữ liệu đầu vào để kiểm tra PDF hồ sơ ký (hệ thống)',
         lineage: 'Xem chuỗi hợp đồng gốc và các bản gia hạn, phụ lục, thanh lý liên kết',
+        counterparty_lineage: 'Xem chuỗi hợp đồng gốc, phụ lục và gia hạn gom theo từng đối tác',
         list: 'Xem danh sách hồ sơ ký',
         pre_expiry_remind_sweep: 'Gửi email nhắc hạn trước 24 giờ cho người nhận đang chờ ký (hệ thống)',
         propose_fields: 'Lưu đề xuất ô ký và điều khoản của Vy cho hồ sơ ký nháp',
