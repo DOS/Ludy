@@ -16111,7 +16111,7 @@ export const en = {
     notFinal: 'not final',
     notFinalHint: 'The figures of recent days can still change because the ad platform revises them later. A day marked "not final" is not the last figure.',
     reachHint: 'Reach cannot be added across days (one person may see ads on several days), so it shows by day only.',
-    resultKinds: { purchase: 'Purchases', lead: 'Leads', conversion: 'Conversions' },
+    resultKinds: { purchase: 'Purchases', lead: 'Leads', conversion: 'Conversions', leads: 'Leads', conversions: 'Conversions', clicks: 'Clicks' },
     settings: {
       title: 'Ad account settings',
       resultKind: 'Result type counted',

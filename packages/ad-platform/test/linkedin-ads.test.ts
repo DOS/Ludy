@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // LinkedIn Ads, read only (ADR-0040, #7926): pins allowlisted hosts (api.linkedin.com, www.linkedin.com),
-// LinkedIn-Version: 202605 & X-Restli-Protocol-Version: 2.0.0 headers, 30-day analytics chunking,
-// Decimal spend formatting, refresh-token and access-token flows, and safe code-only error mapping.
+// LinkedIn-Version: 202605 & X-Restli-Protocol-Version: 2.0.0 headers, cursor pagination (pageSize/pageToken),
+// 30-day analytics chunking, Decimal spend formatting, fail-closed scope & rw_ads refusal, access-token reuse
+// with refresh fallback, malformed response rejection, and safe code-only error mapping.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { ConnectorError, type Fetch } from '@ludy/channel';
@@ -10,6 +11,7 @@ import {
   AdPlatformError,
   LINKEDIN_ACCOUNT_ID,
   LINKEDIN_ADS_API_VERSION,
+  LINKEDIN_ADS_FORBIDDEN_SCOPES,
   LINKEDIN_ADS_HOSTS,
   LINKEDIN_ADS_PROVIDER,
   LINKEDIN_ADS_SCOPES,
@@ -26,6 +28,11 @@ const NOW = new Date('2026-05-15T08:00:00Z');
 const APP = { clientId: 'li_client_123456', clientSecret: 'li-client-secret' };
 const ACCESS_SECRET = JSON.stringify({ accessToken: 'li-access-1' });
 const REFRESH_SECRET = JSON.stringify({ accessToken: 'li-access-old', refreshToken: 'li-refresh-1' });
+const FRESH_REFRESH_SECRET = JSON.stringify({
+  accessToken: 'li-access-fresh',
+  refreshToken: 'li-refresh-1',
+  accessTokenExpiresAt: new Date(NOW.getTime() + 3600_000).toISOString(),
+});
 const redirectUri = 'https://ludy.example.test/channels/oauth/linkedin_ads/callback';
 
 interface Call {
@@ -86,6 +93,7 @@ describe('LinkedInAdsConnector', () => {
     expect([c.provider, LINKEDIN_ADS_PROVIDER, c.pkce]).toEqual(['linkedin_ads', 'linkedin_ads', false]);
     expect(url.origin + url.pathname).toBe('https://www.linkedin.com/oauth/v2/authorization');
     expect(LINKEDIN_ADS_SCOPES).toEqual(['r_ads', 'r_ads_reporting']);
+    expect(LINKEDIN_ADS_FORBIDDEN_SCOPES).toEqual(['rw_ads']);
     expect(Object.fromEntries(url.searchParams)).toEqual({
       response_type: 'code',
       client_id: APP.clientId,
@@ -95,19 +103,25 @@ describe('LinkedInAdsConnector', () => {
     });
   });
 
-  it('exchanges a code for tokens and lists ad accounts with pinned LinkedIn-Version and Rest.li headers', async () => {
+  it('exchanges a code for tokens and paginates adAccounts via cursor (pageSize/pageToken & metadata.nextPageToken)', async () => {
     const tokenAnswer = { body: { access_token: 'li-access-1', expires_in: 5184000, scope: 'r_ads r_ads_reporting' } };
-    const accountsAnswer = {
+    const page1 = {
       body: {
         elements: [
           { id: 508214321, name: 'Acme B2B Vietnam', currency: 'USD', status: 'ACTIVE' },
-          { id: '508214322', name: '', currency: 'VND', status: 'PAUSED' },
           { id: 508214323, name: 'Deleted', currency: 'USD', status: 'REMOVED' },
           { id: 'not-numeric', name: 'Bad', currency: 'USD', status: 'ACTIVE' },
         ],
+        metadata: { nextPageToken: 'cursor-page-2' },
       },
     };
-    const { connector: c, calls } = connector([tokenAnswer, accountsAnswer]);
+    const page2 = {
+      body: {
+        elements: [{ id: '508214322', name: '', currency: 'VND', status: 'PAUSED' }],
+        metadata: {},
+      },
+    };
+    const { connector: c, calls } = connector([tokenAnswer, page1, page2]);
     const accounts = await c.exchange({ code: 'auth-code-1', redirectUri, codeVerifier: null });
     expect(accounts).toEqual([
       {
@@ -129,7 +143,8 @@ describe('LinkedInAdsConnector', () => {
     ]);
     expect(calls.map((x) => [x.method, x.url.host, x.url.pathname + x.url.search])).toEqual([
       ['POST', 'www.linkedin.com', '/oauth/v2/accessToken'],
-      ['GET', 'api.linkedin.com', '/rest/adAccounts?q=search&count=100'],
+      ['GET', 'api.linkedin.com', '/rest/adAccounts?q=search&pageSize=100'],
+      ['GET', 'api.linkedin.com', '/rest/adAccounts?q=search&pageSize=100&pageToken=cursor-page-2'],
     ]);
     expect(calls[1]?.headers).toMatchObject({
       authorization: 'Bearer li-access-1',
@@ -145,7 +160,7 @@ describe('LinkedInAdsConnector', () => {
     });
   });
 
-  it('seals refreshToken alongside accessToken when LinkedIn returns one', async () => {
+  it('seals refreshToken and accessTokenExpiresAt alongside accessToken when LinkedIn returns one', async () => {
     const tokenAnswer = {
       body: {
         access_token: 'li-access-2',
@@ -157,14 +172,32 @@ describe('LinkedInAdsConnector', () => {
     };
     const accountsAnswer = { body: { elements: [{ id: 508214321, name: 'Acme B2B', currency: 'USD' }] } };
     const [account] = await connector([tokenAnswer, accountsAnswer]).connector.exchange({ code: 'c', redirectUri, codeVerifier: null });
-    expect(JSON.parse(account?.secret ?? '{}')).toEqual({ accessToken: 'li-access-2', refreshToken: 'li-refresh-2' });
+    expect(JSON.parse(account?.secret ?? '{}')).toEqual({
+      accessToken: 'li-access-2',
+      refreshToken: 'li-refresh-2',
+      accessTokenExpiresAt: new Date(NOW.getTime() + 5184000 * 1000).toISOString(),
+    });
     expect(account?.expiresAt).toEqual(new Date(NOW.getTime() + 31536000 * 1000));
   });
 
-  it('refuses missing permissions, invalid grant codes, and malformed client config', async () => {
-    const missing = await connector([{ body: { access_token: 'a', scope: 'r_ads' } }]).connector.exchange({ code: 'c', redirectUri, codeVerifier: null }).catch((e: unknown) => e);
-    expect(missing).toBeInstanceOf(ConnectorError);
-    expect(missing).toMatchObject({ kind: 'denied', code: 'MISSING_PERMISSION' });
+  it('fails closed on missing scope, refuses rw_ads write scope, refuses invalid grant, and validates client config', async () => {
+    const partialScope = await connector([{ body: { access_token: 'a', scope: 'r_ads' } }])
+      .connector.exchange({ code: 'c', redirectUri, codeVerifier: null })
+      .catch((e: unknown) => e);
+    expect(partialScope).toBeInstanceOf(ConnectorError);
+    expect(partialScope).toMatchObject({ kind: 'denied', code: 'MISSING_PERMISSION' });
+
+    const omittedScope = await connector([{ body: { access_token: 'a' } }])
+      .connector.exchange({ code: 'c', redirectUri, codeVerifier: null })
+      .catch((e: unknown) => e);
+    expect(omittedScope).toBeInstanceOf(ConnectorError);
+    expect(omittedScope).toMatchObject({ kind: 'denied', code: 'MISSING_PERMISSION' });
+
+    const writeScope = await connector([{ body: { access_token: 'a', scope: 'r_ads r_ads_reporting rw_ads' } }])
+      .connector.exchange({ code: 'c', redirectUri, codeVerifier: null })
+      .catch((e: unknown) => e);
+    expect(writeScope).toBeInstanceOf(ConnectorError);
+    expect(writeScope).toMatchObject({ kind: 'denied', code: 'WRITE_PERMISSION_GRANTED' });
 
     const invalidCode = await connector([{ status: 400, body: { error: 'invalid_grant', error_description: 'code expired' } }])
       .connector.exchange({ code: 'c', redirectUri, codeVerifier: null })
@@ -178,8 +211,8 @@ describe('LinkedInAdsConnector', () => {
 });
 
 describe('LinkedInAdsPlatform', () => {
-  it('declares capabilities, hosts, and reads single account with UTC timezone fallback', async () => {
-    const { platform: p, calls } = platform([{ body: { id: 508214321, name: 'Acme B2B', currency: 'USD', status: 'ACTIVE' } }]);
+  it('declares capabilities, validates IANA timezone with UTC fallback, reuses fresh access tokens, and refreshes when needed or on 401', async () => {
+    const { platform: p, calls } = platform([{ body: { id: 508214321, name: 'Acme B2B', currency: 'USD', status: 'ACTIVE', timeZone: 'Not/A_Zone' } }]);
     expect(p.id).toBe('linkedin_ads');
     expect(p.hosts).toEqual(['api.linkedin.com', 'www.linkedin.com']);
     expect(p.capabilities).toEqual({ revisionDays: 30, resultKinds: ['leads', 'conversions', 'clicks'] });
@@ -190,6 +223,34 @@ describe('LinkedInAdsPlatform', () => {
     expect(calls[0]?.headers['linkedin-version']).toBe('202605');
     expect(calls[0]?.headers['x-restli-protocol-version']).toBe('2.0.0');
 
+    // Fresh accessToken with refreshToken present is reused without hitting /oauth/v2/accessToken.
+    const { platform: pReuse, calls: reuseCalls } = platform([{ body: { id: 508214321, name: 'Acme B2B', currency: 'USD' } }]);
+    expect(await pReuse.account(FRESH_REFRESH_SECRET, '508214321')).toEqual({
+      externalAccountId: '508214321',
+      displayName: 'Acme B2B',
+      currency: 'USD',
+      timeZone: 'UTC',
+    });
+    expect(reuseCalls.map((c) => [c.method, c.url.pathname])).toEqual([['GET', '/rest/adAccounts/508214321']]);
+    expect(reuseCalls[0]?.headers.authorization).toBe('Bearer li-access-fresh');
+
+    // If a reused token answers 401 while refreshToken exists, refresh once and retry.
+    const { platform: pRetry, calls: retryCalls } = platform([
+      { status: 401, body: { code: 'EXPIRED_ACCESS_TOKEN' } },
+      { body: { access_token: 'li-retried-token', expires_in: 5184000 } },
+      { body: { id: 508214321, name: 'Acme B2B', currency: 'VND', timeZone: 'Asia/Ho_Chi_Minh' } },
+    ]);
+    expect(await pRetry.accounts(FRESH_REFRESH_SECRET, '508214321')).toEqual([
+      { externalAccountId: '508214321', displayName: 'Acme B2B', currency: 'VND', timeZone: 'Asia/Ho_Chi_Minh' },
+    ]);
+    expect(retryCalls.map((c) => [c.method, c.url.pathname])).toEqual([
+      ['GET', '/rest/adAccounts/508214321'],
+      ['POST', '/oauth/v2/accessToken'],
+      ['GET', '/rest/adAccounts/508214321'],
+    ]);
+    expect(retryCalls[2]?.headers.authorization).toBe('Bearer li-retried-token');
+
+    // When no accessTokenExpiresAt is stored alongside refreshToken, refresh proactively.
     const { platform: pRefresh, calls: refreshCalls } = platform([
       { body: { access_token: 'li-fresh-token', expires_in: 5184000 } },
       { body: { id: 508214321, name: 'Acme B2B', currency: 'VND', timeZone: 'Asia/Ho_Chi_Minh' } },
@@ -208,7 +269,7 @@ describe('LinkedInAdsPlatform', () => {
     expect(refreshCalls[1]?.headers.authorization).toBe('Bearer li-fresh-token');
   });
 
-  it('chunks date ranges to <= 30 days, queries ACCOUNT & CAMPAIGN pivots, formats spend with Decimal, and joins campaign names', async () => {
+  it('chunks date ranges to <= 30 days, queries ACCOUNT & CAMPAIGN pivots, formats high-precision Decimal spend, and paginates campaign names', async () => {
     expect(chunkDateRange('2026-04-01', '2026-04-30')).toEqual([{ from: '2026-04-01', to: '2026-04-30' }]);
     expect(chunkDateRange('2026-04-01', '2026-05-05')).toEqual([
       { from: '2026-04-01', to: '2026-04-30' },
@@ -232,7 +293,7 @@ describe('LinkedInAdsPlatform', () => {
             pivotValues: ['urn:li:sponsoredAccount:508214321'],
             impressions: 100,
             clicks: 0,
-            costInLocalCurrency: '0.000001',
+            costInLocalCurrency: '9007199254740993.123456',
             oneClickLeads: 0,
             externalWebsiteConversions: 0,
           },
@@ -251,6 +312,13 @@ describe('LinkedInAdsPlatform', () => {
             oneClickLeads: 4,
             externalWebsiteConversions: 2,
           },
+          {
+            dateRange: { start: { year: 2026, month: 4, day: 16 }, end: { year: 2026, month: 4, day: 16 } },
+            pivotValues: ['urn:li:sponsoredCampaign:998878'],
+            impressions: 100,
+            clicks: 0,
+            costInLocalCurrency: '0.000001',
+          },
         ],
       },
     };
@@ -268,13 +336,19 @@ describe('LinkedInAdsPlatform', () => {
       },
     };
     const chunk2Campaign = { body: { elements: [] } };
-    const campaignsLookup = {
+    const campaignsPage1 = {
       body: {
         elements: [{ id: 998877, name: 'B2B Lead Gen Q2' }],
+        metadata: { nextPageToken: 'camp-next-2' },
+      },
+    };
+    const campaignsPage2 = {
+      body: {
+        elements: [{ id: 998878, name: 'Enterprise Retargeting' }],
       },
     };
 
-    const { platform: p, calls } = platform([chunk1Account, chunk1Campaign, chunk2Account, chunk2Campaign, campaignsLookup]);
+    const { platform: p, calls } = platform([chunk1Account, chunk1Campaign, chunk2Account, chunk2Campaign, campaignsPage1, campaignsPage2]);
     const rows = await p.readDaily(ACCESS_SECRET, '508214321', { from: '2026-04-01', to: '2026-05-05' });
 
     expect(rows).toEqual([
@@ -294,7 +368,7 @@ describe('LinkedInAdsPlatform', () => {
         externalObjectId: '508214321',
         objectName: '',
         day: '2026-04-16',
-        spend: '0.000001',
+        spend: '9007199254740993.123456',
         impressions: 100,
         clicks: 0,
         reach: null,
@@ -322,15 +396,27 @@ describe('LinkedInAdsPlatform', () => {
         reach: null,
         results: { leads: '4', conversions: '2', clicks: '58' },
       },
+      {
+        level: 'campaign',
+        externalObjectId: '998878',
+        objectName: 'Enterprise Retargeting',
+        day: '2026-04-16',
+        spend: '0.000001',
+        impressions: 100,
+        clicks: 0,
+        reach: null,
+        results: {},
+      },
     ]);
 
-    expect(calls).toHaveLength(5);
+    expect(calls).toHaveLength(6);
     expect(calls[0]?.rawUrl).toBe(
       'https://api.linkedin.com/rest/adAnalytics?q=analytics&pivot=ACCOUNT&timeGranularity=DAILY&dateRange=(start:(year:2026,month:4,day:1),end:(year:2026,month:4,day:30))&accounts=List(urn%3Ali%3AsponsoredAccount%3A508214321)&fields=impressions,clicks,costInLocalCurrency,oneClickLeads,externalWebsiteConversions,dateRange,pivotValues',
     );
     expect(calls[1]?.rawUrl).toContain('pivot=CAMPAIGN');
     expect(calls[2]?.rawUrl).toContain('dateRange=(start:(year:2026,month:5,day:1),end:(year:2026,month:5,day:5))');
-    expect(calls[4]?.rawUrl).toBe('https://api.linkedin.com/rest/adAccounts/508214321/adCampaigns?q=search&count=100');
+    expect(calls[4]?.rawUrl).toBe('https://api.linkedin.com/rest/adAccounts/508214321/adCampaigns?q=search&pageSize=100');
+    expect(calls[5]?.rawUrl).toBe('https://api.linkedin.com/rest/adAccounts/508214321/adCampaigns?q=search&pageSize=100&pageToken=camp-next-2');
     for (const c of calls) {
       expect(c.method).toBe('GET');
       expect(c.headers['linkedin-version']).toBe('202605');
@@ -338,17 +424,24 @@ describe('LinkedInAdsPlatform', () => {
     }
   });
 
-  it('drops malformed rows and refuses invalid ranges or account ids without network calls', async () => {
-    const badAnalytics = {
-      body: {
-        elements: [
-          { dateRange: { start: { year: 2026, month: 5, day: 1 } }, costInLocalCurrency: '-10.00', impressions: 10, clicks: 1 },
-          { dateRange: { start: { year: 2026, month: 5, day: 1 } }, costInLocalCurrency: 'not-a-number', impressions: 10, clicks: 1 },
-          { dateRange: { start: { year: 2026, month: 2, day: 30 } }, costInLocalCurrency: '10.00', impressions: 10, clicks: 1 },
-        ],
-      },
-    };
-    expect(await platform([badAnalytics, { body: { elements: [] } }]).platform.readDaily(ACCESS_SECRET, '508214321', { from: '2026-05-01', to: '2026-05-02' })).toEqual([]);
+  it('rejects malformed analytics payloads (missing elements, JS-number spend, negative spend, invalid dates) instead of wiping history, and refuses bad ranges without network calls', async () => {
+    const missingElements = await rejection(platform([{ body: {} }]).platform.readDaily(ACCESS_SECRET, '508214321', { from: '2026-05-01', to: '2026-05-02' }));
+    expect([missingElements.kind, missingElements.code]).toEqual(['transient', 'BAD_RESPONSE']);
+
+    for (const badElement of [
+      { dateRange: { start: { year: 2026, month: 5, day: 1 } }, costInLocalCurrency: 125.5, impressions: 10, clicks: 1 },
+      { dateRange: { start: { year: 2026, month: 5, day: 1 } }, costInLocalCurrency: '-10.00', impressions: 10, clicks: 1 },
+      { dateRange: { start: { year: 2026, month: 5, day: 1 } }, costInLocalCurrency: '0x10', impressions: 10, clicks: 1 },
+      { dateRange: { start: { year: 2026, month: 2, day: 30 } }, costInLocalCurrency: '10.00', impressions: 10, clicks: 1 },
+    ]) {
+      const err = await rejection(
+        platform([{ body: { elements: [badElement] } }, { body: { elements: [] } }]).platform.readDaily(ACCESS_SECRET, '508214321', { from: '2026-05-01', to: '2026-05-02' }),
+      );
+      expect([err.kind, err.code]).toEqual(['transient', 'BAD_RESPONSE']);
+    }
+
+    // Valid empty elements array returns [] cleanly.
+    expect(await platform([{ body: { elements: [] } }, { body: { elements: [] } }]).platform.readDaily(ACCESS_SECRET, '508214321', { from: '2026-05-01', to: '2026-05-02' })).toEqual([]);
 
     for (const [id, range] of [
       ['not-digits', { from: '2026-05-01', to: '2026-05-02' }],

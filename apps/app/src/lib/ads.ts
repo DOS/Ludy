@@ -149,7 +149,7 @@ const AD_PROVIDER_NAMES: Record<string, string> = { meta_ads: 'Meta', google_ads
 export const adProviderName = (provider: string): string => AD_PROVIDER_NAMES[provider] ?? provider;
 
 // The result kinds the screen has its own words for; any other key is shown as the platform gives it.
-export const NAMED_RESULT_KINDS = ['purchase', 'lead', 'conversion'] as const;
+export const NAMED_RESULT_KINDS = ['purchase', 'lead', 'conversion', 'leads', 'conversions', 'clicks'] as const;
 export type NamedResultKind = (typeof NAMED_RESULT_KINDS)[number];
 export const isNamedResultKind = (kind: string): kind is NamedResultKind => (NAMED_RESULT_KINDS as readonly string[]).includes(kind);
 

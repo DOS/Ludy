@@ -308,6 +308,19 @@ function pausedReason(reason: string | null): NonNullable<AdAccountView['pausedR
   return PAUSED_REASONS.find((r) => r === reason) ?? 'other';
 }
 
+// Standard read-only scopes per ad provider; anything beyond them is shown as extraScopes on the Ads screen.
+const ALLOWED_READ_SCOPES: Readonly<Record<string, ReadonlySet<string>>> = {
+  meta_ads: new Set(['ads_read', 'public_profile']),
+  google_ads: new Set(['https://www.googleapis.com/auth/adwords']),
+  linkedin_ads: new Set(['r_ads', 'r_ads_reporting']),
+};
+const DEFAULT_ALLOWED_READ_SCOPES: ReadonlySet<string> = new Set(['ads_read', 'public_profile', 'https://www.googleapis.com/auth/adwords', 'r_ads', 'r_ads_reporting']);
+
+export function extraScopesForAdAccount(provider: string, scopes: readonly string[]): string[] {
+  const allowed = ALLOWED_READ_SCOPES[provider] ?? DEFAULT_ALLOWED_READ_SCOPES;
+  return scopes.filter((s) => !allowed.has(s));
+}
+
 // The accounts of the entities the caller reads, with their connection's name and status. `resultKinds` is the adapter's
 // to say (the API route fills it from the deployment's platforms); the module has no adapter.
 export const adsAccountList = defineQuery({
@@ -342,9 +355,9 @@ export const adsAccountList = defineQuery({
       pausedReason: r.status === 'active' ? null : pausedReason(r.status_reason),
       connectionExpiresAt: r.status === 'active' ? stamp(r.expires_at) : null,
       // What the sealed token can do beyond reading ad reports (a Meta token holds every permission the person granted the
-      // app): the screen says so. public_profile is the basic login permission and is not one of them; Google's single
-      // AdWords scope is the standard grant for Google Ads and the card states separately that Ludy calls only read endpoints.
-      extraScopes: r.scopes.filter((s) => s !== 'ads_read' && s !== 'public_profile' && s !== 'https://www.googleapis.com/auth/adwords'),
+      // app): the screen says so. Standard read-only scopes per provider (Meta ads_read/public_profile, Google adwords,
+      // LinkedIn r_ads/r_ads_reporting) are excluded; anything else is reported here.
+      extraScopes: extraScopesForAdAccount(r.provider, r.scopes),
       provider: r.provider,
       name: r.name,
       currency: r.currency,

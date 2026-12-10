@@ -16110,7 +16110,7 @@ export const vi = {
     notFinal: 'chưa chốt',
     notFinalHint: 'Số liệu những ngày gần đây có thể còn đổi vì nền tảng quảng cáo điều chỉnh sau. Ngày ghi "chưa chốt" chưa phải số cuối.',
     reachHint: 'Số người tiếp cận không cộng được qua nhiều ngày (một người có thể xem nhiều ngày), nên chỉ hiện theo từng ngày.',
-    resultKinds: { purchase: 'Mua hàng', lead: 'Khách để lại thông tin', conversion: 'Chuyển đổi' },
+    resultKinds: { purchase: 'Mua hàng', lead: 'Khách để lại thông tin', conversion: 'Chuyển đổi', leads: 'Khách để lại thông tin', conversions: 'Chuyển đổi', clicks: 'Lượt nhấp' },
     settings: {
       title: 'Cài đặt tài khoản quảng cáo',
       resultKind: 'Loại kết quả được tính',

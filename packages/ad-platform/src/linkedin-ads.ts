@@ -14,24 +14,30 @@ export const LINKEDIN_ADS_PROVIDER = 'linkedin_ads' as const;
 export const LINKEDIN_ADS_API_VERSION = '202605';
 export const LINKEDIN_ADS_HOSTS = ['api.linkedin.com', 'www.linkedin.com'] as const;
 export const LINKEDIN_ADS_SCOPES = ['r_ads', 'r_ads_reporting'] as const;
+export const LINKEDIN_ADS_FORBIDDEN_SCOPES = ['rw_ads'] as const;
 export const LINKEDIN_ACCOUNT_ID = /^\d{1,32}$/;
 
 const CLIENT_ID = /^[A-Za-z0-9_-]{6,64}$/;
 const CAMPAIGN_URN = /^urn:li:sponsoredCampaign:(\d{1,32})$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const SAFE_CODE = /^[A-Za-z0-9_.]{1,64}$/;
+const INPUT_SPEND_DECIMAL = /^\d{1,16}(\.\d{1,12})?$/;
 const SPEND_DECIMAL = /^\d{1,16}(\.\d{1,6})?$/;
 const MAX_ACCOUNTS = 200;
 const MAX_CAMPAIGNS = 1000;
 const PAGE_SIZE = 100;
 const MAX_CHUNK_DAYS = 30;
 const MAX_TOTAL_DAYS = 400;
+const MAX_ANALYTICS_ELEMENTS = 15_000;
 const DAY_MS = 86_400_000;
 const REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_LIFETIME_SECONDS = 60 * 86_400;
+const REFRESH_MARGIN_MS = 5 * 60_000;
 const RATE_LIMITED_DELAY_MS = 60 * 60_000;
 const MAX_RETRY_AFTER_SECONDS = 24 * 3600;
 const ANALYTICS_FIELDS = 'impressions,clicks,costInLocalCurrency,oneClickLeads,externalWebsiteConversions,dateRange,pivotValues';
+
+const MoneyDecimal = Decimal.clone({ precision: 40, rounding: Decimal.ROUND_HALF_UP });
 
 const LINKEDIN_REVISION_DAYS = 30;
 const LINKEDIN_CAPABILITIES: AdPlatformCapabilities = {
@@ -59,6 +65,7 @@ export interface LinkedInAdsAppConfig {
 interface LinkedInAdsSecret {
   accessToken: string;
   refreshToken?: string;
+  accessTokenExpiresAt?: string;
 }
 
 function parseSecret(secret: string): LinkedInAdsSecret {
@@ -71,8 +78,13 @@ function parseSecret(secret: string): LinkedInAdsSecret {
   if (!isRecord(parsed)) throw new AdPlatformError('token_expired', 'BAD_SECRET');
   const accessToken = typeof parsed.accessToken === 'string' && parsed.accessToken ? parsed.accessToken : '';
   const refreshToken = typeof parsed.refreshToken === 'string' && parsed.refreshToken ? parsed.refreshToken : undefined;
+  const accessTokenExpiresAt = typeof parsed.accessTokenExpiresAt === 'string' && parsed.accessTokenExpiresAt ? parsed.accessTokenExpiresAt : undefined;
   if (!accessToken && !refreshToken) throw new AdPlatformError('token_expired', 'BAD_SECRET');
-  return refreshToken ? { accessToken, refreshToken } : { accessToken };
+  return {
+    accessToken,
+    ...(refreshToken ? { refreshToken } : {}),
+    ...(accessTokenExpiresAt ? { accessTokenExpiresAt } : {}),
+  };
 }
 
 // A failure of LinkedIn's servers: only HTTP status, safe OAuth/service error code, and Retry-After are kept.
@@ -228,15 +240,16 @@ function dateRangeParam(from: string, to: string): string {
   return `(start:(year:${sY},month:${sM},day:${sD}),end:(year:${eY},month:${eM},day:${eD}))`;
 }
 
+// LinkedIn costInLocalCurrency is a decimal string; reject JS numbers (to avoid float precision loss before Decimal)
+// and any non-decimal syntax (hex, scientific notation, negatives). Absent/null means zero spend.
 function formatSpendDecimal(value: unknown): string | null {
   if (value === undefined || value === null) return '0';
-  if (typeof value !== 'string' && typeof value !== 'number') return null;
-  if (typeof value === 'number' && !Number.isFinite(value)) return null;
-  const trimmed = typeof value === 'string' ? value.trim() : String(value);
-  if (!trimmed) return null;
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!INPUT_SPEND_DECIMAL.test(trimmed)) return null;
   let dec: Decimal;
   try {
-    dec = new Decimal(trimmed);
+    dec = new MoneyDecimal(trimmed);
   } catch {
     return null;
   }
@@ -261,6 +274,18 @@ function dayFromDateRange(dateRange: unknown): string | null {
   return isValidDay(formatted) ? formatted : null;
 }
 
+function validTimeZone(candidate: unknown): string {
+  if (typeof candidate !== 'string') return 'UTC';
+  const trimmed = candidate.trim();
+  if (!trimmed || trimmed.length > 64) return 'UTC';
+  try {
+    new Intl.DateTimeFormat('en-CA', { timeZone: trimmed });
+    return trimmed;
+  } catch {
+    return 'UTC';
+  }
+}
+
 function parseAdAccount(raw: Record<string, unknown>, fallbackId?: string): AdPlatformAccount | null {
   const idVal = raw.id ?? fallbackId;
   const id = typeof idVal === 'number' && Number.isSafeInteger(idVal) && idVal > 0 ? String(idVal) : typeof idVal === 'string' ? idVal.trim() : '';
@@ -268,28 +293,30 @@ function parseAdAccount(raw: Record<string, unknown>, fallbackId?: string): AdPl
   if (raw.status === 'REMOVED' || raw.status === 'PENDING_DELETION') return null;
   const currency = typeof raw.currency === 'string' && /^[A-Z]{3}$/.test(raw.currency) ? raw.currency : null;
   if (!currency) return null;
-  const tzRaw = typeof raw.timeZone === 'string' ? raw.timeZone.trim() : typeof raw.timezone === 'string' ? raw.timezone.trim() : '';
-  const timeZone = tzRaw || 'UTC';
+  const timeZone = validTimeZone(raw.timeZone ?? raw.timezone);
   const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 200) : `LinkedIn Ads account ${id}`;
   return { externalAccountId: id, displayName: name, currency, timeZone };
 }
 
-function hasNextLink(body: Record<string, unknown>, rowCount: number): boolean {
-  if (rowCount === 0) return false;
-  const paging = isRecord(body.paging) ? body.paging : null;
-  const links = Array.isArray(paging?.links) ? paging.links : [];
-  return links.some((l) => isRecord(l) && l.rel === 'next');
+function nextPageTokenOf(body: Record<string, unknown>): string | null {
+  const metadata = isRecord(body.metadata) ? body.metadata : null;
+  const token = metadata?.nextPageToken;
+  return typeof token === 'string' && token.trim() ? token.trim() : null;
 }
 
+// LinkedIn Marketing API >= 202401 uses cursor-based pagination (pageSize + pageToken / metadata.nextPageToken).
 async function listAdAccounts(client: LinkedInAdsClient, accessToken: string): Promise<AdPlatformAccount[]> {
   const out: AdPlatformAccount[] = [];
   const seen = new Set<string>();
-  let start = 0;
+  const seenTokens = new Set<string>();
+  let pageToken: string | null = null;
   for (let page = 0; page < MAX_ACCOUNTS / PAGE_SIZE && out.length < MAX_ACCOUNTS; page += 1) {
-    const query = start === 0 ? `/rest/adAccounts?q=search&count=${PAGE_SIZE}` : `/rest/adAccounts?q=search&count=${PAGE_SIZE}&start=${start}`;
+    const query = pageToken
+      ? `/rest/adAccounts?q=search&pageSize=${PAGE_SIZE}&pageToken=${encodeURIComponent(pageToken)}`
+      : `/rest/adAccounts?q=search&pageSize=${PAGE_SIZE}`;
     const body = await client.get(query, accessToken);
-    const elements = Array.isArray(body.elements) ? body.elements : [];
-    for (const el of elements) {
+    if (!Array.isArray(body.elements)) throw new AdPlatformError('transient', 'BAD_RESPONSE');
+    for (const el of body.elements) {
       if (!isRecord(el)) continue;
       const parsed = parseAdAccount(el);
       if (parsed && !seen.has(parsed.externalAccountId)) {
@@ -298,23 +325,25 @@ async function listAdAccounts(client: LinkedInAdsClient, accessToken: string): P
       }
       if (out.length >= MAX_ACCOUNTS) break;
     }
-    start += elements.length;
-    if (elements.length === 0 || !hasNextLink(body, elements.length)) break;
+    const next = nextPageTokenOf(body);
+    if (!next || seenTokens.has(next)) break;
+    seenTokens.add(next);
+    pageToken = next;
   }
   return out;
 }
 
 async function listCampaignNames(client: LinkedInAdsClient, accessToken: string, externalAccountId: string): Promise<Map<string, string>> {
   const names = new Map<string, string>();
-  let start = 0;
+  const seenTokens = new Set<string>();
+  let pageToken: string | null = null;
   for (let page = 0; page < MAX_CAMPAIGNS / PAGE_SIZE; page += 1) {
-    const query =
-      start === 0
-        ? `/rest/adAccounts/${externalAccountId}/adCampaigns?q=search&count=${PAGE_SIZE}`
-        : `/rest/adAccounts/${externalAccountId}/adCampaigns?q=search&count=${PAGE_SIZE}&start=${start}`;
+    const query = pageToken
+      ? `/rest/adAccounts/${externalAccountId}/adCampaigns?q=search&pageSize=${PAGE_SIZE}&pageToken=${encodeURIComponent(pageToken)}`
+      : `/rest/adAccounts/${externalAccountId}/adCampaigns?q=search&pageSize=${PAGE_SIZE}`;
     const body = await client.get(query, accessToken);
-    const elements = Array.isArray(body.elements) ? body.elements : [];
-    for (const el of elements) {
+    if (!Array.isArray(body.elements)) throw new AdPlatformError('transient', 'BAD_RESPONSE');
+    for (const el of body.elements) {
       if (!isRecord(el)) continue;
       const id = typeof el.id === 'number' && Number.isSafeInteger(el.id) && el.id > 0 ? String(el.id) : typeof el.id === 'string' ? el.id.trim() : '';
       if (!LINKEDIN_ACCOUNT_ID.test(id)) continue;
@@ -322,8 +351,10 @@ async function listCampaignNames(client: LinkedInAdsClient, accessToken: string,
         names.set(id, el.name.trim().slice(0, 300));
       }
     }
-    start += elements.length;
-    if (elements.length === 0 || !hasNextLink(body, elements.length)) break;
+    const next = nextPageTokenOf(body);
+    if (!next || seenTokens.has(next)) break;
+    seenTokens.add(next);
+    pageToken = next;
   }
   return names;
 }
@@ -342,22 +373,24 @@ function rowOf(
   externalAccountId: string,
   campaignNames: ReadonlyMap<string, string>,
   range: { from: string; to: string },
-): AdDailyRow | null {
+): AdDailyRow {
   const day = dayFromDateRange(el.dateRange);
-  if (day === null || day < range.from || day > range.to) return null;
+  if (day === null || day < range.from || day > range.to) throw new AdPlatformError('transient', 'BAD_RESPONSE');
   const spend = formatSpendDecimal(el.costInLocalCurrency);
   const impressions = countOf(el.impressions);
   const clicks = countOf(el.clicks);
   const leads = countOf(el.oneClickLeads);
   const conversions = countOf(el.externalWebsiteConversions);
-  if (spend === null || impressions === null || clicks === null || leads === null || conversions === null) return null;
+  if (spend === null || impressions === null || clicks === null || leads === null || conversions === null) {
+    throw new AdPlatformError('transient', 'BAD_RESPONSE');
+  }
 
   let externalObjectId = externalAccountId;
   let objectName = '';
   if (level === 'campaign') {
     const pivot = Array.isArray(el.pivotValues) ? el.pivotValues[0] : el.pivotValue;
     const match = typeof pivot === 'string' ? CAMPAIGN_URN.exec(pivot) : null;
-    if (!match?.[1]) return null;
+    if (!match?.[1]) throw new AdPlatformError('transient', 'BAD_RESPONSE');
     externalObjectId = match[1];
     objectName = campaignNames.get(externalObjectId) ?? '';
   }
@@ -393,18 +426,70 @@ export class LinkedInAdsPlatform implements AdPlatform {
     this.now = options.now ?? (() => new Date());
   }
 
-  private async resolveAccessToken(secret: string): Promise<string> {
+  // Reuses a stored access token while it has > 5 minutes before expiry; refreshes via refreshToken when missing,
+  // expired, or when no expiry timestamp was stored. If a reused token is rejected with 401 and refreshToken exists,
+  // refreshes once and retries the operation.
+  private async withAccessToken<T>(secret: string, run: (accessToken: string) => Promise<T>): Promise<T> {
     const parsed = parseSecret(secret);
-    if (parsed.refreshToken) return this.client.refreshAccessToken(parsed.refreshToken);
-    return parsed.accessToken;
+    const expiresMs = parsed.accessTokenExpiresAt ? Date.parse(parsed.accessTokenExpiresAt) : Number.NaN;
+    const tokenStillFresh = Boolean(parsed.accessToken) && (!parsed.refreshToken || (Number.isFinite(expiresMs) && expiresMs - this.now().getTime() > REFRESH_MARGIN_MS));
+
+    if (tokenStillFresh) {
+      try {
+        return await run(parsed.accessToken);
+      } catch (error) {
+        if (parsed.refreshToken && error instanceof LinkedInAdsHttpError && error.status === 401) {
+          const fresh = await this.client.refreshAccessToken(parsed.refreshToken);
+          return run(fresh);
+        }
+        throw error;
+      }
+    }
+
+    if (parsed.refreshToken) {
+      const fresh = await this.client.refreshAccessToken(parsed.refreshToken);
+      return run(fresh);
+    }
+    return run(parsed.accessToken);
+  }
+
+  // Fetches one analytics pivot over a date chunk; if LinkedIn hits its 15,000-row response cap on a multi-day chunk,
+  // bisects the range so no rows are silently truncated.
+  private async fetchAnalyticsChunk(
+    accessToken: string,
+    accountUrn: string,
+    pivot: 'ACCOUNT' | 'CAMPAIGN',
+    chunk: { from: string; to: string },
+  ): Promise<Record<string, unknown>[]> {
+    const dr = dateRangeParam(chunk.from, chunk.to);
+    const body = await this.client.get(
+      `/rest/adAnalytics?q=analytics&pivot=${pivot}&timeGranularity=DAILY&dateRange=${dr}&accounts=List(${accountUrn})&fields=${ANALYTICS_FIELDS}`,
+      accessToken,
+    );
+    if (!Array.isArray(body.elements)) throw new AdPlatformError('transient', 'BAD_RESPONSE');
+    if (body.elements.length >= MAX_ANALYTICS_ELEMENTS) {
+      if (chunk.from >= chunk.to) throw new AdPlatformError('transient', 'ANALYTICS_TRUNCATED');
+      const totalDays = Math.round((dayToMs(chunk.to) - dayToMs(chunk.from)) / DAY_MS) + 1;
+      const midMs = dayToMs(chunk.from) + (Math.floor(totalDays / 2) - 1) * DAY_MS;
+      const left = await this.fetchAnalyticsChunk(accessToken, accountUrn, pivot, { from: chunk.from, to: msToDay(midMs) });
+      const right = await this.fetchAnalyticsChunk(accessToken, accountUrn, pivot, { from: msToDay(midMs + DAY_MS), to: chunk.to });
+      return [...left, ...right];
+    }
+    const elements: Record<string, unknown>[] = [];
+    for (const el of body.elements) {
+      if (!isRecord(el)) throw new AdPlatformError('transient', 'BAD_RESPONSE');
+      elements.push(el);
+    }
+    return elements;
   }
 
   async account(secret: string, externalAccountId: string): Promise<AdPlatformAccount | null> {
     if (!LINKEDIN_ACCOUNT_ID.test(externalAccountId)) throw new AdPlatformError('bad_request', 'BAD_ACCOUNT');
     try {
-      const accessToken = await this.resolveAccessToken(secret);
-      const raw = await this.client.get(`/rest/adAccounts/${externalAccountId}`, accessToken);
-      return parseAdAccount(raw, externalAccountId);
+      return await this.withAccessToken(secret, async (accessToken) => {
+        const raw = await this.client.get(`/rest/adAccounts/${externalAccountId}`, accessToken);
+        return parseAdAccount(raw, externalAccountId);
+      });
     } catch (error) {
       throw linkedinAdsError(error, this.now);
     }
@@ -416,8 +501,7 @@ export class LinkedInAdsPlatform implements AdPlatform {
       return single ? [single] : [];
     }
     try {
-      const accessToken = await this.resolveAccessToken(secret);
-      return await listAdAccounts(this.client, accessToken);
+      return await this.withAccessToken(secret, (accessToken) => listAdAccounts(this.client, accessToken));
     } catch (error) {
       throw linkedinAdsError(error, this.now);
     }
@@ -431,56 +515,38 @@ export class LinkedInAdsPlatform implements AdPlatform {
     if (totalDays > MAX_TOTAL_DAYS) throw new AdPlatformError('bad_request', 'BAD_RANGE');
 
     try {
-      const accessToken = await this.resolveAccessToken(secret);
-      const chunks = chunkDateRange(range.from, range.to, MAX_CHUNK_DAYS);
-      const accountUrn = `urn%3Ali%3AsponsoredAccount%3A${externalAccountId}`;
-      const accountElements: Record<string, unknown>[] = [];
-      const campaignElements: Record<string, unknown>[] = [];
+      return await this.withAccessToken(secret, async (accessToken) => {
+        const chunks = chunkDateRange(range.from, range.to, MAX_CHUNK_DAYS);
+        const accountUrn = `urn%3Ali%3AsponsoredAccount%3A${externalAccountId}`;
+        const accountElements: Record<string, unknown>[] = [];
+        const campaignElements: Record<string, unknown>[] = [];
 
-      for (const chunk of chunks) {
-        const dr = dateRangeParam(chunk.from, chunk.to);
-        const accountBody = await this.client.get(
-          `/rest/adAnalytics?q=analytics&pivot=ACCOUNT&timeGranularity=DAILY&dateRange=${dr}&accounts=List(${accountUrn})&fields=${ANALYTICS_FIELDS}`,
-          accessToken,
-        );
-        if (Array.isArray(accountBody.elements)) {
-          for (const el of accountBody.elements) {
-            if (isRecord(el)) accountElements.push(el);
+        for (const chunk of chunks) {
+          accountElements.push(...(await this.fetchAnalyticsChunk(accessToken, accountUrn, 'ACCOUNT', chunk)));
+          campaignElements.push(...(await this.fetchAnalyticsChunk(accessToken, accountUrn, 'CAMPAIGN', chunk)));
+        }
+
+        const campaignNames = campaignElements.length > 0 ? await listCampaignNames(this.client, accessToken, externalAccountId) : new Map<string, string>();
+        const rows: AdDailyRow[] = [];
+        const seen = new Set<string>();
+        for (const el of accountElements) {
+          const row = rowOf(el, 'account', externalAccountId, campaignNames, range);
+          const key = `account\u0000${row.externalObjectId}\u0000${row.day}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            rows.push(row);
           }
         }
-        const campaignBody = await this.client.get(
-          `/rest/adAnalytics?q=analytics&pivot=CAMPAIGN&timeGranularity=DAILY&dateRange=${dr}&accounts=List(${accountUrn})&fields=${ANALYTICS_FIELDS}`,
-          accessToken,
-        );
-        if (Array.isArray(campaignBody.elements)) {
-          for (const el of campaignBody.elements) {
-            if (isRecord(el)) campaignElements.push(el);
+        for (const el of campaignElements) {
+          const row = rowOf(el, 'campaign', externalAccountId, campaignNames, range);
+          const key = `campaign\u0000${row.externalObjectId}\u0000${row.day}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            rows.push(row);
           }
         }
-      }
-
-      const campaignNames = campaignElements.length > 0 ? await listCampaignNames(this.client, accessToken, externalAccountId) : new Map<string, string>();
-      const rows: AdDailyRow[] = [];
-      const seen = new Set<string>();
-      for (const el of accountElements) {
-        const row = rowOf(el, 'account', externalAccountId, campaignNames, range);
-        if (!row) continue;
-        const key = `account\u0000${row.externalObjectId}\u0000${row.day}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          rows.push(row);
-        }
-      }
-      for (const el of campaignElements) {
-        const row = rowOf(el, 'campaign', externalAccountId, campaignNames, range);
-        if (!row) continue;
-        const key = `campaign\u0000${row.externalObjectId}\u0000${row.day}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          rows.push(row);
-        }
-      }
-      return rows;
+        return rows;
+      });
     } catch (error) {
       throw linkedinAdsError(error, this.now);
     }
@@ -533,23 +599,32 @@ export class LinkedInAdsConnector implements OAuthConnector {
     if (typeof answer.access_token !== 'string' || !answer.access_token) {
       throw new ConnectorError('provider', 'LinkedIn answered without an access token');
     }
-    const granted = typeof answer.scope === 'string' ? answer.scope.split(/[ ,]+/).filter(Boolean) : [...LINKEDIN_ADS_SCOPES];
+    // Fail closed when LinkedIn omits granted scopes, and refuse campaign-write scope rw_ads on a read-only connector.
+    const granted = typeof answer.scope === 'string' ? answer.scope.split(/[ ,]+/).filter(Boolean) : [];
     if (!LINKEDIN_ADS_SCOPES.every((s) => granted.includes(s))) {
       throw new ConnectorError('denied', 'LinkedIn did not grant the LinkedIn Ads permissions', 'MISSING_PERMISSION');
+    }
+    if (LINKEDIN_ADS_FORBIDDEN_SCOPES.some((s) => granted.includes(s))) {
+      throw new ConnectorError('denied', 'LinkedIn returned write permissions for a read-only connection', 'WRITE_PERMISSION_GRANTED');
     }
     const refreshToken = typeof answer.refresh_token === 'string' && answer.refresh_token ? answer.refresh_token : undefined;
     const accounts = await listAdAccounts(this.client, answer.access_token).catch((error: unknown) => {
       throw connectorError(error);
     });
-    const secret = JSON.stringify({ accessToken: answer.access_token, ...(refreshToken ? { refreshToken } : {}) } satisfies LinkedInAdsSecret);
+    const nowMs = this.now().getTime();
+    const accessSeconds = Number(answer.expires_in);
+    const accessLifetime = Number.isFinite(accessSeconds) && accessSeconds > 0 && accessSeconds <= 366 * 86_400 ? accessSeconds : DEFAULT_LIFETIME_SECONDS;
+    const accessTokenExpiresAt = new Date(nowMs + accessLifetime * 1000).toISOString();
+    const secret = JSON.stringify({
+      accessToken: answer.access_token,
+      ...(refreshToken ? { refreshToken, accessTokenExpiresAt } : {}),
+    } satisfies LinkedInAdsSecret);
     let expiresAt: Date | null;
     if (refreshToken) {
       const refreshSeconds = Number(answer.refresh_token_expires_in);
-      expiresAt = Number.isFinite(refreshSeconds) && refreshSeconds > 0 && refreshSeconds <= 366 * 86_400 ? new Date(this.now().getTime() + refreshSeconds * 1000) : null;
+      expiresAt = Number.isFinite(refreshSeconds) && refreshSeconds > 0 && refreshSeconds <= 366 * 86_400 ? new Date(nowMs + refreshSeconds * 1000) : null;
     } else {
-      const seconds = Number(answer.expires_in);
-      const lifetime = Number.isFinite(seconds) && seconds > 0 && seconds <= 366 * 86_400 ? seconds : DEFAULT_LIFETIME_SECONDS;
-      expiresAt = new Date(this.now().getTime() + lifetime * 1000);
+      expiresAt = new Date(nowMs + accessLifetime * 1000);
     }
     return accounts.map((a) => ({
       provider: LINKEDIN_ADS_PROVIDER,
