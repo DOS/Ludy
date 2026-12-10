@@ -31,17 +31,29 @@ import {
   XLSX_CONTENT_TYPE,
   zId,
   zLocalDate,
+  zPortalThreeWayInput,
   zVatPeriod,
   type PortalListDirection,
   type PortalListView,
   type PortalReconciliation,
+  type PortalThreeWayReconciliation,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, readVerified, type BlobStore, type QueryContext, type Runtime } from '@ludy/kernel-runtime';
 import { isCalendarDate, money, normalizeNumber, parseTaxCode, toMoney, type TaxCodeInfo } from '@ludy/l10n-vn';
+import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { portalStatus } from './domain/portal-status.ts';
 import { PORTAL_SYNC_CONTENT_TYPE, readSyncedList } from './domain/portal-api.ts';
-import { portalLookupWindows, reconcilePortalList, type LudyInvoice, type PortalRow, type Reconciliation } from './domain/portal-reconcile.ts';
+import {
+  portalLookupWindows,
+  reconcilePortalList,
+  reconcilePortalThreeWay,
+  shiftCalendarDate,
+  type LudyInvoice,
+  type PortalRow,
+  type Reconciliation,
+  type ThreeWayBankLine,
+} from './domain/portal-reconcile.ts';
 import { vatPeriod, type VatPeriod } from './domain/vat-return.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import {
@@ -55,7 +67,7 @@ import {
   type ParsedOwnTaxCodes,
   type SellerReading,
 } from './own-tax-code.ts';
-import { latestRevision } from './source-entry.ts';
+import { latestRevision, reversedSource } from './source-entry.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -69,6 +81,9 @@ export const PORTAL_PERIOD_ROW_LIMIT = 50_000;
 // Reconciliation items returned per outcome. The summary counts every item; a section past the limit shows its first
 // items (in the order of reconcilePortalList) and says how many there are in all.
 export const PORTAL_RECONCILE_ITEMS_PER_OUTCOME = 500;
+// Settlement grace window (+/- days around VAT period) and max bank lines read for 3-way reconciliation (#7956).
+export const PORTAL_THREE_WAY_DEFAULT_GRACE_DAYS = 15;
+export const PORTAL_THREE_WAY_BANK_LIMIT = 20_000;
 const ROW_INSERT_BATCH = 500;
 const vnNumber = (n: number) => n.toLocaleString('vi-VN');
 // The lists of one VAT period of one legal entity (#1280) are serialized; portal-sync.ts takes the same lock.
@@ -609,6 +624,91 @@ export function firstPerOutcome<T extends { outcome: string }>(items: readonly T
   });
 }
 
+async function loadPortalRows(ctx: QueryContext, done: readonly string[]): Promise<PortalRow[]> {
+  if (done.length === 0) return [];
+  const rawRows = await ctx.trx
+    .selectFrom('ludy_finance.portal_invoice_row')
+    .select(['list_id', 'row_no', 'seller_tax_code', 'seller_name', 'buyer_tax_code', 'buyer_name', 'template', 'series', 'number', 'issue_date', 'currency', 'subtotal', 'vat_amount', 'total', 'status', 'status_label'])
+    .where('org_id', '=', ctx.orgId)
+    .where('list_id', 'in', done)
+    .orderBy('list_id')
+    .orderBy('row_no')
+    .execute();
+  return rawRows.map((r) => ({
+    listId: r.list_id,
+    rowNo: r.row_no,
+    sellerTaxCode: r.seller_tax_code,
+    sellerName: r.seller_name,
+    buyerTaxCode: r.buyer_tax_code,
+    buyerName: r.buyer_name,
+    template: r.template,
+    series: r.series,
+    number: r.number,
+    issueDate: r.issue_date,
+    currency: r.currency,
+    subtotal: r.subtotal,
+    vatAmount: r.vat_amount,
+    total: r.total,
+    status: r.status,
+    statusLabel: r.status_label,
+  }));
+}
+
+async function loadBankLinesForReconcile(
+  ctx: QueryContext,
+  period: { from: string; to: string },
+  legalEntityId: string,
+  graceDays: number,
+): Promise<ThreeWayBankLine[]> {
+  const windowFrom = shiftCalendarDate(period.from, -graceDays);
+  const windowTo = shiftCalendarDate(period.to, graceDays);
+  const rows = await ctx.trx
+    .selectFrom('ludy_finance.bank_line as l')
+    .leftJoin('ludy_finance.cash_voucher as v', (join) =>
+      join
+        .onRef('v.org_id', '=', 'l.org_id')
+        .onRef('v.bank_line_id', '=', 'l.id')
+        .on(sql<boolean>`NOT ${reversedSource('v', VOUCHER_SOURCE)}`),
+    )
+    .leftJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 'v.org_id').onRef('p.id', '=', 'v.party_id'))
+    .select([
+      'l.id',
+      'l.bank_account',
+      'l.value_date',
+      'l.description',
+      'l.amount',
+      'l.bank_ref',
+      sql<string | null>`v.id`.as('linked_voucher_id'),
+      sql<string | null>`p.tax_code`.as('linked_party_tax_code'),
+    ])
+    .where('l.org_id', '=', ctx.orgId)
+    .where('l.legal_entity_id', '=', legalEntityId)
+    .where('l.value_date', '>=', windowFrom)
+    .where('l.value_date', '<=', windowTo)
+    .orderBy('l.value_date')
+    .orderBy('l.id')
+    .limit(PORTAL_THREE_WAY_BANK_LIMIT + 1)
+    .execute();
+  if (rows.length > PORTAL_THREE_WAY_BANK_LIMIT) {
+    throw new DomainError('PERIOD_TOO_LARGE', 422, `Kỳ này có hơn ${PORTAL_THREE_WAY_BANK_LIMIT} dòng sao kê ngân hàng; hệ thống chưa đối chiếu 3 chiều được khối lượng này`);
+  }
+  const byId = new Map<string, ThreeWayBankLine>();
+  for (const r of rows) {
+    if (byId.has(r.id)) continue;
+    byId.set(r.id, {
+      id: r.id,
+      bankAccount: r.bank_account,
+      valueDate: r.value_date,
+      description: r.description,
+      amount: r.amount,
+      reference: r.bank_ref,
+      linkedVoucherId: r.linked_voucher_id,
+      linkedPartyTaxCode: r.linked_party_tax_code ? (parseTaxCode(r.linked_party_tax_code)?.normalized ?? null) : null,
+    });
+  }
+  return [...byId.values()];
+}
+
 // The full reconciliation of one VAT period: the period, its lists and every item (uncut). The reconcile query cuts
 // the items per outcome; the missing-invoice request (#669) reads the 'missing' ones. Of one legal entity (#1280).
 // direction 'sale' (#2141) reconciles the period's sales lists with the recorded sales instead; the default is the purchase
@@ -622,36 +722,7 @@ export async function reconcilePeriod(
   const period = vatPeriod(periodKey);
   const lists = await periodLists(ctx, periodKey, legalEntityId, direction);
   const done = lists.filter((l) => l.status === 'done').map((l) => l.id);
-  const rows: PortalRow[] =
-    done.length === 0
-      ? []
-      : (
-          await ctx.trx
-            .selectFrom('ludy_finance.portal_invoice_row')
-            .select(['list_id', 'row_no', 'seller_tax_code', 'seller_name', 'buyer_tax_code', 'buyer_name', 'template', 'series', 'number', 'issue_date', 'currency', 'subtotal', 'vat_amount', 'total', 'status', 'status_label'])
-            .where('org_id', '=', ctx.orgId)
-            .where('list_id', 'in', done)
-            .orderBy('list_id')
-            .orderBy('row_no')
-            .execute()
-        ).map((r) => ({
-          listId: r.list_id,
-          rowNo: r.row_no,
-          sellerTaxCode: r.seller_tax_code,
-          sellerName: r.seller_name,
-          buyerTaxCode: r.buyer_tax_code,
-          buyerName: r.buyer_name,
-          template: r.template,
-          series: r.series,
-          number: r.number,
-          issueDate: r.issue_date,
-          currency: r.currency,
-          subtotal: r.subtotal,
-          vatAmount: r.vat_amount,
-          total: r.total,
-          status: r.status,
-          statusLabel: r.status_label,
-        }));
+  const rows = await loadPortalRows(ctx, done);
   // Without a list there is nothing to compare: Ludy's invoices are not all reported as "not on the portal".
   const reconciliation = done.length === 0 ? reconcilePortalList([], [], period) : reconcilePortalList(rows, await ludyInvoices(ctx, rows, period, legalEntityId, direction), period);
   return { period, lists, reconciliation };
@@ -666,6 +737,40 @@ export const portalListReconcile = defineQuery({
     const { period, lists, reconciliation } = await reconcilePeriod(ctx, input.period, await resolveLegalEntity(ctx, input.legalEntityId), direction);
     const items = firstPerOutcome(reconciliation.items, PORTAL_RECONCILE_ITEMS_PER_OUTCOME);
     return { direction, period, lists, summary: reconciliation.summary, items, truncated: items.length < reconciliation.items.length };
+  },
+});
+
+export const portalReconcileThreeWay = defineQuery({
+  name: 'finance.portal_reconcile.three_way',
+  input: zPortalThreeWayInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<PortalThreeWayReconciliation> => {
+    const direction: PortalListDirection = input.direction ?? 'purchase';
+    const graceDays = input.graceDays ?? PORTAL_THREE_WAY_DEFAULT_GRACE_DAYS;
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const period = vatPeriod(input.period);
+    const lists = await periodLists(ctx, input.period, legalEntityId, direction);
+    const done = lists.filter((l) => l.status === 'done').map((l) => l.id);
+    if (done.length === 0) {
+      const empty = reconcilePortalThreeWay([], [], [], period, { direction, graceDays });
+      return { direction, period, graceDays, lists, summary: empty.summary, items: empty.items, truncated: false };
+    }
+    const rows = await loadPortalRows(ctx, done);
+    const [invoices, bankLines] = await Promise.all([
+      ludyInvoices(ctx, rows, period, legalEntityId, direction),
+      loadBankLinesForReconcile(ctx, period, legalEntityId, graceDays),
+    ]);
+    const reconciliation = reconcilePortalThreeWay(rows, invoices, bankLines, period, { direction, graceDays });
+    const items = firstPerOutcome(reconciliation.items, PORTAL_RECONCILE_ITEMS_PER_OUTCOME);
+    return {
+      direction,
+      period,
+      graceDays,
+      lists,
+      summary: reconciliation.summary,
+      items,
+      truncated: items.length < reconciliation.items.length,
+    };
   },
 });
 
