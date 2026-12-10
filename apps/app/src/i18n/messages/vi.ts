@@ -29600,6 +29600,11 @@ export const vi = {
         sales: 'Xem khách nào đã có hóa đơn bán hàng, để đối chiếu với deal đã thắng',
         supplier_payments_waiting: 'Xem nhà cung cấp nào đang có khoản chi chờ duyệt hoặc chờ chi, để cảnh báo khi họ đổi tài khoản',
       },
+      ly_ops: {
+        kill_switch: {
+          check: 'Kiểm tra trạng thái tạm dừng của đồng nghiệp Tài chính Ly',
+        },
+      },
       supplier_payment: {
         bank_file: {
           export: 'Ghi nhận một file chuyển khoản chi nhà cung cấp đã được tải về',

@@ -29596,6 +29596,11 @@ export const en = {
         sales: 'Read which customers have a sales invoice, to check them against won deals',
         supplier_payments_waiting: 'Read which suppliers have a payment waiting for approval or to be paid, to warn when they change their account',
       },
+      ly_ops: {
+        kill_switch: {
+          check: 'Check kill-switch status for Finance coworker Ly',
+        },
+      },
       supplier_payment: {
         bank_file: {
           export: 'Record that a supplier payment bank file was downloaded',
