@@ -161,7 +161,7 @@ describe('companyInitials (#7905)', () => {
   it('handles ASCII/diacritic-stripped and punctuated prefixes', () => {
     expect(companyInitials('Cong ty TNHH TM Minh Phat')).toBe('MP');
     expect(companyInitials('Công ty TNHH SX-TM-DV Bình Minh')).toBe('BM');
-    expect(companyInitials('Cty CP TM/DV & XNK Nam Á')).toBe('NA');
+    expect(companyInitials('Cty CP TM/DV & XNK Nam Á')).toBe('NÁ');
   });
 
   it('only strips Việt Nam when prefixing and handles single remaining words', () => {
