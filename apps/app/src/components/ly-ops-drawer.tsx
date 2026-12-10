@@ -396,6 +396,7 @@ export function LyOpsDrawer({
     try {
       for await (const event of streamLyOpsTurn({
         orgId,
+        orgSlug: slug,
         message: trimmed,
         legalEntityId: entity.legalEntityId,
         language,
@@ -597,7 +598,7 @@ export function LyOpsDrawer({
               <Alert variant="destructive">
                 <AlertDescription className="text-xs">
                   {turn.errorCode === 'AI_BUDGET_EXHAUSTED'
-                    ? t('fallback.AI_BUDGET_EXHAUSTED', { name: financeName })
+                    ? t('fallback.AI_BUDGET_EXHAUSTED')
                     : turn.errorCode === 'RATE_LIMITED'
                       ? t('errorRateLimited')
                       : t('errorGeneric')}
@@ -607,7 +608,7 @@ export function LyOpsDrawer({
 
             {turn.status === 'done' && turn.maskedCount > 0 && (
               <p className="text-xs text-subtle-foreground" data-testid="ly-masked-count">
-                {t('maskedCountNote', { count: turn.maskedCount })}
+                {t('maskedCountNote', { count: String(turn.maskedCount) })}
               </p>
             )}
           </div>
@@ -637,7 +638,7 @@ export function LyOpsDrawer({
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs text-subtle-foreground">
             {aiMeter?.percent !== null && aiMeter?.percent !== undefined
-              ? t('budgetHint', { percent: Math.round(aiMeter.percent) })
+              ? t('budgetHint', { percent: String(Math.round(aiMeter.percent)) })
               : t('submitHint')}
           </span>
           <div className="flex items-center gap-1.5">
@@ -685,7 +686,13 @@ export function LyOpsDrawer({
   if (!isDesktop) {
     return (
       <Sheet open={open} onOpenChange={(next) => (next ? onOpenChange(true) : closeDrawer())}>
-        <SheetContent side="right" className="flex w-full max-w-full flex-col p-0 sm:max-w-md" data-testid="ly-ops-sheet">
+        <SheetContent
+          side="right"
+          closeLabel={t('closeDrawer')}
+          showCloseButton={false}
+          className="flex w-full max-w-full flex-col p-0 sm:max-w-md"
+          data-testid="ly-ops-sheet"
+        >
           <SheetHeader className="sr-only">
             <SheetTitle>{t('drawerTitle', { name: financeName })}</SheetTitle>
             <SheetDescription>{t('privacyInfoPopover')}</SheetDescription>

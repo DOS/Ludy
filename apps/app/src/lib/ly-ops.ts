@@ -296,6 +296,7 @@ export function parseLyOpsSseBuffer(buffer: string): {
 
 export async function* streamLyOpsTurn(params: {
   readonly orgId: string;
+  readonly orgSlug?: string | undefined;
   readonly message: string;
   readonly legalEntityId?: string | undefined;
   readonly language: LyOpsLanguage;
@@ -303,11 +304,10 @@ export async function* streamLyOpsTurn(params: {
 }): AsyncGenerator<LyOpsSseEvent, void, void> {
   const token = await accessToken();
   const headers: Record<string, string> = {
-    ...requestHeaders(),
+    ...requestHeaders(token, params.orgSlug ?? null),
     'content-type': 'application/json',
     accept: 'text/event-stream',
   };
-  if (token) headers['authorization'] = `Bearer ${token}`;
 
   const response = await fetch(apiUrl(`/api/orgs/${encodeURIComponent(params.orgId)}/finance/ly-ops/stream`), {
     method: 'POST',

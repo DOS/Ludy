@@ -54,7 +54,7 @@ export function LyToolTraceChips({ traces }: { readonly traces: readonly LyOpsTr
         const metaParts: string[] = [];
         if (trace.periodLabel) metaParts.push(trace.periodLabel);
         if (trace.status !== 'running' && trace.rowCount !== undefined) {
-          metaParts.push(t('traceRows', { count: trace.rowCount }));
+          metaParts.push(t('traceRows', { count: String(trace.rowCount) }));
         }
         if (trace.status !== 'running' && trace.durationMs !== undefined) {
           metaParts.push(`${trace.durationMs}ms`);
