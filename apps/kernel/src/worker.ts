@@ -13,7 +13,7 @@ import type { OrderShipmentWorkerPayload } from '@ludy/mod-crm';
 import { postMessage, type WebhookTarget } from './alert.ts';
 import { REFRESH_SWEEP_MS, refreshChannels } from './channel-refresh.ts';
 import { RESEAL_SWEEP_MS, resealCredentials, unopenableKeysLog } from './credential-reseal.ts';
-import { runHrChatSweep } from './hr-chat-sweep.ts';
+import { runHrChatRemindersSweep, runHrChatSweep } from './hr-chat-sweep.ts';
 import { resealSubjectKeys, unopenableSubjectKeysLog } from './subject-key-reseal.ts';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, isMisaChannelProvider, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, type MarketplaceStockWriter, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepPeriodClosing } from '@ludy/mod-finance';
@@ -3937,6 +3937,33 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     hrChatTimer.unref();
   }
 
+  const HR_CHAT_REMINDERS_SWEEP_MS = 15 * 60_000;
+  let hrChatRemindersSweeping = false;
+  let hrChatRemindersCursorOrgId: string | null = null;
+  const hrChatRemindersSweep = async () => {
+    if (hrChatRemindersSweeping || stopped || !hrChatBroker) return;
+    hrChatRemindersSweeping = true;
+    try {
+      const totals = await runHrChatRemindersSweep({
+        runtime: deps.runtime,
+        workerDb: deps.workerDb,
+        cursorOrgId: hrChatRemindersCursorOrgId,
+      });
+      hrChatRemindersCursorOrgId = totals.nextCursorOrgId;
+    } catch (error) {
+      console.error('[hr-chat-reminders] sweep', error instanceof Error ? error.name : typeof error);
+    } finally {
+      hrChatRemindersSweeping = false;
+    }
+  };
+  const hrChatRemindersTimer =
+    deps.runtime.installed('hr') && hrChatBroker
+      ? setInterval(() => void hrChatRemindersSweep(), HR_CHAT_REMINDERS_SWEEP_MS)
+      : null;
+  if (hrChatRemindersTimer) {
+    hrChatRemindersTimer.unref();
+  }
+
   // Meetings (#2579): the shred references of meetings a person deleted are written to the archive store, and the ciphertext objects and file rows of every
   // deleted or expired meeting are removed, every minute; after a restore, the references delete again what the restore brought back (ADR-0017 section 8).
   // Each pass catches its own errors: a store that is down is tried again on the next one.
@@ -5713,6 +5740,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (calendarTimer) clearInterval(calendarTimer);
     if (resealTimer) clearInterval(resealTimer);
     if (hrChatTimer) clearInterval(hrChatTimer);
+    if (hrChatRemindersTimer) clearInterval(hrChatRemindersTimer);
     if (meetingsTimer) clearInterval(meetingsTimer);
     if (metricsTimer) clearInterval(metricsTimer);
     if (sizeTimer) clearInterval(sizeTimer);
