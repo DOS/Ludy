@@ -14,6 +14,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -907,6 +908,7 @@ export function PaymentRemindersPage() {
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
+        info={t('subtitleInfo')}
         actions={
           canSend && customers.length > 0 ? (
             <Button disabled={ids.length === 0} onClick={() => open(ids)} data-testid="reminder-compose-selected">
@@ -939,7 +941,12 @@ export function PaymentRemindersPage() {
             ))}
           </DataTable>
           {list.data?.more && <p className="mt-3 text-xs text-subtle-foreground">{t('more')}</p>}
-          <p className="mt-3 text-xs text-subtle-foreground">{t('termsNote', { days: String(list.data?.termsDays ?? 30) })}</p>
+          <div className="mt-3 flex items-center gap-1.5 text-xs text-subtle-foreground">
+            <p>{t('termsNote', { days: String(list.data?.termsDays ?? 30) })}</p>
+            <InfoPopover label={t('title')} side="top" align="start">
+              {t('termsNoteInfo', { days: String(list.data?.termsDays ?? 30) })}
+            </InfoPopover>
+          </div>
         </>
       )}
       {list.data && <PausedCustomers paused={list.data.paused} currency={currency} canEdit={canSend} />}

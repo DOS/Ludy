@@ -12,6 +12,7 @@ import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -483,9 +484,14 @@ export function CitEstimateCard({ slug, legalEntityId, ready }: { slug: string; 
     <section aria-labelledby="overview-cit" className="mt-8" data-testid="cit-estimate">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 id="overview-cit" className="text-sm font-semibold">
-            {t('title')}
-          </h2>
+          <div className="flex items-center gap-1.5">
+            <h2 id="overview-cit" className="text-sm font-semibold">
+              {t('title')}
+            </h2>
+            <InfoPopover label={t('title')} side="bottom" align="start">
+              {t('subtitleInfo')}
+            </InfoPopover>
+          </div>
           <p className="mt-1 text-xs text-subtle-foreground">{t('subtitle')}</p>
         </div>
         <label className="flex items-center gap-2 text-xs text-subtle-foreground">

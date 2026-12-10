@@ -101,7 +101,7 @@ function OpeningBalanceForm() {
   if (!allowed) {
     return (
       <>
-        <PageHeader title={t('title')} subtitle={t('subtitle')} />
+        <PageHeader title={t('title')} subtitle={t('subtitle')} info={t('subtitleInfo')} />
         <ErrorText>{t('notAllowed')}</ErrorText>
       </>
     );
@@ -117,7 +117,7 @@ function OpeningBalanceForm() {
 
   return (
     <>
-      <PageHeader title={t('title')} subtitle={t('subtitle')} />
+      <PageHeader title={t('title')} subtitle={t('subtitle')} info={t('subtitleInfo')} />
       <div className="space-y-4">
         <OpeningInvoiceCarryOverBanner />
         <Card className="block p-4">

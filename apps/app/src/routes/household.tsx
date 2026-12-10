@@ -25,6 +25,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Card } from '@ludy/ui/components/card';
 import { CollapsibleAlertBar } from '@ludy/ui/components/collapsible-alert-bar';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -995,7 +996,12 @@ function QttReturn({ entityId, canEdit }: { entityId: string; canEdit: boolean }
   const reduction = data?.reduction ?? null;
   return (
     <Card padding="md" className="mb-6 block" data-testid="household-qtt">
-      <h2 className="text-sm font-semibold text-foreground">{t('qttTitle')}</h2>
+      <div className="flex items-center gap-1.5">
+        <h2 className="text-sm font-semibold text-foreground">{t('qttTitle')}</h2>
+        <InfoPopover label={t('qttTitle')} side="bottom" align="start">
+          {t('qttHintInfo')}
+        </InfoPopover>
+      </div>
       <p className="mb-3 text-sm text-muted-foreground">{t('qttHint')}</p>
       <div className="mb-3 flex flex-wrap items-end gap-3">
         <div className="space-y-1">
@@ -1877,7 +1883,12 @@ function ProfileForm({ entityId, onDone }: { entityId: string; onDone: () => voi
         {t('einvoice')}
       </label>
       <div className="space-y-1">
-        <Label htmlFor="hh-vatcut">{t('vatCutQuestion')}</Label>
+        <div className="flex items-center gap-1.5">
+          <Label htmlFor="hh-vatcut">{t('vatCutQuestion')}</Label>
+          <InfoPopover label={t('vatCutQuestion')} side="top" align="start">
+            {t('vatCutHintInfo')}
+          </InfoPopover>
+        </div>
         <NativeSelect id="hh-vatcut" value={vatCut} onChange={(e) => setVatCut(e.target.value as '' | 'yes' | 'no')} data-testid="household-profile-vatcut">
           <NativeSelectOption value="">{t('vatCutAnswerNone')}</NativeSelectOption>
           <NativeSelectOption value="yes">{t('vatCutAnswerYes')}</NativeSelectOption>

@@ -125,7 +125,7 @@ export function MarketplaceBalancePage() {
   const rows = balance.data?.rows ?? [];
   return (
     <>
-      <PageHeader title={t('title')} subtitle={t('subtitle')} />
+      <PageHeader title={t('title')} subtitle={t('subtitle')} info={t('subtitleInfo')} />
       <CoworkerLine legalEntityId={entity.legalEntityId} ready={entity.ready} />
       <MarketplaceActions legalEntityId={entity.legalEntityId} ready={entity.ready} />
       {balance.isPending ? (

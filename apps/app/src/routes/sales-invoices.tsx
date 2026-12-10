@@ -13,6 +13,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Card, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -1099,7 +1100,12 @@ export function NoticeAction({ draft, openWith = false }: { draft: EInvoiceDraft
   }
   return (
     <Card className="mt-2 block p-3" data-testid="invoice-notice-panel">
-      <p className="text-sm font-medium">{t('notice.title', { number: draft.issuedNumber ?? '-' })}</p>
+      <div className="flex items-center gap-1.5">
+        <p className="text-sm font-medium">{t('notice.title', { number: draft.issuedNumber ?? '-' })}</p>
+        <InfoPopover label={t('notice.title', { number: draft.issuedNumber ?? '-' })} side="top" align="start">
+          {t('notice.introInfo')}
+        </InfoPopover>
+      </div>
       <p className="mt-1 text-xs text-subtle-foreground">{t('notice.intro')}</p>
       {list.error && <ErrorText>{errorMessage(list.error)}</ErrorText>}
       {list.data && (list.data.notices.length === 0 ? <p className="mt-2 text-xs text-subtle-foreground">{t('notice.none')}</p> : list.data.notices.map((n) => <NoticeCard key={n.id} notice={n} reference={list.data.reference} draftId={draft.id} />))}

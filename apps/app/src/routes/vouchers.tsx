@@ -956,6 +956,7 @@ export function VouchersPage() {
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
+        info={t('subtitleInfo')}
         actions={
           <div className="flex flex-wrap gap-2">
             {/* One menu for the four MISA exports, so "Lập chứng từ" is the one button beside it (#3601). */}
