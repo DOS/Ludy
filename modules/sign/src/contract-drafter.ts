@@ -95,6 +95,36 @@ export const STARTER_CONTRACT_TEMPLATES: Readonly<Record<SignStarterTemplateKind
     partyBRoleVi: 'BÊN B (Cộng tác viên độc lập / Freelancer)',
     requiresValue: true,
   },
+  goods_purchase: {
+    kind: 'goods_purchase',
+    labelVi: 'Hợp đồng mua bán hàng hóa',
+    labelEn: 'Goods Purchase Agreement',
+    headingVi: 'HỢP ĐỒNG MUA BÁN HÀNG HÓA',
+    headingEn: 'GOODS PURCHASE AGREEMENT',
+    partyARoleVi: 'BÊN A (Bên mua / Buyer)',
+    partyBRoleVi: 'BÊN B (Bên bán / Seller)',
+    requiresValue: true,
+  },
+  business_cooperation: {
+    kind: 'business_cooperation',
+    labelVi: 'Hợp đồng hợp tác kinh doanh / đại lý',
+    labelEn: 'Business Cooperation & Agency Agreement',
+    headingVi: 'HỢP ĐỒNG HỢP TÁC KINH DOANH / ĐẠI LÝ',
+    headingEn: 'BUSINESS COOPERATION & AGENCY AGREEMENT',
+    partyARoleVi: 'BÊN A (Bên giao đại lý / Đối tác A)',
+    partyBRoleVi: 'BÊN B (Bên đại lý / Đối tác B)',
+    requiresValue: true,
+  },
+  combined_acceptance_liquidation: {
+    kind: 'combined_acceptance_liquidation',
+    labelVi: 'Biên bản nghiệm thu & thanh lý gộp',
+    labelEn: 'Combined Acceptance & Liquidation Minutes',
+    headingVi: 'BIÊN BẢN NGHIỆM THU VÀ THANH LÝ HỢP ĐỒNG',
+    headingEn: 'COMBINED ACCEPTANCE & LIQUIDATION MINUTES',
+    partyARoleVi: 'BÊN A (Bên nghiệm thu / Client)',
+    partyBRoleVi: 'BÊN B (Bên bàn giao / Contractor)',
+    requiresValue: true,
+  },
 };
 
 export const STARTER_TEMPLATE_CATALOG: readonly SignStarterCatalogItem[] = [
@@ -176,6 +206,45 @@ export const STARTER_TEMPLATE_CATALOG: readonly SignStarterCatalogItem[] = [
     defaultFieldsCount: 6,
     featuredOrder: 6,
   },
+  {
+    kind: 'goods_purchase',
+    category: 'commercial',
+    labelVi: 'Hợp đồng mua bán hàng hóa',
+    labelEn: 'Goods Purchase Agreement',
+    descriptionVi: 'Hợp đồng mua bán hàng hóa chuẩn Luật Thương mại 2005: danh mục hàng, giao nhận, giá trị, thuế GTGT/hóa đơn điện tử và bảo hành.',
+    descriptionEn: 'Goods purchase contract under Vietnam Commercial Law 2005 covering goods list, delivery, price + VAT/e-invoice, warranty, and payment.',
+    estimatedMinutes: 3,
+    requiresValue: true,
+    defaultRolesCount: 2,
+    defaultFieldsCount: 6,
+    featuredOrder: 7,
+  },
+  {
+    kind: 'business_cooperation',
+    category: 'commercial',
+    labelVi: 'Hợp đồng hợp tác kinh doanh / đại lý',
+    labelEn: 'Business Cooperation & Agency Agreement',
+    descriptionVi: 'Hợp đồng hợp tác kinh doanh hoặc đại lý theo Bộ luật Dân sự 2015 và Luật Thương mại 2005: phạm vi, chia doanh thu/hoa hồng, đối soát và chấm dứt.',
+    descriptionEn: 'Business cooperation or agency contract under Civil Code 2015 & Commercial Law 2005 covering scope, revenue/commission split, settlement cycle, and termination.',
+    estimatedMinutes: 4,
+    requiresValue: true,
+    defaultRolesCount: 2,
+    defaultFieldsCount: 6,
+    featuredOrder: 8,
+  },
+  {
+    kind: 'combined_acceptance_liquidation',
+    category: 'handover',
+    labelVi: 'Biên bản nghiệm thu & thanh lý gộp',
+    labelEn: 'Combined Acceptance & Liquidation Minutes',
+    descriptionVi: 'Biên bản 1 trang gộp nghiệm thu bàn giao và thanh lý quyết toán: số hợp đồng gốc, ngày nghiệm thu, số tiền quyết toán và hóa đơn GTGT.',
+    descriptionEn: 'One-page combined handover and final settlement minutes with contract ref, acceptance date, final payable amount, and VAT invoice confirmation.',
+    estimatedMinutes: 2,
+    requiresValue: true,
+    defaultRolesCount: 2,
+    defaultFieldsCount: 6,
+    featuredOrder: 9,
+  },
 ];
 
 export interface StarterCrmContactContext {
@@ -203,6 +272,9 @@ const DEFAULT_STARTER_SCOPE_VI: Readonly<Record<SignStarterTemplateKind, string>
   acceptance_minutes: 'Nghiệm thu toàn bộ hạng mục công việc và sản phẩm bàn giao đạt chất lượng theo hợp đồng đã ký.',
   liquidation_minutes: 'Đối chiếu hoàn tất nghĩa vụ bàn giao, quyết toán công nợ và thanh lý hợp đồng giữa hai bên.',
   freelancer_contract: 'Thực hiện độc lập các đầu việc chuyên môn theo mô tả công việc và tiến độ bàn giao đã thỏa thuận.',
+  goods_purchase: 'Mua bán, cung ứng hàng hóa đúng chủng loại, số lượng, chất lượng và lịch giao nhận theo đơn đặt hàng giữa hai bên.',
+  business_cooperation: 'Hợp tác kinh doanh, phân phối sản phẩm hoặc làm đại lý thương mại, phân chia doanh thu/hoa hồng và đối soát định kỳ giữa hai bên.',
+  combined_acceptance_liquidation: 'Nghiệm thu hoàn tất hạng mục bàn giao theo hợp đồng gốc, chốt số tiền quyết toán kèm hóa đơn GTGT và thanh lý hợp đồng.',
 };
 
 export function addMonthsToIsoDate(isoDate: string, months: number): string | null {
@@ -244,9 +316,11 @@ export function buildDeterministicStarterVariables(
   const partyBAddress = input.crmContact?.address ? neutralizeContractInputText(input.crmContact.address) : null;
 
   const defaultExpiryMonths =
-    input.kind === 'office_house_lease'
+    input.kind === 'office_house_lease' || input.kind === 'business_cooperation'
       ? 12
-      : input.kind === 'acceptance_minutes' || input.kind === 'liquidation_minutes'
+      : input.kind === 'acceptance_minutes' ||
+          input.kind === 'liquidation_minutes' ||
+          input.kind === 'combined_acceptance_liquidation'
         ? null
         : 6;
   const expiryDate = defaultExpiryMonths ? addMonthsToIsoDate(todayIso, defaultExpiryMonths) : null;
@@ -445,6 +519,71 @@ export function buildStarterContractClauses(input: SignContractDraftVariables): 
         },
       );
       break;
+
+    case 'goods_purchase':
+      baseClauses.push(
+        {
+          heading: 'Điều 1. Hàng hóa, Chất lượng và Giao nhận (Goods, Quality & Delivery)',
+          body: `Bên B bán và Bên A mua hàng hóa theo danh mục, số lượng và quy cách sau: ${scope}. Việc giao nhận thực hiện theo Luật Thương mại 2005; Bên A kiểm tra số lượng, chất lượng và ký biên bản bàn giao, nghiệm thu trong vòng 05 ngày làm việc kể từ ngày nhận hàng.`,
+        },
+        {
+          heading: 'Điều 2. Giá trị hợp đồng, Thuế GTGT, Hóa đơn điện tử và Thanh toán (Price, VAT, e-Invoice & Payment)',
+          body: formattedValue
+            ? `Tổng giá trị hợp đồng là ${formattedValue} (đã bao gồm thuế GTGT theo thuế suất hiện hành; Bên B xuất hóa đơn điện tử GTGT hợp lệ cho Bên A). Bên A thanh toán chuyển khoản trong vòng 15 ngày kể từ ngày nghiệm thu giao nhận và nhận đủ hóa đơn điện tử hợp lệ.`
+            : 'Đơn giá, tổng giá trị hợp đồng và mức thuế suất GTGT (8% hoặc 10% theo quy định hiện hành) được xác định theo phụ lục đơn đặt hàng. Bên B xuất hóa đơn điện tử GTGT hợp lệ và Bên A thanh toán trong vòng 15 ngày kể từ ngày nghiệm thu và nhận đủ hóa đơn.',
+        },
+        {
+          heading: 'Điều 3. Bảo hành, Phạt vi phạm và Thời hạn (Warranty, Penalty Cap & Term)',
+          body: expiryDate
+            ? `Hợp đồng có hiệu lực từ ngày ${effectiveDate} đến ngày ${expiryDate}. Bên B bảo hành hàng hóa theo tiêu chuẩn nhà sản xuất và đổi mới nếu có lỗi kỹ thuật. Mức phạt vi phạm tối đa không vượt quá 8% giá trị phần nghĩa vụ bị vi phạm theo Điều 301 Luật Thương mại 2005.`
+            : `Hợp đồng có hiệu lực kể từ ngày ${effectiveDate}. Bên B bảo hành hàng hóa theo tiêu chuẩn nhà sản xuất và đổi mới nếu có lỗi kỹ thuật. Mức phạt vi phạm tối đa không vượt quá 8% giá trị phần nghĩa vụ bị vi phạm theo Điều 301 Luật Thương mại 2005.`,
+        },
+      );
+      break;
+
+    case 'business_cooperation':
+      baseClauses.push(
+        {
+          heading: 'Điều 1. Phạm vi hợp tác kinh doanh / đại lý (Cooperation & Agency Scope)',
+          body: `Hai bên thỏa thuận hợp tác kinh doanh / đại lý thương mại theo Bộ luật Dân sự 2015 và Luật Thương mại 2005 với nội dung: ${scope}. Mỗi bên tự chịu trách nhiệm pháp lý đối với hoạt động kinh doanh độc lập của mình.`,
+        },
+        {
+          heading: 'Điều 2. Phân chia doanh thu / hoa hồng và Kỳ đối soát (Revenue/Commission Split & Settlement)',
+          body: formattedValue
+            ? `Giá trị dự kiến / hạn mức hợp tác là ${formattedValue} (đã nêu rõ cơ sở tính thuế GTGT và nghĩa vụ xuất hóa đơn điện tử theo quy định). Hai bên đối soát doanh thu, hoa hồng định kỳ hằng tháng và hoàn tất thanh toán trong vòng 10 ngày làm việc sau khi ký biên bản đối soát và nhận hóa đơn điện tử hợp lệ.`
+            : 'Tỷ lệ phân chia doanh thu hoặc hoa hồng đại lý thực hiện theo phụ lục chính sách thương mại đính kèm. Hai bên đối soát định kỳ hằng tháng, xuất hóa đơn điện tử GTGT hợp lệ và thanh toán trong vòng 10 ngày làm việc sau khi xác nhận đối soát.',
+        },
+        {
+          heading: 'Điều 3. Thời hạn và Chấm dứt hợp đồng (Term & Termination)',
+          body: expiryDate
+            ? `Hợp đồng có hiệu lực từ ngày ${effectiveDate} đến ngày ${expiryDate}. Mỗi bên có quyền đơn phương chấm dứt hợp đồng trước hạn bằng thông báo văn bản trước ít nhất 30 ngày và hoàn tất đối soát công nợ phát sinh.`
+            : `Hợp đồng có hiệu lực kể từ ngày ${effectiveDate}. Mỗi bên có quyền đơn phương chấm dứt hợp đồng bằng thông báo văn bản trước ít nhất 30 ngày và hoàn tất đối soát công nợ phát sinh.`,
+        },
+      );
+      break;
+
+    case 'combined_acceptance_liquidation': {
+      const refNote = input.contractNumber?.trim()
+        ? `Số hợp đồng gốc: ${neutralizeContractInputText(input.contractNumber)}. `
+        : '';
+      baseClauses.push(
+        {
+          heading: 'Điều 1. Nghiệm thu bàn giao (Handover & Acceptance)',
+          body: `${refNote}Ngày nghiệm thu: ${effectiveDate}. Hai bên xác nhận hoàn tất bàn giao và nghiệm thu đạt yêu cầu: ${scope}.`,
+        },
+        {
+          heading: 'Điều 2. Quyết toán giá trị & Hóa đơn GTGT (Final Settlement & VAT Invoice)',
+          body: formattedValue
+            ? `Số tiền quyết toán cuối cùng là ${formattedValue} (đã bao gồm thuế GTGT; Bên B xuất hóa đơn điện tử GTGT hợp lệ). Bên A thanh toán trong vòng 07 ngày làm việc kể từ ngày ký biên bản này.`
+            : 'Hai bên xác nhận số tiền quyết toán cuối cùng và hóa đơn điện tử GTGT hợp lệ theo phụ lục đính kèm; Bên A thanh toán trong vòng 07 ngày làm việc kể từ ngày ký biên bản này.',
+        },
+        {
+          heading: 'Điều 3. Thanh lý hợp đồng (Final Liquidation)',
+          body: `Kể từ ngày ${effectiveDate}${expiryDate ? ` (hạn tất toán cuối: ${expiryDate})` : ''}, sau khi hoàn tất thanh toán khoản quyết toán tại Điều 2, hợp đồng gốc mặc nhiên được thanh lý và không bên nào còn công nợ tồn đọng.`,
+        },
+      );
+      break;
+    }
   }
 
   const custom: Array<{ heading: string; body: string }> = (input.customClauses ?? []).map(

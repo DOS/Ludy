@@ -326,13 +326,13 @@ suite('eSign Slice 5d SME contract playbook checklist and cited redline suggesti
     await root.end();
   });
 
-  it('ships 6 Vietnam SME default rules with zero setup and enforces owner/admin write RBAC + RLS', async () => {
+  it('ships 7 Vietnam SME default rules with zero setup and enforces owner/admin write RBAC + RLS', async () => {
     const memberList = await rpc('sign/playbook/rules_list', member, {});
     expect(memberList.status).toBe(200);
     const listBody = memberList.body as unknown as SignPlaybookRulesListResult;
     expect(listBody.isSeeded).toBe(false);
     expect(listBody.canManage).toBe(false);
-    expect(listBody.items).toHaveLength(6);
+    expect(listBody.items).toHaveLength(7);
     expect(listBody.items.every((r) => r.isDefault && r.active)).toBe(true);
 
     const ownerList = await rpc('sign/playbook/rules_list', owner, {});
@@ -372,7 +372,7 @@ suite('eSign Slice 5d SME contract playbook checklist and cited redline suggesti
 
     const afterCreate = (await rpc('sign/playbook/rules_list', member, {})).body as unknown as SignPlaybookRulesListResult;
     expect(afterCreate.isSeeded).toBe(true);
-    expect(afterCreate.items).toHaveLength(7);
+    expect(afterCreate.items).toHaveLength(8);
 
     // Admin deletes one default rule, then restores defaults while preserving the custom rule!
     const firstDefaultId = listBody.items[0]!.id;
@@ -384,13 +384,13 @@ suite('eSign Slice 5d SME contract playbook checklist and cited redline suggesti
     expect(delRes.body).toEqual({ deleted: true });
 
     const afterDelete = (await rpc('sign/playbook/rules_list', owner, {})).body as unknown as SignPlaybookRulesListResult;
-    expect(afterDelete.items).toHaveLength(6);
+    expect(afterDelete.items).toHaveLength(7);
     expect(afterDelete.items.some((r) => r.id === firstDefaultId)).toBe(false);
 
     const restored = await rpc('sign/playbook/seed_defaults', owner, { idempotencyKey: randomUUID() });
     expect(restored.status).toBe(200);
     const restoredBody = restored.body as unknown as SignPlaybookRulesListResult;
-    expect(restoredBody.items).toHaveLength(7);
+    expect(restoredBody.items).toHaveLength(8);
     expect(restoredBody.items.some((r) => r.id === firstDefaultId)).toBe(true);
     expect(restoredBody.items.some((r) => r.id === customRule.id)).toBe(true);
 
@@ -428,10 +428,10 @@ suite('eSign Slice 5d SME contract playbook checklist and cited redline suggesti
     expect(afterCustomOnly.items).toHaveLength(1);
     expect((await rpc('sign/playbook/rule_delete', owner, { ruleId: (postDeleteCustom.body as unknown as SignPlaybookRuleRecord).id })).status).toBe(200);
 
-    // Explicitly restore the 6 default rules for subsequent tests.
+    // Explicitly restore the 7 default rules for subsequent tests.
     const restoredAll = await rpc('sign/playbook/seed_defaults', owner, { idempotencyKey: randomUUID() });
     expect(restoredAll.status).toBe(200);
-    expect((restoredAll.body as unknown as SignPlaybookRulesListResult).items).toHaveLength(6);
+    expect((restoredAll.body as unknown as SignPlaybookRulesListResult).items).toHaveLength(7);
   });
 
   it('delivers 100% AI-off deterministic playbook evaluation and supports manual verdict overrides', async () => {
@@ -459,7 +459,7 @@ suite('eSign Slice 5d SME contract playbook checklist and cited redline suggesti
     expect(evalBody.ai).toBe('off');
     expect(evalBody.check).not.toBeNull();
     expect(evalBody.check?.mode).toBe('deterministic');
-    expect(evalBody.check?.findings).toHaveLength(6);
+    expect(evalBody.check?.findings).toHaveLength(7);
     expect(evalBody.check?.findings.every((f) => f.proposedByAi === false)).toBe(true);
 
     const penaltyFinding = evalBody.check!.findings.find(
@@ -743,7 +743,7 @@ suite('eSign Slice 5d SME contract playbook checklist and cited redline suggesti
     });
     expect(budgetRes.ai).toBe('budget');
     expect(budgetRes.check?.mode).toBe('deterministic');
-    expect(budgetRes.check?.findings).toHaveLength(6);
+    expect(budgetRes.check?.findings).toHaveLength(7);
 
     // Kill switch (kernel.agent.kill_switch.engage) blocks model execution and returns ai: 'off'.
     const { killSwitchId } = await runtime.execute<{ killSwitchId: string }>(
@@ -857,7 +857,7 @@ suite('eSign Slice 5d SME contract playbook checklist and cited redline suggesti
         }
       },
     );
-    expect(exportedRules).toHaveLength(6);
+    expect(exportedRules).toHaveLength(7);
 
     const exportedChecks: string[] = [];
     await workerRuntime.stream(

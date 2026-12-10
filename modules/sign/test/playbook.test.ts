@@ -31,8 +31,8 @@ function defaultEffectiveRules(orgId: string): SignPlaybookRuleEffective[] {
 }
 
 describe('Vietnam SME default playbook rules & deterministic UUIDs (#4442)', () => {
-  it('ships 6 default rules with valid RFC UUIDs deterministic per org and distinct across orgs', () => {
-    expect(DEFAULT_VIETNAM_SME_PLAYBOOK_RULES).toHaveLength(6);
+  it('ships 7 default rules with valid RFC UUIDs deterministic per org and distinct across orgs', () => {
+    expect(DEFAULT_VIETNAM_SME_PLAYBOOK_RULES).toHaveLength(7);
     const idsA = new Set<string>();
     for (const spec of DEFAULT_VIETNAM_SME_PLAYBOOK_RULES) {
       const idA1 = deterministicPlaybookRuleId(ORG_A, spec.slot);
@@ -45,7 +45,7 @@ describe('Vietnam SME default playbook rules & deterministic UUIDs (#4442)', () 
       expect(defaultSlotForRuleId(ORG_B, idA1)).toBeNull();
       idsA.add(idA1);
     }
-    expect(idsA.size).toBe(6);
+    expect(idsA.size).toBe(7);
   });
 });
 
@@ -75,7 +75,7 @@ describe('evaluatePlaybookDeterministically AI-off parity (#4442)', () => {
       2,
     );
 
-    expect(findings).toHaveLength(6);
+    expect(findings).toHaveLength(7);
     for (const f of findings) {
       expect(f.proposedByAi).toBe(false);
     }
@@ -104,6 +104,10 @@ describe('evaluatePlaybookDeterministically AI-off parity (#4442)', () => {
 
     expect(bySlot.get('acceptance_criteria')?.verdict).toBe('warn');
     expect(bySlot.get('acceptance_criteria')?.pageNumber).toBeNull();
+
+    expect(bySlot.get('value_vat_clarity')?.verdict).toBe('warn');
+    expect(bySlot.get('value_vat_clarity')?.rationale).toContain('tổng giá trị hợp đồng');
+    expect(bySlot.get('value_vat_clarity')?.rationale).toContain('VAT');
   });
 
   it('marks compliant Vietnam SME clauses as pass and evaluates custom keyword rules', () => {
@@ -129,7 +133,7 @@ describe('evaluatePlaybookDeterministically AI-off parity (#4442)', () => {
           page: 1,
           text: [
             'Điều 2. Nghiệm thu: Hai bên ký biên bản nghiệm thu trong vòng 5 ngày làm việc kể từ khi bàn giao.',
-            'Điều 3. Thanh toán: Bên A thanh toán trong vòng 15 ngày kể từ ngày nhận hóa đơn hợp lệ.',
+            'Điều 3. Giá trị và Thanh toán: Tổng giá trị hợp đồng là 85.000.000 VND (đã bao gồm thuế GTGT 8%). Bên B xuất hóa đơn điện tử GTGT hợp lệ; Bên A thanh toán trong vòng 15 ngày kể từ ngày nhận hóa đơn hợp lệ.',
             'Điều 4. Gia hạn: Hợp đồng tự động gia hạn thêm 01 năm trừ khi một bên gửi thông báo trước 30 ngày rằng không gia hạn.',
           ].join('\n\n'),
         },
@@ -146,8 +150,8 @@ describe('evaluatePlaybookDeterministically AI-off parity (#4442)', () => {
       2,
     );
 
-    expect(findings).toHaveLength(7);
-    for (const f of findings.slice(0, 6)) {
+    expect(findings).toHaveLength(8);
+    for (const f of findings.slice(0, 7)) {
       expect(f.verdict, f.ruleTitle).toBe('pass');
       expect(f.suggestedRedline).toBeNull();
     }
@@ -427,5 +431,70 @@ describe('evaluatePlaybookDeterministically AI-off parity (#4442)', () => {
     const countInSeed = src.indexOf("selectFrom('ludy_sign.playbook_rule')", lockInSeed);
     expect(lockInSeed).toBeGreaterThan(seedIdx);
     expect(countInSeed).toBeGreaterThan(lockInSeed);
+  });
+
+  it('flags missing total value, VAT/e-invoice clarity, and acceptance deadline on commercial contracts and passes when present (#7883)', () => {
+    const defaults = defaultEffectiveRules(ORG_A);
+    const bySlot = new Map(defaults.map((r) => [defaultSlotForRuleId(ORG_A, r.id), r]));
+    const valueVatRule = bySlot.get('value_vat_clarity')!;
+    const acceptanceRule = bySlot.get('acceptance_criteria')!;
+
+    // Missing total value, VAT, e-invoice, and acceptance deadline.
+    const missingFindings = evaluatePlaybookDeterministically(
+      ORG_A,
+      [valueVatRule, acceptanceRule],
+      [
+        {
+          page: 1,
+          text: [
+            'Hợp đồng mua bán hàng hóa giữa Bên A và Bên B.',
+            'Điều 1. Giao hàng: Bên B bàn giao hàng hóa và hai bên lập biên bản nghiệm thu khi hoàn thành.',
+            'Điều 2. Thanh toán: Bên A thanh toán chuyển khoản theo thỏa thuận.',
+          ].join('\n\n'),
+        },
+      ],
+      1,
+    );
+    expect(missingFindings[0]?.verdict).toBe('warn');
+    expect(missingFindings[0]?.rationale).toContain('tổng giá trị hợp đồng');
+    expect(missingFindings[0]?.rationale).toContain('VAT');
+    expect(missingFindings[0]?.rationale).toContain('hóa đơn điện tử');
+    expect(missingFindings[1]?.verdict).toBe('warn');
+    expect(missingFindings[1]?.rationale).toContain('thiếu thời hạn phản hồi');
+
+    // Present total value, VAT, e-invoice, and explicit acceptance deadline.
+    const completeFindings = evaluatePlaybookDeterministically(
+      ORG_A,
+      [valueVatRule, acceptanceRule],
+      [
+        {
+          page: 1,
+          text: [
+            'Điều 1. Nghiệm thu: Ngày nghiệm thu: 2026-12-20. Hai bên ký biên bản nghiệm thu trong vòng 5 ngày làm việc kể từ ngày bàn giao.',
+            'Điều 2. Giá trị và Thuế GTGT: Tổng giá trị hợp đồng là 120.000.000 VND (đã bao gồm thuế GTGT 8%). Bên B xuất hóa đơn điện tử GTGT hợp lệ cho Bên A.',
+          ].join('\n\n'),
+        },
+      ],
+      1,
+    );
+    expect(completeFindings[0]?.verdict).toBe('pass');
+    expect(completeFindings[0]?.suggestedRedline).toBeNull();
+    expect(completeFindings[1]?.verdict).toBe('pass');
+    expect(completeFindings[1]?.suggestedRedline).toBeNull();
+
+    // Pure NDA without commercial terms returns unknown (not applicable) for value_vat_clarity.
+    const ndaFindings = evaluatePlaybookDeterministically(
+      ORG_A,
+      [valueVatRule],
+      [
+        {
+          page: 1,
+          text: 'Thỏa thuận bảo mật thông tin hai chiều (NDA). Hai bên cam kết bảo mật thông tin mật trong 24 tháng.',
+        },
+      ],
+      1,
+    );
+    expect(ndaFindings[0]?.verdict).toBe('unknown');
+    expect(ndaFindings[0]?.suggestedRedline).toBeNull();
   });
 });

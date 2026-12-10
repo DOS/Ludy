@@ -2604,6 +2604,9 @@ export const SIGN_STARTER_TEMPLATE_KINDS = [
   'acceptance_minutes',
   'liquidation_minutes',
   'freelancer_contract',
+  'goods_purchase',
+  'business_cooperation',
+  'combined_acceptance_liquidation',
 ] as const;
 export type SignStarterTemplateKind = (typeof SIGN_STARTER_TEMPLATE_KINDS)[number];
 export const zSignStarterTemplateKind = z.enum(SIGN_STARTER_TEMPLATE_KINDS);

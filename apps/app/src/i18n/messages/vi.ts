@@ -32792,7 +32792,7 @@ export const vi = {
     createdToast: 'Đã tạo hồ sơ ký mới.',
     emptyTitle: 'Chưa có hồ sơ ký nào',
     emptyHint: 'Thả tệp PDF hoặc Word ở trên để bắt đầu ký, hoặc chọn mẫu hợp đồng có sẵn.',
-    emptyTemplatesLink: 'Xem 6 mẫu hợp đồng chuẩn',
+    emptyTemplatesLink: 'Xem 9 mẫu hợp đồng chuẩn',
     toolsMenu: {
       button: 'Tiện ích',
     },
@@ -34020,6 +34020,9 @@ export const vi = {
         acceptance_minutes: 'Biên bản nghiệm thu',
         liquidation_minutes: 'Biên bản thanh lý',
         freelancer_contract: 'Hợp đồng cộng tác viên',
+        goods_purchase: 'Hợp đồng mua bán hàng hóa',
+        business_cooperation: 'Hợp đồng hợp tác kinh doanh / đại lý',
+        combined_acceptance_liquidation: 'Biên bản nghiệm thu & thanh lý gộp',
       },
       contractNumberLabel: 'Số hợp đồng (tùy chọn)',
       partyAHeading: 'Thông tin Bên A',

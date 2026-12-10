@@ -196,7 +196,7 @@ describe('Slice 12b signApi wrappers (#6668)', () => {
     });
 
     const catalogRes = await signApi.starterCatalog();
-    expect(catalogRes).toHaveLength(6);
+    expect(catalogRes).toHaveLength(9);
     expect(clientMocks.starterCatalog).toHaveBeenCalledTimes(1);
 
     const installRes = await signApi.installStarter({ kind: 'office_house_lease' });
@@ -220,7 +220,7 @@ describe('Slice 12b signApi wrappers (#6668)', () => {
 });
 
 describe('Slice 12b SignStarterGallery (#6668)', () => {
-  it('renders all 6 Vietnamese SME starter templates in featured order with 44px install and customize actions', () => {
+  it('renders all 9 Vietnamese SME starter templates in featured order with 44px install and customize actions', () => {
     const htmlVi = renderLocale(
       <SignStarterGallery onInstalled={vi.fn()} onCustomizeWithVy={vi.fn()} />,
       'vi',
@@ -239,11 +239,17 @@ describe('Slice 12b SignStarterGallery (#6668)', () => {
     const idxAccept = htmlVi.indexOf('starter-card-acceptance_minutes');
     const idxLiq = htmlVi.indexOf('starter-card-liquidation_minutes');
     const idxFree = htmlVi.indexOf('starter-card-freelancer_contract');
+    const idxGoods = htmlVi.indexOf('starter-card-goods_purchase');
+    const idxCoop = htmlVi.indexOf('starter-card-business_cooperation');
+    const idxCombined = htmlVi.indexOf('starter-card-combined_acceptance_liquidation');
     expect(idxService).toBeLessThan(idxLease);
     expect(idxLease).toBeLessThan(idxNda);
     expect(idxNda).toBeLessThan(idxAccept);
     expect(idxAccept).toBeLessThan(idxLiq);
     expect(idxLiq).toBeLessThan(idxFree);
+    expect(idxFree).toBeLessThan(idxGoods);
+    expect(idxGoods).toBeLessThan(idxCoop);
+    expect(idxCoop).toBeLessThan(idxCombined);
 
     expect(htmlVi).toContain('Hợp đồng dịch vụ');
     expect(htmlVi).toContain('Hợp đồng thuê văn phòng / nhà ở');
