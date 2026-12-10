@@ -280,12 +280,13 @@ describe('SH-3: the phone header fits', () => {
     expect(en).toContain(`aria-label="${enMessages.palette.open}"`);
   });
 
-  it('gives the org name two lines and its full name as the tooltip, instead of cutting it off', () => {
+  it('gives the org name two lines and its full name as a tooltip trigger, instead of cutting it off', () => {
     const html = header(LONG_NAME);
     expect(html).toMatch(/data-testid="phone-org-name"/);
     expect(html).toContain('line-clamp-2');
     expect(html).not.toMatch(/class="[^"]*\btruncate\b[^"]*"[^>]*data-testid="phone-org-name"/);
-    expect(html).toContain(`title="${LONG_NAME}"`);
+    expect(html).toContain('data-slot="tooltip-trigger"');
+    expect(html).toContain(LONG_NAME);
   });
 
   it('keeps the menu button, quick-create `+` button, search 44px, and adds compact home link', () => {
@@ -486,7 +487,7 @@ describe('SH-8: Persistent 48px Global Top Bar, fixed-padding 80px rail, and con
       expect(barVi).not.toContain('data-testid="sidebar-toggle-btn"');
       expect(barVi).toContain('data-testid="topbar-search-btn"');
       expect(barVi).toContain(`<span class="truncate">${viMessages.palette.open}</span><span class="sr-only"> (Ctrl K)</span>`);
-      expect(barVi).toContain(`title="${viMessages.palette.open} (Ctrl K)"`);
+      expect(barVi).toContain('data-slot="tooltip-trigger"');
       expect(barVi).not.toMatch(/aria-label="[^"]*Ctrl K/);
       expect(barVi).toContain('data-testid="topbar-vy-btn"');
       expect(barVi).toContain('data-testid="shell-quick-capture-btn"');
