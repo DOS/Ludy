@@ -394,7 +394,9 @@ describe('GoogleCalendarAdapter, the member\'s own meetings (B1, #3165)', () => 
     expect(q?.get('timeMax')).toBe(TO.toISOString());
     const fields = q?.get('fields') ?? '';
     for (const forbidden of ['displayName', 'description', 'attachments', 'location', 'organizer', 'creator', 'htmlLink']) expect(fields, forbidden).not.toContain(forbidden);
-    expect(fields).toContain('attendees(email,self,responseStatus,optional,resource)');
+    expect(fields).toBe(
+      'nextPageToken,items(id,status,summary,recurringEventId,start,end,hangoutLink,conferenceData(entryPoints(entryPointType,uri)),attendees(email,self,responseStatus,optional,resource))',
+    );
   });
 
   it('keeps a timed event, extracts case-folded non-self attendee emails, counts invitees, and keeps Meet, Zoom or Teams address only', async () => {

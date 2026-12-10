@@ -10,10 +10,32 @@ import {
   normalizeWikiTitle,
 } from './notes.ts';
 
-export type NoteSlashCommandId = 'h1' | 'h2' | 'h3' | 'todo' | 'callout' | 'table' | 'code' | 'wikilink';
+export type NoteSlashCommandCategory = 'blocks' | 'format' | 'templates';
+
+export const NOTE_SLASH_CATEGORIES: readonly NoteSlashCommandCategory[] = ['blocks', 'format', 'templates'] as const;
+
+export type NoteSlashCommandId =
+  | 'h1'
+  | 'h2'
+  | 'h3'
+  | 'todo'
+  | 'bullet'
+  | 'numbered'
+  | 'quote'
+  | 'callout'
+  | 'table'
+  | 'code'
+  | 'divider'
+  | 'wikilink'
+  | 'italic'
+  | 'codeInline'
+  | 'date'
+  | 'meetingBrief'
+  | 'sopSteps';
 
 export interface NoteSlashCommandSpec {
   id: NoteSlashCommandId;
+  category: NoteSlashCommandCategory;
   shortcut: string;
   keywords: readonly string[];
 }
@@ -24,14 +46,23 @@ export interface NoteSlashCommandItem extends NoteSlashCommandSpec {
 }
 
 export const NOTE_SLASH_COMMANDS: readonly NoteSlashCommandSpec[] = [
-  { id: 'h1', shortcut: '# ', keywords: ['h1', 'heading', 'heading1', 'tieu de', 'tieu de 1', 'title'] },
-  { id: 'h2', shortcut: '## ', keywords: ['h2', 'heading', 'heading2', 'tieu de', 'tieu de 2', 'subtitle'] },
-  { id: 'h3', shortcut: '### ', keywords: ['h3', 'heading', 'heading3', 'tieu de', 'tieu de 3', 'subheading'] },
-  { id: 'todo', shortcut: '- [ ] ', keywords: ['todo', 'task', 'check', 'checklist', 'viec', 'danh sach viec'] },
-  { id: 'callout', shortcut: '> [!NOTE]', keywords: ['callout', 'note', 'quote', 'ghi chu', 'khoi ghi chu', 'luu y'] },
-  { id: 'table', shortcut: '| | |', keywords: ['table', 'bang', 'grid', 'columns'] },
-  { id: 'code', shortcut: '```', keywords: ['code', 'snippet', 'ma', 'khoi ma', 'pre'] },
-  { id: 'wikilink', shortcut: '[[', keywords: ['link', 'wiki', 'wikilink', 'lien ket', 'lien ket ghi chu', 'note'] },
+  { id: 'h1', category: 'blocks', shortcut: '# ', keywords: ['h1', 'heading', 'heading1', 'tieu de', 'tieu de 1', 'title'] },
+  { id: 'h2', category: 'blocks', shortcut: '## ', keywords: ['h2', 'heading', 'heading2', 'tieu de', 'tieu de 2', 'subtitle'] },
+  { id: 'h3', category: 'blocks', shortcut: '### ', keywords: ['h3', 'heading', 'heading3', 'tieu de', 'tieu de 3', 'subheading'] },
+  { id: 'todo', category: 'blocks', shortcut: '- [ ] ', keywords: ['todo', 'task', 'check', 'checklist', 'viec', 'danh sach viec'] },
+  { id: 'bullet', category: 'blocks', shortcut: '- ', keywords: ['bullet', 'list', 'ul', 'gach dau dong', 'danh sach'] },
+  { id: 'numbered', category: 'blocks', shortcut: '1. ', keywords: ['numbered', 'ol', 'ordered', 'so thu tu', 'danh so', 'danh sach so'] },
+  { id: 'quote', category: 'blocks', shortcut: '> ', keywords: ['quote', 'blockquote', 'trich dan'] },
+  { id: 'callout', category: 'blocks', shortcut: '> [!NOTE]', keywords: ['callout', 'note', 'ghi chu', 'khoi ghi chu', 'luu y'] },
+  { id: 'table', category: 'blocks', shortcut: '| | |', keywords: ['table', 'bang', 'grid', 'columns'] },
+  { id: 'code', category: 'blocks', shortcut: '```', keywords: ['code', 'snippet', 'ma', 'khoi ma', 'pre', 'fenced'] },
+  { id: 'divider', category: 'blocks', shortcut: '---', keywords: ['divider', 'hr', 'line', 'rule', 'duong ke', 'ngan cach'] },
+  { id: 'wikilink', category: 'blocks', shortcut: '[[', keywords: ['link', 'wiki', 'wikilink', 'lien ket', 'lien ket ghi chu', 'note'] },
+  { id: 'italic', category: 'format', shortcut: '*text*', keywords: ['italic', 'em', 'in nghieng', 'chu nghieng'] },
+  { id: 'codeInline', category: 'format', shortcut: '`code`', keywords: ['inline', 'codeinline', 'backtick', 'ma noi dong', 'lenh ngan'] },
+  { id: 'date', category: 'format', shortcut: 'DD/MM', keywords: ['date', 'today', 'ngay', 'hom nay', 'ngay thang'] },
+  { id: 'meetingBrief', category: 'templates', shortcut: '## Hop', keywords: ['meeting', 'brief', 'bien ban', 'cuoc hop', 'hop nhanh'] },
+  { id: 'sopSteps', category: 'templates', shortcut: '## SOP', keywords: ['sop', 'process', 'quy trinh', 'cac buoc', 'huong dan'] },
 ] as const;
 
 export function foldSearchText(value: string): string {
@@ -110,11 +141,25 @@ export function filterSlashCommands(
   const q = foldSearchText(query);
   if (q === '') return [...commands];
   return commands.filter((cmd) => {
-    if (cmd.id.includes(q)) return true;
+    if (cmd.id.toLowerCase().includes(q)) return true;
     if (foldSearchText(cmd.label).includes(q)) return true;
     if (foldSearchText(cmd.description).includes(q)) return true;
     return cmd.keywords.some((kw) => foldSearchText(kw).includes(q));
   });
+}
+
+export interface ApplySlashCommandOptions {
+  tableCol1?: string | undefined;
+  tableCol2?: string | undefined;
+  today?: string | undefined;
+  locale?: 'vi' | 'en' | undefined;
+}
+
+function formatSlashDate(today: string, locale: 'vi' | 'en'): string {
+  if (locale === 'en') return today;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(today);
+  if (!match) return today;
+  return `${match[3]}/${match[2]}/${match[1]}`;
 }
 
 /** Inserts the markdown snippet for a slash command replacing `[from, cursor]` and positions the caret. */
@@ -123,10 +168,11 @@ export function applySlashCommand(
   from: number,
   cursor: number,
   commandId: NoteSlashCommandId,
-  opts?: { tableCol1?: string; tableCol2?: string },
+  opts?: ApplySlashCommandOptions,
 ): { value: string; caret: number } {
   const col1 = opts?.tableCol1 ?? 'Cột 1';
   const col2 = opts?.tableCol2 ?? 'Cột 2';
+  const locale: 'vi' | 'en' = opts?.locale === 'en' ? 'en' : 'vi';
   let snippet: string;
   let caretOffset: number;
 
@@ -147,6 +193,18 @@ export function applySlashCommand(
       snippet = '- [ ] ';
       caretOffset = snippet.length;
       break;
+    case 'bullet':
+      snippet = '- ';
+      caretOffset = snippet.length;
+      break;
+    case 'numbered':
+      snippet = '1. ';
+      caretOffset = snippet.length;
+      break;
+    case 'quote':
+      snippet = '> ';
+      caretOffset = snippet.length;
+      break;
     case 'callout':
       snippet = '> [!NOTE]\n> ';
       caretOffset = snippet.length;
@@ -165,10 +223,58 @@ export function applySlashCommand(
       // Place caret on the blank line inside the code fence.
       caretOffset = 4;
       break;
+    case 'divider':
+      snippet = '\n---\n\n';
+      caretOffset = snippet.length;
+      break;
     case 'wikilink':
       snippet = '[[';
       caretOffset = snippet.length;
       break;
+    case 'italic':
+      snippet = '**';
+      // Place caret between the single-star italic markers (`*|*`).
+      caretOffset = 1;
+      break;
+    case 'codeInline':
+      snippet = '``';
+      // Place caret between the inline backtick markers (`` `|` ``).
+      caretOffset = 1;
+      break;
+    case 'date': {
+      const isoToday = opts?.today ?? todayLocalDate();
+      snippet = formatSlashDate(isoToday, locale);
+      caretOffset = snippet.length;
+      break;
+    }
+    case 'meetingBrief': {
+      if (locale === 'en') {
+        const line1 = '## Quick meeting brief';
+        const line2 = '- Goal: ';
+        snippet = [line1, line2, '- Decisions: ', '- Action items:', '- [ ] '].join('\n');
+        caretOffset = line1.length + 1 + line2.length;
+      } else {
+        const line1 = '## Biên bản họp nhanh';
+        const line2 = '- Mục tiêu: ';
+        snippet = [line1, line2, '- Quyết định: ', '- Việc cần làm:', '- [ ] '].join('\n');
+        caretOffset = line1.length + 1 + line2.length;
+      }
+      break;
+    }
+    case 'sopSteps': {
+      if (locale === 'en') {
+        const line1 = '## SOP checklist';
+        const line2 = '- Purpose: ';
+        snippet = [line1, line2, '- Steps:', '1. ', '- Notes: '].join('\n');
+        caretOffset = line1.length + 1 + line2.length;
+      } else {
+        const line1 = '## Quy trình SOP';
+        const line2 = '- Mục đích: ';
+        snippet = [line1, line2, '- Các bước thực hiện:', '1. ', '- Lưu ý: '].join('\n');
+        caretOffset = line1.length + 1 + line2.length;
+      }
+      break;
+    }
   }
 
   const nextValue = `${body.slice(0, from)}${snippet}${body.slice(cursor)}`;
