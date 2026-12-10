@@ -14,6 +14,7 @@ import {
   SIGN_AI_PROMPT_VERSION,
   SIGN_PLAYBOOK_CHECK_PROMPT_VERSION,
   buildDeterministicPostSealDraft,
+  buildDeterministicSignAddendumChangeSummary,
   buildDeterministicSignIntakeCheck,
   buildDeterministicSignInviteDraft,
   buildDeterministicSignFolderSuggest,
@@ -2448,6 +2449,24 @@ export async function proposeSignFollowupDraft(
     { actor, orgId },
   );
 
+  const addendumRequest = {
+    relationshipKind: input.relationshipKind,
+    parentTitle: source.parentTitle,
+    parentCertificateCode: source.parentCertificateCode,
+    parentCompletedAt: source.parentCompletedAt,
+    counterpartyName: source.counterpartyName,
+    effectiveDate: input.effectiveDate ?? source.effectiveDate,
+    expiryDate: source.expiryDate,
+    newExpiryDate: input.newExpiryDate ?? null,
+    contractValue: source.contractValue,
+    currency: source.currency,
+    proposedContractValue: input.contractValue ?? source.contractValue,
+    proposedCurrency: input.currency ?? source.currency,
+    parties: source.parties.map((p) => ({ name: p.name, roleLabel: p.roleLabel })),
+    instructions: input.instructions ?? null,
+  };
+  const deterministicSummary = buildDeterministicSignAddendumChangeSummary(addendumRequest);
+
   if (!ai.reader?.proposeAddendumDraft || source.aiStopped) {
     return {
       ai: 'off',
@@ -2455,6 +2474,7 @@ export async function proposeSignFollowupDraft(
       suggestedEffectiveDate: null,
       suggestedExpiryDate: null,
       clauses: [],
+      changeSummary: deterministicSummary,
     };
   }
 
@@ -2466,6 +2486,7 @@ export async function proposeSignFollowupDraft(
       suggestedEffectiveDate: null,
       suggestedExpiryDate: null,
       clauses: [],
+      changeSummary: deterministicSummary,
     };
   }
 
@@ -2485,22 +2506,7 @@ export async function proposeSignFollowupDraft(
 
   try {
     const propose = ai.reader.proposeAddendumDraft.bind(ai.reader);
-    const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () =>
-      propose({
-        relationshipKind: input.relationshipKind,
-        parentTitle: source.parentTitle,
-        parentCertificateCode: source.parentCertificateCode,
-        parentCompletedAt: source.parentCompletedAt,
-        counterpartyName: source.counterpartyName,
-        effectiveDate: input.effectiveDate ?? source.effectiveDate,
-        expiryDate: source.expiryDate,
-        newExpiryDate: input.newExpiryDate ?? null,
-        contractValue: source.contractValue,
-        currency: source.currency,
-        parties: source.parties.map((p) => ({ name: p.name, roleLabel: p.roleLabel })),
-        instructions: input.instructions ?? null,
-      }),
-    );
+    const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () => propose(addendumRequest));
 
     if (await isAiStopped()) {
       return {
@@ -2509,6 +2515,7 @@ export async function proposeSignFollowupDraft(
         suggestedEffectiveDate: null,
         suggestedExpiryDate: null,
         clauses: [],
+        changeSummary: deterministicSummary,
       };
     }
 
@@ -2519,6 +2526,7 @@ export async function proposeSignFollowupDraft(
         suggestedEffectiveDate: null,
         suggestedExpiryDate: null,
         clauses: [],
+        changeSummary: deterministicSummary,
       };
     }
 
@@ -2528,6 +2536,7 @@ export async function proposeSignFollowupDraft(
       suggestedEffectiveDate: aiRes.suggestedEffectiveDate,
       suggestedExpiryDate: aiRes.suggestedExpiryDate,
       clauses: aiRes.clauses,
+      changeSummary: aiRes.changeSummary.length > 0 ? aiRes.changeSummary : deterministicSummary,
     };
   } catch (error: unknown) {
     if (error instanceof SignAiStoppedError) {
@@ -2537,6 +2546,7 @@ export async function proposeSignFollowupDraft(
         suggestedEffectiveDate: null,
         suggestedExpiryDate: null,
         clauses: [],
+        changeSummary: deterministicSummary,
       };
     }
     if (error instanceof AiBudgetExhaustedError) {
@@ -2546,6 +2556,7 @@ export async function proposeSignFollowupDraft(
         suggestedEffectiveDate: null,
         suggestedExpiryDate: null,
         clauses: [],
+        changeSummary: deterministicSummary,
       };
     }
     if (error instanceof AiMeterMissingError) {
@@ -2561,6 +2572,7 @@ export async function proposeSignFollowupDraft(
       suggestedEffectiveDate: null,
       suggestedExpiryDate: null,
       clauses: [],
+      changeSummary: deterministicSummary,
     };
   } finally {
     ticket.release();

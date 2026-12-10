@@ -2834,6 +2834,8 @@ export const zSignFollowupDraftAiInput = z.strictObject({
   instructions: z.string().trim().max(1500).optional(),
   effectiveDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'effectiveDate must be YYYY-MM-DD').optional(),
   newExpiryDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'newExpiryDate must be YYYY-MM-DD').nullable().optional(),
+  contractValue: zSignContractDecimalValue.nullable().optional(),
+  currency: zSignContractCurrency.optional(),
 });
 export type SignFollowupDraftAiInput = z.infer<typeof zSignFollowupDraftAiInput>;
 
@@ -2844,12 +2846,20 @@ export const zSignFollowupDraftClauseProposal = z.strictObject({
 });
 export type SignFollowupDraftClauseProposal = z.infer<typeof zSignFollowupDraftClauseProposal>;
 
+const zSignFollowupChangeSummaryItem = z.strictObject({
+  label: z.string(),
+  before: z.string(),
+  after: z.string(),
+});
+export type SignFollowupChangeSummaryItem = z.infer<typeof zSignFollowupChangeSummaryItem>;
+
 export const zSignFollowupDraftAiResult = z.strictObject({
   ai: zSignDrafterAiState,
   suggestedTitle: z.string().nullable(),
   suggestedEffectiveDate: z.string().nullable(),
   suggestedExpiryDate: z.string().nullable(),
   clauses: z.array(zSignFollowupDraftClauseProposal),
+  changeSummary: z.array(zSignFollowupChangeSummaryItem).max(3).default([]),
 });
 export type SignFollowupDraftAiResult = z.infer<typeof zSignFollowupDraftAiResult>;
 

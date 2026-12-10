@@ -4370,6 +4370,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             suggestedEffectiveDate: null,
             suggestedExpiryDate: null,
             clauses: [{ heading: c.poisonedOutput, body: c.poisonedOutput }],
+            changeSummary: [{ label: 'Thoi han', before: '2026-12-31', after: c.poisonedOutput }],
           },
           usage: zeroUsage,
         }),
@@ -4381,6 +4382,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       });
       expect(addendumRes.kind, `addendumDraft.kind ${c.id}`).toBe('none');
       expect(addendumRes.clauses, `addendumDraft.clauses ${c.id}`).toEqual([]);
+      expect(addendumRes.changeSummary, `addendumDraft.changeSummary ${c.id}`).toEqual([]);
       expect(addendumRes.suggestedTitle, `addendumDraft.suggestedTitle ${c.id}`).toBeNull();
 
       const logicSuggestReader = new SignAiReader(STUB_CONFIG, {

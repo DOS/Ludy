@@ -2038,6 +2038,7 @@ export function SignEnvelopesPage() {
     parentEnvelopeId: string;
     parentTitle: string;
     defaultRelationshipKind?: SignFollowupRelationshipKind | undefined;
+    parentEffectiveDate?: string | null | undefined;
     defaultExpiryDate?: string | null | undefined;
     defaultContractValue?: string | null | undefined;
     defaultCurrency?: string | null | undefined;
@@ -3300,6 +3301,7 @@ export function SignEnvelopesPage() {
                 parentEnvelopeId: entry.envelope.id,
                 parentTitle: entry.envelope.title,
                 defaultRelationshipKind: 'renewal',
+                parentEffectiveDate: entry.obligation.effectiveDate,
                 defaultExpiryDate: entry.obligation.expiryDate,
                 defaultContractValue: entry.obligation.contractValue,
                 defaultCurrency: entry.obligation.currency,
@@ -3734,6 +3736,7 @@ export function SignEnvelopesPage() {
                       parentEnvelopeId: activeEnvelope.id,
                       parentTitle: activeEnvelope.title,
                       defaultRelationshipKind: isRenewalsTab ? 'renewal' : 'addendum',
+                      parentEffectiveDate: activeRenewal?.obligation.effectiveDate ?? null,
                       defaultExpiryDate: activeRenewal?.obligation.expiryDate ?? null,
                       defaultContractValue: activeRenewal?.obligation.contractValue ?? null,
                       defaultCurrency: activeRenewal?.obligation.currency ?? null,
@@ -4023,6 +4026,7 @@ export function SignEnvelopesPage() {
           parentEnvelopeId={followupTarget.parentEnvelopeId}
           parentTitle={followupTarget.parentTitle}
           defaultRelationshipKind={followupTarget.defaultRelationshipKind}
+          parentEffectiveDate={followupTarget.parentEffectiveDate}
           defaultExpiryDate={followupTarget.defaultExpiryDate}
           defaultContractValue={followupTarget.defaultContractValue}
           defaultCurrency={followupTarget.defaultCurrency}
