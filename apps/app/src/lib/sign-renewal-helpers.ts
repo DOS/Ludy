@@ -96,7 +96,7 @@ export function formatDecimalMoneyDisplay(
 ): string | null {
   const raw = (value ?? '').trim();
   if (!raw) return null;
-  let dec: Decimal;
+  let dec: InstanceType<typeof Decimal>;
   try {
     dec = new Decimal(raw);
   } catch {
