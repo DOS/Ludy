@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config.ts';
 import { adPlatformsOf, channelConnectors, metaWriteAppShared } from '../src/kernel.ts';
-import { AD_PLATFORM_PROVIDERS, META_FORBIDDEN_SCOPES, META_WRITE_PROVIDER, META_WRITE_SCOPES, SANDBOX_WRITE_PROVIDER, SANDBOX_WRITE_SCOPES } from '@ludy/ad-platform';
+import { AD_PLATFORM_PROVIDERS, META_FORBIDDEN_SCOPES, META_WRITE_PROVIDER, META_WRITE_SCOPES, SANDBOX_WRITE_PROVIDER, SANDBOX_WRITE_SCOPES, TIKTOK_ADS_SCOPES } from '@ludy/ad-platform';
 import { ADS_SPEND_SCOPES, AD_PROVIDERS, AD_READ_PROVIDERS, AD_WRITE_PROVIDERS, READ_PROVIDER_OF_WRITE, isAdProviderId, isAdWriteProviderId } from '@ludy/kernel-contract';
 import { extraScopesForAdAccount } from '@ludy/mod-ads';
 
@@ -158,6 +158,67 @@ describe('LinkedIn Ads configuration and wiring (#7926)', () => {
     expect(extraScopesForAdAccount('linkedin_ads', ['r_ads', 'r_ads_reporting', 'rw_ads'])).toEqual(['rw_ads']);
     expect(extraScopesForAdAccount('meta_ads', ['ads_read', 'public_profile', 'pages_manage_posts'])).toEqual(['pages_manage_posts']);
     expect(extraScopesForAdAccount('google_ads', ['https://www.googleapis.com/auth/adwords'])).toEqual([]);
+  });
+});
+
+describe('TikTok Ads configuration and wiring (#7924)', () => {
+  const baseEnv = {
+    DATABASE_URL: 'postgres://u:p@localhost:5432/ludy',
+    PUBLIC_URL: 'http://localhost:8787',
+    AUTH_ISSUER: 'http://localhost:9999/auth/v1',
+    AUTH_JWT_SECRET: 'a'.repeat(32),
+    AUTH_UPSTREAM_URL: 'http://localhost:9999',
+  };
+  const validAppId = '7123456789012345678';
+
+  it('requires both CHANNEL_TIKTOK_ADS_APP_ID and CHANNEL_TIKTOK_ADS_APP_SECRET or neither, and checks app id format', () => {
+    expect(() => loadConfig({ ...baseEnv, CHANNEL_TIKTOK_ADS_APP_ID: validAppId })).toThrow(
+      'set both CHANNEL_TIKTOK_ADS_APP_ID and CHANNEL_TIKTOK_ADS_APP_SECRET, or neither',
+    );
+    expect(() => loadConfig({ ...baseEnv, CHANNEL_TIKTOK_ADS_APP_SECRET: 'secret-1' })).toThrow(
+      'set both CHANNEL_TIKTOK_ADS_APP_ID and CHANNEL_TIKTOK_ADS_APP_SECRET, or neither',
+    );
+    expect(() =>
+      loadConfig({
+        ...baseEnv,
+        CHANNEL_TIKTOK_ADS_APP_ID: 'bad id!',
+        CHANNEL_TIKTOK_ADS_APP_SECRET: 'secret-1',
+      }),
+    ).toThrow('CHANNEL_TIKTOK_ADS_APP_ID is the app id of the TikTok for Business app');
+  });
+
+  it('registers tiktok_ads in adPlatformsOf and channelConnectors only when both TikTok Ads credentials are set', () => {
+    const unconfigured = loadConfig(baseEnv);
+    expect(Object.keys(adPlatformsOf(unconfigured))).not.toContain('tiktok_ads');
+    expect(Object.keys(channelConnectors(unconfigured))).not.toContain('tiktok_ads');
+
+    const configured = loadConfig({
+      ...baseEnv,
+      CHANNEL_TIKTOK_ADS_APP_ID: validAppId,
+      CHANNEL_TIKTOK_ADS_APP_SECRET: 'secret-1',
+    });
+    expect(Object.keys(adPlatformsOf(configured))).toContain('tiktok_ads');
+    expect(adPlatformsOf(configured).tiktok_ads?.capabilities.resultKinds).toEqual(['conversion', 'complete_payment', 'lead', 'clicks']);
+    expect(Object.keys(channelConnectors(configured))).toContain('tiktok_ads');
+  });
+
+  it('requires https on a public deployment when CHANNEL_TIKTOK_ADS_APP_ID is set, and does not flag TikTok reporting as an extra scope', () => {
+    expect(() =>
+      loadConfig({
+        ...baseEnv,
+        PUBLIC_URL: 'http://app.example.com',
+        EXPORT_ENCRYPTION_KEY: 'a'.repeat(64),
+        ADS_SANDBOX: 'false',
+        EINVOICE_SANDBOX: 'false',
+        BANK_FEED_SANDBOX: 'false',
+        CHANNEL_TIKTOK_ADS_APP_ID: validAppId,
+        CHANNEL_TIKTOK_ADS_APP_SECRET: 'secret-1',
+      }),
+    ).toThrow('on a public deployment it must be https');
+
+    expect(extraScopesForAdAccount('tiktok_ads', [...TIKTOK_ADS_SCOPES])).toEqual([]);
+    expect(extraScopesForAdAccount('tiktok_ads', ['reporting', 'campaign.management'])).toEqual(['campaign.management']);
+    expect(extraScopesForAdAccount('meta_ads', ['reporting'])).toEqual(['reporting']);
   });
 });
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Buffer/Hootsuite-style Ads Connect Dialog (#7073): Step 1 shows a clean platform icon-card grid
-// (Meta Ads, Google Ads, LinkedIn Ads, Sandbox) and Step 2 renders the focused single-platform connection form.
+// (Meta Ads, Google Ads, TikTok Ads, LinkedIn Ads, Sandbox) and Step 2 renders the focused single-platform connection form.
 import { useMutation } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
@@ -18,7 +18,7 @@ import { useAdOAuthStart } from '../lib/ads-oauth.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 
-export type AdConnectPlatform = 'meta' | 'google' | 'linkedin' | 'sandbox';
+export type AdConnectPlatform = 'meta' | 'google' | 'tiktok' | 'linkedin' | 'sandbox';
 type SandboxCurrency = (typeof ADS_SANDBOX_CURRENCIES)[number];
 
 const H2 = 'text-base font-semibold text-foreground';
@@ -265,12 +265,56 @@ export function ConnectLinkedIn({
   );
 }
 
+// Connecting a TikTok Ads account (#7924): TikTok Business Portal sign-in runs in this tab and returns to the callback screen.
+export function ConnectTikTok({
+  slug,
+  another = false,
+  reconnect = false,
+  quiet = false,
+  inDialog = false,
+}: {
+  slug: string;
+  another?: boolean | undefined;
+  reconnect?: boolean | undefined;
+  quiet?: boolean | undefined;
+  inDialog?: boolean | undefined;
+}) {
+  const t = useTranslations('ads');
+  const headingId = useId();
+  const start = useAdOAuthStart(slug, 'tiktok_ads');
+  return (
+    <div className="space-y-3" role="group" aria-labelledby={another || inDialog ? undefined : headingId}>
+      {!another && !inDialog && (
+        <h2 id={headingId} className={H2}>
+          {t('connectTikTok.title')}
+        </h2>
+      )}
+      <p className="text-sm text-muted-foreground">{t('connectTikTok.note')}</p>
+      <p className="text-xs text-subtle-foreground">{t('connectTikTok.expiry')}</p>
+      <div>
+        <Button
+          loading={start.isPending}
+          type="button"
+          variant={another || quiet ? 'outline' : 'default'}
+          size="lg"
+          className={cn(TOUCH_BUTTON, inDialog && 'w-full')}
+          onClick={() => start.mutate()}
+        >
+          {reconnect ? t('connectTikTok.reconnect') : another ? t('connectTikTok.another') : t('connectTikTok.action')}
+        </Button>
+      </div>
+      {start.error && <ErrorText>{errorMessage(start.error)}</ErrorText>}
+    </div>
+  );
+}
+
 export function AdsConnectDialog({
   open,
   onOpenChange,
   sandbox,
   meta,
   google,
+  tiktok,
   linkedin,
   entities,
   onConnected,
@@ -282,6 +326,7 @@ export function AdsConnectDialog({
   sandbox: boolean;
   meta?: { slug: string } | undefined;
   google?: { slug: string } | undefined;
+  tiktok?: { slug: string } | undefined;
   linkedin?: { slug: string } | undefined;
   entities: readonly LegalEntity[];
   onConnected: (adAccountId: string) => void;
@@ -303,6 +348,7 @@ export function AdsConnectDialog({
   const platforms: AdConnectPlatform[] = [];
   if (meta) platforms.push('meta');
   if (google) platforms.push('google');
+  if (tiktok) platforms.push('tiktok');
   if (linkedin) platforms.push('linkedin');
   if (sandbox) platforms.push('sandbox');
 
@@ -325,7 +371,18 @@ export function AdsConnectDialog({
                 {t('noPlatform')}
               </p>
             ) : (
-              <div className={cn('grid gap-2.5', platforms.length === 1 ? 'grid-cols-1' : platforms.length === 3 ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2')}>
+              <div
+                className={cn(
+                  'grid gap-2.5',
+                  platforms.length === 1
+                    ? 'grid-cols-1'
+                    : platforms.length === 2 || platforms.length === 4
+                      ? 'grid-cols-1 sm:grid-cols-2'
+                      : platforms.length === 3
+                        ? 'grid-cols-1 sm:grid-cols-3'
+                        : 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3',
+                )}
+              >
                 {platforms.map((platform) => (
                   <button
                     key={platform}
@@ -363,6 +420,7 @@ export function AdsConnectDialog({
             </DialogHeader>
             {selected === 'meta' && meta && <ConnectMeta slug={meta.slug} another={another} inDialog />}
             {selected === 'google' && google && <ConnectGoogle slug={google.slug} another={another} inDialog />}
+            {selected === 'tiktok' && tiktok && <ConnectTikTok slug={tiktok.slug} another={another} inDialog />}
             {selected === 'linkedin' && linkedin && <ConnectLinkedIn slug={linkedin.slug} another={another} inDialog />}
             {selected === 'sandbox' && sandbox && <ConnectSandboxForm entities={entities} onConnected={handleConnected} inDialog />}
           </div>
