@@ -156,7 +156,7 @@ const EVENTS_MAX = 300;
 const PAGE = 250;
 const EVENTS_PAGES = 2;
 const BUSY_PAGES = 12;
-// The fields asked for. The event reads select `location` solely to extract an allowlisted Zoom, Google Meet or Teams join link from `location.displayName` in memory when `onlineMeeting.joinUrl` is absent (raw location text, room names and street addresses are never kept); no `body`, `bodyPreview`, organizer or attachment is ever asked for, and the attendees are asked for only to be counted and are never kept. The busy read selects times and the availability flag alone.
+// The fields asked for. The event reads select `location` solely to extract an allowlisted Zoom, Google Meet or Teams join link from `location.displayName` in memory when `onlineMeeting.joinUrl` is absent (raw location text, room names and street addresses are never kept); no `body`, `bodyPreview`, organizer or attachment is ever asked for, and the attendees are asked for only to count invitees and compute transient in-memory normalized attendee emails for keyed HMAC hashing (raw emails are never kept). The busy read selects times and the availability flag alone.
 const EVENT_FIELDS = 'id,subject,seriesMasterId,start,end,isAllDay,isCancelled,location,onlineMeeting,responseStatus,attendees';
 const BUSY_FIELDS = 'start,end,showAs,isCancelled';
 
