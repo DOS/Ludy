@@ -258,7 +258,7 @@ describe('sign-bulk-archive bounded inspect poll and Vy batch extraction', () =>
         status: 'archived',
         errorMessage: null,
         envelopeId: 'env-2',
-        inspectStatus: 'ready',
+        inspectStatus: 'passed',
         extractStatus: 'idle',
         extractCount: 0,
         extractedExpiryDate: null,
@@ -267,7 +267,7 @@ describe('sign-bulk-archive bounded inspect poll and Vy batch extraction', () =>
     ];
 
     let state = [...baseItems];
-    const getEnvelope = vi.fn(async () => ({ inspectStatus: 'ready' as const }));
+    const getEnvelope = vi.fn(async () => ({ inspectStatus: 'passed' as const }));
     const extractObligations = vi
       .fn()
       .mockResolvedValueOnce({
@@ -329,7 +329,7 @@ describe('BulkArchiveExternalDialog SSR rendering and AI-off gate', () => {
     status: 'archived',
     errorMessage: null,
     envelopeId: '01900000-0000-7000-8000-000000000010',
-    inspectStatus: 'ready',
+    inspectStatus: 'passed',
     extractStatus: 'idle',
     extractCount: 0,
     extractedExpiryDate: null,

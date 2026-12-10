@@ -263,7 +263,7 @@ export async function pollInspectReadiness(params: {
     isCancelled,
   } = params;
 
-  if (initialInspectStatus === 'ready' || initialInspectStatus === 'failed') {
+  if (initialInspectStatus === 'passed' || initialInspectStatus === 'failed') {
     return initialInspectStatus;
   }
 
@@ -281,7 +281,7 @@ export async function pollInspectReadiness(params: {
     try {
       const detail = await getEnvelope(envelopeId);
       lastStatus = detail.inspectStatus;
-      if (lastStatus === 'ready' || lastStatus === 'failed') {
+      if (lastStatus === 'passed' || lastStatus === 'failed') {
         return lastStatus;
       }
     } catch {
