@@ -15,7 +15,7 @@
 --
 -- All three tables take the org's default legal entity via b_legal_entity (ludy_finance.legal_entity_fill), carry
 -- RESTRICTIVE le_scope RLS matching ludy_finance.cash_forecast_item, and install the agent write guard via
--- ludy_kernel.apply_tenant_rls. Rows are purged with the org in 20270515060000_ludy_kernel_org_purge_expense_budgets.sql.
+-- ludy_kernel.apply_tenant_rls. Rows are purged with the org in 20270515070000_ludy_kernel_org_purge_expense_budgets.sql.
 SET LOCAL lock_timeout = '2s';
 
 -- ---------------------------------------------------------------------------
