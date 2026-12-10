@@ -175,8 +175,8 @@ describe('eSign Slice 42 monetary threshold approval UI (#7965)', () => {
           deposit={null}
           readinessIssue={null}
           members={[
-            { userId: OWNER_ID, name: 'Giam doc A', email: 'owner@example.test', role: 'owner' },
-            { userId: MEMBER_ID, name: 'Nhan vien B', email: 'member@example.test', role: 'member' },
+            { userId: OWNER_ID, displayName: 'Giam doc A', email: 'owner@example.test', role: 'owner' },
+            { userId: MEMBER_ID, displayName: 'Nhan vien B', email: 'member@example.test', role: 'member' },
           ]}
           approvalState={makeApprovalState({
             thresholdRequired: true,
@@ -215,7 +215,7 @@ describe('eSign Slice 42 monetary threshold approval UI (#7965)', () => {
           deposit={null}
           readinessIssue={null}
           members={[
-            { userId: OWNER_ID, name: 'Director A', email: 'owner@example.test', role: 'owner' },
+            { userId: OWNER_ID, displayName: 'Director A', email: 'owner@example.test', role: 'owner' },
           ]}
           approvalState={makeApprovalState({
             approvalStatus: 'approved',
