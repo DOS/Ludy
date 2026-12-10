@@ -37,6 +37,7 @@ const DEFAULT_CHECKIN_REMINDER_MINUTE_VN = 9 * 60;
 const DEFAULT_CHECKOUT_REMINDER_MINUTE_VN = 17 * 60 + 30;
 const EMPLOYEE_BATCH_LIMIT = 2000;
 const APPROVAL_SOURCE_LIMIT = 500;
+const ENQUEUE_BATCH_SIZE = 500;
 
 interface VnClockSnapshot {
   evaluatedAtIso: string;
@@ -655,6 +656,7 @@ async function evaluateRemindersPlan(
       ])
       .where('sa.org_id', '=', orgId)
       .where('sa.work_date', '=', clock.dateVn)
+      .where('sa.publish_status', '=', 'published')
       .where('st.archived_at', 'is', null)
       .execute(),
     trx
@@ -943,26 +945,29 @@ const hrChatRemindersSweep = defineCommand({
     let approvalDigestQueued = 0;
     let deduplicated = 0;
 
-    for (const item of plan.planned) {
-      const { rows: qRows } = await sql<{ queued: boolean }>`
-        SELECT ludy_hr.chat_delivery_enqueue_system(
-          ${item.channelId}::uuid,
-          ${item.recipientUserId}::uuid,
-          ${item.kind},
-          ${item.dedupeKey},
-          ${item.deepLinkPath},
-          ${JSON.stringify(item.summaryMeta)}::jsonb
-        ) AS queued
+    for (let i = 0; i < plan.planned.length; i += ENQUEUE_BATCH_SIZE) {
+      const chunk = plan.planned.slice(i, i + ENQUEUE_BATCH_SIZE);
+      const payload = chunk.map((item) => ({
+        channel_id: item.channelId,
+        recipient_user_id: item.recipientUserId,
+        kind: item.kind,
+        dedupe_key: item.dedupeKey,
+        deep_link_path: item.deepLinkPath,
+        summary_meta: item.summaryMeta,
+      }));
+      const { rows: batchRows } = await sql<{
+        attendance_queued: number;
+        approval_digest_queued: number;
+        deduplicated: number;
+      }>`
+        SELECT attendance_queued, approval_digest_queued, deduplicated
+        FROM ludy_hr.chat_delivery_enqueue_batch(${JSON.stringify(payload)}::jsonb)
       `.execute(ctx.trx);
-
-      if (qRows[0]?.queued === true) {
-        if (item.kind === 'attendance_reminder') {
-          attendanceQueued += 1;
-        } else {
-          approvalDigestQueued += 1;
-        }
-      } else {
-        deduplicated += 1;
+      const batch = batchRows[0];
+      if (batch) {
+        attendanceQueued += batch.attendance_queued;
+        approvalDigestQueued += batch.approval_digest_queued;
+        deduplicated += batch.deduplicated;
       }
     }
 

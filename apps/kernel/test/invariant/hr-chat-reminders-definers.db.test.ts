@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// DB invariants for HR chat reminders cron worker definers and sweep command (#7267):
+//   - ludy_hr.chat_reminders_due_orgs(integer, uuid)
+//   - ludy_hr.chat_reminders_snapshot(date)
+//   - ludy_hr.chat_delivery_enqueue_batch(jsonb)
+// Part of the invariant suite: imports only package code under test and ./fixtures/.
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb } from '@ludy/db';
+import { migrate } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { Runtime } from '@ludy/kernel-runtime';
+import { hrCommands, hrQueries } from '@ludy/mod-hr';
+import {
+  auditRoleFunctionExecute,
+  createDbClient,
+  createDbPool,
+  createRawPool,
+  resolveDbIdentifiers,
+  setActiveRolePasswords,
+  type DbIdentifiers,
+} from './fixtures/db-identifiers.ts';
+import { TEST_MANIFESTS } from './fixtures/manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
+
+const DUE_ORGS = 'ludy_hr.chat_reminders_due_orgs(integer,uuid)';
+const SNAPSHOT = 'ludy_hr.chat_reminders_snapshot(date)';
+const ENQUEUE_BATCH = 'ludy_hr.chat_delivery_enqueue_batch(jsonb)';
+const DEFINERS = [DUE_ORGS, SNAPSHOT, ENQUEUE_BATCH] as const;
+const SEARCH_PATH = 'search_path=pg_catalog, pg_temp';
+const SYSTEM_ACTOR = { type: 'system' as const, component: 'hr.chat.reminders_sweep' };
+
+describe.skipIf(!ADMIN)(
+  'HR chat reminders cron definers: search_path, worker-only EXECUTE, and sweep guards (#7267)',
+  () => {
+    const dbName = `ludy_test_hr_rem_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+    let adminUrl = '';
+    let dbIds: DbIdentifiers;
+    let adminClient: pg.Client;
+    let appRawPool: pg.Pool;
+    let appPool: pg.Pool;
+    let workerPool: pg.Pool;
+    let runtime: Runtime;
+    let worker: Runtime;
+    let orgId = '';
+    const users: Record<string, string> = {};
+
+    const asUser = (who: string) => ({
+      type: 'user' as const,
+      userId: users[who]!,
+      aal: 'aal1' as const,
+    });
+
+    beforeAll(async () => {
+      const root = new pg.Client({ connectionString: ADMIN });
+      await root.connect();
+      await root.query(`CREATE DATABASE ${dbName}`);
+      await root.end();
+
+      const dbBase = new URL(ADMIN as string);
+      dbBase.pathname = `/${dbName}`;
+      adminUrl = dbBase.toString();
+      await migrate({ adminUrl, dir: MIGRATIONS });
+      dbIds = await resolveDbIdentifiers(adminUrl);
+      await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+
+      const appUrl = new URL(adminUrl);
+      appUrl.username = dbIds.roleName('ludy_app');
+      appUrl.password = 'test-app-pw';
+
+      const workerUrl = new URL(adminUrl);
+      workerUrl.username = dbIds.roleName('ludy_worker');
+      workerUrl.password = 'test-worker-pw';
+
+      adminClient = createDbClient({ connectionString: adminUrl }, dbIds);
+      await adminClient.connect();
+      appRawPool = createRawPool({ connectionString: appUrl.toString(), max: 2 }, dbIds);
+      appPool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds);
+      workerPool = createDbPool({ connectionString: workerUrl.toString(), max: 4 }, dbIds);
+
+      const defs = {
+        commands: [...kernelCommands, ...hrCommands],
+        queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries],
+      };
+      runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(defs);
+      worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(defs);
+
+      const appDb = createDb(appPool);
+      for (const key of ['owner', 'admin', 'member']) {
+        users[key] = await upsertIdentity(appDb, {
+          issuer: 'hr-rem-inv',
+          subject: key,
+          email: `${key}@hr-rem-inv.test`,
+          name: `User ${key}`,
+        });
+      }
+
+      const created = await createOrg(runtime, asUser('owner'), 'Cong ty HR Inv');
+      orgId = created.orgId;
+      await adminClient.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'admin'), ($1, $3, 'member')`,
+        [orgId, users.admin, users.member],
+      );
+    }, 300_000);
+
+    afterAll(async () => {
+      await appRawPool?.end().catch(() => undefined);
+      await appPool?.end().catch(() => undefined);
+      await workerPool?.end().catch(() => undefined);
+      await adminClient?.end().catch(() => undefined);
+      if (!ADMIN) return;
+      const root = new pg.Client({ connectionString: ADMIN });
+      await root.connect();
+      await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+      await root.end();
+    });
+
+    it('pins SECURITY DEFINER and search_path = pg_catalog, pg_temp on all 3 functions', async () => {
+      for (const signature of DEFINERS) {
+        const { rows } = await adminClient.query<{ secdef: boolean; config: string[] | null }>(
+          `SELECT p.prosecdef AS secdef, p.proconfig AS config
+             FROM pg_catalog.pg_proc p
+            WHERE p.oid = pg_catalog.to_regprocedure($1::text)::oid`,
+          [signature],
+        );
+        expect(rows, `${signature} exists`).toHaveLength(1);
+        expect(rows[0]?.secdef, `${signature} is SECURITY DEFINER`).toBe(true);
+        expect(rows[0]?.config ?? [], `${signature} pins search_path`).toContain(SEARCH_PATH);
+      }
+    });
+
+    it('grants EXECUTE to ludy_worker alone and denies PUBLIC, ludy_app, ludy_tenant, ludy_definer_tenant, ludy_prober', async () => {
+      const checkedRoles = ['ludy_worker', 'ludy_app', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_prober', 'public'];
+      for (const signature of DEFINERS) {
+        const { rows: matrix } = await adminClient.query<{ role: string; can: boolean }>(
+          `SELECT r AS role, pg_catalog.has_function_privilege(r, $1::regprocedure, 'EXECUTE') AS can
+             FROM pg_catalog.unnest($2::text[]) r`,
+          [signature, checkedRoles],
+        );
+        const granted = matrix.filter((row) => row.can).map((row) => row.role);
+        expect(granted, `${signature} granted to worker only`).toEqual(['ludy_worker']);
+
+        const audit = await auditRoleFunctionExecute(adminClient, dbIds, signature, ['crove_worker'], 'non_system');
+        expect(audit.rows.some((r) => r.rolname === audit.activeAllowed[0] && r.ok), `worker can execute ${signature}`).toBe(true);
+        expect(audit.rows.filter((r) => r.ok !== r.expected), `${signature} role EXECUTE matrix mismatch`).toEqual([]);
+      }
+
+      await expect(appRawPool.query('SELECT * FROM ludy_hr.chat_reminders_due_orgs(10, NULL)')).rejects.toMatchObject({
+        code: '42501',
+      });
+      await expect(appRawPool.query("SELECT ludy_hr.chat_reminders_snapshot('2026-12-07'::date)")).rejects.toMatchObject({
+        code: '42501',
+      });
+      await expect(appRawPool.query("SELECT * FROM ludy_hr.chat_delivery_enqueue_batch('[]'::jsonb)")).rejects.toMatchObject({
+        code: '42501',
+      });
+
+      // Worker role calls without system context must fail closed with NO_CONTEXT (42501).
+      await expect(workerPool.query("SELECT ludy_hr.chat_reminders_snapshot('2026-12-07'::date)")).rejects.toMatchObject({
+        code: '42501',
+        message: 'NO_CONTEXT',
+      });
+      await expect(workerPool.query("SELECT * FROM ludy_hr.chat_delivery_enqueue_batch('[]'::jsonb)")).rejects.toMatchObject({
+        code: '42501',
+        message: 'NO_CONTEXT',
+      });
+    });
+
+    it('rejects hr.chat.reminders_sweep for owner, admin, and member users (403 FORBIDDEN)', async () => {
+      for (const who of ['owner', 'admin', 'member']) {
+        await expect(
+          runtime.execute('hr.chat.reminders_sweep', {}, { actor: asUser(who), orgId }),
+        ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+      }
+    });
+
+    it('excludes orgs with hr in apps_off from due_orgs and rejects hr.chat.reminders_sweep with MODULE_OFF (404)', async () => {
+      await adminClient.query(
+        `INSERT INTO ludy_hr.chat_channel (org_id, kind, label, enabled, saved_by)
+         VALUES ($1, 'telegram', 'Inv Bot', true, $2)`,
+        [orgId, users.owner],
+      );
+
+      try {
+        const dueBefore = await workerPool.query<{ org_id: string }>(
+          'SELECT org_id FROM ludy_hr.chat_reminders_due_orgs(200, NULL) ORDER BY org_id ASC',
+        );
+        expect(dueBefore.rows.map((r) => r.org_id)).toContain(orgId);
+
+        await adminClient.query(
+          `UPDATE ludy_kernel.tenant SET apps_off = ARRAY['hr'], apps_version = apps_version + 1 WHERE org_id = $1`,
+          [orgId],
+        );
+
+        const dueAfter = await workerPool.query<{ org_id: string }>(
+          'SELECT org_id FROM ludy_hr.chat_reminders_due_orgs(200, NULL) ORDER BY org_id ASC',
+        );
+        expect(dueAfter.rows.map((r) => r.org_id)).not.toContain(orgId);
+
+        await expect(
+          worker.execute(
+            'hr.chat.reminders_sweep',
+            { atIso: '2026-12-07T09:30:00+07:00' },
+            { actor: SYSTEM_ACTOR, orgId },
+          ),
+        ).rejects.toMatchObject({ code: 'MODULE_OFF', status: 404 });
+      } finally {
+        await adminClient.query(
+          `UPDATE ludy_kernel.tenant SET apps_off = ARRAY[]::text[], apps_version = apps_version + 1 WHERE org_id = $1`,
+          [orgId],
+        );
+        await adminClient.query('DELETE FROM ludy_hr.chat_channel WHERE org_id = $1', [orgId]);
+      }
+    });
+  },
+);

@@ -14,6 +14,7 @@ const ACTOR = { type: 'system' as const, component: 'hr.chat.sweep' };
 const REMINDERS_ACTOR = { type: 'system' as const, component: 'hr.chat.reminders_sweep' };
 const SWEEP_BATCH = 50;
 const REMINDERS_DUE_BATCH = 200;
+const MAX_DUE_ORG_PAGES = 50;
 const VN_OFFSET_MS = 7 * 60 * 60_000;
 
 export interface HrChatSweepDeps extends HrChatJobDeps {
@@ -110,35 +111,42 @@ export async function runHrChatRemindersSweep(
     failed: 0,
   };
 
-  const { rows } = await sql<{ org_id: string }>`
-    SELECT org_id
-    FROM ludy_hr.chat_reminders_due_orgs(${REMINDERS_DUE_BATCH}::int)
-    ORDER BY org_id ASC
-  `.execute(deps.workerDb);
+  let afterOrgId: string | null = null;
+  for (let page = 0; page < MAX_DUE_ORG_PAGES; page += 1) {
+    const { rows } = await sql<{ org_id: string }>`
+      SELECT org_id
+      FROM ludy_hr.chat_reminders_due_orgs(${REMINDERS_DUE_BATCH}::int, ${afterOrgId}::uuid)
+      ORDER BY org_id ASC
+    `.execute(deps.workerDb);
+    if (rows.length === 0) break;
 
-  for (const row of rows) {
-    try {
-      const hrOn = await deps.runtime.appOn(row.org_id, 'hr', { fresh: true });
-      if (!hrOn) {
-        continue;
+    for (const row of rows) {
+      try {
+        const hrOn = await deps.runtime.appOn(row.org_id, 'hr', { fresh: true });
+        if (!hrOn) {
+          continue;
+        }
+
+        const res = await deps.runtime.execute<HrChatRemindersResult>(
+          'hr.chat.reminders_sweep',
+          deps.now ? { atIso: deps.now.toISOString() } : {},
+          { actor: REMINDERS_ACTOR, orgId: row.org_id },
+        );
+        totals.orgs += 1;
+        totals.attendanceQueued += res.attendanceQueued;
+        totals.approvalDigestQueued += res.approvalDigestQueued;
+        totals.deduplicated += res.deduplicated;
+      } catch (error) {
+        console.error(
+          `[hr-chat-reminders-sweep] org ${row.org_id.slice(0, 8)}`,
+          error instanceof Error ? error.name : typeof error,
+        );
+        totals.failed += 1;
       }
-
-      const res = await deps.runtime.execute<HrChatRemindersResult>(
-        'hr.chat.reminders_sweep',
-        deps.now ? { atIso: deps.now.toISOString() } : {},
-        { actor: REMINDERS_ACTOR, orgId: row.org_id },
-      );
-      totals.orgs += 1;
-      totals.attendanceQueued += res.attendanceQueued;
-      totals.approvalDigestQueued += res.approvalDigestQueued;
-      totals.deduplicated += res.deduplicated;
-    } catch (error) {
-      console.error(
-        `[hr-chat-reminders-sweep] org ${row.org_id.slice(0, 8)}`,
-        error instanceof Error ? error.name : typeof error,
-      );
-      totals.failed += 1;
     }
+
+    afterOrgId = rows[rows.length - 1]!.org_id;
+    if (rows.length < REMINDERS_DUE_BATCH) break;
   }
 
   return totals;

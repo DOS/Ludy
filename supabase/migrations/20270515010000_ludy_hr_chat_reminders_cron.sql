@@ -1,11 +1,14 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Ludy HR (#7267): Scheduled worker cron sweep for deterministic VN (+07:00) HR chat reminders.
--- Adds worker-only SECURITY DEFINER helpers for due-org discovery, non-sensitive snapshot reads,
--- and idempotent system delivery queueing while keeping all ludy_hr.* user-only RLS intact.
+-- Adds worker-only SECURITY DEFINER helpers for due-org cursor pagination, non-sensitive snapshot reads,
+-- and idempotent batch system delivery queueing while keeping all ludy_hr.* user-only RLS intact.
 SET LOCAL lock_timeout = '2s';
 
--- 1. Due-org discovery for the HR chat reminders worker sweep (ADR-0053 'work').
-CREATE OR REPLACE FUNCTION ludy_hr.chat_reminders_due_orgs(p_limit integer)
+-- 1. Keyset-paginated due-org discovery for the HR chat reminders worker sweep (ADR-0053 'work').
+CREATE OR REPLACE FUNCTION ludy_hr.chat_reminders_due_orgs(
+  p_limit integer,
+  p_after_org_id uuid DEFAULT NULL
+)
 RETURNS TABLE (org_id uuid)
 LANGUAGE plpgsql
 STABLE
@@ -23,6 +26,7 @@ BEGIN
   FROM ludy_kernel.tenant t
   WHERE t.status = 'active'
     AND NOT ('hr' = ANY (COALESCE(t.apps_off, ARRAY[]::text[])))
+    AND (p_after_org_id IS NULL OR t.org_id > p_after_org_id)
     AND EXISTS (
       SELECT 1
       FROM ludy_hr.chat_channel c
@@ -30,11 +34,14 @@ BEGIN
         ON m.org_id = c.org_id
        AND m.user_id = c.saved_by
        AND m.role IN ('owner', 'admin')
+      JOIN ludy_kernel.user_account u
+        ON u.id = m.user_id
+       AND u.disabled_at IS NULL
       WHERE c.org_id = t.org_id
         AND c.enabled = true
     )
   ORDER BY t.org_id ASC
-  LIMIT pg_catalog.greatest(1, pg_catalog.least(COALESCE(p_limit, 200), 500));
+  LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 200), 500));
 END $$;
 
 -- 2. Non-sensitive single-org snapshot for deterministic VN (+07:00) reminders evaluation.
@@ -79,6 +86,9 @@ BEGIN
         '[]'::jsonb
       )
       FROM ludy_kernel.tenant_member tm
+      JOIN ludy_kernel.user_account u
+        ON u.id = tm.user_id
+       AND u.disabled_at IS NULL
       WHERE tm.org_id = v_org
     ),
     'channels', (
@@ -123,15 +133,15 @@ BEGIN
       SELECT COALESCE(
         pg_catalog.jsonb_agg(
           pg_catalog.jsonb_build_object(
-            'id', r.id,
-            'legal_entity_id', r.legal_entity_id,
-            'department_id', r.department_id,
-            'user_id', r.user_id,
-            'display_name', r.display_name,
-            'status', r.status,
-            'ended_on', r.ended_on
+            'id', emp.id,
+            'legal_entity_id', emp.legal_entity_id,
+            'department_id', emp.department_id,
+            'user_id', emp.user_id,
+            'display_name', emp.display_name,
+            'status', emp.status,
+            'ended_on', emp.ended_on
           )
-          ORDER BY r.created_at ASC, r.id ASC
+          ORDER BY emp.created_at ASC, emp.id ASC
         ),
         '[]'::jsonb
       )
@@ -140,9 +150,60 @@ BEGIN
         FROM ludy_hr.payroll_employee e
         WHERE e.org_id = v_org
           AND e.erased_at IS NULL
-        ORDER BY e.created_at ASC, e.id ASC
-        LIMIT 2000
-      ) r
+          AND e.id IN (
+            SELECT active_linked.id
+            FROM (
+              SELECT pe.id
+              FROM ludy_hr.payroll_employee pe
+              WHERE pe.org_id = v_org
+                AND pe.erased_at IS NULL
+                AND pe.status = 'active'
+                AND pe.user_id IS NOT NULL
+              ORDER BY pe.created_at ASC, pe.id ASC
+              LIMIT 2000
+            ) active_linked
+            UNION
+            SELECT lr.employee_id
+            FROM ludy_hr.leave_request lr
+            WHERE lr.org_id = v_org
+              AND lr.status IN ('pending_l1', 'pending_final')
+            UNION
+            SELECT ot.employee_id
+            FROM ludy_hr.overtime_request ot
+            WHERE ot.org_id = v_org
+              AND ot.status IN ('pending_l1', 'pending_final')
+            UNION
+            SELECT acr.employee_id
+            FROM ludy_hr.attendance_correction_request acr
+            WHERE acr.org_id = v_org
+              AND acr.status IN ('pending', 'pending_l1', 'pending_final')
+            UNION
+            SELECT ssr.requester_employee_id
+            FROM ludy_hr.shift_swap_request ssr
+            WHERE ssr.org_id = v_org
+              AND ssr.status = 'pending'
+            UNION
+            SELECT ssr.target_employee_id
+            FROM ludy_hr.shift_swap_request ssr
+            WHERE ssr.org_id = v_org
+              AND ssr.status = 'pending'
+            UNION
+            SELECT btr.employee_id
+            FROM ludy_hr.business_trip_request btr
+            WHERE btr.org_id = v_org
+              AND btr.status IN ('pending_l1', 'pending_final')
+            UNION
+            SELECT epcr.employee_id
+            FROM ludy_hr.employee_profile_change_request epcr
+            WHERE epcr.org_id = v_org
+              AND epcr.status = 'pending'
+            UNION
+            SELECT elr.employee_id
+            FROM ludy_hr.employment_letter_request elr
+            WHERE elr.org_id = v_org
+              AND elr.status = 'pending'
+          )
+      ) emp
     ),
     'holidays', (
       SELECT COALESCE(
@@ -184,6 +245,7 @@ BEGIN
        AND st.id = sa.shift_template_id
       WHERE sa.org_id = v_org
         AND sa.work_date = p_date_vn
+        AND sa.publish_status = 'published'
         AND st.archived_at IS NULL
     ),
     'attendanceLogs', (
@@ -406,24 +468,31 @@ BEGIN
   );
 END $$;
 
--- 3. Idempotent system-actor enqueue into ludy_hr.chat_delivery with strict PDPL & standing validation.
-CREATE OR REPLACE FUNCTION ludy_hr.chat_delivery_enqueue_system(
-  p_channel_id uuid,
-  p_recipient_user_id uuid,
-  p_kind text,
-  p_dedupe_key text,
-  p_deep_link_path text,
-  p_summary_meta jsonb
+-- 3. Idempotent batch system-actor enqueue into ludy_hr.chat_delivery with strict PDPL & standing validation.
+CREATE OR REPLACE FUNCTION ludy_hr.chat_delivery_enqueue_batch(p_items jsonb)
+RETURNS TABLE (
+  attendance_queued integer,
+  approval_digest_queued integer,
+  deduplicated integer
 )
-RETURNS boolean
 LANGUAGE plpgsql
 VOLATILE
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
+#variable_conflict use_column
 DECLARE
   v_org uuid := ludy_hr.chat_system();
-  v_id uuid;
+  v_total integer;
+  v_item jsonb;
+  v_channel_id uuid;
+  v_recipient_user_id uuid;
+  v_kind text;
+  v_dedupe_key text;
+  v_deep_link_path text;
+  v_summary_meta jsonb;
+  v_att_queued integer := 0;
+  v_appr_queued integer := 0;
 BEGIN
   IF NOT EXISTS (
     SELECT 1
@@ -435,69 +504,135 @@ BEGIN
     RAISE EXCEPTION 'HR_CHAT_ORG_INACTIVE' USING ERRCODE = '42501';
   END IF;
 
-  IF p_kind IS NULL
-     OR p_kind NOT IN ('attendance_reminder', 'approval_digest')
-     OR p_channel_id IS NULL
-     OR p_dedupe_key IS NULL
-     OR pg_catalog.char_length(pg_catalog.btrim(p_dedupe_key)) NOT BETWEEN 1 AND 200
-     OR p_deep_link_path IS NULL
-     OR pg_catalog.char_length(p_deep_link_path) NOT BETWEEN 1 AND 500
-     OR pg_catalog.left(p_deep_link_path, 1) <> '/'
-     OR NOT ludy_hr.chat_standing(v_org, p_channel_id)
-     OR NOT EXISTS (
-       SELECT 1
-       FROM ludy_hr.chat_channel c
-       WHERE c.org_id = v_org
-         AND c.id = p_channel_id
-         AND c.enabled = true
-     )
-     OR NOT ludy_hr.chat_summary_meta_ok(p_summary_meta) THEN
+  IF p_items IS NULL OR pg_catalog.jsonb_typeof(p_items) <> 'array' THEN
     RAISE EXCEPTION 'HR_CHAT_DELIVERY_INVALID' USING ERRCODE = '22023';
   END IF;
 
-  IF p_recipient_user_id IS NOT NULL AND NOT EXISTS (
-    SELECT 1
-    FROM ludy_hr.member_chat_link l
-    WHERE l.org_id = v_org
-      AND l.user_id = p_recipient_user_id
-      AND l.channel_id = p_channel_id
-      AND l.consent_given_at IS NOT NULL
-      AND l.revoked_at IS NULL
-  ) THEN
+  v_total := pg_catalog.jsonb_array_length(p_items);
+  IF v_total > 2000 THEN
     RAISE EXCEPTION 'HR_CHAT_DELIVERY_INVALID' USING ERRCODE = '22023';
   END IF;
 
-  INSERT INTO ludy_hr.chat_delivery (
-    org_id,
-    channel_id,
-    recipient_user_id,
-    kind,
-    dedupe_key,
-    deep_link_path,
-    summary_meta,
-    status
-  )
-  VALUES (
-    v_org,
-    p_channel_id,
-    p_recipient_user_id,
-    p_kind,
-    p_dedupe_key,
-    p_deep_link_path,
-    p_summary_meta,
-    'queued'
-  )
-  ON CONFLICT ON CONSTRAINT chat_delivery_dedupe_uq DO NOTHING
-  RETURNING id INTO v_id;
+  IF v_total = 0 THEN
+    RETURN QUERY SELECT 0::integer, 0::integer, 0::integer;
+    RETURN;
+  END IF;
 
-  RETURN v_id IS NOT NULL;
+  FOR v_item IN SELECT e.value FROM pg_catalog.jsonb_array_elements(p_items) AS e(value) LOOP
+    IF v_item IS NULL OR pg_catalog.jsonb_typeof(v_item) <> 'object' THEN
+      RAISE EXCEPTION 'HR_CHAT_DELIVERY_INVALID' USING ERRCODE = '22023';
+    END IF;
+
+    IF (v_item ->> 'channel_id') IS NULL THEN
+      RAISE EXCEPTION 'HR_CHAT_DELIVERY_INVALID' USING ERRCODE = '22023';
+    END IF;
+    BEGIN
+      v_channel_id := (v_item ->> 'channel_id')::uuid;
+      IF (v_item -> 'recipient_user_id') IS NULL
+         OR pg_catalog.jsonb_typeof(v_item -> 'recipient_user_id') = 'null' THEN
+        v_recipient_user_id := NULL;
+      ELSE
+        v_recipient_user_id := (v_item ->> 'recipient_user_id')::uuid;
+      END IF;
+    EXCEPTION WHEN invalid_text_representation THEN
+      RAISE EXCEPTION 'HR_CHAT_DELIVERY_INVALID' USING ERRCODE = '22023';
+    END;
+
+    v_kind := v_item ->> 'kind';
+    v_dedupe_key := v_item ->> 'dedupe_key';
+    v_deep_link_path := v_item ->> 'deep_link_path';
+    v_summary_meta := v_item -> 'summary_meta';
+
+    IF v_kind IS NULL
+       OR v_kind NOT IN ('attendance_reminder', 'approval_digest')
+       OR v_channel_id IS NULL
+       OR v_dedupe_key IS NULL
+       OR pg_catalog.char_length(pg_catalog.btrim(v_dedupe_key)) NOT BETWEEN 1 AND 200
+       OR v_deep_link_path IS NULL
+       OR pg_catalog.char_length(v_deep_link_path) NOT BETWEEN 1 AND 500
+       OR pg_catalog.left(v_deep_link_path, 1) <> '/'
+       OR NOT ludy_hr.chat_standing(v_org, v_channel_id)
+       OR NOT EXISTS (
+         SELECT 1
+         FROM ludy_hr.chat_channel c
+         WHERE c.org_id = v_org
+           AND c.id = v_channel_id
+           AND c.enabled = true
+       )
+       OR NOT ludy_hr.chat_summary_meta_ok(v_summary_meta) THEN
+      RAISE EXCEPTION 'HR_CHAT_DELIVERY_INVALID' USING ERRCODE = '22023';
+    END IF;
+
+    IF v_recipient_user_id IS NOT NULL AND NOT EXISTS (
+      SELECT 1
+      FROM ludy_hr.member_chat_link l
+      WHERE l.org_id = v_org
+        AND l.user_id = v_recipient_user_id
+        AND l.channel_id = v_channel_id
+        AND l.consent_given_at IS NOT NULL
+        AND l.revoked_at IS NULL
+    ) THEN
+      RAISE EXCEPTION 'HR_CHAT_DELIVERY_INVALID' USING ERRCODE = '22023';
+    END IF;
+  END LOOP;
+
+  WITH input_rows AS (
+    SELECT DISTINCT ON ((e.val ->> 'dedupe_key'))
+      (e.val ->> 'channel_id')::uuid AS channel_id,
+      CASE
+        WHEN (e.val -> 'recipient_user_id') IS NULL
+          OR pg_catalog.jsonb_typeof(e.val -> 'recipient_user_id') = 'null'
+          THEN NULL::uuid
+        ELSE (e.val ->> 'recipient_user_id')::uuid
+      END AS recipient_user_id,
+      (e.val ->> 'kind') AS kind,
+      (e.val ->> 'dedupe_key') AS dedupe_key,
+      (e.val ->> 'deep_link_path') AS deep_link_path,
+      (e.val -> 'summary_meta') AS summary_meta
+    FROM pg_catalog.jsonb_array_elements(p_items) WITH ORDINALITY AS e(val, ord)
+    ORDER BY (e.val ->> 'dedupe_key'), e.ord ASC
+  ),
+  inserted AS (
+    INSERT INTO ludy_hr.chat_delivery (
+      org_id,
+      channel_id,
+      recipient_user_id,
+      kind,
+      dedupe_key,
+      deep_link_path,
+      summary_meta,
+      status
+    )
+    SELECT
+      v_org,
+      r.channel_id,
+      r.recipient_user_id,
+      r.kind,
+      r.dedupe_key,
+      r.deep_link_path,
+      r.summary_meta,
+      'queued'
+    FROM input_rows r
+    ON CONFLICT ON CONSTRAINT chat_delivery_dedupe_uq DO NOTHING
+    RETURNING kind
+  )
+  SELECT
+    COALESCE(pg_catalog.count(*) FILTER (WHERE kind = 'attendance_reminder'), 0)::integer,
+    COALESCE(pg_catalog.count(*) FILTER (WHERE kind = 'approval_digest'), 0)::integer
+  INTO v_att_queued, v_appr_queued
+  FROM inserted;
+
+  RETURN QUERY SELECT
+    v_att_queued,
+    v_appr_queued,
+    (v_total - (v_att_queued + v_appr_queued))::integer;
 END $$;
 
 -- 4. Strict worker-only function grants
 REVOKE ALL ON FUNCTION
-  ludy_hr.chat_reminders_due_orgs(integer),
+  ludy_hr.chat_reminders_due_orgs(integer, uuid),
   ludy_hr.chat_reminders_snapshot(date),
-  ludy_hr.chat_delivery_enqueue_system(uuid, uuid, text, text, text, jsonb)
+  ludy_hr.chat_delivery_enqueue_batch(jsonb)
 FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
 DO $$
@@ -512,16 +647,16 @@ BEGIN
   LOOP
     EXECUTE pg_catalog.format(
       'REVOKE ALL ON FUNCTION '
-      'ludy_hr.chat_reminders_due_orgs(integer), '
+      'ludy_hr.chat_reminders_due_orgs(integer, uuid), '
       'ludy_hr.chat_reminders_snapshot(date), '
-      'ludy_hr.chat_delivery_enqueue_system(uuid, uuid, text, text, text, jsonb) FROM %I',
+      'ludy_hr.chat_delivery_enqueue_batch(jsonb) FROM %I',
       v_role
     );
   END LOOP;
 END $$;
 
 GRANT EXECUTE ON FUNCTION
-  ludy_hr.chat_reminders_due_orgs(integer),
+  ludy_hr.chat_reminders_due_orgs(integer, uuid),
   ludy_hr.chat_reminders_snapshot(date),
-  ludy_hr.chat_delivery_enqueue_system(uuid, uuid, text, text, text, jsonb)
+  ludy_hr.chat_delivery_enqueue_batch(jsonb)
 TO ludy_worker;
