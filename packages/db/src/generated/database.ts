@@ -4253,11 +4253,11 @@ export interface HrShiftAssignmentTable {
   shift_template_id: string;
   work_date: ColumnType<string, string, NotGranted>;
   note: string | null;
-  publish_status: Generated<string>;
-  published_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  publish_status: Generated<string>;
+  published_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_hr.shift_open_claim */

@@ -513,7 +513,7 @@ export const shiftRosterPublish = defineCommand({
             channel_id: channelId,
             recipient_user_id: emp.user_id,
             kind: 'shift_roster_published',
-            dedupe_key: `shift_pub:${legalEntityId}:${parsed.weekStart}:${emp.id}`,
+            dedupe_key: `shift_pub:${legalEntityId}:${parsed.weekStart}:${parsed.departmentId ?? 'all'}:${emp.id}`,
             deep_link_path: deepLinkPath,
             summary_meta: serializedMeta,
             status: 'queued',
