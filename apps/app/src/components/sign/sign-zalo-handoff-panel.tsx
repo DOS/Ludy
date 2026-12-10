@@ -514,7 +514,7 @@ function SignZaloHandoffInner({
               ) : null}
               <div className="min-w-0 flex-1 space-y-2 self-stretch">
                 <div className="rounded-md border border-border/80 bg-card px-2.5 py-1.5">
-                  <p className="text-[11px] text-muted-foreground">{t('verifyCodeLabel')}</p>
+                  <p className="text-xs text-muted-foreground">{t('verifyCodeLabel')}</p>
                   <p
                     className="font-mono text-xs font-semibold text-foreground [overflow-wrap:anywhere]"
                     data-testid="sign-zalo-verify-code"

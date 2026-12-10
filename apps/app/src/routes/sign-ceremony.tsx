@@ -4132,7 +4132,7 @@ export function CeremonyMobileTermsSheet({
             </dl>
             {viewState.message ? (
               <div className="border-t border-border/70 pt-2">
-                <p className="text-[11px] font-medium text-muted-foreground">{t('senderMessageLabel')}</p>
+                <p className="text-xs font-medium text-muted-foreground">{t('senderMessageLabel')}</p>
                 <p className="mt-0.5 whitespace-pre-wrap text-xs text-foreground [overflow-wrap:anywhere]">
                   {viewState.message}
                 </p>
