@@ -168,13 +168,13 @@ describe('Vietnamese SME starter template pack (#6667)', () => {
       const vars = buildDeterministicStarterVariables({
         kind,
         orgName: 'Công ty TNHH Minh Phát',
-        orgTaxCode: '0311223344',
+        orgTaxCode: '0312345678',
         orgAddress: '100 Pasteur, Quận 1, TP. Hồ Chí Minh',
         orgRepresentative: 'Nguyễn Văn Hùng',
         crmContact: {
           name: 'Phạm Thị Lan',
           companyName: 'Công ty Cổ phần Thương mại Việt Tiến',
-          taxCode: '0105566778',
+          taxCode: '0109876543',
           address: '45 Tràng Tiền, Hà Nội',
         },
         todayIso: '2026-12-10',
