@@ -77,6 +77,7 @@ import { parsePlanSearch } from './lib/social-plan-export.ts';
 import { parseSocialSearch } from './lib/social.ts';
 import { parseJournalSearch, parseTextSearch } from './lib/search.ts';
 import { OPEN_TASK_STATUSES, parseTasksSearch } from './lib/agents.ts';
+import { chooseEntity, keptEntity, type VisibleEntity } from './lib/legal-entity-choice.ts';
 import { ROUTE_PREFETCH_DELAY_MS, ROUTE_PREFETCH_MIN_STALE_TIME_MS, prefetchOrgQuery } from './lib/route-prefetch.ts';
 import { parseNotesSearch } from './lib/notes.ts';
 import { parseAdsSearch } from './lib/ads.ts';
@@ -622,6 +623,14 @@ function prefetchActiveOrg<
   void prefetchOrgQuery(queryClient, activeOrg, options);
 }
 
+// Resolves the active legal entity from the already-settled bookEntities cache so finance prefetches match
+// useChosenEntity() exactly; returns undefined when entities have not loaded yet so we never prefetch the wrong books.
+function cachedChosenEntityId(slug: string): string | null | undefined {
+  const entities = queryClient.getQueryData<readonly VisibleEntity[]>(orpc.bookEntities.list.queryKey());
+  if (!entities) return undefined;
+  return chooseEntity(entities, keptEntity(slug));
+}
+
 // The org's own apps (kernel.org.apps, ADR-0053 slice d): read before a screen opens, once for each org entered, so a menu or a screen never flashes for an app the org switched off.
 // Later navigations in the same org use the answer the store has and refresh it in the background (the stream's org_apps hint keeps it fresh too), so no screen change waits for the
 // network. If the read fails the deployment's list stands: the API gates every call itself, so a failed read costs a menu item that answers "not available", never a way in.
@@ -700,7 +709,9 @@ const documentsRoute = createRoute({
   path: 'documents',
   validateSearch: parseTextSearch,
   loader: ({ params }) => {
-    prefetchActiveOrg(params.slug, orpc.documents.list.queryOptions({ input: { legalEntityId: undefined } }));
+    const entityId = cachedChosenEntityId(params.slug);
+    if (entityId === undefined) return;
+    prefetchActiveOrg(params.slug, orpc.documents.list.queryOptions({ input: { legalEntityId: entityId ?? undefined } }));
   },
   component: DocumentsPage,
 });
@@ -717,7 +728,14 @@ const accountingOverviewRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'accounting',
   loader: ({ params }) => {
-    prefetchActiveOrg(params.slug, orpc.financeOverview.get.queryOptions({ input: { range: 'last_30_days' } }));
+    const entityId = cachedChosenEntityId(params.slug);
+    if (entityId === undefined) return;
+    prefetchActiveOrg(
+      params.slug,
+      orpc.financeOverview.get.queryOptions({
+        input: { range: 'last_30_days', ...(entityId ? { legalEntityId: entityId } : {}) },
+      }),
+    );
   },
   component: AccountingOverviewPage,
 });
@@ -742,14 +760,8 @@ function HouseholdScreen() {
 const householdRoute = createRoute({ getParentRoute: () => orgRoute, path: 'household', validateSearch: parseHouseholdSearch, component: HouseholdScreen });
 const marketplaceRoute = createRoute({ getParentRoute: () => orgRoute, path: 'marketplace', component: MarketplaceBalancePage });
 // The HR app's staff list (#2530), with the hr module: owners and admins only.
-const hrEmployeesRoute = createRoute({
-  getParentRoute: () => orgRoute,
-  path: 'hr/employees',
-  loader: ({ params }) => {
-    prefetchActiveOrg(params.slug, orpc.hr.payroll.employees.list.queryOptions({ input: { status: 'active', limit: 200 } }));
-  },
-  component: HrEmployeesPage,
-});
+// Sensitive HR reads log access in Runtime.query(), so they are intentionally not prefetched on hover (#7905).
+const hrEmployeesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/employees', component: HrEmployeesPage });
 const hrAttendanceRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/attendance', remountDeps: ({ params }) => params, component: HrAttendancePage });
 // Lightweight recruiting (#3425): job openings, candidate pipeline, calendar interviews, 1-click hire and Ly brief.
 const hrRecruitingRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/recruiting', component: HrRecruitingPage });
@@ -758,15 +770,8 @@ const hrPayrollRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/p
 // The HR app's declaration lists (#2533): the D02-LT, the quarterly and annual PIT data and the certificate data, to print, save as a PDF or download as xlsx.
 const hrDeclarationsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/declarations', component: HrDeclarationsPage });
 const hrBankTemplatesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/bank-templates', component: HrBankTemplatesPage });
-const hrMyRoute = createRoute({
-  getParentRoute: () => orgRoute,
-  path: 'hr/my',
-  remountDeps: ({ params }) => params,
-  loader: ({ params }) => {
-    prefetchActiveOrg(params.slug, orpc.hr.self.profile.get.queryOptions({ input: {} }));
-  },
-  component: HrSelfServicePage,
-});
+// Sensitive HR self-service profile reads log access in Runtime.query(), so intentionally not prefetched on hover (#7905).
+const hrMyRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/my', remountDeps: ({ params }) => params, component: HrSelfServicePage });
 const journalRoute = createRoute({ getParentRoute: () => orgRoute, path: 'journal', validateSearch: parseJournalSearch, component: JournalPage });
 // Cash and bank vouchers (issue #327); ?type=&from=&to= keep the list's filters (#1513).
 const vouchersRoute = createRoute({ getParentRoute: () => orgRoute, path: 'vouchers', validateSearch: parseVouchersSearch, component: VouchersPage });
@@ -931,14 +936,8 @@ const notificationsRoute = createRoute({
   },
   component: NotificationsPage,
 });
-const agentsRoute = createRoute({
-  getParentRoute: () => orgRoute,
-  path: 'agents',
-  loader: ({ params }) => {
-    prefetchActiveOrg(params.slug, orpc.chart.get.queryOptions());
-  },
-  component: AgentsPage,
-});
+// kernel.chart.get reads the full org chart and member profiles, so AgentsPage fetches it on open rather than hover (#7905).
+const agentsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'agents', component: AgentsPage });
 // The AI use and budgets and the AI apps connected over MCP: screens of the Ludy AI app (#3225), moved off the org chart screen and Settings.
 const aiUsageRoute = createRoute({ getParentRoute: () => orgRoute, path: 'ai-usage', component: AiUsagePage });
 const aiConnectionsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'ai-connections', component: AiConnectionsPage });
@@ -975,7 +974,8 @@ const dealsRoute = createRoute({
     ...(typeof search.quote === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.quote) ? { quote: search.quote.toLowerCase() } : {}),
   }),
   loader: ({ params }) => {
-    prefetchActiveOrg(params.slug, orpc.crm.deals.board.queryOptions({ input: {} }));
+    // Pipeline stages are bounded and shared by both board and list views on desktop and mobile.
+    prefetchActiveOrg(params.slug, orpc.crm.pipeline.stages.queryOptions({ input: {} }));
   },
   component: DealsPage,
 });

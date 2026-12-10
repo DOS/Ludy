@@ -197,6 +197,9 @@ export function isPlainLeftClick(event: ClickModifierEvent): boolean {
   );
 }
 
+// Fallback reset delay if a navigation blocker (useBlocker) keeps the user on the current pathname (#7905).
+export const PENDING_NAV_RESET_MS = 1_500;
+
 // Resolves the optimistic pathname when a sidebar navigation is in flight, falling back to the router's pathname (#7905).
 export function resolveOptimisticPath(pathname: string, pendingPath: string | null): string {
   return pendingPath ?? pathname;
@@ -245,6 +248,13 @@ export function ShellNav({
   useEffect(() => {
     setPendingPath(null);
   }, [pathname]);
+  useEffect(() => {
+    if (pendingPath === null) return;
+    const timer = setTimeout(() => {
+      setPendingPath(null);
+    }, PENDING_NAV_RESET_MS);
+    return () => clearTimeout(timer);
+  }, [pendingPath]);
   const effectivePathname = resolveOptimisticPath(pathname, pendingPath);
   const effectiveApp = pendingPath ? appOfPath(pendingPath) : app;
   const current = effectiveApp === null ? undefined : apps.find((a) => a.id === effectiveApp);
@@ -274,20 +284,20 @@ export function ShellNav({
   const [financeStockExpanded, setFinanceStockExpanded] = useFinanceSidebarGroupExpanded('stock');
   const [financeBooksExpanded, setFinanceBooksExpanded] = useFinanceSidebarGroupExpanded('books');
   const [customizeNavOpen, setCustomizeNavOpen] = useState(false);
-  const activeProjectId = activeProjectIdFromPath(pathname);
+  const activeProjectId = activeProjectIdFromPath(effectivePathname);
   const activeProjectView = useActiveProjectView(activeProjectId, searchStr);
-  const onMyWorkRoute = isMyWorkPath(pathname);
-  const activeMyWorkNav = useActiveMyWorkNavSelection(pathname, searchStr);
-  const onNotesRoute = isNotesPath(pathname);
-  const activeNotesNav = useActiveNotesNavSelection(pathname, searchStr);
-  const activeEngageInbox = activeEngageInboxBucket(pathname, searchStr);
-  const activeEngageContacts = activeEngageContactsItem(pathname);
-  const activeEngageSocial = activeEngageSocialItem(pathname);
-  const activeFinanceDocuments = activeFinanceDocumentsItem(pathname);
-  const activeFinanceSales = activeFinanceSalesItem(pathname);
-  const activeFinanceTax = activeFinanceTaxItem(pathname);
-  const activeFinanceStock = activeFinanceStockItem(pathname);
-  const activeFinanceBooks = activeFinanceBooksItem(pathname);
+  const onMyWorkRoute = isMyWorkPath(effectivePathname);
+  const activeMyWorkNav = useActiveMyWorkNavSelection(effectivePathname, searchStr);
+  const onNotesRoute = isNotesPath(effectivePathname);
+  const activeNotesNav = useActiveNotesNavSelection(effectivePathname, searchStr);
+  const activeEngageInbox = activeEngageInboxBucket(effectivePathname, searchStr);
+  const activeEngageContacts = activeEngageContactsItem(effectivePathname);
+  const activeEngageSocial = activeEngageSocialItem(effectivePathname);
+  const activeFinanceDocuments = activeFinanceDocumentsItem(effectivePathname);
+  const activeFinanceSales = activeFinanceSalesItem(effectivePathname);
+  const activeFinanceTax = activeFinanceTaxItem(effectivePathname);
+  const activeFinanceStock = activeFinanceStockItem(effectivePathname);
+  const activeFinanceBooks = activeFinanceBooksItem(effectivePathname);
   const [expandedProjectIds, setExpandedProjectIds] = useState<Record<string, boolean>>({});
   const isProjectAccordionExpanded = (projectId: string) =>
     expandedProjectIds[projectId] ?? (activeProjectId === projectId);
