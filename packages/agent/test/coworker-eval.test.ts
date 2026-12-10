@@ -13,6 +13,7 @@ import {
   PayrollCoworker,
   CitEstimateCoworker,
   AdvanceSettleCoworker,
+  IntakeClassifyCoworker,
   OpeningInvoiceDraftCoworker,
   QuarterSummaryCoworker,
   SchedulingReader,
@@ -1049,6 +1050,15 @@ function createStubRuntime() {
       text: JSON.stringify({
         selectedIds: ['11111111-1111-4111-8111-111111111111'],
         note: 'Hoa don 0000123 khop ngay sau tam ung va nam trong so du 141.',
+      }),
+      usage: zeroUsage,
+    })),
+    intakeClassify: new IntakeClassifyCoworker(STUB_CONFIG, async () => ({
+      text: JSON.stringify({
+        targetKind: 'cash_voucher',
+        direction: null,
+        confidenceTier: 'medium',
+        reason: 'Tệp có dấu hiệu là phiếu chi tiền mặt cần đối chiếu thủ công.',
       }),
       usage: zeroUsage,
     })),

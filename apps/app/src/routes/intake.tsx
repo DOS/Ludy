@@ -1,0 +1,515 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Universal Multi-File Intake Dropzone, 3-Tier Classifier & 1-Click Clean Batch Approval (Wave 66a, #7989).
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useCallback, useRef, useState, type DragEvent } from 'react';
+import { useTranslations } from 'use-intl';
+import type {
+  IntakeItemContract,
+  IntakeRuleMatchKindContract,
+  IntakeRuleTargetKindContract,
+} from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
+import { Input } from '@ludy/ui/components/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@ludy/ui/components/select';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
+import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { CodeText, Empty, ErrorText, LoadError, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
+import { XmlPreviewDrawer } from '../components/xml-preview-drawer.tsx';
+import { useAiAvailability } from '../lib/ai-availability.ts';
+import { client, errorMessage, orpc, queryClient, uploadDocument } from '../lib/api.ts';
+import { toast } from '../lib/toast.ts';
+
+const UNIVERSAL_ACCEPT =
+  '.xml,.pdf,.zip,.xlsx,.csv,.png,.jpg,.jpeg,.webp,application/xml,text/xml,application/pdf,application/zip,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,image/png,image/jpeg,image/webp';
+
+const TARGET_KINDS: readonly IntakeRuleTargetKindContract[] = [
+  'purchase_invoice',
+  'sale_invoice',
+  'bank_statement',
+  'cash_voucher',
+  'portal_list',
+  'supporting_doc',
+];
+
+function confidenceBadgeVariant(tier: IntakeItemContract['confidenceTier']): 'success' | 'secondary' | 'outline' {
+  if (tier === 'high') return 'success';
+  if (tier === 'medium') return 'secondary';
+  return 'outline';
+}
+
+export function IntakePage() {
+  const t = useTranslations('financeIntake');
+  const chosenEntity = useChosenEntity();
+  const legalEntityId = chosenEntity.legalEntityId ?? undefined;
+  const ai = useAiAvailability('finance');
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const [activeBatchId, setActiveBatchId] = useState<string | null>(null);
+  const [uploadingCount, setUploadingCount] = useState(0);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+
+  // Slide-over XML preview drawer state
+  const [previewItem, setPreviewItem] = useState<IntakeItemContract | null>(null);
+
+  // Inline reclassify state
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [editTargetKind, setEditTargetKind] = useState<IntakeRuleTargetKindContract>('purchase_invoice');
+  const [teachRule, setTeachRule] = useState(true);
+  const [teachMatchKind, setTeachMatchKind] = useState<IntakeRuleMatchKindContract>('filename_keyword');
+  const [teachMatchText, setTeachMatchText] = useState('');
+
+  const batchesQuery = useQuery(
+    orpc.financeIntake.batchList.queryOptions({
+      input: { legalEntityId },
+    }),
+  );
+
+  const selectedBatchId = activeBatchId ?? batchesQuery.data?.[0]?.id ?? null;
+
+  const batchDetailQuery = useQuery({
+    ...orpc.financeIntake.batchGet.queryOptions({
+      input: { batchId: selectedBatchId ?? '00000000-0000-0000-0000-000000000000' },
+    }),
+    enabled: Boolean(selectedBatchId),
+  });
+
+  const rulesQuery = useQuery(
+    orpc.financeIntake.ruleList.queryOptions({
+      input: { legalEntityId },
+    }),
+  );
+
+  const refreshIntake = useCallback(async () => {
+    await queryClient.invalidateQueries({ queryKey: orpc.financeIntake.batchList.key() });
+    await queryClient.invalidateQueries({ queryKey: orpc.financeIntake.batchGet.key() });
+    await queryClient.invalidateQueries({ queryKey: orpc.financeIntake.ruleList.key() });
+  }, []);
+
+  const handleFiles = useCallback(
+    async (files: File[]) => {
+      if (files.length === 0) return;
+      setUploadError(null);
+      setUploadingCount(files.length);
+      try {
+        let batchId = selectedBatchId;
+        if (!batchId) {
+          const created = await client.financeIntake.batchCreate({
+            legalEntityId,
+            label: t('defaultBatchLabel', { count: String(files.length) }),
+          });
+          batchId = created.id;
+          setActiveBatchId(created.id);
+        }
+
+        let uploaded = 0;
+        for (const file of files) {
+          const ingested = await uploadDocument(file, legalEntityId);
+          await client.financeIntake.itemAdd({
+            batchId,
+            fileId: ingested.id,
+          });
+          uploaded += 1;
+        }
+        toast.success(t('uploadSuccess', { count: String(uploaded) }));
+        await refreshIntake();
+      } catch (err) {
+        setUploadError(errorMessage(err));
+      } finally {
+        setUploadingCount(0);
+      }
+    },
+    [selectedBatchId, legalEntityId, refreshIntake, t],
+  );
+
+  const onDrop = useCallback(
+    (e: DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      setDragging(false);
+      const dropped = Array.from(e.dataTransfer.files);
+      void handleFiles(dropped);
+    },
+    [handleFiles],
+  );
+
+  const approveBatchMutation = useMutation({
+    mutationFn: async (batchId: string) => client.financeIntake.approveBatch({ batchId }),
+    onSuccess: async (res) => {
+      toast.success(t('approveSuccess', { count: String(res.approvedIds.length) }));
+      await refreshIntake();
+    },
+    onError: (err) => {
+      toast.error(errorMessage(err));
+    },
+  });
+
+  const reclassifyMutation = useMutation({
+    mutationFn: async (input: {
+      itemId: string;
+      targetKind: IntakeRuleTargetKindContract;
+      teachRule?: { matchKind: IntakeRuleMatchKindContract; matchText: string } | undefined;
+    }) => client.financeIntake.reclassify(input),
+    onSuccess: async (res) => {
+      toast.success(res.learnedRuleId ? t('reclassifyAndTaught') : t('reclassifySuccess'));
+      setEditingItemId(null);
+      await refreshIntake();
+    },
+    onError: (err) => {
+      toast.error(errorMessage(err));
+    },
+  });
+
+  const deleteRuleMutation = useMutation({
+    mutationFn: async (id: string) => client.financeIntake.ruleDelete({ id }),
+    onSuccess: async () => {
+      toast.success(t('ruleDeleted'));
+      await refreshIntake();
+    },
+    onError: (err) => {
+      toast.error(errorMessage(err));
+    },
+  });
+
+  const items = batchDetailQuery.data?.items ?? [];
+  const cleanHighCount = batchDetailQuery.data?.cleanHighCount ?? 0;
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={t('title')}
+        subtitle={t('subtitle')}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant={ai.status === 'ready' ? 'secondary' : 'outline'}>
+              {ai.status === 'ready' ? t('aiStatusReady') : t('aiStatusOffline')}
+            </Badge>
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              onClick={async () => {
+                try {
+                  const created = await client.financeIntake.batchCreate({ legalEntityId });
+                  setActiveBatchId(created.id);
+                  await refreshIntake();
+                } catch (err) {
+                  toast.error(errorMessage(err));
+                }
+              }}
+            >
+              {t('newBatch')}
+            </Button>
+          </div>
+        }
+      />
+
+      <Card>
+        <CardContent className="pt-6">
+          <div
+            role="button"
+            tabIndex={0}
+            aria-label={t('dropzoneAria')}
+            data-testid="universal-intake-dropzone"
+            onClick={() => fileInputRef.current?.click()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                fileInputRef.current?.click();
+              }
+            }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={onDrop}
+            className={
+              dragging
+                ? 'flex min-h-36 cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-primary bg-muted/60 p-6 text-center transition-colors'
+                : 'flex min-h-36 cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-border bg-card p-6 text-center transition-colors hover:border-primary/60'
+            }
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept={UNIVERSAL_ACCEPT}
+              className="hidden"
+              onChange={(e) => {
+                const picked = Array.from(e.target.files ?? []);
+                e.target.value = '';
+                void handleFiles(picked);
+              }}
+            />
+            {uploadingCount > 0 ? (
+              <div className="flex items-center gap-2 text-sm text-foreground">
+                <Spinner />
+                <span>{t('uploadingFiles', { count: String(uploadingCount) })}</span>
+              </div>
+            ) : (
+              <div className="space-y-1">
+                <p className="text-sm font-medium text-foreground">{t('dropzoneTitle')}</p>
+                <p className="text-xs text-subtle-foreground">{t('dropzoneHint')}</p>
+              </div>
+            )}
+          </div>
+          {uploadError ? (
+            <div className="mt-3">
+              <ErrorText>{uploadError}</ErrorText>
+            </div>
+          ) : null}
+        </CardContent>
+      </Card>
+
+      {selectedBatchId && cleanHighCount > 0 ? (
+        <Card>
+          <CardContent className="flex flex-wrap items-center justify-between gap-3 py-4">
+            <div>
+              <p className="text-sm font-medium text-foreground">
+                {t('cleanGroupTitle', { count: String(cleanHighCount) })}
+              </p>
+              <p className="text-xs text-subtle-foreground">{t('cleanGroupHint')}</p>
+            </div>
+            <Button
+              type="button"
+              className="min-h-11"
+              disabled={approveBatchMutation.isPending}
+              data-testid="approve-clean-batch-btn"
+              onClick={() => approveBatchMutation.mutate(selectedBatchId)}
+            >
+              {t('approveCleanGroup', { count: String(cleanHighCount) })}
+            </Button>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('queueTitle')}</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {batchDetailQuery.isError ? (
+            <LoadError error={batchDetailQuery.error} onRetry={() => void batchDetailQuery.refetch()} />
+          ) : batchDetailQuery.isLoading ? (
+            <TableSkeleton rows={4} columns={5} />
+          ) : items.length === 0 ? (
+            <Empty title={t('emptyQueueTitle')} hint={t('emptyQueueHint')} />
+          ) : (
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('colFilename')}</TableHead>
+                    <TableHead>{t('colTargetKind')}</TableHead>
+                    <TableHead>{t('colTier')}</TableHead>
+                    <TableHead>{t('colConfidence')}</TableHead>
+                    <TableHead>{t('colStatus')}</TableHead>
+                    <TableHead className="text-right">{t('colActions')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {items.map((item) => {
+                    const isEditing = editingItemId === item.id;
+                    return (
+                      <TableRow key={item.id}>
+                        <TableCell>
+                          <div className="font-medium text-foreground">{item.filename}</div>
+                          {item.reason ? <div className="text-xs text-subtle-foreground">{item.reason}</div> : null}
+                        </TableCell>
+                        <TableCell>
+                          {isEditing ? (
+                            <div className="space-y-2 py-1">
+                              <Select
+                                value={editTargetKind}
+                                onValueChange={(v) => setEditTargetKind(v as IntakeRuleTargetKindContract)}
+                              >
+                                <SelectTrigger className="min-h-11 w-48">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  {TARGET_KINDS.map((kind) => (
+                                    <SelectItem key={kind} value={kind}>
+                                      {t(`targetKinds.${kind}`)}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                              <label className="flex items-center gap-2 text-xs text-foreground">
+                                <Checkbox
+                                  checked={teachRule}
+                                  onCheckedChange={(checked) => setTeachRule(checked === true)}
+                                />
+                                <span>{t('teachRuleLabel')}</span>
+                              </label>
+                              {teachRule ? (
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <Select
+                                    value={teachMatchKind}
+                                    onValueChange={(v) => setTeachMatchKind(v as IntakeRuleMatchKindContract)}
+                                  >
+                                    <SelectTrigger className="min-h-11 w-40">
+                                      <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                      <SelectItem value="filename_keyword">{t('matchKinds.filename_keyword')}</SelectItem>
+                                      <SelectItem value="header_keyword">{t('matchKinds.header_keyword')}</SelectItem>
+                                      <SelectItem value="tax_code">{t('matchKinds.tax_code')}</SelectItem>
+                                    </SelectContent>
+                                  </Select>
+                                  <Input
+                                    value={teachMatchText}
+                                    onChange={(e) => setTeachMatchText(e.target.value)}
+                                    placeholder={t('teachMatchPlaceholder')}
+                                    className="min-h-11 w-44"
+                                  />
+                                </div>
+                              ) : null}
+                              <div className="flex gap-2">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  className="min-h-11"
+                                  disabled={reclassifyMutation.isPending}
+                                  onClick={() =>
+                                    reclassifyMutation.mutate({
+                                      itemId: item.id,
+                                      targetKind: editTargetKind,
+                                      ...(teachRule && teachMatchText.trim()
+                                        ? { teachRule: { matchKind: teachMatchKind, matchText: teachMatchText.trim() } }
+                                        : {}),
+                                    })
+                                  }
+                                >
+                                  {t('saveReclassify')}
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  className="min-h-11"
+                                  onClick={() => setEditingItemId(null)}
+                                >
+                                  {t('cancelReclassify')}
+                                </Button>
+                              </div>
+                            </div>
+                          ) : (
+                            <Badge variant="outline">{t(`targetKinds.${item.targetKind}`)}</Badge>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="secondary">{t(`tiers.${item.classifierTier}`)}</Badge>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={confidenceBadgeVariant(item.confidenceTier)}>
+                            {t(`confidence.${item.confidenceTier}`)}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={item.status === 'approved' ? 'success' : 'outline'}>
+                            {t(`statuses.${item.status}`)}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="flex justify-end gap-1">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="min-h-11"
+                              onClick={() => setPreviewItem(item)}
+                            >
+                              {t('previewBtn')}
+                            </Button>
+                            {item.status !== 'approved' && !isEditing ? (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="min-h-11"
+                                onClick={() => {
+                                  setEditingItemId(item.id);
+                                  setEditTargetKind(
+                                    item.targetKind === 'unknown' ? 'purchase_invoice' : item.targetKind,
+                                  );
+                                  setTeachMatchText(item.filename.replace(/\.[^.]+$/, ''));
+                                }}
+                              >
+                                {t('reclassifyBtn')}
+                              </Button>
+                            ) : null}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('rulesTitle')}</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {rulesQuery.isLoading ? (
+            <TableSkeleton rows={2} columns={4} />
+          ) : (rulesQuery.data?.length ?? 0) === 0 ? (
+            <Empty title={t('emptyRulesTitle')} hint={t('emptyRulesHint')} />
+          ) : (
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('colMatchKind')}</TableHead>
+                    <TableHead>{t('colMatchText')}</TableHead>
+                    <TableHead>{t('colTargetKind')}</TableHead>
+                    <TableHead className="text-right">{t('colActions')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {(rulesQuery.data ?? []).map((rule) => (
+                    <TableRow key={rule.id}>
+                      <TableCell>{t(`matchKinds.${rule.matchKind}`)}</TableCell>
+                      <TableCell>
+                        <CodeText>{rule.matchText}</CodeText>
+                      </TableCell>
+                      <TableCell>{t(`targetKinds.${rule.targetKind}`)}</TableCell>
+                      <TableCell className="text-right">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="min-h-11"
+                          disabled={deleteRuleMutation.isPending}
+                          onClick={() => deleteRuleMutation.mutate(rule.id)}
+                        >
+                          {t('deleteRuleBtn')}
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <XmlPreviewDrawer
+        open={Boolean(previewItem)}
+        onClose={() => setPreviewItem(null)}
+        fileId={previewItem?.fileId ?? null}
+        filename={previewItem?.filename ?? ''}
+        contentType={previewItem?.contentType ?? ''}
+        extractedPreview={previewItem?.extractedPreview ?? null}
+      />
+    </div>
+  );
+}

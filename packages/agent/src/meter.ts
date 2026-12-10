@@ -67,6 +67,8 @@ export const AI_FEATURES = {
   'finance.opening_invoice_draft': 'finance',
   // The finance coworker's proposal of which candidate purchase documents already in Ludy settle an open 141 staff advance (#6927, Refs #6916): closed candidate list, deterministic decimal.js balance cap and injection checks, human approves via journal voucher.
   'finance.advance_settle': 'finance',
+  // The finance coworker's Tier 2 fallback document classification for ambiguous uploaded files unresolved by Tier 1 deterministic rules and Tier 1.5 org-learned memory (Wave 66a, #7989): strict Zod JSON + injection guards, never auto-posts.
+  'finance.intake_classify': 'finance',
   // The accounting coworker's note on the 30/60/90-day cash forecast (#4391): written from the figures and dates code computed, in words only (it states no figure and no date, the card carries them), and refused
   // when it holds a digit, a link, advice about money or a promise.
   'finance.cash_forecast_explain': 'finance',
