@@ -291,6 +291,8 @@ export const SIGN_REMINDER_SETTINGS_TABLE = columns([
   'default_expiry_days',
   'auto_remind_before_expiry_default',
   'zalo_remind_enabled',
+  'approval_threshold_enabled',
+  'approval_threshold_vnd',
   'version',
   'updated_by',
   'created_at',
