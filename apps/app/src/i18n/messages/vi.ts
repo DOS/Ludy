@@ -12273,6 +12273,15 @@ export const vi = {
     companiesEmptyHint: 'Thêm công ty đầu tiên bằng nút “Thêm công ty”.',
     companiesNoMatch: 'Không có công ty nào khớp',
     addCompany: 'Thêm công ty',
+    stats: {
+      allPeople: 'Tổng liên hệ',
+      allCompanies: 'Tổng công ty',
+      withOpenDeals: 'Có cơ hội mở',
+      withPhone: 'Có số điện thoại',
+      withEmail: 'Có email',
+      withTaxCode: 'Có mã số thuế',
+      missingTaxCode: 'Thiếu mã số thuế',
+    },
     columns: { name: 'Tên', taxCode: 'Mã số thuế', email: 'Email', phone: 'Điện thoại', company: 'Công ty', people: 'Người liên hệ', openDeals: 'Cơ hội mở' },
     // The company a person works at (#2438).
     company: {
@@ -13334,6 +13343,13 @@ export const vi = {
     loadMore: 'Xem thêm',
     importFile: 'Nhập khách hàng từ tệp',
     overdue: 'Quá hạn',
+    stats: {
+      openPipeline: 'Cơ hội đang mở',
+      overdue: 'Quá hạn chốt',
+      wonRecent: 'Thắng (30 ngày)',
+      lostRecent: 'Thua (30 ngày)',
+      dealCount: '{count, number} cơ hội',
+    },
     editOf: 'Sửa cơ hội {title}',
     sheet: {
       newHint: 'Chọn khách hàng, nhập số tiền và ngày dự kiến chốt.',

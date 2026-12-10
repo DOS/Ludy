@@ -67,6 +67,13 @@ describe('a row of the contacts lists', () => {
     expect(html).toMatch(/data-label="Người liên hệ"[^>]*>3</);
     expect(html).toMatch(/data-label="Cơ hội mở"[^>]*>1</);
     expect(html).not.toContain('tel:');
+    expect(html).toContain('data-slot="company-avatar"');
+  });
+
+  it('uses companyInitials() for Vietnamese company names instead of CT prefix', () => {
+    const minhPhat = { ...company, name: 'Công ty TNHH TM Minh Phát' } as Contact;
+    const html = render('companies', minhPhat);
+    expect(html).toMatch(/data-slot="company-avatar"[^>]*>MP<\/span>/);
   });
 
   it('says it in English', () => {

@@ -10,6 +10,7 @@ import { CONTACT_PAGE_MAX, type Contact, type FilterAst } from '@ludy/kernel-con
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
+import { CompanyAvatar } from './company-avatar.tsx';
 import { ErrorText } from './ui.tsx';
 import { refreshParties } from './party-edit.tsx';
 import { client, errorMessage, orpc } from '../lib/api.ts';
@@ -114,11 +115,14 @@ function CompanySuggestions({ person }: { person: Contact }) {
       <ul className="divide-y divide-border rounded-md border border-border">
         {candidates.map((c) => (
           <li key={c.partyId} className="flex items-center justify-between gap-2 px-2 py-1.5">
-            <span className="min-w-0">
-              <span className="block truncate text-foreground" title={c.name}>
-                {c.name}
+            <span className="flex min-w-0 items-center gap-2">
+              <CompanyAvatar name={c.name} size="sm" />
+              <span className="min-w-0">
+                <span className="block truncate text-foreground" title={c.name}>
+                  {c.name}
+                </span>
+                <Badge variant="outline">{t(`reason.${c.reason}`)}</Badge>
               </span>
-              <Badge variant="outline">{t(`reason.${c.reason}`)}</Badge>
             </span>
             <Button
               type="button"
@@ -150,7 +154,14 @@ export function PersonCompany({ person, canEdit }: { person: Contact; canEdit: b
     <div className="space-y-2" data-testid="person-company">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
         <span className="text-subtle-foreground">{t('label')}</span>
-        <span className="text-foreground">{person.company?.name ?? t('none')}</span>
+        {person.company ? (
+          <span className="inline-flex items-center gap-1.5 text-foreground">
+            <CompanyAvatar name={person.company.name} size="xs" />
+            <span>{person.company.name}</span>
+          </span>
+        ) : (
+          <span className="text-foreground">{t('none')}</span>
+        )}
         {canEdit && !picking && (
           <>
             <Button ref={trigger} type="button" variant="outline" size="sm" onClick={() => setPicking(true)}>
