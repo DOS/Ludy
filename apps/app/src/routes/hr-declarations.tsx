@@ -287,10 +287,11 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
       <div className="print:hidden">
         <PageHeader title={t('title')} subtitle={t('subtitle')} info={t('subtitleInfo')} />
       </div>
-      <Card className="mb-4 block px-4 py-2.5 print:hidden">
+      <Card className="mb-4 block min-w-0 max-w-full overflow-hidden px-4 py-2.5 print:hidden">
         <Stepper
           steps={declarationSteps}
           ariaLabel={t('stepper.ariaLabel')}
+          className="max-w-full [&_ol]:max-md:min-w-0 [&_ol]:max-md:flex-wrap"
           data-testid="hr-declarations-stepper"
         />
       </Card>

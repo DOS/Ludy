@@ -1406,11 +1406,12 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
           </Button>
         </div>
       </div>
-      <Card className="mb-4 block px-4 py-2.5 print:hidden">
+      <Card className="mb-4 block min-w-0 max-w-full overflow-hidden px-4 py-2.5 print:hidden">
         <Stepper
           steps={payrollSteps}
           currentStep={payrollStep}
           ariaLabel={t('stepper.ariaLabel')}
+          className="max-w-full [&_ol]:max-md:min-w-0 [&_ol]:max-md:flex-wrap"
           data-testid="hr-payroll-stepper"
         />
       </Card>
@@ -1833,7 +1834,7 @@ export function HrPayrollContent() {
           <HrContractorsWorkspace />
         </div>
       ) : (
-        <div id="hr-payroll-tabpanel-payroll" role="tabpanel" aria-labelledby="hr-payroll-tab-payroll">
+        <div id="hr-payroll-tabpanel-payroll" role="tabpanel" aria-labelledby="hr-payroll-tab-payroll" className="min-w-0">
           {open ? (
             <Sheet key={open} runId={open} approvedRuns={approvedRuns} onBack={() => setOpen(null)} />
           ) : (

@@ -251,7 +251,7 @@ test('Stage 14 recruiting & payroll audit (S12-3, S14-2, S14-3, S11-5, RBAC 403,
 
   await test.step('Step 2 (/hr/payroll): S14-3 department cost panel + xlsx export and S11-5 VietQR draft gate', async () => {
     await page.goto(`/o/${slug}/hr/payroll`);
-    await page.getByTestId('hr-payroll-analytics-disclosure').locator('button[data-slot="disclosure-card-trigger"]').click();
+    await page.getByTestId('hr-payroll-analytics-disclosure').locator('button[aria-expanded]').first().click();
     const costPanel = page.getByTestId('hr-department-cost-panel');
     await expect(costPanel).toBeVisible();
 
@@ -321,7 +321,7 @@ test('Stage 14 recruiting & payroll audit (S12-3, S14-2, S14-3, S11-5, RBAC 403,
 
     await page.goto(`/o/${slug}/hr/payroll`);
     await expect(page.getByRole('heading', { name: 'Bảng lương', exact: true })).toBeVisible();
-    await page.getByTestId('hr-payroll-analytics-disclosure').locator('button[data-slot="disclosure-card-trigger"]').click();
+    await page.getByTestId('hr-payroll-analytics-disclosure').locator('button[aria-expanded]').first().click();
     await expect(page.getByTestId('hr-department-cost-panel')).toBeVisible();
     await expect(page.getByTestId('hr-dept-cost-kpis')).toBeVisible();
     const payrollOverflow = await page.evaluate(() => ({
