@@ -1,0 +1,1119 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Read-only queries for Wave 64a (issue #7911):
+// 1. finance.tax_risk_audit.period: runs bounded read-only checks across all 6 cross-audit pairs
+//    for one (org_id, legal_entity_id, month) under caller RLS + resolveLegalEntity, returning
+//    deterministic severity counts, 0-100 Tax Risk Score, and mutually exclusive risk band.
+// 2. finance.managerial_pnl.period: bounded read-only query over posted ledger lines for the
+//    requested period + legal entity (and immediately preceding calendar month), excluding 911%
+//    closing entries and reversed entries/reversals, broken down by sales channel, top SKUs, and
+//    top customers (duplicate_of folded), with 100% unattributed reconciliation.
+import { sql } from 'kysely';
+import { z } from 'zod';
+import type { MemberRole } from '@ludy/db';
+import {
+  PAYROLL_PAYMENT_COMMAND,
+  PAYROLL_POSTING_COMMAND,
+  zId,
+  zMonth,
+  type VatFilingPeriod,
+} from '@ludy/kernel-contract';
+import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { money } from '@ludy/l10n-vn';
+import { bankBalanceChecks } from './bank-balance-check.ts';
+import { BANK_LINE_PENDING_COMMANDS } from './bank-match.ts';
+import { dailyCashNets } from './cash-balance.ts';
+import { negativeCashDays } from './domain/cash-balance.ts';
+import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
+import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
+import { canonical } from './domain/money.ts';
+import { monthBounds, monthOver, portalPeriods, type MonthBounds } from './domain/month-close.ts';
+import { salesNumberGaps } from './domain/number-gaps.ts';
+import { balanceOf, closeCheckApplies, WAITING_SHORTAGE_ACCOUNT } from './domain/stock-close-check.ts';
+import {
+  MANAGERIAL_PNL_TOP_LIMIT_DEFAULT,
+  MANAGERIAL_PNL_TOP_LIMIT_MAX,
+  buildManagerialPnl,
+  evaluateTaxRiskAudit,
+  findCashVouchersAboveThreshold,
+  type ManagerialPnlChannelInput,
+  type ManagerialPnlCustomerInput,
+  type ManagerialPnlLedgerLine,
+  type ManagerialPnlReport,
+  type ManagerialPnlSkuInput,
+  type TaxRiskAuditReport,
+} from './domain/tax-risk-audit.ts';
+import { resolveLegalEntity } from './legal-entity.ts';
+import { unreversedPayoutForLine } from './marketplace-payout-line.ts';
+import { databaseToday } from './period-lock.ts';
+import { reconcilePeriod } from './portal-list.ts';
+import { latestRevision, reversedSource } from './source-entry.ts';
+import { statementsBooks } from './statements-regime.ts';
+import { financeUnusualEntries } from './unusual-entries.ts';
+import { loadVatReport } from './vat.ts';
+import { vatLedgerTie } from './vat-ledger-tie.ts';
+
+const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+const INVOICE_SOURCE = 'finance.purchase_document';
+const BREAKDOWN_SQL_CAP = 500;
+
+export const zTaxRiskAuditPeriodInput = z.object({
+  month: zMonth,
+  legalEntityId: zId.optional(),
+});
+export type TaxRiskAuditPeriodInput = z.infer<typeof zTaxRiskAuditPeriodInput>;
+
+export const zManagerialPnlPeriodInput = z.object({
+  month: zMonth,
+  legalEntityId: zId.optional(),
+  topLimit: z.number().int().min(5).max(MANAGERIAL_PNL_TOP_LIMIT_MAX).optional(),
+});
+export type ManagerialPnlPeriodInput = z.infer<typeof zManagerialPnlPeriodInput>;
+
+function previousMonthOf(month: string): string {
+  const [y, m] = month.split('-').map(Number) as [number, number];
+  const prevYear = m === 1 ? y - 1 : y;
+  const prevMonth = m === 1 ? 12 : m - 1;
+  return `${prevYear}-${String(prevMonth).padStart(2, '0')}`;
+}
+
+function normalizeMarketplaceChannel(platform: string | null): 'shopee' | 'tiktok' | 'lazada' | null {
+  if (platform === null) return null;
+  const lower = platform.trim().toLowerCase();
+  if (lower === 'shopee') return 'shopee';
+  if (lower === 'tiktok' || lower === 'tiktok_shop' || lower === 'tiktokshop') return 'tiktok';
+  if (lower === 'lazada') return 'lazada';
+  return null;
+}
+
+async function readFilingPeriod(ctx: QueryContext): Promise<VatFilingPeriod | null> {
+  const org = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select('vat_filing_period')
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  return (org?.vat_filing_period as VatFilingPeriod | null | undefined) ?? null;
+}
+
+// Pair 1 helper: portal invoice lists reconciled against recorded purchase/sale documents.
+async function readPortalCheck(
+  ctx: QueryContext,
+  entity: string,
+  month: string,
+  kind: VatFilingPeriod | null,
+): Promise<{ portalListUploaded: boolean; missingPortalCount: number; amountMismatchCount: number }> {
+  const preference = portalPeriods(month, kind);
+  const lists = await ctx.trx
+    .selectFrom('ludy_finance.portal_invoice_list')
+    .select(['period', 'direction'])
+    .distinct()
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entity)
+    .where('period', 'in', preference)
+    .where('status', '=', 'done')
+    .where('removed_at', 'is', null)
+    .execute();
+
+  let missingPortalCount = 0;
+  let amountMismatchCount = 0;
+  let uploadedCount = 0;
+
+  for (const direction of ['purchase', 'sale'] as const) {
+    const period = preference.find((p) => lists.some((l) => l.period === p && l.direction === direction));
+    if (period === undefined) continue;
+    uploadedCount += 1;
+    const { reconciliation } = await reconcilePeriod(ctx, period, entity, direction);
+    missingPortalCount += reconciliation.summary.missing;
+    amountMismatchCount += reconciliation.summary.amountMismatch;
+  }
+
+  return {
+    portalListUploaded: uploadedCount > 0,
+    missingPortalCount,
+    amountMismatchCount,
+  };
+}
+
+// Pair 2 helper: whether 133/3331 ledger differences are explained by marketplace settlements or opening entries.
+async function hasMarketplaceOrOpeningVat(ctx: QueryContext, entity: string, b: MonthBounds): Promise<boolean> {
+  const { rows } = await sql<{ found: boolean }>`
+    SELECT EXISTS (
+      SELECT 1
+      FROM ludy_finance.journal_entry e
+      CROSS JOIN LATERAL (
+        SELECT l.account_code
+        FROM ludy_finance.journal_line l
+        WHERE l.org_id = e.org_id AND l.entry_id = e.id
+          AND (l.account_code LIKE '133%' OR (l.account_code LIKE '3331%' AND l.account_code NOT LIKE '33312%'))
+        LIMIT 1
+      ) vl
+      LEFT JOIN ludy_finance.journal_voucher jv
+        ON jv.org_id = e.org_id AND e.source_type = ${JOURNAL_VOUCHER_SOURCE} AND jv.id = e.source_id
+      WHERE e.org_id = ${ctx.orgId}::uuid
+        AND e.legal_entity_id = ${entity}::uuid
+        AND e.entry_date >= ${b.from}::date
+        AND e.entry_date <= ${b.last}::date
+        AND e.reverses_entry_id IS NULL
+        AND ${latestRevision('e')}
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.journal_entry r
+          WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
+        )
+        AND (e.source_type = 'finance.opening_balance' OR jv.settlement_id IS NOT NULL)
+    ) AS found`.execute(ctx.trx);
+  return rows[0]?.found === true;
+}
+
+// Pair 3 helpers: unbooked bank lines, unallocated 131/331 lines, and open 141 advances.
+async function readUnbookedBankLines(ctx: QueryContext, entity: string, b: MonthBounds): Promise<number> {
+  const row = await ctx.trx
+    .selectFrom('ludy_finance.bank_line as l')
+    .select(sql<string>`pg_catalog.count(*)`.as('n'))
+    .where('l.org_id', '=', ctx.orgId)
+    .where('l.legal_entity_id', '=', entity)
+    .where('l.value_date', '>=', b.from)
+    .where('l.value_date', '<', b.next)
+    .where(({ not, exists, selectFrom }) =>
+      not(
+        exists(
+          selectFrom('ludy_finance.cash_voucher as v')
+            .innerJoin('ludy_finance.journal_entry as e', (join) =>
+              join
+                .onRef('e.org_id', '=', 'v.org_id')
+                .onRef('e.source_id', '=', 'v.id')
+                .on('e.source_type', '=', VOUCHER_SOURCE)
+                .on('e.reverses_entry_id', 'is', null)
+                .on(latestRevision('e')),
+            )
+            .select('v.id')
+            .whereRef('v.org_id', '=', 'l.org_id')
+            .where((eb) =>
+              eb.or([eb('v.bank_line_id', '=', eb.ref('l.id')), eb('v.counter_bank_line_id', '=', eb.ref('l.id'))]),
+            )
+            .where(({ not, exists, selectFrom }) =>
+              not(
+                exists(
+                  selectFrom('ludy_finance.journal_entry as r')
+                    .select('r.id')
+                    .whereRef('r.org_id', '=', 'e.org_id')
+                    .whereRef('r.reverses_entry_id', '=', 'e.id'),
+                ),
+              ),
+            ),
+        ),
+      ),
+    )
+    .where((eb) => eb.not(unreversedPayoutForLine('l')))
+    .where(({ not, exists, selectFrom }) =>
+      not(
+        exists(
+          selectFrom('ludy_kernel.proposal as p')
+            .select('p.id')
+            .whereRef('p.org_id', '=', 'l.org_id')
+            .where('p.command', 'in', BANK_LINE_PENDING_COMMANDS)
+            .where('p.status', '=', 'pending')
+            .where(
+              sql<boolean>`(pg_catalog.lower(p.payload->>'bankLineId') = pg_catalog.lower(l.id::text) OR pg_catalog.lower(p.payload->>'counterBankLineId') = pg_catalog.lower(l.id::text))`,
+            ),
+        ),
+      ),
+    )
+    .executeTakeFirst();
+  return Number(row?.n ?? 0);
+}
+
+async function readUnallocatedArApLines(ctx: QueryContext, entity: string, b: MonthBounds): Promise<number> {
+  const { rows } = await sql<{ n: string }>`
+    SELECT pg_catalog.count(*)::text AS n
+    FROM ludy_finance.journal_entry e
+    CROSS JOIN LATERAL (
+      SELECT l.account_code, l.party_id
+      FROM ludy_finance.journal_line l
+      WHERE l.org_id = e.org_id AND l.entry_id = e.id
+        AND (l.account_code LIKE '131%' OR l.account_code LIKE '331%')
+        AND l.party_id IS NULL
+    ) al
+    WHERE e.org_id = ${ctx.orgId}::uuid
+      AND e.legal_entity_id = ${entity}::uuid
+      AND e.entry_date >= ${b.from}::date
+      AND e.entry_date <= ${b.last}::date
+      AND e.reverses_entry_id IS NULL
+      AND ${latestRevision('e')}
+      AND NOT EXISTS (
+        SELECT 1 FROM ludy_finance.journal_entry r
+        WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
+      )`.execute(ctx.trx);
+  return Number(rows[0]?.n ?? 0);
+}
+
+async function readOpenStaffAdvances(ctx: QueryContext, entity: string, b: MonthBounds): Promise<number> {
+  const kept = sql`coalesce(dp.duplicate_of, l.party_id)`;
+  const { rows } = await sql<{ n: string }>`
+    SELECT pg_catalog.count(*)::text AS n
+    FROM (
+      SELECT ${kept} AS party_id, pg_catalog.sum(l.debit) - pg_catalog.sum(l.credit) AS balance
+      FROM ludy_finance.journal_entry j
+      CROSS JOIN LATERAL (
+        SELECT jl.party_id, jl.debit, jl.credit
+        FROM ludy_finance.journal_line jl
+        WHERE jl.org_id = j.org_id AND jl.entry_id = j.id
+          AND jl.account_code LIKE '141%'
+      ) l
+      LEFT JOIN ludy_kernel.party dp ON dp.org_id = j.org_id AND dp.id = l.party_id
+      WHERE j.org_id = ${ctx.orgId}::uuid
+        AND j.legal_entity_id = ${entity}::uuid
+        AND j.entry_date <= ${b.last}::date
+      GROUP BY ${kept}
+    ) g
+    JOIN ludy_kernel.party p ON p.org_id = ${ctx.orgId}::uuid AND p.id = g.party_id
+    WHERE g.party_id IS NOT NULL AND g.balance > 0`.execute(ctx.trx);
+  return Number(rows[0]?.n ?? 0);
+}
+
+// Pair 4 helper: reads only ludy_finance + ludy_kernel.proposal (preserves HR boundary).
+async function readPayrollLedgerFacts(
+  ctx: QueryContext,
+  entity: string,
+  b: MonthBounds,
+): Promise<{
+  account334NetDebit: string;
+  account338NetDebit: string;
+  reversedUnreplacedPayrollRuns: number;
+  pendingPayrollProposals: number;
+}> {
+  const { rows: balRows } = await sql<{ net_334: string; net_338: string }>`
+    SELECT
+      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE l.account_code LIKE '334%'), 0)::text AS net_334,
+      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE l.account_code LIKE '3382%' OR l.account_code LIKE '3383%' OR l.account_code LIKE '3384%' OR l.account_code LIKE '3386%'), 0)::text AS net_338
+    FROM ludy_finance.journal_entry e
+    CROSS JOIN LATERAL (
+      SELECT jl.account_code, jl.debit, jl.credit
+      FROM ludy_finance.journal_line jl
+      WHERE jl.org_id = e.org_id AND jl.entry_id = e.id
+        AND (jl.account_code LIKE '334%' OR jl.account_code LIKE '338%')
+    ) l
+    WHERE e.org_id = ${ctx.orgId}::uuid
+      AND e.legal_entity_id = ${entity}::uuid
+      AND e.entry_date <= ${b.last}::date`.execute(ctx.trx);
+
+  const { rows: revRows } = await sql<{ n: string }>`
+    SELECT pg_catalog.count(DISTINCT v.payroll_run_id)::text AS n
+    FROM ludy_finance.journal_voucher v
+    WHERE v.org_id = ${ctx.orgId}::uuid
+      AND v.legal_entity_id = ${entity}::uuid
+      AND v.payroll_run_id IS NOT NULL
+      AND v.voucher_date >= ${b.from}::date
+      AND v.voucher_date <= ${b.last}::date
+      AND ${reversedSource('v', JOURNAL_VOUCHER_SOURCE)}
+      AND NOT EXISTS (
+        SELECT 1 FROM ludy_finance.journal_voucher v2
+        WHERE v2.org_id = v.org_id
+          AND v2.legal_entity_id = v.legal_entity_id
+          AND v2.payroll_run_id = v.payroll_run_id
+          AND NOT ${reversedSource('v2', JOURNAL_VOUCHER_SOURCE)}
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM ludy_kernel.proposal p
+        WHERE p.org_id = v.org_id
+          AND p.legal_entity_id = v.legal_entity_id
+          AND p.command = ${PAYROLL_POSTING_COMMAND}
+          AND p.status = 'pending'
+          AND pg_catalog.lower(p.request_input ->> 'runId') = pg_catalog.lower(v.payroll_run_id::text)
+      )`.execute(ctx.trx);
+
+  const { rows: propRows } = await sql<{ n: string }>`
+    SELECT pg_catalog.count(*)::text AS n
+    FROM ludy_kernel.proposal p
+    WHERE p.org_id = ${ctx.orgId}::uuid
+      AND p.legal_entity_id = ${entity}::uuid
+      AND p.status = 'pending'
+      AND p.command IN (${PAYROLL_POSTING_COMMAND}, ${PAYROLL_PAYMENT_COMMAND})`.execute(ctx.trx);
+
+  return {
+    account334NetDebit: canonical(money(balRows[0]?.net_334 ?? '0')),
+    account338NetDebit: canonical(money(balRows[0]?.net_338 ?? '0')),
+    reversedUnreplacedPayrollRuns: Number(revRows[0]?.n ?? 0),
+    pendingPayrollProposals: Number(propRows[0]?.n ?? 0),
+  };
+}
+
+// Pair 5 helper: stock sub-ledger vs 156/632 ledger and 1381 waiting shortage.
+async function readStockLedgerFacts(
+  ctx: QueryContext,
+  entity: string,
+  b: MonthBounds,
+  today: string,
+  regime: 'tt133' | 'tt99',
+): Promise<{
+  hasStockActivity: boolean;
+  stockCloseOpen: boolean;
+  stockPeriodClosed: boolean;
+  negativeClosingItems: number;
+  inventory156Difference: string;
+  waitingShortage1381Applies: boolean;
+  waitingShortage1381Balance: string;
+  cogs632Difference: string;
+}> {
+  const closedPeriod = await ctx.trx
+    .selectFrom('ludy_finance.stock_period')
+    .select(['id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entity)
+    .where('period_month', '=', b.from)
+    .limit(1)
+    .executeTakeFirst();
+
+  const laterClosed = closedPeriod
+    ? closedPeriod
+    : await ctx.trx
+        .selectFrom('ludy_finance.stock_period')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entity)
+        .where('period_month', '>=', b.from)
+        .limit(1)
+        .executeTakeFirst();
+
+  const { rows: moveRows } = await sql<{ has_any: boolean; pending_close: boolean }>`
+    SELECT
+      EXISTS (
+        SELECT 1 FROM ludy_finance.stock_move m
+        WHERE m.org_id = ${ctx.orgId}::uuid
+          AND m.legal_entity_id = ${entity}::uuid
+          AND m.move_date >= ${b.from}::date
+          AND m.move_date < ${b.next}::date
+      ) AS has_any,
+      EXISTS (
+        SELECT 1 FROM ludy_finance.stock_move m
+        WHERE m.org_id = ${ctx.orgId}::uuid
+          AND m.legal_entity_id = ${entity}::uuid
+          AND m.move_date < ${b.next}::date
+          AND m.move_date >= COALESCE(
+            (SELECT pg_catalog.max(p.period_month) + INTERVAL '1 month'
+             FROM ludy_finance.stock_period p
+             WHERE p.org_id = ${ctx.orgId}::uuid AND p.legal_entity_id = ${entity}::uuid AND p.period_month < ${b.from}::date),
+            DATE '0001-01-01'
+          )
+      ) AS pending_close`.execute(ctx.trx);
+
+  const hasStockActivity = moveRows[0]?.has_any === true || closedPeriod !== undefined;
+  const stockCloseOpen = monthOver(b, today) && laterClosed === undefined && moveRows[0]?.pending_close === true;
+
+  const { rows: shortageRows } = await sql<{ debit: string; credit: string }>`
+    SELECT l.debit::text AS debit, l.credit::text AS credit
+    FROM ludy_finance.journal_entry e
+    CROSS JOIN LATERAL (
+      SELECT jl.debit, jl.credit
+      FROM ludy_finance.journal_line jl
+      WHERE jl.org_id = e.org_id AND jl.entry_id = e.id
+        AND jl.account_code = ${WAITING_SHORTAGE_ACCOUNT}
+    ) l
+    WHERE e.org_id = ${ctx.orgId}::uuid
+      AND e.legal_entity_id = ${entity}::uuid
+      AND e.entry_date <= ${b.last}::date`.execute(ctx.trx);
+
+  const balance1381 = balanceOf(shortageRows);
+  const waitingShortage1381Applies = closeCheckApplies(regime, balance1381);
+
+  if (!closedPeriod) {
+    return {
+      hasStockActivity,
+      stockCloseOpen,
+      stockPeriodClosed: false,
+      negativeClosingItems: 0,
+      inventory156Difference: '0',
+      waitingShortage1381Applies,
+      waitingShortage1381Balance: balance1381,
+      cogs632Difference: '0',
+    };
+  }
+
+  const { rows: subRows } = await sql<{ closing_total: string; out_total: string; negative_count: string }>`
+    SELECT
+      COALESCE(pg_catalog.sum(closing_value), 0)::text AS closing_total,
+      COALESCE(pg_catalog.sum(out_value), 0)::text AS out_total,
+      pg_catalog.count(*) FILTER (WHERE closing_quantity < 0 OR closing_value < 0)::text AS negative_count
+    FROM ludy_finance.stock_period_item
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND legal_entity_id = ${entity}::uuid
+      AND period_id = ${closedPeriod.id}::uuid`.execute(ctx.trx);
+
+  const { rows: inv156Rows } = await sql<{ balance_156: string }>`
+    SELECT COALESCE(pg_catalog.sum(l.debit - l.credit), 0)::text AS balance_156
+    FROM ludy_finance.journal_entry e
+    CROSS JOIN LATERAL (
+      SELECT jl.debit, jl.credit
+      FROM ludy_finance.journal_line jl
+      WHERE jl.org_id = e.org_id AND jl.entry_id = e.id
+        AND jl.account_code LIKE '156%'
+    ) l
+    WHERE e.org_id = ${ctx.orgId}::uuid
+      AND e.legal_entity_id = ${entity}::uuid
+      AND e.entry_date <= ${b.last}::date`.execute(ctx.trx);
+
+  const { rows: cogs632Rows } = await sql<{ cogs_632: string }>`
+    SELECT COALESCE(pg_catalog.sum(l.debit - l.credit), 0)::text AS cogs_632
+    FROM ludy_finance.journal_entry e
+    CROSS JOIN LATERAL (
+      SELECT jl.debit, jl.credit
+      FROM ludy_finance.journal_line jl
+      WHERE jl.org_id = e.org_id AND jl.entry_id = e.id
+        AND jl.account_code LIKE '632%'
+    ) l
+    WHERE e.org_id = ${ctx.orgId}::uuid
+      AND e.legal_entity_id = ${entity}::uuid
+      AND e.entry_date >= ${b.from}::date
+      AND e.entry_date <= ${b.last}::date
+      AND e.reverses_entry_id IS NULL
+      AND ${latestRevision('e')}
+      AND NOT EXISTS (
+        SELECT 1 FROM ludy_finance.journal_entry r
+        WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
+      )
+      AND (
+        SELECT pg_catalog.bool_or(c.account_code LIKE '911%')
+        FROM ludy_finance.journal_line c
+        WHERE c.org_id = e.org_id AND c.entry_id = e.id
+      ) IS NOT TRUE`.execute(ctx.trx);
+
+  const subClosing = money(subRows[0]?.closing_total ?? '0');
+  const subOut = money(subRows[0]?.out_total ?? '0');
+  const ledger156 = money(inv156Rows[0]?.balance_156 ?? '0');
+  const ledger632 = money(cogs632Rows[0]?.cogs_632 ?? '0');
+
+  return {
+    hasStockActivity: true,
+    stockCloseOpen,
+    stockPeriodClosed: true,
+    negativeClosingItems: Number(subRows[0]?.negative_count ?? 0),
+    inventory156Difference: canonical(ledger156.minus(subClosing)),
+    waitingShortage1381Applies,
+    waitingShortage1381Balance: balance1381,
+    cogs632Difference: canonical(ledger632.minus(subOut)),
+  };
+}
+
+// Pair 6 helper: posted, unreversed 111% cash payment vouchers dated in the month.
+async function readCashPaymentVouchersAboveThreshold(
+  ctx: QueryContext,
+  entity: string,
+  b: MonthBounds,
+): Promise<{ count: number; total: string }> {
+  const { rows } = await sql<{ id: string; voucher_date: string; amount: string; party_id: string | null }>`
+    SELECT v.id, pg_catalog.to_char(v.voucher_date, 'YYYY-MM-DD') AS voucher_date, v.amount::text AS amount, v.party_id
+    FROM ludy_finance.cash_voucher v
+    WHERE v.org_id = ${ctx.orgId}::uuid
+      AND v.legal_entity_id = ${entity}::uuid
+      AND v.voucher_type = 'payment'
+      AND v.cash_account LIKE '111%'
+      AND v.voucher_date >= ${b.from}::date
+      AND v.voucher_date <= ${b.last}::date
+      AND NOT ${reversedSource('v', VOUCHER_SOURCE)}`.execute(ctx.trx);
+
+  const flagged = findCashVouchersAboveThreshold(
+    rows.map((r) => ({ id: r.id, voucherDate: r.voucher_date, amount: r.amount, partyId: r.party_id })),
+  );
+  let total = money(0);
+  for (const r of rows) {
+    if (flagged.has(r.id)) total = total.plus(money(r.amount).abs());
+  }
+  return { count: flagged.size, total: canonical(total) };
+}
+
+export async function financeTaxRiskAuditPeriod(
+  ctx: QueryContext,
+  input: TaxRiskAuditPeriodInput,
+): Promise<TaxRiskAuditReport> {
+  const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+  const b = monthBounds(input.month);
+  const today = await databaseToday(ctx.trx);
+  const kind = await readFilingPeriod(ctx);
+  const books = await statementsBooks(ctx, entity, b.last, [{ from: b.from, to: b.last }]);
+
+  const [portalCheck, vatReport, bankChecks, unbookedBankLines, unallocatedArApLines, openStaffAdvances, payrollFacts, stockFacts, cashThreshold] =
+    await Promise.all([
+      readPortalCheck(ctx, entity, b.month, kind),
+      loadVatReport(ctx, b.month, entity),
+      bankBalanceChecks(ctx, entity, b.month, { diagnose: true }),
+      readUnbookedBankLines(ctx, entity, b),
+      readUnallocatedArApLines(ctx, entity, b),
+      readOpenStaffAdvances(ctx, entity, b),
+      readPayrollLedgerFacts(ctx, entity, b),
+      readStockLedgerFacts(ctx, entity, b, today, books.regime),
+      readCashPaymentVouchersAboveThreshold(ctx, entity, b),
+    ]);
+
+  const tie = await vatLedgerTie(
+    ctx,
+    entity,
+    { from: b.from, to: b.last },
+    { input: vatReport.input.totals.vat, output: vatReport.output.totals.vat },
+  );
+  const explainedByMarketplaceOrOpening =
+    !money(tie.input.difference).isZero() || !money(tie.output.difference).isZero()
+      ? await hasMarketplaceOrOpeningVat(ctx, entity, b)
+      : false;
+
+  const gaps = salesNumberGaps(
+    vatReport.output.documents.map((d) => ({ series: d.series, number: d.number, issueDate: d.issueDate })),
+    { period: { from: b.from, to: b.last } },
+  );
+  const rateSplitWarningCount =
+    vatReport.input.documents.filter((d) => d.warnings.includes('rate_split')).length +
+    vatReport.output.documents.filter((d) => d.warnings.includes('rate_split')).length;
+
+  const cashUpTo = b.last < today ? b.last : today;
+  const negCashDays = negativeCashDays(await dailyCashNets(ctx, entity, { upTo: cashUpTo }), b.from, cashUpTo).length;
+
+  let bankMismatchCount = 0;
+  let bankMismatchTotal = money(0);
+  let balanceBreakCount = 0;
+  let duplicateLineCount = 0;
+  let manualBankVoucherCount = 0;
+  for (const check of bankChecks) {
+    if (!check.matched) {
+      bankMismatchCount += 1;
+      bankMismatchTotal = bankMismatchTotal.plus(money(check.difference).abs());
+    }
+    balanceBreakCount += check.balanceBreakCount;
+    duplicateLineCount += check.duplicateLineCount;
+    manualBankVoucherCount += check.manualVoucherCount;
+  }
+
+  let unreviewedDuplicateInvoices = 0;
+  let unreviewedControlManual = 0;
+  let unreviewedAmountOutliers = 0;
+  let unreviewedNewAccounts = 0;
+  let unreviewedOffDay = 0;
+  if (monthOver(b, today)) {
+    const unusual = await financeUnusualEntries(ctx, { month: b.month, legalEntityId: entity });
+    for (const hit of unusual.hits) {
+      if (hit.rule === 'duplicate_invoice') unreviewedDuplicateInvoices += 1;
+      else if (hit.rule === 'control_manual') unreviewedControlManual += 1;
+      else if (hit.rule === 'amount_outlier') unreviewedAmountOutliers += 1;
+      else if (hit.rule === 'new_account') unreviewedNewAccounts += 1;
+      else if (hit.rule === 'off_day') unreviewedOffDay += 1;
+    }
+  }
+
+  return evaluateTaxRiskAudit({
+    month: b.month,
+    legalEntityId: entity,
+    regime: books.regime,
+    pair1InvoicesVat: {
+      portalListUploaded: portalCheck.portalListUploaded,
+      missingPortalCount: portalCheck.missingPortalCount,
+      amountMismatchCount: portalCheck.amountMismatchCount,
+      supplementarySalesCount: vatReport.supplementary.documents.length,
+      salesNumberGapCount: gaps.missingCount,
+      rateSplitWarningCount,
+    },
+    pair2VatLedger: {
+      inputDifference: tie.input.difference,
+      outputDifference: tie.output.difference,
+      explainedByMarketplaceOrOpening,
+    },
+    pair3BankCashArAp: {
+      bankMismatchCount,
+      bankMismatchTotal: canonical(bankMismatchTotal),
+      negativeCashDays: negCashDays,
+      balanceBreakCount,
+      unbookedBankLines,
+      duplicateLineCount,
+      unallocatedArApLines,
+      openStaffAdvances,
+      manualBankVoucherCount,
+    },
+    pair4PayrollLedger: payrollFacts,
+    pair5StockLedger: stockFacts,
+    pair6CashThresholdUnusual: {
+      unresolvedNonCashInvoices: vatReport.paymentChecks.unchecked,
+      unresolvedNonCashVatAtRisk: vatReport.paymentChecks.vatAtRisk,
+      cashVouchersAboveThreshold: cashThreshold.count,
+      cashVouchersAboveThresholdTotal: cashThreshold.total,
+      unreviewedDuplicateInvoices,
+      unreviewedControlManual,
+      unreviewedAmountOutliers,
+      unreviewedNewAccounts,
+      unreviewedOffDay,
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Managerial P&L query (finance.managerial_pnl.period)
+// ---------------------------------------------------------------------------
+
+async function readPnlLedgerLines(
+  ctx: QueryContext,
+  entity: string,
+  from: string,
+  to: string,
+): Promise<ManagerialPnlLedgerLine[]> {
+  const { rows } = await sql<{
+    account_code: string;
+    entry_touches_521: boolean;
+    debit: string;
+    credit: string;
+  }>`
+    WITH live_entries AS (
+      SELECT
+        e.org_id,
+        e.id,
+        (
+          SELECT pg_catalog.bool_or(c2.account_code LIKE '521%')
+          FROM ludy_finance.journal_line c2
+          WHERE c2.org_id = e.org_id AND c2.entry_id = e.id
+        ) IS TRUE AS entry_touches_521
+      FROM ludy_finance.journal_entry e
+      WHERE e.org_id = ${ctx.orgId}::uuid
+        AND e.legal_entity_id = ${entity}::uuid
+        AND e.entry_date >= ${from}::date
+        AND e.entry_date <= ${to}::date
+        AND e.reverses_entry_id IS NULL
+        AND ${latestRevision('e')}
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.journal_entry r
+          WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
+        )
+        AND (
+          SELECT pg_catalog.bool_or(c.account_code LIKE '911%')
+          FROM ludy_finance.journal_line c
+          WHERE c.org_id = e.org_id AND c.entry_id = e.id
+        ) IS NOT TRUE
+    )
+    SELECT
+      l.account_code,
+      le.entry_touches_521,
+      COALESCE(pg_catalog.sum(l.debit), 0)::text AS debit,
+      COALESCE(pg_catalog.sum(l.credit), 0)::text AS credit
+    FROM live_entries le
+    CROSS JOIN LATERAL (
+      SELECT jl.account_code, jl.debit, jl.credit
+      FROM ludy_finance.journal_line jl
+      WHERE jl.org_id = le.org_id AND jl.entry_id = le.id
+        AND (
+          jl.account_code LIKE '511%'
+          OR jl.account_code LIKE '521%'
+          OR jl.account_code LIKE '632%'
+          OR jl.account_code LIKE '641%'
+          OR jl.account_code LIKE '642%'
+        )
+    ) l
+    GROUP BY l.account_code, le.entry_touches_521`.execute(ctx.trx);
+
+  return rows.map((r) => ({
+    accountCode: r.account_code,
+    debit: r.debit,
+    credit: r.credit,
+    entryTouches521: r.entry_touches_521,
+  }));
+}
+
+async function readChannelBreakdown(
+  ctx: QueryContext,
+  entity: string,
+  b: MonthBounds,
+  regime: 'tt133' | 'tt99',
+  stockPeriodId: string | null,
+): Promise<ManagerialPnlChannelInput[]> {
+  const feePrefix = regime === 'tt99' ? '641%' : '6421%';
+  const { rows: revFeeRows } = await sql<{
+    channel: string;
+    net_revenue: string;
+    platform_fees: string;
+  }>`
+    WITH live_entries AS (
+      SELECT
+        e.org_id,
+        e.id,
+        CASE
+          WHEN e.source_type = ${JOURNAL_VOUCHER_SOURCE} AND cs.platform IS NOT NULL THEN pg_catalog.lower(cs.platform)
+          WHEN e.source_type = ${INVOICE_SOURCE} AND pd.direction = 'sale' THEN 'direct'
+          ELSE NULL
+        END AS channel,
+        (
+          SELECT pg_catalog.bool_or(c2.account_code LIKE '521%')
+          FROM ludy_finance.journal_line c2
+          WHERE c2.org_id = e.org_id AND c2.entry_id = e.id
+        ) IS TRUE AS touches_521
+      FROM ludy_finance.journal_entry e
+      LEFT JOIN ludy_finance.journal_voucher jv
+        ON jv.org_id = e.org_id AND e.source_type = ${JOURNAL_VOUCHER_SOURCE} AND jv.id = e.source_id
+      LEFT JOIN ludy_finance.channel_settlement cs
+        ON cs.org_id = e.org_id AND cs.id = jv.settlement_id
+      LEFT JOIN ludy_finance.purchase_document pd
+        ON pd.org_id = e.org_id AND e.source_type = ${INVOICE_SOURCE} AND pd.id = e.source_id
+      WHERE e.org_id = ${ctx.orgId}::uuid
+        AND e.legal_entity_id = ${entity}::uuid
+        AND e.entry_date >= ${b.from}::date
+        AND e.entry_date <= ${b.last}::date
+        AND e.reverses_entry_id IS NULL
+        AND ${latestRevision('e')}
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.journal_entry r
+          WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
+        )
+        AND (
+          SELECT pg_catalog.bool_or(c.account_code LIKE '911%')
+          FROM ludy_finance.journal_line c
+          WHERE c.org_id = e.org_id AND c.entry_id = e.id
+        ) IS NOT TRUE
+    )
+    SELECT
+      le.channel,
+      COALESCE(pg_catalog.sum(
+        CASE
+          WHEN l.account_code LIKE '511%' THEN
+            l.credit - CASE WHEN ${regime}::text = 'tt99' AND le.touches_521 THEN 0 ELSE l.debit END
+          WHEN ${regime}::text = 'tt99' AND l.account_code LIKE '521%' THEN -l.debit
+          ELSE 0
+        END
+      ), 0)::text AS net_revenue,
+      COALESCE(pg_catalog.sum(
+        CASE
+          WHEN le.channel <> 'direct' AND l.account_code LIKE ${feePrefix} THEN l.debit - l.credit
+          ELSE 0
+        END
+      ), 0)::text AS platform_fees
+    FROM live_entries le
+    CROSS JOIN LATERAL (
+      SELECT jl.account_code, jl.debit, jl.credit
+      FROM ludy_finance.journal_line jl
+      WHERE jl.org_id = le.org_id AND jl.entry_id = le.id
+        AND (jl.account_code LIKE '511%' OR jl.account_code LIKE '521%' OR jl.account_code LIKE ${feePrefix})
+    ) l
+    WHERE le.channel IS NOT NULL
+    GROUP BY le.channel`.execute(ctx.trx);
+
+  const cogsByChannel = new Map<string, string>();
+  if (stockPeriodId !== null) {
+    const { rows: cogsRows } = await sql<{ channel: string; cogs: string }>`
+      SELECT
+        CASE
+          WHEN co.platform IS NOT NULL THEN pg_catalog.lower(co.platform)
+          WHEN pd.direction = 'sale' THEN 'direct'
+          ELSE NULL
+        END AS channel,
+        COALESCE(pg_catalog.sum(pg_catalog.abs(m.quantity) * COALESCE(spi.unit_cost, 0)), 0)::text AS cogs
+      FROM ludy_finance.stock_move m
+      JOIN ludy_finance.stock_period_item spi
+        ON spi.org_id = m.org_id AND spi.legal_entity_id = m.legal_entity_id
+       AND spi.period_id = ${stockPeriodId}::uuid AND spi.item_id = m.item_id
+      LEFT JOIN ludy_finance.channel_order_line col
+        ON col.org_id = m.org_id AND col.id = m.order_line_id
+      LEFT JOIN ludy_finance.channel_order co
+        ON co.org_id = col.org_id AND co.id = col.order_id
+      LEFT JOIN ludy_finance.purchase_document pd
+        ON pd.org_id = m.org_id AND pd.id = m.document_id
+      WHERE m.org_id = ${ctx.orgId}::uuid
+        AND m.legal_entity_id = ${entity}::uuid
+        AND m.move_date >= ${b.from}::date
+        AND m.move_date < ${b.next}::date
+        AND m.quantity < 0
+        AND m.reverses_move_id IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.stock_move rm
+          WHERE rm.org_id = m.org_id AND rm.reverses_move_id = m.id
+        )
+      GROUP BY 1`.execute(ctx.trx);
+    for (const r of cogsRows) {
+      if (r.channel) cogsByChannel.set(r.channel, r.cogs);
+    }
+  }
+
+  const out: ManagerialPnlChannelInput[] = [];
+  const seen = new Set<string>();
+  for (const r of revFeeRows) {
+    const ch = r.channel === 'direct' ? 'direct' : normalizeMarketplaceChannel(r.channel);
+    if (ch === null) continue;
+    seen.add(r.channel);
+    out.push({
+      channel: ch,
+      netRevenue: r.net_revenue,
+      cogs: cogsByChannel.get(r.channel) ?? '0',
+      platformFees: r.platform_fees,
+    });
+  }
+  for (const [rawChannel, cogs] of cogsByChannel.entries()) {
+    if (seen.has(rawChannel)) continue;
+    const ch = rawChannel === 'direct' ? 'direct' : normalizeMarketplaceChannel(rawChannel);
+    if (ch === null) continue;
+    out.push({ channel: ch, netRevenue: '0', cogs, platformFees: '0' });
+  }
+  return out;
+}
+
+async function readSkuBreakdown(
+  ctx: QueryContext,
+  entity: string,
+  b: MonthBounds,
+  stockPeriodId: string | null,
+): Promise<ManagerialPnlSkuInput[]> {
+  const { rows } = await sql<{
+    item_id: string;
+    sku_code: string;
+    item_name: string;
+    net_revenue: string;
+    cogs: string;
+  }>`
+    WITH doc_rev AS (
+      SELECT
+        m.item_id,
+        COALESCE(pg_catalog.sum(pl.amount), 0) AS rev
+      FROM ludy_finance.stock_move m
+      JOIN ludy_finance.purchase_document pd
+        ON pd.org_id = m.org_id AND pd.id = m.document_id AND pd.direction = 'sale'
+      JOIN ludy_finance.purchase_line pl
+        ON pl.org_id = m.org_id AND pl.document_id = m.document_id AND pl.line_no = m.line_no
+      WHERE m.org_id = ${ctx.orgId}::uuid
+        AND m.legal_entity_id = ${entity}::uuid
+        AND m.move_date >= ${b.from}::date
+        AND m.move_date < ${b.next}::date
+        AND m.quantity < 0
+        AND m.reverses_move_id IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.stock_move rm
+          WHERE rm.org_id = m.org_id AND rm.reverses_move_id = m.id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.purchase_document_void v
+          WHERE v.org_id = pd.org_id AND v.document_id = pd.id
+        )
+      GROUP BY m.item_id
+    ),
+    mkt_rev AS (
+      SELECT
+        m.item_id,
+        COALESCE(pg_catalog.sum(COALESCE(col.amount, 0)), 0) AS rev
+      FROM ludy_finance.stock_move m
+      JOIN ludy_finance.channel_order_line col
+        ON col.org_id = m.org_id AND col.id = m.order_line_id
+      WHERE m.org_id = ${ctx.orgId}::uuid
+        AND m.legal_entity_id = ${entity}::uuid
+        AND m.move_date >= ${b.from}::date
+        AND m.move_date < ${b.next}::date
+        AND m.quantity < 0
+        AND m.reverses_move_id IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.stock_move rm
+          WHERE rm.org_id = m.org_id AND rm.reverses_move_id = m.id
+        )
+      GROUP BY m.item_id
+    ),
+    cogs_by_item AS (
+      SELECT spi.item_id, COALESCE(spi.out_value, 0) AS cogs
+      FROM ludy_finance.stock_period_item spi
+      WHERE spi.org_id = ${ctx.orgId}::uuid
+        AND spi.legal_entity_id = ${entity}::uuid
+        AND ${stockPeriodId !== null ? sql`spi.period_id = ${stockPeriodId}::uuid` : sql`false`}
+    ),
+    all_items AS (
+      SELECT item_id FROM doc_rev
+      UNION SELECT item_id FROM mkt_rev
+      UNION SELECT item_id FROM cogs_by_item
+    )
+    SELECT
+      ai.item_id,
+      si.code AS sku_code,
+      si.name AS item_name,
+      (COALESCE(dr.rev, 0) + COALESCE(mr.rev, 0))::text AS net_revenue,
+      COALESCE(cb.cogs, 0)::text AS cogs
+    FROM all_items ai
+    JOIN ludy_finance.stock_item si
+      ON si.org_id = ${ctx.orgId}::uuid AND si.id = ai.item_id
+    LEFT JOIN doc_rev dr ON dr.item_id = ai.item_id
+    LEFT JOIN mkt_rev mr ON mr.item_id = ai.item_id
+    LEFT JOIN cogs_by_item cb ON cb.item_id = ai.item_id
+    ORDER BY (COALESCE(dr.rev, 0) + COALESCE(mr.rev, 0)) DESC, si.code ASC, ai.item_id ASC
+    LIMIT ${BREAKDOWN_SQL_CAP}`.execute(ctx.trx);
+
+  return rows.map((r) => ({
+    itemId: r.item_id,
+    skuCode: r.sku_code,
+    itemName: r.item_name,
+    netRevenue: r.net_revenue,
+    cogs: r.cogs,
+  }));
+}
+
+async function readCustomerBreakdown(
+  ctx: QueryContext,
+  entity: string,
+  b: MonthBounds,
+  regime: 'tt133' | 'tt99',
+  stockPeriodId: string | null,
+): Promise<ManagerialPnlCustomerInput[]> {
+  const { rows } = await sql<{
+    party_id: string;
+    customer_name: string;
+    net_revenue: string;
+    cogs: string;
+  }>`
+    WITH live_entries AS (
+      SELECT
+        e.org_id,
+        e.id,
+        (
+          SELECT pg_catalog.bool_or(c2.account_code LIKE '521%')
+          FROM ludy_finance.journal_line c2
+          WHERE c2.org_id = e.org_id AND c2.entry_id = e.id
+        ) IS TRUE AS touches_521
+      FROM ludy_finance.journal_entry e
+      WHERE e.org_id = ${ctx.orgId}::uuid
+        AND e.legal_entity_id = ${entity}::uuid
+        AND e.entry_date >= ${b.from}::date
+        AND e.entry_date <= ${b.last}::date
+        AND e.reverses_entry_id IS NULL
+        AND ${latestRevision('e')}
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.journal_entry r
+          WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
+        )
+        AND (
+          SELECT pg_catalog.bool_or(c.account_code LIKE '911%')
+          FROM ludy_finance.journal_line c
+          WHERE c.org_id = e.org_id AND c.entry_id = e.id
+        ) IS NOT TRUE
+    ),
+    entry_lines AS (
+      SELECT
+        le.id AS entry_id,
+        le.touches_521,
+        l.account_code,
+        l.debit,
+        l.credit,
+        COALESCE(
+          l.party_id,
+          CASE
+            WHEN pg_catalog.min(l.party_id::text) OVER (PARTITION BY le.id) = pg_catalog.max(l.party_id::text) OVER (PARTITION BY le.id)
+            THEN (pg_catalog.min(l.party_id::text) OVER (PARTITION BY le.id))::uuid
+          END
+        ) AS resolved_party_id
+      FROM live_entries le
+      CROSS JOIN LATERAL (
+        SELECT jl.account_code, jl.debit, jl.credit, jl.party_id
+        FROM ludy_finance.journal_line jl
+        WHERE jl.org_id = le.org_id AND jl.entry_id = le.id
+      ) l
+    ),
+    rev_by_party AS (
+      SELECT
+        COALESCE(dp.duplicate_of, el.resolved_party_id) AS party_id,
+        COALESCE(pg_catalog.sum(
+          CASE
+            WHEN el.account_code LIKE '511%' THEN
+              el.credit - CASE WHEN ${regime}::text = 'tt99' AND el.touches_521 THEN 0 ELSE el.debit END
+            WHEN ${regime}::text = 'tt99' AND el.account_code LIKE '521%' THEN -el.debit
+            ELSE 0
+          END
+        ), 0) AS net_revenue
+      FROM entry_lines el
+      LEFT JOIN ludy_kernel.party dp
+        ON dp.org_id = ${ctx.orgId}::uuid AND dp.id = el.resolved_party_id
+      WHERE el.resolved_party_id IS NOT NULL
+        AND (el.account_code LIKE '511%' OR (${regime}::text = 'tt99' AND el.account_code LIKE '521%'))
+      GROUP BY COALESCE(dp.duplicate_of, el.resolved_party_id)
+    ),
+    cogs_by_party AS (
+      SELECT
+        COALESCE(dp.duplicate_of, pd.party_id) AS party_id,
+        COALESCE(pg_catalog.sum(pg_catalog.abs(m.quantity) * COALESCE(spi.unit_cost, 0)), 0) AS cogs
+      FROM ludy_finance.stock_move m
+      JOIN ludy_finance.purchase_document pd
+        ON pd.org_id = m.org_id AND pd.id = m.document_id AND pd.direction = 'sale'
+      JOIN ludy_finance.stock_period_item spi
+        ON spi.org_id = m.org_id AND spi.legal_entity_id = m.legal_entity_id
+       AND ${stockPeriodId !== null ? sql`spi.period_id = ${stockPeriodId}::uuid` : sql`false`}
+       AND spi.item_id = m.item_id
+      LEFT JOIN ludy_kernel.party dp
+        ON dp.org_id = m.org_id AND dp.id = pd.party_id
+      WHERE m.org_id = ${ctx.orgId}::uuid
+        AND m.legal_entity_id = ${entity}::uuid
+        AND m.move_date >= ${b.from}::date
+        AND m.move_date < ${b.next}::date
+        AND m.quantity < 0
+        AND m.reverses_move_id IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.stock_move rm
+          WHERE rm.org_id = m.org_id AND rm.reverses_move_id = m.id
+        )
+      GROUP BY COALESCE(dp.duplicate_of, pd.party_id)
+    )
+    SELECT
+      rp.party_id,
+      p.name AS customer_name,
+      rp.net_revenue::text AS net_revenue,
+      COALESCE(cp.cogs, 0)::text AS cogs
+    FROM rev_by_party rp
+    JOIN ludy_kernel.party p
+      ON p.org_id = ${ctx.orgId}::uuid AND p.id = rp.party_id
+    LEFT JOIN cogs_by_party cp ON cp.party_id = rp.party_id
+    ORDER BY rp.net_revenue DESC, rp.party_id ASC
+    LIMIT ${BREAKDOWN_SQL_CAP}`.execute(ctx.trx);
+
+  return rows.map((r) => ({
+    partyId: r.party_id,
+    duplicateOf: null,
+    customerName: r.customer_name,
+    netRevenue: r.net_revenue,
+    cogs: r.cogs,
+  }));
+}
+
+export async function financeManagerialPnlPeriod(
+  ctx: QueryContext,
+  input: ManagerialPnlPeriodInput,
+): Promise<ManagerialPnlReport> {
+  const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+  const b = monthBounds(input.month);
+  const prevB = monthBounds(previousMonthOf(input.month));
+  const books = await statementsBooks(ctx, entity, b.last, [
+    { from: b.from, to: b.last },
+    { from: prevB.from, to: prevB.last },
+  ]);
+
+  const stockPeriod = await ctx.trx
+    .selectFrom('ludy_finance.stock_period')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entity)
+    .where('period_month', '=', b.from)
+    .limit(1)
+    .executeTakeFirst();
+  const stockPeriodId = stockPeriod?.id ?? null;
+
+  const [lines, previousLines, channels, skus, customers] = await Promise.all([
+    readPnlLedgerLines(ctx, entity, b.from, b.last),
+    readPnlLedgerLines(ctx, entity, prevB.from, prevB.last),
+    readChannelBreakdown(ctx, entity, b, books.regime, stockPeriodId),
+    readSkuBreakdown(ctx, entity, b, stockPeriodId),
+    readCustomerBreakdown(ctx, entity, b, books.regime, stockPeriodId),
+  ]);
+
+  return buildManagerialPnl({
+    month: b.month,
+    legalEntityId: entity,
+    regime: books.regime,
+    stockClosePending: stockPeriodId === null,
+    topLimit: input.topLimit ?? MANAGERIAL_PNL_TOP_LIMIT_DEFAULT,
+    lines,
+    previousLines,
+    channels,
+    skus,
+    customers,
+  });
+}
+
+export const financeTaxRiskAuditQuery = defineQuery({
+  name: 'finance.tax_risk_audit.period',
+  input: zTaxRiskAuditPeriodInput,
+  access: ALL,
+  handler: (ctx, input): Promise<TaxRiskAuditReport> => financeTaxRiskAuditPeriod(ctx, input),
+});
+
+export const financeManagerialPnlQuery = defineQuery({
+  name: 'finance.managerial_pnl.period',
+  input: zManagerialPnlPeriodInput,
+  access: ALL,
+  handler: (ctx, input): Promise<ManagerialPnlReport> => financeManagerialPnlPeriod(ctx, input),
+});

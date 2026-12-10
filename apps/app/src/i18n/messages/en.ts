@@ -29281,6 +29281,12 @@ export const en = {
       },
       today: 'Read what needs you in accounting today',
       month_close: 'Read what is still open for the month close',
+      tax_risk_audit: {
+        period: 'Read the 6-pair cross-audit and tax risk score of a month',
+      },
+      managerial_pnl: {
+        period: 'Read the managerial profit and loss breakdown by channel, SKU and customer of a month',
+      },
       year_end: 'Read what is still open for the year end',
       signals: {
         overdue_receivables: 'Read which customers owe past the due date, to check them against open deals',
