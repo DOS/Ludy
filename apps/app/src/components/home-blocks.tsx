@@ -130,7 +130,7 @@ export function FinanceApprovalsBlock({
 
   return (
     <section aria-labelledby="home-block-heading-finance_approvals" data-testid="home-block-finance_approvals">
-      <Card className="block p-4">
+      <Card padding="md" className="block">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 space-y-1">
             <h2 id="home-block-heading-finance_approvals" className="flex items-center gap-2 text-sm font-semibold text-foreground">
@@ -181,7 +181,7 @@ export function TeamworkMyWorkBlock({
     if (!notesOn) return null;
     return (
       <section aria-labelledby="home-block-heading-teamwork_my_work" data-testid="home-block-teamwork_my_work">
-        <Card className="block p-4">
+        <Card padding="md" className="block">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0 space-y-1">
               <h2 id="home-block-heading-teamwork_my_work" className="flex items-center gap-2 text-sm font-semibold text-foreground">
@@ -235,7 +235,7 @@ export function TeamworkMyWorkBlock({
       ) : tasksError ? (
         <ErrorText>{errorMessage(tasksError)}</ErrorText>
       ) : openTaskCount > 0 ? (
-        <Card className="block p-4">
+        <Card padding="md" className="block">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0 space-y-1">
               <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
@@ -329,7 +329,7 @@ export function EngagePipelineBlock({
 
   return (
     <section aria-labelledby="home-block-heading-engage_pipeline" data-testid="home-block-engage_pipeline">
-      <Card className="block p-4">
+      <Card padding="md" className="block">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 space-y-1">
             <h2 id="home-block-heading-engage_pipeline" className="flex items-center gap-2 text-sm font-semibold text-foreground">
@@ -399,7 +399,7 @@ export function HrPendingBlock({
   if (!isHrManager) {
     return (
       <section aria-labelledby="home-block-heading-hr_pending" data-testid="home-block-hr_pending">
-        <Card className="block p-4">
+        <Card padding="md" className="block">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0 space-y-1">
               <h2 id="home-block-heading-hr_pending" className="flex items-center gap-2 text-sm font-semibold text-foreground">
@@ -447,7 +447,7 @@ export function HrPendingBlock({
 
   return (
     <section aria-labelledby="home-block-heading-hr_pending" data-testid="home-block-hr_pending">
-      <Card className="block p-4">
+      <Card padding="md" className="block">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 space-y-1">
             <h2 id="home-block-heading-hr_pending" className="flex items-center gap-2 text-sm font-semibold text-foreground">
@@ -525,7 +525,7 @@ export function EsignPendingBlock({
   const waitingForMe = waiting.filter((item) => item.signerSummary.waitingForMe).length;
   return (
     <section aria-labelledby="home-block-heading-esign_pending" data-testid="home-block-esign_pending">
-      <Card className="block p-4">
+      <Card padding="md" className="block">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 space-y-1">
             <h2 id="home-block-heading-esign_pending" className="flex items-center gap-2 text-sm font-semibold text-foreground">

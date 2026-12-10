@@ -4,6 +4,7 @@ import { Link } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { COWORKER_ROSTER } from '@ludy/kernel-contract';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { brandName } from '../i18n/brand.ts';
 import type { QuickCreateItem } from '../lib/quick-create.ts';
 import { QuickCreateMenu } from './quick-create-menu.tsx';
@@ -56,23 +57,37 @@ export function PhoneHeader({
           to="/o/$slug/overview"
           params={{ slug }}
           aria-label={`${brandName()}, ${t('overview')}`}
-          title={t('overview')}
           data-testid="phone-home-link"
           className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg px-1 hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
         >
           <LogoMark />
         </Link>
       )}
-      <span data-testid="phone-org-name" className="line-clamp-2 min-w-0 flex-1 text-sm leading-tight font-medium [overflow-wrap:anywhere]" title={orgName}>
-        {orgName ?? (slug ? brandName() : <Logo />)}
-      </span>
+      {orgName ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <span
+                data-testid="phone-org-name"
+                className="line-clamp-2 min-w-0 flex-1 text-sm leading-tight font-medium [overflow-wrap:anywhere]"
+              />
+            }
+          >
+            {orgName}
+          </TooltipTrigger>
+          <TooltipContent>{orgName}</TooltipContent>
+        </Tooltip>
+      ) : (
+        <span data-testid="phone-org-name" className="line-clamp-2 min-w-0 flex-1 text-sm leading-tight font-medium [overflow-wrap:anywhere]">
+          {slug ? brandName() : <Logo />}
+        </span>
+      )}
       {slug && onOpenVy && (
         <button
           type="button"
           onClick={onOpenVy}
           aria-expanded={vyOpen}
           aria-label={vyLabel}
-          title={vyLabel}
           data-testid="phone-vy-btn"
           className="grid size-11 shrink-0 place-items-center rounded-lg border text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
         >
@@ -92,7 +107,6 @@ export function PhoneHeader({
         type="button"
         onClick={onOpenPalette}
         aria-label={tp('open')}
-        title={tp('open')}
         data-testid="phone-search"
         className="grid size-11 shrink-0 place-items-center rounded-lg border text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
       >

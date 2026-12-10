@@ -295,7 +295,7 @@ describe('HR Stage 8A soft duplicate-receipt UI & i18n (#5734)', () => {
     expect(mgrVi).toContain('data-testid="hr-trip-expense-duplicate-badge"');
     expect(mgrVi).toContain('data-testid="hr-trip-expense-duplicate-warning"');
     expect(mgrVi).toContain('role="alert"');
-    expect(mgrVi).toContain('cùng mã băm SHA-256');
+    expect(mgrVi).toContain('Tệp đính kèm trùng hoàn toàn');
     // Approve and Reject remain enabled so managers can approve intentional claims
     expect(mgrVi).not.toMatch(/<button[^>]*disabled=""[^>]*data-testid="hr-trip-expense-approve"/);
     expect(mgrVi).not.toMatch(/<button[^>]*disabled=""[^>]*data-testid="hr-trip-expense-reject"/);
@@ -304,7 +304,7 @@ describe('HR Stage 8A soft duplicate-receipt UI & i18n (#5734)', () => {
 
     const mgrEn = wrap(<HrManagerTripExpensesCard />, 'en');
     expect(mgrEn).toContain('Possible duplicate (1)');
-    expect(mgrEn).toContain('identical SHA-256 digest');
+    expect(mgrEn).toContain('Attached file matches');
 
     expect(viMessages.commands.hr.self.business_trip_expense.check_duplicate).toBeTruthy();
     expect(en.commands.hr.self.business_trip_expense.check_duplicate).toBeTruthy();

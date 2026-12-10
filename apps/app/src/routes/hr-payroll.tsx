@@ -427,7 +427,7 @@ function MonthCoworker({ runId }: { runId: string }) {
   const prepared = ask.data?.prepared;
   const flagged = ask.data?.flagged;
   return (
-    <Card className="mb-4 block p-4" data-testid="hr-coworker">
+    <Card padding="md" className="mb-4 block" data-testid="hr-coworker">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm font-medium">{t('coworker.title')}</p>
         <Button variant="outline" size="sm" onClick={() => ask.mutate()} disabled={ask.isPending} data-testid="hr-coworker-ask">
@@ -559,7 +559,7 @@ export function Payslip({ lineId, onClose }: { lineId: string; onClose: () => vo
 function BlockingRules({ rules }: { rules: readonly HrRuleView[] }) {
   const t = useTranslations('hrPayroll');
   return (
-    <Card className="mb-4 block border-destructive/30 bg-destructive/10 p-4" role="alert" data-testid="hr-blocking">
+    <Card padding="md" className="mb-4 block border-destructive/30 bg-destructive/10" role="alert" data-testid="hr-blocking">
       <h2 className="text-sm font-medium text-foreground">{t('blockingTitle', { count: String(rules.length) })}</h2>
       <p className="mt-1 text-xs text-muted-foreground">{t('blockingHint')}</p>
       <ul className="mt-2 space-y-1 text-xs">
@@ -607,7 +607,7 @@ function AdjustForm({ sheet, approvedRuns, onClose }: { sheet: HrRunSheet; appro
     },
   });
   return (
-    <Card className="mb-4 block p-4" aria-label={t('adjustTitle')} data-testid="hr-adjust-form">
+    <Card padding="md" className="mb-4 block" aria-label={t('adjustTitle')} data-testid="hr-adjust-form">
       <h2 className="text-base font-medium">{t('adjustTitle')}</h2>
       <p className="mt-1 text-xs text-subtle-foreground">{t('adjustHint')}</p>
       <div className="mt-3 grid gap-3 sm:grid-cols-3">
@@ -781,7 +781,7 @@ export function Settlement({ runId }: { runId: string }) {
   });
   const s = state.data;
   return (
-    <Card className="mt-6 block p-4 print:hidden" aria-label={t('settleTitle')} data-testid="hr-settlement">
+    <Card padding="md" className="mt-6 block print:hidden" aria-label={t('settleTitle')} data-testid="hr-settlement">
       <h3 className="mb-1 text-sm font-semibold">{t('settleTitle')}</h3>
       <p className="mb-3 text-sm text-muted-foreground">{t('settleHint')}</p>
       {state.error && <ErrorText>{errorMessage(state.error)}</ErrorText>}
@@ -845,7 +845,7 @@ function BankFile({ runId, month, legalEntityId }: { runId: string; month: strin
   });
   const stepUp = isStepUpRequired(download.error);
   return (
-    <Card className="mt-6 block p-4 print:hidden" aria-label={t('bankFileTitle')} data-testid="hr-bank-file">
+    <Card padding="md" className="mt-6 block print:hidden" aria-label={t('bankFileTitle')} data-testid="hr-bank-file">
       <h3 className="mb-1 text-sm font-semibold">{t('bankFileTitle')}</h3>
       <p className="mb-3 text-sm text-muted-foreground" data-testid="hr-bank-file-hint">
         {t('bankFileHint')}
@@ -1070,7 +1070,7 @@ export function PayrollDiffPanel({
   }
   if (q.error) {
     return (
-      <Card className="mb-6 block p-4" aria-label={t('diff.title')} data-testid="hr-diff-panel">
+      <Card padding="md" className="mb-6 block" aria-label={t('diff.title')} data-testid="hr-diff-panel">
         <ErrorText>{errorMessage(q.error)}</ErrorText>
       </Card>
     );
@@ -1135,7 +1135,7 @@ export function PayrollDiffPanel({
 
   const Heading = headingLevel;
   return (
-    <Card className="mb-6 block p-4" aria-label={t('diff.title')} data-testid="hr-diff-panel">
+    <Card padding="md" className="mb-6 block" aria-label={t('diff.title')} data-testid="hr-diff-panel">
       <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
         <div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1555,7 +1555,7 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
         })}
       </DataTable>
       {draft && (
-        <Card className="mt-6 block p-4" aria-label={t('approveTitle')}>
+        <Card padding="md" className="mt-6 block" aria-label={t('approveTitle')}>
           <div className="flex flex-wrap items-end gap-3">
             <div className="space-y-1">
               <Label htmlFor="hr-days">{t('workingDays')}</Label>
@@ -1703,7 +1703,7 @@ export function HrPayrollContent() {
               <HrDepartmentCostPanel />
               <HrRaiseSimulatorPanel />
               <HrRecurringAllowancesPanel />
-              <Card className="mb-6 block p-4" aria-label={t('openTitle')}>
+              <Card padding="md" className="mb-6 block" aria-label={t('openTitle')}>
                 <div className="flex flex-wrap items-end gap-3">
                   <div className="space-y-1">
                     <Label htmlFor="hr-month">{t('month')}</Label>

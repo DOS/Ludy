@@ -65,7 +65,6 @@ const SOCIAL_SPINNERS: Readonly<Record<string, number>> = {
   'components/social-signature.tsx': 1,
   'components/social-stock-photos.tsx': 3,
   'components/social-suggest.tsx': 2,
-  'components/social-text-variations.tsx': 1,
   'components/social-watermark.tsx': 1,
   'routes/social-bio.tsx': 1,
   'routes/social-feeds.tsx': 1,

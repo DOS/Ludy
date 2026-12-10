@@ -11,7 +11,8 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Label } from '@ludy/ui/components/label';
 import { Textarea } from '@ludy/ui/components/textarea';
-import { ErrorText, Spinner } from './ui.tsx';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
+import { ErrorText } from './ui.tsx';
 import { client, errorMessage } from '../lib/api.ts';
 
 interface Variation {
@@ -68,7 +69,7 @@ export function TextVariationsCard({ post, onDone }: { post: { id: string; body:
     });
 
   return (
-    <Card className="block space-y-3 p-4">
+    <Card padding="md" className="block space-y-3">
       <p className="text-sm font-medium text-foreground">{t('title')}</p>
       <p className="text-xs text-subtle-foreground">{t('hint')}</p>
       {rows.length === 0 && <p className="text-xs text-muted-foreground">{t('empty')}</p>}
@@ -82,15 +83,36 @@ export function TextVariationsCard({ post, onDone }: { post: { id: string; body:
               {nextText !== null && row.text.trim() === nextText && <Badge variant="secondary">{t('next')}</Badge>}
               {row.ai && <Badge variant="outline">{t('ai')}</Badge>}
               <span className="ml-auto flex gap-1">
-                <Button variant="ghost" size="sm" disabled={busy || i === 0} onClick={() => move(i, i - 1)} aria-label={t('moveUp')} title={t('moveUp')}>
-                  ↑
-                </Button>
-                <Button variant="ghost" size="sm" disabled={busy || i === rows.length - 1} onClick={() => move(i, i + 1)} aria-label={t('moveDown')} title={t('moveDown')}>
-                  ↓
-                </Button>
-                <Button variant="ghost" size="sm" disabled={busy} onClick={() => remove(row.key)} aria-label={t('remove')} title={t('remove')}>
-                  ✕
-                </Button>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button variant="ghost" size="sm" disabled={busy || i === 0} onClick={() => move(i, i - 1)} aria-label={t('moveUp')} />
+                    }
+                  >
+                    ↑
+                  </TooltipTrigger>
+                  <TooltipContent>{t('moveUp')}</TooltipContent>
+                </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button variant="ghost" size="sm" disabled={busy || i === rows.length - 1} onClick={() => move(i, i + 1)} aria-label={t('moveDown')} />
+                    }
+                  >
+                    ↓
+                  </TooltipTrigger>
+                  <TooltipContent>{t('moveDown')}</TooltipContent>
+                </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button variant="ghost" size="sm" disabled={busy} onClick={() => remove(row.key)} aria-label={t('remove')} />
+                    }
+                  >
+                    ✕
+                  </TooltipTrigger>
+                  <TooltipContent>{t('remove')}</TooltipContent>
+                </Tooltip>
               </span>
             </div>
             <Textarea id={`${id}-${row.key}`} rows={3} value={row.text} disabled={busy} onChange={(e) => update(row.key, e.target.value)} />
@@ -106,19 +128,25 @@ export function TextVariationsCard({ post, onDone }: { post: { id: string; body:
         <Button size="sm" variant="outline" disabled={busy || full} onClick={() => setRows((current) => [...current, { text: '', ai: false, key: keys.current++ }])}>
           {t('add')}
         </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={busy || full || source === '' || source.length > AI_TEXT_MAX}
-          title={source === '' ? t('aiNoText') : undefined}
-          onClick={() => {
-            setAiSame(false);
-            ai.mutate();
-          }}
-        >
-          {ai.isPending ? <Spinner className="text-current" /> : null}
-          {t('addAi')}
-        </Button>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                size="sm"
+                variant="outline"
+                loading={ai.isPending}
+                disabled={busy || full || source === '' || source.length > AI_TEXT_MAX}
+                onClick={() => {
+                  setAiSame(false);
+                  ai.mutate();
+                }}
+              />
+            }
+          >
+            {t('addAi')}
+          </TooltipTrigger>
+          {source === '' && <TooltipContent>{t('aiNoText')}</TooltipContent>}
+        </Tooltip>
         <Button size="sm" disabled={busy || !dirty || blank || repeated || tooLong} onClick={() => save.mutate()}>
           {t('save')}
         </Button>

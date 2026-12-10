@@ -89,7 +89,7 @@ export function CvIntakePanel({
   });
 
   return (
-    <Card className="mb-6 block min-w-0 border-dashed border-proposal/70 p-4" data-testid="hr-cv-intake-panel">
+    <Card padding="md" className="mb-6 block min-w-0 border-dashed border-proposal/70" data-testid="hr-cv-intake-panel">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="flex items-center gap-2">
@@ -195,37 +195,37 @@ export function FunnelAnalyticsSection({
       ) : !data ? null : (
         <div className="min-w-0 space-y-4">
           <div className="grid min-w-0 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-            <Card className="min-w-0 p-3">
+            <Card padding="sm" className="min-w-0">
               <p className="text-xs text-muted-foreground">{t('analytics.totalCandidates')}</p>
               <p className="mt-1 text-lg font-semibold tabular-nums" data-testid="hr-analytics-total">
                 {data.totalCandidates}
               </p>
             </Card>
-            <Card className="min-w-0 p-3">
+            <Card padding="sm" className="min-w-0">
               <p className="text-xs text-muted-foreground">{t('analytics.activeCandidates')}</p>
               <p className="mt-1 text-lg font-semibold tabular-nums" data-testid="hr-analytics-active">
                 {data.activeCandidates}
               </p>
             </Card>
-            <Card className="min-w-0 p-3">
+            <Card padding="sm" className="min-w-0">
               <p className="text-xs text-muted-foreground">{t('analytics.hiredCount')}</p>
               <p className="mt-1 text-lg font-semibold tabular-nums" data-testid="hr-analytics-hired">
                 {data.hiredCount}
               </p>
             </Card>
-            <Card className="min-w-0 p-3">
+            <Card padding="sm" className="min-w-0">
               <p className="text-xs text-muted-foreground">{t('analytics.avgTimeToHire')}</p>
               <p className="mt-1 text-lg font-semibold tabular-nums" data-testid="hr-analytics-avg-days">
                 {data.timeToHire.avgDays !== null ? t('analytics.daysUnit', { days: data.timeToHire.avgDays }) : t('analytics.noData')}
               </p>
             </Card>
-            <Card className="min-w-0 p-3">
+            <Card padding="sm" className="min-w-0">
               <p className="text-xs text-muted-foreground">{t('analytics.medianTimeToHire')}</p>
               <p className="mt-1 text-lg font-semibold tabular-nums" data-testid="hr-analytics-median-days">
                 {data.timeToHire.medianDays !== null ? t('analytics.daysUnit', { days: data.timeToHire.medianDays }) : t('analytics.noData')}
               </p>
             </Card>
-            <Card className="min-w-0 p-3">
+            <Card padding="sm" className="min-w-0">
               <p className="text-xs text-muted-foreground">{t('analytics.erasedExcluded')}</p>
               <p className="mt-1 text-lg font-semibold tabular-nums" data-testid="hr-analytics-erased">
                 {data.erasedExcludedCount}

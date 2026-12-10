@@ -135,7 +135,7 @@ function OpenBankLines({ slug }: { slug: string }) {
   const accounts = (open.data?.accounts ?? []).filter((a) => a.open > 0);
   if (accounts.length === 0) return null;
   return (
-    <Card className="block p-4">
+    <Card padding="md" className="block">
       <p className="text-sm font-medium text-foreground">{t('bankLines.title')}</p>
       <ul className="mt-2 space-y-1 text-sm">
         {accounts.map((a) => (
@@ -191,7 +191,7 @@ function FailedJobs() {
   const data = raised.data;
   if (!data || data.total === 0) return null;
   return (
-    <Card className="block p-4">
+    <Card padding="md" className="block">
       <p className="text-sm font-medium text-foreground">{t('title', { count: data.total })}</p>
       <p className="mt-1 text-xs text-muted-foreground">{t('hint')}</p>
       <ul className="mt-2 divide-y text-sm">
@@ -254,7 +254,7 @@ function SocialAttention({ slug }: { slug: string }) {
   if (!data || data.total === 0) return null;
   const status = (s: string) => (s === 'failed' || s === 'needs_attention' || s === 'paused' ? t(`post.${s}`) : s);
   return (
-    <Card className="block p-4">
+    <Card padding="md" className="block">
       <p className="text-sm font-medium text-foreground">{t('title', { count: data.total })}</p>
       <ul className="mt-2 divide-y text-sm">
         {data.channels.map((c) => (
@@ -289,7 +289,7 @@ function SocialMails({ slug }: { slug: string }) {
   const items = (mails.data ?? []).filter((m) => m.hasText || m.subject?.trim()).slice(0, 5);
   if (items.length === 0) return null;
   return (
-    <Card className="block p-4">
+    <Card padding="md" className="block">
       <p className="text-sm font-medium text-foreground">{t('title')}</p>
       <p className="text-xs text-subtle-foreground">{t('hint')}</p>
       <ul className="mt-2 divide-y text-sm">
@@ -450,7 +450,7 @@ export function InboxActionStrip({
         <div id={panelId} data-testid="inbox-action-strip-content" className="mt-3 space-y-4 [&>*]:!mt-0">
           {tab === 'pending' && <HiddenByApps />}
           {failedFiles.length > 0 && (
-            <Card className="block p-4" data-testid="failed-files-card">
+            <Card padding="md" className="block" data-testid="failed-files-card">
               <p className="mb-2 text-sm font-medium text-foreground">{t('actionStrip.failedFilesTitle')}</p>
               <div className="flex flex-wrap gap-2">
                 {failedFiles.slice(0, 8).map((file) => (

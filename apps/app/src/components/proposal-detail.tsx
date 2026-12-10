@@ -1318,7 +1318,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
       {/* What a person may do about it (#2376 B2): reverse the posting, then read the original again; each step is an existing command a person presses. */}
       {!plain && (detail.data?.originals?.length ?? 0) > 0 && <OriginalRemedy proposalId={id} slug={slug} role={org.data?.role} originals={detail.data?.originals ?? []} />}
       {!plain && unverified && (
-        <Card className="mb-4 block space-y-2 border border-destructive/60 p-4 ring-0" data-testid="signature-unverified">
+        <Card padding="md" className="mb-4 block space-y-2 border border-destructive/60 ring-0" data-testid="signature-unverified">
           <p className="text-sm font-medium text-foreground">{t('signatureUnverifiedTitle')}</p>
           <p className="text-sm text-muted-foreground">{signatureCheck ? invoiceCheckMessage(signatureCheck, root, { money, date: f.date }) : t('signatureUnverifiedTitle')}</p>
           <p className="text-sm text-muted-foreground">{t('signatureUnverifiedHint')}</p>
@@ -1341,7 +1341,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
       )}
 
       {pending && (invoiceLocked || invoiceBeforeOpening) && payload && firstOpenDay && (
-        <Card className="mb-4 block space-y-3 border border-warning/60 p-4 ring-0" data-testid="late-posting">
+        <Card padding="md" className="mb-4 block space-y-3 border border-warning/60 ring-0" data-testid="late-posting">
           {invoiceLocked && lockedThrough ? (
             <>
               <p className="text-sm font-medium text-foreground">{t('lateTitle', { through: f.date(lockedThrough) })}</p>
@@ -1386,7 +1386,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
       <div className={embedded ? 'space-y-4' : 'grid gap-6 lg:grid-cols-5'}>
         <div className={embedded ? 'min-w-0 space-y-4' : 'min-w-0 space-y-6 lg:col-span-3'}>
           {payload && (
-            <Card className="grid gap-4 p-4 sm:grid-cols-2">
+            <Card padding="md" className="grid gap-4 sm:grid-cols-2">
               <div>
                 <p className="text-xs text-subtle-foreground">{sale ? t('sellerOwn') : t('seller')}</p>
                 <p className="mt-1 text-sm font-medium text-foreground">{payload.seller.name}</p>
@@ -1523,7 +1523,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
           )}
 
           {payload && (
-            <Card className="block p-4">
+            <Card padding="md" className="block">
               <p className="text-sm font-medium text-muted-foreground">{t('checks')}</p>
               <ul className="mt-3 space-y-1.5">
                 {checksByConcern(payload.checks).map((c) => (
@@ -1543,7 +1543,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
               tabIndex={0}
               role="region"
               aria-labelledby="invoice-lines-title"
-              className="block overflow-x-auto p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              padding="md" className="block overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <p id="invoice-lines-title" className="text-sm font-medium text-muted-foreground">
                 {t('lines')}
@@ -1624,7 +1624,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
         {/* A reversal or a voucher has no source file; its card above shows what it posts. */}
         {!plain && (
           <div className={embedded ? 'min-w-0' : 'min-w-0 lg:col-span-2'}>
-            <Card className="block p-4" data-testid="proposal-files-card">
+            <Card padding="md" className="block" data-testid="proposal-files-card">
               <p className="mb-3 text-sm font-medium text-muted-foreground">{t('original')}</p>
               {item.readFromFile ? (
                 <div className={embedded ? 'grid gap-3 sm:grid-cols-2' : 'grid gap-3 sm:grid-cols-2 lg:grid-cols-1'}>
@@ -1696,7 +1696,7 @@ function ProposalTimeline({ id, documentId }: { id: string; documentId: string |
     })),
   ].sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
   return (
-    <Card className="mt-6 block p-4" data-testid="timeline">
+    <Card padding="md" className="mt-6 block" data-testid="timeline">
       <p className="mb-3 text-sm font-medium text-muted-foreground">{t('timeline')}</p>
       {timeline.isLoading ? (
         <ListSkeleton rows={2} />
