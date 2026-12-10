@@ -949,7 +949,7 @@ export const paymentReminderSend = defineCommand({
 export const paymentReminderZaloTarget = defineQuery({
   name: 'finance.payment_reminder.zalo_target',
   input: z.object({ partyId: zId }),
-  access: [],
+  access: 'system',
   handler: async (ctx, input): Promise<{ connectionId: string; recipientId: string } | null> => {
     const askedId = input.partyId.toLowerCase();
     const row = await ctx.trx
@@ -976,7 +976,7 @@ export const paymentReminderZaloSettle = defineCommand({
   }),
   risk: 'R1',
   sideEffect: 'internal',
-  access: [],
+  access: 'system',
   target: (input) => ({ type: 'finance.payment_reminder_log', id: input.logId.toLowerCase() }),
   handler: async (ctx, input): Promise<{ logId: string; status: 'sent' | 'failed'; externalMessageId: string | null }> => {
     const logId = input.logId.toLowerCase();
@@ -987,6 +987,7 @@ export const paymentReminderZaloSettle = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', logId)
       .where('channel', '=', 'zalo_oa')
+      .where('status', '=', 'queued')
       .returning(['id', 'status', 'external_message_id'])
       .executeTakeFirst();
     if (!updated) {

@@ -10,6 +10,22 @@ import { egressFetch, type EgressOptions } from './egress.ts';
 
 const SYSTEM_ACTOR = { type: 'system' as const, component: 'finance.payment_reminder.zalo' };
 
+// Strips Unicode format/control characters on single-line and multi-line text (matching payment-reminders.ts).
+const sanitizeLine = (value: string): string =>
+  value
+    .replace(/\p{Cf}+/gu, '')
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ')
+    .replace(/ {2,}/g, ' ')
+    .trim();
+
+const sanitizeParagraph = (value: string): string =>
+  value
+    .replace(/\p{Cf}+/gu, '')
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, (c) => (c === '\n' ? '\n' : ' '))
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
 export interface FormatZaloReminderInput {
   greeting: string;
   lead: string;
@@ -22,7 +38,10 @@ export interface FormatZaloReminderInput {
 export function formatZaloReminderText(input: FormatZaloReminderInput): string {
   const { draft } = input;
   const isEn = draft.lang === 'en';
-  const lines: string[] = [input.greeting.trim(), '', input.lead.trim(), ''];
+  const greeting = sanitizeLine(input.greeting);
+  const lead = sanitizeParagraph(input.lead);
+  const closing = sanitizeParagraph(input.closing);
+  const lines: string[] = [greeting, '', lead, ''];
   const shown = draft.invoices.slice(0, 10);
   for (const inv of shown) {
     const label = inv.opening
@@ -42,25 +61,25 @@ export function formatZaloReminderText(input: FormatZaloReminderInput): string {
   lines.push('', `${isEn ? 'Total due' : 'Tổng cộng'}: ${draft.total} ${draft.currency}`);
   const payTo = input.payToId
     ? draft.payTo.find((p) => p.id.toLowerCase() === input.payToId?.toLowerCase())
-    : draft.payTo[0];
+    : undefined;
   if (payTo) {
     lines.push(
       '',
       isEn ? 'Transfer details:' : 'Thông tin chuyển khoản:',
-      `${isEn ? 'Bank' : 'Ngân hàng'}: ${payTo.bank}`,
-      `${isEn ? 'Account' : 'Số tài khoản'}: ${payTo.number}`,
-      `${isEn ? 'Holder' : 'Chủ tài khoản'}: ${payTo.holder}`,
+      `${isEn ? 'Bank' : 'Ngân hàng'}: ${sanitizeLine(payTo.bank)}`,
+      `${isEn ? 'Account' : 'Số tài khoản'}: ${sanitizeLine(payTo.number)}`,
+      `${isEn ? 'Holder' : 'Chủ tài khoản'}: ${sanitizeLine(payTo.holder)}`,
     );
     const singleTag = draft.invoices.length === 1 ? draft.invoices[0]?.transferTag : undefined;
     const note = singleTag ?? draft.memo;
     if (note) {
-      lines.push(`${isEn ? 'Transfer note' : 'Nội dung CK'}: ${note}`);
+      lines.push(`${isEn ? 'Transfer note' : 'Nội dung CK'}: ${sanitizeLine(note)}`);
     }
   }
-  if (input.closing.trim()) {
-    lines.push('', input.closing.trim());
+  if (closing) {
+    lines.push('', closing);
   }
-  lines.push('', draft.org);
+  lines.push('', sanitizeLine(draft.org));
   const full = lines.join('\n').trim();
   return full.length <= ZALO_REPLY_MAX ? full : `${full.slice(0, ZALO_REPLY_MAX - 3)}...`;
 }

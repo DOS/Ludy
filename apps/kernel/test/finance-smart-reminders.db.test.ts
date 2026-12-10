@@ -309,13 +309,32 @@ suite('Wave 63b smart payment reminders (#7985)', () => {
     expect(sent.logId).toBeTruthy();
 
     const text = formatZaloReminderText({
-      greeting: d.words.greeting,
-      lead: d.words.lead,
-      closing: d.words.closing,
-      draft: d,
+      greeting: `${d.words.greeting}\u200B\u0007`,
+      lead: `${d.words.lead}\u202E`,
+      closing: `${d.words.closing}\u0000`,
+      draft: {
+        ...d,
+        payTo: [{ id: randomUUID(), bank: 'Vietcombank', number: '0011223344', holder: 'Công ty Nhắc Nợ', qr: null }],
+      },
       payToId: null,
     });
     expect(text).toContain('2000000 VND');
+    // payToId: null must omit bank account details even when draft.payTo is non-empty, and control/format chars are stripped.
+    expect(text).not.toContain('0011223344');
+    expect(text).not.toMatch(/\p{Cf}/u);
+    expect(text).not.toContain('\u0000');
+    expect(text).not.toContain('\u0007');
+
+    // Tenant users (owner and member) are forbidden from calling system-only Zalo helpers directly.
+    for (const user of [o.owner, o.member]) {
+      await expect(query(o, 'finance.payment_reminder.zalo_target', { partyId: p }, user)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        status: 403,
+      });
+      await expect(
+        execute(o, 'finance.payment_reminder.zalo_settle', { logId: sent.logId, status: 'sent', externalMessageId: 'spoof' }, user),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    }
 
     const calls: Array<{ url: string; body: string }> = [];
     const mockFetch: typeof fetch = async (input, init) => {
@@ -341,6 +360,48 @@ suite('Wave 63b smart payment reminders (#7985)', () => {
       )).rows[0],
     );
     expect(settledRow).toEqual({ status: 'sent', external_message_id: 'zalo_msg_001' });
+
+    // Once settled, a second zalo_settle call cannot overwrite status or external_message_id.
+    await expect(
+      rt.execute(
+        'finance.payment_reminder.zalo_settle',
+        { logId: sent.logId!, status: 'failed', externalMessageId: null },
+        { actor: { type: 'system', component: 'finance.payment_reminder.zalo' }, orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'REMINDER_LOG_NOT_FOUND', status: 404 });
+
+    // Failed Zalo HTTP response settles a queued log row to 'failed' (never stranded in 'queued').
+    const sent2 = await execute<PaymentReminderSent>(o, 'finance.payment_reminder.send', {
+      partyId: p,
+      stage: 'due',
+      channel: 'zalo_oa',
+      level: d.level,
+      total: d.total,
+      invoiceKey: d.invoiceKey,
+      subject: d.words.subject,
+      greeting: d.words.greeting,
+      lead: d.words.lead,
+      closing: d.words.closing,
+      payToId: null,
+      confirm: true,
+    });
+    const failFetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ error: -213, message: 'User not following OA' }), {
+        status: 400,
+        headers: { 'content-type': 'application/json' },
+      });
+    const failedDelivery = await deliverZaloPaymentReminder(
+      { runtime: rt, broker, fetchImpl: failFetch },
+      { orgId: o.orgId, logId: sent2.logId!, connectionId: connId, recipientId: 'zalo_user_98765', text },
+    );
+    expect(failedDelivery).toEqual({ status: 'failed', externalMessageId: null });
+    const failedRow = await admin(async (c) =>
+      (await c.query<{ status: string; external_message_id: string | null }>(
+        'SELECT status, external_message_id FROM ludy_finance.payment_reminder_log WHERE org_id = $1 AND id = $2',
+        [o.orgId, sent2.logId],
+      )).rows[0],
+    );
+    expect(failedRow).toEqual({ status: 'failed', external_message_id: null });
 
     // Cross-org isolation: other org cannot see o's customer or log.
     const otherList = await query<PaymentReminderList>(other, 'finance.payment_reminders.list', {});

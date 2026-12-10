@@ -6229,14 +6229,30 @@ export function createRpcHandler(
       send: os.paymentReminders.send.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const sent = await runtime.execute<PaymentReminderSent>('finance.payment_reminder.send', input, { actor, orgId });
-          if (input.channel === 'zalo_oa' && sent.status === 'queued' && sent.logId && channels?.broker && channels.broker.id !== 'none') {
+          if (input.channel === 'zalo_oa' && sent.status === 'queued' && sent.logId) {
             const systemActor = { type: 'system' as const, component: 'finance.payment_reminder.zalo' };
-            const target = await runtime.query<{ connectionId: string; recipientId: string } | null>(
-              'finance.payment_reminder.zalo_target',
-              { partyId: input.partyId },
-              { actor: systemActor, orgId },
-            );
-            if (target) {
+            const settleFailed = async (): Promise<PaymentReminderSent> => {
+              await runtime
+                .execute(
+                  'finance.payment_reminder.zalo_settle',
+                  { logId: sent.logId, status: 'failed', externalMessageId: null },
+                  { actor: systemActor, orgId },
+                )
+                .catch(() => {});
+              return { ...sent, status: 'failed', externalMessageId: null };
+            };
+            if (!channels?.broker || channels.broker.id === 'none') {
+              return settleFailed();
+            }
+            try {
+              const target = await runtime.query<{ connectionId: string; recipientId: string } | null>(
+                'finance.payment_reminder.zalo_target',
+                { partyId: input.partyId },
+                { actor: systemActor, orgId },
+              );
+              if (!target) {
+                return settleFailed();
+              }
               const draft = await runtime.query<PaymentReminderDraft>(
                 'finance.payment_reminder.draft',
                 {
@@ -6246,6 +6262,15 @@ export function createRpcHandler(
                 },
                 { actor, orgId },
               );
+              // Re-verify against the exact approved snapshot so books changes between send and delivery never alter figures.
+              if (
+                draft.invoiceKey !== input.invoiceKey ||
+                draft.total !== input.total ||
+                draft.level !== input.level ||
+                (input.stage !== undefined && draft.stage !== input.stage)
+              ) {
+                return settleFailed();
+              }
               const text = formatZaloReminderText({
                 greeting: input.greeting,
                 lead: input.lead,
@@ -6258,6 +6283,8 @@ export function createRpcHandler(
                 { orgId, logId: sent.logId, connectionId: target.connectionId, recipientId: target.recipientId, text },
               );
               return { ...sent, status: delivered.status, externalMessageId: delivered.externalMessageId };
+            } catch {
+              return settleFailed();
             }
           }
           return sent;
