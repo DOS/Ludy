@@ -784,7 +784,7 @@ export function Settlement({ runId }: { runId: string }) {
   });
   const s = state.data;
   return (
-    <Card id="hr-payroll-settlement" padding="md" className="mt-6 block print:hidden" aria-label={t('settleTitle')} data-testid="hr-settlement">
+    <Card id="hr-payroll-settlement" tabIndex={-1} padding="md" className="mt-6 block outline-none print:hidden" aria-label={t('settleTitle')} data-testid="hr-settlement">
       <h3 className="mb-1 text-sm font-semibold">{t('settleTitle')}</h3>
       <p className="mb-3 text-sm text-muted-foreground">{t('settleHint')}</p>
       {state.error && <ErrorText>{errorMessage(state.error)}</ErrorText>}
@@ -848,7 +848,7 @@ function BankFile({ runId, month, legalEntityId }: { runId: string; month: strin
   });
   const stepUp = isStepUpRequired(download.error);
   return (
-    <Card id="hr-payroll-bank-file" padding="md" className="mt-6 block print:hidden" aria-label={t('bankFileTitle')} data-testid="hr-bank-file">
+    <Card id="hr-payroll-bank-file" tabIndex={-1} padding="md" className="mt-6 block outline-none print:hidden" aria-label={t('bankFileTitle')} data-testid="hr-bank-file">
       <h3 className="mb-1 text-sm font-semibold">{t('bankFileTitle')}</h3>
       <p className="mb-3 text-sm text-muted-foreground" data-testid="hr-bank-file-hint">
         {t('bankFileHint')}
@@ -1332,6 +1332,8 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
   ] as const;
   const normalizedLineSearch = lineSearch.trim().toLowerCase();
   const filteredLines = s.lines.filter((l) => {
+    // Keep any actively edited line mounted so filtering never discards unsaved draft edits.
+    if (l.id === editing) return true;
     if (lineFlagFilter === 'flagged' && l.flags.length === 0) return false;
     if (normalizedLineSearch !== '' && !l.employeeName.toLowerCase().includes(normalizedLineSearch)) return false;
     return true;
@@ -1482,7 +1484,7 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
               onChange={(e) => setLineSearch(e.target.value)}
               placeholder={t('filter.searchEmployee')}
               aria-label={t('filter.searchEmployee')}
-              className="w-56 max-w-full"
+              className="w-56 max-w-full max-md:min-h-11"
               data-testid="hr-payroll-lines-search"
             />
           }
@@ -1491,6 +1493,7 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
               value={lineFlagFilter}
               onChange={(e) => setLineFlagFilter(e.target.value as 'all' | 'flagged')}
               aria-label={t('filter.flagsAll')}
+              className="max-md:[&_select]:min-h-11"
               data-testid="hr-payroll-lines-flag-filter"
             >
               <NativeSelectOption value="all">{t('filter.flagsAll')}</NativeSelectOption>
@@ -1504,6 +1507,11 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
           }}
           clearLabel={t('filter.clearFilters')}
         />
+        {filteredLines.length === 0 && s.lines.length > 0 ? (
+          <div className="p-4">
+            <Empty title={t('empty')} compact />
+          </div>
+        ) : (
         <DataTable
           stickyFirstCol
           stacked
@@ -1623,6 +1631,7 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
             return rows;
           })}
         </DataTable>
+        )}
       </Card>
       {draft && (
         <Card padding="md" className="mt-6 block" aria-label={t('approveTitle')}>
@@ -1727,14 +1736,22 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => document.getElementById('hr-payroll-settlement')?.scrollIntoView({ behavior: 'smooth' })}
+                onClick={() => {
+                  const target = document.getElementById('hr-payroll-settlement');
+                  target?.scrollIntoView({ behavior: 'smooth' });
+                  target?.focus({ preventScroll: true });
+                }}
               >
                 {t('settleTitle')}
               </Button>
               <Button
                 type="button"
                 size="sm"
-                onClick={() => document.getElementById('hr-payroll-bank-file')?.scrollIntoView({ behavior: 'smooth' })}
+                onClick={() => {
+                  const target = document.getElementById('hr-payroll-bank-file');
+                  target?.scrollIntoView({ behavior: 'smooth' });
+                  target?.focus({ preventScroll: true });
+                }}
               >
                 {t('bankFileTitle')}
               </Button>
@@ -1765,7 +1782,8 @@ export function HrPayrollContent() {
   const rows = list.data ?? [];
   const normalizedRunSearch = runMonthSearch.trim().toLowerCase();
   const filteredRuns = rows.filter((r) => {
-    if (runStatusFilter !== 'all' && r.status !== runStatusFilter) return false;
+    if (runStatusFilter === 'draft' && r.status !== 'draft') return false;
+    if (runStatusFilter === 'approved' && r.status === 'draft') return false;
     if (normalizedRunSearch !== '' && !r.month.toLowerCase().includes(normalizedRunSearch)) return false;
     return true;
   });
@@ -1832,26 +1850,21 @@ export function HrPayrollContent() {
                     density="compact"
                     label={t('people')}
                     value={f.number(latestRun.lines)}
-                    active={runStatusFilter === 'all'}
-                    onClick={() => setRunStatusFilter('all')}
                   />
                   <StatCard
                     density="compact"
                     label={t('net')}
                     value={<MoneyText>{f.money(latestRun.totals.net, 'VND')}</MoneyText>}
-                    active={runStatusFilter === 'approved'}
-                    onClick={() => setRunStatusFilter((cur) => (cur === 'approved' ? 'all' : 'approved'))}
                   />
                   <StatCard
                     density="compact"
                     label={t('statusLabel')}
                     value={t(`status.${latestRun.status}`)}
-                    active={runStatusFilter === latestRun.status}
-                    onClick={() =>
-                      setRunStatusFilter((cur) =>
-                        cur === latestRun.status ? 'all' : latestRun.status === 'draft' ? 'draft' : 'approved',
-                      )
-                    }
+                    active={runStatusFilter === (latestRun.status === 'draft' ? 'draft' : 'approved')}
+                    onClick={() => {
+                      const targetFilter = latestRun.status === 'draft' ? 'draft' : 'approved';
+                      setRunStatusFilter((cur) => (cur === targetFilter ? 'all' : targetFilter));
+                    }}
                   />
                 </StatStrip>
               )}
@@ -1889,7 +1902,7 @@ export function HrPayrollContent() {
                         onChange={(e) => setRunMonthSearch(e.target.value)}
                         placeholder={t('filter.searchMonth')}
                         aria-label={t('filter.searchMonth')}
-                        className="w-52 max-w-full"
+                        className="w-52 max-w-full max-md:min-h-11"
                         data-testid="hr-payroll-runs-search"
                       />
                     }
@@ -1898,6 +1911,7 @@ export function HrPayrollContent() {
                         value={runStatusFilter}
                         onChange={(e) => setRunStatusFilter(e.target.value as 'all' | 'draft' | 'approved')}
                         aria-label={t('statusLabel')}
+                        className="max-md:[&_select]:min-h-11"
                         data-testid="hr-payroll-runs-status-filter"
                       >
                         <NativeSelectOption value="all">{t('filter.statusAll')}</NativeSelectOption>

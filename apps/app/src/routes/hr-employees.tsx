@@ -2978,6 +2978,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
   const allRows: readonly HrEmployeeSummary[] = list.data ?? [];
   const rows = allRows.filter((row) => matchesFocusFilter(row, focusFilter));
   const lifecycleCount = allRows.filter((row) => hasRenewalAlert(row)).length;
+  const expiringCount = allRows.filter((row) => matchesFocusFilter(row, 'expiring')).length;
   const openRenewal = (employeeId: string, mode?: HrContractRenewalMode) => {
     setRenewalTarget(mode ? { employeeId, mode } : { employeeId });
   };
@@ -3024,11 +3025,6 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
           density="compact"
           label={t('title')}
           value={f.number(activeEmployeeCount)}
-          active={focusFilter === '' && !showEnded}
-          onClick={() => {
-            setFocusFilter('');
-            setShowEnded(false);
-          }}
         />
         <StatCard
           density="compact"
@@ -3038,16 +3034,20 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
         <StatCard
           density="compact"
           label={t('renewal.filterExpiringBtn')}
-          value={f.number(lifecycleCount)}
-          active={focusFilter === 'expiring'}
-          onClick={() => setFocusFilter((cur) => (cur === 'expiring' ? '' : 'expiring'))}
+          value={f.number(expiringCount)}
+          active={activeTab === 'directory' && focusFilter === 'expiring'}
+          onClick={() => {
+            setActiveTab('directory');
+            setFocusFilter((cur) => (cur === 'expiring' ? '' : 'expiring'));
+          }}
         />
         <StatCard
           density="compact"
           label={t('tabs.directory')}
           value={f.number(rows.length)}
-          active={focusFilter === '' && visibleDepartmentFilter === ''}
+          active={activeTab === 'directory' && focusFilter === '' && visibleDepartmentFilter === ''}
           onClick={() => {
+            setActiveTab('directory');
             setFocusFilter('');
             setDepartmentFilter('');
           }}

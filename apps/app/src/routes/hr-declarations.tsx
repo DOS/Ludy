@@ -270,11 +270,18 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
       ? actionNotice.message
       : null;
   const declarationSteps = [
-    { id: 'select', label: t('stepper.select') },
-    { id: 'check', label: t('stepper.check') },
-    { id: 'export', label: t('stepper.export') },
+    { id: 'select', label: t('stepper.select'), status: valid ? ('completed' as const) : ('current' as const) },
+    {
+      id: 'check',
+      label: t('stepper.check'),
+      status: shown || shownCheck ? ('completed' as const) : valid ? ('current' as const) : ('upcoming' as const),
+    },
+    {
+      id: 'export',
+      label: t('stepper.export'),
+      status: shownActionNotice ? ('completed' as const) : shown ? ('current' as const) : ('upcoming' as const),
+    },
   ] as const;
-  const declarationStep = shownActionNotice ? 3 : shown ? 2 : valid ? 1 : 0;
   return (
     <PageCanvas>
       <div className="print:hidden">
@@ -283,7 +290,6 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
       <Card className="mb-4 block px-4 py-2.5 print:hidden">
         <Stepper
           steps={declarationSteps}
-          currentStep={declarationStep}
           ariaLabel={t('stepper.ariaLabel')}
           data-testid="hr-declarations-stepper"
         />
