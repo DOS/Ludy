@@ -162,6 +162,12 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.topic',
   // #7918 (Wave 65a, step 0; Refs #7892): monthly expense budgets, recurring fixed-expense templates, and per-period draft generation log. Land before their tables.
   'ludy_finance.expense_budget',
+  // #7986 (Wave 66c, step 0; Refs #7895): org-scoped custom Excel export templates (Fast, Bravo, and user profiles). Lands before its table.
+  'ludy_finance.export_template',
+  // #7986 (Wave 66a, step 0; Refs #7895): universal multi-file intake batches, learned Tier 1.5 classification rules, and per-file intake items. Land before their tables.
+  'ludy_finance.intake_batch',
+  'ludy_finance.intake_classification_rule',
+  'ludy_finance.intake_item',
   // #7981 (Wave 63b, step 0; Refs #7890): cross-channel (Email + Zalo OA) 3-stage payment reminder delivery log. Lands before its table.
   'ludy_finance.payment_reminder_log',
   'ludy_finance.recurring_expense_generation',
@@ -2997,6 +3003,23 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
+  // #7986 (Wave 66c, step 0; Refs #7895): org-scoped custom Excel export template (Fast, Bravo, or user profile).
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity); tenant roles read, insert, update editable columns (sheet_name, etc.), and delete; agent writes are refused by agent_write_guard. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.export_template': {
+    update: { set: 'sheet_name = sheet_name', blindSet: "sheet_name = 'Mua hang'" },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        name: `RLS matrix template ${tag()}`,
+        voucher_kind: 'purchase',
+        sheet_name: 'Mua hang',
+        date_format: 'DD/MM/YYYY',
+        columns: JSON.stringify([{ header: 'Ngay hach toan', fieldKey: 'entryDate' }]),
+        updated_by: o.owner,
+      },
+    }),
+  },
   'ludy_finance.fixed_asset': {
     // An ended asset is frozen (its before-update trigger refuses any update, 55000), and the seeded rows of fixed_asset_end_proposal are ended assets: the probes touch the rows still open.
     update: { set: 'end_reason = end_reason', where: 'ended_month IS NULL' },
@@ -3038,6 +3061,72 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // insert; nothing updates or deletes a mark.
   'ludy_finance.input_vat_check': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), document_id: o.document, outcome: 'paid_by_bank', marked_by: o.owner } }),
+  },
+  // #7986 (Wave 66a, step 0; Refs #7895): universal multi-file intake session batch header.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity); tenant roles read, insert, and update status; agent writes are refused by agent_write_guard. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.intake_batch': {
+    update: { set: 'status = status', blindSet: "status = 'open'" },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        status: 'open',
+        created_by: o.owner,
+      },
+    }),
+  },
+  // #7986 (Wave 66a, step 0; Refs #7895): Tier 1.5 org-scoped learned vendor and pattern rule for document intake classification.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity); mirrors ludy_finance.categorization_rule with plain normalized match_text (never regex); tenant roles read, insert, update target_kind, and delete; agent writes are refused by agent_write_guard. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.intake_classification_rule': {
+    update: { set: 'target_kind = target_kind', blindSet: "target_kind = 'purchase_invoice'" },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        match_kind: 'filename_keyword',
+        match_text: `rls matrix ${tag()}`,
+        target_kind: 'purchase_invoice',
+        confirmed_by: o.owner,
+      },
+    }),
+  },
+  // #7986 (Wave 66a, step 0; Refs #7895): per-file document intake row inside an intake batch.
+  // Takes its batch's legal entity via b_legal_entity and seeds its parent intake_batch and ludy_kernel.file rows; tenant roles read, insert, and update classification/routing status; agent writes are refused by agent_write_guard. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.intake_item': {
+    update: { set: 'status = status', blindSet: "status = 'classified'" },
+    make: (o) => {
+      const batchId = randomUUID();
+      const sha256 = hex64();
+      const file = {
+        org_id: o.id,
+        id: randomUUID(),
+        sha256,
+        storage_key: `org/${o.id}/${sha256}`,
+        filename: 'invoice-sample.xml',
+        content_type: 'application/xml',
+        size_bytes: 1,
+        source: 'upload',
+      };
+      return {
+        setup: [
+          { table: 'ludy_finance.intake_batch', values: { org_id: o.id, id: batchId, status: 'open', created_by: o.owner } },
+          { table: 'ludy_kernel.file', values: file },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          batch_id: batchId,
+          file_id: file.id,
+          filename: 'invoice-sample.xml',
+          content_type: 'application/xml',
+          status: 'classified',
+          target_kind: 'purchase_invoice',
+          confidence_tier: 'high',
+          classifier_tier: 'tier1_deterministic',
+          created_by: o.owner,
+        },
+      };
+    },
   },
   'ludy_finance.journal_entry': {
     make: (o) => {
