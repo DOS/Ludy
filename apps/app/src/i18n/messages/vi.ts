@@ -8333,7 +8333,7 @@ export const vi = {
     // Items running low and the reorder message (#2514).
     low: {
       title: 'Hàng sắp hết',
-      subtitle: 'Hàng sắp hết trong {days, plural, other {# ngày}} giao hàng.',
+      subtitle: 'Hàng sắp hết trong thời gian giao hàng ({days, plural, other {# ngày}}).',
       subtitleInfo: 'Các mặt hàng mà số còn lại không đủ bán cho thời gian nhà cung cấp giao hàng ({days, plural, other {# ngày}}), tính theo tốc độ bán 8 tuần gần nhất. Số lượng gợi ý đủ bán thêm hai chu kỳ giao hàng, bạn sửa được. Tin đặt hàng chỉ là bản nháp: bạn đọc, sửa rồi tự gửi.',
       capped: 'Đang hiện {count, number} mặt hàng sắp hết nhất; xử lý bớt để các mặt hàng còn lại hiện ra.',
       leadDaysFailed: 'Chưa đọc được thời gian giao hàng của nhà cung cấp trong cài đặt, nên danh sách này tạm tính theo {days, plural, other {# ngày}}. Tải lại trang để thử lại.',
@@ -19009,7 +19009,7 @@ export const vi = {
     approveVoucher: 'Duyệt và ghi sổ chứng từ',
     approveJournalVoucher: 'Duyệt và ghi sổ phiếu kế toán',
     stepUpApproveJournalVoucher: 'duyệt và ghi sổ phiếu kế toán này',
-    journalVoucherSubtitle: 'Phiếu kế toán {date}: duyệt để {brand} cấp số NVK và ghi sổ.',
+    journalVoucherSubtitle: 'Phiếu kế toán ngày {date}: duyệt để {brand} cấp số NVK và ghi bút toán.',
     journalVoucherSubtitleInfo: 'Phiếu kế toán ngày {date}: khi được duyệt, {brand} cấp số NVK và ghi bút toán.',
     journalVoucherSubtitlePosted: 'Phiếu kế toán số {code} ngày {date}, đã ghi sổ.',
     stepUpApproveVoucher: 'duyệt và ghi sổ chứng từ thu chi này',
