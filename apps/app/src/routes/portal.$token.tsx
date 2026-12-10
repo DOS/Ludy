@@ -469,7 +469,7 @@ export function PublicPortalView({
                                       className="inline-flex min-h-11 items-center rounded focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
                                       data-testid={`portal-task-custom-field-${cf.fieldId}`}
                                     >
-                                      <Badge variant="outline" className="h-5 px-1.5 text-[11px] text-link">
+                                      <Badge variant="outline" className="h-5 px-1.5 text-xs text-link">
                                         {`${cf.name}: ${formatted}`}
                                       </Badge>
                                     </a>
@@ -479,7 +479,7 @@ export function PublicPortalView({
                                   <Badge
                                     key={cf.fieldId}
                                     variant="outline"
-                                    className="h-5 px-1.5 text-[11px] tabular-nums"
+                                    className="h-5 px-1.5 text-xs tabular-nums"
                                     data-testid={`portal-task-custom-field-${cf.fieldId}`}
                                   >
                                     {`${cf.name}: ${formatted}`}

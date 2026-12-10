@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Floating atomic bulk-action bar for multi-selected project tasks (#6486, ADR-0065).
 import { useMutation } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   PROJECT_BULK_UPDATE_MAX_TASKS,
@@ -24,6 +24,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
+import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
 import {
   ProjectCustomFieldTypedControl,
   draftToCustomFieldWriteValue,
@@ -35,6 +36,7 @@ import { refreshProjectQueries, seatOptionLabel } from './project-task-dialog.ts
 import { ErrorText } from './ui.tsx';
 import { clientForOrg, errorMessage } from '../lib/api.ts';
 import { PROJECT_LABEL_SWATCH } from '../lib/projects.ts';
+import { useScrollRoom } from '../lib/scroll-room.ts';
 import { toast } from '../lib/toast.ts';
 
 const KEEP = '__keep__';
@@ -204,6 +206,85 @@ export function ProjectBulkActionBar({
 
   if (selectedTaskIds.length === 0) return null;
 
+  return (
+    <ProjectBulkActionBarSticky
+      projectId={projectId}
+      selectedTaskIds={selectedTaskIds}
+      columns={columns}
+      seats={seats}
+      milestones={milestones}
+      cycles={cycles}
+      labels={labels}
+      activeCustomFields={activeCustomFields}
+      pickedField={pickedField}
+      pickedAction={pickedAction}
+      pickedDraft={pickedDraft}
+      setPickedFieldId={setPickedFieldId}
+      setPickedAction={setPickedAction}
+      setPickedDraft={setPickedDraft}
+      cyclesEnabled={cyclesEnabled}
+      draft={draft}
+      setDraft={setDraft}
+      submitError={submitError}
+      setSubmitError={setSubmitError}
+      isPending={bulkUpdate.isPending}
+      onApply={(payload) => bulkUpdate.mutate(payload)}
+      onClearSelection={onClearSelection}
+    />
+  );
+}
+
+function ProjectBulkActionBarSticky({
+  projectId,
+  selectedTaskIds,
+  columns,
+  seats,
+  milestones,
+  cycles,
+  labels,
+  activeCustomFields,
+  pickedField,
+  pickedAction,
+  pickedDraft,
+  setPickedFieldId,
+  setPickedAction,
+  setPickedDraft,
+  cyclesEnabled,
+  draft,
+  setDraft,
+  submitError,
+  setSubmitError,
+  isPending,
+  onApply,
+  onClearSelection,
+}: {
+  projectId: string;
+  selectedTaskIds: readonly string[];
+  columns: readonly ProjectColumn[];
+  seats: readonly ProjectSeat[];
+  milestones: readonly ProjectMilestone[];
+  cycles: readonly ProjectCycle[];
+  labels: readonly ProjectLabel[];
+  activeCustomFields: readonly ProjectCustomField[];
+  pickedField: ProjectCustomField | undefined;
+  pickedAction: 'set' | 'clear';
+  pickedDraft: CustomFieldInputDraft;
+  setPickedFieldId: (id: string) => void;
+  setPickedAction: (action: 'set' | 'clear') => void;
+  setPickedDraft: (draft: CustomFieldInputDraft) => void;
+  cyclesEnabled: boolean;
+  draft: BulkDraftState;
+  setDraft: Dispatch<SetStateAction<BulkDraftState>>;
+  submitError: unknown;
+  setSubmitError: (err: unknown) => void;
+  isPending: boolean;
+  onApply: (payload: ProjectTaskBulkUpdateInput) => void;
+  onClearSelection: () => void;
+}) {
+  const t = useTranslations('projects');
+  const barRef = useRef<HTMLDivElement | null>(null);
+  useScrollRoom(barRef, 'bottom');
+
   const overCap = selectedTaskIds.length > PROJECT_BULK_UPDATE_MAX_TASKS;
   const payload = buildBulkUpdatePayload(projectId, selectedTaskIds, draft);
   const openCycles = cycles.filter((c) => c.status !== 'completed');
@@ -234,21 +315,37 @@ export function ProjectBulkActionBar({
   };
 
   return (
-    <div
+    <StickyActionBar
+      ref={barRef}
+      placement="sticky"
       role="region"
       aria-label={t('softwareMeta.bulk.regionLabel')}
       data-testid="project-bulk-action-bar"
-      className="sticky bottom-3 z-20 rounded-xl border border-border bg-card p-3 shadow-sm"
-    >
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex items-center gap-2">
-          <Badge variant="brand" className="tabular-nums" data-testid="project-bulk-selected-count">
-            {t('softwareMeta.bulk.selectedCount', { count: String(selectedTaskIds.length) })}
-          </Badge>
-          <span className="text-xs text-muted-foreground tabular-nums">
-            {selectedTaskIds.length}/{PROJECT_BULK_UPDATE_MAX_TASKS}
-          </span>
+      className="bottom-3 rounded-xl border"
+      status={
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center gap-2">
+            <Badge variant="brand" className="tabular-nums" data-testid="project-bulk-selected-count">
+              {t('softwareMeta.bulk.selectedCount', { count: String(selectedTaskIds.length) })}
+            </Badge>
+            <span className="text-xs text-muted-foreground tabular-nums">
+              {selectedTaskIds.length}/{PROJECT_BULK_UPDATE_MAX_TASKS}
+            </span>
+          </div>
+          {overCap && (
+            <p className="text-xs text-warning" data-testid="bulk-cap-warning">
+              {t('softwareMeta.bulk.capReached', { max: String(PROJECT_BULK_UPDATE_MAX_TASKS) })}
+            </p>
+          )}
+          {submitError !== null && (
+            <div data-testid="bulk-error-text">
+              <ErrorText>{errorMessage(submitError)}</ErrorText>
+            </div>
+          )}
         </div>
+      }
+      actions={
+        <>
 
         {columns.length > 0 && (
           <NativeSelect
@@ -522,22 +619,22 @@ export function ProjectBulkActionBar({
         <Button
           type="button"
           size="sm"
-          disabled={bulkUpdate.isPending || payload === null}
+          disabled={isPending || payload === null}
           data-testid="bulk-apply-button"
           className="min-h-11 md:min-h-8"
           onClick={() => {
             if (!payload) return;
-            bulkUpdate.mutate(payload);
+            onApply(payload);
           }}
         >
-          {bulkUpdate.isPending ? t('softwareMeta.bulk.applying') : t('softwareMeta.bulk.apply')}
+          {isPending ? t('softwareMeta.bulk.applying') : t('softwareMeta.bulk.apply')}
         </Button>
 
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          disabled={bulkUpdate.isPending}
+          disabled={isPending}
           data-testid="bulk-clear-button"
           className="min-h-11 md:min-h-8"
           onClick={() => {
@@ -548,18 +645,8 @@ export function ProjectBulkActionBar({
         >
           {t('softwareMeta.bulk.clear')}
         </Button>
-      </div>
-
-      {overCap && (
-        <p className="mt-2 text-xs text-warning" data-testid="bulk-cap-warning">
-          {t('softwareMeta.bulk.capReached', { max: String(PROJECT_BULK_UPDATE_MAX_TASKS) })}
-        </p>
-      )}
-      {submitError !== null && (
-        <div className="mt-2" data-testid="bulk-error-text">
-          <ErrorText>{errorMessage(submitError)}</ErrorText>
-        </div>
-      )}
-    </div>
+        </>
+      }
+    />
   );
 }

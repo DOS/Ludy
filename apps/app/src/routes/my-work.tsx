@@ -46,6 +46,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { RepeatIcon } from '@ludy/ui/components/repeat-icon';
+import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
@@ -2365,13 +2366,20 @@ export function MyWorkPage() {
   };
 
   const overdueBulkBar = needsWork && overduePersonalTodos.length > 0 && (
-    <Alert className="border-destructive/30 bg-muted/35" data-testid="overdue-bulk-bar">
-      <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground">
-        <div className="min-w-0 space-y-0.5">
+    <StickyActionBar
+      placement="card-footer"
+      role="region"
+      aria-label={t('reschedule.bulkTitle', { count: overduePersonalTodos.length })}
+      data-testid="overdue-bulk-bar"
+      className="rounded-xl border border-destructive/30 bg-muted/35"
+      status={
+        <div className="min-w-0 space-y-0.5 text-xs text-foreground">
           <p className="font-medium text-destructive">{t('reschedule.bulkTitle', { count: overduePersonalTodos.length })}</p>
           <p className="text-subtle-foreground">{t('reschedule.bulkHint')}</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+      }
+      actions={
+        <>
           <Button
             type="button"
             variant="destructive"
@@ -2414,9 +2422,9 @@ export function MyWorkPage() {
           >
             {t('reschedule.bulkButton')}
           </Button>
-        </div>
-      </AlertDescription>
-    </Alert>
+        </>
+      }
+    />
   );
 
   const upcomingHasAnyItems =
