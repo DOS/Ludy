@@ -29,7 +29,7 @@ import { toast } from '../../lib/toast.ts';
 
 export interface InstallmentRemindDialogProps {
   envelopeId: string;
-  envelopeTitle?: string | null;
+  envelopeTitle?: string | null | undefined;
   installment: SignEnvelopeInstallmentRecordContract;
   bank: SignInstallmentBankSummaryContract | null;
   onClose: () => void;
@@ -55,7 +55,7 @@ export function InstallmentRemindDialog({
     amount: installment.amount,
     dueDate: installment.dueDate,
     paymentCode: installment.paymentCode,
-    envelopeTitle,
+    envelopeTitle: envelopeTitle ?? null,
     bank,
     language: lang,
   });
@@ -110,7 +110,7 @@ export function InstallmentRemindDialog({
         amount: installment.amount,
         dueDate: installment.dueDate,
         paymentCode: installment.paymentCode,
-        envelopeTitle,
+        envelopeTitle: envelopeTitle ?? null,
         bank,
         language: lang,
       });
@@ -135,7 +135,7 @@ export function InstallmentRemindDialog({
 
   return (
     <FormDialog
-      title={t('remindDialogTitle', { seq: installment.seq, label: installment.label })}
+      title={t('remindDialogTitle', { seq: String(installment.seq), label: installment.label })}
       description={t('remindDialogSubtitle', {
         amount: amountDisplay,
         code: installment.paymentCode,

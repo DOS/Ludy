@@ -13,12 +13,12 @@ export interface InstallmentReminderTextInput {
   installmentSeq: number;
   installmentLabel: string;
   amount: string;
-  dueDate?: string | null;
+  dueDate?: string | null | undefined;
   paymentCode: string;
-  envelopeTitle?: string | null;
-  recipientName?: string | null;
-  bank?: InstallmentReminderBankInfo | null;
-  language?: 'vi' | 'en';
+  envelopeTitle?: string | null | undefined;
+  recipientName?: string | null | undefined;
+  bank?: InstallmentReminderBankInfo | null | undefined;
+  language?: 'vi' | 'en' | undefined;
 }
 
 export function formatInstallmentVndText(rawAmount: string, language: 'vi' | 'en' = 'vi'): string {

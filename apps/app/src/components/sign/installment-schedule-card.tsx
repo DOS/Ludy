@@ -35,7 +35,7 @@ const WHOLE_VND_RE = /^[0-9]+$/;
 export interface InstallmentScheduleCardProps {
   slug: string;
   envelopeId: string;
-  envelopeTitle?: string | null;
+  envelopeTitle?: string | null | undefined;
   envelopeStatus: string;
   sourceKind: string;
   canEdit: boolean;
@@ -522,10 +522,10 @@ export function InstallmentScheduleCard({
                       >
                         {item.lastRemindedAt
                           ? t('remindedCountWithDate', {
-                              count: item.reminderCount,
+                              count: String(item.reminderCount),
                               date: item.lastRemindedAt.slice(0, 10),
                             })
-                          : t('remindedCount', { count: item.reminderCount })}
+                          : t('remindedCount', { count: String(item.reminderCount) })}
                       </Badge>
                     ) : null}
                   </div>
@@ -645,7 +645,7 @@ export function InstallmentScheduleCard({
       {remindingItem ? (
         <InstallmentRemindDialog
           envelopeId={envelopeId}
-          envelopeTitle={envelopeTitle}
+          envelopeTitle={envelopeTitle ?? null}
           installment={remindingItem}
           bank={data?.bank ?? null}
           queryKey={installmentsQueryKey(envelopeId)}

@@ -3579,6 +3579,7 @@ export function SignEnvelopeDetailPage() {
               <InstallmentScheduleCard
                 slug={slug}
                 envelopeId={envelope.id}
+                envelopeTitle={envelope.title}
                 envelopeStatus={envelope.status}
                 sourceKind={envelope.sourceKind}
                 canEdit={hasWriterRole}
