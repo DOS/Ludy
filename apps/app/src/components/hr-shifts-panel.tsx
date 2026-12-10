@@ -25,6 +25,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Empty, ErrorText, TableSkeleton } from './ui.tsx';
+import { HrShiftScheduleAiPanel } from './hr-shift-schedule-ai-panel.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -950,6 +951,14 @@ export function HrShiftsPanel({
           </form>
         )}
       </Card>
+
+      {isOrgRosterManager && (
+        <HrShiftScheduleAiPanel
+          legalEntityId={legalEntityId}
+          weekStart={weekStart}
+          departmentId={departmentId}
+        />
+      )}
 
       {/* Coverage Conflicts & Ly Coverage Coworker */}
       <Card className="block space-y-4 p-4" data-testid="hr-shifts-coverage-card">

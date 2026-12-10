@@ -199,6 +199,11 @@ import {
   type HrPreboardingAiPorts,
 } from './hr-preboarding-ai.ts';
 import {
+  checkHrShiftScheduleWithLy,
+  hrShiftScheduleAi,
+  type HrShiftScheduleAiPorts,
+} from './hr-shift-schedule-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -256,6 +261,7 @@ import type {
   HrContractorAiSource,
   HrPitFinalizationAiSource,
   HrPreboardingAiSource,
+  HrShiftScheduleAiSource,
   HrRecruitingBriefSnapshot,
   HrRecruitingScreenSnapshot,
   HrSalaryAdvanceAiSource,
@@ -1175,6 +1181,14 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const shiftScheduleAi = hrShiftScheduleAi(
+    conversationReader?.hrShiftScheduleCheck
+      ? {
+          hrShiftScheduleCheck: conversationReader.hrShiftScheduleCheck.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1726,6 +1740,11 @@ export function createRpcHandler(
   const hrPreboardingAiPorts = (orgId: string, actor: UserActor): HrPreboardingAiPorts => ({
     readSource: (input) => runtime.query<HrPreboardingAiSource>('hr.preboarding.ai_readiness_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.preboarding.ai_readiness', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrShiftScheduleAiPorts = (orgId: string, actor: UserActor): HrShiftScheduleAiPorts => ({
+    readSource: (input) => runtime.query<HrShiftScheduleAiSource>('hr.shift.schedule_ai_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.shift.schedule_ai', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -2436,6 +2455,18 @@ export function createRpcHandler(
           approve: os.hr.shifts.openClaims.approve.handler(hrCommand('hr.shift.open_claim.approve')),
           reject: os.hr.shifts.openClaims.reject.handler(hrCommand('hr.shift.open_claim.reject')),
         },
+        aiScheduleCheck: os.hr.shifts.aiScheduleCheck.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            checkHrShiftScheduleWithLy(
+              shiftScheduleAi,
+              hrShiftScheduleAiPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+            ),
+          ),
+        ),
       },
       team: {
         directory: os.hr.team.directory.handler(hrQuery('hr.team.directory')),

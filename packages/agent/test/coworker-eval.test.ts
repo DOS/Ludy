@@ -920,6 +920,14 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrShiftScheduleCheck: async () => ({
+      output: {
+        summary: 'Tuần 2026-12-07 đến 2026-12-13 có 4 ca phân công (2 nháp), 1 ca trống chưa đủ và 1 lỗi nghỉ dưới 12 giờ.',
+        highlights: ['E1 có 1 lần nghỉ giữa ca dưới 12 giờ và đạt 170/200 giờ OT năm (85%).'],
+        nextActions: ['Quản lý kiểm tra lịch E1 và duyệt 1 đăng ký nhận ca trống trước khi phát hành tuần.'],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {
