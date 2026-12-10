@@ -129,7 +129,8 @@ suite('HR Stage 17C Ly pre-boarding readiness AI (#7796 S17-3)', () => {
         if (!user) throw new Error('unauthenticated');
         return user;
       },
-      sessionStatus: createSessionStatusSource('off'),
+      pool: appPool,
+      aiEnabled: false,
     });
   }
 
