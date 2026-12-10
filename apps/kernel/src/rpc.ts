@@ -2359,6 +2359,13 @@ export function createRpcHandler(
           list: os.hr.self.shifts.list.handler(hrQuery('hr.self.shifts.list')),
           swapSubmit: os.hr.self.shifts.swapSubmit.handler(hrCommand('hr.self.shift_swap.submit')),
           swapCancel: os.hr.self.shifts.swapCancel.handler(hrCommand('hr.self.shift_swap.cancel')),
+          openSlots: {
+            list: os.hr.self.shifts.openSlots.list.handler(hrQuery('hr.self.shift.open_slot.list')),
+          },
+          openClaims: {
+            submit: os.hr.self.shifts.openClaims.submit.handler(hrCommand('hr.self.shift.open_claim.submit')),
+            cancel: os.hr.self.shifts.openClaims.cancel.handler(hrCommand('hr.self.shift.open_claim.cancel')),
+          },
         },
         compensation: {
           list: os.hr.self.compensation.list.handler(hrQuery('hr.self.compensation.list')),
@@ -2418,6 +2425,16 @@ export function createRpcHandler(
               generateShiftCoverageBrief(shiftCoverageAi, shiftCoveragePorts(orgId, actor), orgId, actor.userId, input),
             ),
           ),
+        },
+        openSlots: {
+          list: os.hr.shifts.openSlots.list.handler(hrQuery('hr.shift.open_slot.list')),
+          create: os.hr.shifts.openSlots.create.handler(hrCommand('hr.shift.open_slot.create')),
+          close: os.hr.shifts.openSlots.close.handler(hrCommand('hr.shift.open_slot.close')),
+        },
+        openClaims: {
+          list: os.hr.shifts.openClaims.list.handler(hrQuery('hr.shift.open_claim.list')),
+          approve: os.hr.shifts.openClaims.approve.handler(hrCommand('hr.shift.open_claim.approve')),
+          reject: os.hr.shifts.openClaims.reject.handler(hrCommand('hr.shift.open_claim.reject')),
         },
       },
       team: {

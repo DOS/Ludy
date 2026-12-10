@@ -743,6 +743,20 @@ import {
   zHrShiftTemplateView,
 } from './hr-shifts.ts';
 import {
+  zHrSelfShiftOpenClaimCancel,
+  zHrSelfShiftOpenClaimResult,
+  zHrSelfShiftOpenClaimSubmit,
+  zHrSelfShiftOpenSlotList,
+  zHrSelfShiftOpenSlotListResult,
+  zHrShiftOpenClaimDecide,
+  zHrShiftOpenClaimDecisionResult,
+  zHrShiftOpenClaimList,
+  zHrShiftOpenClaimListResult,
+  zHrShiftOpenSlotClose,
+  zHrShiftOpenSlotCreate,
+  zHrShiftOpenSlotList,
+  zHrShiftOpenSlotListResult,
+  zHrShiftOpenSlotView,
   zHrShiftRosterCopyWeek,
   zHrShiftRosterCopyWeekResult,
   zHrShiftRosterPublish,
@@ -1158,6 +1172,13 @@ export const hrContract = {
       list: oc.input(zHrSelfShiftsList).output(zHrSelfShiftsResult),
       swapSubmit: oc.input(zHrSelfShiftSwapSubmit).output(zHrShiftSwapView),
       swapCancel: oc.input(zHrSelfShiftSwapCancel).output(zHrShiftSwapView),
+      openSlots: {
+        list: oc.input(zHrSelfShiftOpenSlotList).output(zHrSelfShiftOpenSlotListResult),
+      },
+      openClaims: {
+        submit: oc.input(zHrSelfShiftOpenClaimSubmit).output(zHrSelfShiftOpenClaimResult),
+        cancel: oc.input(zHrSelfShiftOpenClaimCancel).output(zHrSelfShiftOpenClaimResult),
+      },
     },
     compensation: {
       list: oc.input(zHrSelfCompensationAsk).output(zHrSelfCompensationResult),
@@ -1213,6 +1234,16 @@ export const hrContract = {
     },
     coverage: {
       suggest: oc.input(zHrShiftCoverageAsk).output(zHrShiftCoverageBrief),
+    },
+    openSlots: {
+      list: oc.input(zHrShiftOpenSlotList).output(zHrShiftOpenSlotListResult),
+      create: oc.input(zHrShiftOpenSlotCreate).output(zHrShiftOpenSlotView),
+      close: oc.input(zHrShiftOpenSlotClose).output(zHrShiftOpenSlotView),
+    },
+    openClaims: {
+      list: oc.input(zHrShiftOpenClaimList).output(zHrShiftOpenClaimListResult),
+      approve: oc.input(zHrShiftOpenClaimDecide).output(zHrShiftOpenClaimDecisionResult),
+      reject: oc.input(zHrShiftOpenClaimDecide).output(zHrShiftOpenClaimDecisionResult),
     },
   },
   team: {
