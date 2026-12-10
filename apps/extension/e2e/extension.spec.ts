@@ -554,6 +554,17 @@ test('the consent step keeps notice collapsible, toggles language, copies, and d
   await expect(titleInput).toBeEditable();
   await expect(page.locator('#start')).toBeDisabled();
   await expect(page.locator('#start-hint')).toContainText('Vui lòng nhập tên cuộc họp.');
+  // #start-hint sits visually above #start so the missing requirement is never clipped below the button (#7919).
+  const hintBox = await page.locator('#start-hint').boundingBox();
+  const startBox = await page.locator('#start').boundingBox();
+  expect(hintBox).not.toBeNull();
+  expect(startBox).not.toBeNull();
+  expect(hintBox!.y).toBeLessThan(startBox!.y);
+  // 1-click quick title fills a timestamped title and advances the blocker hint to consentMethod.
+  await page.locator('#quick-title').click();
+  await expect(titleInput).toHaveValue(/^Cuộc họp \d{2}:\d{2} \d{2}\/\d{2}$/);
+  await expect(page.locator('#start')).toBeDisabled();
+  await expect(page.locator('#start-hint')).toContainText('Vui lòng chọn cách đã báo cho người tham gia.');
   await titleInput.fill('Họp thử');
   await expect(page.locator('#start')).toBeDisabled();
   await expect(page.locator('#start-hint')).toContainText('Vui lòng chọn cách đã báo cho người tham gia.');
@@ -564,6 +575,23 @@ test('the consent step keeps notice collapsible, toggles language, copies, and d
   await expect(page.locator('#start')).toBeEnabled();
   await expect(page.locator('#start-hint')).toBeHidden();
   await page.close();
+});
+
+test('mic permission tab renders Ludy card, badge, countdown, and auto-closes once granted (#7919)', async () => {
+  const micPage = await context.newPage();
+  try {
+    await micPage.goto(`chrome-extension://${extensionId}/mic.html`);
+    await Promise.all([
+      expect(micPage.locator('.connected-card')).toBeVisible(),
+      expect(micPage.locator('.connected-logo')).toBeVisible(),
+      expect(micPage.locator('.status-badge')).toContainText('Đã cho phép'),
+      expect(micPage.locator('#status')).toContainText('Xong. Bạn có thể đóng thẻ này.'),
+      expect(micPage.locator('#close-countdown')).toContainText('Tự đóng thẻ sau'),
+    ]);
+    await expect.poll(() => micPage.isClosed(), { timeout: 10_000 }).toBe(true);
+  } finally {
+    if (!micPage.isClosed()) await micPage.close();
+  }
 });
 
 test('a recording that ended by itself shows when and why in the popup and the badge, until the member says they saw it (A1, #3159)', async () => {
