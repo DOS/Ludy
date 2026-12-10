@@ -8,7 +8,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import { sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
-import { openMoreItem } from '../lib/finance-nav.ts';
+import { openMoreItem, openTab } from '../lib/finance-nav.ts';
 import { connectSandboxAdAccount } from '../lib/ads-accounts.ts';
 import { connectSandboxChannel } from '../lib/social-channels.ts';
 import { openApp } from '../lib/app-nav.ts';
@@ -46,7 +46,7 @@ test('an owner starts a campaign from a post, sees the most it can spend, and wh
   await test.step('Campaigns is a tab of Quảng cáo, an item of the "Thêm" group, and with no ad account it says to connect one first', async () => {
     await openApp(page, 'Engage');
     await openMoreItem(page, 'Quảng cáo');
-    await page.getByRole('link', { name: 'Chiến dịch', exact: true }).click();
+    await openTab(page, 'Chiến dịch QC');
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/ads/campaigns$`));
     await expect(page.getByRole('heading', { name: 'Chiến dịch', level: 1 })).toBeVisible();
     await expect(page.getByText('Hãy kết nối một tài khoản quảng cáo ở màn Quảng cáo trước.')).toBeVisible();
