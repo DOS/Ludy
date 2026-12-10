@@ -118,6 +118,7 @@ export { marketplaceVatRateAt, marketplaceVatRateEntries, pickMarketplaceVatRate
 export { resolveVatRates } from './marketplace-settlement-vat.ts';
 import { misaAmisConnectionCommands, misaAmisConnectionQueries } from './misa-amis-connections.ts';
 import { misaAmisItemLookupCommands, misaAmisItemLookupQueries } from './misa-amis-item-lookup.ts';
+import { financeLyOpsKillSwitchQuery } from './ly-ops-tools.ts';
 import { misaAmisMatchCommands, misaAmisMatchQueries } from './misa-amis-match.ts';
 import { misaAmisPushCommands, misaAmisPushQueries } from './misa-amis-push.ts';
 export { MISA_AMIS_CHANNEL_PROVIDER, MISA_ASP_CHANNEL_PROVIDER, isMisaChannelProvider, misaChannelProvider } from './misa-amis-connections.ts';
@@ -559,6 +560,7 @@ export const financeQueries = [
   ...yearArchiveQueries,
   ...misaGoodsCodeQueries,
   ...categorizationQueries,
+  financeLyOpsKillSwitchQuery,
 ];
 export {
   EINVOICE_NOTICE_MAIL_SOURCE,

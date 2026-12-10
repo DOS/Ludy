@@ -3,6 +3,8 @@ import { useQuery } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate, useParams, useRouter, useRouterState } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { COWORKER_ROSTER } from '@ludy/kernel-contract';
+import { Button } from '@ludy/ui/components/button';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { TooltipProvider } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import {
@@ -19,7 +21,10 @@ import { CommandPalette, type PaletteEntry } from '../components/command-palette
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { QuickCaptureDialog } from '../components/todo-quick-add.tsx';
 import { OrgLeftNotice } from '../components/ui.tsx';
+import { LyOpsDrawer } from '../components/ly-ops-drawer.tsx';
 import { isDesktopLgViewport, VyDrawer } from '../components/vy-drawer.tsx';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { agentPermissions, aiConnectionsVisible } from '../lib/agents.ts';
 import { orpc, errorMessage } from '../lib/api.ts';
@@ -155,6 +160,10 @@ export function OrgLayout() {
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [vyDrawerOpen, setVyDrawerOpen] = useState(false);
   const [vyPrompt, setVyPrompt] = useState<string | null>(null);
+  const [lyDrawerOpen, setLyDrawerOpen] = useState(false);
+  const lyTriggerRef = useRef<HTMLButtonElement>(null);
+  const coworkerNames = useCoworkerNames();
+  const tLy = useTranslations('lyOps');
   const [userCollapsed, setUserCollapsed] = useSidebarCollapsed();
   const secondarySidebarRef = useRef<HTMLDivElement>(null);
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
@@ -162,7 +171,13 @@ export function OrgLayout() {
   useEffect(() => {
     setVyDrawerOpen(false);
     setVyPrompt(null);
+    setLyDrawerOpen(false);
   }, [slug]);
+  useEffect(() => {
+    if (screenApp !== 'finance') {
+      setLyDrawerOpen(false);
+    }
+  }, [screenApp]);
   useEffect(() => {
     const onOpenVy = (event: Event) => {
       const detail = (event as CustomEvent<OpenVyDrawerDetail>).detail;
@@ -710,6 +725,23 @@ export function OrgLayout() {
             )}
           >
             <OrgLeftNotice />
+            {financeOn && screenApp === 'finance' && Boolean(org) && (
+              <div className="mb-3 flex justify-end print:hidden">
+                <Button
+                  ref={lyTriggerRef}
+                  type="button"
+                  variant={lyDrawerOpen ? 'secondary' : 'outline'}
+                  size="sm"
+                  className={cn(PHONE_TARGET, 'gap-1.5')}
+                  aria-expanded={lyDrawerOpen}
+                  onClick={() => setLyDrawerOpen((prev) => !prev)}
+                  data-testid="ly-drawer-trigger"
+                >
+                  <NavIcon name="appAi" className="size-4 text-proposal" aria-hidden="true" />
+                  <span>{tLy('openTrigger', { name: coworkerNames.finance })}</span>
+                </Button>
+              </div>
+            )}
             {me.isSuccess && !org ? <p className="text-sm text-destructive">{t('notMember')}</p> : <Outlet />}
           </main>
           <CommandPalette
@@ -745,6 +777,17 @@ export function OrgLayout() {
             roleHere !== 'viewer' && canApproveProposals(roleHere, orgDetail.data?.permissions)
           }
         />
+        {financeOn && screenApp === 'finance' && (
+          <LyOpsDrawer
+            orgId={org?.orgId}
+            slug={slug}
+            open={lyDrawerOpen}
+            onOpenChange={setLyDrawerOpen}
+            canUseVy={canUseVy}
+            permissionsLoaded={orgDetail.isSuccess}
+            triggerRef={lyTriggerRef}
+          />
+        )}
       </div>
     </div>
     </TooltipProvider>
