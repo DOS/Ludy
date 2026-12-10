@@ -1552,6 +1552,7 @@ export function ProjectBoardView({
     nextStatus: TaskStatus;
     column?: ProjectColumn | undefined;
     placement?: TaskPlacement | undefined;
+    groupPatch?: TaskGroupSeedPatch | undefined;
   } | null>(null);
 
   const customColumns = customColumnsProp ?? [];
@@ -1559,10 +1560,14 @@ export function ProjectBoardView({
   const hasCustomColumns = customColumns.length > 0;
   const boardVisibleTasks = filterVisibleProjectTasks(tasks, {
     showCompleted: displayPrefs.showCompleted,
+    includeCancelled,
     showSubIssues: displayPrefs.showSubIssues,
   });
   const effectiveBoardGroupBy = displayPrefs.groupBy === 'none' ? 'status' : displayPrefs.groupBy;
-  const swimlaneBy = displayPrefs.swimlaneBy;
+  const swimlaneBy =
+    displayPrefs.swimlaneBy !== 'none' && displayPrefs.swimlaneBy === effectiveBoardGroupBy
+      ? 'none'
+      : displayPrefs.swimlaneBy;
 
   const groupingContext: TaskGroupingContext = {
     seats,
@@ -1595,7 +1600,6 @@ export function ProjectBoardView({
       unassigned: rootAssignee,
       noMilestone: t('softwareMeta.milestoneOptionNone'),
       allTasks: t('display.groupByOptions.none'),
-      seatLabel: (seat) => seatDisplay(seat.id, seats, rootAssignee, tt('unknownPosition')).label,
     },
   };
 
@@ -1612,7 +1616,6 @@ export function ProjectBoardView({
       : groupTasksByField(boardVisibleTasks, effectiveBoardGroupBy, groupingContext);
   const boardSwimlanes = buildBoardSwimlanes(boardVisibleTasks, swimlaneBy, groupingContext);
   const knownSeatIds = new Set(seats.map((s) => s.id));
-  const knownMilestoneIds = new Set(milestones.map((m) => m.id));
   const hasCollapsedColumns =
     effectiveBoardGroupBy === 'status'
       ? buckets.some((bucket) => collapsedColKeys.includes(bucket.key))
@@ -1626,38 +1629,84 @@ export function ProjectBoardView({
   const effectiveSubIssueListMode: SubIssueListMode = displayPrefs.showSubIssues ? subIssueListMode : 'hide';
   const displayListRows = arrangeListTasksByHierarchy(listTasks, effectiveSubIssueListMode);
   const listReorderPeers = computeListReorderPeers(displayListRows, effectiveSubIssueListMode);
+  const listTasksForGrouping =
+    effectiveSubIssueListMode === 'hide' ? listTasks.filter((item) => !item.parentTaskId) : listTasks;
   const listGroups: TaskGroupBucket[] =
     displayPrefs.groupBy === 'none'
       ? []
-      : groupTasksByField(listTasks, displayPrefs.groupBy, groupingContext);
+      : groupTasksByField(listTasksForGrouping, displayPrefs.groupBy, groupingContext);
   const selectedSet = new Set(selectedTaskIds);
-  const orderedBoardIds =
-    effectiveBoardGroupBy === 'status'
-      ? buckets.flatMap((bucket) => bucket.tasks.map((item) => item.id))
-      : dynamicBoardBuckets.flatMap((bucket) => bucket.tasks.map((item) => item.id));
-  const orderedListIds = displayListRows.map(({ task }) => task.id);
+  const orderedBoardIds: string[] =
+    swimlaneBy !== 'none'
+      ? boardSwimlanes.flatMap((lane) => {
+          if (collapsedSwimlaneKeys.includes(lane.key)) return [];
+          if (effectiveBoardGroupBy === 'status') {
+            const laneRaw = groupBoardTasksByColumn(lane.tasks, customColumns, includeCancelled);
+            const laneFiltered = displayPrefs.showCompleted
+              ? laneRaw
+              : laneRaw.filter((b) => (b.kind === 'canonical' ? b.status !== 'done' : b.column.taskStatus !== 'done'));
+            const laneVisible = displayPrefs.showEmptyCols
+              ? laneFiltered
+              : laneFiltered.filter((b) => b.tasks.length > 0);
+            return laneVisible.flatMap((b) => b.tasks.map((item) => item.id));
+          }
+          return groupTasksByField(lane.tasks, effectiveBoardGroupBy, groupingContext).flatMap((b) =>
+            b.tasks.map((item) => item.id),
+          );
+        })
+      : effectiveBoardGroupBy === 'status'
+        ? buckets.flatMap((bucket) =>
+            collapsedColKeys.includes(bucket.key) ? [] : bucket.tasks.map((item) => item.id),
+          )
+        : dynamicBoardBuckets.flatMap((bucket) =>
+            collapsedColKeys.includes(bucket.key) ? [] : bucket.tasks.map((item) => item.id),
+          );
+  const orderedListIds: string[] =
+    displayPrefs.groupBy === 'none'
+      ? displayListRows.map(({ task }) => task.id)
+      : listGroups.flatMap((group) =>
+          collapsedListGroupKeys.includes(group.key)
+            ? []
+            : arrangeListTasksByHierarchy(group.tasks, effectiveSubIssueListMode).map(({ task }) => task.id),
+        );
   const showReorder = canEdit && onReorderTask !== undefined;
 
-  const requestMoveStatus = (taskId: string, nextStatus: TaskStatus, placement?: TaskPlacement) => {
+  const requestMoveStatus = (
+    taskId: string,
+    nextStatus: TaskStatus,
+    placement?: TaskPlacement,
+    groupPatch?: TaskGroupSeedPatch,
+  ) => {
     const targetTask = tasks.find((item) => item.id === taskId);
     if (targetTask && shouldConfirmBlockedStatusMove(targetTask.status, nextStatus, targetTask.openBlockerCount ?? 0)) {
-      setPendingBlockedMove({ task: targetTask, nextStatus, placement });
+      setPendingBlockedMove({ task: targetTask, nextStatus, placement, groupPatch });
       return;
     }
     onMoveStatus(taskId, nextStatus, placement);
+    if (groupPatch && onUpdateTaskGroupFields) {
+      onUpdateTaskGroupFields(taskId, groupPatch);
+    }
   };
 
-  const requestMoveColumn = (taskId: string, column: ProjectColumn, placement?: TaskPlacement) => {
+  const requestMoveColumn = (
+    taskId: string,
+    column: ProjectColumn,
+    placement?: TaskPlacement,
+    groupPatch?: TaskGroupSeedPatch,
+  ) => {
     if (!onMoveColumn) {
-      requestMoveStatus(taskId, column.taskStatus, placement);
+      requestMoveStatus(taskId, column.taskStatus, placement, groupPatch);
       return;
     }
     const targetTask = tasks.find((item) => item.id === taskId);
     if (targetTask && shouldConfirmBlockedStatusMove(targetTask.status, column.taskStatus, targetTask.openBlockerCount ?? 0)) {
-      setPendingBlockedMove({ task: targetTask, nextStatus: column.taskStatus, column, placement });
+      setPendingBlockedMove({ task: targetTask, nextStatus: column.taskStatus, column, placement, groupPatch });
       return;
     }
     onMoveColumn(taskId, column, placement);
+    if (groupPatch && onUpdateTaskGroupFields) {
+      onUpdateTaskGroupFields(taskId, groupPatch);
+    }
   };
 
   const clearDrag = () => {
@@ -1666,13 +1715,18 @@ export function ProjectBoardView({
     setDropTarget(null);
   };
 
-  const moveAcrossBuckets = (taskId: string, bucket: BoardBucket, placement?: TaskPlacement) => {
+  const moveAcrossBuckets = (
+    taskId: string,
+    bucket: BoardBucket,
+    placement?: TaskPlacement,
+    groupPatch?: TaskGroupSeedPatch,
+  ) => {
     if (bucket.kind === 'custom' && onMoveColumn) {
-      requestMoveColumn(taskId, bucket.column, placement);
+      requestMoveColumn(taskId, bucket.column, placement, groupPatch);
       return;
     }
     const nextStatus = bucket.kind === 'canonical' ? bucket.status : bucket.column.taskStatus;
-    requestMoveStatus(taskId, nextStatus, placement);
+    requestMoveStatus(taskId, nextStatus, placement, groupPatch);
   };
 
   const handleDropOnBucket = (e: DragEvent<HTMLElement>, bucket: BoardBucket) => {
@@ -1741,7 +1795,7 @@ export function ProjectBoardView({
   const handleDropOnDynamicBucket = (
     e: DragEvent<HTMLElement>,
     bucket: TaskGroupBucket,
-    lanePatch?: TaskGroupSeedPatch | undefined,
+    lane?: { key: string; patch: TaskGroupSeedPatch; readOnly?: boolean | undefined } | undefined,
   ) => {
     e.preventDefault();
     const droppedId = e.dataTransfer.getData('text/plain') || draggingId;
@@ -1749,17 +1803,20 @@ export function ProjectBoardView({
     if (!canEdit || !droppedId || !onUpdateTaskGroupFields) return;
     const task = tasks.find((item) => item.id === droppedId);
     if (!task || task.checkedOut) return;
-    const mergedPatch: TaskGroupSeedPatch = { ...lanePatch, ...bucket.seedPatch };
     const colKeyChanged =
       effectiveBoardGroupBy !== 'status' &&
-      taskGroupKeyForField(task, effectiveBoardGroupBy, knownSeatIds, knownMilestoneIds) !== bucket.key;
+      taskGroupKeyForField(task, effectiveBoardGroupBy, knownSeatIds) !== bucket.key;
     const laneKeyChanged =
       swimlaneBy !== 'none' &&
-      lanePatch !== undefined &&
-      taskGroupKeyForField(task, swimlaneBy, knownSeatIds, knownMilestoneIds) !==
-        (lanePatch.priority ?? lanePatch.milestoneId ?? lanePatch.assigneePositionId ?? (lanePatch.milestoneId === null ? 'no_milestone' : 'unassigned'));
-    if (!colKeyChanged && !laneKeyChanged) return;
-    onUpdateTaskGroupFields(droppedId, mergedPatch);
+      lane !== undefined &&
+      taskGroupKeyForField(task, swimlaneBy, knownSeatIds) !== lane.key;
+    if ((colKeyChanged && bucket.readOnly) || (laneKeyChanged && lane?.readOnly)) return;
+    const patch: TaskGroupSeedPatch = {
+      ...(laneKeyChanged && lane ? lane.patch : {}),
+      ...(colKeyChanged ? bucket.seedPatch : {}),
+    };
+    if (Object.keys(patch).length === 0) return;
+    onUpdateTaskGroupFields(droppedId, patch);
   };
 
   const handleDropOnSwimlaneStatusBucket = (
@@ -1767,6 +1824,7 @@ export function ProjectBoardView({
     bucket: BoardBucket,
     laneKey: string,
     lanePatch: TaskGroupSeedPatch,
+    laneReadOnly?: boolean | undefined,
   ) => {
     e.preventDefault();
     const droppedId = e.dataTransfer.getData('text/plain') || draggingId;
@@ -1775,15 +1833,18 @@ export function ProjectBoardView({
     const task = tasks.find((item) => item.id === droppedId);
     if (!task || task.checkedOut) return;
     const currentStatusKey = bucketKeyOfTask(task, customColumns);
-    if (currentStatusKey !== bucket.key) {
-      moveAcrossBuckets(droppedId, bucket);
-    }
-    if (
+    const statusChanged = currentStatusKey !== bucket.key;
+    const laneChanged =
       swimlaneBy !== 'none' &&
-      onUpdateTaskGroupFields &&
-      taskGroupKeyForField(task, swimlaneBy, knownSeatIds, knownMilestoneIds) !== laneKey
-    ) {
-      onUpdateTaskGroupFields(droppedId, lanePatch);
+      taskGroupKeyForField(task, swimlaneBy, knownSeatIds) !== laneKey;
+    if (laneChanged && laneReadOnly) return;
+    const groupPatch = laneChanged && onUpdateTaskGroupFields ? lanePatch : undefined;
+    if (statusChanged) {
+      moveAcrossBuckets(droppedId, bucket, undefined, groupPatch);
+      return;
+    }
+    if (groupPatch && onUpdateTaskGroupFields) {
+      onUpdateTaskGroupFields(droppedId, groupPatch);
     }
   };
 
@@ -1844,6 +1905,7 @@ export function ProjectBoardView({
     opts?: {
       laneKey?: string | undefined;
       lanePatch?: TaskGroupSeedPatch | undefined;
+      laneReadOnly?: boolean | undefined;
       compactWidth?: boolean | undefined;
     },
   ) => {
@@ -1854,6 +1916,7 @@ export function ProjectBoardView({
     const dotClass = bucket.dotClass ?? 'bg-muted-foreground/50';
     const mergedSeed: TaskGroupSeedPatch = { ...opts?.lanePatch, ...bucket.seedPatch };
     const quickAddKey = opts?.laneKey ? `quick-add-${opts.laneKey}-${bucket.key}` : `quick-add-${bucket.key}`;
+    const cellReadOnly = Boolean(bucket.readOnly || opts?.laneReadOnly);
 
     return (
       <section
@@ -1870,10 +1933,10 @@ export function ProjectBoardView({
         data-group-key={bucket.key}
         data-collapsed={isCollapsed ? 'true' : 'false'}
         onDragEnter={(e) => {
-          if (canEdit) e.preventDefault();
+          if (canEdit && !cellReadOnly) e.preventDefault();
         }}
         onDragOver={(e) => {
-          if (!canEdit || !onUpdateTaskGroupFields) return;
+          if (!canEdit || !onUpdateTaskGroupFields || cellReadOnly) return;
           e.preventDefault();
           setOverBucketKey((cur) => (cur === colDragKey ? cur : colDragKey));
           setDropTarget((cur) => (cur ? null : cur));
@@ -1883,7 +1946,15 @@ export function ProjectBoardView({
             setOverBucketKey((cur) => (cur === colDragKey ? null : cur));
           }
         }}
-        onDrop={(e) => handleDropOnDynamicBucket(e, bucket, opts?.lanePatch)}
+        onDrop={(e) =>
+          handleDropOnDynamicBucket(
+            e,
+            bucket,
+            opts?.laneKey && opts.lanePatch
+              ? { key: opts.laneKey, patch: opts.lanePatch, readOnly: opts.laneReadOnly }
+              : undefined,
+          )
+        }
         className={`flex min-w-0 flex-col rounded-xl border bg-muted/35 transition-colors max-md:w-[85vw] max-md:max-w-[320px] max-md:shrink-0 max-md:snap-start ${
           isCollapsed
             ? 'p-1.5 md:w-12 md:shrink-0 md:items-center md:py-2.5'
@@ -2012,7 +2083,7 @@ export function ProjectBoardView({
               )}
             </ul>
 
-            {canEdit && (
+            {canEdit && !cellReadOnly && (
               <div className="mt-2 pt-1">
                 <QuickAddTask
                   slug={slug}
@@ -2419,6 +2490,9 @@ export function ProjectBoardView({
                 pendingBlockedMove.placement,
               );
             }
+            if (pendingBlockedMove.groupPatch && onUpdateTaskGroupFields) {
+              onUpdateTaskGroupFields(pendingBlockedMove.task.id, pendingBlockedMove.groupPatch);
+            }
             setPendingBlockedMove(null);
           }}
         />
@@ -2550,7 +2624,9 @@ export function ProjectBoardView({
                                       setOverBucketKey((cur) => (cur === cellKey ? null : cur));
                                     }
                                   }}
-                                  onDrop={(e) => handleDropOnSwimlaneStatusBucket(e, bucket, lane.key, lane.seedPatch)}
+                                  onDrop={(e) =>
+                                    handleDropOnSwimlaneStatusBucket(e, bucket, lane.key, lane.seedPatch, lane.readOnly)
+                                  }
                                   className={`flex min-w-0 flex-col rounded-xl border bg-muted/35 p-2.5 transition-colors max-md:w-[82vw] max-md:max-w-[310px] max-md:shrink-0 max-md:snap-start md:w-72 md:shrink-0 ${
                                     isOver ? 'border-primary/60 bg-primary/5 ring-2 ring-primary/30' : 'border-border'
                                   }`}
@@ -2615,7 +2691,7 @@ export function ProjectBoardView({
                                       ))
                                     )}
                                   </ul>
-                                  {canEdit && quickAddStatus && (
+                                  {canEdit && quickAddStatus && !lane.readOnly && (
                                     <div className="mt-2 pt-1">
                                       <QuickAddTask
                                         slug={slug}
@@ -2640,6 +2716,7 @@ export function ProjectBoardView({
                               renderDynamicBoardColumn(colBucket, {
                                 laneKey: lane.key,
                                 lanePatch: lane.seedPatch,
+                                laneReadOnly: lane.readOnly,
                                 compactWidth: true,
                               }),
                             )}
@@ -3101,7 +3178,8 @@ export function ProjectBoardView({
                 const isGroupCollapsed = collapsedListGroupKeys.includes(group.key);
                 const groupRows = arrangeListTasksByHierarchy(group.tasks, effectiveSubIssueListMode);
                 const groupPeers = computeListReorderPeers(groupRows, effectiveSubIssueListMode);
-                const canQuickAddGroup = canEdit && !(displayPrefs.groupBy === 'status' && group.key === 'cancelled');
+                const canQuickAddGroup =
+                  canEdit && !group.readOnly && !(displayPrefs.groupBy === 'status' && group.key === 'cancelled');
 
                 return (
                   <section

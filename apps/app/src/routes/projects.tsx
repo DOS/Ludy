@@ -1246,6 +1246,12 @@ export function ProjectDetailView({
     }),
   );
 
+  const bulkUpdateTaskGroup = useMutation(
+    orpc.projects.task.bulkUpdate.mutationOptions({
+      onSuccess: refreshProjectQueries,
+    }),
+  );
+
   const handleUpdateTaskGroupFields = (taskId: string, patch: TaskGroupSeedPatch) => {
     setMoveError(null);
     const hasMetaPatch =
@@ -1256,6 +1262,18 @@ export function ProjectDetailView({
     if (!hasMetaPatch && !hasAssigneePatch) return;
     void (async () => {
       try {
+        if (hasMetaPatch && hasAssigneePatch) {
+          await bulkUpdateTaskGroup.mutateAsync({
+            projectId: id,
+            taskIds: [taskId],
+            ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+            ...(patch.milestoneId !== undefined ? { milestoneId: patch.milestoneId } : {}),
+            ...(patch.issueType !== undefined ? { issueType: patch.issueType } : {}),
+            assigneePositionId: patch.assigneePositionId ?? null,
+            idempotencyKey: crypto.randomUUID(),
+          });
+          return;
+        }
         if (hasMetaPatch) {
           await setTaskGroupMetadata.mutateAsync({
             projectId: id,
@@ -1265,6 +1283,7 @@ export function ProjectDetailView({
             ...(patch.issueType !== undefined ? { issueType: patch.issueType } : {}),
             idempotencyKey: crypto.randomUUID(),
           });
+          return;
         }
         if (hasAssigneePatch) {
           await updateTaskGroupAssignee.mutateAsync({

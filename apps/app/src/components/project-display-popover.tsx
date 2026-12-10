@@ -64,6 +64,8 @@ const BOARD_GROUP_BY_OPTIONS: readonly ProjectGroupBy[] = [
   'issueType',
 ];
 
+const TIMELINE_DISPLAY_PROPERTIES: readonly ProjectDisplayProperty[] = ['assignee'];
+
 export interface ProjectDisplaySortOption {
   value: string;
   label: string;
@@ -81,6 +83,235 @@ export interface ProjectDisplayPopoverProps {
   defaultOpen?: boolean | undefined;
 }
 
+function isDisplayCustomized({
+  prefs,
+  view,
+  sortValue,
+  onSortChange,
+  includeCancelled,
+  onIncludeCancelledChange,
+}: Pick<
+  ProjectDisplayPopoverProps,
+  'prefs' | 'view' | 'sortValue' | 'onSortChange' | 'includeCancelled' | 'onIncludeCancelledChange'
+>): boolean {
+  if (view === 'timeline') {
+    const timelineCancelledCustomized = Boolean(onIncludeCancelledChange && includeCancelled);
+    return !prefs.properties.assignee || timelineCancelledCustomized;
+  }
+  return (
+    hasNonDefaultDisplayPrefs(prefs) ||
+    Boolean(onSortChange && sortValue) ||
+    Boolean(onIncludeCancelledChange && includeCancelled)
+  );
+}
+
+export function ProjectDisplayPanel({
+  prefs,
+  actions,
+  view,
+  sortValue = '',
+  sortOptions,
+  onSortChange,
+  includeCancelled = false,
+  onIncludeCancelledChange,
+  headingAsPopoverTitle = false,
+}: Omit<ProjectDisplayPopoverProps, 'defaultOpen'> & { headingAsPopoverTitle?: boolean | undefined }) {
+  const t = useTranslations('projects');
+  const isTimelineView = view === 'timeline';
+  const isBoardView = view === 'board';
+  const showSwimlanes = view === undefined || view === 'board';
+  const groupOptions = isBoardView ? BOARD_GROUP_BY_OPTIONS : PROJECT_GROUP_BY_VALUES;
+  const effectiveGroupValue: ProjectGroupBy =
+    isBoardView && prefs.groupBy === 'none' ? 'status' : prefs.groupBy;
+  const swimlaneOptions = PROJECT_SWIMLANE_BY_VALUES.filter(
+    (option) => option === 'none' || option !== effectiveGroupValue,
+  );
+  const effectiveSwimlaneValue: ProjectSwimlaneBy =
+    prefs.swimlaneBy !== 'none' && prefs.swimlaneBy === effectiveGroupValue ? 'none' : prefs.swimlaneBy;
+  const visibleProperties = isTimelineView ? TIMELINE_DISPLAY_PROPERTIES : PROJECT_DISPLAY_PROPERTIES;
+  const customized = isDisplayCustomized({
+    prefs,
+    view,
+    sortValue,
+    onSortChange,
+    includeCancelled,
+    onIncludeCancelledChange,
+  });
+
+  const handleReset = () => {
+    if (isTimelineView) {
+      if (!prefs.properties.assignee) actions.toggleProperty('assignee');
+      if (onIncludeCancelledChange && includeCancelled) onIncludeCancelledChange(false);
+      return;
+    }
+    actions.reset();
+    if (onSortChange && sortValue) onSortChange('');
+    if (onIncludeCancelledChange && includeCancelled) onIncludeCancelledChange(false);
+  };
+
+  return (
+    <>
+      <div className="flex items-center justify-between gap-2">
+        {headingAsPopoverTitle ? (
+          <PopoverTitle className="text-xs font-semibold">{t('display.title')}</PopoverTitle>
+        ) : (
+          <h2 className="text-xs font-semibold text-foreground">{t('display.title')}</h2>
+        )}
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={!customized}
+          onClick={handleReset}
+          data-testid="project-display-reset"
+          className="h-auto min-h-11 px-2 text-xs text-muted-foreground hover:text-foreground md:min-h-6"
+        >
+          {t('display.reset')}
+        </Button>
+      </div>
+
+      {!isTimelineView && (
+        <div className="mt-3 space-y-2.5 border-b border-border pb-3">
+          <div className="flex items-center justify-between gap-2">
+            <Label htmlFor="display-group-by-select" className="shrink-0 text-xs text-muted-foreground">
+              {t('display.groupBy')}
+            </Label>
+            <NativeSelect
+              id="display-group-by-select"
+              data-testid="display-group-by"
+              aria-label={t('display.groupBy')}
+              value={effectiveGroupValue}
+              onChange={(e) => actions.setGroupBy(e.target.value as ProjectGroupBy)}
+              className="w-40 text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
+            >
+              {groupOptions.map((option) => (
+                <NativeSelectOption key={option} value={option}>
+                  {t(GROUP_BY_LABEL_KEYS[option])}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+
+          {showSwimlanes && (
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="display-swimlane-by-select" className="shrink-0 text-xs text-muted-foreground">
+                {t('display.swimlaneBy')}
+              </Label>
+              <NativeSelect
+                id="display-swimlane-by-select"
+                data-testid="display-swimlane-by"
+                aria-label={t('display.swimlaneBy')}
+                value={effectiveSwimlaneValue}
+                onChange={(e) => actions.setSwimlaneBy(e.target.value as ProjectSwimlaneBy)}
+                className="w-40 text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
+              >
+                {swimlaneOptions.map((option) => (
+                  <NativeSelectOption key={option} value={option}>
+                    {t(SWIMLANE_BY_LABEL_KEYS[option])}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
+
+          {sortOptions && sortOptions.length > 0 && onSortChange && (
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="display-sort-by-select" className="shrink-0 text-xs text-muted-foreground">
+                {t('display.orderBy')}
+              </Label>
+              <NativeSelect
+                id="display-sort-by-select"
+                data-testid="display-sort-by"
+                aria-label={t('display.orderBy')}
+                value={sortValue}
+                onChange={(e) => onSortChange(e.target.value)}
+                className="w-40 text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
+              >
+                {sortOptions.map((opt) => (
+                  <NativeSelectOption key={opt.value || '__default__'} value={opt.value}>
+                    {opt.label}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
+        </div>
+      )}
+
+      {(!isTimelineView || onIncludeCancelledChange) && (
+        <div className="mt-3 space-y-1 border-b border-border pb-3">
+          {!isTimelineView && (
+            <>
+              <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md px-1 text-xs text-foreground hover:bg-muted/50 md:min-h-8">
+                <span>{t('display.showEmptyCols')}</span>
+                <Switch
+                  data-testid="display-toggle-empty-cols"
+                  checked={prefs.showEmptyCols}
+                  onCheckedChange={(checked) => actions.setShowEmptyCols(checked)}
+                />
+              </label>
+              <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md px-1 text-xs text-foreground hover:bg-muted/50 md:min-h-8">
+                <span>{t('display.showSubIssues')}</span>
+                <Switch
+                  data-testid="display-toggle-sub-issues"
+                  checked={prefs.showSubIssues}
+                  onCheckedChange={(checked) => actions.setShowSubIssues(checked)}
+                />
+              </label>
+              <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md px-1 text-xs text-foreground hover:bg-muted/50 md:min-h-8">
+                <span>{t('display.showCompleted')}</span>
+                <Switch
+                  data-testid="display-toggle-completed"
+                  checked={prefs.showCompleted}
+                  onCheckedChange={(checked) => actions.setShowCompleted(checked)}
+                />
+              </label>
+            </>
+          )}
+          {onIncludeCancelledChange && (
+            <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md px-1 text-xs text-foreground hover:bg-muted/50 md:min-h-8">
+              <span>{t('display.showCancelled')}</span>
+              <Switch
+                data-testid="display-toggle-cancelled"
+                checked={includeCancelled}
+                onCheckedChange={(checked) => onIncludeCancelledChange(checked)}
+              />
+            </label>
+          )}
+        </div>
+      )}
+
+      <div className="mt-3">
+        <p className="mb-2 text-xs font-medium text-muted-foreground">
+          {t('display.propertiesHeading')}
+        </p>
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('display.propertiesHeading')}>
+          {visibleProperties.map((prop) => {
+            const active = prefs.properties[prop];
+            return (
+              <button
+                key={prop}
+                type="button"
+                aria-pressed={active}
+                data-testid={`display-prop-${prop}`}
+                onClick={() => actions.toggleProperty(prop)}
+                className={cn(
+                  'inline-flex min-h-11 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                  active
+                    ? 'border-primary/40 bg-primary/10 text-primary'
+                    : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground',
+                )}
+              >
+                {t(PROPERTY_LABEL_KEYS[prop])}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </>
+  );
+}
+
 export function ProjectDisplayPopover({
   prefs,
   actions,
@@ -93,12 +324,14 @@ export function ProjectDisplayPopover({
   defaultOpen,
 }: ProjectDisplayPopoverProps) {
   const t = useTranslations('projects');
-  const customized = hasNonDefaultDisplayPrefs(prefs);
-  const isBoardView = view === 'board';
-  const showSwimlanes = view === undefined || view === 'board';
-  const groupOptions = isBoardView ? BOARD_GROUP_BY_OPTIONS : PROJECT_GROUP_BY_VALUES;
-  const effectiveGroupValue: ProjectGroupBy =
-    isBoardView && prefs.groupBy === 'none' ? 'status' : prefs.groupBy;
+  const customized = isDisplayCustomized({
+    prefs,
+    view,
+    sortValue,
+    onSortChange,
+    includeCancelled,
+    onIncludeCancelledChange,
+  });
 
   return (
     <Popover defaultOpen={defaultOpen}>
@@ -132,151 +365,17 @@ export function ProjectDisplayPopover({
         align="end"
         className="max-h-[min(75vh,36rem)] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto p-3.5"
       >
-        <div className="flex items-center justify-between gap-2">
-          <PopoverTitle className="text-xs font-semibold">{t('display.title')}</PopoverTitle>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={!customized}
-            onClick={actions.reset}
-            data-testid="project-display-reset"
-            className="h-auto min-h-11 px-2 text-xs text-muted-foreground hover:text-foreground md:min-h-6"
-          >
-            {t('display.reset')}
-          </Button>
-        </div>
-
-        <div className="mt-3 space-y-2.5 border-b border-border pb-3">
-          <div className="flex items-center justify-between gap-2">
-            <Label htmlFor="display-group-by-select" className="shrink-0 text-xs text-muted-foreground">
-              {t('display.groupBy')}
-            </Label>
-            <NativeSelect
-              id="display-group-by-select"
-              data-testid="display-group-by"
-              aria-label={t('display.groupBy')}
-              value={effectiveGroupValue}
-              onChange={(e) => actions.setGroupBy(e.target.value as ProjectGroupBy)}
-              className="w-40 text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
-            >
-              {groupOptions.map((option) => (
-                <NativeSelectOption key={option} value={option}>
-                  {t(GROUP_BY_LABEL_KEYS[option])}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </div>
-
-          {showSwimlanes && (
-            <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="display-swimlane-by-select" className="shrink-0 text-xs text-muted-foreground">
-                {t('display.swimlaneBy')}
-              </Label>
-              <NativeSelect
-                id="display-swimlane-by-select"
-                data-testid="display-swimlane-by"
-                aria-label={t('display.swimlaneBy')}
-                value={prefs.swimlaneBy}
-                onChange={(e) => actions.setSwimlaneBy(e.target.value as ProjectSwimlaneBy)}
-                className="w-40 text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
-              >
-                {PROJECT_SWIMLANE_BY_VALUES.map((option) => (
-                  <NativeSelectOption key={option} value={option}>
-                    {t(SWIMLANE_BY_LABEL_KEYS[option])}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </div>
-          )}
-
-          {sortOptions && sortOptions.length > 0 && onSortChange && (
-            <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="display-sort-by-select" className="shrink-0 text-xs text-muted-foreground">
-                {t('display.orderBy')}
-              </Label>
-              <NativeSelect
-                id="display-sort-by-select"
-                data-testid="display-sort-by"
-                aria-label={t('display.orderBy')}
-                value={sortValue}
-                onChange={(e) => onSortChange(e.target.value)}
-                className="w-40 text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
-              >
-                {sortOptions.map((opt) => (
-                  <NativeSelectOption key={opt.value || '__default__'} value={opt.value}>
-                    {opt.label}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </div>
-          )}
-        </div>
-
-        <div className="mt-3 space-y-1 border-b border-border pb-3">
-          <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md px-1 text-xs text-foreground hover:bg-muted/50 md:min-h-8">
-            <span>{t('display.showEmptyCols')}</span>
-            <Switch
-              data-testid="display-toggle-empty-cols"
-              checked={prefs.showEmptyCols}
-              onCheckedChange={(checked) => actions.setShowEmptyCols(checked)}
-            />
-          </label>
-          <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md px-1 text-xs text-foreground hover:bg-muted/50 md:min-h-8">
-            <span>{t('display.showSubIssues')}</span>
-            <Switch
-              data-testid="display-toggle-sub-issues"
-              checked={prefs.showSubIssues}
-              onCheckedChange={(checked) => actions.setShowSubIssues(checked)}
-            />
-          </label>
-          <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md px-1 text-xs text-foreground hover:bg-muted/50 md:min-h-8">
-            <span>{t('display.showCompleted')}</span>
-            <Switch
-              data-testid="display-toggle-completed"
-              checked={prefs.showCompleted}
-              onCheckedChange={(checked) => actions.setShowCompleted(checked)}
-            />
-          </label>
-          {onIncludeCancelledChange && (
-            <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md px-1 text-xs text-foreground hover:bg-muted/50 md:min-h-8">
-              <span>{t('display.showCancelled')}</span>
-              <Switch
-                data-testid="display-toggle-cancelled"
-                checked={includeCancelled}
-                onCheckedChange={(checked) => onIncludeCancelledChange(checked)}
-              />
-            </label>
-          )}
-        </div>
-
-        <div className="mt-3">
-          <p className="mb-2 text-xs font-medium text-muted-foreground">
-            {t('display.propertiesHeading')}
-          </p>
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('display.propertiesHeading')}>
-            {PROJECT_DISPLAY_PROPERTIES.map((prop) => {
-              const active = prefs.properties[prop];
-              return (
-                <button
-                  key={prop}
-                  type="button"
-                  aria-pressed={active}
-                  data-testid={`display-prop-${prop}`}
-                  onClick={() => actions.toggleProperty(prop)}
-                  className={cn(
-                    'inline-flex min-h-11 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
-                    active
-                      ? 'border-primary/40 bg-primary/10 text-primary'
-                      : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground',
-                  )}
-                >
-                  {t(PROPERTY_LABEL_KEYS[prop])}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        <ProjectDisplayPanel
+          prefs={prefs}
+          actions={actions}
+          view={view}
+          sortValue={sortValue}
+          sortOptions={sortOptions}
+          onSortChange={onSortChange}
+          includeCancelled={includeCancelled}
+          onIncludeCancelledChange={onIncludeCancelledChange}
+          headingAsPopoverTitle
+        />
       </PopoverContent>
     </Popover>
   );

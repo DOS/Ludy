@@ -123,10 +123,12 @@ export function parseProjectDisplayPrefs(raw: string | null): ProjectDisplayPref
       typeof parsed.groupBy === 'string' && GROUP_BY_SET.has(parsed.groupBy)
         ? (parsed.groupBy as ProjectGroupBy)
         : DEFAULT_PROJECT_DISPLAY_PREFS.groupBy;
-    const swimlaneBy: ProjectSwimlaneBy =
+    const rawSwimlaneBy: ProjectSwimlaneBy =
       typeof parsed.swimlaneBy === 'string' && SWIMLANE_BY_SET.has(parsed.swimlaneBy)
         ? (parsed.swimlaneBy as ProjectSwimlaneBy)
         : DEFAULT_PROJECT_DISPLAY_PREFS.swimlaneBy;
+    const swimlaneBy: ProjectSwimlaneBy =
+      rawSwimlaneBy !== 'none' && rawSwimlaneBy === groupBy ? 'none' : rawSwimlaneBy;
     return {
       groupBy,
       swimlaneBy,
@@ -232,11 +234,14 @@ export function useProjectDisplayPrefs(): readonly [ProjectDisplayPrefs, Project
 
   const setGroupBy = useCallback((groupBy: ProjectGroupBy) => {
     const current = getProjectDisplayPrefs();
-    setProjectDisplayPrefs({ ...current, groupBy });
+    const nextSwimlaneBy: ProjectSwimlaneBy =
+      current.swimlaneBy !== 'none' && current.swimlaneBy === groupBy ? 'none' : current.swimlaneBy;
+    setProjectDisplayPrefs({ ...current, groupBy, swimlaneBy: nextSwimlaneBy });
   }, []);
 
   const setSwimlaneBy = useCallback((swimlaneBy: ProjectSwimlaneBy) => {
     const current = getProjectDisplayPrefs();
+    if (swimlaneBy !== 'none' && swimlaneBy === current.groupBy) return;
     setProjectDisplayPrefs({ ...current, swimlaneBy });
   }, []);
 

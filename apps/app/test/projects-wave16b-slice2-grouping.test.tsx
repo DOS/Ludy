@@ -48,9 +48,10 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
 });
 
 const { ProjectBoardView } = await import('../src/components/project-board.tsx');
-const { ProjectDisplayPopover } = await import('../src/components/project-display-popover.tsx');
+const { ProjectDisplayPanel, ProjectDisplayPopover } = await import('../src/components/project-display-popover.tsx');
 
 const qc = new QueryClient();
+const PROJECT_ID = '00000000-0000-4000-8000-000000000001';
 
 function wrap(locale: 'vi' | 'en', node: ReactNode): ReactNode {
   return (
@@ -78,39 +79,52 @@ const SEAT_AN: ProjectSeat = {
   holder: { type: 'user', userId: 'u-an', displayName: 'An', email: 'an@example.com' },
 };
 
-const MILESTONE_B: ProjectMilestone = {
+const SEAT_ARCHIVED: ProjectSeat = {
+  id: '00000000-0000-4000-8000-000000000013',
+  title: 'Old Intern',
+  status: 'archived',
+  onProject: true,
+  holder: null,
+};
+
+// Reversed alphabetical names vs targetOn dates to prove date-based sorting.
+const MILESTONE_LATER: ProjectMilestone = {
   id: '00000000-0000-4000-8000-000000000202',
-  name: 'M2 Launch',
+  projectId: PROJECT_ID,
+  name: 'Alpha Launch',
   description: null,
   status: 'open',
-  dueOn: '2026-12-30',
-  totalTasks: 1,
-  doneTasks: 0,
+  targetOn: '2026-12-30',
+  sortKey: 'a1',
+  taskCount: 1,
+  doneTaskCount: 0,
   createdAt: '2026-12-01T00:00:00.000Z',
   updatedAt: '2026-12-01T00:00:00.000Z',
 };
 
-const MILESTONE_A: ProjectMilestone = {
+const MILESTONE_EARLIER: ProjectMilestone = {
   id: '00000000-0000-4000-8000-000000000201',
-  name: 'M1 Pilot',
+  projectId: PROJECT_ID,
+  name: 'Zebra Pilot',
   description: null,
   status: 'open',
-  dueOn: '2026-12-15',
-  totalTasks: 1,
-  doneTasks: 0,
+  targetOn: '2026-12-15',
+  sortKey: 'a2',
+  taskCount: 1,
+  doneTaskCount: 0,
   createdAt: '2026-12-01T00:00:00.000Z',
   updatedAt: '2026-12-01T00:00:00.000Z',
 };
 
 const CUSTOM_FIELD: ProjectCustomField = {
   id: '00000000-0000-4000-8000-000000000401',
-  projectId: '00000000-0000-4000-8000-000000000001',
+  projectId: PROJECT_ID,
+  key: 'budget',
   name: 'Ngân sách',
-  fieldKey: 'budget',
   fieldType: 'text',
-  options: [],
-  currency: null,
-  required: false,
+  options: null,
+  showOnCard: true,
+  showInPortal: false,
   position: 0,
   archivedAt: null,
   createdAt: '2026-12-01T00:00:00.000Z',
@@ -133,8 +147,8 @@ function makeTask(overrides: Partial<ProjectTaskCard> = {}): ProjectTaskCard {
     checklist: [{ text: 'Bước 1', done: false }],
     priority: 'high',
     issueType: 'feature',
-    milestoneId: MILESTONE_A.id,
-    milestoneName: MILESTONE_A.name,
+    milestoneId: MILESTONE_EARLIER.id,
+    milestoneName: MILESTONE_EARLIER.name,
     labels: [{ id: '00000000-0000-4000-8000-000000000301', name: 'UI', colorToken: 'label-blue' }],
     cycleId: null,
     storyPoints: 5,
@@ -149,7 +163,22 @@ function makeTask(overrides: Partial<ProjectTaskCard> = {}): ProjectTaskCard {
     githubLinkCount: 2,
     githubBranchName: 'feat/lud-88-grouping',
     githubLatestCommitSha: 'abcdef1234567890',
-    customFields: [{ fieldId: CUSTOM_FIELD.id, valueText: '1,500,000 VND', valueNumber: null, valueDate: null, valueBool: null, valueOption: null, valueMoney: null }],
+    customFields: [
+      {
+        fieldId: CUSTOM_FIELD.id,
+        key: CUSTOM_FIELD.key,
+        name: CUSTOM_FIELD.name,
+        fieldType: 'text',
+        showOnCard: true,
+        showInPortal: false,
+        textValue: '1,500,000 VND',
+        numericValue: null,
+        currencyCode: null,
+        dateValue: null,
+        boolValue: null,
+        optionKeys: null,
+      },
+    ],
     createdAt: '2026-12-01T00:00:00.000Z',
     addedAt: '2026-12-01T00:00:00.000Z',
     ...overrides,
@@ -158,8 +187,8 @@ function makeTask(overrides: Partial<ProjectTaskCard> = {}): ProjectTaskCard {
 
 function makeGroupingContext(overrides: Partial<TaskGroupingContext> = {}): TaskGroupingContext {
   return {
-    seats: [SEAT_ZARA, SEAT_AN],
-    milestones: [MILESTONE_B, MILESTONE_A],
+    seats: [SEAT_ZARA, SEAT_AN, SEAT_ARCHIVED],
+    milestones: [MILESTONE_LATER, MILESTONE_EARLIER],
     includeCancelled: false,
     showEmptyCols: true,
     showCompleted: true,
@@ -205,15 +234,16 @@ const noopActions: ProjectDisplayPrefsActions = {
 
 const noopBoardProps = {
   slug: 'demo-org',
-  projectId: '00000000-0000-4000-8000-000000000001',
+  projectId: PROJECT_ID,
   seats: [SEAT_AN, SEAT_ZARA],
-  milestones: [MILESTONE_A, MILESTONE_B],
+  milestones: [MILESTONE_EARLIER, MILESTONE_LATER],
   customFields: [CUSTOM_FIELD],
   canEdit: true,
   includeCancelled: false,
   creatingTask: false,
   pointsEnabled: true,
   githubEnabled: true,
+  onSetTaskPoints: () => undefined,
   onMoveStatus: () => undefined,
   onCreateTask: () => undefined,
   onEditTask: () => undefined,
@@ -250,12 +280,17 @@ describe('Wave 16B Slice 2: Display prefs backward compatibility & non-default d
     expect(parsed.properties.customFields).toBe(true);
   });
 
-  it('rejects invalid groupBy/swimlaneBy values and detects all non-default display prefs', () => {
+  it('rejects invalid/duplicate groupBy & swimlaneBy values and detects all non-default display prefs', () => {
     const invalidJson = JSON.stringify({ groupBy: 'invalid', swimlaneBy: 'bogus', showCompleted: false });
     const parsed = parseProjectDisplayPrefs(invalidJson);
     expect(parsed.groupBy).toBe('status');
     expect(parsed.swimlaneBy).toBe('none');
     expect(parsed.showCompleted).toBe(false);
+
+    const dupAxisJson = JSON.stringify({ groupBy: 'priority', swimlaneBy: 'priority' });
+    const dupParsed = parseProjectDisplayPrefs(dupAxisJson);
+    expect(dupParsed.groupBy).toBe('priority');
+    expect(dupParsed.swimlaneBy).toBe('none');
 
     expect(hasNonDefaultDisplayPrefs(DEFAULT_PROJECT_DISPLAY_PREFS)).toBe(false);
     expect(isDefaultProjectDisplayPrefs(DEFAULT_PROJECT_DISPLAY_PREFS)).toBe(true);
@@ -280,7 +315,8 @@ describe('Wave 16B Slice 2: Pure grouping & swimlane engine (#7976)', () => {
     priority: 'urgent',
     issueType: 'bug',
     assigneePositionId: SEAT_ZARA.id,
-    milestoneId: MILESTONE_B.id,
+    milestoneId: MILESTONE_LATER.id,
+    milestoneName: MILESTONE_LATER.name,
   });
   const tLowDone = makeTask({
     id: '00000000-0000-4000-8000-000000000112',
@@ -289,6 +325,7 @@ describe('Wave 16B Slice 2: Pure grouping & swimlane engine (#7976)', () => {
     issueType: 'improvement',
     assigneePositionId: null,
     milestoneId: null,
+    milestoneName: null,
   });
   const tMedium = makeTask({
     id: '00000000-0000-4000-8000-000000000113',
@@ -296,10 +333,11 @@ describe('Wave 16B Slice 2: Pure grouping & swimlane engine (#7976)', () => {
     priority: 'medium',
     issueType: 'task',
     assigneePositionId: SEAT_AN.id,
-    milestoneId: MILESTONE_A.id,
+    milestoneId: MILESTONE_EARLIER.id,
+    milestoneName: MILESTONE_EARLIER.name,
   });
 
-  it('filters completed tasks when showCompleted is false', () => {
+  it('filters completed and cancelled tasks', () => {
     const visible = filterVisibleProjectTasks([tUrgent, tLowDone, tMedium], { showCompleted: false });
     expect(visible.map((t) => t.id)).toEqual([tUrgent.id, tMedium.id]);
     const all = filterVisibleProjectTasks([tUrgent, tLowDone, tMedium], { showCompleted: true });
@@ -320,16 +358,32 @@ describe('Wave 16B Slice 2: Pure grouping & swimlane engine (#7976)', () => {
     expect(nonEmpty.map((g) => g.key)).toEqual(['urgent', 'medium', 'low']);
   });
 
-  it('groups by assignee alphabetically with unassigned last, and by milestone by due date with no_milestone last', () => {
-    const byAssignee = groupTasksByField([tUrgent, tLowDone, tMedium], 'assignee', makeGroupingContext());
-    expect(byAssignee.map((g) => g.key)).toEqual([SEAT_AN.id, SEAT_ZARA.id, 'unassigned']);
-    expect(byAssignee[2]?.tasks.map((t) => t.id)).toEqual([tLowDone.id]);
-    expect(byAssignee[2]?.seedPatch).toEqual({ assigneePositionId: null });
+  it('groups by assignee alphabetically (archived read-only, unassigned last) and by milestone targetOn (archived preserved, no_milestone last)', () => {
+    const archivedSeatTask = makeTask({
+      id: '00000000-0000-4000-8000-000000000114',
+      assigneePositionId: SEAT_ARCHIVED.id,
+      milestoneId: '00000000-0000-4000-8000-000000000299',
+      milestoneName: 'Archived M0',
+    });
 
-    const byMilestone = groupTasksByField([tUrgent, tLowDone, tMedium], 'milestone', makeGroupingContext());
-    expect(byMilestone.map((g) => g.key)).toEqual([MILESTONE_A.id, MILESTONE_B.id, 'no_milestone']);
-    expect(byMilestone[2]?.tasks.map((t) => t.id)).toEqual([tLowDone.id]);
-    expect(byMilestone[2]?.seedPatch).toEqual({ milestoneId: null });
+    const byAssignee = groupTasksByField([tUrgent, tLowDone, tMedium, archivedSeatTask], 'assignee', makeGroupingContext());
+    expect(byAssignee.map((g) => g.key)).toEqual([SEAT_AN.id, SEAT_ARCHIVED.id, SEAT_ZARA.id, 'unassigned']);
+    expect(byAssignee[1]?.readOnly).toBe(true);
+    expect(byAssignee[1]?.seedPatch).toEqual({});
+    expect(byAssignee[3]?.tasks.map((t) => t.id)).toEqual([tLowDone.id]);
+    expect(byAssignee[3]?.seedPatch).toEqual({ assigneePositionId: null });
+
+    const byMilestone = groupTasksByField([tUrgent, tLowDone, tMedium, archivedSeatTask], 'milestone', makeGroupingContext());
+    expect(byMilestone.map((g) => g.key)).toEqual([
+      MILESTONE_EARLIER.id,
+      MILESTONE_LATER.id,
+      '00000000-0000-4000-8000-000000000299',
+      'no_milestone',
+    ]);
+    expect(byMilestone[2]?.readOnly).toBe(true);
+    expect(byMilestone[2]?.label).toBe('Archived M0');
+    expect(byMilestone[3]?.tasks.map((t) => t.id)).toEqual([tLowDone.id]);
+    expect(byMilestone[3]?.seedPatch).toEqual({ milestoneId: null });
   });
 
   it('groups by issueType, status, none, and builds swimlanes', () => {
@@ -348,22 +402,25 @@ describe('Wave 16B Slice 2: Pure grouping & swimlane engine (#7976)', () => {
     expect(flat[0]?.tasks.length).toBe(2);
 
     expect(buildBoardSwimlanes([tUrgent, tMedium], 'none', makeGroupingContext())).toEqual([]);
-    const lanes = buildBoardSwimlanes([tUrgent, tLowDone, tMedium], 'priority', makeGroupingContext({ showEmptyCols: false }));
+    const lanes = buildBoardSwimlanes(
+      [tUrgent, tLowDone, tMedium],
+      'priority',
+      makeGroupingContext({ showEmptyCols: false }),
+    );
     expect(lanes.map((l) => l.key)).toEqual(['urgent', 'medium', 'low']);
   });
 });
 
-describe('Wave 16B Slice 2: ProjectDisplayPopover and Board/List rendering (#7976)', () => {
-  it('renders all grouping, swimlane, ordering, visibility toggles, and 12 property pills in ProjectDisplayPopover', () => {
+describe('Wave 16B Slice 2: ProjectDisplayPanel, ProjectDisplayPopover, and Board/List rendering (#7976)', () => {
+  it('renders all grouping, swimlane, ordering, visibility toggles, and 12 property pills in ProjectDisplayPanel', () => {
     const sortOptions = [
       { value: '', label: 'Mặc định' },
       { value: 'priority:desc', label: 'Ưu tiên cao nhất' },
     ];
-    const boardPopoverHtml = renderToStaticMarkup(
+    const boardPanelHtml = renderToStaticMarkup(
       wrap(
         'vi',
-        <ProjectDisplayPopover
-          defaultOpen
+        <ProjectDisplayPanel
           view="board"
           prefs={DEFAULT_PROJECT_DISPLAY_PREFS}
           actions={noopActions}
@@ -375,35 +432,65 @@ describe('Wave 16B Slice 2: ProjectDisplayPopover and Board/List rendering (#797
         />,
       ),
     );
-    expect(boardPopoverHtml).toContain('data-testid="project-display-button"');
-    expect(boardPopoverHtml).toContain('data-testid="project-display-popover"');
-    expect(boardPopoverHtml).toContain('data-testid="project-display-reset"');
-    expect(boardPopoverHtml).toContain('data-testid="display-group-by"');
-    expect(boardPopoverHtml).toContain('data-testid="display-swimlane-by"');
-    expect(boardPopoverHtml).toContain('data-testid="display-sort-by"');
-    expect(boardPopoverHtml).not.toContain('data-testid="task-filter-sort"');
-    expect(boardPopoverHtml).toContain('data-testid="display-toggle-empty-cols"');
-    expect(boardPopoverHtml).toContain('data-testid="display-toggle-sub-issues"');
-    expect(boardPopoverHtml).toContain('data-testid="display-toggle-completed"');
-    expect(boardPopoverHtml).toContain('data-testid="display-toggle-cancelled"');
+    expect(boardPanelHtml).toContain('data-testid="project-display-reset"');
+    expect(boardPanelHtml).toContain('data-testid="display-group-by"');
+    expect(boardPanelHtml).toContain('data-testid="display-swimlane-by"');
+    expect(boardPanelHtml).toContain('data-testid="display-sort-by"');
+    expect(boardPanelHtml).not.toContain('data-testid="task-filter-sort"');
+    expect(boardPanelHtml).toContain('data-testid="display-toggle-empty-cols"');
+    expect(boardPanelHtml).toContain('data-testid="display-toggle-sub-issues"');
+    expect(boardPanelHtml).toContain('data-testid="display-toggle-completed"');
+    expect(boardPanelHtml).toContain('data-testid="display-toggle-cancelled"');
     for (const prop of PROJECT_DISPLAY_PROPERTIES) {
-      expect(boardPopoverHtml).toContain(`data-testid="display-prop-${prop}"`);
+      expect(boardPanelHtml).toContain(`data-testid="display-prop-${prop}"`);
     }
 
-    const listPopoverHtml = renderToStaticMarkup(
+    // List view hides swimlanes; Timeline view hides unsupported Board/List controls.
+    const listPanelHtml = renderToStaticMarkup(
       wrap(
         'en',
-        <ProjectDisplayPopover
-          defaultOpen
+        <ProjectDisplayPanel
           view="list"
           prefs={{ ...DEFAULT_PROJECT_DISPLAY_PREFS, groupBy: 'priority' }}
           actions={noopActions}
         />,
       ),
     );
-    expect(listPopoverHtml).toContain('data-testid="project-display-active-dot"');
-    expect(listPopoverHtml).toContain('data-testid="display-group-by"');
-    expect(listPopoverHtml).not.toContain('data-testid="display-swimlane-by"');
+    expect(listPanelHtml).toContain('data-testid="display-group-by"');
+    expect(listPanelHtml).not.toContain('data-testid="display-swimlane-by"');
+
+    const timelinePanelHtml = renderToStaticMarkup(
+      wrap(
+        'en',
+        <ProjectDisplayPanel
+          view="timeline"
+          prefs={DEFAULT_PROJECT_DISPLAY_PREFS}
+          actions={noopActions}
+          includeCancelled={false}
+          onIncludeCancelledChange={() => undefined}
+        />,
+      ),
+    );
+    expect(timelinePanelHtml).not.toContain('data-testid="display-group-by"');
+    expect(timelinePanelHtml).toContain('data-testid="display-toggle-cancelled"');
+    expect(timelinePanelHtml).toContain('data-testid="display-prop-assignee"');
+
+    // Trigger shows active dot when sort or includeCancelled is customized.
+    const triggerHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectDisplayPopover
+          view="board"
+          prefs={DEFAULT_PROJECT_DISPLAY_PREFS}
+          actions={noopActions}
+          sortValue="priority:desc"
+          sortOptions={sortOptions}
+          onSortChange={() => undefined}
+        />,
+      ),
+    );
+    expect(triggerHtml).toContain('data-testid="project-display-button"');
+    expect(triggerHtml).toContain('data-testid="project-display-active-dot"');
   });
 
   it('toggles all 6 new card/row properties live on Board and List views', () => {

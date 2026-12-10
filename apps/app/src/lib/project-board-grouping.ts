@@ -27,6 +27,7 @@ export interface TaskGroupBucket {
   dotClass?: string | undefined;
   tasks: ProjectTaskCard[];
   seedPatch: TaskGroupSeedPatch;
+  readOnly?: boolean | undefined;
 }
 
 export interface BoardSwimlane {
@@ -35,6 +36,7 @@ export interface BoardSwimlane {
   dotClass?: string | undefined;
   tasks: ProjectTaskCard[];
   seedPatch: TaskGroupSeedPatch;
+  readOnly?: boolean | undefined;
 }
 
 export interface TaskGroupingLabels {
@@ -228,13 +230,17 @@ export function groupTasksByField(
       }
     }
 
-    const buckets: TaskGroupBucket[] = visibleSeats.map(({ seat, label }) => ({
-      key: seat.id,
-      label,
-      dotClass: seat.holder?.type === 'agent' ? 'bg-primary' : 'bg-muted-foreground/60',
-      tasks: map.get(seat.id) ?? [],
-      seedPatch: { assigneePositionId: seat.id },
-    }));
+    const buckets: TaskGroupBucket[] = visibleSeats.map(({ seat, label }) => {
+      const archived = seat.status === 'archived';
+      return {
+        key: seat.id,
+        label,
+        dotClass: seat.holder?.type === 'agent' ? 'bg-primary' : 'bg-muted-foreground/60',
+        tasks: map.get(seat.id) ?? [],
+        seedPatch: archived ? {} : { assigneePositionId: seat.id },
+        ...(archived ? { readOnly: true } : {}),
+      };
+    });
 
     buckets.push({
       key: UNASSIGNED_KEY,
@@ -249,16 +255,20 @@ export function groupTasksByField(
 
   // groupBy === 'milestone'
   const sortedMilestones = [...context.milestones].sort((a, b) => {
-    if (a.dueOn && b.dueOn && a.dueOn !== b.dueOn) {
-      return a.dueOn.localeCompare(b.dueOn);
+    if (a.targetOn && b.targetOn && a.targetOn !== b.targetOn) {
+      return a.targetOn.localeCompare(b.targetOn);
     }
-    if (a.dueOn && !b.dueOn) return -1;
-    if (!a.dueOn && b.dueOn) return 1;
+    if (a.targetOn && !b.targetOn) return -1;
+    if (!a.targetOn && b.targetOn) return 1;
+    if (a.sortKey !== b.sortKey) {
+      return a.sortKey.localeCompare(b.sortKey);
+    }
     return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
   });
 
   const map = new Map<string, ProjectTaskCard[]>();
   for (const ms of sortedMilestones) map.set(ms.id, []);
+  const archivedMilestones = new Map<string, { label: string; tasks: ProjectTaskCard[] }>();
   const noMilestoneTasks: ProjectTaskCard[] = [];
 
   for (const task of tasks) {
@@ -270,7 +280,15 @@ export function groupTasksByField(
     if (list) {
       list.push(task);
     } else {
-      noMilestoneTasks.push(task);
+      const existing = archivedMilestones.get(task.milestoneId);
+      if (existing) {
+        existing.tasks.push(task);
+      } else {
+        archivedMilestones.set(task.milestoneId, {
+          label: task.milestoneName?.trim() || task.milestoneId,
+          tasks: [task],
+        });
+      }
     }
   }
 
@@ -281,6 +299,17 @@ export function groupTasksByField(
     tasks: map.get(ms.id) ?? [],
     seedPatch: { milestoneId: ms.id },
   }));
+
+  for (const [msId, archived] of archivedMilestones.entries()) {
+    buckets.push({
+      key: msId,
+      label: archived.label,
+      dotClass: 'bg-muted-foreground/40',
+      tasks: archived.tasks,
+      seedPatch: {},
+      readOnly: true,
+    });
+  }
 
   buckets.push({
     key: NO_MILESTONE_KEY,
@@ -306,7 +335,6 @@ export function taskGroupKeyForField(
   task: ProjectTaskCard,
   field: Exclude<ProjectGroupBy, 'none'>,
   knownSeatIds?: ReadonlySet<string> | undefined,
-  knownMilestoneIds?: ReadonlySet<string> | undefined,
 ): string {
   if (field === 'status') return task.status;
   if (field === 'priority') return task.priority ?? 'none';
@@ -317,6 +345,5 @@ export function taskGroupKeyForField(
     return task.assigneePositionId;
   }
   if (!task.milestoneId) return NO_MILESTONE_KEY;
-  if (knownMilestoneIds && !knownMilestoneIds.has(task.milestoneId)) return NO_MILESTONE_KEY;
   return task.milestoneId;
 }
