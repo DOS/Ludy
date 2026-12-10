@@ -29,7 +29,8 @@ const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', impo
 const DUE_ORGS = 'ludy_hr.chat_reminders_due_orgs(integer,uuid)';
 const SNAPSHOT = 'ludy_hr.chat_reminders_snapshot(date)';
 const ENQUEUE_BATCH = 'ludy_hr.chat_delivery_enqueue_batch(jsonb)';
-const DEFINERS = [DUE_ORGS, SNAPSHOT, ENQUEUE_BATCH] as const;
+const DELIVERY_CTX = 'ludy_hr.chat_delivery_context(uuid)';
+const DEFINERS = [DUE_ORGS, SNAPSHOT, ENQUEUE_BATCH, DELIVERY_CTX] as const;
 const SEARCH_PATH = 'search_path=pg_catalog, pg_temp';
 const SYSTEM_ACTOR = { type: 'system' as const, component: 'hr.chat.reminders_sweep' };
 
@@ -158,6 +159,11 @@ describe.skipIf(!ADMIN)(
       await expect(appRawPool.query("SELECT * FROM ludy_hr.chat_delivery_enqueue_batch('[]'::jsonb)")).rejects.toMatchObject({
         code: '42501',
       });
+      await expect(
+        appRawPool.query("SELECT * FROM ludy_hr.chat_delivery_context('00000000-0000-0000-0000-000000000000'::uuid)"),
+      ).rejects.toMatchObject({
+        code: '42501',
+      });
 
       // Worker role calls without system context must fail closed with NO_CONTEXT (42501).
       await expect(workerPool.query("SELECT ludy_hr.chat_reminders_snapshot('2026-12-07'::date)")).rejects.toMatchObject({
@@ -168,6 +174,50 @@ describe.skipIf(!ADMIN)(
         code: '42501',
         message: 'NO_CONTEXT',
       });
+      await expect(
+        workerPool.query("SELECT * FROM ludy_hr.chat_delivery_context('00000000-0000-0000-0000-000000000000'::uuid)"),
+      ).rejects.toMatchObject({
+        code: '42501',
+        message: 'NO_CONTEXT',
+      });
+    });
+
+    it('rejects attendance_reminder with NULL recipient_user_id in chat_delivery_enqueue_batch (22023)', async () => {
+      const chRes = await adminClient.query<{ id: string }>(
+        `INSERT INTO ludy_hr.chat_channel (org_id, kind, label, enabled, saved_by)
+         VALUES ($1, 'telegram', 'Inv Recip Check', true, $2)
+         RETURNING id`,
+        [orgId, users.owner],
+      );
+      const channelId = chRes.rows[0]!.id;
+      const wc = await workerPool.connect();
+      try {
+        await wc.query('BEGIN');
+        await wc.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
+        await expect(
+          wc.query('SELECT * FROM ludy_hr.chat_delivery_enqueue_batch($1::jsonb)', [
+            JSON.stringify([
+              {
+                channel_id: channelId,
+                recipient_user_id: null,
+                kind: 'attendance_reminder',
+                dedupe_key: 'att:2026-12-07:null-recipient-check',
+                deep_link_path: '/hr/my?tab=checkin',
+                summary_meta: {
+                  event: 'attendance_reminder',
+                  date: '2026-12-07',
+                  kind: 'in',
+                  title: 'Ludy HR: Test',
+                },
+              },
+            ]),
+          ]),
+        ).rejects.toMatchObject({ code: '22023', message: 'HR_CHAT_RECIPIENT_REQUIRED' });
+      } finally {
+        await wc.query('ROLLBACK').catch(() => undefined);
+        wc.release();
+        await adminClient.query('DELETE FROM ludy_hr.chat_channel WHERE org_id = $1', [orgId]);
+      }
     });
 
     it('rejects hr.chat.reminders_sweep for owner, admin, and member users (403 FORBIDDEN)', async () => {

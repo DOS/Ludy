@@ -25,6 +25,7 @@ export interface HrChatRemindersSweepDeps {
   runtime: Runtime;
   workerDb: Db;
   now?: Date;
+  cursorOrgId?: string | null;
 }
 
 export interface HrChatRemindersSweepTotals {
@@ -34,6 +35,7 @@ export interface HrChatRemindersSweepTotals {
   approvalDigestQueued: number;
   deduplicated: number;
   failed: number;
+  nextCursorOrgId: string | null;
 }
 
 export async function runHrChatSweep(
@@ -99,6 +101,7 @@ export async function runHrChatRemindersSweep(
       approvalDigestQueued: 0,
       deduplicated: 0,
       failed: 0,
+      nextCursorOrgId: deps.cursorOrgId ?? null,
     };
   }
 
@@ -109,16 +112,28 @@ export async function runHrChatRemindersSweep(
     approvalDigestQueued: 0,
     deduplicated: 0,
     failed: 0,
+    nextCursorOrgId: null,
   };
 
-  let afterOrgId: string | null = null;
+  let afterOrgId: string | null = deps.cursorOrgId ?? null;
   for (let page = 0; page < MAX_DUE_ORG_PAGES; page += 1) {
-    const { rows } = await sql<{ org_id: string }>`
+    let { rows } = await sql<{ org_id: string }>`
       SELECT org_id
       FROM ludy_hr.chat_reminders_due_orgs(${REMINDERS_DUE_BATCH}::int, ${afterOrgId}::uuid)
       ORDER BY org_id ASC
     `.execute(deps.workerDb);
-    if (rows.length === 0) break;
+    if (rows.length === 0 && page === 0 && afterOrgId !== null) {
+      afterOrgId = null;
+      ({ rows } = await sql<{ org_id: string }>`
+        SELECT org_id
+        FROM ludy_hr.chat_reminders_due_orgs(${REMINDERS_DUE_BATCH}::int, NULL::uuid)
+        ORDER BY org_id ASC
+      `.execute(deps.workerDb));
+    }
+    if (rows.length === 0) {
+      totals.nextCursorOrgId = null;
+      break;
+    }
 
     for (const row of rows) {
       try {
@@ -146,7 +161,11 @@ export async function runHrChatRemindersSweep(
     }
 
     afterOrgId = rows[rows.length - 1]!.org_id;
-    if (rows.length < REMINDERS_DUE_BATCH) break;
+    if (rows.length < REMINDERS_DUE_BATCH) {
+      totals.nextCursorOrgId = null;
+      break;
+    }
+    totals.nextCursorOrgId = afterOrgId;
   }
 
   return totals;

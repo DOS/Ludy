@@ -3939,14 +3939,17 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
 
   const HR_CHAT_REMINDERS_SWEEP_MS = 15 * 60_000;
   let hrChatRemindersSweeping = false;
+  let hrChatRemindersCursorOrgId: string | null = null;
   const hrChatRemindersSweep = async () => {
     if (hrChatRemindersSweeping || stopped || !hrChatBroker) return;
     hrChatRemindersSweeping = true;
     try {
-      await runHrChatRemindersSweep({
+      const totals = await runHrChatRemindersSweep({
         runtime: deps.runtime,
         workerDb: deps.workerDb,
+        cursorOrgId: hrChatRemindersCursorOrgId,
       });
+      hrChatRemindersCursorOrgId = totals.nextCursorOrgId;
     } catch (error) {
       console.error('[hr-chat-reminders] sweep', error instanceof Error ? error.name : typeof error);
     } finally {

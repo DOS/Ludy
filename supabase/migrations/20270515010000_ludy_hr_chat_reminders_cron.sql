@@ -1,7 +1,8 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Ludy HR (#7267): Scheduled worker cron sweep for deterministic VN (+07:00) HR chat reminders.
 -- Adds worker-only SECURITY DEFINER helpers for due-org cursor pagination, non-sensitive snapshot reads,
--- and idempotent batch system delivery queueing while keeping all ludy_hr.* user-only RLS intact.
+-- idempotent batch system delivery queueing, and delivery-time active member verification
+-- while keeping all ludy_hr.* user-only RLS intact.
 SET LOCAL lock_timeout = '2s';
 
 -- 1. Keyset-paginated due-org discovery for the HR chat reminders worker sweep (ADR-0053 'work').
@@ -74,12 +75,46 @@ BEGIN
 
   RETURN pg_catalog.jsonb_build_object(
     'tenantSlug', v_slug,
+    'soleOwner', (
+      SELECT pg_catalog.count(*) FILTER (WHERE tm.role = 'owner') = 1
+         AND pg_catalog.count(*) FILTER (WHERE tm.role = 'admin') = 0
+      FROM ludy_kernel.tenant_member tm
+      WHERE tm.org_id = v_org
+        AND tm.role IN ('owner', 'admin')
+    ),
     'members', (
       SELECT COALESCE(
         pg_catalog.jsonb_agg(
           pg_catalog.jsonb_build_object(
             'user_id', tm.user_id,
-            'role', tm.role
+            'role', tm.role,
+            'le_scope', CASE
+              WHEN tm.role IN ('owner', 'admin')
+                OR EXISTS (
+                  SELECT 1
+                  FROM ludy_kernel.role_assignment ra
+                  WHERE ra.org_id = tm.org_id
+                    AND ra.user_id = tm.user_id
+                    AND ra.legal_entity_id IS NULL
+                )
+                OR NOT EXISTS (
+                  SELECT 1
+                  FROM ludy_kernel.role_assignment ra
+                  WHERE ra.org_id = tm.org_id
+                    AND ra.user_id = tm.user_id
+                )
+                THEN '["*"]'::jsonb
+              ELSE COALESCE(
+                (
+                  SELECT pg_catalog.jsonb_agg(DISTINCT ra.legal_entity_id::text ORDER BY ra.legal_entity_id::text)
+                  FROM ludy_kernel.role_assignment ra
+                  WHERE ra.org_id = tm.org_id
+                    AND ra.user_id = tm.user_id
+                    AND ra.legal_entity_id IS NOT NULL
+                ),
+                '[]'::jsonb
+              )
+            END
           )
           ORDER BY tm.user_id ASC
         ),
@@ -159,6 +194,15 @@ BEGIN
                 AND pe.erased_at IS NULL
                 AND pe.status = 'active'
                 AND pe.user_id IS NOT NULL
+                AND EXISTS (
+                  SELECT 1
+                  FROM ludy_hr.member_chat_link mcl
+                  WHERE mcl.org_id = pe.org_id
+                    AND mcl.user_id = pe.user_id
+                    AND mcl.kind IN ('telegram', 'zalo_oa')
+                    AND mcl.consent_given_at IS NOT NULL
+                    AND mcl.revoked_at IS NULL
+                )
               ORDER BY pe.created_at ASC, pe.id ASC
               LIMIT 2000
             ) active_linked
@@ -286,6 +330,7 @@ BEGIN
         pg_catalog.jsonb_agg(
           pg_catalog.jsonb_build_object(
             'id', d.id,
+            'legal_entity_id', d.legal_entity_id,
             'manager_user_id', d.manager_user_id
           )
           ORDER BY d.id ASC
@@ -300,6 +345,7 @@ BEGIN
       SELECT COALESCE(
         pg_catalog.jsonb_agg(
           pg_catalog.jsonb_build_object(
+            'legal_entity_id', ad.legal_entity_id,
             'delegator_user_id', ad.delegator_user_id,
             'delegate_user_id', ad.delegate_user_id
           )
@@ -319,6 +365,7 @@ BEGIN
         pg_catalog.jsonb_agg(
           pg_catalog.jsonb_build_object(
             'id', r.id,
+            'legal_entity_id', r.legal_entity_id,
             'employee_id', r.employee_id,
             'department_id', r.department_id,
             'status', r.status
@@ -328,12 +375,12 @@ BEGIN
         '[]'::jsonb
       )
       FROM (
-        SELECT lr.id, lr.employee_id, lr.department_id, lr.status, lr.created_at
+        SELECT lr.id, lr.legal_entity_id, lr.employee_id, lr.department_id, lr.status, lr.created_at
         FROM ludy_hr.leave_request lr
         WHERE lr.org_id = v_org
           AND lr.status IN ('pending_l1', 'pending_final')
         ORDER BY lr.created_at ASC, lr.id ASC
-        LIMIT 500
+        LIMIT 2000
       ) r
     ),
     'otPending', (
@@ -341,6 +388,7 @@ BEGIN
         pg_catalog.jsonb_agg(
           pg_catalog.jsonb_build_object(
             'id', r.id,
+            'legal_entity_id', r.legal_entity_id,
             'employee_id', r.employee_id,
             'department_id', r.department_id,
             'status', r.status
@@ -350,12 +398,12 @@ BEGIN
         '[]'::jsonb
       )
       FROM (
-        SELECT ot.id, ot.employee_id, ot.department_id, ot.status, ot.created_at
+        SELECT ot.id, ot.legal_entity_id, ot.employee_id, ot.department_id, ot.status, ot.created_at
         FROM ludy_hr.overtime_request ot
         WHERE ot.org_id = v_org
           AND ot.status IN ('pending_l1', 'pending_final')
         ORDER BY ot.created_at ASC, ot.id ASC
-        LIMIT 500
+        LIMIT 2000
       ) r
     ),
     'corrPending', (
@@ -363,6 +411,7 @@ BEGIN
         pg_catalog.jsonb_agg(
           pg_catalog.jsonb_build_object(
             'id', r.id,
+            'legal_entity_id', r.legal_entity_id,
             'employee_id', r.employee_id,
             'department_id', r.department_id,
             'status', r.status
@@ -372,12 +421,12 @@ BEGIN
         '[]'::jsonb
       )
       FROM (
-        SELECT acr.id, acr.employee_id, acr.department_id, acr.status, acr.created_at
+        SELECT acr.id, acr.legal_entity_id, acr.employee_id, acr.department_id, acr.status, acr.created_at
         FROM ludy_hr.attendance_correction_request acr
         WHERE acr.org_id = v_org
           AND acr.status IN ('pending', 'pending_l1', 'pending_final')
         ORDER BY acr.created_at ASC, acr.id ASC
-        LIMIT 500
+        LIMIT 2000
       ) r
     ),
     'swapPending', (
@@ -385,6 +434,7 @@ BEGIN
         pg_catalog.jsonb_agg(
           pg_catalog.jsonb_build_object(
             'id', r.id,
+            'legal_entity_id', r.legal_entity_id,
             'requester_employee_id', r.requester_employee_id,
             'target_employee_id', r.target_employee_id,
             'department_id', r.department_id,
@@ -395,12 +445,12 @@ BEGIN
         '[]'::jsonb
       )
       FROM (
-        SELECT ssr.id, ssr.requester_employee_id, ssr.target_employee_id, ssr.department_id, ssr.status, ssr.created_at
+        SELECT ssr.id, ssr.legal_entity_id, ssr.requester_employee_id, ssr.target_employee_id, ssr.department_id, ssr.status, ssr.created_at
         FROM ludy_hr.shift_swap_request ssr
         WHERE ssr.org_id = v_org
           AND ssr.status = 'pending'
         ORDER BY ssr.created_at ASC, ssr.id ASC
-        LIMIT 500
+        LIMIT 2000
       ) r
     ),
     'tripPending', (
@@ -408,6 +458,7 @@ BEGIN
         pg_catalog.jsonb_agg(
           pg_catalog.jsonb_build_object(
             'id', r.id,
+            'legal_entity_id', r.legal_entity_id,
             'employee_id', r.employee_id,
             'department_id', r.department_id,
             'status', r.status
@@ -417,12 +468,12 @@ BEGIN
         '[]'::jsonb
       )
       FROM (
-        SELECT btr.id, btr.employee_id, btr.department_id, btr.status, btr.created_at
+        SELECT btr.id, btr.legal_entity_id, btr.employee_id, btr.department_id, btr.status, btr.created_at
         FROM ludy_hr.business_trip_request btr
         WHERE btr.org_id = v_org
           AND btr.status IN ('pending_l1', 'pending_final')
         ORDER BY btr.created_at ASC, btr.id ASC
-        LIMIT 500
+        LIMIT 2000
       ) r
     ),
     'profilePending', (
@@ -430,6 +481,7 @@ BEGIN
         pg_catalog.jsonb_agg(
           pg_catalog.jsonb_build_object(
             'id', r.id,
+            'legal_entity_id', r.legal_entity_id,
             'employee_id', r.employee_id
           )
           ORDER BY r.created_at ASC, r.id ASC
@@ -437,12 +489,12 @@ BEGIN
         '[]'::jsonb
       )
       FROM (
-        SELECT epcr.id, epcr.employee_id, epcr.created_at
+        SELECT epcr.id, epcr.legal_entity_id, epcr.employee_id, epcr.created_at
         FROM ludy_hr.employee_profile_change_request epcr
         WHERE epcr.org_id = v_org
           AND epcr.status = 'pending'
         ORDER BY epcr.created_at ASC, epcr.id ASC
-        LIMIT 500
+        LIMIT 2000
       ) r
     ),
     'letterPending', (
@@ -450,6 +502,7 @@ BEGIN
         pg_catalog.jsonb_agg(
           pg_catalog.jsonb_build_object(
             'id', r.id,
+            'legal_entity_id', r.legal_entity_id,
             'employee_id', r.employee_id
           )
           ORDER BY r.created_at ASC, r.id ASC
@@ -457,18 +510,18 @@ BEGIN
         '[]'::jsonb
       )
       FROM (
-        SELECT elr.id, elr.employee_id, elr.created_at
+        SELECT elr.id, elr.legal_entity_id, elr.employee_id, elr.created_at
         FROM ludy_hr.employment_letter_request elr
         WHERE elr.org_id = v_org
           AND elr.status = 'pending'
         ORDER BY elr.created_at ASC, elr.id ASC
-        LIMIT 500
+        LIMIT 2000
       ) r
     )
   );
 END $$;
 
--- 3. Idempotent batch system-actor enqueue into ludy_hr.chat_delivery with strict PDPL & standing validation.
+-- 3. Idempotent batch system-actor enqueue into ludy_hr.chat_delivery with strict PDPL, active-member & standing validation.
 CREATE OR REPLACE FUNCTION ludy_hr.chat_delivery_enqueue_batch(p_items jsonb)
 RETURNS TABLE (
   attendance_queued integer,
@@ -543,6 +596,10 @@ BEGIN
     v_deep_link_path := v_item ->> 'deep_link_path';
     v_summary_meta := v_item -> 'summary_meta';
 
+    IF v_kind = 'attendance_reminder' AND v_recipient_user_id IS NULL THEN
+      RAISE EXCEPTION 'HR_CHAT_RECIPIENT_REQUIRED' USING ERRCODE = '22023';
+    END IF;
+
     IF v_kind IS NULL
        OR v_kind NOT IN ('attendance_reminder', 'approval_digest')
        OR v_channel_id IS NULL
@@ -563,14 +620,24 @@ BEGIN
       RAISE EXCEPTION 'HR_CHAT_DELIVERY_INVALID' USING ERRCODE = '22023';
     END IF;
 
-    IF v_recipient_user_id IS NOT NULL AND NOT EXISTS (
-      SELECT 1
-      FROM ludy_hr.member_chat_link l
-      WHERE l.org_id = v_org
-        AND l.user_id = v_recipient_user_id
-        AND l.channel_id = v_channel_id
-        AND l.consent_given_at IS NOT NULL
-        AND l.revoked_at IS NULL
+    IF v_recipient_user_id IS NOT NULL AND (
+      NOT EXISTS (
+        SELECT 1
+        FROM ludy_hr.member_chat_link l
+        WHERE l.org_id = v_org
+          AND l.user_id = v_recipient_user_id
+          AND l.channel_id = v_channel_id
+          AND l.consent_given_at IS NOT NULL
+          AND l.revoked_at IS NULL
+      )
+      OR NOT EXISTS (
+        SELECT 1
+        FROM ludy_kernel.tenant_member tm
+        JOIN ludy_kernel.user_account ua ON ua.id = tm.user_id
+        WHERE tm.org_id = v_org
+          AND tm.user_id = v_recipient_user_id
+          AND ua.disabled_at IS NULL
+      )
     ) THEN
       RAISE EXCEPTION 'HR_CHAT_DELIVERY_INVALID' USING ERRCODE = '22023';
     END IF;
@@ -628,11 +695,82 @@ BEGIN
     (v_total - (v_att_queued + v_appr_queued))::integer;
 END $$;
 
--- 4. Strict worker-only function grants
+-- 4. Delivery-time active tenant_member and non-disabled user_account verification in chat_delivery_context.
+CREATE OR REPLACE FUNCTION ludy_hr.chat_delivery_context(p_id uuid)
+RETURNS TABLE (
+  id uuid,
+  channel_id uuid,
+  channel_kind text,
+  channel_enabled boolean,
+  channel_standing boolean,
+  recipient_user_id uuid,
+  recipient_chat_id text,
+  recipient_consented boolean,
+  kind text,
+  deep_link_path text,
+  summary_meta jsonb,
+  status text,
+  attempts integer
+)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_org uuid := ludy_hr.chat_system();
+BEGIN
+  RETURN QUERY
+  SELECT
+    d.id,
+    d.channel_id,
+    c.kind,
+    c.enabled,
+    ludy_hr.chat_standing(d.org_id, d.channel_id),
+    d.recipient_user_id,
+    l.external_chat_id,
+    (l.id IS NOT NULL AND l.revoked_at IS NULL AND l.consent_given_at IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM ludy_hr.payroll_employee pe
+       WHERE pe.org_id = d.org_id
+         AND pe.user_id = d.recipient_user_id
+         AND pe.erased_at IS NULL
+         AND pe.status = 'active'
+     )
+     AND EXISTS (
+       SELECT 1
+       FROM ludy_kernel.tenant_member tm
+       JOIN ludy_kernel.user_account ua ON ua.id = tm.user_id
+       WHERE tm.org_id = d.org_id
+         AND tm.user_id = d.recipient_user_id
+         AND ua.disabled_at IS NULL
+     )),
+    d.kind,
+    d.deep_link_path,
+    d.summary_meta,
+    d.status,
+    d.attempts
+  FROM ludy_hr.chat_delivery d
+  JOIN ludy_hr.chat_channel c ON c.org_id = d.org_id AND c.id = d.channel_id
+  LEFT JOIN LATERAL (
+    SELECT mcl.id, mcl.external_chat_id, mcl.revoked_at, mcl.consent_given_at
+    FROM ludy_hr.member_chat_link mcl
+    WHERE mcl.org_id = d.org_id
+      AND mcl.channel_id = d.channel_id
+      AND mcl.user_id = d.recipient_user_id
+      AND mcl.revoked_at IS NULL
+    ORDER BY mcl.created_at DESC
+    LIMIT 1
+  ) l ON d.recipient_user_id IS NOT NULL
+  WHERE d.org_id = v_org AND d.id = p_id;
+END $$;
+
+-- 5. Strict worker-only function grants
 REVOKE ALL ON FUNCTION
   ludy_hr.chat_reminders_due_orgs(integer, uuid),
   ludy_hr.chat_reminders_snapshot(date),
-  ludy_hr.chat_delivery_enqueue_batch(jsonb)
+  ludy_hr.chat_delivery_enqueue_batch(jsonb),
+  ludy_hr.chat_delivery_context(uuid)
 FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
 DO $$
@@ -649,7 +787,8 @@ BEGIN
       'REVOKE ALL ON FUNCTION '
       'ludy_hr.chat_reminders_due_orgs(integer, uuid), '
       'ludy_hr.chat_reminders_snapshot(date), '
-      'ludy_hr.chat_delivery_enqueue_batch(jsonb) FROM %I',
+      'ludy_hr.chat_delivery_enqueue_batch(jsonb), '
+      'ludy_hr.chat_delivery_context(uuid) FROM %I',
       v_role
     );
   END LOOP;
@@ -658,5 +797,6 @@ END $$;
 GRANT EXECUTE ON FUNCTION
   ludy_hr.chat_reminders_due_orgs(integer, uuid),
   ludy_hr.chat_reminders_snapshot(date),
-  ludy_hr.chat_delivery_enqueue_batch(jsonb)
+  ludy_hr.chat_delivery_enqueue_batch(jsonb),
+  ludy_hr.chat_delivery_context(uuid)
 TO ludy_worker;

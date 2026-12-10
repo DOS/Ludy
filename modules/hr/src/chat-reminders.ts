@@ -67,7 +67,8 @@ interface ActiveEmployeeRow {
 
 interface HrRemindersSnapshot {
   tenantSlug: string | null;
-  members: ReadonlyArray<{ user_id: string; role: MemberRole }>;
+  soleOwner: boolean;
+  members: ReadonlyArray<{ user_id: string; role: MemberRole; le_scope: readonly string[] }>;
   channels: ReadonlyArray<{
     id: string;
     kind: string;
@@ -107,28 +108,32 @@ interface HrRemindersSnapshot {
     status: string;
   }>;
   approvedLeaves: ReadonlyArray<{ employee_id: string }>;
-  departments: ReadonlyArray<{ id: string; manager_user_id: string | null }>;
-  delegations: ReadonlyArray<{ delegator_user_id: string; delegate_user_id: string }>;
+  departments: ReadonlyArray<{ id: string; legal_entity_id: string; manager_user_id: string | null }>;
+  delegations: ReadonlyArray<{ legal_entity_id: string; delegator_user_id: string; delegate_user_id: string }>;
   leavePending: ReadonlyArray<{
     id: string;
+    legal_entity_id: string;
     employee_id: string;
     department_id: string | null;
     status: string;
   }>;
   otPending: ReadonlyArray<{
     id: string;
+    legal_entity_id: string;
     employee_id: string;
     department_id: string | null;
     status: string;
   }>;
   corrPending: ReadonlyArray<{
     id: string;
+    legal_entity_id: string;
     employee_id: string;
     department_id: string | null;
     status: string;
   }>;
   swapPending: ReadonlyArray<{
     id: string;
+    legal_entity_id: string;
     requester_employee_id: string;
     target_employee_id: string;
     department_id: string | null;
@@ -136,12 +141,13 @@ interface HrRemindersSnapshot {
   }>;
   tripPending: ReadonlyArray<{
     id: string;
+    legal_entity_id: string;
     employee_id: string;
     department_id: string | null;
     status: string;
   }>;
-  profilePending: ReadonlyArray<{ id: string; employee_id: string }>;
-  letterPending: ReadonlyArray<{ id: string; employee_id: string }>;
+  profilePending: ReadonlyArray<{ id: string; legal_entity_id: string; employee_id: string }>;
+  letterPending: ReadonlyArray<{ id: string; legal_entity_id: string; employee_id: string }>;
 }
 
 interface RemindersPlan {
@@ -216,14 +222,21 @@ function computeRemindersPlanFromSnapshot(
   workweek: Workweek,
 ): RemindersPlan {
   const roleByUserId = new Map<string, MemberRole>();
+  const leScopeByUserId = new Map<string, readonly string[]>();
   const adminUserIds: string[] = [];
   for (const m of snapshot.members) {
     roleByUserId.set(m.user_id, m.role);
+    leScopeByUserId.set(m.user_id, m.le_scope);
     if (m.role === 'owner' || m.role === 'admin') {
       adminUserIds.push(m.user_id);
     }
   }
-  const soleOwner = adminUserIds.length === 1 && roleByUserId.get(adminUserIds[0]!) === 'owner';
+  const soleOwner = snapshot.soleOwner;
+  const inLeScope = (userId: string, legalEntityId: string): boolean => {
+    const scope = leScopeByUserId.get(userId);
+    if (!scope || scope.length === 0) return false;
+    return scope.includes('*') || scope.includes(legalEntityId);
+  };
 
   const standingChannels = snapshot.channels.filter((c) => {
     const saverRole = roleByUserId.get(c.saved_by);
@@ -419,11 +432,20 @@ function computeRemindersPlanFromSnapshot(
     if (!dept.manager_user_id) continue;
     const users = new Set<string>();
     const mgrRole = roleByUserId.get(dept.manager_user_id);
-    if (mgrRole && mgrRole !== 'viewer') {
+    if (
+      (mgrRole === 'owner' || mgrRole === 'admin' || mgrRole === 'member') &&
+      inLeScope(dept.manager_user_id, dept.legal_entity_id)
+    ) {
       users.add(dept.manager_user_id);
     }
     for (const delId of delegatesByDelegator.get(dept.manager_user_id) ?? []) {
-      users.add(delId);
+      const delRole = roleByUserId.get(delId);
+      if (
+        (delRole === 'owner' || delRole === 'admin' || delRole === 'member') &&
+        inLeScope(delId, dept.legal_entity_id)
+      ) {
+        users.add(delId);
+      }
     }
     if (users.size > 0) {
       l1UsersByDept.set(dept.id, users);
@@ -584,6 +606,7 @@ async function evaluateRemindersPlan(
   const [
     tenantRow,
     memberRows,
+    roleAssignmentRows,
     channelRows,
     linkRows,
     employeeRows,
@@ -609,6 +632,11 @@ async function evaluateRemindersPlan(
     trx
       .selectFrom('ludy_kernel.tenant_member')
       .select(['user_id', 'role'])
+      .where('org_id', '=', orgId)
+      .execute(),
+    trx
+      .selectFrom('ludy_kernel.role_assignment')
+      .select(['user_id', 'legal_entity_id'])
       .where('org_id', '=', orgId)
       .execute(),
     trx
@@ -675,13 +703,13 @@ async function evaluateRemindersPlan(
       .execute(),
     trx
       .selectFrom('ludy_hr.department')
-      .select(['id', 'manager_user_id'])
+      .select(['id', 'legal_entity_id', 'manager_user_id'])
       .where('org_id', '=', orgId)
       .where('archived_at', 'is', null)
       .execute(),
     trx
       .selectFrom('ludy_hr.approval_delegation')
-      .select(['delegator_user_id', 'delegate_user_id'])
+      .select(['legal_entity_id', 'delegator_user_id', 'delegate_user_id'])
       .where('org_id', '=', orgId)
       .where('status', '=', 'active')
       .where('scope', '=', 'hr_operational')
@@ -690,59 +718,92 @@ async function evaluateRemindersPlan(
       .execute(),
     trx
       .selectFrom('ludy_hr.leave_request')
-      .select(['id', 'employee_id', 'department_id', 'status'])
+      .select(['id', 'legal_entity_id', 'employee_id', 'department_id', 'status'])
       .where('org_id', '=', orgId)
       .where('status', 'in', ['pending_l1', 'pending_final'])
       .limit(APPROVAL_SOURCE_LIMIT)
       .execute(),
     trx
       .selectFrom('ludy_hr.overtime_request')
-      .select(['id', 'employee_id', 'department_id', 'status'])
+      .select(['id', 'legal_entity_id', 'employee_id', 'department_id', 'status'])
       .where('org_id', '=', orgId)
       .where('status', 'in', ['pending_l1', 'pending_final'])
       .limit(APPROVAL_SOURCE_LIMIT)
       .execute(),
     trx
       .selectFrom('ludy_hr.attendance_correction_request')
-      .select(['id', 'employee_id', 'department_id', 'status'])
+      .select(['id', 'legal_entity_id', 'employee_id', 'department_id', 'status'])
       .where('org_id', '=', orgId)
       .where('status', 'in', ['pending', 'pending_l1', 'pending_final'])
       .limit(APPROVAL_SOURCE_LIMIT)
       .execute(),
     trx
       .selectFrom('ludy_hr.shift_swap_request')
-      .select(['id', 'requester_employee_id', 'target_employee_id', 'department_id', 'status'])
+      .select(['id', 'legal_entity_id', 'requester_employee_id', 'target_employee_id', 'department_id', 'status'])
       .where('org_id', '=', orgId)
       .where('status', '=', 'pending')
       .limit(APPROVAL_SOURCE_LIMIT)
       .execute(),
     trx
       .selectFrom('ludy_hr.business_trip_request')
-      .select(['id', 'employee_id', 'department_id', 'status'])
+      .select(['id', 'legal_entity_id', 'employee_id', 'department_id', 'status'])
       .where('org_id', '=', orgId)
       .where('status', 'in', ['pending_l1', 'pending_final'])
       .limit(APPROVAL_SOURCE_LIMIT)
       .execute(),
     trx
       .selectFrom('ludy_hr.employee_profile_change_request')
-      .select(['id', 'employee_id'])
+      .select(['id', 'legal_entity_id', 'employee_id'])
       .where('org_id', '=', orgId)
       .where('status', '=', 'pending')
       .limit(APPROVAL_SOURCE_LIMIT)
       .execute(),
     trx
       .selectFrom('ludy_hr.employment_letter_request')
-      .select(['id', 'employee_id'])
+      .select(['id', 'legal_entity_id', 'employee_id'])
       .where('org_id', '=', orgId)
       .where('status', '=', 'pending')
       .limit(APPROVAL_SOURCE_LIMIT)
       .execute(),
   ]);
 
+  const assignmentsByUser = new Map<string, Array<string | null>>();
+  for (const ra of roleAssignmentRows) {
+    const list = assignmentsByUser.get(ra.user_id) ?? [];
+    list.push(ra.legal_entity_id);
+    assignmentsByUser.set(ra.user_id, list);
+  }
+
+  let ownerCount = 0;
+  let adminCount = 0;
+  const membersWithScope = memberRows.map((m) => {
+    if (m.role === 'owner') ownerCount += 1;
+    else if (m.role === 'admin') adminCount += 1;
+    const raList = assignmentsByUser.get(m.user_id);
+    let leScope: string[];
+    if (
+      m.role === 'owner' ||
+      m.role === 'admin' ||
+      !raList ||
+      raList.length === 0 ||
+      raList.some((id) => id === null)
+    ) {
+      leScope = ['*'];
+    } else {
+      leScope = [...new Set(raList.filter((id): id is string => id !== null))].sort();
+    }
+    return {
+      user_id: m.user_id,
+      role: m.role,
+      le_scope: leScope,
+    };
+  });
+
   return computeRemindersPlanFromSnapshot(
     {
       tenantSlug: tenantRow?.slug ?? null,
-      members: memberRows,
+      soleOwner: ownerCount === 1 && adminCount === 0,
+      members: membersWithScope,
       channels: channelRows,
       links: linkRows,
       employees: employeeRows,

@@ -615,6 +615,7 @@ suite('HR Stage 15B deterministic attendance & approval digest reminders (#7127)
       approvalDigestQueued: 0,
       deduplicated: 0,
       failed: 0,
+      nextCursorOrgId: null,
     });
 
     const dueBefore = await workerPool.query<{ org_id: string }>(
@@ -800,8 +801,133 @@ suite('HR Stage 15B deterministic attendance & approval digest reminders (#7127)
       expect(page3.rows).toHaveLength(0);
 
       expect([firstOrg, secondOrg].sort()).toEqual([orgId, orgB].sort());
+
+      const cursorSweep = await runHrChatRemindersSweep({
+        runtime: worker,
+        workerDb,
+        now: new Date('2026-12-07T09:30:00+07:00'),
+        cursorOrgId: firstOrg,
+      });
+      expect(cursorSweep.orgs).toBe(1);
+      expect(cursorSweep.nextCursorOrgId).toBeNull();
     } finally {
       await sqlAdmin('DELETE FROM ludy_hr.chat_channel WHERE org_id = $1', [orgB]);
+    }
+  });
+
+  it('skips queued delivery at send time when user_account.disabled_at is set before runHrChatSweep (#7267)', async () => {
+    const tg = await saveHrChatChannel(
+      apiDeps(),
+      { orgId, orgSlug: 'cty-15b', actor: asUser('owner'), role: 'owner' },
+      { kind: 'telegram', label: 'HR Telegram', botToken: TG_TOKEN, chatId: '-1001234567890' },
+    );
+    await exec<HrSelfChatLinkState>('empOptIn', 'hr.self.chat_link.save', {
+      channelId: tg.id,
+      externalChatId: '111222333',
+      consentAccepted: true,
+    });
+
+    const queued = await runHrChatRemindersSweep({
+      runtime: worker,
+      workerDb,
+      now: new Date('2026-12-07T09:30:00+07:00'),
+    });
+    expect(queued.attendanceQueued).toBe(1);
+
+    await sqlAdmin(`UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1`, [users.empOptIn]);
+    try {
+      tgRequests.length = 0;
+      const swept = await runHrChatSweep({ ...jobDeps(), workerDb });
+      expect(swept.sent).toBe(0);
+      expect(swept.skipped).toBeGreaterThanOrEqual(1);
+      expect(tgRequests.filter((r) => r.url.endsWith('/sendMessage'))).toHaveLength(0);
+
+      const rows = await sqlAdmin<{ status: string; last_error_code: string | null }>(
+        `SELECT status, last_error_code FROM ludy_hr.chat_delivery WHERE org_id = $1`,
+        [orgId],
+      );
+      expect(rows.rows).toHaveLength(1);
+      expect(rows.rows[0]!).toEqual({ status: 'skipped', last_error_code: 'HR_CHAT_CONSENT_REVOKED' });
+    } finally {
+      await sqlAdmin(`UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1`, [users.empOptIn]);
+    }
+  });
+
+  it('enforces le_scope so L1 managers and delegates restricted to another legal entity do not receive approval digests (#7267)', async () => {
+    const tg = await saveHrChatChannel(
+      apiDeps(),
+      { orgId, orgSlug: 'cty-15b', actor: asUser('owner'), role: 'owner' },
+      { kind: 'telegram', label: 'HR Telegram', botToken: TG_TOKEN, chatId: '-1001234567890' },
+    );
+    await saveHrChatChannel(
+      apiDeps(),
+      { orgId, orgSlug: 'cty-15b', actor: asUser('owner'), role: 'owner' },
+      { kind: 'slack', label: 'HR Slack', webhookUrl: SLACK_URL },
+    );
+    await exec<HrSelfChatLinkState>('l1', 'hr.self.chat_link.save', {
+      channelId: tg.id,
+      externalChatId: '777888999',
+      consentAccepted: true,
+    });
+    await exec<HrSelfChatLinkState>('delegate', 'hr.self.chat_link.save', {
+      channelId: tg.id,
+      externalChatId: '222333444',
+      consentAccepted: true,
+    });
+
+    const leBRow = await sqlAdmin<{ id: string }>(
+      `INSERT INTO ludy_kernel.legal_entity (org_id, name, created_by)
+       VALUES ($1, 'Chi nhanh B', $2)
+       RETURNING id`,
+      [orgId, users.owner],
+    );
+    const leB = leBRow.rows[0]!.id;
+
+    // Restrict l1 and delegate to leB only, while deptId & leave_request belong to legalEntityId.
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+       VALUES ($1, $2, 'external_accountant', $3, $4),
+              ($1, $5, 'external_accountant', $3, $4)`,
+      [orgId, users.l1, leB, users.owner, users.delegate],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_hr.approval_delegation
+         (org_id, legal_entity_id, delegator_user_id, delegate_user_id, starts_on, ends_on, scope, status)
+       VALUES ($1, $2, $3, $4, '2026-12-06', '2026-12-10', 'hr_operational', 'active')`,
+      [orgId, legalEntityId, users.l1, users.delegate],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_hr.leave_request
+         (org_id, legal_entity_id, employee_id, department_id, month, start_on, end_on, kind, days, status)
+       VALUES ($1, $2, $3, $4, '2026-12', '2026-12-15', '2026-12-15', 'annual_leave', 1, 'pending_l1')`,
+      [orgId, legalEntityId, employees.empOptIn, deptId],
+    );
+    // Keep l1 and delegate checked-in on 2026-12-07 so only approval_digest is measured.
+    await sqlAdmin(
+      `INSERT INTO ludy_hr.attendance_log
+         (org_id, legal_entity_id, employee_id, work_date, checked_in_at, status)
+       VALUES ($1, $2, $3, '2026-12-07', '2026-12-07T08:15:00+07:00', 'missing_checkout'),
+              ($1, $2, $4, '2026-12-07', '2026-12-07T08:15:00+07:00', 'missing_checkout')`,
+      [orgId, legalEntityId, employees.l1, employees.delegate],
+    );
+
+    try {
+      const sweepRes = await runHrChatRemindersSweep({
+        runtime: worker,
+        workerDb,
+        now: new Date('2026-12-07T09:30:00+07:00'),
+      });
+      // Only owner receives the approval_digest via org Slack; out-of-scope l1 and delegate receive nothing.
+      expect(sweepRes.approvalDigestQueued).toBe(1);
+      const deliveries = await sqlAdmin<{ recipient_user_id: string | null }>(
+        `SELECT recipient_user_id FROM ludy_hr.chat_delivery WHERE org_id = $1 AND kind = 'approval_digest'`,
+        [orgId],
+      );
+      expect(deliveries.rows).toHaveLength(1);
+      expect(deliveries.rows[0]!.recipient_user_id).toBeNull();
+    } finally {
+      await sqlAdmin('DELETE FROM ludy_kernel.role_assignment WHERE org_id = $1', [orgId]);
+      await sqlAdmin('DELETE FROM ludy_kernel.legal_entity WHERE org_id = $1 AND id = $2', [orgId, leB]);
     }
   });
 });
