@@ -827,9 +827,11 @@ export function HrShiftsPanel({
                           type="button"
                           onClick={() => openCellEditor(emp.id, emp.displayName, d)}
                           className="flex min-h-11 w-full flex-col items-start justify-center rounded-md border border-border bg-muted/20 px-2 py-1 text-left transition-colors hover:border-primary"
-                          aria-label={t('cellAria', { name: emp.displayName, date: d })}
                           data-testid={`hr-shift-cell-${emp.id}-${d}`}
                         >
+                          <span className="sr-only">
+                            {t('cellAria', { name: emp.displayName, date: d })}{' '}
+                          </span>
                           {assign ? (
                             <>
                               <span className="font-medium text-foreground">{assign.shiftCode}</span>

@@ -254,11 +254,12 @@ suite('HR Stage 18 S18-3 Ly shift schedule check AI (#7866)', () => {
       publishStatus: 'published',
     });
 
-    // Seed YTD approved overtime_request rows for emp1 totaling 170h (85% of 200h annual cap)
+    // Seed YTD approved overtime_request rows (each <= 24h per check constraint) for emp1 totaling 170h (85% of 200h annual cap)
     await adminPool.query(
       `INSERT INTO ludy_hr.overtime_request
          (org_id, legal_entity_id, employee_id, month, work_date, hours, day_type, is_night, status)
-       VALUES ($1, $2, $3, '2026-11', '2026-11-15', '170', 'weekday', false, 'approved')`,
+       SELECT $1, $2, $3, '2026-11', make_date(2026, 11, g.d), 21.25, 'weekday', false, 'approved'
+       FROM generate_series(1, 8) AS g(d)`,
       [o.orgId, defaultEntityId, emp1.employeeId],
     );
 

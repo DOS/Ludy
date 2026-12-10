@@ -143,6 +143,7 @@ export interface RunShiftScheduleCheckOptions {
 }
 
 const LANGUAGE = { vi: 'Vietnamese', en: 'English' } as const;
+const FENCE_SCHEDULE_RE = /\[\/?\s{0,4}UNTRUSTED_SHIFT_SCHEDULE_DATA\s{0,4}\]/iu;
 const FENCE_SCHEDULE_GLOBAL_RE = /\[\/?\s{0,4}UNTRUSTED_SHIFT_SCHEDULE_DATA\s{0,4}\]/giu;
 const VALID_E_ALIAS_RE = /(?<![\p{L}\p{N}])E\d{1,4}(?![\p{L}\p{N}])/gu;
 const OTHER_ALIAS_RE = /(?<![\p{L}\p{N}])(?:C\d{1,6}|P\d{1,6}|D\d{1,6})(?![\p{L}\p{N}])/giu;
@@ -466,7 +467,7 @@ function assertNoPromptPii(
     PROMPT_PII_OR_MONEY_DIGITS_RE.test(rawJoined) ||
     hasObfuscatedContactOrLink(rawJoined) ||
     hasRecruitingAddress(rawJoined) ||
-    FENCE_SCHEDULE_GLOBAL_RE.test(rawJoined)
+    FENCE_SCHEDULE_RE.test(rawJoined)
   ) {
     throw new PayrollPromptLeakError();
   }
@@ -635,6 +636,8 @@ export async function runShiftScheduleCheck(
     String(SHIFT_SCHEDULE_CHECK_PROMPT_LIMIT),
     '12',
     '80',
+    '80%',
+    '100%',
     '106',
     '200',
     '300',
@@ -649,7 +652,9 @@ export async function runShiftScheduleCheck(
       String(Math.round(e.annualOtHoursUsed)),
       String(e.annualOtLimitHours),
       String(e.otCapPercent),
+      `${e.otCapPercent}%`,
       String(Math.round(e.otCapPercent)),
+      `${Math.round(e.otCapPercent)}%`,
       ...e.shiftCodes,
       ...e.dates.flatMap((d) => formatDateVariants(d)),
     ]),

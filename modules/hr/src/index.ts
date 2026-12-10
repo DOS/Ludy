@@ -184,5 +184,5 @@ export {
 } from './contractor-declarations.ts';
 export type { HrContractorAiSource } from './contractor-ai.ts';
 export type { HrPreboardingAiSource } from './preboarding-ai.ts';
-export type { HrShiftScheduleAiSource } from './shifts-ai.ts';
+export { shiftScheduleAiSource, type HrShiftScheduleAiSource } from './shifts-ai.ts';
 export { hrManifest } from './manifest.ts';
