@@ -33,6 +33,7 @@ import { ContractVaultBar } from '../components/sign/contract-vault-bar.tsx';
 import { FollowupEnvelopeDialog } from '../components/sign/followup-envelope-dialog.tsx';
 import { MoveToFolderDialog } from '../components/sign/move-to-folder-dialog.tsx';
 import { SignFoldersBar } from '../components/sign/sign-folders-bar.tsx';
+import { SignReceivablesPanel } from '../components/sign/sign-receivables-panel.tsx';
 import { FolderIcon, MoreHorizontalIcon, StarIcon } from '../components/sign/sign-icons.tsx';
 import { VoidEnvelopeDialog } from '../components/sign/void-envelope-dialog.tsx';
 import {
@@ -656,6 +657,7 @@ export type EnvelopeFilterTab =
   | 'completed'
   | 'renewals'
   | 'counterparties'
+  | 'receivables'
   | 'closed';
 
 const ENVELOPE_BADGE_VARIANT = {
@@ -676,6 +678,7 @@ const TAB_STATUS_FILTERS: Record<EnvelopeFilterTab, readonly SignEnvelopeStatus[
   completed: ['completed'],
   renewals: ['completed'],
   counterparties: null,
+  receivables: null,
   closed: ['declined', 'voided', 'expired'],
 };
 
@@ -723,6 +726,7 @@ const VALID_TABS: ReadonlySet<string> = new Set([
   'completed',
   'renewals',
   'counterparties',
+  'receivables',
   'closed',
 ]);
 
@@ -864,6 +868,7 @@ export function filterEnvelopesByTab(items: readonly SignEnvelopeSummary[], tab:
     case 'renewals':
       return items.filter((item) => item.status === 'completed');
     case 'counterparties':
+    case 'receivables':
       return [...items];
     case 'closed':
       return items.filter((item) => item.status === 'voided' || item.status === 'declined' || item.status === 'expired');
@@ -2332,6 +2337,7 @@ export function SignEnvelopesPage() {
     });
   const isRenewalsTab = tab === 'renewals';
   const isCounterpartiesTab = tab === 'counterparties';
+  const isReceivablesTab = tab === 'receivables';
 
   useEffect(() => {
     syncWorkspaceFiltersToUrl({ tab, folderId: activeFolderId, starredOnly, stuckOnly });
@@ -3438,6 +3444,9 @@ export function SignEnvelopesPage() {
                 <TabsTrigger value="counterparties" data-testid="sign-tab-counterparties">
                   {t('tabs.counterparties')}
                 </TabsTrigger>
+                <TabsTrigger value="receivables" data-testid="sign-tab-receivables">
+                  {t('tabs.receivables')}
+                </TabsTrigger>
                 <TabsTrigger value="closed">{t('tabs.closed')}</TabsTrigger>
               </TabsList>
             </Tabs>
@@ -3509,6 +3518,8 @@ export function SignEnvelopesPage() {
               setDiffOpen(true);
             }}
           />
+        ) : isReceivablesTab ? (
+          <SignReceivablesPanel slug={slug} canWriteSign={canWriteSign} />
         ) : (
         <>
           {envelopesQuery.isLoading ? <TableSkeleton columns={5} rows={4} /> : null}

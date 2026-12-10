@@ -5678,3 +5678,76 @@ export const zSignCounterpartyLineageResult = z.strictObject({
   truncated: z.boolean(),
 });
 export type SignCounterpartyLineageResult = z.infer<typeof zSignCounterpartyLineageResult>;
+
+// eSign Wave 6 Package S / Slice 36 (#7881): Portfolio VietQR receivables dashboard & batch reminders.
+export const SIGN_INSTALLMENT_PORTFOLIO_BUCKETS = [
+  'all',
+  'overdue',
+  'due_soon',
+  'pending',
+  'paid',
+  'waived',
+] as const;
+export type SignInstallmentPortfolioBucketFilter = (typeof SIGN_INSTALLMENT_PORTFOLIO_BUCKETS)[number];
+export const zSignInstallmentPortfolioBucketFilter = z.enum(SIGN_INSTALLMENT_PORTFOLIO_BUCKETS);
+
+export const SIGN_INSTALLMENT_ROW_BUCKETS = ['overdue', 'due_soon', 'pending', 'paid', 'waived'] as const;
+export type SignInstallmentRowBucket = (typeof SIGN_INSTALLMENT_ROW_BUCKETS)[number];
+export const zSignInstallmentRowBucket = z.enum(SIGN_INSTALLMENT_ROW_BUCKETS);
+
+export const SIGN_INSTALLMENT_PORTFOLIO_DEFAULT_LIMIT = 50;
+export const SIGN_INSTALLMENT_PORTFOLIO_MAX_LIMIT = 100;
+
+export const zSignInstallmentPortfolioListInput = z.strictObject({
+  bucket: zSignInstallmentPortfolioBucketFilter.optional(),
+  search: z.string().trim().max(200).optional(),
+  limit: z.number().int().min(1).max(SIGN_INSTALLMENT_PORTFOLIO_MAX_LIMIT).optional(),
+});
+export type SignInstallmentPortfolioListInput = z.infer<typeof zSignInstallmentPortfolioListInput>;
+
+export const zSignInstallmentPortfolioItem = z.strictObject({
+  id: zId,
+  envelopeId: zId,
+  envelopeTitle: z.string(),
+  envelopeStatus: zSignEnvelopeStatus,
+  seq: z.number().int().min(1).max(SIGN_INSTALLMENT_MAX_ITEMS),
+  label: z.string(),
+  amount: z.string(),
+  currency: z.literal('VND'),
+  percent: z.string().nullable(),
+  dueDate: z.string().nullable(),
+  dueTrigger: z.string().nullable(),
+  paymentCode: z.string(),
+  status: zSignInstallmentStatus,
+  bucket: zSignInstallmentRowBucket,
+  paidAt: z.string().nullable(),
+  paidNote: z.string().nullable(),
+  autoRemindEnabled: z.boolean(),
+  lastRemindedAt: z.string().nullable(),
+  reminderCount: z.number().int().min(0),
+  signerName: z.string().nullable(),
+  signerEmail: z.string().nullable(),
+});
+export type SignInstallmentPortfolioItem = z.infer<typeof zSignInstallmentPortfolioItem>;
+
+export const zSignInstallmentPortfolioSummary = z.strictObject({
+  overdueTotal: z.string(),
+  overdueCount: z.number().int().min(0),
+  dueSoonTotal: z.string(),
+  dueSoonCount: z.number().int().min(0),
+  pendingTotal: z.string(),
+  pendingCount: z.number().int().min(0),
+  paidTotal: z.string(),
+  paidCount: z.number().int().min(0),
+  waivedTotal: z.string(),
+  waivedCount: z.number().int().min(0),
+});
+export type SignInstallmentPortfolioSummary = z.infer<typeof zSignInstallmentPortfolioSummary>;
+
+export const zSignInstallmentPortfolioListResult = z.strictObject({
+  items: z.array(zSignInstallmentPortfolioItem),
+  totalMatched: z.number().int().min(0),
+  summary: zSignInstallmentPortfolioSummary,
+  todayYmd: z.string(),
+});
+export type SignInstallmentPortfolioListResult = z.infer<typeof zSignInstallmentPortfolioListResult>;
