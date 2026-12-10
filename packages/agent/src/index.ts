@@ -102,6 +102,7 @@ export * from './hr-pit-finalization.ts';
 export * from './hr-contractor-check.ts';
 export * from './hr-preboarding-readiness.ts';
 export * from './meter.ts';
+export * from './pii-shield.ts';
 export * from './proofread.ts';
 export * from './scheduling.ts';
 export * from './social.ts';

@@ -1,0 +1,634 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Tenant-scoped, read-only Ly Finance tool registry (Wave 67a, #7913).
+// Exposes a closed catalog of 8 read-only Finance queries executed strictly through
+// Runtime.query() as the caller's UserActor + orgId (never Runtime.execute(), zero write tools).
+// Every tool output is bounded and passed through PiiShield before leaving this boundary.
+import { z } from 'zod';
+import { createPiiShield, type PiiShield } from '@ludy/agent';
+import {
+  zCloseMonth,
+  zExpenseVarianceMonth,
+  zId,
+  zLocalDate,
+  zOverviewRange,
+  zVatPeriod,
+} from '@ludy/kernel-contract';
+import { DomainError, type UserActor } from '@ludy/kernel-runtime';
+
+export const LY_FINANCE_TOOL_NAMES = [
+  'ly_finance_overview',
+  'ly_receivables_aging',
+  'ly_payables_open',
+  'ly_cash_forecast',
+  'ly_vat_position',
+  'ly_month_close',
+  'ly_expense_variance',
+  'ly_unusual_entries',
+] as const;
+
+export type LyFinanceToolName = (typeof LY_FINANCE_TOOL_NAMES)[number];
+export const zLyFinanceToolName = z.enum(LY_FINANCE_TOOL_NAMES);
+
+export const LY_AGING_LIMIT_MAX = 25;
+export const LY_CASH_FORECAST_ITEMS_MAX = 10;
+export const LY_EXPENSE_VARIANCE_LIMIT_MAX = 8;
+export const LY_UNUSUAL_ENTRIES_LIMIT_MAX = 12;
+
+export const zLyFinanceOverviewInput = z.strictObject({
+  range: zOverviewRange.default('last_30_days'),
+  asOf: zLocalDate.optional(),
+  legalEntityId: zId.optional(),
+});
+
+export const zLyReceivablesAgingInput = z.strictObject({
+  asOf: zLocalDate.optional(),
+  legalEntityId: zId.optional(),
+  limit: z.number().int().min(1).max(LY_AGING_LIMIT_MAX).default(LY_AGING_LIMIT_MAX),
+});
+
+export const zLyPayablesOpenInput = z.strictObject({
+  asOf: zLocalDate.optional(),
+  legalEntityId: zId.optional(),
+  limit: z.number().int().min(1).max(LY_AGING_LIMIT_MAX).default(LY_AGING_LIMIT_MAX),
+});
+
+export const zLyCashForecastInput = z.strictObject({
+  asOf: zLocalDate.optional(),
+  legalEntityId: zId.optional(),
+  includeTaxEstimates: z.boolean().optional(),
+});
+
+export const zLyVatPositionInput = z.strictObject({
+  period: zVatPeriod,
+  legalEntityId: zId.optional(),
+});
+
+export const zLyMonthCloseInput = z.strictObject({
+  month: zCloseMonth,
+  legalEntityId: zId.optional(),
+});
+
+export const zLyExpenseVarianceInput = z.strictObject({
+  month: zExpenseVarianceMonth,
+  legalEntityId: zId.optional(),
+  limit: z.number().int().min(1).max(LY_EXPENSE_VARIANCE_LIMIT_MAX).default(LY_EXPENSE_VARIANCE_LIMIT_MAX),
+});
+
+export const zLyUnusualEntriesInput = z.strictObject({
+  month: zExpenseVarianceMonth,
+  legalEntityId: zId.optional(),
+  limit: z.number().int().min(1).max(LY_UNUSUAL_ENTRIES_LIMIT_MAX).default(LY_UNUSUAL_ENTRIES_LIMIT_MAX),
+});
+
+export interface LyFinanceToolLabel {
+  readonly vi: string;
+  readonly en: string;
+}
+
+export interface LyFinanceToolDefinition<TInput extends z.ZodType = z.ZodType> {
+  readonly name: LyFinanceToolName;
+  readonly description: string;
+  readonly queries: readonly string[];
+  readonly traceLabel: LyFinanceToolLabel;
+  readonly inputSchema: TInput;
+}
+
+export const LY_FINANCE_TOOLS: Readonly<Record<LyFinanceToolName, LyFinanceToolDefinition>> = Object.freeze({
+  ly_finance_overview: Object.freeze({
+    name: 'ly_finance_overview',
+    description: 'Read period finance overview summary (cash, receivables, payables, profit, expense mix).',
+    queries: ['finance.overview'],
+    traceLabel: { vi: 'Đọc tổng quan tài chính', en: 'Read finance overview' },
+    inputSchema: zLyFinanceOverviewInput,
+  }),
+  ly_receivables_aging: Object.freeze({
+    name: 'ly_receivables_aging',
+    description: 'Read 131 receivables aging buckets and overdue customer reminders (bounded to top 25).',
+    queries: ['finance.aging', 'finance.payment_reminders.list'],
+    traceLabel: { vi: 'Đọc công nợ 131', en: 'Read receivables (131)' },
+    inputSchema: zLyReceivablesAgingInput,
+  }),
+  ly_payables_open: Object.freeze({
+    name: 'ly_payables_open',
+    description: 'Read 331 payables aging buckets and askable open supplier invoices (bounded to top 25).',
+    queries: ['finance.aging', 'finance.supplier_payment.payable'],
+    traceLabel: { vi: 'Đọc công nợ 331', en: 'Read payables (331)' },
+    inputSchema: zLyPayablesOpenInput,
+  }),
+  ly_cash_forecast: Object.freeze({
+    name: 'ly_cash_forecast',
+    description: 'Read 30/60/90-day cash forecast checkpoints, low point, top 10 items, and tax markers.',
+    queries: ['finance.cash_forecast'],
+    traceLabel: { vi: 'Dự báo dòng tiền 30/60/90 ngày', en: '30/60/90-day cash forecast' },
+    inputSchema: zLyCashForecastInput,
+  }),
+  ly_vat_position: Object.freeze({
+    name: 'ly_vat_position',
+    description: 'Read period VAT totals, indicators, flagged invoice counts, and ledger tie-out.',
+    queries: ['finance.vat.period', 'finance.vat.ledger_tie'],
+    traceLabel: { vi: 'Kiểm tra đối chiếu VAT', en: 'Check VAT reconciliation' },
+    inputSchema: zLyVatPositionInput,
+  }),
+  ly_month_close: Object.freeze({
+    name: 'ly_month_close',
+    description: 'Read month-close checklist open counts and lock status for a YYYY-MM month.',
+    queries: ['finance.month_close'],
+    traceLabel: { vi: 'Kiểm tra khóa sổ tháng', en: 'Check month-close checklist' },
+    inputSchema: zLyMonthCloseInput,
+  }),
+  ly_expense_variance: Object.freeze({
+    name: 'ly_expense_variance',
+    description: 'Read top flagged expense variance lines and decimal deltas for an ended YYYY-MM month.',
+    queries: ['finance.expense_variance'],
+    traceLabel: { vi: 'Kiểm tra biến động chi phí', en: 'Check expense variance' },
+    inputSchema: zLyExpenseVarianceInput,
+  }),
+  ly_unusual_entries: Object.freeze({
+    name: 'ly_unusual_entries',
+    description: 'Read unreviewed unusual posted journal entries for an ended YYYY-MM month.',
+    queries: ['finance.unusual_entries.list'],
+    traceLabel: { vi: 'Rà soát bút toán bất thường', en: 'Review unusual entries' },
+    inputSchema: zLyUnusualEntriesInput,
+  }),
+});
+
+/** Minimal read-only runner interface matching Runtime.query() without exposing Runtime.execute(). */
+export interface LyFinanceQueryRunner {
+  query<O = unknown>(name: string, rawInput: unknown, options: { actor: UserActor; orgId: string }): Promise<O>;
+}
+
+export interface LyFinanceToolActorContext {
+  readonly actor: UserActor;
+  readonly orgId: string;
+  readonly legalEntityId?: string | undefined;
+  readonly shield?: PiiShield | undefined;
+  readonly step?: number | undefined;
+}
+
+export type LyFinanceToolTraceStatus = 'done' | 'denied' | 'truncated' | 'error';
+
+export interface LyFinanceToolTraceChip {
+  readonly tool: LyFinanceToolName;
+  readonly label: LyFinanceToolLabel;
+  readonly status: LyFinanceToolTraceStatus;
+  readonly periodLabel?: string | undefined;
+  readonly rowCount: number;
+  readonly durationMs: number;
+  readonly step?: number | undefined;
+}
+
+export interface LyFinanceToolExecutionResult {
+  readonly traceChip: LyFinanceToolTraceChip;
+  readonly maskedPayload: unknown;
+  readonly rawFactsCount: number;
+}
+
+export function isLyFinanceToolName(value: string): value is LyFinanceToolName {
+  return Object.hasOwn(LY_FINANCE_TOOLS, value);
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function asArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function isForbiddenError(err: unknown): err is DomainError {
+  return err instanceof DomainError && err.status === 403;
+}
+
+function optionalField<K extends string, V>(key: K, value: V | undefined): Partial<Record<K, V>> {
+  return value === undefined ? {} : ({ [key]: value } as Partial<Record<K, V>>);
+}
+
+interface RawToolOutput {
+  readonly payload: unknown;
+  readonly rawFactsCount: number;
+  readonly truncated: boolean;
+  readonly periodLabel?: string | undefined;
+}
+
+async function runOverview(
+  runner: LyFinanceQueryRunner,
+  input: z.infer<typeof zLyFinanceOverviewInput>,
+  opts: { actor: UserActor; orgId: string },
+  defaultEntityId: string | undefined,
+): Promise<RawToolOutput> {
+  const legalEntityId = input.legalEntityId ?? defaultEntityId;
+  const result = await runner.query<unknown>(
+    'finance.overview',
+    {
+      range: input.range,
+      ...optionalField('asOf', input.asOf),
+      ...optionalField('legalEntityId', legalEntityId),
+    },
+    opts,
+  );
+  const rec = asRecord(result);
+  const monthlyCount = asArray(rec['monthly']).length;
+  const expensesCount = asArray(rec['expenses']).length;
+  const rawFactsCount = Math.max(1, monthlyCount + expensesCount);
+  return { payload: result, rawFactsCount, truncated: false, periodLabel: input.range };
+}
+
+async function runReceivablesAging(
+  runner: LyFinanceQueryRunner,
+  input: z.infer<typeof zLyReceivablesAgingInput>,
+  opts: { actor: UserActor; orgId: string },
+  defaultEntityId: string | undefined,
+): Promise<RawToolOutput> {
+  const legalEntityId = input.legalEntityId ?? defaultEntityId;
+  const [agingRaw, remindersRaw] = await Promise.all([
+    runner.query<unknown>(
+      'finance.aging',
+      {
+        side: 'receivable',
+        ...optionalField('asOf', input.asOf),
+        ...optionalField('legalEntityId', legalEntityId),
+      },
+      opts,
+    ),
+    runner.query<unknown>('finance.payment_reminders.list', { ...optionalField('legalEntityId', legalEntityId) }, opts),
+  ]);
+
+  const aging = asRecord(agingRaw);
+  const overdue = asRecord(aging['overdue']);
+  const allParties = asArray(overdue['parties']);
+  const slicedParties = allParties.slice(0, input.limit);
+
+  const reminders = asRecord(remindersRaw);
+  const allCustomers = asArray(reminders['customers']);
+  const slicedCustomers = allCustomers.slice(0, input.limit);
+  const allPaused = asArray(reminders['paused']);
+  const slicedPaused = allPaused.slice(0, input.limit);
+
+  const truncated =
+    aging['truncated'] === true ||
+    reminders['more'] === true ||
+    allParties.length > input.limit ||
+    allCustomers.length > input.limit;
+
+  const payload = {
+    ...aging,
+    overdue: {
+      ...overdue,
+      parties: slicedParties,
+    },
+    reminders: {
+      currency: reminders['currency'] ?? null,
+      termsDays: reminders['termsDays'] ?? null,
+      customers: slicedCustomers,
+      paused: slicedPaused,
+      more: reminders['more'] === true || allCustomers.length > input.limit,
+    },
+  };
+
+  return {
+    payload,
+    rawFactsCount: Math.max(slicedParties.length, slicedCustomers.length),
+    truncated,
+    periodLabel: input.asOf ?? (typeof aging['asOf'] === 'string' ? aging['asOf'] : 'today'),
+  };
+}
+
+async function runPayablesOpen(
+  runner: LyFinanceQueryRunner,
+  input: z.infer<typeof zLyPayablesOpenInput>,
+  opts: { actor: UserActor; orgId: string },
+  defaultEntityId: string | undefined,
+): Promise<RawToolOutput> {
+  const legalEntityId = input.legalEntityId ?? defaultEntityId;
+  const agingRaw = await runner.query<unknown>(
+    'finance.aging',
+    {
+      side: 'payable',
+      ...optionalField('asOf', input.asOf),
+      ...optionalField('legalEntityId', legalEntityId),
+    },
+    opts,
+  );
+
+  let askableItems: unknown[] = [];
+  let askableMore = false;
+  let askableRestricted = false;
+  try {
+    const payableRaw = await runner.query<unknown>('finance.supplier_payment.payable', {}, opts);
+    const payable = asRecord(payableRaw);
+    const allItems = asArray(payable['items']);
+    askableItems = allItems.slice(0, input.limit);
+    askableMore = payable['more'] === true || allItems.length > input.limit;
+  } catch (err: unknown) {
+    if (isForbiddenError(err)) {
+      askableRestricted = true;
+    } else {
+      throw err;
+    }
+  }
+
+  const aging = asRecord(agingRaw);
+  const overdue = asRecord(aging['overdue']);
+  const allParties = asArray(overdue['parties']);
+  const slicedParties = allParties.slice(0, input.limit);
+
+  const truncated = aging['truncated'] === true || askableMore || allParties.length > input.limit;
+
+  const payload = {
+    ...aging,
+    overdue: {
+      ...overdue,
+      parties: slicedParties,
+    },
+    openInvoices: askableItems,
+    openInvoicesMore: askableMore,
+    openInvoicesRestricted: askableRestricted,
+  };
+
+  return {
+    payload,
+    rawFactsCount: slicedParties.length + askableItems.length,
+    truncated,
+    periodLabel: input.asOf ?? (typeof aging['asOf'] === 'string' ? aging['asOf'] : 'today'),
+  };
+}
+
+async function runCashForecast(
+  runner: LyFinanceQueryRunner,
+  input: z.infer<typeof zLyCashForecastInput>,
+  opts: { actor: UserActor; orgId: string },
+  defaultEntityId: string | undefined,
+): Promise<RawToolOutput> {
+  const legalEntityId = input.legalEntityId ?? defaultEntityId;
+  const raw = await runner.query<unknown>(
+    'finance.cash_forecast',
+    {
+      ...optionalField('asOf', input.asOf),
+      ...optionalField('legalEntityId', legalEntityId),
+      ...optionalField('includeTaxEstimates', input.includeTaxEstimates),
+    },
+    opts,
+  );
+
+  const rec = asRecord(raw);
+  const allItems = asArray(rec['items']);
+  // Strip any free-text owner label from forecast items before reaching the shield/LLM.
+  const projectedItems = allItems.slice(0, LY_CASH_FORECAST_ITEMS_MAX).map((item) => {
+    const itemRec = asRecord(item);
+    const rest: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(itemRec)) {
+      if (k !== 'label' && k !== 'memo' && k !== 'note') {
+        rest[k] = v;
+      }
+    }
+    return rest;
+  });
+
+  const checkpoints = asArray(rec['checkpoints']);
+  const truncated = rec['truncated'] === true || allItems.length > LY_CASH_FORECAST_ITEMS_MAX;
+
+  return {
+    payload: {
+      ...rec,
+      items: projectedItems,
+    },
+    rawFactsCount: projectedItems.length + checkpoints.length,
+    truncated,
+    periodLabel: '30/60/90d',
+  };
+}
+
+async function runVatPosition(
+  runner: LyFinanceQueryRunner,
+  input: z.infer<typeof zLyVatPositionInput>,
+  opts: { actor: UserActor; orgId: string },
+  defaultEntityId: string | undefined,
+): Promise<RawToolOutput> {
+  const legalEntityId = input.legalEntityId ?? defaultEntityId;
+  const queryInput = {
+    period: input.period,
+    ...optionalField('legalEntityId', legalEntityId),
+  };
+  const [periodRaw, tieRaw] = await Promise.all([
+    runner.query<unknown>('finance.vat.period', queryInput, opts),
+    runner.query<unknown>('finance.vat.ledger_tie', queryInput, opts),
+  ]);
+
+  const periodRec = asRecord(periodRaw);
+  const inputSide = asRecord(periodRec['input']);
+  const outputSide = asRecord(periodRec['output']);
+  const inputInvoices = asArray(inputSide['invoices']);
+  const outputInvoices = asArray(outputSide['invoices']);
+  const lateSales = asArray(periodRec['lateSales']);
+
+  const countFlagged = (invoices: unknown[]): number =>
+    invoices.filter((inv) => asArray(asRecord(inv)['warnings']).length > 0).length;
+
+  const payload = {
+    period: periodRec['period'] ?? input.period,
+    legalEntityId: periodRec['legalEntityId'] ?? legalEntityId ?? null,
+    inputTotals: inputSide['totals'] ?? null,
+    outputTotals: outputSide['totals'] ?? null,
+    inputInvoiceCount: inputInvoices.length,
+    outputInvoiceCount: outputInvoices.length,
+    inputFlaggedCount: countFlagged(inputInvoices),
+    outputFlaggedCount: countFlagged(outputInvoices),
+    lateSalesCount: lateSales.length,
+    indicators: periodRec['indicators'] ?? null,
+    carryForward: periodRec['carryForward'] ?? null,
+    filed: periodRec['filed'] ?? null,
+    filable: periodRec['filable'] ?? null,
+    ledgerTie: tieRaw,
+  };
+
+  return {
+    payload,
+    rawFactsCount: Math.max(1, inputInvoices.length + outputInvoices.length),
+    truncated: false,
+    periodLabel: input.period,
+  };
+}
+
+async function runMonthClose(
+  runner: LyFinanceQueryRunner,
+  input: z.infer<typeof zLyMonthCloseInput>,
+  opts: { actor: UserActor; orgId: string },
+  defaultEntityId: string | undefined,
+): Promise<RawToolOutput> {
+  const legalEntityId = input.legalEntityId ?? defaultEntityId;
+  const raw = await runner.query<unknown>(
+    'finance.month_close',
+    {
+      month: input.month,
+      ...optionalField('legalEntityId', legalEntityId),
+    },
+    opts,
+  );
+  const rec = asRecord(raw);
+  const items = asArray(rec['items']);
+  return {
+    payload: raw,
+    rawFactsCount: items.length,
+    truncated: false,
+    periodLabel: input.month,
+  };
+}
+
+async function runExpenseVariance(
+  runner: LyFinanceQueryRunner,
+  input: z.infer<typeof zLyExpenseVarianceInput>,
+  opts: { actor: UserActor; orgId: string },
+  defaultEntityId: string | undefined,
+): Promise<RawToolOutput> {
+  const legalEntityId = input.legalEntityId ?? defaultEntityId;
+  const raw = await runner.query<unknown>(
+    'finance.expense_variance',
+    {
+      month: input.month,
+      ...optionalField('legalEntityId', legalEntityId),
+    },
+    opts,
+  );
+  const rec = asRecord(raw);
+  const allLines = asArray(rec['lines']);
+  const slicedLines = allLines.slice(0, input.limit);
+  const truncated = rec['moreFlagged'] === true || allLines.length > input.limit;
+
+  return {
+    payload: {
+      ...rec,
+      lines: slicedLines,
+    },
+    rawFactsCount: slicedLines.length,
+    truncated,
+    periodLabel: input.month,
+  };
+}
+
+async function runUnusualEntries(
+  runner: LyFinanceQueryRunner,
+  input: z.infer<typeof zLyUnusualEntriesInput>,
+  opts: { actor: UserActor; orgId: string },
+  defaultEntityId: string | undefined,
+): Promise<RawToolOutput> {
+  const legalEntityId = input.legalEntityId ?? defaultEntityId;
+  const raw = await runner.query<unknown>(
+    'finance.unusual_entries.list',
+    {
+      month: input.month,
+      ...optionalField('legalEntityId', legalEntityId),
+    },
+    opts,
+  );
+  const rec = asRecord(raw);
+  const allHits = asArray(rec['hits']);
+  const slicedHits = allHits.slice(0, input.limit);
+  const openTotal = typeof rec['openTotal'] === 'number' ? rec['openTotal'] : allHits.length;
+  const truncated = allHits.length > input.limit || openTotal > slicedHits.length;
+
+  return {
+    payload: {
+      ...rec,
+      hits: slicedHits,
+    },
+    rawFactsCount: slicedHits.length,
+    truncated,
+    periodLabel: input.month,
+  };
+}
+
+/**
+ * Pure dispatcher for the closed read-only Ly Finance tool catalog.
+ * Validates tool name and Zod inputs, enforces a tenant-scoped UserActor,
+ * dispatches only read-only Runtime.query() calls, and masks all PII via PiiShield.
+ */
+export async function executeLyFinanceTool(
+  runner: LyFinanceQueryRunner,
+  toolName: string,
+  rawInput: unknown,
+  actorCtx: LyFinanceToolActorContext,
+): Promise<LyFinanceToolExecutionResult> {
+  if (!isLyFinanceToolName(toolName)) {
+    throw new DomainError('LY_TOOL_NOT_ALLOWED', 400, `Tool "${toolName}" is not in the read-only Ly Finance catalog`);
+  }
+  if (actorCtx.actor.type !== 'user' || actorCtx.orgId.trim() === '') {
+    throw new DomainError('FORBIDDEN', 403, 'Ly Finance tools require a tenant-scoped user actor');
+  }
+
+  const def = LY_FINANCE_TOOLS[toolName];
+  const parsed = def.inputSchema.safeParse(rawInput ?? {});
+  if (!parsed.success) {
+    const details = parsed.error.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ');
+    throw new DomainError('LY_TOOL_INVALID_INPUT', 400, `Invalid input for ${toolName}: ${details}`);
+  }
+
+  const shield = actorCtx.shield ?? createPiiShield();
+  const queryOpts = { actor: actorCtx.actor, orgId: actorCtx.orgId };
+  const startedAt = Date.now();
+
+  try {
+    let rawOutput: RawToolOutput;
+    switch (toolName) {
+      case 'ly_finance_overview':
+        rawOutput = await runOverview(runner, parsed.data as z.infer<typeof zLyFinanceOverviewInput>, queryOpts, actorCtx.legalEntityId);
+        break;
+      case 'ly_receivables_aging':
+        rawOutput = await runReceivablesAging(runner, parsed.data as z.infer<typeof zLyReceivablesAgingInput>, queryOpts, actorCtx.legalEntityId);
+        break;
+      case 'ly_payables_open':
+        rawOutput = await runPayablesOpen(runner, parsed.data as z.infer<typeof zLyPayablesOpenInput>, queryOpts, actorCtx.legalEntityId);
+        break;
+      case 'ly_cash_forecast':
+        rawOutput = await runCashForecast(runner, parsed.data as z.infer<typeof zLyCashForecastInput>, queryOpts, actorCtx.legalEntityId);
+        break;
+      case 'ly_vat_position':
+        rawOutput = await runVatPosition(runner, parsed.data as z.infer<typeof zLyVatPositionInput>, queryOpts, actorCtx.legalEntityId);
+        break;
+      case 'ly_month_close':
+        rawOutput = await runMonthClose(runner, parsed.data as z.infer<typeof zLyMonthCloseInput>, queryOpts, actorCtx.legalEntityId);
+        break;
+      case 'ly_expense_variance':
+        rawOutput = await runExpenseVariance(runner, parsed.data as z.infer<typeof zLyExpenseVarianceInput>, queryOpts, actorCtx.legalEntityId);
+        break;
+      case 'ly_unusual_entries':
+        rawOutput = await runUnusualEntries(runner, parsed.data as z.infer<typeof zLyUnusualEntriesInput>, queryOpts, actorCtx.legalEntityId);
+        break;
+    }
+
+    const maskedPayload = shield.maskValue(rawOutput.payload);
+    const durationMs = Math.max(0, Date.now() - startedAt);
+    const traceChip: LyFinanceToolTraceChip = {
+      tool: toolName,
+      label: def.traceLabel,
+      status: rawOutput.truncated ? 'truncated' : 'done',
+      ...(rawOutput.periodLabel !== undefined ? { periodLabel: rawOutput.periodLabel } : {}),
+      rowCount: rawOutput.rawFactsCount,
+      durationMs,
+      ...(actorCtx.step !== undefined ? { step: actorCtx.step } : {}),
+    };
+
+    return {
+      traceChip,
+      maskedPayload,
+      rawFactsCount: rawOutput.rawFactsCount,
+    };
+  } catch (err: unknown) {
+    if (isForbiddenError(err)) {
+      const durationMs = Math.max(0, Date.now() - startedAt);
+      const traceChip: LyFinanceToolTraceChip = {
+        tool: toolName,
+        label: def.traceLabel,
+        status: 'denied',
+        rowCount: 0,
+        durationMs,
+        ...(actorCtx.step !== undefined ? { step: actorCtx.step } : {}),
+      };
+      return {
+        traceChip,
+        maskedPayload: { denied: true, code: err.code },
+        rawFactsCount: 0,
+      };
+    }
+    throw err;
+  }
+}
