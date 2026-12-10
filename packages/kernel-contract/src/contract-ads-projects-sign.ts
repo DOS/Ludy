@@ -636,6 +636,8 @@ import {
   zSignEnvelopeListResult,
   zSignEnvelopePulseInput,
   zSignEnvelopePulseResult,
+  zSignEnvelopeSignerProgressInput,
+  zSignEnvelopeSignerProgressResult,
   zSignPipelinePulseBriefInput,
   zSignPipelinePulseBriefResult,
   zSignEnvelopeRemindInput,
@@ -1483,6 +1485,7 @@ export const signContract = {
   envelope: {
     list: oc.input(zSignEnvelopeListInput).output(zSignEnvelopeListResult),
     pulse: oc.input(zSignEnvelopePulseInput).output(zSignEnvelopePulseResult),
+    signer_progress: oc.input(zSignEnvelopeSignerProgressInput).output(zSignEnvelopeSignerProgressResult),
     get: oc.input(z.strictObject({ envelopeId: zId })).output(zSignEnvelopeDetail),
     by_source: oc.input(zSignEnvelopeBySourceInput).output(zSignEnvelopeBySourceResult),
     events: oc.input(z.strictObject({ envelopeId: zId })).output(zSignEnvelopeEventsResult),

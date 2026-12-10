@@ -24,7 +24,7 @@ test('an invoice uploaded in an entity stays there and posts in its books', asyn
   const row = page.getByRole('main').getByRole('row').filter({ has: page.getByRole('link', { name: SELLER }) });
 
   await test.step('add a second entity and work in it', async () => {
-    await page.getByRole('banner').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
     await page.getByRole('button', { name: 'Thêm pháp nhân' }).click();
     const add = page.getByRole('form', { name: 'Thêm pháp nhân' });
     await add.getByLabel('Tên pháp nhân').fill(BRANCH);
