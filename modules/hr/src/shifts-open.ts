@@ -300,6 +300,32 @@ async function loadSlotClaimCounts(
   return counts;
 }
 
+async function loadApprovedOpenClaimCounts(
+  trx: Trx,
+  orgId: string,
+  legalEntityId: string,
+  slotIds: readonly string[],
+): Promise<Map<string, number>> {
+  const unique = [...new Set(slotIds)];
+  const counts = new Map<string, number>();
+  if (unique.length === 0) return counts;
+  for (let i = 0; i < unique.length; i += 500) {
+    const chunk = unique.slice(i, i + 500);
+    const { rows } = await sql<{ open_slot_id: string; approved_count: number }>`
+      SELECT open_slot_id, approved_count
+        FROM ludy_hr.count_approved_open_slot_claims(
+          ${orgId}::uuid,
+          ${legalEntityId}::uuid,
+          ${chunk}::uuid[]
+        )
+    `.execute(trx);
+    for (const r of rows) {
+      counts.set(r.open_slot_id, Number(r.approved_count));
+    }
+  }
+  return counts;
+}
+
 async function computeEmployeeAssignmentWindows(
   trx: Trx,
   orgId: string,
@@ -1521,7 +1547,7 @@ export const selfShiftOpenSlotList = defineQuery({
       };
     }
 
-    const [tplMap, deptNames] = await Promise.all([
+    const [tplMap, deptNames, approvedCountBySlot] = await Promise.all([
       loadTemplatesMap(
         ctx.trx,
         ctx.orgId,
@@ -1532,6 +1558,12 @@ export const selfShiftOpenSlotList = defineQuery({
         ctx.trx,
         ctx.orgId,
         visibleSlots.map((s) => s.department_id),
+      ),
+      loadApprovedOpenClaimCounts(
+        ctx.trx,
+        ctx.orgId,
+        emp.legal_entity_id,
+        visibleSlots.map((s) => s.id),
       ),
     ]);
 
@@ -1553,8 +1585,8 @@ export const selfShiftOpenSlotList = defineQuery({
       const tpl = tplMap.get(s.shift_template_id);
       const claim = claimBySlot.get(s.id);
       const slotStatus = toSlotStatus(s.status);
-      const selfApproved = claim?.status === 'approved' ? 1 : 0;
-      const remainingSlots = slotStatus === 'open' ? Math.max(0, s.slots_needed - selfApproved) : 0;
+      const approvedCount = approvedCountBySlot.get(s.id) ?? 0;
+      const remainingSlots = slotStatus === 'open' ? Math.max(0, s.slots_needed - approvedCount) : 0;
       const workDate = isoDateOnly(s.work_date);
       const { eligible, ineligibleReason } = evaluateSelfSlotEligibility({
         slotStatus,
@@ -1687,7 +1719,7 @@ export const selfShiftOpenClaimSubmit = defineCommand({
     const extStart = addDaysLocalDate(workDate, -1);
     const extEnd = addDaysLocalDate(workDate, 1);
 
-    const [assignWindowsByEmp, leaveRows, tripRows, holidayOverrides] = await Promise.all([
+    const [assignWindowsByEmp, leaveRows, tripRows, holidayOverrides, approvedCountBySlot] = await Promise.all([
       computeEmployeeAssignmentWindows(ctx.trx, ctx.orgId, emp.legal_entity_id, [emp.id], extStart, extEnd, true),
       ctx.trx
         .selectFrom('ludy_hr.leave_request')
@@ -1710,7 +1742,14 @@ export const selfShiftOpenClaimSubmit = defineCommand({
         .where('end_on', '>=', workDate)
         .execute(),
       loadHolidayOverrides(ctx.trx, ctx.orgId, emp.legal_entity_id, workDate, workDate),
+      loadApprovedOpenClaimCounts(ctx.trx, ctx.orgId, emp.legal_entity_id, [slot.id]),
     ]);
+
+    const approvedCount = approvedCountBySlot.get(slot.id) ?? 0;
+    const remainingSlots = Math.max(0, slot.slots_needed - approvedCount);
+    if (remainingSlots <= 0) {
+      throw new DomainError('HR_SHIFT_OPEN_SLOT_NOT_OPEN', 409, 'Ca trống này đã đủ người hoặc đã đóng');
+    }
 
     const empAssignments = assignWindowsByEmp.get(emp.id) ?? [];
     const empUnavailDates: Array<{ source: 'leave' | 'trip'; startOn: string; endOn: string }> = [
@@ -1728,7 +1767,7 @@ export const selfShiftOpenClaimSubmit = defineCommand({
 
     const eligibility = evaluateSelfSlotEligibility({
       slotStatus: toSlotStatus(slot.status),
-      remainingSlots: slot.slots_needed,
+      remainingSlots,
       workDate,
       tpl,
       claim: undefined,

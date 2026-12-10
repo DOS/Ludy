@@ -567,4 +567,337 @@ suite('HR Stage 18 S18-2 Open Shifts & Bidding (#7865)', () => {
       reviewNote: 'slot_closed',
     });
   });
+
+  it('tracks multi-slot remainingSlots without peer PII, blocks over-capacity submit, and fails closed on SQL boundaries (#7909)', async () => {
+    const o = await setupOrg('n7909');
+    const orgB = await setupOrg('n7909b');
+    const db = createDb(appPool);
+    const unlinkedUser = await upsertIdentity(db, {
+      issuer: 'hr18b',
+      subject: `n7909-unlinked-${randomUUID().slice(0, 8)}`,
+      email: `n7909-unlinked-${randomUUID().slice(0, 8)}@hr18b.test`,
+      name: 'Thành Viên Chưa Liên Kết',
+    });
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
+      [o.orgId, unlinkedUser],
+    );
+
+    const defaultEntityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at, id LIMIT 1`,
+        [o.orgId],
+      )
+    ).rows[0]!.id;
+    const otherEntityId = (
+      await adminPool.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+         VALUES ($1, 'Chi nhánh phụ', 'branch', $2) RETURNING id`,
+        [o.orgId, o.owner],
+      )
+    ).rows[0]!.id;
+
+    const { departmentId: deptA } = await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
+      name: 'Cửa hàng Quận 1',
+      payFunction: 'sales',
+    });
+    const { departmentId: deptB } = await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
+      name: 'Kho Quận 7',
+      payFunction: 'admin',
+    });
+    await o.exec(o.owner, 'hr.department.set_manager', { departmentId: deptA, managerUserId: o.manager });
+    await o.exec(o.owner, 'hr.department.set_manager', { departmentId: deptB, managerUserId: o.otherMgr });
+
+    const { employeeId: empA } = await o.exec<HrWritten>(
+      o.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Nguyễn Văn An',
+        departmentId: deptA,
+        jobTitle: 'Nhân viên bán hàng',
+        employment: { effectiveFrom: '2026-01-01', contractType: 'indefinite', region: 'I', baseWage: '9000000' },
+      },
+      asMfa(o.owner),
+    );
+    await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: empA, userId: o.staffA }, asMfa(o.owner));
+
+    const { employeeId: empB } = await o.exec<HrWritten>(
+      o.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Trần Thị Bình',
+        departmentId: deptA,
+        jobTitle: 'Thu ngân',
+        employment: { effectiveFrom: '2026-01-01', contractType: 'indefinite', region: 'I', baseWage: '9000000' },
+      },
+      asMfa(o.owner),
+    );
+    await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: empB, userId: o.staffB }, asMfa(o.owner));
+
+    const { employeeId: empC } = await o.exec<HrWritten>(
+      o.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Lê Thị Cúc',
+        departmentId: deptB,
+        jobTitle: 'Thủ kho',
+        employment: { effectiveFrom: '2026-01-01', contractType: 'indefinite', region: 'I', baseWage: '9000000' },
+      },
+      asMfa(o.owner),
+    );
+    await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: empC, userId: o.staffC }, asMfa(o.owner));
+
+    const seeded = await o.exec<HrShiftTemplateSeedResult>(o.admin, 'hr.shift.template.seed_defaults', {});
+    const tplSang = seeded.templates.find((t) => t.code === 'CA_SANG')!;
+
+    // 1. Multi-employee slotsNeeded=2 flow (deptA + org-wide)
+    const multiSlot = await o.exec<HrShiftOpenSlotView>(o.manager, 'hr.shift.open_slot.create', {
+      shiftTemplateId: tplSang.id,
+      workDate: '2027-05-10',
+      departmentId: deptA,
+      slotsNeeded: 2,
+    });
+    const orgWideSlot = await o.exec<HrShiftOpenSlotView>(o.admin, 'hr.shift.open_slot.create', {
+      shiftTemplateId: tplSang.id,
+      workDate: '2027-05-11',
+      slotsNeeded: 2,
+    });
+    const deptBSlot = await o.exec<HrShiftOpenSlotView>(o.otherMgr, 'hr.shift.open_slot.create', {
+      shiftTemplateId: tplSang.id,
+      workDate: '2027-05-12',
+      departmentId: deptB,
+      slotsNeeded: 2,
+    });
+
+    const claimA = await o.exec<HrSelfShiftOpenClaimResult>(o.staffA, 'hr.self.shift.open_claim.submit', {
+      openSlotId: multiSlot.id,
+      note: 'Nhân viên A đăng ký ca 2 người',
+    });
+    const approveA = await o.exec<HrShiftOpenClaimDecisionResult>(o.manager, 'hr.shift.open_claim.approve', {
+      claimId: claimA.id,
+    });
+    expect(approveA.slot.status).toBe('open');
+    expect(approveA.slot.approvedCount).toBe(1);
+    expect(approveA.slot.remainingSlots).toBe(1);
+
+    // Employee B sees remainingSlots === 1, slotsNeeded === 2, eligible === true, and ZERO peer PII
+    const selfBView = await o.query<HrSelfShiftOpenSlotListResult>(o.staffB, 'hr.self.shift.open_slot.list', {
+      weekStart: '2027-05-10',
+    });
+    const multiForB = selfBView.slots.find((s) => s.id === multiSlot.id)!;
+    expect(multiForB).toMatchObject({
+      slotsNeeded: 2,
+      remainingSlots: 1,
+      status: 'open',
+      claimId: null,
+      claimStatus: null,
+      claimNote: null,
+      eligible: true,
+      ineligibleReason: null,
+    });
+    const serializedForB = JSON.stringify(multiForB);
+    expect(serializedForB).not.toContain('Nguyễn Văn An');
+    expect(serializedForB).not.toContain(empA!);
+    expect(serializedForB).not.toContain(claimA.id);
+
+    // Employee B claims & gets approved -> transitions to 'filled', remainingSlots === 0
+    const claimB = await o.exec<HrSelfShiftOpenClaimResult>(o.staffB, 'hr.self.shift.open_claim.submit', {
+      openSlotId: multiSlot.id,
+    });
+    const approveB = await o.exec<HrShiftOpenClaimDecisionResult>(o.manager, 'hr.shift.open_claim.approve', {
+      claimId: claimB.id,
+    });
+    expect(approveB.slot.status).toBe('filled');
+    expect(approveB.slot.approvedCount).toBe(2);
+    expect(approveB.slot.remainingSlots).toBe(0);
+
+    const selfBFilled = await o.query<HrSelfShiftOpenSlotListResult>(o.staffB, 'hr.self.shift.open_slot.list', {
+      weekStart: '2027-05-10',
+    });
+    expect(selfBFilled.slots.find((s) => s.id === multiSlot.id)).toMatchObject({
+      status: 'filled',
+      remainingSlots: 0,
+      eligible: false,
+      ineligibleReason: 'already_claimed',
+    });
+
+    // Approve one claim on orgWideSlot and one claim on deptBSlot for SQL boundary tests
+    const claimOrgA = await o.exec<HrSelfShiftOpenClaimResult>(o.staffA, 'hr.self.shift.open_claim.submit', {
+      openSlotId: orgWideSlot.id,
+    });
+    await o.exec<HrShiftOpenClaimDecisionResult>(o.admin, 'hr.shift.open_claim.approve', { claimId: claimOrgA.id });
+    const claimDeptC = await o.exec<HrSelfShiftOpenClaimResult>(o.staffC, 'hr.self.shift.open_claim.submit', {
+      openSlotId: deptBSlot.id,
+    });
+    await o.exec<HrShiftOpenClaimDecisionResult>(o.otherMgr, 'hr.shift.open_claim.approve', { claimId: claimDeptC.id });
+
+    // 2. Capacity blocking on hr.self.shift.open_claim.submit when open slot already has approvedCount >= slotsNeeded
+    const capSlot = await o.exec<HrShiftOpenSlotView>(o.manager, 'hr.shift.open_slot.create', {
+      shiftTemplateId: tplSang.id,
+      workDate: '2027-05-13',
+      departmentId: deptA,
+      slotsNeeded: 1,
+    });
+    // Simulate stale open status with an existing approved claim in DB
+    await adminPool.query(
+      `INSERT INTO ludy_hr.shift_open_claim
+         (org_id, legal_entity_id, open_slot_id, employee_id, status, reviewed_by, reviewed_at, created_by)
+       VALUES ($1, $2, $3, $4, 'approved', $5, now(), $6)`,
+      [o.orgId, defaultEntityId, capSlot.id, empA, o.manager, o.staffA],
+    );
+    const selfBCapView = await o.query<HrSelfShiftOpenSlotListResult>(o.staffB, 'hr.self.shift.open_slot.list', {
+      weekStart: '2027-05-10',
+    });
+    expect(selfBCapView.slots.find((s) => s.id === capSlot.id)).toMatchObject({
+      status: 'open',
+      slotsNeeded: 1,
+      remainingSlots: 0,
+      eligible: false,
+      ineligibleReason: 'slot_unavailable',
+    });
+    await expect(
+      o.exec(o.staffB, 'hr.self.shift.open_claim.submit', { openSlotId: capSlot.id }),
+    ).rejects.toMatchObject({ code: 'HR_SHIFT_OPEN_SLOT_NOT_OPEN', status: 409 });
+
+    // 3. Direct SQL security boundaries on ludy_hr.count_approved_open_slot_claims
+    const queryCountHelper = async (
+      ctxObj: Record<string, unknown>,
+      pOrgId: string,
+      pEntityId: string,
+      pSlotIds: string[],
+    ) => {
+      const client = await adminPool.connect();
+      let failed = false;
+      try {
+        await client.query('BEGIN');
+        await client.query(`SELECT ludy_kernel.ctx_write($1::jsonb)`, [JSON.stringify(ctxObj)]);
+        await client.query('SET LOCAL ROLE ludy_tenant');
+        const { rows } = await client.query<{ open_slot_id: string; approved_count: number }>(
+          `SELECT open_slot_id, approved_count
+             FROM ludy_hr.count_approved_open_slot_claims($1::uuid, $2::uuid, $3::uuid[])`,
+          [pOrgId, pEntityId, pSlotIds],
+        );
+        await client.query('ROLLBACK');
+        return rows;
+      } catch (err) {
+        failed = true;
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release(failed);
+      }
+    };
+
+    const allSlots = [multiSlot.id, orgWideSlot.id, deptBSlot.id];
+
+    // Linked deptA employee sees deptA + org-wide, NOT deptB
+    const staffARows = await queryCountHelper(
+      { v: 1, org: o.orgId, actor: 'user', user: o.staffA, role: 'member', le_scope: ['*'], flags: [] },
+      o.orgId,
+      defaultEntityId,
+      allSlots,
+    );
+    expect(new Map(staffARows.map((r) => [r.open_slot_id, r.approved_count]))).toEqual(
+      new Map([
+        [multiSlot.id, 2],
+        [orgWideSlot.id, 1],
+      ]),
+    );
+
+    // DeptA manager (without payroll_employee record) sees deptA + org-wide, NOT deptB
+    const mgrARows = await queryCountHelper(
+      { v: 1, org: o.orgId, actor: 'user', user: o.manager, role: 'member', le_scope: ['*'], flags: [] },
+      o.orgId,
+      defaultEntityId,
+      allSlots,
+    );
+    expect(new Map(mgrARows.map((r) => [r.open_slot_id, r.approved_count]))).toEqual(
+      new Map([
+        [multiSlot.id, 2],
+        [orgWideSlot.id, 1],
+      ]),
+    );
+
+    // Cross-org p_org_id fails closed
+    expect(
+      await queryCountHelper(
+        { v: 1, org: orgB.orgId, actor: 'user', user: orgB.owner, role: 'owner', le_scope: ['*'], flags: [] },
+        o.orgId,
+        defaultEntityId,
+        allSlots,
+      ),
+    ).toEqual([]);
+
+    // Unlinked member & viewer fail closed
+    expect(
+      await queryCountHelper(
+        { v: 1, org: o.orgId, actor: 'user', user: unlinkedUser, role: 'member', le_scope: ['*'], flags: [] },
+        o.orgId,
+        defaultEntityId,
+        allSlots,
+      ),
+    ).toEqual([]);
+    expect(
+      await queryCountHelper(
+        { v: 1, org: o.orgId, actor: 'user', user: o.viewer, role: 'viewer', le_scope: ['*'], flags: [] },
+        o.orgId,
+        defaultEntityId,
+        allSlots,
+      ),
+    ).toEqual([]);
+
+    // Wrong le_scope fails closed
+    expect(
+      await queryCountHelper(
+        { v: 1, org: o.orgId, actor: 'user', user: o.owner, role: 'owner', le_scope: [otherEntityId], flags: [] },
+        o.orgId,
+        defaultEntityId,
+        allSlots,
+      ),
+    ).toEqual([]);
+
+    // Other-department slot IDs for dept-scoped employee & manager fail closed
+    expect(
+      await queryCountHelper(
+        { v: 1, org: o.orgId, actor: 'user', user: o.staffA, role: 'member', le_scope: ['*'], flags: [] },
+        o.orgId,
+        defaultEntityId,
+        [deptBSlot.id],
+      ),
+    ).toEqual([]);
+    expect(
+      await queryCountHelper(
+        { v: 1, org: o.orgId, actor: 'user', user: o.manager, role: 'member', le_scope: ['*'], flags: [] },
+        o.orgId,
+        defaultEntityId,
+        [deptBSlot.id],
+      ),
+    ).toEqual([]);
+
+    // System / non-user, mcp_*, and member_vy contexts fail closed
+    expect(
+      await queryCountHelper(
+        { v: 1, org: o.orgId, actor: 'system', user: null, role: null, le_scope: ['*'], flags: [] },
+        o.orgId,
+        defaultEntityId,
+        allSlots,
+      ),
+    ).toEqual([]);
+    expect(
+      await queryCountHelper(
+        { v: 1, org: o.orgId, actor: 'user', user: o.owner, role: 'owner', kind: 'mcp_tool', le_scope: ['*'], flags: [] },
+        o.orgId,
+        defaultEntityId,
+        allSlots,
+      ),
+    ).toEqual([]);
+    expect(
+      await queryCountHelper(
+        { v: 1, org: o.orgId, actor: 'user', user: o.owner, role: 'owner', kind: 'member_vy', le_scope: ['*'], flags: [] },
+        o.orgId,
+        defaultEntityId,
+        allSlots,
+      ),
+    ).toEqual([]);
+  });
 });
