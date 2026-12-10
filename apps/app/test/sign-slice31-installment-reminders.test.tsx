@@ -3,8 +3,8 @@
 // - deterministic Vietnamese & English reminder text + Zalo OA handoff builder
 // - VI/EN i18n parity for sign.installments, commands.sign.installment, and kernelErrors.codes
 import { describe, expect, it } from 'vitest';
-import en from '../src/i18n/messages/en.ts';
-import vi from '../src/i18n/messages/vi.ts';
+import { en } from '../src/i18n/messages/en.ts';
+import { vi } from '../src/i18n/messages/vi.ts';
 import {
   buildInstallmentReminderText,
   buildInstallmentZaloHandoffText,
