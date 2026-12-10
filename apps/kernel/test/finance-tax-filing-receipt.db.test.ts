@@ -242,7 +242,7 @@ suite('finance.tax_filing_receipt (#7930)', () => {
       { actor: asUser(orgA.viewer), orgId: orgA.orgId },
     );
     const intactStore: BlobStore = {
-      put: async () => ({ generation: '1' }),
+      put: async () => '1',
       get: async () => pdfBytes,
       delete: async () => {},
     };
@@ -250,7 +250,7 @@ suite('finance.tax_filing_receipt (#7930)', () => {
     expect(Buffer.from(downloaded).toString('utf8')).toContain('%PDF-1.7');
 
     const tamperedStore: BlobStore = {
-      put: async () => ({ generation: '1' }),
+      put: async () => '1',
       get: async () => new TextEncoder().encode('%PDF-1.7\nTAMPERED\n'),
       delete: async () => {},
     };
