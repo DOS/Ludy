@@ -91,6 +91,7 @@ import { buildInPersonSigningUrl, buildSigningUrl, copyTextToClipboard } from '.
 import { buildSignZaloRemindDraft, isConfidentialSignSourceKind } from '../lib/sign-zalo-handoff.ts';
 import { toast } from '../lib/toast.ts';
 import { ArchiveExternalDialog } from '../components/sign/archive-external-dialog.tsx';
+import { BulkArchiveExternalDialog } from '../components/sign/bulk-archive-external-dialog.tsx';
 import { DataTable, Empty, ErrorText, PageCanvas, PageHeader, PeekSheet, TableSkeleton } from '../components/ui.tsx';
 
 export type RadarFilterKind = 'all' | 'expiring' | 'obligations' | 'deposits';
@@ -2019,6 +2020,7 @@ export function SignEnvelopesPage() {
   const [starPendingId, setStarPendingId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [archiveExternalOpen, setArchiveExternalOpen] = useState(false);
+  const [bulkArchiveOpen, setBulkArchiveOpen] = useState(false);
   const [droppedFile, setDroppedFile] = useState<File | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [pendingDocxNotices, setPendingDocxNotices] = useState<CreatedDocxListNotice[]>(() =>
@@ -2038,6 +2040,7 @@ export function SignEnvelopesPage() {
     parentEnvelopeId: string;
     parentTitle: string;
     defaultRelationshipKind?: SignFollowupRelationshipKind | undefined;
+    parentEffectiveDate?: string | null | undefined;
     defaultExpiryDate?: string | null | undefined;
     defaultContractValue?: string | null | undefined;
     defaultCurrency?: string | null | undefined;
@@ -2950,6 +2953,14 @@ export function SignEnvelopesPage() {
                     >
                       {t('diff.openButton')}
                     </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onClick={() => setBulkArchiveOpen(true)}
+                      data-testid="sign-open-bulk-archive-btn"
+                    >
+                      {locale.startsWith('en')
+                        ? 'Bulk archive signed PDFs (up to 20)'
+                        : 'Lưu hàng loạt PDF đã ký (tối đa 20)'}
+                    </DropdownMenuItem>
                   </>
                 ) : null}
               </DropdownMenuContent>
@@ -3300,6 +3311,7 @@ export function SignEnvelopesPage() {
                 parentEnvelopeId: entry.envelope.id,
                 parentTitle: entry.envelope.title,
                 defaultRelationshipKind: 'renewal',
+                parentEffectiveDate: entry.obligation.effectiveDate,
                 defaultExpiryDate: entry.obligation.expiryDate,
                 defaultContractValue: entry.obligation.contractValue,
                 defaultCurrency: entry.obligation.currency,
@@ -3734,6 +3746,7 @@ export function SignEnvelopesPage() {
                       parentEnvelopeId: activeEnvelope.id,
                       parentTitle: activeEnvelope.title,
                       defaultRelationshipKind: isRenewalsTab ? 'renewal' : 'addendum',
+                      parentEffectiveDate: activeRenewal?.obligation.effectiveDate ?? null,
                       defaultExpiryDate: activeRenewal?.obligation.expiryDate ?? null,
                       defaultContractValue: activeRenewal?.obligation.contractValue ?? null,
                       defaultCurrency: activeRenewal?.obligation.currency ?? null,
@@ -3794,6 +3807,23 @@ export function SignEnvelopesPage() {
               queryClient.invalidateQueries({ queryKey: ['sign', 'folders'] }),
             ]);
             await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+          }}
+        />
+      ) : null}
+
+      {bulkArchiveOpen ? (
+        <BulkArchiveExternalDialog
+          key={`bulk-archive-${slug}`}
+          orgSlug={slug || undefined}
+          folders={folders}
+          onClose={() => setBulkArchiveOpen(false)}
+          onOpenRenewalRadar={() => {
+            setBulkArchiveOpen(false);
+            setTab('renewals');
+          }}
+          onOpenEnvelope={(envelopeId) => {
+            setBulkArchiveOpen(false);
+            void navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
           }}
         />
       ) : null}
@@ -4023,6 +4053,7 @@ export function SignEnvelopesPage() {
           parentEnvelopeId={followupTarget.parentEnvelopeId}
           parentTitle={followupTarget.parentTitle}
           defaultRelationshipKind={followupTarget.defaultRelationshipKind}
+          parentEffectiveDate={followupTarget.parentEffectiveDate}
           defaultExpiryDate={followupTarget.defaultExpiryDate}
           defaultContractValue={followupTarget.defaultContractValue}
           defaultCurrency={followupTarget.defaultCurrency}

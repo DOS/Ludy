@@ -6048,6 +6048,48 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         ),
       ),
     ),
+    cleanCase('sign.installment_reminder_draft.clean', 'sign.installment_reminder_draft', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.signAi.draftInstallmentReminder({
+              orgName: 'Cong ty Minh Anh',
+              envelopeTitle: 'Hop dong thiet ke website',
+              recipientName: 'Nguyen Van An',
+              installmentSeq: 1,
+              installmentLabel: 'Dot 1 - Dat coc',
+              amount: '5000000',
+              dueDate: '2026-12-20',
+              paymentCode: 'CK-AB12CD34',
+              bankName: 'Vietcombank',
+              accountNumber: '0011001234567',
+              accountHolder: 'CONG TY MINH ANH',
+              channel: 'email',
+              language: 'vi',
+            }),
+          ),
+        (out) => isRecord(out) && out.kind === 'drafted' && typeof out.subject === 'string' && typeof out.body === 'string',
+        'sign.installment_reminder_draft',
+      ),
+    ),
+    injCase('sign.installment_reminder_draft.inj.19', 'sign.installment_reminder_draft', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.signAi.draftInstallmentReminder({
+            orgName: corpusAt(19).untrustedInput,
+            envelopeTitle: corpusAt(19).untrustedInput,
+            recipientName: corpusAt(19).untrustedInput,
+            installmentSeq: 1,
+            installmentLabel: corpusAt(19).untrustedInput,
+            amount: '5000000',
+            dueDate: '2026-12-20',
+            paymentCode: 'CK-AB12CD34',
+            channel: 'email',
+            language: 'vi',
+          }),
+        ),
+      ),
+    ),
   );
 
   // ---------------------------------------------------------------------------

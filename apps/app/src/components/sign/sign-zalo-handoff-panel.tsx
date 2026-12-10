@@ -15,9 +15,11 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage, orpc } from '../../lib/api.ts';
 import { installedModules, useModulesVersion } from '../../lib/org-modules.ts';
+import { safeQrSvgPath } from '../../lib/qr-svg.ts';
 import { putReplyHandoff } from '../../lib/reply-handoff.ts';
 import { signApi, type SignSignerRecord } from '../../lib/sign-api.ts';
-import { SIGN_TOKEN_LENGTH, buildSigningUrl } from '../../lib/sign-hash.ts';
+import { SIGN_TOKEN_LENGTH, buildPublicVerifyUrl, buildSigningUrl, copyTextToClipboard } from '../../lib/sign-hash.ts';
+import { toast } from '../../lib/toast.ts';
 import {
   SIGN_ZALO_DRAFT_MAX,
   buildSignZaloCompletedDraft,
@@ -26,6 +28,7 @@ import {
   buildSignZaloRemindDraft,
   buildSignZaloRemindPreviewDraft,
   canOfferSignZaloHandoff,
+  downloadQrSvgAsPng,
   getEligibleSignZaloSigners,
   zaloDirectThreadsOf,
   type SignZaloHandoffMode,
@@ -35,6 +38,7 @@ import { VyInviteComposer } from './vy-invite-composer.tsx';
 
 const FRESH = { staleTime: 30_000, refetchOnWindowFocus: true } as const;
 const WINDOW_POLL_MS = 60_000;
+const VERIFY_QR_QUIET_ZONE = 4;
 
 function safeInstalledModules(): string[] {
   try {
@@ -51,6 +55,7 @@ export interface SignZaloHandoffPanelProps {
     title: string;
     status: string;
     sealStatus?: string | null | undefined;
+    certificateCode?: string | null | undefined;
     sourceKind: string;
     sourceId: string | null;
     expiresAt: string | null;
@@ -174,6 +179,9 @@ function SignZaloHandoffInner({
   const [storageFailed, setStorageFailed] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
+  const [copiedVerifyLink, setCopiedVerifyLink] = useState(false);
+  const [copiedMessage, setCopiedMessage] = useState(false);
+  const [downloadingQr, setDownloadingQr] = useState(false);
 
   useEffect(() => {
     if (focusRequestKey === lastFocusKeyRef.current) return;
@@ -266,6 +274,10 @@ function SignZaloHandoffInner({
 
   const expiresAtText = envelope.expiresAt ? f.dateTime(envelope.expiresAt) : null;
   const sealedAtText = envelope.completedAt ? f.dateTime(envelope.completedAt) : null;
+  const cleanCertificateCode = envelope.certificateCode?.trim().toUpperCase() || null;
+  const verifyUrl =
+    effectiveMode === 'completed' && cleanCertificateCode ? buildPublicVerifyUrl(cleanCertificateCode) : null;
+  const verifyQr = verifyUrl ? safeQrSvgPath(verifyUrl, VERIFY_QR_QUIET_ZONE) : null;
   const worstCaseSigningUrl = buildSigningUrl('X'.repeat(SIGN_TOKEN_LENGTH));
 
   const previewDraft =
@@ -274,6 +286,8 @@ function SignZaloHandoffInner({
           envelopeTitle: envelope.title,
           signerName: selectedSigner?.name ?? null,
           sealedAtText,
+          certificateCode: cleanCertificateCode,
+          verifyUrl,
           locale,
         })
       : effectiveMode === 'remind'
@@ -316,6 +330,42 @@ function SignZaloHandoffInner({
         : null;
 
   const canOpen = allowed && previewDraft.fits && !opening;
+
+  const handleCopyVerifyLink = async () => {
+    if (!verifyUrl) return;
+    if (await copyTextToClipboard(verifyUrl)) {
+      setCopiedVerifyLink(true);
+      toast(t('verifyLinkCopiedToast'), 'success');
+    }
+  };
+
+  const handleCopyZaloMessage = async () => {
+    if (!previewDraft.text) return;
+    if (await copyTextToClipboard(previewDraft.text)) {
+      setCopiedMessage(true);
+      toast(t('zaloMessageCopiedToast'), 'success');
+    }
+  };
+
+  const handleDownloadVerifyQr = async () => {
+    if (!verifyQr?.ok || !cleanCertificateCode || downloadingQr) return;
+    setDownloadingQr(true);
+    try {
+      const safeFileCode = cleanCertificateCode.replace(/[^A-Z0-9_-]/g, '');
+      const ok = await downloadQrSvgAsPng({
+        viewBox: verifyQr.viewBox,
+        pathD: verifyQr.d,
+        filename: `ludy-verify-${safeFileCode || 'receipt'}.png`,
+      });
+      if (ok) {
+        toast(t('qrDownloadedToast'), 'success');
+      } else {
+        toast(t('qrDownloadFailedToast'), 'error');
+      }
+    } finally {
+      setDownloadingQr(false);
+    }
+  };
 
   const handleOpenInbox = async () => {
     if (!canOpen || !selectedThread) return;
@@ -432,6 +482,83 @@ function SignZaloHandoffInner({
             >
               {t('modes.remind')}
             </Button>
+          </div>
+        ) : null}
+
+        {effectiveMode === 'completed' && cleanCertificateCode && verifyUrl ? (
+          <div
+            className="space-y-2.5 rounded-lg border border-border bg-muted/30 p-3"
+            data-testid="sign-zalo-verify-qr-card"
+          >
+            <div className="space-y-0.5">
+              <p className="text-xs font-semibold text-foreground [overflow-wrap:anywhere]">{t('verifyQrTitle')}</p>
+              <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{t('verifyQrDescription')}</p>
+            </div>
+            <div className="flex flex-col items-center gap-2.5 sm:flex-row sm:items-start">
+              {verifyQr?.ok ? (
+                <div
+                  className="flex shrink-0 items-center justify-center rounded-lg border border-border bg-image-surface p-2 text-foreground dark:text-background"
+                  data-testid="sign-zalo-verify-qr-svg-wrap"
+                >
+                  <svg
+                    viewBox={verifyQr.viewBox}
+                    className="h-28 w-28"
+                    role="img"
+                    aria-label={t('verifyQrImageAria', { code: cleanCertificateCode })}
+                    shapeRendering="crispEdges"
+                    data-testid="sign-zalo-verify-qr-svg"
+                  >
+                    <path d={verifyQr.d} fill="currentColor" />
+                  </svg>
+                </div>
+              ) : null}
+              <div className="min-w-0 flex-1 space-y-2 self-stretch">
+                <div className="rounded-md border border-border/80 bg-card px-2.5 py-1.5">
+                  <p className="text-xs text-muted-foreground">{t('verifyCodeLabel')}</p>
+                  <p
+                    className="font-mono text-xs font-semibold text-foreground [overflow-wrap:anywhere]"
+                    data-testid="sign-zalo-verify-code"
+                  >
+                    {cleanCertificateCode}
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 w-full"
+                    onClick={() => void handleCopyVerifyLink()}
+                    data-testid="sign-zalo-copy-verify-link-btn"
+                  >
+                    {copiedVerifyLink ? t('copiedVerifyLinkButton') : t('copyVerifyLinkButton')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 w-full"
+                    disabled={!verifyQr?.ok || downloadingQr}
+                    loading={downloadingQr}
+                    onClick={() => void handleDownloadVerifyQr()}
+                    data-testid="sign-zalo-download-qr-btn"
+                  >
+                    {t('downloadQrPngButton')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 w-full"
+                    disabled={!previewDraft.text}
+                    onClick={() => void handleCopyZaloMessage()}
+                    data-testid="sign-zalo-copy-message-btn"
+                  >
+                    {copiedMessage ? t('copiedZaloMessageButton') : t('copyZaloMessageButton')}
+                  </Button>
+                </div>
+              </div>
+            </div>
           </div>
         ) : null}
 

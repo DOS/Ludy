@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { createMailMessage } from '@ludy/kernel';
 import { SIGN_OTP_CODE_PATTERN, SIGN_PAGE_PATH, SIGN_TOKEN_PATTERN, zId } from '@ludy/kernel-contract';
 import type { CommandContext } from '@ludy/kernel-runtime';
+import { Decimal } from '@ludy/l10n-vn';
 import type { SignMailBranding } from './branding.ts';
 
 export const SIGN_INVITE_MAIL_TEMPLATE = 'sign.invite';
@@ -14,6 +15,7 @@ export const SIGN_DIRECT_OTP_MAIL_TEMPLATE = 'sign.direct_otp';
 export const SIGN_COMPLETED_MAIL_TEMPLATE = 'sign.completed';
 export const SIGN_REMIND_MAIL_TEMPLATE = 'sign.remind';
 export const SIGN_DELEGATED_MAIL_TEMPLATE = 'sign.delegated';
+export const SIGN_INSTALLMENT_REMIND_MAIL_TEMPLATE = 'sign.installment_remind';
 
 export const SIGN_INVITE_MAIL_SOURCE = 'sign.envelope.send';
 export const SIGN_CORRECT_INVITE_MAIL_SOURCE = 'sign.signer.correct_recipient';
@@ -24,6 +26,8 @@ export const SIGN_COMPLETED_MAIL_SOURCE = 'sign.envelope.seal_complete';
 export const SIGN_REMIND_MAIL_SOURCE = 'sign.envelope.remind';
 export const SIGN_PRE_EXPIRY_REMIND_MAIL_SOURCE = 'sign.envelope.pre_expiry_remind_sweep';
 export const SIGN_CADENCE_REMIND_MAIL_SOURCE = 'sign.envelope.cadence_remind_sweep';
+export const SIGN_INSTALLMENT_REMIND_SWEEP_MAIL_SOURCE = 'sign.installment.remind_sweep';
+export const SIGN_INSTALLMENT_SEND_REMINDER_MAIL_SOURCE = 'sign.installment.send_reminder';
 
 export const zSignInviteMailPayload = z.strictObject({
   lang: z.literal('vi'),
@@ -75,6 +79,27 @@ export const zSignDelegatedMailPayload = z.strictObject({
   docTitle: z.string().min(1).max(300),
   roleLabel: z.string().min(1).max(120),
   delegationCount: z.number().int().min(1).max(2),
+});
+
+export const zSignInstallmentRemindMailPayload = z.strictObject({
+  lang: z.enum(['vi', 'en']),
+  orgName: z.string().min(1).max(200),
+  envelopeId: zId,
+  installmentId: zId,
+  docTitle: z.string().min(1).max(300),
+  installmentSeq: z.number().int().min(1).max(24),
+  installmentLabel: z.string().min(1).max(200),
+  amount: z.string().regex(/^\d+(?:\.\d{1,4})?$/),
+  currency: z.literal('VND'),
+  dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  kind: z.enum(['pre_due', 'overdue', 'manual']),
+  paymentCode: z.string().min(1).max(32),
+  recipientName: z.string().max(200).nullable().optional(),
+  customMessage: z.string().max(1500).nullable().optional(),
+  bankName: z.string().max(120).nullable().optional(),
+  bankCode: z.string().max(32).nullable().optional(),
+  accountNumber: z.string().max(64).nullable().optional(),
+  accountHolder: z.string().max(200).nullable().optional(),
 });
 
 export interface RenderedSignMail {
@@ -539,6 +564,246 @@ export async function queueSignCompletedEmail(
     templateKey: SIGN_COMPLETED_MAIL_TEMPLATE,
     to: input.to,
     subject: `Hoan tat ky: ${payload.docTitle}`.slice(0, 300),
+    payload,
+    status: 'queued',
+  });
+  return { id: mail.id, status: mail.status };
+}
+
+function formatVndAmountDecimal(rawAmount: string, lang: 'vi' | 'en'): string {
+  const whole = new Decimal(rawAmount).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0);
+  const sep = lang === 'vi' ? '.' : ',';
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, sep);
+  return `${grouped} VND`;
+}
+
+function formatYmdForMail(ymd: string | null): string | null {
+  if (!ymd) return null;
+  const parts = ymd.split('-');
+  if (parts.length !== 3) return ymd;
+  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+}
+
+function sanitizeMultiLine(value: string, max = 1500): string[] {
+  const lines = value
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => oneLine(line, 400))
+    .filter((line) => line.length > 0);
+  const out: string[] = [];
+  let total = 0;
+  for (const line of lines) {
+    if (total + line.length > max) {
+      const remaining = Math.max(0, max - total);
+      if (remaining > 0) out.push(line.slice(0, remaining));
+      break;
+    }
+    out.push(line);
+    total += line.length + 1;
+  }
+  return out;
+}
+
+export function renderSignInstallmentRemindMail(
+  raw: unknown,
+  context: {
+    brand?: string;
+    branding?: SignMailBranding | null;
+  } = {},
+): RenderedSignMail {
+  const mail = zSignInstallmentRemindMailPayload.parse(raw);
+  const isEn = mail.lang === 'en';
+  const orgName = oneLine(mail.orgName, 200);
+  const { brandHeader, accentColor, footerText } = resolveMailBranding(context.branding, context.brand, orgName);
+  const title = oneLine(mail.docTitle, 300);
+  const label = oneLine(mail.installmentLabel, 200);
+  const amountDisplay = formatVndAmountDecimal(mail.amount, mail.lang);
+  const dueDisplay = formatYmdForMail(mail.dueDate);
+  const paymentCode = oneLine(mail.paymentCode, 32);
+  const recipientName = mail.recipientName ? oneLine(mail.recipientName, 200) : null;
+  const customLines = mail.customMessage ? sanitizeMultiLine(mail.customMessage, 1500) : [];
+  const bankName = mail.bankName ? oneLine(mail.bankName, 120) : null;
+  const bankCode = mail.bankCode ? oneLine(mail.bankCode, 32) : null;
+  const accountNumber = mail.accountNumber ? oneLine(mail.accountNumber, 64) : null;
+  const accountHolder = mail.accountHolder ? oneLine(mail.accountHolder, 200) : null;
+  const hasBank = Boolean(bankName && accountNumber && accountHolder);
+
+  const heading = isEn
+    ? mail.kind === 'overdue'
+      ? `Overdue payment reminder: ${label}`
+      : mail.kind === 'pre_due'
+        ? `Upcoming payment reminder: ${label}`
+        : `Payment reminder: ${label}`
+    : mail.kind === 'overdue'
+      ? `Nhac thanh toan qua han: ${label}`
+      : mail.kind === 'pre_due'
+        ? `Nhac thanh toan sap den han: ${label}`
+        : `Nhac thanh toan: ${label}`;
+
+  const greeting = isEn
+    ? recipientName
+      ? `Hello ${recipientName},`
+      : 'Hello,'
+    : recipientName
+      ? `Kinh gui ${recipientName},`
+      : 'Kinh gui Quy khach,';
+
+  const introText = isEn
+    ? mail.kind === 'overdue'
+      ? `${orgName} kindly reminds you that installment #${mail.installmentSeq} ("${label}") for contract "${title}" is past its due date.`
+      : `${orgName} kindly reminds you about installment #${mail.installmentSeq} ("${label}") for contract "${title}".`
+    : mail.kind === 'overdue'
+      ? `${orgName} xin phep nhac thanh toan dot ${mail.installmentSeq} ("${label}") cua hop dong "${title}" hien da qua han thanh toan.`
+      : `${orgName} xin phep nhac thanh toan dot ${mail.installmentSeq} ("${label}") cua hop dong "${title}".`;
+
+  const introHtml = isEn
+    ? mail.kind === 'overdue'
+      ? `<strong>${escapeHtml(orgName)}</strong> kindly reminds you that installment #${mail.installmentSeq} (<strong>${escapeHtml(label)}</strong>) for contract <strong>${escapeHtml(title)}</strong> is past its due date.`
+      : `<strong>${escapeHtml(orgName)}</strong> kindly reminds you about installment #${mail.installmentSeq} (<strong>${escapeHtml(label)}</strong>) for contract <strong>${escapeHtml(title)}</strong>.`
+    : mail.kind === 'overdue'
+      ? `<strong>${escapeHtml(orgName)}</strong> xin phep nhac thanh toan dot ${mail.installmentSeq} (<strong>${escapeHtml(label)}</strong>) cua hop dong <strong>${escapeHtml(title)}</strong> hien da qua han thanh toan.`
+      : `<strong>${escapeHtml(orgName)}</strong> xin phep nhac thanh toan dot ${mail.installmentSeq} (<strong>${escapeHtml(label)}</strong>) cua hop dong <strong>${escapeHtml(title)}</strong>.`;
+
+  const bankLineText = hasBank
+    ? isEn
+      ? [
+          `Bank: ${bankName}${bankCode ? ` (${bankCode})` : ''}`,
+          `Account number: ${accountNumber}`,
+          `Account holder: ${accountHolder}`,
+          `Transfer memo (VietQR): ${paymentCode}`,
+        ]
+      : [
+          `Ngan hang: ${bankName}${bankCode ? ` (${bankCode})` : ''}`,
+          `So tai khoan: ${accountNumber}`,
+          `Chu tai khoan: ${accountHolder}`,
+          `Noi dung chuyen khoan (VietQR): ${paymentCode}`,
+        ]
+    : [isEn ? `Transfer memo (VietQR): ${paymentCode}` : `Noi dung chuyen khoan (VietQR): ${paymentCode}`];
+
+  const textLines = [
+    heading,
+    '',
+    greeting,
+    ...(customLines.length > 0 ? ['', ...customLines] : ['', introText]),
+    '',
+    isEn ? `Contract: ${title}` : `Hop dong: ${title}`,
+    isEn ? `Installment: #${mail.installmentSeq} - ${label}` : `Dot thanh toan: Dot ${mail.installmentSeq} - ${label}`,
+    isEn ? `Amount: ${amountDisplay}` : `So tien: ${amountDisplay}`,
+    ...(dueDisplay ? [isEn ? `Due date: ${dueDisplay}` : `Han thanh toan: ${dueDisplay}`] : []),
+    ...bankLineText,
+    '',
+    isEn
+      ? 'If you have already completed this transfer, please disregard this reminder.'
+      : 'Neu Quy khach da hoan tat chuyen khoan, vui long bo qua email nay.',
+    '',
+    brandHeader,
+    ...(footerText ? ['', footerText] : []),
+  ];
+
+  const customHtml =
+    customLines.length > 0
+      ? `<div style="margin:0 0 16px;padding:12px 14px;background:#f8fafc;border-left:3px solid ${accentColor};font-size:14px;line-height:1.6;color:#334155">${customLines.map((line) => escapeHtml(line)).join('<br/>')}</div>`
+      : `<p style="margin:0 0 16px;font-size:15px;line-height:1.6">${introHtml}</p>`;
+
+  const bankHtmlRows = hasBank
+    ? `
+      <div><strong>${isEn ? 'Bank:' : 'Ngan hang:'}</strong> ${escapeHtml(bankName!)}${bankCode ? ` (${escapeHtml(bankCode)})` : ''}</div>
+      <div><strong>${isEn ? 'Account number:' : 'So tai khoan:'}</strong> <code>${escapeHtml(accountNumber!)}</code></div>
+      <div><strong>${isEn ? 'Account holder:' : 'Chu tai khoan:'}</strong> ${escapeHtml(accountHolder!)}</div>`
+    : '';
+
+  const html = `<!doctype html><html lang="${mail.lang}"><body style="margin:0;padding:24px;background:#f8fafc;color:#0f172a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif">
+  <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-top:4px solid ${accentColor};border-radius:12px;padding:28px">
+    <p style="margin:0 0 8px;font-size:12px;font-weight:600;color:#64748b;letter-spacing:.04em;text-transform:uppercase">${escapeHtml(brandHeader)}</p>
+    <h1 style="margin:0 0 16px;font-size:20px;line-height:1.35;color:#0f172a">${escapeHtml(heading)}</h1>
+    <p style="margin:0 0 12px;font-size:15px;line-height:1.6">${escapeHtml(greeting)}</p>
+    ${customHtml}
+    <div style="margin:0 0 18px;padding:14px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;line-height:1.7;color:#334155">
+      <div><strong>${isEn ? 'Contract:' : 'Hop dong:'}</strong> ${escapeHtml(title)}</div>
+      <div><strong>${isEn ? 'Installment:' : 'Dot thanh toan:'}</strong> #${mail.installmentSeq} - ${escapeHtml(label)}</div>
+      <div><strong>${isEn ? 'Amount:' : 'So tien:'}</strong> ${escapeHtml(amountDisplay)}</div>
+      ${dueDisplay ? `<div><strong>${isEn ? 'Due date:' : 'Han thanh toan:'}</strong> ${escapeHtml(dueDisplay)}</div>` : ''}${bankHtmlRows}
+      <div><strong>${isEn ? 'Transfer memo (VietQR):' : 'Noi dung chuyen khoan (VietQR):'}</strong> <code>${escapeHtml(paymentCode)}</code></div>
+    </div>
+    <p style="margin:0;font-size:12px;color:#64748b">${isEn ? 'If you have already completed this transfer, please disregard this reminder.' : 'Neu Quy khach da hoan tat chuyen khoan, vui long bo qua email nay.'}</p>
+    ${footerText ? `<p style="margin:12px 0 0;font-size:12px;color:#64748b">${escapeHtml(footerText)}</p>` : ''}
+  </div>
+</body></html>`;
+
+  return { text: textLines.join('\n'), html };
+}
+
+export async function queueSignInstallmentRemindEmail(
+  ctx: CommandContext,
+  input: {
+    source:
+      | typeof SIGN_INSTALLMENT_REMIND_SWEEP_MAIL_SOURCE
+      | typeof SIGN_INSTALLMENT_SEND_REMINDER_MAIL_SOURCE;
+    lang: 'vi' | 'en';
+    orgName: string;
+    envelopeId: string;
+    installmentId: string;
+    to: string;
+    docTitle: string;
+    installmentSeq: number;
+    installmentLabel: string;
+    amount: string;
+    dueDate: string | null;
+    kind: 'pre_due' | 'overdue' | 'manual';
+    paymentCode: string;
+    recipientName?: string | null;
+    subject?: string | null;
+    customMessage?: string | null;
+    bankName?: string | null;
+    bankCode?: string | null;
+    accountNumber?: string | null;
+    accountHolder?: string | null;
+  },
+): Promise<{ id: string; status: 'sending' | 'queued' | 'suppressed' }> {
+  const cleanRecipientName = input.recipientName ? oneLine(input.recipientName, 200) : '';
+  const cleanCustomMessage = input.customMessage
+    ? sanitizeMultiLine(input.customMessage, 1500).join('\n')
+    : '';
+  const payload = zSignInstallmentRemindMailPayload.parse({
+    lang: input.lang,
+    orgName: oneLine(input.orgName, 200) || 'Ludy',
+    envelopeId: input.envelopeId,
+    installmentId: input.installmentId,
+    docTitle: oneLine(input.docTitle, 300) || 'Hop dong',
+    installmentSeq: input.installmentSeq,
+    installmentLabel: oneLine(input.installmentLabel, 200) || `Dot ${input.installmentSeq}`,
+    amount: new Decimal(input.amount).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0),
+    currency: 'VND',
+    dueDate: input.dueDate,
+    kind: input.kind,
+    paymentCode: oneLine(input.paymentCode, 32),
+    ...(cleanRecipientName ? { recipientName: cleanRecipientName } : {}),
+    ...(cleanCustomMessage ? { customMessage: cleanCustomMessage } : {}),
+    ...(input.bankName ? { bankName: oneLine(input.bankName, 120) } : {}),
+    ...(input.bankCode ? { bankCode: oneLine(input.bankCode, 32) } : {}),
+    ...(input.accountNumber ? { accountNumber: oneLine(input.accountNumber, 64) } : {}),
+    ...(input.accountHolder ? { accountHolder: oneLine(input.accountHolder, 200) } : {}),
+  });
+  const defaultPrefix =
+    input.lang === 'en'
+      ? input.kind === 'overdue'
+        ? 'Overdue payment reminder'
+        : 'Payment reminder'
+      : input.kind === 'overdue'
+        ? 'Nhac thanh toan qua han'
+        : 'Nhac thanh toan';
+  const customSubject = input.subject ? oneLine(input.subject, 200) : '';
+  const subject = (customSubject || `${defaultPrefix}: ${payload.installmentLabel} - ${payload.docTitle}`).slice(
+    0,
+    300,
+  );
+  const mail = await createMailMessage(ctx, {
+    stream: 'transactional',
+    source: input.source,
+    sourceId: input.installmentId,
+    templateKey: SIGN_INSTALLMENT_REMIND_MAIL_TEMPLATE,
+    to: input.to,
+    subject,
     payload,
     status: 'queued',
   });

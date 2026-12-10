@@ -2886,6 +2886,7 @@ export function SignEnvelopeDetailPage() {
               title: envelope.title,
               status: envelope.status,
               sealStatus: envelope.sealStatus,
+              certificateCode: envelope.certificateCode,
               sourceKind: envelope.sourceKind,
               sourceId: envelope.sourceId,
               expiresAt: envelope.expiresAt,
@@ -3579,6 +3580,7 @@ export function SignEnvelopeDetailPage() {
               <InstallmentScheduleCard
                 slug={slug}
                 envelopeId={envelope.id}
+                envelopeTitle={envelope.title}
                 envelopeStatus={envelope.status}
                 sourceKind={envelope.sourceKind}
                 canEdit={hasWriterRole}

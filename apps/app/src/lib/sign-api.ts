@@ -116,11 +116,16 @@ import {
   type SignEnvelopeDuplicateResult,
   type SignEnvelopeDepositRecordContract,
   type SignEnvelopeInstallmentRecordContract,
+  type SignInstallmentBankSummaryContract,
   type SignInstallmentDraftItemInput,
   type SignInstallmentExtractInput,
   type SignInstallmentExtractResult,
   type SignInstallmentListResult,
   type SignInstallmentPreset,
+  type SignInstallmentReminderChannel,
+  type SignInstallmentReminderDraftInput,
+  type SignInstallmentReminderDraftResult,
+  type SignInstallmentSendReminderResult,
   type SignPublicInstallmentBank,
   type SignPublicInstallmentItem,
   type SignEnvelopeDepositSetInput,
@@ -287,6 +292,7 @@ export type {
   SignDrafterRenderPdfResult,
   SignEnvelopeDepositRecordContract,
   SignEnvelopeInstallmentRecordContract,
+  SignInstallmentBankSummaryContract,
   SignInstallmentDraftItemInput,
   SignInstallmentExtractInput,
   SignInstallmentExtractResult,
@@ -1840,6 +1846,48 @@ export const signApi = {
     client.sign.ai.installment_extract({
       envelopeId: input.envelopeId,
       ...(input.totalAmount !== undefined ? { totalAmount: input.totalAmount } : {}),
+      language: input.language ?? 'vi',
+      ...(input.includeAi === undefined ? {} : { includeAi: input.includeAi }),
+    }),
+  setInstallmentAutoRemind: (input: {
+    envelopeId: string;
+    installmentId: string;
+    autoRemindEnabled: boolean;
+  }): Promise<SignEnvelopeInstallmentRecordContract> =>
+    client.sign.installment.set_auto_remind({
+      envelopeId: input.envelopeId,
+      installmentId: input.installmentId,
+      autoRemindEnabled: input.autoRemindEnabled,
+      idempotencyKey: crypto.randomUUID(),
+    }),
+  sendInstallmentReminder: (input: {
+    envelopeId: string;
+    installmentId: string;
+    channel: SignInstallmentReminderChannel;
+    recipientEmail?: string | null;
+    recipientName?: string | null;
+    subject?: string | null;
+    message?: string | null;
+    language?: 'vi' | 'en';
+  }): Promise<SignInstallmentSendReminderResult> =>
+    client.sign.installment.send_reminder({
+      envelopeId: input.envelopeId,
+      installmentId: input.installmentId,
+      channel: input.channel,
+      ...(input.recipientEmail !== undefined ? { recipientEmail: input.recipientEmail } : {}),
+      ...(input.recipientName !== undefined ? { recipientName: input.recipientName } : {}),
+      ...(input.subject !== undefined ? { subject: input.subject } : {}),
+      ...(input.message !== undefined ? { message: input.message } : {}),
+      ...(input.language !== undefined ? { language: input.language } : {}),
+      idempotencyKey: crypto.randomUUID(),
+    }),
+  draftInstallmentReminder: (
+    input: SignInstallmentReminderDraftInput,
+  ): Promise<SignInstallmentReminderDraftResult> =>
+    client.sign.ai.installment_reminder_draft({
+      envelopeId: input.envelopeId,
+      installmentId: input.installmentId,
+      ...(input.channel !== undefined ? { channel: input.channel } : {}),
       language: input.language ?? 'vi',
       ...(input.includeAi === undefined ? {} : { includeAi: input.includeAi }),
     }),

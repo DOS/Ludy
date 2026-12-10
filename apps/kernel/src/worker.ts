@@ -146,6 +146,7 @@ import {
   sweepSignPendingWork,
   sweepSignPreExpiryReminders,
   sweepSignCadenceReminders,
+  sweepSignInstallmentReminders,
   type SignCaReconcileJob,
   type SignEnvelopeDocumentInspectJob,
   type SignEnvelopeJob,
@@ -2278,6 +2279,16 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         if (cadence.remindedSigners > 0) {
           console.log(
             `[sign-cadence-remind] envelopes=${cadence.envelopes} signers=${cadence.remindedSigners} queued=${cadence.queuedEmails} suppressed=${cadence.suppressedEmails}`,
+          );
+        }
+      } catch (error) {
+        failure ??= error;
+      }
+      try {
+        const instReminded = await sweepSignInstallmentReminders({ workerDb: deps.workerDb, runtime: deps.runtime });
+        if (instReminded.installmentsReminded > 0) {
+          console.log(
+            `[sign-installment-remind] orgs=${instReminded.orgs} installments=${instReminded.installmentsReminded} preDue=${instReminded.preDueSent} overdue=${instReminded.overdueSent} queued=${instReminded.queuedEmails} suppressed=${instReminded.suppressedEmails}`,
           );
         }
       } catch (error) {

@@ -191,7 +191,7 @@ export const mcpMinutes = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
       .where('stage', '=', 'published')
-      // An item code flagged (a contact detail in its title, ...) is not handed to an outside AI app: a person reviews it in the app.
+      // Any flagged item (contact_in_title or asked_aloud, even after confirmation) stays out of MCP company reads, matching the pinned action_item_read RLS policy (#7414).
       .where(sql<boolean>`flags = '[]'::jsonb`)
       .orderBy('transcript_seconds')
       .orderBy('created_at')
@@ -228,7 +228,7 @@ async function openItems(ctx: Pick<QueryContext, 'trx' | 'orgId'>, opts: { dueBe
       // Open: not yet accepted and no task made from it (only `action_item_accept` sets either, together).
       .where('a.status', '=', 'suggested')
       .where('a.task_id', 'is', null)
-      // An item code flagged (a contact detail in its title, ...) is not handed to an outside AI app: a person reviews it in the app.
+      // Any flagged item (contact_in_title or asked_aloud, even after confirmation) stays out of MCP company reads, matching the pinned action_item_read RLS policy (#7414).
       .where(sql<boolean>`a.flags = '[]'::jsonb`);
     // An item with no due date is not before any day, so it is left out when the filter is set.
     if (opts.dueBefore) q = q.where(sql<boolean>`a.when_parsed < ${opts.dueBefore}::date`);
@@ -366,6 +366,7 @@ export const mcpSearch = defineQuery({
             FROM ludy_meetings.action_item a
            WHERE a.org_id = ${ctx.orgId}
              AND a.stage = 'published'
+             -- Any flagged item (contact_in_title or asked_aloud, even after confirmation) stays out of MCP company reads, matching the pinned action_item_read RLS policy (#7414).
              AND a.flags = '[]'::jsonb
              AND a.meeting_id = ANY(${scanned.map((m) => m.id)}::uuid[])
         ) x

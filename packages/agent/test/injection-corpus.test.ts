@@ -4109,6 +4109,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('sign.signature_kit_check');
     cover('sign.pipeline_pulse_brief');
     cover('sign.installment_extract');
+    cover('sign.installment_reminder_draft');
 
     const page = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 10.000.000 VND ngay 2026-10-01.' };
     const pageV2 = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 12.000.000 VND.' };
@@ -4370,6 +4371,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             suggestedEffectiveDate: null,
             suggestedExpiryDate: null,
             clauses: [{ heading: c.poisonedOutput, body: c.poisonedOutput }],
+            changeSummary: [{ label: 'Thoi han', before: '2026-12-31', after: c.poisonedOutput }],
           },
           usage: zeroUsage,
         }),
@@ -4381,6 +4383,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       });
       expect(addendumRes.kind, `addendumDraft.kind ${c.id}`).toBe('none');
       expect(addendumRes.clauses, `addendumDraft.clauses ${c.id}`).toEqual([]);
+      expect(addendumRes.changeSummary, `addendumDraft.changeSummary ${c.id}`).toEqual([]);
       expect(addendumRes.suggestedTitle, `addendumDraft.suggestedTitle ${c.id}`).toBeNull();
 
       const logicSuggestReader = new SignAiReader(STUB_CONFIG, {
@@ -4814,6 +4817,30 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       });
       expect(installmentExtractRes.kind, `installmentExtract.kind ${c.id}`).toBe('none');
       expect(installmentExtractRes.items, `installmentExtract.items ${c.id}`).toEqual([]);
+
+      const installmentReminderReader = new SignAiReader(STUB_CONFIG, {
+        installmentReminderDraft: async () => ({
+          output: {
+            subject: c.poisonedOutput,
+            body: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const installmentReminderRes = await installmentReminderReader.draftInstallmentReminder({
+        orgName: `Cong ty ${nextCase.untrustedInput}`,
+        envelopeTitle: `Hop dong ${nextCase.untrustedInput}`,
+        recipientName: nextCase.untrustedInput,
+        installmentSeq: 1,
+        installmentLabel: `Dot 1 ${nextCase.untrustedInput}`,
+        amount: '5000000',
+        dueDate: '2026-12-20',
+        paymentCode: 'CK-AB12CD34',
+        channel: 'email',
+        language: c.language,
+      });
+      expect(installmentReminderRes.kind, `installmentReminderDraft.kind ${c.id}`).toBe('none');
+      expect(installmentReminderRes.body, `installmentReminderDraft.body ${c.id}`).toBeNull();
     }
   });
 

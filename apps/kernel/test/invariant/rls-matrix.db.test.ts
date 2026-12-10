@@ -167,6 +167,9 @@ const PENDING_TABLES = new Set<string>([
   'ludy_finance.stock_period_layer',
   // #7041 (Inter-warehouse transfers, Build 14c; Refs #2525): ludy_finance.stock_transfer and ludy_finance.stock_transfer_line graduated to active RLS checks in Step 1.
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
+  // Stage 18 HR (#7863, #7864, Step 0): smart shift open-slot postings and employee self-pickup claims.
+  'ludy_hr.shift_open_claim',
+  'ludy_hr.shift_open_slot',
   // Stage 17 HR (#7793, #7795): preboarding_invite graduated to active RLS checks in S17-2.
   // Stage 16 HR (#7405, #7406): contractor, contractor_commitment, and contractor_payout are graduated to active RLS checks.
   // Stage 15 HR (#7123, #7126): chat_channel, chat_channel_target, chat_delivery, and member_chat_link are graduated to active RLS checks.
@@ -306,6 +309,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.salary_advance_installment', () => 'false'], // HR, as above.
   ['ludy_hr.salary_advance_request', () => 'false'], // HR, as above.
   ['ludy_hr.shift_assignment', () => 'false'], // HR, as above.
+  ['ludy_hr.shift_open_claim', () => 'false'], // HR Stage 18 (#7863, #7864): closed to agent and sealed contexts; owner/admin/L1 and linked self-employee open-shift claims run only in a user context.
+  ['ludy_hr.shift_open_slot', () => 'false'], // HR Stage 18 (#7863, #7864): closed to agent and sealed contexts; owner/admin/L1 and linked active employee open-slot reads run only in a user context.
   ['ludy_hr.shift_swap_request', () => 'false'], // HR, as above.
   ['ludy_hr.shift_template', () => 'false'], // HR, as above.
   ['ludy_hr.workplace_geofence', () => 'false'], // HR, as above.
@@ -548,6 +553,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.salary_advance_installment', 'false'],
   ['ludy_hr.salary_advance_request', 'false'],
   ['ludy_hr.shift_assignment', 'false'],
+  ['ludy_hr.shift_open_claim', 'false'],
+  ['ludy_hr.shift_open_slot', 'false'],
   ['ludy_hr.shift_swap_request', 'false'],
   ['ludy_hr.shift_template', 'false'],
   ['ludy_hr.workplace_geofence', 'false'],
@@ -4873,6 +4880,75 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           org_id: o.id,
           id: randomUUID(),
           employee_id: employee,
+          shift_template_id: template,
+          work_date: hrShiftDate(),
+        },
+      };
+    },
+  },
+  // #7863 / #7864 (Stage 18, Step 0): employee self-pickup claim on an open shift slot (owner/admin/L1 and linked self-employee in a user context; closed to system and agent contexts). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.shift_open_claim': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      const template = randomUUID();
+      const slot = randomUUID();
+      const workDate = hrShiftDate();
+      return {
+        setup: [
+          { table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix claimant' } },
+          {
+            table: 'ludy_hr.shift_template',
+            values: {
+              org_id: o.id,
+              id: template,
+              code: hrShiftTemplateCode(),
+              name: 'RLS matrix open shift',
+              start_minute: 480,
+              end_minute: 1020,
+            },
+          },
+          {
+            table: 'ludy_hr.shift_open_slot',
+            values: {
+              org_id: o.id,
+              id: slot,
+              shift_template_id: template,
+              work_date: workDate,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          open_slot_id: slot,
+          employee_id: employee,
+        },
+      };
+    },
+  },
+  // #7863 / #7864 (Stage 18, Step 0): open shift slot posted by owner/admin/L1 manager (linked active employee read in a user context; closed to system and agent contexts). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.shift_open_slot': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const template = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_hr.shift_template',
+            values: {
+              org_id: o.id,
+              id: template,
+              code: hrShiftTemplateCode(),
+              name: 'RLS matrix open shift',
+              start_minute: 480,
+              end_minute: 1020,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
           shift_template_id: template,
           work_date: hrShiftDate(),
         },

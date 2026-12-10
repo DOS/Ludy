@@ -309,7 +309,11 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
     await expect(dialog).toBeVisible();
     await expect(dialog.getByTestId('followup-relationship-select')).toHaveValue('renewal');
     await expect(dialog.getByTestId('followup-title-input')).toHaveValue(`Gia hạn hợp đồng - ${parent1Title}`);
-    await expect(dialog.getByTestId('followup-new-expiry-input')).toHaveValue(expiringDate);
+    const expectedSmartEffective = vnDatePlusDaysIso(16);
+    await expect(dialog.getByTestId('followup-effective-date-input')).toHaveValue(expectedSmartEffective);
+    const [effY, effM, effD] = expectedSmartEffective.split('-').map(Number);
+    const expectedSmartExpiry = new Date(Date.UTC(effY! + 1, effM! - 1, effD!)).toISOString().slice(0, 10);
+    await expect(dialog.getByTestId('followup-new-expiry-input')).toHaveValue(expectedSmartExpiry);
     await expect(dialog.getByTestId('followup-copy-signers-checkbox')).toHaveAttribute('aria-checked', 'true');
 
     // AI off (#6170): the Vy draft button says so before the click (disabled with its reason), so there is no
@@ -481,7 +485,7 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
     await triggerBtn.click();
     const dialog = page.getByTestId('sign-followup-dialog');
     await expect(dialog).toBeVisible();
-    await dialog.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)));
+    await dialog.evaluate((el) => Promise.allSettled(el.getAnimations({ subtree: true }).map((a) => a.finished)));
     await assertNoHorizontalOverflow(page);
 
     const dialogBox = await dialog.boundingBox();

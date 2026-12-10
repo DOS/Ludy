@@ -9,6 +9,7 @@ import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { AiActionButton } from '../ai-action-button.tsx';
@@ -18,6 +19,7 @@ import { errorMessage, queryClient } from '../../lib/api.ts';
 import { safeQrSvgPath } from '../../lib/qr-svg.ts';
 import {
   signApi,
+  type SignEnvelopeInstallmentRecordContract,
   type SignInstallmentDraftItemInput,
   type SignInstallmentPreset,
   type SignPublicInstallmentBank,
@@ -25,6 +27,7 @@ import {
 } from '../../lib/sign-api.ts';
 import { copyTextToClipboard } from '../../lib/sign-hash.ts';
 import { toast } from '../../lib/toast.ts';
+import { InstallmentRemindDialog } from './installment-remind-dialog.tsx';
 import { SIGN_QR_QUIET_ZONE } from './sign-qr-modal.tsx';
 
 const WHOLE_VND_RE = /^[0-9]+$/;
@@ -32,6 +35,7 @@ const WHOLE_VND_RE = /^[0-9]+$/;
 export interface InstallmentScheduleCardProps {
   slug: string;
   envelopeId: string;
+  envelopeTitle?: string | null | undefined;
   envelopeStatus: string;
   sourceKind: string;
   canEdit: boolean;
@@ -52,6 +56,7 @@ export function installmentsQueryKey(envelopeId: string): readonly ['sign', 'ins
 export function InstallmentScheduleCard({
   slug,
   envelopeId,
+  envelopeTitle,
   envelopeStatus,
   sourceKind,
   canEdit,
@@ -76,6 +81,7 @@ export function InstallmentScheduleCard({
   const [vyDraftNote, setVyDraftNote] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const [expandedQrId, setExpandedQrId] = useState<string | null>(null);
+  const [remindingItem, setRemindingItem] = useState<SignEnvelopeInstallmentRecordContract | null>(null);
 
   const replaceMutation = useMutation({
     mutationFn: (input: {
@@ -105,6 +111,19 @@ export function InstallmentScheduleCard({
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: installmentsQueryKey(envelopeId) });
       toast(t('waivedToast'));
+    },
+  });
+
+  const setAutoRemindMutation = useMutation({
+    mutationFn: (input: { installmentId: string; autoRemindEnabled: boolean }) =>
+      signApi.setInstallmentAutoRemind({
+        envelopeId,
+        installmentId: input.installmentId,
+        autoRemindEnabled: input.autoRemindEnabled,
+      }),
+    onSuccess: async (updated) => {
+      await queryClient.invalidateQueries({ queryKey: installmentsQueryKey(envelopeId) });
+      toast(updated.autoRemindEnabled ? t('autoRemindEnabledToast') : t('autoRemindDisabledToast'), 'success');
     },
   });
 
@@ -205,7 +224,11 @@ export function InstallmentScheduleCard({
     }
   };
 
-  const busy = replaceMutation.isPending || markPaidMutation.isPending || waiveMutation.isPending;
+  const busy =
+    replaceMutation.isPending ||
+    markPaidMutation.isPending ||
+    waiveMutation.isPending ||
+    setAutoRemindMutation.isPending;
 
   return (
     <Card data-testid="sign-installments-card">
@@ -432,6 +455,7 @@ export function InstallmentScheduleCard({
         {replaceMutation.error ? <ErrorText>{errorMessage(replaceMutation.error)}</ErrorText> : null}
         {markPaidMutation.error ? <ErrorText>{errorMessage(markPaidMutation.error)}</ErrorText> : null}
         {waiveMutation.error ? <ErrorText>{errorMessage(waiveMutation.error)}</ErrorText> : null}
+        {setAutoRemindMutation.error ? <ErrorText>{errorMessage(setAutoRemindMutation.error)}</ErrorText> : null}
 
         {items.length > 0 ? (
           <div className="space-y-2.5">
@@ -490,7 +514,44 @@ export function InstallmentScheduleCard({
                     <span className="font-mono">{item.paymentCode}</span>
                     {item.dueDate ? <span>{item.dueDate}</span> : null}
                     {item.dueTrigger ? <span>{item.dueTrigger}</span> : null}
+                    {item.reminderCount > 0 ? (
+                      <Badge
+                        variant="secondary"
+                        className="text-xs font-normal"
+                        data-testid={`sign-installment-reminded-badge-${item.seq}`}
+                      >
+                        {item.lastRemindedAt
+                          ? t('remindedCountWithDate', {
+                              count: String(item.reminderCount),
+                              date: item.lastRemindedAt.slice(0, 10),
+                            })
+                          : t('remindedCount', { count: String(item.reminderCount) })}
+                      </Badge>
+                    ) : null}
                   </div>
+
+                  {canEdit && !isClosed && item.status === 'pending' ? (
+                    <div className="flex min-h-11 sm:min-h-8 items-center gap-2 text-xs text-muted-foreground">
+                      <Checkbox
+                        id={`${idPrefix}-auto-remind-${item.id}`}
+                        checked={item.autoRemindEnabled}
+                        disabled={busy}
+                        onCheckedChange={(checked) =>
+                          setAutoRemindMutation.mutate({
+                            installmentId: item.id,
+                            autoRemindEnabled: checked === true,
+                          })
+                        }
+                        data-testid={`sign-installment-auto-remind-${item.seq}`}
+                      />
+                      <Label
+                        htmlFor={`${idPrefix}-auto-remind-${item.id}`}
+                        className="cursor-pointer text-xs font-normal text-muted-foreground"
+                      >
+                        {t('autoRemindToggleLabel')}
+                      </Label>
+                    </div>
+                  ) : null}
 
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     <Button
@@ -516,6 +577,19 @@ export function InstallmentScheduleCard({
                     ) : null}
                     {canEdit && item.status === 'pending' ? (
                       <>
+                        {!isClosed ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="min-h-11 sm:min-h-9 text-xs"
+                            disabled={busy}
+                            onClick={() => setRemindingItem(item)}
+                            data-testid={`sign-installment-remind-${item.seq}`}
+                          >
+                            {t('remindButton')}
+                          </Button>
+                        ) : null}
                         <Button
                           type="button"
                           size="sm"
@@ -567,6 +641,17 @@ export function InstallmentScheduleCard({
           <p className="text-xs text-muted-foreground">{t('emptyHint')}</p>
         ) : null}
       </CardContent>
+
+      {remindingItem ? (
+        <InstallmentRemindDialog
+          envelopeId={envelopeId}
+          envelopeTitle={envelopeTitle ?? null}
+          installment={remindingItem}
+          bank={data?.bank ?? null}
+          queryKey={installmentsQueryKey(envelopeId)}
+          onClose={() => setRemindingItem(null)}
+        />
+      ) : null}
     </Card>
   );
 }
