@@ -3,6 +3,7 @@
 // Exposes a closed catalog of 8 read-only Finance queries executed strictly through
 // Runtime.query() as the caller's UserActor + orgId (never Runtime.execute(), zero write tools).
 // Every tool output is bounded and passed through PiiShield before leaving this boundary.
+import { sql } from 'kysely';
 import { z } from 'zod';
 import { createPiiShield, type PiiShield } from '@ludy/agent';
 import {
@@ -13,7 +14,7 @@ import {
   zOverviewRange,
   zVatPeriod,
 } from '@ludy/kernel-contract';
-import { DomainError, type UserActor } from '@ludy/kernel-runtime';
+import { DomainError, defineQuery, type UserActor } from '@ludy/kernel-runtime';
 
 export const LY_FINANCE_TOOL_NAMES = [
   'ly_finance_overview',
@@ -660,3 +661,44 @@ export async function executeLyFinanceTool(
     throw err;
   }
 }
+
+/**
+ * Read-only query checking all 4 kill-switch scopes for Ly Finance Ops:
+ * deployment global ('ai'), org, module ('finance' and 'kernel'), and agent
+ * (caller's member_vy or any finance module agent).
+ */
+export const financeLyOpsKillSwitchQuery = defineQuery({
+  name: 'finance.ly_ops.kill_switch.check',
+  input: z.object({}),
+  access: ['owner', 'admin', 'member', 'viewer'],
+  handler: async (ctx): Promise<{ stopped: boolean }> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Ly Finance kill-switch check requires a user actor');
+    }
+    const userId = ctx.actor.userId;
+    const { rows } = await sql<{ stopped: boolean }>`
+      SELECT (
+        ludy_kernel.global_kill_switch_on('ai')
+        OR EXISTS (
+          SELECT 1 FROM ludy_kernel.kill_switch k
+           WHERE k.org_id = ${ctx.orgId}::uuid
+             AND k.released_at IS NULL
+             AND (
+               k.scope = 'org'
+               OR (k.scope = 'module' AND k.target IN ('finance', 'kernel'))
+               OR (k.scope = 'agent' AND EXISTS (
+                 SELECT 1 FROM ludy_kernel.agent a
+                  WHERE a.org_id = ${ctx.orgId}::uuid
+                    AND (
+                      (a.kind = 'member_vy' AND a.member_user_id = ${userId}::uuid)
+                      OR a.module = 'finance'
+                    )
+                    AND k.target = a.id::text
+               ))
+             )
+        )
+      ) AS stopped
+    `.execute(ctx.trx);
+    return { stopped: rows[0]?.stopped === true };
+  },
+});

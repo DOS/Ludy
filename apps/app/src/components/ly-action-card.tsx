@@ -107,7 +107,7 @@ export function LyActionCard({
         )}
       </div>
 
-      {requestSupplierPayment.isError && <ErrorText message={errorMessage(requestSupplierPayment.error)} />}
+      {requestSupplierPayment.isError && <ErrorText>{errorMessage(requestSupplierPayment.error)}</ErrorText>}
 
       {confirmed ? (
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -164,7 +164,7 @@ export function LyActionCard({
           )}
           {card.kind === 'draft_journal_voucher' && (
             <Link
-              to="/o/$slug/journal-voucher"
+              to="/o/$slug/journal"
               params={{ slug }}
               onClick={() => {
                 onConfirmed(card.id);

@@ -20174,6 +20174,7 @@ export const en = {
       finance_year_end_explain: 'A short note ordering the open items of the year-end checklist',
       finance_household_qtt_explain: 'Plain-words explanation of the 02/CNKD-TNCN-QTT household worksheet',
       finance_ask_books: 'Read a question about the books and choose a report',
+      finance_ly_ops_turn: 'Interactive finance operations drawer turn with coworker Ly',
       finance_expense_variance_note: 'Possible reason for a cost that moved',
       finance_unusual_entries_note: 'A possibility to look at on an entry that looks unusual',
       finance_quarter_summary_note: 'The quarter in plain words',

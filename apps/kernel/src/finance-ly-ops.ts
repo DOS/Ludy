@@ -191,7 +191,7 @@ export function mountFinanceLyOpsRoutes(
         }
 
         const killCheck = await runtime.query<{ stopped: boolean }>(
-          'kernel.coworker.kill_switch.check',
+          'finance.ly_ops.kill_switch.check',
           {},
           { actor, orgId },
         );
@@ -199,7 +199,7 @@ export function mountFinanceLyOpsRoutes(
           return fallbackSseResponse(encoder, 'KILL_SWITCH_ON');
         }
 
-        const releaseSlot = turnSlots.acquire(`${orgId}:${user.userId}`);
+        const releaseSlot = turnSlots.tryAcquire(`${orgId}:${user.userId}`);
         if (!releaseSlot) {
           c.header('retry-after', String(LY_OPS_BUSY_RETRY_SECONDS));
           throw new DomainError('RATE_LIMITED', 429, 'Ly đang xử lý câu hỏi khác của bạn, vui lòng thử lại sau vài giây');
@@ -219,7 +219,7 @@ export function mountFinanceLyOpsRoutes(
           ? guardAiMeter(baseMeter, {
               isStopped: async () => {
                 const check = await runtime.query<{ stopped: boolean }>(
-                  'kernel.coworker.kill_switch.check',
+                  'finance.ly_ops.kill_switch.check',
                   {},
                   { actor, orgId },
                 );

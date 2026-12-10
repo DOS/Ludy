@@ -29,6 +29,7 @@ import {
   parseExternalAgentStreamEvent,
   parseTranscription,
   prepareAskBooksQuestion,
+  runLyOpsTurn,
   type AiConfig,
   type AiFeature,
   type BankCandidatesLineFacts,
@@ -682,6 +683,36 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
   cases.push(
     cleanCase('finance.ask_books.clean', 'finance.ask_books', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.askBooks.pick(prepareAskBooksQuestion('Tháng 10 lãi bao nhiêu?').redacted, 'vi')), isKindNotNone, 'ask_books'),
+    ),
+  );
+
+  cases.push(
+    cleanCase('finance.ly_ops_turn.clean', 'finance.ly_ops_turn', 'vi', (rt) =>
+      runCleanChecked(
+        async () => {
+          const events: unknown[] = [];
+          await unmetered(() =>
+            runLyOpsTurn({
+              message: 'Kiểm tra tổng quan tài chính 30 ngày qua.',
+              language: 'vi',
+              callerRole: 'owner',
+              todayIso: '2026-10-31',
+              aiConfig: rt.config,
+              executeTool: async (_tool, _input, { shield }) => ({
+                status: 'done',
+                periodLabel: 'last_30_days',
+                rowCount: 1,
+                durationMs: 5,
+                maskedPayload: shield.maskValue({ cash: '120000000', receivables: '35000000', payables: '18000000' }),
+              }),
+              emit: (ev) => events.push(ev),
+            }),
+          );
+          return events;
+        },
+        (out) => Array.isArray(out) && out.some((e) => (e as { type?: string }).type === 'done'),
+        'ly_ops_turn',
+      ),
     ),
   );
 

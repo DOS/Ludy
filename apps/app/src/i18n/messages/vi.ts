@@ -20177,6 +20177,7 @@ export const vi = {
       finance_year_end_explain: 'Viết ghi chú ngắn sắp thứ tự các việc còn mở khi kết thúc năm',
       finance_household_qtt_explain: 'Giải thích dễ hiểu bảng tính quyết toán thuế 02/CNKD-TNCN-QTT của hộ kinh doanh',
       finance_ask_books: 'Đọc câu hỏi về sổ sách và chọn báo cáo phù hợp',
+      finance_ly_ops_turn: 'Trao đổi tác vụ tài chính trực tiếp với đồng nghiệp Ly',
       finance_expense_variance_note: 'Gợi ý lý do có thể của khoản chi phí biến động',
       finance_unusual_entries_note: 'Gợi ý điều có thể đáng xem lại ở bút toán trông bất thường',
       finance_quarter_summary_note: 'Tóm tắt quý bằng lời dễ hiểu',

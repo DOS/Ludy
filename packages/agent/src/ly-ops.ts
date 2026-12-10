@@ -123,20 +123,41 @@ const zLyOpsModelActionIntent = z.object({
 
 export type LyOpsModelActionIntent = z.infer<typeof zLyOpsModelActionIntent>;
 
-const zLyOpsTurnDecision = z.discriminatedUnion('kind', [
-  z.object({
-    kind: z.literal('tool_call'),
-    tool: zLyOpsAgentToolName,
-    input: z.record(z.string(), z.unknown()).default({}),
-  }),
-  z.object({
-    kind: z.literal('final'),
-    answer: z.string().min(1).max(3200),
-    actionIntents: z.array(zLyOpsModelActionIntent).max(LY_OPS_AGENT_MAX_ACTION_CARDS).default([]),
-  }),
-]);
+// Flat top-level object schema (avoiding top-level anyOf/discriminatedUnion) for broad OpenAI-compatible provider support.
+const zLyOpsWireDecision = z.object({
+  kind: z.enum(['tool_call', 'final']),
+  tool: zLyOpsAgentToolName.nullable().optional(),
+  input: z.record(z.string(), z.unknown()).nullable().optional(),
+  answer: z.string().max(3200).nullable().optional(),
+  actionIntents: z.array(zLyOpsModelActionIntent).max(LY_OPS_AGENT_MAX_ACTION_CARDS).nullable().optional(),
+});
 
-export type LyOpsTurnDecision = z.infer<typeof zLyOpsTurnDecision>;
+export type LyOpsTurnDecision =
+  | {
+      readonly kind: 'tool_call';
+      readonly tool: LyOpsAgentToolName;
+      readonly input: Record<string, unknown>;
+    }
+  | {
+      readonly kind: 'final';
+      readonly answer: string;
+      readonly actionIntents: LyOpsModelActionIntent[];
+    };
+
+function normalizeWireDecision(wire: z.infer<typeof zLyOpsWireDecision>): LyOpsTurnDecision {
+  if (wire.kind === 'tool_call' && wire.tool) {
+    return {
+      kind: 'tool_call',
+      tool: wire.tool,
+      input: wire.input ?? {},
+    };
+  }
+  return {
+    kind: 'final',
+    answer: wire.answer ?? '',
+    actionIntents: wire.actionIntents ?? [],
+  };
+}
 
 export type LyOpsStepDecider = (params: {
   readonly system: string;
@@ -438,7 +459,7 @@ function defaultDecider(config: AiConfig): LyOpsStepDecider {
     const { output } = await metered('finance.ly_ops_turn', () =>
       generateText({
         model: chatModel(config),
-        output: Output.object({ schema: zLyOpsTurnDecision }),
+        output: Output.object({ schema: zLyOpsWireDecision }),
         system,
         prompt,
         maxOutputTokens: 1500,
@@ -446,8 +467,30 @@ function defaultDecider(config: AiConfig): LyOpsStepDecider {
         ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }),
       }),
     );
-    return output;
+    return normalizeWireDecision(output);
   };
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(signal.reason instanceof Error ? signal.reason : new Error('LY_OPS_TOOL_TIMEOUT'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(signal.reason instanceof Error ? signal.reason : new Error('LY_OPS_TOOL_TIMEOUT'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
 }
 
 function sanitizeFinalAnswer(raw: string, language: LyOpsAgentLanguage): string {
@@ -553,11 +596,14 @@ export async function runLyOpsTurn(params: RunLyOpsTurnParams): Promise<{
     const toolSignal = AbortSignal.any([turnSignal, AbortSignal.timeout(LY_OPS_AGENT_TOOL_TIMEOUT_MS)]);
     let toolOutput: LyOpsToolCallOutput;
     try {
-      toolOutput = await params.executeTool(toolName, decision.input, {
-        shield,
-        step: stepNo,
-        signal: toolSignal,
-      });
+      toolOutput = await raceWithAbort(
+        params.executeTool(toolName, decision.input, {
+          shield,
+          step: stepNo,
+          signal: toolSignal,
+        }),
+        toolSignal,
+      );
     } catch {
       toolOutput = {
         status: 'error',
