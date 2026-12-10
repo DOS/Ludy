@@ -425,6 +425,18 @@ export async function resolveManagerScope(
   if (requestedDepartmentId && !isAdmin && !managedDeptIds.has(requestedDepartmentId)) {
     throw forbiddenRosterError();
   }
+  if (requestedDepartmentId && isAdmin) {
+    const deptRow = await ctx.trx
+      .selectFrom('ludy_hr.department')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('id', '=', requestedDepartmentId)
+      .executeTakeFirst();
+    if (!deptRow) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy phòng ban');
+    }
+  }
 
   return { callerUserId, isAdmin, legalEntityId, managedDeptIds };
 }
