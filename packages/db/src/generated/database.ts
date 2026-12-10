@@ -2843,9 +2843,9 @@ export interface FinanceTaxFilingReceiptTable {
   file_sha256: ColumnType<string, string, NotGranted>;
   file_name: ColumnType<string, string, NotGranted>;
   content_type: ColumnType<string, string, NotGranted>;
-  receipt_number: ColumnType<string | null, string | null | undefined, NotGranted>;
+  receipt_number: ColumnType<string | null, string | null, NotGranted>;
   submitted_on: ColumnType<string, string, NotGranted>;
-  supersedes_receipt_id: ColumnType<string | null, string | null | undefined, NotGranted>;
+  supersedes_receipt_id: ColumnType<string | null, string | null, NotGranted>;
   recorded_by: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
