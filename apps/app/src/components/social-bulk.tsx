@@ -154,7 +154,7 @@ function BulkStickyBar({ status, actions }: { status: ReactNode; actions: ReactN
       ref={barRef}
       placement="sticky"
       data-testid="social-bulk-bar"
-      className="rounded-xl border border-border"
+      className="mt-3 rounded-xl border border-border"
       status={status}
       actions={actions}
     />
@@ -364,7 +364,7 @@ export function BulkBar({
     form === 'replace' ||
     Boolean(progress);
   return (
-    <div className="space-y-2">
+    <>
       <ConfirmDialog
         open={ask.open}
         onOpenChange={(open) => setAsk((a) => ({ ...a, open }))}
@@ -393,7 +393,7 @@ export function BulkBar({
             }
           />
           {hasExpandedPanel && (
-            <Card padding="sm" className="block space-y-2">
+            <Card padding="sm" className="mt-2 block space-y-2">
           {moving && canDecide && (
             <div className="flex flex-wrap items-end gap-2 text-xs">
               <label>
@@ -698,7 +698,7 @@ export function BulkBar({
           ))}
         </Card>
       )}
-    </div>
+    </>
   );
 }
 

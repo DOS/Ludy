@@ -282,6 +282,8 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   const [sort, setSort] = useState<SavedViewSort | null>(null);
   const [adding, setAdding] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
+  // Bumped when a KPI card sets the filter programmatically so ViewTabs drops any selected saved view (#3489).
+  const [viewClear, setViewClear] = useState(0);
   const filters: FilterAst = contactFilterToAst(bar);
   // The search waits for a pause in typing; the rest of the bar applies at once.
   const searchTerm = useDebounced(bar.search.trim(), SEARCH_PAUSE_MS);
@@ -327,11 +329,11 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   // Snapshot unfiltered rows so clicking a KPI filter card keeps the 4 KPI numbers stable without extra network queries.
   const [unfilteredSnapshot, setUnfilteredSnapshot] = useState<{ kind: typeof kind; items: Contact[]; hasMore: boolean } | null>(null);
   useEffect(() => {
-    if (!filtered && contacts.data) {
+    if (!filtered && applied.all.length === 0 && !contacts.isPlaceholderData && contacts.data) {
       const items = contacts.data.pages.flatMap((p) => p.items);
       setUnfilteredSnapshot({ kind, items, hasMore: Boolean(contacts.hasNextPage) });
     }
-  }, [filtered, kind, contacts.data, contacts.hasNextPage]);
+  }, [filtered, applied.all.length, kind, contacts.data, contacts.hasNextPage, contacts.isPlaceholderData]);
   const kpiSource = unfilteredSnapshot?.kind === kind ? unfilteredSnapshot.items : rows;
   const kpiHasMore = unfilteredSnapshot?.kind === kind ? unfilteredSnapshot.hasMore : Boolean(contacts.hasNextPage);
   const kpi = useMemo(() => {
@@ -357,12 +359,18 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
         ? []
         : [{ field: 'has_open_deal', op: 'is', value: true }],
     }));
+    setViewClear((n) => n + 1);
   };
   const toggleTriKpi = (key: 'email' | 'phone' | 'taxCode', value: 'yes' | 'no') => {
     setBar((prev) => ({
       ...EMPTY_CONTACT_FILTER,
       [key]: prev[key] === value && prev.rest.length === 0 ? '' : value,
     }));
+    setViewClear((n) => n + 1);
+  };
+  const clearKpiFilter = () => {
+    setBar(EMPTY_CONTACT_FILTER);
+    setViewClear((n) => n + 1);
   };
   // The name is the open control (#3649), so there is no column of "Mở" buttons; a person's row also says how many deals are open.
   const head = mode === 'companies' ? [t('columns.name'), t('columns.taxCode'), t('columns.people'), t('columns.openDeals')] : [t('columns.name'), t('columns.company'), t('columns.phone'), t('columns.email'), t('columns.openDeals')];
@@ -427,7 +435,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
             label={mode === 'companies' ? t('stats.allCompanies') : t('stats.allPeople')}
             value={kpiHasMore ? `${f.number(kpi.total)}+` : f.number(kpi.total)}
             active={!filtered}
-            onClick={() => setBar(EMPTY_CONTACT_FILTER)}
+            onClick={clearKpiFilter}
           />
           <StatCard
             density="compact"
@@ -452,7 +460,6 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
                 data-testid="companies-stat-missing-tax-code"
                 label={t('stats.missingTaxCode')}
                 value={f.number(kpi.missingTaxCode)}
-                deltaTone={kpi.missingTaxCode > 0 ? 'negative' : 'neutral'}
                 active={bar.taxCode === 'no' && !hasOpenDealFilter}
                 onClick={() => toggleTriKpi('taxCode', 'no')}
               />
@@ -490,7 +497,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
         search={
           <>
             <div className="[&>div]:mb-0">
-              <ViewTabs scope={SCOPE} filters={filters} sort={sort} onApply={apply} />
+              <ViewTabs scope={SCOPE} filters={filters} sort={sort} onApply={apply} clearKey={viewClear} />
             </div>
             <div className="min-w-44 flex-1 sm:max-w-xs">
               <Input id="contact-search" type="search" aria-label={t('filters.search')} placeholder={t('search')} maxLength={100} value={bar.search} onChange={(e) => setBar({ ...bar, search: e.target.value })} />

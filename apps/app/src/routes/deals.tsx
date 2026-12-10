@@ -304,10 +304,16 @@ export function DealsPage() {
   });
   const rows = deals.data?.pages.flatMap((p) => p.items) ?? [];
   // An org with no deal sees one action, the empty state's: the header's "Thêm cơ hội" waits until there is a deal (#3647). The board's answer is the one DealBoard reads.
-  const plainBoard = useQuery({ ...orpc.crm.deals.board.queryOptions({ input: {} }), enabled: view !== 'next' });
+  const plainBoard = useQuery({ ...orpc.crm.deals.board.queryOptions({ input: {} }), enabled: view === 'board' });
   const noDeals = view === 'board' ? !filtered && !plainBoard.error && isEmptyBoard(plainBoard.data) : view === 'list' && !filtered && !deals.isPending && !stages.isPending && !deals.error && !stages.error && rows.length === 0;
+  // Snapshot unfiltered list rows for list-view KPIs so mobile/list view does not fire an extra crm.deals.board query.
+  const [unfilteredRows, setUnfilteredRows] = useState<Deal[] | null>(null);
+  useEffect(() => {
+    if (!filtered && applied.all.length === 0 && !deals.isPlaceholderData && deals.data) {
+      setUnfilteredRows(deals.data.pages.flatMap((p) => p.items));
+    }
+  }, [filtered, applied.all.length, deals.data, deals.isPlaceholderData]);
   const kpi = useMemo(() => {
-    const cols = plainBoard.data?.columns ?? [];
     let openCount = 0;
     let openTotal = new Decimal(0);
     let overdueCount = 0;
@@ -315,22 +321,40 @@ export function DealsPage() {
     let wonTotal = new Decimal(0);
     let lostCount = 0;
     let lostTotal = new Decimal(0);
-    for (const col of cols) {
-      if (col.stage.kind === 'open') {
-        openCount += col.count;
-        openTotal = openTotal.plus(col.total);
-        for (const card of col.cards) {
-          if (isDealOverdue(card)) overdueCount += 1;
+    if (plainBoard.data) {
+      for (const col of plainBoard.data.columns) {
+        if (col.stage.kind === 'open') {
+          openCount += col.count;
+          openTotal = openTotal.plus(col.total);
+          for (const card of col.cards) {
+            if (isDealOverdue(card)) overdueCount += 1;
+          }
+        } else if (col.stage.kind === 'won') {
+          wonCount += col.count;
+          wonTotal = wonTotal.plus(col.total);
+        } else if (col.stage.kind === 'lost') {
+          lostCount += col.count;
+          lostTotal = lostTotal.plus(col.total);
         }
-      } else if (col.stage.kind === 'won') {
-        wonCount += col.count;
-        wonTotal = wonTotal.plus(col.total);
-      } else if (col.stage.kind === 'lost') {
-        lostCount += col.count;
-        lostTotal = lostTotal.plus(col.total);
+      }
+    } else {
+      const source = unfilteredRows ?? rows;
+      for (const deal of source) {
+        if (deal.stageKind === 'open') {
+          openCount += 1;
+          openTotal = openTotal.plus(deal.amount);
+          if (isDealOverdue(deal)) overdueCount += 1;
+        } else if (deal.stageKind === 'won') {
+          wonCount += 1;
+          wonTotal = wonTotal.plus(deal.amount);
+        } else if (deal.stageKind === 'lost') {
+          lostCount += 1;
+          lostTotal = lostTotal.plus(deal.amount);
+        }
       }
     }
     return {
+      ready: Boolean(plainBoard.data || unfilteredRows || rows.length > 0),
       openCount,
       openTotal: openTotal.toFixed(),
       overdueCount,
@@ -339,7 +363,7 @@ export function DealsPage() {
       lostCount,
       lostTotal: lostTotal.toFixed(),
     };
-  }, [plainBoard.data]);
+  }, [plainBoard.data, unfilteredRows, rows]);
   const toggleStatusKpi = (status: 'open' | 'won' | 'lost') => {
     setBar((prev) => ({ ...EMPTY_DEAL_FILTER, status: prev.status === status && prev.close === '' ? '' : status }));
     setViewClear((n) => n + 1);
@@ -382,7 +406,7 @@ export function DealsPage() {
         <DealNextSteps canEdit={canEdit} canManage={canManage} slug={slug} />
       ) : (
         <>
-      {!noDeals && plainBoard.data && (
+      {!noDeals && kpi.ready && (
         <StatStrip columns={4} className="mb-4" data-testid="deals-stat-strip">
           <StatCard
             density="compact"
@@ -398,7 +422,6 @@ export function DealsPage() {
             data-testid="deals-stat-overdue"
             label={t('stats.overdue')}
             value={kpi.overdueCount}
-            deltaTone={kpi.overdueCount > 0 ? 'negative' : 'neutral'}
             active={bar.close === 'overdue'}
             onClick={toggleOverdueKpi}
           />
@@ -408,7 +431,6 @@ export function DealsPage() {
             label={t('stats.wonRecent')}
             value={<MoneyText>{formatMoney(kpi.wonTotal, locale, 'VND')}</MoneyText>}
             hint={t('stats.dealCount', { count: kpi.wonCount })}
-            deltaTone="positive"
             active={bar.status === 'won' && bar.close === ''}
             onClick={() => toggleStatusKpi('won')}
           />
