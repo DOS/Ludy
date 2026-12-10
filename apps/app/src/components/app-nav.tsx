@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from 'react';
 import { Link, useLocation, useNavigate } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
@@ -293,7 +293,10 @@ export function ShellNav({
   const currentTo = currentMenuItem(effectivePathname);
   const settingsSelected = current === undefined && isSettingsPath(effectivePathname);
   const isDrawer = mode === 'drawer';
-  const visibleNavPaths = new Set((visibleNav ?? installedItems(installedModules(), ALL_NAV)).map((entry) => entry.to));
+  const visibleNavPaths = useMemo(
+    () => new Set((visibleNav ?? installedItems(installedModules(), ALL_NAV)).map((entry) => entry.to)),
+    [visibleNav],
+  );
   const isPathVisible = (to: string) => visibleNavPaths.has(to);
   const markPendingPath = (targetPath: string, event: ClickModifierEvent) => {
     if (isPlainLeftClick(event) && targetPath !== pathname) {
@@ -444,7 +447,7 @@ export function ShellNav({
       const financeStockTreeExpanded = resolveTreeExpanded('finance:stock', financeStockExpanded, activeFinanceStock !== null);
       const financeBooksTreeExpanded = resolveTreeExpanded('finance:books', financeBooksExpanded, activeFinanceBooks !== null);
       const hrPayrollTreeExpanded = resolveTreeExpanded('hr:payroll', hrPayrollExpanded, activeHrPayroll !== null);
-      const hasActiveMyWorkChild = isMyWorkRoot && tasksTreeExpanded && onMyWorkRoute && activeMyWorkNav !== null;
+      const hasActiveMyWorkChild = isMyWorkRoot && tasksTreeExpanded && onMyWorkRoute;
       const hasActiveTasksChild = isMyWorkRoot && tasksTreeExpanded && (onTasksRoute || onMyWorkRoute);
       const hasActiveNotesChild = isNotesRoot && notesExpanded && onNotesRoute && activeNotesNav !== null;
       const hasActiveNestedChild =
@@ -1396,7 +1399,7 @@ export function ShellNav({
                 </li>
               );
             })}
-            <li role="separator" className="my-1 border-t border-sidebar-border/60" />
+            <li aria-hidden="true" className="my-1 border-t border-sidebar-border/60" />
             {apps.map((a) => {
               const selected = a.id === current?.id;
               const showDot = hasBadge(a.groups.flatMap((g) => g.items)) || appDots?.[a.id] === true;
