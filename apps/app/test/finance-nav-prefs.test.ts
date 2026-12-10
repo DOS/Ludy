@@ -66,29 +66,29 @@ afterEach(() => {
 describe('Finance 5-group sidebar preferences', () => {
   const allGroups: readonly FinanceSidebarGroup[] = ['documents', 'sales', 'tax', 'stock', 'books'];
 
-  it('defaults all 5 groups to expanded and persists collapse/expand changes in localStorage', () => {
+  it('defaults all 5 groups to collapsed and persists expand/collapse changes in localStorage', () => {
     const { store } = stubBrowserStorage();
 
     for (const group of allGroups) {
-      expect(getFinanceSidebarGroupExpanded(group), group).toBe(true);
+      expect(getFinanceSidebarGroupExpanded(group), group).toBe(false);
     }
 
-    setFinanceSidebarGroupExpanded('documents', false);
-    setFinanceSidebarGroupExpanded('tax', false);
-    expect(store.get(FINANCE_SIDEBAR_EXPANDED_KEYS.documents)).toBe('false');
-    expect(store.get(FINANCE_SIDEBAR_EXPANDED_KEYS.tax)).toBe('false');
-    expect(getFinanceSidebarGroupExpanded('documents')).toBe(false);
-    expect(getFinanceSidebarGroupExpanded('sales')).toBe(true);
-    expect(getFinanceSidebarGroupExpanded('tax')).toBe(false);
-    expect(getFinanceSidebarGroupExpanded('stock')).toBe(true);
-    expect(getFinanceSidebarGroupExpanded('books')).toBe(true);
-
     setFinanceSidebarGroupExpanded('documents', true);
+    setFinanceSidebarGroupExpanded('tax', true);
     expect(store.get(FINANCE_SIDEBAR_EXPANDED_KEYS.documents)).toBe('true');
+    expect(store.get(FINANCE_SIDEBAR_EXPANDED_KEYS.tax)).toBe('true');
     expect(getFinanceSidebarGroupExpanded('documents')).toBe(true);
+    expect(getFinanceSidebarGroupExpanded('sales')).toBe(false);
+    expect(getFinanceSidebarGroupExpanded('tax')).toBe(true);
+    expect(getFinanceSidebarGroupExpanded('stock')).toBe(false);
+    expect(getFinanceSidebarGroupExpanded('books')).toBe(false);
+
+    setFinanceSidebarGroupExpanded('documents', false);
+    expect(store.get(FINANCE_SIDEBAR_EXPANDED_KEYS.documents)).toBe('false');
+    expect(getFinanceSidebarGroupExpanded('documents')).toBe(false);
   });
 
-  it('falls back safely to expanded when localStorage throws (private browsing)', () => {
+  it('falls back safely to collapsed when localStorage throws (private browsing)', () => {
     vi.stubGlobal('window', {
       localStorage: {
         getItem: () => {
@@ -104,8 +104,8 @@ describe('Finance 5-group sidebar preferences', () => {
     });
 
     for (const group of allGroups) {
-      expect(getFinanceSidebarGroupExpanded(group)).toBe(true);
-      expect(() => setFinanceSidebarGroupExpanded(group, false)).not.toThrow();
+      expect(getFinanceSidebarGroupExpanded(group)).toBe(false);
+      expect(() => setFinanceSidebarGroupExpanded(group, true)).not.toThrow();
     }
   });
 });

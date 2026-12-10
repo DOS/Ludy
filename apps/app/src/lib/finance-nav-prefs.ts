@@ -41,12 +41,12 @@ function subscribePrefs(onStoreChange: () => void): () => void {
 }
 
 export function getFinanceSidebarGroupExpanded(group: FinanceSidebarGroup): boolean {
-  if (typeof window === 'undefined') return true;
+  if (typeof window === 'undefined') return false;
   try {
     const raw = window.localStorage.getItem(FINANCE_SIDEBAR_EXPANDED_KEYS[group]);
-    return raw !== 'false';
+    return raw === 'true';
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -64,7 +64,7 @@ export function useFinanceSidebarGroupExpanded(
   group: FinanceSidebarGroup,
 ): readonly [boolean, (expanded: boolean) => void] {
   const getSnapshot = useCallback(() => getFinanceSidebarGroupExpanded(group), [group]);
-  const expanded = useSyncExternalStore(subscribePrefs, getSnapshot, () => true);
+  const expanded = useSyncExternalStore(subscribePrefs, getSnapshot, () => false);
   const update = useCallback(
     (next: boolean) => {
       setFinanceSidebarGroupExpanded(group, next);

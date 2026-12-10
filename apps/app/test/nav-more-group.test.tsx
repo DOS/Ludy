@@ -244,66 +244,22 @@ describe('the menu: a collapsed "Thêm" group at the foot, open on one of its sc
 describe('the Tài chính menu: Tổng quan, Chứng từ, Bán hàng, Mua hàng, Ngân hàng, Thuế, and "Thêm" (Hàng hóa, Sổ sách)', () => {
   const menuNames = (html: string) => [...html.matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]);
 
-  it('draws one group of the jobs by name with 5 collapsible Finance trees (#7886), then "Thêm" with stock and books, and no group heading', () => {
+  it('draws one group of the jobs by name with 5 collapsible Finance trees collapsed by default (#7886), then "Thêm" with stock and books, and no group heading', () => {
     const html = shell('/o/acme/accounting');
-    expect(menuNames(html)).toEqual([
-      'Tổng quan tài chính',
-      'Chứng từ',
-      'Chờ duyệt',
-      'Tất cả chứng từ',
-      'Phiếu thu chi',
-      'Bán hàng',
-      'Hóa đơn bán ra',
-      'Khách hàng',
-      'Nhắc thu nợ',
-      'Mua hàng',
-      'Ngân hàng',
-      'Thuế',
-      'Thuế GTGT',
-      'Hóa đơn Cổng thuế',
-      'Hộ kinh doanh',
-      'Hàng hóa',
-      'Tồn kho',
-      'Sàn TMĐT',
-      'Sổ sách',
-      'Bút toán',
-      'Sổ cái',
-      'Tài sản cố định',
-    ]);
+    expect(menuNames(html)).toEqual(['Tổng quan tài chính', 'Chứng từ', 'Bán hàng', 'Mua hàng', 'Ngân hàng', 'Thuế', 'Hàng hóa', 'Sổ sách']);
     expect(html).not.toMatch(/<p id="[^"]*-(sell|buy|ledger)"/);
     expect(html).not.toContain('Sổ sách &amp; Thuế');
-    for (const sub of ['customers', 'ledger', 'fixed-assets', 'payment-reminders', 'vouchers', 'portal-invoices', 'household', 'marketplace']) {
-      expect(html, sub).toContain(`href="/o/acme/${sub}"`);
+    for (const group of ['documents', 'sales', 'tax', 'stock', 'books']) {
+      expect(html, group).toContain(`data-testid="sidebar-finance-${group}-toggle"`);
+      expect(html, group).not.toContain(`data-testid="sidebar-finance-${group}-list"`);
     }
+    for (const gone of ['customers', 'ledger', 'fixed-assets', 'payment-reminders', 'vouchers']) expect(html, gone).not.toContain(`href="/o/acme/${gone}"`);
     expect(Object.keys(viMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more', 'reports']);
     expect(Object.keys(enMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more', 'reports']);
   });
 
   it('names them in English too', () => {
-    expect(menuNames(shell('/o/acme/accounting', 'en'))).toEqual([
-      'Finance overview',
-      'Documents',
-      'Pending approval',
-      'All documents',
-      'Vouchers',
-      'Sales',
-      'Sales invoices',
-      'Customers',
-      'Payment reminders',
-      'Purchases',
-      'Bank',
-      'Tax',
-      'VAT',
-      'Tax portal invoices',
-      'Household business',
-      'Stock',
-      'Stock levels',
-      'Marketplace',
-      'Ledgers',
-      'Journal',
-      'Ledger',
-      'Fixed assets',
-    ]);
+    expect(menuNames(shell('/o/acme/accounting', 'en'))).toEqual(['Finance overview', 'Documents', 'Sales', 'Purchases', 'Bank', 'Tax', 'Stock', 'Ledgers']);
   });
 
   it('opens Bán hàng on the sales invoices and Sổ sách on the journal, and marks them current for every tab and screen under them', () => {
