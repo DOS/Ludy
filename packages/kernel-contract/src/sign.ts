@@ -139,10 +139,15 @@ export const zSignPublicViewInput = z.strictObject({
   token: zSignToken,
 });
 
-export const zSignPublicPdfInput = z.strictObject({
-  token: zSignToken,
-  documentId: zId.optional(),
-});
+export const zSignPublicPdfInput = z
+  .strictObject({
+    token: zSignToken,
+    documentId: zId.optional(),
+    artifact: z.enum(['sealed', 'certificate']).optional(),
+  })
+  .refine((value) => !(value.documentId !== undefined && value.artifact !== undefined), {
+    message: 'Cannot specify both documentId and artifact',
+  });
 
 export const zSignPublicOtpRequestInput = z.strictObject({
   token: zSignToken,
@@ -436,6 +441,15 @@ export function sanitizeSignPublicBranding(raw: unknown): SignPublicBranding | n
   };
 }
 
+export interface SignPublicSignerProgress {
+  name: string;
+  roleLabel: string;
+  signerRole: 'signer' | 'approver';
+  routingOrder: number;
+  status: string;
+  signedAt: string | null;
+}
+
 export type SignPublicView =
   | {
       state: 'preparing';
@@ -469,10 +483,15 @@ export type SignPublicView =
     }
   | {
       state: 'already_completed';
+      orgName?: string;
       branding?: SignPublicBranding | null;
       title: string;
       status: 'sent' | 'in_progress' | 'completed';
       signerRole: 'signer' | 'approver';
+      completedAt?: string | null;
+      hasSealedPdf?: boolean;
+      hasCertificate?: boolean;
+      signers?: SignPublicSignerProgress[];
       deposit: SignPublicDepositSummary | null;
       installments?: SignPublicInstallmentItem[];
       installmentBank?: SignPublicInstallmentBank | null;
