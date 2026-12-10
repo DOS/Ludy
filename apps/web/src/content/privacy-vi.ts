@@ -15,7 +15,7 @@ export const privacyVi: PrivacyCopy = {
   crumbLabel: 'Đường dẫn trang',
   title: 'Chính sách quyền riêng tư',
   lead: 'Trang này nói rõ Ludy xử lý dữ liệu thế nào khi bạn dùng tiện ích Ludy cho trình duyệt và khi bạn dùng Ludy Cloud. Phần về tiện ích đi trước, vì đó là phần cần đọc trước khi bạn bấm ghi.',
-  versionLine: 'Phiên bản 1.4, có hiệu lực từ 10/12/2026.',
+  versionLine: 'Phiên bản 1.5, có hiệu lực từ 10/12/2026.',
   reviewNotice: 'Chính sách này đang được rà soát và có thể được cập nhật.',
   contentsTitle: 'Nội dung',
   sections: [
@@ -27,7 +27,7 @@ export const privacyVi: PrivacyCopy = {
           kind: 'list',
           items: [
             'Tiện ích chỉ ghi khi bạn bấm "Bắt đầu ghi" trên tab họp, sau khi bạn xác nhận rằng mọi người tham gia đã được báo và đồng ý.',
-            'Bản ghi chỉ đi tới một địa chỉ Ludy mà bạn đã chọn: app.ludy.vn, hoặc máy chủ Ludy riêng của công ty bạn.',
+            'Bản ghi đi tới Ludy Cloud (đăng nhập tại app.ludy.vn, gọi API tới api.ludy.vn, và tải tệp phương tiện lên địa chỉ kho lưu trữ được máy chủ cấp phép khi bật lưu trữ trực tiếp).',
             'Âm thanh và video của mỗi cuộc họp được lưu mã hóa bằng khóa riêng. Hết thời hạn giữ, khóa bị hủy và bản ghi không còn đọc được; phần văn bản bị xóa theo thời hạn của nó.',
             'Ludy không bán dữ liệu, không chạy quảng cáo, không theo dõi bạn, và không dùng dữ liệu để đánh giá tín dụng hay cho vay.',
             'Bạn có thể thu hồi tiện ích bất cứ lúc nào trong Ludy, ở mục thiết bị đã kết nối.',
@@ -81,9 +81,9 @@ export const privacyVi: PrivacyCopy = {
         {
           kind: 'list',
           items: [
-            'Tiện ích chỉ liên lạc với một địa chỉ: app.ludy.vn (Ludy Cloud), hoặc địa chỉ máy chủ Ludy riêng của công ty bạn mà bạn gõ lúc cài đặt. Với máy chủ riêng, trình duyệt hỏi quyền cho đúng địa chỉ đó. Tiện ích không liên lạc địa chỉ nào khác và chỉ nhận địa chỉ https (hoặc localhost).',
+            'Tiện ích bản phát hành trên kho chỉ kết nối với Ludy Cloud: đăng nhập trình duyệt tại app.ludy.vn, gọi API tới api.ludy.vn, và khi Ludy Cloud dùng kho lưu trữ đối tượng trực tiếp, tệp ghi âm hoặc video được tải lên qua https tới đúng một địa chỉ tải lên có chữ ký ngắn hạn do api.ludy.vn cấp. Bản phát hành trên kho không có ô nhập máy chủ riêng và không liên lạc địa chỉ nào khác.',
             'Bản ghi chưa tải lên nằm trên máy bạn, trong bộ nhớ riêng của tiện ích, và bị xóa khi đã tải lên xong. Nếu tải lên lỗi, bản ghi còn đó cho đến khi bạn tải lại hoặc xóa khỏi máy.',
-            'Đăng nhập diễn ra ở trang đăng nhập của Ludy, mở trong một tab trình duyệt (quay về trang đích nội bộ của tiện ích với app.ludy.vn và localhost) hoặc cửa sổ đăng nhập dự phòng. Tiện ích không bao giờ thấy mật khẩu hay phiên đăng nhập của ứng dụng.',
+            'Đăng nhập diễn ra ở trang đăng nhập của Ludy, mở trong một tab trình duyệt (quay về trang đích nội bộ của tiện ích với app.ludy.vn) hoặc cửa sổ đăng nhập dự phòng. Tiện ích không bao giờ thấy mật khẩu hay phiên đăng nhập của ứng dụng.',
             'Mã đăng nhập của tiện ích chỉ có hiệu lực cho một tổ chức, một thành viên và các tính năng bạn đã bật. Nó hết hạn sau 90 ngày, mất hiệu lực ngay khi bạn bị gỡ khỏi tổ chức, và mỗi lần dùng đều có dòng trong nhật ký kiểm toán.',
           ],
         },
@@ -92,11 +92,10 @@ export const privacyVi: PrivacyCopy = {
           kind: 'list',
           items: [
             'Lưu trữ (storage): giữ địa chỉ Ludy, mã đăng nhập và các tính năng bạn đã bật, và giữ bản ghi trên máy đến khi tải lên xong.',
-            'Đăng nhập (identity): mở trang đăng nhập Ludy trong cửa sổ dự phòng (máy chủ riêng hoặc khi không mở được tab thường) để bạn đăng nhập và cho phép tiện ích.',
-            'Địa chỉ app.ludy.vn: gửi bản ghi, thông tin cuộc họp và ghi chú hoặc việc bạn chủ động lưu tới Ludy Cloud, và lấy danh sách tính năng.',
+            'Đăng nhập (identity): mở trang đăng nhập Ludy trong cửa sổ dự phòng (khi không mở được tab trình duyệt thường) để bạn đăng nhập và cho phép tiện ích.',
+            'Địa chỉ api.ludy.vn (quyền máy chủ): gửi bản ghi, thông tin cuộc họp và ghi chú hoặc việc bạn chủ động lưu tới Ludy Cloud, xin phiếu tải tệp, và lấy danh sách tính năng; trang xác nhận đăng nhập mở app.ludy.vn trong tab (web_accessible_resources chỉ cho phép connected.html với app.ludy.vn). Tiện ích không bao giờ xin quyền máy chủ cho trang web bạn đang xem.',
             'Ghi tab (tabCapture), tài liệu ngoài màn hình (offscreen) và tab đang mở (activeTab) cho Ghi cuộc họp: chỉ được xin khi bạn bật "Ghi cuộc họp"; khi bạn tắt "Ghi cuộc họp", tiện ích trả lại tabCapture và offscreen ngay, và trả lại activeTab nếu Web Clipper cũng đang tắt. Chúng chỉ ghi âm thanh của tab bạn bấm ghi và đọc nguồn https cùng đường dẫn của tab đó để kiểm tra trùng cuộc gọi, không bao giờ ghi tab khác.',
             'Tab đang mở (activeTab) và chạy tập lệnh theo thao tác bấm (scripting) cho Cắt trang web: quyền tùy chọn chỉ được xin khi bạn bật Web Clipper trong mục Ghi chú; khi bạn tắt Web Clipper, tiện ích trả lại quyền scripting ngay, còn quyền activeTab chỉ được trả lại khi cả Ghi cuộc họp và Web Clipper đều tắt. Tập lệnh chỉ chạy một lần trên trang http hoặc https đang mở khi bạn bấm "Cắt & lưu trang này" hoặc "Đọc vào khung trên", không bao giờ chạy nền.',
-            'Một địa chỉ máy chủ riêng: chỉ với công ty tự chạy Ludy, và chỉ đúng một địa chỉ do bạn gõ để kết nối API tới máy chủ đó, không bao giờ xin quyền cho trang web bạn đang xem.',
           ],
         },
         { kind: 'p', text: 'Tiện ích không dùng mã tải từ xa: toàn bộ mã nằm trong gói cài đặt.' },
