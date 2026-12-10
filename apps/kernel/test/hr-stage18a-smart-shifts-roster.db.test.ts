@@ -30,12 +30,15 @@ import {
   Runtime,
   SUBJECT_WRAP_INFO,
   SubjectVault,
+  contentGeneration,
   parseVaultKey,
+  sha256Hex,
+  type BlobStore,
 } from '@ludy/kernel-runtime';
 import { hrCommands, hrQueries } from '@ludy/mod-hr';
 import { runHrChatJob } from '../src/hr-chat-job.ts';
 import { HrChatSaveBudget, saveHrChatChannel } from '../src/hr-chat-save.ts';
-import { purgeOrg } from '../src/org-purge.ts';
+import { orgPurgeCommand, purgeOrg } from '../src/org-purge.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { enterUser } from './context-token.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
@@ -46,7 +49,24 @@ const suite = ADMIN ? describe : describe.skip;
 
 const TG_TOKEN = ['123456789', 'AAFakeTelegramTokenForStage18aTestOnly'].join(':');
 
+class MemoryStore implements BlobStore {
+  readonly blobs = new Map<string, Uint8Array>();
+  async put(key: string, bytes: Uint8Array) {
+    this.blobs.set(key, bytes);
+    return contentGeneration(sha256Hex(bytes));
+  }
+  async get(key: string) {
+    const b = this.blobs.get(key);
+    if (!b) throw new Error(`missing blob ${key}`);
+    return b;
+  }
+  async delete(key: string) {
+    this.blobs.delete(key);
+  }
+}
+
 suite('HR Stage 18 S18-1 Smart Shifts weekly copy & publish roster (#7864)', () => {
+  const store = new MemoryStore();
   const dbName = `ludy_test_hr18a_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let adminPool: pg.Pool;
@@ -144,7 +164,10 @@ suite('HR Stage 18 S18-1 Smart Shifts weekly copy & publish roster (#7864)', () 
       queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries],
     };
     rt = new Runtime(createDb(appPool), rtOpts).register(defs);
-    workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS, subjectVault }).register(defs);
+    workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS, subjectVault }).register({
+      commands: [...defs.commands, orgPurgeCommand({ store })],
+      queries: defs.queries,
+    });
   });
 
   afterAll(async () => {
