@@ -257,6 +257,14 @@ function buildSelfClaimResult(row: OpenClaimRow): HrSelfShiftOpenClaimResult {
   };
 }
 
+async function acquireOpenSlotLock(trx: Trx, orgId: string, openSlotId: string): Promise<void> {
+  await sql`
+    SELECT pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtextextended(${`hr.shift.open_slot:${orgId}:${openSlotId}`}, 0)
+    )
+  `.execute(trx);
+}
+
 async function assertCanManageOpenSlotDepartment(
   trx: Trx,
   orgId: string,
@@ -732,11 +740,7 @@ export const shiftOpenSlotClose = defineCommand({
       }
     }
 
-    await sql`
-      SELECT pg_catalog.pg_advisory_xact_lock(
-        pg_catalog.hashtextextended(${`hr.shift.open_slot:${ctx.orgId}:${parsed.id}`}, 0)
-      )
-    `.execute(ctx.trx);
+    await acquireOpenSlotLock(ctx.trx, ctx.orgId, parsed.id);
 
     const slot = await ctx.trx
       .selectFrom('ludy_hr.shift_open_slot')
@@ -1001,11 +1005,7 @@ export const shiftOpenClaimApprove = defineCommand({
       .executeTakeFirst();
     if (!claimPre) throw openClaimNotFound();
 
-    await sql`
-      SELECT pg_catalog.pg_advisory_xact_lock(
-        pg_catalog.hashtextextended(${`hr.shift.open_slot:${ctx.orgId}:${claimPre.open_slot_id}`}, 0)
-      )
-    `.execute(ctx.trx);
+    await acquireOpenSlotLock(ctx.trx, ctx.orgId, claimPre.open_slot_id);
 
     const emp = await lockShiftEmployee(ctx.trx, ctx.orgId, claimPre.employee_id);
 
@@ -1321,11 +1321,7 @@ export const shiftOpenClaimReject = defineCommand({
       .executeTakeFirst();
     if (!claimPre) throw openClaimNotFound();
 
-    await sql`
-      SELECT pg_catalog.pg_advisory_xact_lock(
-        pg_catalog.hashtextextended(${`hr.shift.open_slot:${ctx.orgId}:${claimPre.open_slot_id}`}, 0)
-      )
-    `.execute(ctx.trx);
+    await acquireOpenSlotLock(ctx.trx, ctx.orgId, claimPre.open_slot_id);
 
     const emp = await lockShiftEmployee(ctx.trx, ctx.orgId, claimPre.employee_id, { allowEnded: true });
 
@@ -1663,6 +1659,8 @@ export const selfShiftOpenClaimSubmit = defineCommand({
       throw new DomainError('HR_SELF_NOT_LINKED', 403, 'Tài khoản của bạn chưa được liên kết với hồ sơ nhân viên nào');
     }
 
+    await acquireOpenSlotLock(ctx.trx, ctx.orgId, parsed.openSlotId);
+
     const emp = await lockShiftEmployee(ctx.trx, ctx.orgId, selfEmp.id);
 
     const slot = await ctx.trx
@@ -1671,6 +1669,7 @@ export const selfShiftOpenClaimSubmit = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', emp.legal_entity_id)
       .where('id', '=', parsed.openSlotId)
+      .forUpdate()
       .executeTakeFirst();
     if (!slot) throw openSlotNotFound();
 

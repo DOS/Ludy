@@ -98,10 +98,7 @@ BEGIN
        v_role IN ('owner', 'admin')
        OR s.department_id IS NULL
        OR (v_is_active_emp AND v_emp_dept_id IS NOT NULL AND s.department_id = v_emp_dept_id)
-       OR (v_has_managed AND s.department_id IS NOT NULL AND (
-             ludy_hr.is_active_dept_manager(v_org, s.department_id)
-          OR ludy_hr.is_active_operational_l1_delegate(v_org, s.department_id)
-       ))
+       OR (v_has_managed AND s.department_id IS NOT NULL AND ludy_hr.is_active_dept_manager(v_org, s.department_id))
      )
    GROUP BY c.open_slot_id;
 END $$;
