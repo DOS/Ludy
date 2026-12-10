@@ -26,6 +26,7 @@ import {
   PORTAL_SESSION_SECONDS,
   PORTAL_XML_PER_REQUEST,
   type PortalCaptchaView,
+  type PortalListDirection,
   type PortalListResult,
   type PortalXmlResult,
 } from '@ludy/kernel-contract';
@@ -71,7 +72,7 @@ export interface StepOptions {
 export interface PortalSync {
   captcha(orgId: string, actor: UserActor, period: string): Promise<PortalCaptchaView>;
   login(orgId: string, actor: UserActor, input: { period: string; challenge: string; captcha: string; password: string; consent: true }): Promise<{ session: string; expiresInSeconds: number }>;
-  fetchList(orgId: string, actor: UserActor, input: { period: string; session: string }, options?: StepOptions): Promise<PortalListResult>;
+  fetchList(orgId: string, actor: UserActor, input: { period: string; session: string; direction?: PortalListDirection | undefined }, options?: StepOptions): Promise<PortalListResult>;
   fetchXml(orgId: string, actor: UserActor, input: { period: string; session: string; listId: string }, options?: StepOptions): Promise<PortalXmlResult>;
 }
 
@@ -285,6 +286,7 @@ export function createPortalSync(deps: PortalSyncDeps): PortalSync {
     },
 
     async fetchList(orgId, actor, input, options = {}) {
+      const direction: PortalListDirection = input.direction ?? 'purchase';
       const range = vatPeriodRange(input.period);
       const { taxCode: current } = await authorize(orgId, actor);
       const { token, exp } = openSession(input.session, orgId, actor, input.period, current);
@@ -299,20 +301,30 @@ export function createPortalSync(deps: PortalSyncDeps): PortalSync {
           async (taxCode, started) => {
             owner = started.legalEntityId && started.ownTaxCodes ? { entityId: started.legalEntityId, own: started.ownTaxCodes } : taxCode;
             // One deadline for the whole list, never past the session's own expiry.
-            return client.purchaseInvoices(token, range.from, range.to, { deadline: Math.min(now() + stepMs, exp), ...(options.signal ? { signal: options.signal } : {}) });
+            const stepLimit = { deadline: Math.min(now() + stepMs, exp), ...(options.signal ? { signal: options.signal } : {}) };
+            return direction === 'sale' ? client.salesInvoices(token, range.from, range.to, stepLimit) : client.purchaseInvoices(token, range.from, range.to, stepLimit);
           },
           (a) => String(a.reduce((n, q) => n + q.rows.length, 0)),
         );
         // Normalized and checked before anything is stored: a list Ludy cannot use is said at once, and nothing is
         // filed. The worker reads the stored answer again with the same rules when it records the list.
         const normalized = normalizeAnswers(answers, range);
-        const checked = checkPortalList(normalized.list, owner);
+        const checked = checkPortalList(normalized.list, owner, direction);
         if (!checked.ok) throw new DomainError('PORTAL_LIST_UNUSABLE', 422, checked.error);
         // The evidence: what the portal answered, without a time stamp, so the same answer is the same file.
-        const evidence = Buffer.from(JSON.stringify({ source: client.origin, period: input.period, from: range.from, to: range.to, answers }), 'utf8');
+        const evidencePayload =
+          direction === 'sale'
+            ? { source: client.origin, period: input.period, direction, from: range.from, to: range.to, answers }
+            : { source: client.origin, period: input.period, from: range.from, to: range.to, answers };
+        const evidence = Buffer.from(JSON.stringify(evidencePayload), 'utf8');
         if (evidence.byteLength > MAX_IMPORT_BYTES) throw portalError('TOO_LARGE');
-        const { fileId } = await storeFile(orgId, actor, `cong-thue-${input.period}.json`, evidence, PORTAL_SYNC_CONTENT_TYPE, 'import');
-        const filed = await runtime.execute<{ listId: string; unchanged: boolean }>('finance.portal_sync.list', { period: input.period, fileId }, opts);
+        const filename = direction === 'sale' ? `cong-thue-ban-ra-${input.period}.json` : `cong-thue-${input.period}.json`;
+        const { fileId } = await storeFile(orgId, actor, filename, evidence, PORTAL_SYNC_CONTENT_TYPE, 'import');
+        const filed = await runtime.execute<{ listId: string; unchanged: boolean }>(
+          'finance.portal_sync.list',
+          { period: input.period, fileId, ...(direction === 'sale' ? { direction } : {}) },
+          opts,
+        );
         const withXml = checked.rows.filter((r) => normalized.withXml.has(r.rowNo)).length;
         return { listId: filed.listId, unchanged: filed.unchanged, rows: checked.rows.length, skipped: normalized.list.skippedCount, ownSales: checked.ownSales, otherBuyers: checked.otherBuyers, withXml };
       });

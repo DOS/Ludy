@@ -23,7 +23,7 @@ import { accountsList, documentGet, documentsList, journalExport, journalGet, jo
 import { salesNumberGapsQuery, vatDeclarationQuery, vatExport, vatLedgerTieQuery, vatPaymentMark, vatPeriodQuery, vatReturnMark } from './vat.ts';
 import { vatOffsetCheckQuery } from './vat-offset.ts';
 import { ledgerAccountQuery, ledgerBookQuery, ledgerExport, ledgerPeriodQuery } from './ledger-reports.ts';
-import { portalListImport, portalListReconcile, portalListRecord, portalListRemove, portalListSource } from './portal-list.ts';
+import { portalListImport, portalListReconcile, portalListRecord, portalListRemove, portalListSource, portalReconcileThreeWay } from './portal-list.ts';
 import { portalSyncCommands, portalSyncQueries } from './portal-sync.ts';
 import { bankImport, bankIngest, bankLines, bankPlatformLines, bankPreview } from './bank.ts';
 import { bankBalanceCheck } from './bank-balance-check.ts';
@@ -261,6 +261,8 @@ export {
   PORTAL_PERIOD_ROW_LIMIT,
   PORTAL_RECONCILE_ITEMS_PER_OUTCOME,
   PORTAL_RECONCILE_LIMIT,
+  PORTAL_THREE_WAY_BANK_LIMIT,
+  PORTAL_THREE_WAY_DEFAULT_GRACE_DAYS,
   reconcilePeriod,
   type PortalListDeps,
   type PortalListOwner,
@@ -488,6 +490,7 @@ export const financeQueries = [
   cashVouchers,
   portalListSource,
   portalListReconcile,
+  portalReconcileThreeWay,
   ...portalSyncQueries,
   missingInvoicesStatus,
   periodLockStateQuery,

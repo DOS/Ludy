@@ -30096,6 +30096,9 @@ export const en = {
         remove: 'Remove a tax portal invoice list',
         source: 'Read a pending invoice list',
       },
+      portal_reconcile: {
+        three_way: '3-way reconcile tax portal, books, and bank statements',
+      },
       portal_sync: {
         call: 'Record a tax portal call',
         call_end: 'Record the end of a tax portal call',

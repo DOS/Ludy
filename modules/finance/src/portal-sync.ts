@@ -14,7 +14,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { zId, zVatPeriod, MAX_PORTAL_LISTS_PER_PERIOD, PORTAL_XML_PER_SYNC } from '@ludy/kernel-contract';
+import { zId, zVatPeriod, MAX_PORTAL_LISTS_PER_PERIOD, PORTAL_LIST_DIRECTIONS, PORTAL_XML_PER_SYNC, type PortalListDirection } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { parseTaxCode } from '@ludy/l10n-vn';
@@ -216,13 +216,14 @@ export const portalSyncCallEnd = defineCommand({
 
 export const portalSyncList = defineCommand({
   name: 'finance.portal_sync.list',
-  input: z.object({ period: zVatPeriod, fileId: zId }),
+  input: z.object({ period: zVatPeriod, fileId: zId, direction: z.enum(PORTAL_LIST_DIRECTIONS).optional() }),
   risk: 'R1',
   sideEffect: 'internal',
   access: EDITORS,
   handler: async (ctx, input) => {
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới lấy được dữ liệu từ cổng thuế');
     vatPeriod(input.period);
+    const direction: PortalListDirection = input.direction ?? 'purchase';
     // Only a portal answer the API stored: a JSON import file of this org, never a document or an uploaded sheet. Files
     // are deduplicated by content per org, so another member who fetched the same answer gets the same file.
     const file = await ctx.trx
@@ -243,13 +244,13 @@ export const portalSyncList = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
       .where('period', '=', input.period)
-      .where('direction', '=', 'purchase')
+      .where('direction', '=', direction)
       .where('removed_at', 'is', null)
       .execute();
     // The portal answered exactly as for a list already in the period: nothing new to record.
     const same = active.find((l) => l.file_id === input.fileId);
     if (same) return { listId: same.id, unchanged: true };
-    // The latest portal answer replaces the period's earlier synced lists (kept, never deleted); Excel imports stay.
+    // The latest portal answer replaces the period's earlier synced lists of the same direction (kept, never deleted); Excel imports stay.
     const synced = await ctx.trx
       .selectFrom('ludy_finance.portal_invoice_list as l')
       .innerJoin('ludy_kernel.file as f', (join) => join.onRef('f.org_id', '=', 'l.org_id').onRef('f.id', '=', 'l.file_id'))
@@ -257,6 +258,7 @@ export const portalSyncList = defineCommand({
       .where('l.org_id', '=', ctx.orgId)
       .where('l.legal_entity_id', '=', legalEntityId)
       .where('l.period', '=', input.period)
+      .where('l.direction', '=', direction)
       .where('l.removed_at', 'is', null)
       .where('f.content_type', '=', PORTAL_SYNC_CONTENT_TYPE)
       .execute();
@@ -278,11 +280,24 @@ export const portalSyncList = defineCommand({
     }
     const list = await ctx.trx
       .insertInto('ludy_finance.portal_invoice_list')
-      .values({ org_id: ctx.orgId, legal_entity_id: legalEntityId, period: input.period, file_id: file.id, filename: `Cổng thuế ${input.period}.json`, created_by: ctx.actor.userId })
+      .values({
+        org_id: ctx.orgId,
+        legal_entity_id: legalEntityId,
+        period: input.period,
+        direction,
+        file_id: file.id,
+        filename: direction === 'sale' ? `Cổng thuế bán ra ${input.period}.json` : `Cổng thuế ${input.period}.json`,
+        created_by: ctx.actor.userId,
+      })
       .returning('id')
       .executeTakeFirstOrThrow();
-    ctx.audit({ period: input.period, file_id: file.id, source: 'portal_sync', replaced: synced.length });
-    await ctx.activity('finance.portal_invoice_list', list.id, 'portal_list.synced', `Lấy danh sách hóa đơn mua vào từ cổng thuế, kỳ ${input.period}`);
+    ctx.audit({ period: input.period, direction, file_id: file.id, source: 'portal_sync', replaced: synced.length });
+    await ctx.activity(
+      'finance.portal_invoice_list',
+      list.id,
+      'portal_list.synced',
+      `Lấy danh sách hóa đơn ${direction === 'sale' ? 'bán ra' : 'mua vào'} từ cổng thuế, kỳ ${input.period}`,
+    );
     // The worker records it (importPortalList reads the evidence file instead of asking the sandbox).
     await ctx.emit('finance.portal_list.import_requested', { listId: list.id });
     return { listId: list.id, unchanged: false };
@@ -311,7 +326,7 @@ export const portalSyncXmlPlan = defineQuery({
     const list = await ctx.trx
       .selectFrom('ludy_finance.portal_invoice_list as l')
       .innerJoin('ludy_kernel.file as f', (join) => join.onRef('f.org_id', '=', 'l.org_id').onRef('f.id', '=', 'l.file_id'))
-      .select(['l.id', 'l.period', 'l.status', 'l.legal_entity_id'])
+      .select(['l.id', 'l.period', 'l.direction', 'l.status', 'l.legal_entity_id'])
       .where('l.org_id', '=', ctx.orgId)
       .where('l.id', '=', input.listId)
       // The list of the period the portal session was opened for, not another one of the org.
@@ -333,7 +348,7 @@ export const portalSyncXmlPlan = defineQuery({
           .execute()
       ).map((r) => r.row_no),
     );
-    const { reconciliation } = await reconcilePeriod(ctx, list.period, list.legal_entity_id);
+    const { reconciliation } = await reconcilePeriod(ctx, list.period, list.legal_entity_id, list.direction);
     const seen = new Set<string>();
     const missing: PortalXmlItem[] = [];
     for (const item of reconciliation.items) {
