@@ -421,16 +421,10 @@ const collapsedListGroupsStore = createPerProjectCollapsedStore(
 );
 
 export const getCollapsedBoardColumns = collapsedColsStore.get;
-export const setCollapsedBoardColumns = collapsedColsStore.set;
-export const toggleCollapsedBoardColumn = collapsedColsStore.toggle;
 export const useCollapsedBoardColumns = collapsedColsStore.useStore;
 
 export const getCollapsedBoardSwimlanes = collapsedSwimlanesStore.get;
-export const setCollapsedBoardSwimlanes = collapsedSwimlanesStore.set;
-export const toggleCollapsedBoardSwimlane = collapsedSwimlanesStore.toggle;
 export const useCollapsedBoardSwimlanes = collapsedSwimlanesStore.useStore;
 
 export const getCollapsedListGroups = collapsedListGroupsStore.get;
-export const setCollapsedListGroups = collapsedListGroupsStore.set;
-export const toggleCollapsedListGroup = collapsedListGroupsStore.toggle;
 export const useCollapsedListGroups = collapsedListGroupsStore.useStore;

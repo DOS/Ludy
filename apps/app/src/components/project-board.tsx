@@ -229,8 +229,8 @@ function QuickAddTask({
         setDescription('');
       }
     } else {
-      setIssueType('task');
-      setPriority('none');
+      setIssueType(seededIssueType);
+      setPriority(seededPriority);
       setLabelIds([]);
       if (description === (prevTpl?.bodyTemplate ?? '')) {
         setDescription('');
