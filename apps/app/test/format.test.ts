@@ -1,7 +1,7 @@
 // Locale-aware money, number and date formatting (issue #47).
 import { describe, expect, it, vi } from 'vitest';
 import { previewPurchaseJournal, toUnits } from '../src/lib/decimal.ts';
-import { formatDate, formatDateTime, formatDecimal, formatFileSize, formatMegabytes, formatMoney, formatNumber } from '../src/lib/format.ts';
+import { companyInitials, formatDate, formatDateTime, formatDecimal, formatFileSize, formatMegabytes, formatMoney, formatNumber } from '../src/lib/format.ts';
 
 // Intl separates the amount and the currency symbol with a no-break space.
 const plain = (s: string) => s.replace(/[  ]/g, ' ');
@@ -144,5 +144,37 @@ describe('formatFileSize and formatMegabytes (#6253)', () => {
     expect(formatMegabytes(1.5 * 1024 * 1024, 'vi')).toBe('1,50');
     expect(formatMegabytes(1.5 * 1024 * 1024, 'en')).toBe('1.50');
     expect(formatMegabytes(12.34 * 1024 * 1024, 'vi')).toBe('12,3');
+  });
+});
+
+describe('companyInitials (#7905)', () => {
+  it('strips Vietnamese legal and business prefixes to keep meaningful company initials', () => {
+    expect(companyInitials('Công ty TNHH TM Minh Phát')).toBe('MP');
+    expect(companyInitials('CÔNG TY CỔ PHẦN SẢN XUẤT THƯƠNG MẠI DỊCH VỤ HÒA PHÁT')).toBe('HP');
+    expect(companyInitials('Cty TNHH MTV XNK Việt Nam An Khang')).toBe('AK');
+    expect(companyInitials('Công ty TNHH Một thành viên Tư vấn Đầu tư Lạc Việt')).toBe('LV');
+    expect(companyInitials('Hộ kinh doanh Tạp hóa Cô Ba')).toBe('TH');
+    expect(companyInitials('HKD Quán Phở 24')).toBe('QP');
+    expect(companyInitials('Công ty CP DV Thiên Long')).toBe('TL');
+  });
+
+  it('handles ASCII/diacritic-stripped and punctuated prefixes', () => {
+    expect(companyInitials('Cong ty TNHH TM Minh Phat')).toBe('MP');
+    expect(companyInitials('Công ty TNHH SX-TM-DV Bình Minh')).toBe('BM');
+    expect(companyInitials('Cty CP TM/DV & XNK Nam Á')).toBe('NA');
+  });
+
+  it('only strips Việt Nam when prefixing and handles single remaining words', () => {
+    expect(companyInitials('Minh Phát Việt Nam')).toBe('MP');
+    expect(companyInitials('Công ty TNHH Ludy')).toBe('LU');
+    expect(companyInitials('Công ty TNHH A')).toBe('A');
+  });
+
+  it('falls back gracefully when stripping removes all words or input is blank', () => {
+    expect(companyInitials('Công ty TNHH')).toBe('CT');
+    expect(companyInitials('Việt Nam')).toBe('VN');
+    expect(companyInitials('TNHH')).toBe('TN');
+    expect(companyInitials('')).toBe('');
+    expect(companyInitials('   ')).toBe('');
   });
 });

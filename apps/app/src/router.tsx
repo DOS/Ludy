@@ -1,6 +1,7 @@
 import './zod-jitless.ts';
 import { CAREERS_PAGE_PREFIX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MINUTES_PAGE_PATH, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
 import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, useSearch, type ErrorComponentProps } from '@tanstack/react-router';
+import type { FetchQueryOptions, QueryKey } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { ScreenTitle } from './components/ui.tsx';
@@ -75,7 +76,8 @@ import { SocialPlanPrintPage } from './routes/social-plan-print.tsx';
 import { parsePlanSearch } from './lib/social-plan-export.ts';
 import { parseSocialSearch } from './lib/social.ts';
 import { parseJournalSearch, parseTextSearch } from './lib/search.ts';
-import { parseTasksSearch } from './lib/agents.ts';
+import { OPEN_TASK_STATUSES, parseTasksSearch } from './lib/agents.ts';
+import { ROUTE_PREFETCH_DELAY_MS, ROUTE_PREFETCH_MIN_STALE_TIME_MS, prefetchOrgQuery } from './lib/route-prefetch.ts';
 import { parseNotesSearch } from './lib/notes.ts';
 import { parseAdsSearch } from './lib/ads.ts';
 import { parseSalesInvoiceHandoffSearch } from './lib/project-acceptance-pdf.ts';
@@ -132,7 +134,7 @@ import { SignCeremonyPage } from './routes/sign-ceremony.tsx';
 import { SignBulkBatchDetailPage, SignBulkPage, parseSignBulkSearch } from './routes/sign-bulk.tsx';
 import { SignDirectPage } from './routes/sign-direct.tsx';
 import { SignEnvelopeDetailPage } from './routes/sign-envelope-detail.tsx';
-import { SignEnvelopesPage } from './routes/sign-envelopes.tsx';
+import { SignEnvelopesPage, fetchEnvelopesForTab } from './routes/sign-envelopes.tsx';
 import { SignPublicHubPage } from './routes/sign-public-hub.tsx';
 import { SignTemplatesPage } from './routes/sign-templates.tsx';
 import { SignPublicVerifyPage, SignVerifyPage } from './routes/sign-verify.tsx';
@@ -597,11 +599,27 @@ const onboardingRoute = createRoute({
 async function enterOrg(slug: string) {
   await requireAuth();
   if (getCurrentOrg() !== slug) {
-    // Cached data belongs to one org; never show it under another.
+    // Cached data belongs to one org; cancel in-flight prefetches and clear before switching orgs.
+    void queryClient.cancelQueries();
     queryClient.clear();
     setCurrentOrg(slug);
     appsLoadedFor = null;
   }
+}
+
+// Opportunistically prefetches a single read-only query when the hovered route belongs to the active org (#7905).
+function prefetchActiveOrg<
+  TQueryFnData,
+  TError,
+  TData,
+  TQueryKey extends QueryKey,
+>(
+  slug: string,
+  options: FetchQueryOptions<TQueryFnData, TError, TData, TQueryKey>,
+): void {
+  const activeOrg = getCurrentOrg();
+  if (!activeOrg || activeOrg !== slug) return;
+  void prefetchOrgQuery(queryClient, activeOrg, options);
 }
 
 // The org's own apps (kernel.org.apps, ADR-0053 slice d): read before a screen opens, once for each org entered, so a menu or a screen never flashes for an app the org switched off.
@@ -635,7 +653,9 @@ function requireInstalledScreen(slug: string, matches: readonly { fullPath: unkn
 export const orgRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/o/$slug',
-  beforeLoad: async ({ params, matches }) => {
+  beforeLoad: async ({ params, matches, preload }) => {
+    // Never mutate the active org or clear its cache while hovering a link to another org.
+    if (preload && getCurrentOrg() !== params.slug) return;
     await enterOrg(params.slug);
     await loadOrgApps(params.slug);
     requireInstalledScreen(params.slug, matches);
@@ -653,13 +673,37 @@ const orgIndexRoute = createRoute({
 });
 
 // What waits for the user in this org today (#1249): first in the app switcher, and where opening an org lands (#3225).
-const overviewRoute = createRoute({ getParentRoute: () => orgRoute, path: 'overview', component: OverviewPage });
+const overviewRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'overview',
+  loader: ({ params }) => {
+    prefetchActiveOrg(params.slug, orpc.org.overview.queryOptions());
+  },
+  component: OverviewPage,
+});
 // ?status= keeps the Inbox tab other than pending (#1513).
-export const inboxRoute = createRoute({ getParentRoute: () => orgRoute, path: 'inbox', validateSearch: parseInboxSearch, component: InboxPage });
+export const inboxRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'inbox',
+  validateSearch: parseInboxSearch,
+  loaderDeps: ({ search }) => ({ status: search.status ?? ('pending' as const) }),
+  loader: ({ params, deps }) => {
+    prefetchActiveOrg(params.slug, orpc.inbox.list.queryOptions({ input: { status: deps.status } }));
+  },
+  component: InboxPage,
+});
 export const inboxDetailRoute = createRoute({ getParentRoute: () => orgRoute, path: 'inbox/$id', component: InboxDetailPage });
 // ?q= starts the documents and vendors filters, and ?from=&to= sets the journal's range: where the command palette's
 // search results go (#673).
-const documentsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'documents', validateSearch: parseTextSearch, component: DocumentsPage });
+const documentsRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'documents',
+  validateSearch: parseTextSearch,
+  loader: ({ params }) => {
+    prefetchActiveOrg(params.slug, orpc.documents.list.queryOptions({ input: { legalEntityId: undefined } }));
+  },
+  component: DocumentsPage,
+});
 const vendorsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'vendors', validateSearch: parseTextSearch, component: VendorsPage });
 // Customers of sales invoices and receivables (issue #670); ?q= opens it on a search (a tax code or a name).
 const customersRoute = createRoute({
@@ -669,7 +713,14 @@ const customersRoute = createRoute({
   component: CustomersPage,
 });
 // The Tổng quan of the Kế toán app (#2631).
-const accountingOverviewRoute = createRoute({ getParentRoute: () => orgRoute, path: 'accounting', component: AccountingOverviewPage });
+const accountingOverviewRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'accounting',
+  loader: ({ params }) => {
+    prefetchActiveOrg(params.slug, orpc.financeOverview.get.queryOptions({ input: { range: 'last_30_days' } }));
+  },
+  component: AccountingOverviewPage,
+});
 // The overdue customers and their reminder mails (#2488).
 const paymentRemindersRoute = createRoute({ getParentRoute: () => orgRoute, path: 'payment-reminders', component: PaymentRemindersPage });
 // The drafts of the sales e-invoices (#2500), plus ADR-0050 browser handoff search params (#3812).
@@ -691,7 +742,14 @@ function HouseholdScreen() {
 const householdRoute = createRoute({ getParentRoute: () => orgRoute, path: 'household', validateSearch: parseHouseholdSearch, component: HouseholdScreen });
 const marketplaceRoute = createRoute({ getParentRoute: () => orgRoute, path: 'marketplace', component: MarketplaceBalancePage });
 // The HR app's staff list (#2530), with the hr module: owners and admins only.
-const hrEmployeesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/employees', component: HrEmployeesPage });
+const hrEmployeesRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'hr/employees',
+  loader: ({ params }) => {
+    prefetchActiveOrg(params.slug, orpc.hr.payroll.employees.list.queryOptions({ input: { status: 'active', limit: 200 } }));
+  },
+  component: HrEmployeesPage,
+});
 const hrAttendanceRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/attendance', remountDeps: ({ params }) => params, component: HrAttendancePage });
 // Lightweight recruiting (#3425): job openings, candidate pipeline, calendar interviews, 1-click hire and Ly brief.
 const hrRecruitingRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/recruiting', component: HrRecruitingPage });
@@ -700,7 +758,15 @@ const hrPayrollRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/p
 // The HR app's declaration lists (#2533): the D02-LT, the quarterly and annual PIT data and the certificate data, to print, save as a PDF or download as xlsx.
 const hrDeclarationsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/declarations', component: HrDeclarationsPage });
 const hrBankTemplatesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/bank-templates', component: HrBankTemplatesPage });
-const hrMyRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/my', remountDeps: ({ params }) => params, component: HrSelfServicePage });
+const hrMyRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'hr/my',
+  remountDeps: ({ params }) => params,
+  loader: ({ params }) => {
+    prefetchActiveOrg(params.slug, orpc.hr.self.profile.get.queryOptions({ input: {} }));
+  },
+  component: HrSelfServicePage,
+});
 const journalRoute = createRoute({ getParentRoute: () => orgRoute, path: 'journal', validateSearch: parseJournalSearch, component: JournalPage });
 // Cash and bank vouchers (issue #327); ?type=&from=&to= keep the list's filters (#1513).
 const vouchersRoute = createRoute({ getParentRoute: () => orgRoute, path: 'vouchers', validateSearch: parseVouchersSearch, component: VouchersPage });
@@ -865,12 +931,29 @@ const notificationsRoute = createRoute({
   },
   component: NotificationsPage,
 });
-const agentsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'agents', component: AgentsPage });
+const agentsRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'agents',
+  loader: ({ params }) => {
+    prefetchActiveOrg(params.slug, orpc.chart.get.queryOptions());
+  },
+  component: AgentsPage,
+});
 // The AI use and budgets and the AI apps connected over MCP: screens of the Ludy AI app (#3225), moved off the org chart screen and Settings.
 const aiUsageRoute = createRoute({ getParentRoute: () => orgRoute, path: 'ai-usage', component: AiUsagePage });
 const aiConnectionsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'ai-connections', component: AiConnectionsPage });
 // ?filter= keeps the tab of the tasks list (#1513).
-const tasksRoute = createRoute({ getParentRoute: () => orgRoute, path: 'tasks', validateSearch: parseTasksSearch, component: TasksPage });
+const tasksRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'tasks',
+  validateSearch: parseTasksSearch,
+  loaderDeps: ({ search }) => ({ filter: search.filter ?? ('open' as const) }),
+  loader: ({ params, deps }) => {
+    const input = deps.filter === 'mine' ? { mine: true } : deps.filter === 'open' ? { status: [...OPEN_TASK_STATUSES] } : {};
+    prefetchActiveOrg(params.slug, orpc.tasks.list.queryOptions({ input }));
+  },
+  component: TasksPage,
+});
 // The bookings of the public booking page (#1320), with the crm module.
 const bookingsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'bookings', component: BookingsPage });
 const parseContactTargetSearch = (search: Record<string, unknown>): { c?: string } =>
@@ -891,14 +974,39 @@ const dealsRoute = createRoute({
     ...(typeof search.deal === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.deal) ? { deal: search.deal.toLowerCase() } : {}),
     ...(typeof search.quote === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.quote) ? { quote: search.quote.toLowerCase() } : {}),
   }),
+  loader: ({ params }) => {
+    prefetchActiveOrg(params.slug, orpc.crm.deals.board.queryOptions({ input: {} }));
+  },
   component: DealsPage,
 });
 // Members' notes (#1671), with the notes module: ?list= a list, ?q= a search, ?note= the note open.
-const notesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'notes', validateSearch: parseNotesSearch, component: NotesPage });
+const notesRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'notes',
+  validateSearch: parseNotesSearch,
+  loader: ({ params }) => {
+    prefetchActiveOrg(params.slug, orpc.notes.notebooks.list.queryOptions({ input: {} }));
+  },
+  component: NotesPage,
+});
 // The member's own to-dos (#1673), with the notes module.
-const myWorkRoute = createRoute({ getParentRoute: () => orgRoute, path: 'my-work', component: MyWorkPage });
+const myWorkRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'my-work',
+  loader: ({ params }) => {
+    prefetchActiveOrg(params.slug, orpc.notes.todos.lists.list.queryOptions({ input: {} }));
+  },
+  component: MyWorkPage,
+});
 // AI Meeting Notes (#2576), with the meetings module.
-const meetingsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'meetings', component: lazyRouteComponent(() => import('./routes/meetings.tsx'), 'MeetingsPage') });
+const meetingsRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'meetings',
+  loader: ({ params }) => {
+    prefetchActiveOrg(params.slug, orpc.meetings.list.queryOptions({ input: { limit: 200 } }));
+  },
+  component: lazyRouteComponent(() => import('./routes/meetings.tsx'), 'MeetingsPage'),
+});
 // Record a meeting in the app (#2581).
 const meetingRecordRoute = createRoute({ getParentRoute: () => orgRoute, path: 'meetings/record',
   component: lazyRouteComponent(() => import('./routes/meeting-record.tsx'), 'MeetingRecordPage'),
@@ -946,7 +1054,17 @@ const taskDetailRoute = createRoute({ getParentRoute: () => orgRoute, path: 'tas
 const projectsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'projects', component: ProjectsPage });
 const projectDetailRoute = createRoute({ getParentRoute: () => orgRoute, path: 'projects/$id', component: ProjectDetailPage });
 // eSign Slice 1c (#3325): envelopes, field placer + Vy overlays, and offline SHA-256 verifier.
-const signEnvelopesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'sign/envelopes', component: SignEnvelopesPage });
+const signEnvelopesRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'sign/envelopes',
+  loader: ({ params }) => {
+    prefetchActiveOrg(params.slug, {
+      queryKey: ['sign', 'envelopes', params.slug, 'all'] as const,
+      queryFn: () => fetchEnvelopesForTab('all'),
+    });
+  },
+  component: SignEnvelopesPage,
+});
 const signEnvelopeDetailRoute = createRoute({ getParentRoute: () => orgRoute, path: 'sign/envelopes/$id', component: SignEnvelopeDetailPage });
 const signTemplatesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'sign/templates', component: SignTemplatesPage });
 const signBulkRoute = createRoute({
@@ -1015,7 +1133,12 @@ const routeTree = rootRoute.addChildren([
   orgRoute.addChildren([orgIndexRoute, overviewRoute, accountingOverviewRoute, inboxRoute, inboxDetailRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialBioRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, contactsRoute, companiesRoute, contactImportRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingDetailRoute, adsRoute, adsCampaignsRoute, emailRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
 ]);
 
-export const router = createRouter({ routeTree, defaultPreload: 'intent' });
+export const router = createRouter({
+  routeTree,
+  defaultPreload: 'intent',
+  defaultPreloadDelay: ROUTE_PREFETCH_DELAY_MS,
+  defaultPreloadStaleTime: ROUTE_PREFETCH_MIN_STALE_TIME_MS,
+});
 
 declare module '@tanstack/react-router' {
   interface Register {

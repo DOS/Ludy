@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from 'react';
+import { useEffect, useId, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from 'react';
 import { Link, useLocation, useNavigate } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
@@ -24,6 +24,7 @@ import {
   BELL_ITEM,
   SETTINGS_ITEMS,
   TOP_ITEMS,
+  appOfPath,
   currentMenuItem,
   MENU_JOB_NAME,
   MORE_GROUP,
@@ -179,8 +180,30 @@ export interface ShellNavProps {
   secondaryRef?: Ref<HTMLDivElement>;
 }
 
+export type ClickModifierEvent = Pick<
+  ReactMouseEvent,
+  'defaultPrevented' | 'button' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey'
+>;
+
+// Returns true only for unmodified primary-button clicks so Cmd/Ctrl/Shift/Alt/middle-clicks keep current highlight (#7905).
+export function isPlainLeftClick(event: ClickModifierEvent): boolean {
+  return (
+    !event.defaultPrevented &&
+    event.button === 0 &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.shiftKey &&
+    !event.altKey
+  );
+}
+
+// Resolves the optimistic pathname when a sidebar navigation is in flight, falling back to the router's pathname (#7905).
+export function resolveOptimisticPath(pathname: string, pendingPath: string | null): string {
+  return pendingPath ?? pathname;
+}
+
 const railItemClass = (selected: boolean) =>
-  `relative flex min-h-14 w-14 flex-col items-center justify-center gap-0.5 rounded-lg px-0.5 py-1.5 text-center text-[10px] leading-tight hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-10 md:py-0.5 md:leading-[1.15] ${selected ? 'bg-primary/15 font-medium text-primary hover:text-primary' : 'text-muted-foreground hover:text-foreground'}`;
+  `relative flex min-h-14 w-14 flex-col items-center justify-center gap-0.5 rounded-lg px-0.5 py-1.5 text-center text-xs leading-tight hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-10 md:py-0.5 md:leading-[1.15] ${selected ? 'bg-primary/15 font-medium text-primary hover:text-primary' : 'text-muted-foreground hover:text-foreground'}`;
 
 // What the desktop sidebar and mobile phone drawer hold (#1245, #1528, #4926):
 // Desktop (>= md) rail holds strictly navigation destinations (`Tổng quan` + active org Apps) with constant md:py-3 padding,
@@ -214,16 +237,29 @@ export function ShellNav({
   const tmw = useTranslations('myWork');
   const navigate = useNavigate();
   const groupIdBase = useId();
-  const current = app === null ? undefined : apps.find((a) => a.id === app);
   const hasBadge = (items: readonly NavItem[]) => items.some((item) => Boolean(badges[item.label]));
   // Exactly one item is marked current: the one of the longest path that holds the screen, a tab keeping its menu item (#3225).
   // The router's own fuzzy match would also mark Engage's Posts (`social`) on the Inbox (`social/inbox`), so it is turned off below.
   const { pathname, searchStr } = useLocation();
-  const currentTo = currentMenuItem(pathname);
-  const settingsSelected = current === undefined && isSettingsPath(pathname);
-  const hasSecondary = hasSecondaryNav(app, apps, pathname);
+  const [pendingPath, setPendingPath] = useState<string | null>(null);
+  useEffect(() => {
+    setPendingPath(null);
+  }, [pathname]);
+  const effectivePathname = resolveOptimisticPath(pathname, pendingPath);
+  const effectiveApp = pendingPath ? appOfPath(pendingPath) : app;
+  const current = effectiveApp === null ? undefined : apps.find((a) => a.id === effectiveApp);
+  const currentTo = currentMenuItem(effectivePathname);
+  const settingsSelected = current === undefined && isSettingsPath(effectivePathname);
+  const hasSecondary = hasSecondaryNav(effectiveApp, apps, effectivePathname);
   const railOnly = mode === 'sidebar' && (!hasSecondary || secondaryCollapsed);
   const isDrawer = mode === 'drawer';
+  const markPendingPath = (targetPath: string, event: ClickModifierEvent) => {
+    if (isPlainLeftClick(event) && targetPath !== pathname) {
+      setPendingPath(targetPath);
+    }
+  };
+  const encodedSlug = encodeURIComponent(slug);
+  const resolveRoutePath = (to: string) => to.replace('$slug', encodedSlug);
   const [projectNavMode] = useProjectNavMode();
   const [automationsTabEnabled] = useProjectAutomationsTabEnabled();
   const [projectsExpanded, setProjectsExpanded] = useProjectsSidebarExpanded();
@@ -408,7 +444,10 @@ export function ShellNav({
           to={item.to}
           params={{ slug }}
           {...(isFinanceApp ? { preload: 'intent' as const } : {})}
-          onClick={onNavigate}
+          onClick={(event) => {
+            markPendingPath(resolveRoutePath(item.to), event);
+            onNavigate?.();
+          }}
           className={`flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-3 py-1.5 text-sm hover:bg-sidebar-accent hover:text-foreground md:min-h-0 md:py-0.5 ${isCurrent && !hasActiveNestedChild ? 'bg-primary/15 text-foreground' : isCurrent && hasActiveNestedChild ? 'font-medium text-foreground' : 'text-muted-foreground'}`}
           activeOptions={{ exact: true }}
           {...(isCurrent && !activeProjectId && !hasActiveMyWorkChild && !hasActiveNotesChild ? { 'aria-current': 'page' as const } : {})}
@@ -597,7 +636,7 @@ export function ShellNav({
                       )}
                       <span className="min-w-0 flex-1 truncate">{bucket.label}</span>
                       {typeof bucket.count === 'number' && bucket.count > 0 && (
-                        <span className="text-[11px] text-subtle-foreground tabular-nums">{bucket.count}</span>
+                        <span className="text-xs text-subtle-foreground tabular-nums">{bucket.count}</span>
                       )}
                     </a>
                   </li>
@@ -744,7 +783,7 @@ export function ShellNav({
                       <ProjectIcon name={bucket.icon} className="size-3.5 shrink-0" />
                       <span className="min-w-0 flex-1 truncate">{bucket.label}</span>
                       {typeof bucket.count === 'number' && bucket.count > 0 && (
-                        <span className="text-[11px] text-subtle-foreground tabular-nums">{bucket.count}</span>
+                        <span className="text-xs text-subtle-foreground tabular-nums">{bucket.count}</span>
                       )}
                     </a>
                   </li>
@@ -752,7 +791,7 @@ export function ShellNav({
               })}
               {sidebarMyWork && sidebarMyWork.lists.length > 0 && (
                 <>
-                  <li aria-hidden="true" className="px-2 pt-1.5 pb-0.5 text-[10px] font-medium tracking-wide text-subtle-foreground uppercase">
+                  <li aria-hidden="true" className="px-2 pt-1.5 pb-0.5 text-xs font-medium tracking-wide text-subtle-foreground uppercase">
                     {t('myWorkSidebar.listsHeading')}
                   </li>
                   {sidebarMyWork.lists.map((todoList) => {
@@ -785,7 +824,7 @@ export function ShellNav({
                             {todoList.name}
                           </span>
                           {typeof todoList.openCount === 'number' && todoList.openCount > 0 && (
-                            <span className="text-[11px] text-subtle-foreground tabular-nums">{todoList.openCount}</span>
+                            <span className="text-xs text-subtle-foreground tabular-nums">{todoList.openCount}</span>
                           )}
                         </a>
                       </li>
@@ -836,7 +875,7 @@ export function ShellNav({
                       <ProjectIcon name={bucket.icon} className="size-3.5 shrink-0" />
                       <span className="min-w-0 flex-1 truncate">{bucket.label}</span>
                       {typeof bucket.count === 'number' && bucket.count > 0 && (
-                        <span className="text-[11px] text-subtle-foreground tabular-nums">{bucket.count}</span>
+                        <span className="text-xs text-subtle-foreground tabular-nums">{bucket.count}</span>
                       )}
                     </a>
                   </li>
@@ -844,7 +883,7 @@ export function ShellNav({
               })}
               {sidebarNotes && sidebarNotes.notebooks.length > 0 && (
                 <>
-                  <li aria-hidden="true" className="px-2 pt-1.5 pb-0.5 text-[10px] font-medium tracking-wide text-subtle-foreground uppercase">
+                  <li aria-hidden="true" className="px-2 pt-1.5 pb-0.5 text-xs font-medium tracking-wide text-subtle-foreground uppercase">
                     {t('notesSidebar.notebooksHeading')}
                   </li>
                   {sidebarNotes.notebooks.map((notebook) => {
@@ -875,7 +914,7 @@ export function ShellNav({
                             {notebook.name}
                           </span>
                           {typeof notebook.noteCount === 'number' && notebook.noteCount > 0 && (
-                            <span className="text-[11px] text-subtle-foreground tabular-nums">{notebook.noteCount}</span>
+                            <span className="text-xs text-subtle-foreground tabular-nums">{notebook.noteCount}</span>
                           )}
                         </a>
                       </li>
@@ -909,7 +948,10 @@ export function ShellNav({
                   <Link
                     to="/o/$slug/projects/$id"
                     params={{ slug, id: proj.id }}
-                    onClick={onNavigate}
+                    onClick={(event) => {
+                      markPendingPath(`/o/${encodedSlug}/projects/${encodeURIComponent(proj.id)}`, event);
+                      onNavigate?.();
+                    }}
                     data-testid={`sidebar-project-item-${proj.id}`}
                     className={cn(
                       'flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground md:min-h-7 md:py-0.5',
@@ -930,7 +972,7 @@ export function ShellNav({
                     {(proj.unreadCommsCount ?? 0) > 0 && (
                       <span
                         data-testid={`sidebar-project-unread-${proj.id}`}
-                        className="shrink-0 rounded-full bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary tabular-nums"
+                        className="shrink-0 rounded-full bg-primary/15 px-1.5 py-0.5 text-xs font-medium text-primary tabular-nums"
                       >
                         {proj.unreadCommsCount}
                       </span>
@@ -990,7 +1032,7 @@ export function ShellNav({
                               {tab.key === 'comms' && (proj.unreadCommsCount ?? 0) > 0 && (
                                 <span
                                   data-testid={`sidebar-project-tab-unread-${proj.id}-comms`}
-                                  className="shrink-0 rounded-full bg-primary/15 px-1.5 text-[10px] font-medium text-primary tabular-nums"
+                                  className="shrink-0 rounded-full bg-primary/15 px-1.5 text-xs font-medium text-primary tabular-nums"
                                 >
                                   {proj.unreadCommsCount}
                                 </span>
@@ -1034,7 +1076,10 @@ export function ShellNav({
       <Link
         to={item.to}
         params={{ slug }}
-        onClick={onNavigate}
+        onClick={(event) => {
+          markPendingPath(resolveRoutePath(item.to), event);
+          onNavigate?.();
+        }}
         className={railItemClass(item.to === currentTo)}
         activeOptions={{ exact: true }}
         {...(item.to === currentTo ? { 'aria-current': 'page' as const } : {})}
@@ -1062,6 +1107,9 @@ export function ShellNav({
                   <Link
                     to={a.home}
                     params={{ slug }}
+                    onClick={(event) => {
+                      markPendingPath(resolveRoutePath(a.home), event);
+                    }}
                     // Switching apps keeps the phone drawer open, so the new app's menu is there to pick from.
                     aria-current={selected ? 'true' : undefined}
                     className={railItemClass(selected)}
@@ -1088,8 +1136,9 @@ export function ShellNav({
                         href={`/o/${encodeURIComponent(slug)}/settings`}
                         aria-current={settingsSelected ? 'true' : undefined}
                         onClick={(event) => {
-                          if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return;
+                          if (!isPlainLeftClick(event)) return;
                           event.preventDefault();
+                          markPendingPath(resolveRoutePath(item.to), event);
                           void navigate({ to: item.to, params: { slug } });
                         }}
                         className={railItemClass(settingsSelected)}
@@ -1114,7 +1163,7 @@ export function ShellNav({
                   className="flex min-h-11 min-w-0 flex-1 items-center justify-between gap-1.5 rounded-lg border bg-background px-2.5 py-1.5 text-left text-sm text-subtle-foreground hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-0"
                 >
                   <span className="min-w-0 truncate">{tp('open')}</span>
-                  <kbd className="shrink-0 rounded-sm border px-1 font-mono text-[11px] whitespace-nowrap">{paletteKeys}</kbd>
+                  <kbd className="shrink-0 rounded-sm border px-1 font-mono text-xs whitespace-nowrap">{paletteKeys}</kbd>
                 </button>
                 {quickCreateItems ? (
                   <QuickCreateMenu
