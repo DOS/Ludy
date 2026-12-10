@@ -202,7 +202,10 @@ export type SignStarterDraftTemplateKind =
   | 'nda_mutual'
   | 'acceptance_minutes'
   | 'liquidation_minutes'
-  | 'freelancer_contract';
+  | 'freelancer_contract'
+  | 'goods_purchase'
+  | 'business_cooperation'
+  | 'combined_acceptance_liquidation';
 
 export interface SignStarterBriefPrefillRequest {
   kind: SignStarterDraftTemplateKind;
