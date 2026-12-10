@@ -30,6 +30,7 @@ import {
   parseTranscription,
   prepareAskBooksQuestion,
   runLyOpsTurn,
+  type LyOpsStepDecider,
   type AiConfig,
   type AiFeature,
   type BankCandidatesLineFacts,
@@ -196,6 +197,7 @@ export interface CoworkerEvalRuntime {
   openingInvoiceDraft: OpeningInvoiceDraftCoworker;
   advanceSettle: AdvanceSettleCoworker;
   askBooks: AskBooksCoworker;
+  lyOpsDecider?: LyOpsStepDecider | undefined;
   payroll: PayrollCoworker;
   signAi: SignAiReader;
   signAcceptance: SignAcceptanceReader;
@@ -383,6 +385,7 @@ export function createCoworkerEvalRuntime(
     openingInvoiceDraft: overrides.openingInvoiceDraft ?? new OpeningInvoiceDraftCoworker(config),
     advanceSettle: overrides.advanceSettle ?? new AdvanceSettleCoworker(config),
     askBooks: overrides.askBooks ?? new AskBooksCoworker(config),
+    ...(overrides.lyOpsDecider ? { lyOpsDecider: overrides.lyOpsDecider } : {}),
     payroll: overrides.payroll ?? new PayrollCoworker(config),
     signAi: overrides.signAi ?? new SignAiReader(config),
     signAcceptance: overrides.signAcceptance ?? new SignAcceptanceReader(config),
@@ -697,7 +700,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
               language: 'vi',
               callerRole: 'owner',
               todayIso: '2026-10-31',
-              aiConfig: rt.config,
+              ...(rt.lyOpsDecider ? { decider: rt.lyOpsDecider } : { aiConfig: rt.config }),
               executeTool: async (_tool, _input, { shield }) => ({
                 status: 'done',
                 periodLabel: 'last_30_days',

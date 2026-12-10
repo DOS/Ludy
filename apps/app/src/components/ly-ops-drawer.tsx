@@ -21,7 +21,6 @@ import { useLocale, useTranslations } from 'use-intl';
 import {
   LY_OPS_MESSAGE_MAX_CHARS,
   vietnamToday,
-  type AiMeter as AiMeterData,
   type LyOpsFallbackReason,
   type LyOpsLanguage,
 } from '@ludy/kernel-contract';
@@ -35,6 +34,7 @@ import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
+import { useAiAvailability, type AiAvailability } from '../lib/ai-availability.ts';
 import { orpc } from '../lib/api.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { ApiError } from '../lib/errors.ts';
@@ -88,12 +88,12 @@ function useIsDesktop(): boolean {
 }
 
 function resolveFallbackBanner(
-  aiMeter: AiMeterData | undefined,
+  availability: AiAvailability,
   stateFallback: LyOpsFallbackReason | null,
 ): LyOpsFallbackReason | null {
   if (stateFallback) return stateFallback;
-  if (aiMeter && !aiMeter.aiOn) return 'AI_OFF';
-  if (aiMeter?.state === 'stop') return 'AI_BUDGET_EXHAUSTED';
+  if (availability.status === 'off') return 'AI_OFF';
+  if (availability.status === 'budgetStop') return 'AI_BUDGET_EXHAUSTED';
   return null;
 }
 
@@ -304,7 +304,6 @@ export interface LyOpsDrawerProps {
   readonly onOpenChange: (open: boolean) => void;
   readonly canUseVy: boolean;
   readonly permissionsLoaded: boolean;
-  readonly aiMeter: AiMeterData | undefined;
   readonly triggerRef?: RefObject<HTMLButtonElement | null> | undefined;
 }
 
@@ -315,7 +314,6 @@ export function LyOpsDrawer({
   onOpenChange,
   canUseVy,
   permissionsLoaded,
-  aiMeter,
   triggerRef,
 }: LyOpsDrawerProps) {
   const t = useTranslations('lyOps');
@@ -336,7 +334,8 @@ export function LyOpsDrawer({
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef<{ startX: number; startWidth: number } | null>(null);
 
-  const fallbackReason = resolveFallbackBanner(aiMeter, state.fallbackReason);
+  const aiAvailability = useAiAvailability('finance', { enabled: open });
+  const fallbackReason = resolveFallbackBanner(aiAvailability, state.fallbackReason);
   const noPermission = permissionsLoaded && !canUseVy;
   const isStreaming = state.streamingTurnId !== null;
   const canSend = Boolean(orgId) && !noPermission && !fallbackReason && !isStreaming && draft.trim().length > 0;
@@ -637,8 +636,8 @@ export function LyOpsDrawer({
         />
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs text-subtle-foreground">
-            {aiMeter?.percent !== null && aiMeter?.percent !== undefined
-              ? t('budgetHint', { percent: String(Math.round(aiMeter.percent)) })
+            {aiAvailability.percent !== null
+              ? t('budgetHint', { percent: String(Math.round(aiAvailability.percent)) })
               : t('submitHint')}
           </span>
           <div className="flex items-center gap-1.5">

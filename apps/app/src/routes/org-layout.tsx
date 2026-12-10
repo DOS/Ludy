@@ -785,7 +785,6 @@ export function OrgLayout() {
             onOpenChange={setLyDrawerOpen}
             canUseVy={canUseVy}
             permissionsLoaded={orgDetail.isSuccess}
-            aiMeter={aiMeter.data}
             triggerRef={lyTriggerRef}
           />
         )}
