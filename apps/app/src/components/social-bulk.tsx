@@ -578,7 +578,9 @@ export function BulkBar({
           )}
         </>
       )}
-      {run.error && <ErrorText>{errorMessage(run.error)}</ErrorText>}
+      {(run.error || previewing.error || result) && (
+        <div className="mt-2 space-y-2">
+          {run.error && <ErrorText>{errorMessage(run.error)}</ErrorText>}
       {previewing.error && <ErrorText>{errorMessage(previewing.error)}</ErrorText>}
       {result?.action === 'move' && (
         <Card padding="sm" className="block space-y-2 text-sm">
@@ -697,6 +699,8 @@ export function BulkBar({
             </p>
           ))}
         </Card>
+      )}
+        </div>
       )}
     </>
   );
