@@ -25,7 +25,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { Menu, MenuChevron, MenuContent, MenuItem, MenuTrigger } from '@ludy/ui/components/menu';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { Table, TableBody, TableCell, TableRow } from '@ludy/ui/components/table';
 import { AdvanceOpenHint } from '../components/advance-open-hint.tsx';
 import { AmountInput } from '../components/amount-input.tsx';
 import { BankAccountSuggestion } from '../components/bank-account-suggestion.tsx';
@@ -871,19 +871,19 @@ export function VoucherFormPanel({
       {!problem && (
         <div>
           <p className="text-xs font-medium text-subtle-foreground">{t('form.preview')}</p>
-          <table className="mt-2 w-full text-sm">
-            <tbody className="divide-y">
+          <Table container={{ className: 'mt-2' }} className="[&_td]:whitespace-normal">
+            <TableBody>
               {journal.map((j, i) => (
-                <tr key={`${i}-${j.accountCode}`}>
-                  <td className="py-1.5 text-foreground">
+                <TableRow key={`${i}-${j.accountCode}`}>
+                  <TableCell className="py-1.5 px-0 text-foreground">
                     <span className="font-mono">{j.accountCode}</span> <span className="text-subtle-foreground">{accountName(j.accountCode)}</span>
-                  </td>
-                  <td className="w-36 py-1.5 text-right tabular-nums">{isZeroAmount(j.debit) ? '' : f.money(j.debit)}</td>
-                  <td className="w-36 py-1.5 text-right tabular-nums">{isZeroAmount(j.credit) ? '' : f.money(j.credit)}</td>
-                </tr>
+                  </TableCell>
+                  <TableCell className="w-36 py-1.5 px-0 text-right tabular-nums">{isZeroAmount(j.debit) ? '' : f.money(j.debit)}</TableCell>
+                  <TableCell className="w-36 py-1.5 px-0 text-right tabular-nums">{isZeroAmount(j.credit) ? '' : f.money(j.credit)}</TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         </div>
       )}
 

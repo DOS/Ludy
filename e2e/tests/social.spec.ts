@@ -5,6 +5,7 @@ import { expect, test } from '@playwright/test';
 import { exec } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { connectSandboxChannel, openChannelSettings } from '../lib/social-channels.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 // Queue slots are set in the queue's time zone (Asia/Ho_Chi_Minh by default) and the agenda shows the viewer's local
 // time, so the browser runs in that zone whatever the machine's zone is.
@@ -14,7 +15,7 @@ test('composes, reviews and schedules a post on the sandbox channel', async ({ p
   await signInNewUser(page, newEmail('social'));
   await createOrg(page, 'Công ty Social');
 
-  await page.getByRole('navigation').getByRole('link', { name: 'Engage' }).click();
+  await openApp(page, 'Engage');
   await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await expect(page.getByText('Soạn, lên lịch và đăng bài từ một chỗ')).toBeVisible();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
@@ -66,7 +67,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 test('attaches images to a post, shows them in the preview and keeps them out of the Inbox', async ({ page }) => {
   await signInNewUser(page, newEmail('social-media'));
   await createOrg(page, 'Công ty Ảnh');
-  await page.getByRole('navigation').getByRole('link', { name: 'Engage' }).click();
+  await openApp(page, 'Engage');
   await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
   await connectSandboxChannel(page, 'Trang Ảnh');
@@ -86,7 +87,7 @@ test('attaches images to a post, shows them in the preview and keeps them out of
   await expect(page.getByRole('textbox', { name: 'Mô tả ảnh 1' })).toHaveValue('Mặt tiền cửa hàng');
 
   // An image for a post is not a document: the Inbox stays empty.
-  await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
+  await openApp(page, 'Tài chính');
   await page.getByRole('navigation').getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
   await expect(page.getByText('mat-tien.png')).toHaveCount(0);
 });
@@ -94,7 +95,7 @@ test('attaches images to a post, shows them in the preview and keeps them out of
 test('keeps unsaved edits when another tab approves the post', async ({ page, context }) => {
   await signInNewUser(page, newEmail('social-edit'));
   await createOrg(page, 'Công ty Hai Tab');
-  await page.getByRole('navigation').getByRole('link', { name: 'Engage' }).click();
+  await openApp(page, 'Engage');
   await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
   await connectSandboxChannel(page, 'Trang Hai Tab');

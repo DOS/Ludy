@@ -5,6 +5,7 @@
 import { expect, test } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { openCompanies, openContacts } from '../lib/engage-nav.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 test.use({ timezoneId: 'Asia/Ho_Chi_Minh' });
 
@@ -18,7 +19,7 @@ test('import contacts, find and save a view, add a deal, move it to Won, read th
   const nav = page.getByRole('navigation');
 
   await test.step('imports three contacts from a CSV', async () => {
-    await nav.getByRole('link', { name: 'Engage', exact: true }).click();
+    await openApp(page, 'Engage');
     await openContacts(page);
     await page.getByRole('link', { name: 'Nhập từ tệp' }).click();
     await page.getByLabel('Tệp Excel hoặc CSV').setInputFiles({ name: 'khach-hang.csv', mimeType: 'text/csv', buffer: Buffer.from(CSV, 'utf-8') });

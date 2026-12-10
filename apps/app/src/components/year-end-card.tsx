@@ -14,7 +14,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { cn } from '@ludy/ui/lib/utils';
-import { CardSkeleton, ErrorText } from './ui.tsx';
+import { CardSkeleton, ErrorText, LoadError } from './ui.tsx';
 import { useChosenEntity } from './entity-switcher.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -212,14 +212,7 @@ export function YearEndCard({ slug, today = new Date() }: { slug: string; today?
             </NativeSelect>
           </label>
         </div>
-        {checklist.isError && (
-          <ErrorText>
-            {errorMessage(checklist.error)}{' '}
-            <button type="button" className="inline-flex min-h-11 items-center underline" onClick={() => void checklist.refetch()}>
-              {t('retry')}
-            </button>
-          </ErrorText>
-        )}
+        {checklist.isError && <LoadError error={checklist.error} refetch={checklist.refetch} isFetching={checklist.isFetching} />}
         {!data && !checklist.isError && (
           <div aria-busy="true" className="mt-3">
             <CardSkeleton />

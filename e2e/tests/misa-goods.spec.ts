@@ -9,6 +9,7 @@ import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { nextTotp } from '../lib/totp.ts';
 import { openSettingsTab } from '../lib/settings.ts';
 import { openMoreItem } from '../lib/finance-nav.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 const INVOICE = fileURLToPath(new URL('../../apps/extract/test/fixtures/einvoice-basic.xml', import.meta.url));
 const SELLER = 'CÔNG TY TNHH DỊCH VỤ MẪU';
@@ -29,7 +30,7 @@ test('set the MISA codes of a stock account, book a stock line, and export it in
   const nav = page.getByRole('navigation');
 
   await test.step('the stock accounts show the default codes in Settings; set the codes of 156', async () => {
-    await page.getByRole('banner').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
     await openSettingsTab(page, 'accounting');
     const card = page.getByLabel('Mã hàng và mã kho cho MISA');
     await expect(card.getByText('Hóa đơn mua nguyên vật liệu, công cụ dụng cụ và hàng hóa', { exact: false })).toBeVisible();
@@ -48,7 +49,7 @@ test('set the MISA codes of a stock account, book a stock line, and export it in
   });
 
   await test.step('upload the e-invoice, put its first line on 156 and approve it', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await nav.getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
     await page.locator('input[type=file]').setInputFiles(INVOICE);
     await expect(page.getByRole('link', { name: SELLER })).toBeVisible({ timeout: 60_000 });
@@ -68,7 +69,7 @@ test('set the MISA codes of a stock account, book a stock line, and export it in
   });
 
   await test.step('the goods file holds the stock line with the codes; the services file the other lines', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openMoreItem(page, 'Sổ sách');
     let download = page.waitForEvent('download');
     await page.getByRole('button', { name: 'Xuất sổ nhật ký' }).click();

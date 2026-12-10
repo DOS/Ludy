@@ -79,10 +79,10 @@ describe('the sidebar menu of Settings (#4499)', () => {
     expect(paletteFor(['kernel', 'crm'])).toContain('settings/quotes');
   });
 
-  it('still draws ScreenTabs for app tab groups so a phone scrolls them sideways', () => {
-    const strip = readFileSync(new URL('../src/components/screen-tabs.tsx', import.meta.url), 'utf8');
-    expect(strip).toMatch(/<ul [^>]*className="[^"]*overflow-x-auto/);
-    expect(strip).toMatch(/whitespace-nowrap/);
+  it('retires horizontal ScreenTabs from OrgLayout while keeping TAB_GROUPS for deep-link active state (#7972)', () => {
+    const layout = readFileSync(new URL('../src/routes/org-layout.tsx', import.meta.url), 'utf8');
+    expect(layout).not.toContain('ScreenTabs');
+    expect(TAB_GROUPS).toHaveLength(10);
   });
 });
 

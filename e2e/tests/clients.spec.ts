@@ -18,7 +18,7 @@ test('an accountant sees every company on one screen and opens one with a click'
   await test.step('the first company files quarterly and has an invoice waiting', async () => {
     await page.locator('input[type=file]').setInputFiles(INVOICE);
     await expect(page.getByRole('link', { name: SELLER })).toBeVisible({ timeout: 60_000 });
-    await page.getByRole('banner').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
     // The period shows its value with a "Sửa" button; the select appears after it, saves on change and closes.
     const vat = page.locator('dt', { hasText: 'Kỳ khai thuế GTGT' }).locator('..');
     await vat.getByRole('button', { name: 'Sửa' }).click();

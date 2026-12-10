@@ -8,12 +8,13 @@ import { expect, test, type Page } from '@playwright/test';
 import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { connectSandboxChannel } from '../lib/social-channels.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 test.use({ timezoneId: 'Asia/Ho_Chi_Minh' });
 
 // A post published to the sandbox through the screens, then due now so the worker's sweep publishes it; returns its id.
 async function publishOnSandbox(page: Page, channel: string, body: string): Promise<string> {
-  await page.getByRole('navigation').getByRole('link', { name: 'Engage' }).click();
+  await openApp(page, 'Engage');
   await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
   await connectSandboxChannel(page, channel);

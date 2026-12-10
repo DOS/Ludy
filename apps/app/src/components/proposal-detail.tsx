@@ -12,6 +12,7 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AdsProposalCard } from './ads-proposal-card.tsx';
 import { MarketplaceProposalNote } from './marketplace-proposal-note.tsx';
@@ -328,26 +329,26 @@ export function ReversalCard({
             {t('originalEntry', { date: f.date(entry.data.entryDate), description: entry.data.description })}
           </p>
           <p className="mt-1 text-xs text-subtle-foreground">{t('mirrorHint')}</p>
-          <table className="mt-3 w-full text-sm">
-            <thead className="text-left text-xs text-subtle-foreground">
-              <tr>
-                <th className="py-1.5 font-medium">{t('account')}</th>
-                <th className="py-1.5 text-right font-medium">{t('originalDebit')}</th>
-                <th className="py-1.5 text-right font-medium">{t('originalCredit')}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y">
+          <Table container={{ className: 'mt-3' }} className="[&_td]:whitespace-normal">
+            <TableHeader>
+              <TableRow className="text-left text-xs text-subtle-foreground hover:bg-transparent">
+                <TableHead scope="col" className="h-auto py-1.5 px-0 font-medium text-subtle-foreground">{t('account')}</TableHead>
+                <TableHead scope="col" className="h-auto py-1.5 px-0 text-right font-medium text-subtle-foreground">{t('originalDebit')}</TableHead>
+                <TableHead scope="col" className="h-auto py-1.5 px-0 text-right font-medium text-subtle-foreground">{t('originalCredit')}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {entry.data.lines.map((l) => (
-                <tr key={l.lineNo}>
-                  <td className="py-2 text-foreground">
+                <TableRow key={l.lineNo}>
+                  <TableCell className="py-2 px-0 text-foreground">
                     <span className="font-mono">{l.accountCode}</span> <span className="text-subtle-foreground">{l.accountName}</span>
-                  </td>
-                  <td className="py-2 text-right text-foreground tabular-nums">{isZeroAmount(l.debit) ? '' : f.money(l.debit)}</td>
-                  <td className="py-2 text-right text-foreground tabular-nums">{isZeroAmount(l.credit) ? '' : f.money(l.credit)}</td>
-                </tr>
+                  </TableCell>
+                  <TableCell className="py-2 px-0 text-right text-foreground tabular-nums">{isZeroAmount(l.debit) ? '' : f.money(l.debit)}</TableCell>
+                  <TableCell className="py-2 px-0 text-right text-foreground tabular-nums">{isZeroAmount(l.credit) ? '' : f.money(l.credit)}</TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
           {/* The lines are the ones this viewer may see. A posted entry balances, so visible lines that do not mean some
               are hidden from this viewer; the approval then reverses every line or is refused (partial_mirror). */}
           {(entry.data.lines.length === 0 || !linesBalance(entry.data.lines)) && <p className="mt-3 text-sm text-warning">{t('hiddenLines')}</p>}
@@ -471,27 +472,27 @@ export function VoucherCard({
       )}
       <div>
         <p className="text-xs font-medium text-subtle-foreground">{t('journal')}</p>
-        <table className="mt-3 w-full text-sm">
-          <thead className="text-left text-xs text-subtle-foreground">
-            <tr>
-              <th className="py-1.5 font-medium">{t('account')}</th>
-              <th className="py-1.5 text-right font-medium">{t('debit')}</th>
-              <th className="py-1.5 text-right font-medium">{t('credit')}</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y">
+        <Table container={{ className: 'mt-3' }} className="[&_td]:whitespace-normal">
+          <TableHeader>
+            <TableRow className="text-left text-xs text-subtle-foreground hover:bg-transparent">
+              <TableHead scope="col" className="h-auto py-1.5 px-0 font-medium text-subtle-foreground">{t('account')}</TableHead>
+              <TableHead scope="col" className="h-auto py-1.5 px-0 text-right font-medium text-subtle-foreground">{t('debit')}</TableHead>
+              <TableHead scope="col" className="h-auto py-1.5 px-0 text-right font-medium text-subtle-foreground">{t('credit')}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {journal.map((j, i) => (
-              <tr key={`${i}-${j.accountCode}`}>
-                <td className="py-2 text-foreground">
+              <TableRow key={`${i}-${j.accountCode}`}>
+                <TableCell className="py-2 px-0 text-foreground">
                   <span className="font-mono">{j.accountCode}</span> <span className="text-subtle-foreground">{accountName(j.accountCode)}</span>
                   {j.memo && <p className="text-xs text-subtle-foreground">{j.memo}</p>}
-                </td>
-                <td className="py-2 text-right text-foreground tabular-nums">{isZeroAmount(j.debit) ? '' : f.money(j.debit)}</td>
-                <td className="py-2 text-right text-foreground tabular-nums">{isZeroAmount(j.credit) ? '' : f.money(j.credit)}</td>
-              </tr>
+                </TableCell>
+                <TableCell className="py-2 px-0 text-right text-foreground tabular-nums">{isZeroAmount(j.debit) ? '' : f.money(j.debit)}</TableCell>
+                <TableCell className="py-2 px-0 text-right text-foreground tabular-nums">{isZeroAmount(j.credit) ? '' : f.money(j.credit)}</TableCell>
+              </TableRow>
             ))}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
         {code ? (
           <p className="mt-3 text-sm text-foreground">
             {t('voucherNumberGiven')} <span className="font-mono font-medium">{code}</span>
@@ -545,28 +546,28 @@ export function JournalVoucherCard({
       </div>
       <div>
         <p className="text-xs font-medium text-subtle-foreground">{t('journal')}</p>
-        <table className="mt-3 w-full text-sm">
-          <thead className="text-left text-xs text-subtle-foreground">
-            <tr>
-              <th className="py-1.5 font-medium">{t('account')}</th>
-              <th className="py-1.5 text-right font-medium">{t('debit')}</th>
-              <th className="py-1.5 text-right font-medium">{t('credit')}</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y">
+        <Table container={{ className: 'mt-3' }} className="[&_td]:whitespace-normal">
+          <TableHeader>
+            <TableRow className="text-left text-xs text-subtle-foreground hover:bg-transparent">
+              <TableHead scope="col" className="h-auto py-1.5 px-0 font-medium text-subtle-foreground">{t('account')}</TableHead>
+              <TableHead scope="col" className="h-auto py-1.5 px-0 text-right font-medium text-subtle-foreground">{t('debit')}</TableHead>
+              <TableHead scope="col" className="h-auto py-1.5 px-0 text-right font-medium text-subtle-foreground">{t('credit')}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {voucher.lines.map((l, i) => (
-              <tr key={`${i}-${l.account}`}>
-                <td className="py-2 text-foreground">
+              <TableRow key={`${i}-${l.account}`}>
+                <TableCell className="py-2 px-0 text-foreground">
                   <span className="font-mono">{l.account}</span> <span className="text-subtle-foreground">{accountName(l.account)}</span>
                   {l.party && <p className="text-xs text-muted-foreground">{l.party.taxCode ? `${l.party.name} (${l.party.taxCode})` : l.party.name}</p>}
                   <p className="text-xs text-subtle-foreground">{l.memo ?? voucher.description}</p>
-                </td>
-                <td className="py-2 text-right text-foreground tabular-nums">{isZeroAmount(l.debit) ? '' : f.money(l.debit)}</td>
-                <td className="py-2 text-right text-foreground tabular-nums">{isZeroAmount(l.credit) ? '' : f.money(l.credit)}</td>
-              </tr>
+                </TableCell>
+                <TableCell className="py-2 px-0 text-right text-foreground tabular-nums">{isZeroAmount(l.debit) ? '' : f.money(l.debit)}</TableCell>
+                <TableCell className="py-2 px-0 text-right text-foreground tabular-nums">{isZeroAmount(l.credit) ? '' : f.money(l.credit)}</TableCell>
+              </TableRow>
             ))}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
         {code ? (
           <p className="mt-3 text-sm text-foreground">
             {t('voucherNumberGiven')} <span className="font-mono font-medium">{code}</span>
@@ -1550,18 +1551,18 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
               </p>
               {/* The account of a line sits under its text, the whole width of the card (#3599): the card is never wider than about 30 rem (the shell caps the page at 72 rem and the list takes
                   part of it from 84 rem), so a column of its own clipped the account's name, "6422 · Chi ph", and the reviewer could not read or change it. */}
-              <table className="mt-3 w-full text-sm">
-                <thead className="text-left text-xs text-subtle-foreground">
-                  <tr>
-                    <th className="py-1.5 pr-2 font-medium">{t('description')}</th>
-                    <th className="py-1.5 text-right font-medium">{t('amount')}</th>
-                  </tr>
-                </thead>
-                <tbody>
+              <Table container={{ className: 'mt-3' }} className="[&_td]:whitespace-normal">
+                <TableHeader>
+                  <TableRow className="text-left text-xs text-subtle-foreground hover:bg-transparent">
+                    <TableHead scope="col" className="h-auto py-1.5 pr-2 pl-0 font-medium text-subtle-foreground">{t('description')}</TableHead>
+                    <TableHead scope="col" className="h-auto py-1.5 px-0 text-right font-medium text-subtle-foreground">{t('amount')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {lines.map((l) => (
                     <Fragment key={l.lineNo}>
-                      <tr className="border-t first:border-t-0">
-                        <td className="pt-2 pr-2 pb-1 text-foreground">
+                      <TableRow className="border-b-0 border-t first:border-t-0 hover:bg-transparent">
+                        <TableCell className="pt-2 pr-2 pb-1 pl-0 text-foreground">
                           {l.description}
                           {/* What chose the account (#1399): a learned rule, the vendor's default, the built-in keywords or a user. */}
                           <p className="text-xs text-subtle-foreground">
@@ -1572,22 +1573,22 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                             )}
                             {l.accountRule?.source === 'user' || l.accountRule?.source === 'unclassified' ? null : l.reason}
                           </p>
-                        </td>
-                        <td className="pt-2 pb-1 text-right text-foreground tabular-nums">{money(l.amount)}</td>
-                      </tr>
-                      <tr>
-                        <td colSpan={2} className="pb-2">
+                        </TableCell>
+                        <TableCell className="pt-2 px-0 pb-1 text-right text-foreground tabular-nums">{money(l.amount)}</TableCell>
+                      </TableRow>
+                      <TableRow className="border-b-0 hover:bg-transparent">
+                        <TableCell colSpan={2} className="px-0 pt-0 pb-2">
                           {/* The column's name, now that the account is not a column of its own. */}
                           <p className="mb-1 text-xs text-subtle-foreground" aria-hidden="true">
                             {sale ? t('revenueAccount') : t('debitAccount')}
                           </p>
                           {accountSelect(l)}
-                        </td>
-                      </tr>
+                        </TableCell>
+                      </TableRow>
                     </Fragment>
                   ))}
-                </tbody>
-              </table>
+                </TableBody>
+              </Table>
             </Card>
           )}
 
@@ -1597,27 +1598,27 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                 <p className="text-sm font-medium text-muted-foreground">{t('journal')}</p>
                 {pending && <Badge variant="proposal">{t('proposedNotPosted')}</Badge>}
               </div>
-              <table className="mt-3 w-full text-sm">
-                <thead className="text-left text-xs text-subtle-foreground">
-                  <tr>
-                    <th className="py-1.5 font-medium">{t('account')}</th>
-                    <th className="py-1.5 text-right font-medium">{t('debit')}</th>
-                    <th className="py-1.5 text-right font-medium">{t('credit')}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
+              <Table container={{ className: 'mt-3' }} className="[&_td]:whitespace-normal">
+                <TableHeader>
+                  <TableRow className="text-left text-xs text-subtle-foreground hover:bg-transparent">
+                    <TableHead scope="col" className="h-auto py-1.5 px-0 font-medium text-subtle-foreground">{t('account')}</TableHead>
+                    <TableHead scope="col" className="h-auto py-1.5 px-0 text-right font-medium text-subtle-foreground">{t('debit')}</TableHead>
+                    <TableHead scope="col" className="h-auto py-1.5 px-0 text-right font-medium text-subtle-foreground">{t('credit')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {journal.map((j) => (
-                    <tr key={`${j.accountCode}-${j.debit}-${j.credit}`}>
-                      <td className="py-2 text-foreground">
+                    <TableRow key={`${j.accountCode}-${j.debit}-${j.credit}`}>
+                      <TableCell className="py-2 px-0 text-foreground">
                         <span className="font-mono">{j.accountCode}</span>{' '}
                         <span className="text-subtle-foreground">{j.accountCode === UNCLASSIFIED_ACCOUNT_CODE ? t('unclassifiedAccount') : accountName(j.accountCode)}</span>
-                      </td>
-                      <td className="py-2 text-right text-foreground tabular-nums">{isZeroAmount(j.debit) ? '' : money(j.debit)}</td>
-                      <td className="py-2 text-right text-foreground tabular-nums">{isZeroAmount(j.credit) ? '' : money(j.credit)}</td>
-                    </tr>
+                      </TableCell>
+                      <TableCell className="py-2 px-0 text-right text-foreground tabular-nums">{isZeroAmount(j.debit) ? '' : money(j.debit)}</TableCell>
+                      <TableCell className="py-2 px-0 text-right text-foreground tabular-nums">{isZeroAmount(j.credit) ? '' : money(j.credit)}</TableCell>
+                    </TableRow>
                   ))}
-                </tbody>
-              </table>
+                </TableBody>
+              </Table>
             </Card>
           )}
         </div>

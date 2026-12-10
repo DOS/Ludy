@@ -4,14 +4,14 @@
 import { expect, test } from '@playwright/test';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { openMenu } from '../lib/finance-nav.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 test('with AI off the coworker says so, fills nothing, and the draft form works as before', async ({ page }) => {
   test.setTimeout(120_000);
   await page.goto('/');
   await signUp(page, newEmail('einvoice-ai'));
   await createOrg(page, 'Công ty Soạn Hóa Đơn E2E');
-  const nav = page.getByRole('navigation');
-  await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+  await openApp(page, 'Tài chính');
   await openMenu(page, 'Bán hàng');
   await page.getByTestId('invoice-new').click();
   const form = page.getByTestId('invoice-form');

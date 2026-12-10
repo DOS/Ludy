@@ -9,13 +9,20 @@ import { Input } from "./input.tsx"
 
 interface CopyFieldProps {
   value: string
-  label?: string
-  masked?: boolean
-  mono?: boolean
-  copyLabel?: string
-  copiedLabel?: string
-  onCopied?: (value: string) => void
-  className?: string
+  label?: string | undefined
+  masked?: boolean | undefined
+  mono?: boolean | undefined
+  copyLabel?: string | undefined
+  copiedLabel?: string | undefined
+  copyAriaLabel?: string | undefined
+  inputAriaLabel?: string | undefined
+  inputTestId?: string | undefined
+  inputRef?: React.Ref<HTMLInputElement> | undefined
+  inputClassName?: string | undefined
+  buttonClassName?: string | undefined
+  onCopied?: ((value: string) => void) | undefined
+  onCopyError?: (() => void) | undefined
+  className?: string | undefined
 }
 
 function CopyField({
@@ -25,7 +32,14 @@ function CopyField({
   mono = true,
   copyLabel = "Copy",
   copiedLabel = "Copied",
+  copyAriaLabel,
+  inputAriaLabel,
+  inputTestId,
+  inputRef,
+  inputClassName,
+  buttonClassName,
   onCopied,
+  onCopyError,
   className,
 }: CopyFieldProps) {
   const inputId = React.useId()
@@ -43,6 +57,7 @@ function CopyField({
       if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(value)
       } else {
+        onCopyError?.()
         return
       }
       setCopied(true)
@@ -54,6 +69,7 @@ function CopyField({
       }, 2000)
     } catch {
       // Clipboard write may be denied in insecure contexts; leave state unchanged.
+      onCopyError?.()
     }
   }
 
@@ -72,24 +88,29 @@ function CopyField({
       ) : null}
       <div className="flex items-center gap-2">
         <Input
+          ref={inputRef}
           id={inputId}
           type={masked ? "password" : "text"}
           value={value}
           readOnly
+          aria-label={inputAriaLabel}
+          data-testid={inputTestId}
           onFocus={masked ? undefined : (event) => event.currentTarget.select()}
           className={cn(
             "flex-1 bg-muted/40",
-            mono && "font-mono text-xs"
+            mono && "font-mono text-xs",
+            inputClassName
           )}
         />
         <Button
           type="button"
           variant="outline"
           size="default"
+          className={buttonClassName}
           onClick={() => {
             void handleCopy()
           }}
-          aria-label={copied ? copiedLabel : copyLabel}
+          aria-label={copyAriaLabel ?? (copied ? copiedLabel : copyLabel)}
         >
           {copied ? (
             <Check
@@ -102,7 +123,8 @@ function CopyField({
           )}
           <span>{copied ? copiedLabel : copyLabel}</span>
         </Button>
-        <span role="status" aria-live="polite" className="sr-only">
+        {/* Keep the polite live region mounted while toggling role="status" only when copied so SSR checks do not see an idle status landmark. */}
+        <span role={copied ? "status" : undefined} aria-live="polite" className="sr-only">
           {copied ? copiedLabel : ""}
         </span>
       </div>

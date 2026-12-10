@@ -8,6 +8,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import type { MisaCheck, MisaCheckCounts, MisaCheckFormat, MisaCheckLine } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { client, errorMessage } from '../lib/api.ts';
 import { ErrorText } from './ui.tsx';
@@ -46,9 +47,8 @@ export function MisaCheckPanel({ formats, from, to, legalEntityId }: { formats: 
   }, [asked, reset, resetLine]);
   const result = check.data && answeredFor === asked ? check.data : null;
   return (
-    <details className="mb-4 rounded-md border border-border p-3 text-sm print:hidden" data-testid="misa-check">
-      <summary className="cursor-pointer font-medium text-foreground">{t('title')}</summary>
-      <p className="mt-2 text-muted-foreground">{t('hint')}</p>
+    <DisclosureCard title={t('title')} keepMounted className="mb-4 print:hidden" data-testid="misa-check">
+      <p className="text-muted-foreground">{t('hint')}</p>
       <div className="mt-3 flex flex-wrap items-end gap-2">
         <div>
           <label htmlFor={id} className="mb-1 block text-xs text-muted-foreground">
@@ -85,7 +85,7 @@ export function MisaCheckPanel({ formats, from, to, legalEntityId }: { formats: 
         </div>
       )}
       {result && <MisaCheckResult result={result} line={line.data && sameCounts(line.data.counts, misaCheckCounts(result)) ? line.data : null} />}
-    </details>
+    </DisclosureCard>
   );
 }
 

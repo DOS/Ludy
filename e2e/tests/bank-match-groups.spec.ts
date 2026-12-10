@@ -11,6 +11,7 @@ import { expect, test } from '@playwright/test';
 import { sql } from '../lib/db.ts';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { nextTotp } from '../lib/totp.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 const FIXTURE = readFileSync(fileURLToPath(new URL('../../apps/extract/test/fixtures/einvoice-basic.xml', import.meta.url)), 'utf8');
 const SELLER = 'CÔNG TY TNHH DỊCH VỤ MẪU';
@@ -55,7 +56,7 @@ test('a clean bank match is asked for and approved in one action, then listed wi
     const dir = mkdtempSync(join(tmpdir(), 'ludy-match-'));
     const path = join(dir, 'thang-11.csv');
     writeFileSync(path, `﻿${HEADER}\n${LINES.join('\n')}\nTổng cộng;;;1.991.000;;\n`);
-    await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await page.getByRole('navigation').getByRole('link', { name: 'Ngân hàng' }).click();
     await expect(page.getByRole('heading', { name: 'Sao kê ngân hàng' })).toBeVisible();
     await page.getByLabel('Tháng').fill('2026-11');

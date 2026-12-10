@@ -221,10 +221,13 @@ describe('Engage secondary sidebar collapsible tree', () => {
     expect(html).toContain('href="/o/acme/companies"');
     expect(html).toContain('>Công ty</span>');
 
-    // Social sub-items.
+    // Social sub-items (including Post updates promoted from retired ScreenTabs, #7972).
     expect(html).toContain('data-testid="sidebar-engage-social-calendar"');
     expect(html).toContain('href="/o/acme/social"');
     expect(html).toContain('>Lịch đăng</span>');
+    expect(html).toContain('data-testid="sidebar-engage-social-notifications"');
+    expect(html).toContain('href="/o/acme/social/notifications"');
+    expect(html).toContain('>Thông báo bài đăng</span>');
     expect(html).toContain('data-testid="sidebar-engage-social-channels"');
     expect(html).toContain('href="/o/acme/social/channels"');
     expect(html).toContain('>Kênh đã kết nối</span>');

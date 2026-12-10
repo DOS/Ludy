@@ -6,6 +6,7 @@ import { expect, test } from '@playwright/test';
 import { sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { openLedger } from '../lib/finance-nav.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 const ORG = 'Công ty Hai pháp nhân';
 const BRANCH = 'Chi nhánh Đà Nẵng';
@@ -18,7 +19,7 @@ test('the finance screens follow the legal entity chosen in the sidebar', async 
   const switcher = page.getByRole('complementary').getByLabel('Pháp nhân', { exact: true });
 
   await test.step('with one legal entity there is nothing to choose', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openLedger(page);
     await page.getByRole('tab', { name: 'Kết thúc kỳ' }).click();
     await expect(page.getByText('Chưa khóa sổ tháng nào.', { exact: false })).toBeVisible();
@@ -26,7 +27,7 @@ test('the finance screens follow the legal entity chosen in the sidebar', async 
   });
 
   await test.step('a second entity added in Settings shows the switcher at once', async () => {
-    await page.getByRole('banner').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
     await page.getByRole('button', { name: 'Thêm pháp nhân' }).click();
     const add = page.getByRole('form', { name: 'Thêm pháp nhân' });
     await add.getByLabel('Tên pháp nhân').fill(BRANCH);
@@ -40,14 +41,14 @@ test('the finance screens follow the legal entity chosen in the sidebar', async 
   });
 
   await test.step('the Inbox is not kept per entity, so the switcher is not shown there', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await nav.getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/inbox$`));
     await expect(switcher).toHaveCount(0);
   });
 
   await test.step('September locked in the second entity', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openLedger(page);
     await page.getByRole('tab', { name: 'Kết thúc kỳ' }).click();
     await switcher.selectOption({ label: BRANCH });

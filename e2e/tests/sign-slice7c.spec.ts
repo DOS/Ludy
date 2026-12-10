@@ -6,6 +6,7 @@ import zlib from 'node:zlib';
 import { expect, test, type Page } from '@playwright/test';
 import { MAILPIT_URL } from '../lib/mail.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 /**
  * Playwright E2E coverage for eSign Slice 7c Wave 4A (DOS/Ludy #6139):
@@ -276,7 +277,7 @@ async function createPdfEnvelopeAndWaitInspect(
   pdfBytes: Buffer,
 ): Promise<string> {
   const nav = page.getByRole('navigation');
-  await nav.getByRole('link', { name: 'eSign', exact: true }).click();
+  await openApp(page, 'eSign');
   await nav.getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes$`));
 
@@ -346,7 +347,7 @@ test.describe('eSign Slice 7c E2E', () => {
 
     // 1. Configure org VietQR deposit profile in Settings.
     const nav = page.getByRole('navigation');
-    await page.getByRole('banner').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
     await nav.getByRole('link', { name: 'Kết nối', exact: true }).click();
     await page.getByRole('link', { name: 'Chữ ký số & con dấu', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/settings`));

@@ -114,7 +114,7 @@ describe('MoneyTilesView', () => {
     const html = view(DATA, 'en');
     expect(html).toContain('aria-labelledby="home-money-title"');
     expect(html).toContain(en.overview.money.title);
-    expect(html.match(/<li /g)).toHaveLength(3);
+    expect(html.match(/data-slot="stat-card"/g)).toHaveLength(3);
     expect(html.match(/min-h-11/g)?.length).toBe(3);
     expect(html).toContain(en.overview.money.bank.label);
   });

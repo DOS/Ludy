@@ -3,17 +3,17 @@
 // verify, and the PDF carried the seller's lookup link and code. The card shows them and takes the XML the person
 // downloads from the provider's page. Ludy calls nobody: the person opens the provider's page, solves its CAPTCHA, and
 // uploads the file here, where it goes the ordinary way (an upload, the sandbox, the signature check, a proposal).
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { LookupHint } from '@ludy/kernel-contract';
 import { LOOKUP_PROVIDER_TABLE, safeLookupUrl } from '@ludy/l10n-vn';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { CopyField } from '@ludy/ui/components/copy-field';
 import { errorMessage } from '../lib/api.ts';
 import { useIntake } from './intake.tsx';
 
 const PROVIDER_NAMES: ReadonlyMap<string, string> = new Map(LOOKUP_PROVIDER_TABLE.map((spec) => [spec.id, spec.name]));
-const COPIED_MS = 2000;
 
 // A link the person may open: re-checked here against the provider table, whatever the server stored, so a hint that
 // does not pass is shown as text and never as a link. Exported for the test.
@@ -25,38 +25,26 @@ export function openableLink(hint: LookupHint, sellerTaxCode: string | null): { 
 
 function Hint({ hint, sellerTaxCode }: { hint: LookupHint; sellerTaxCode: string | null }) {
   const t = useTranslations('inboxDetail.lookup');
-  const [copy, setCopy] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [copyFailed, setCopyFailed] = useState(false);
   const link = openableLink(hint, sellerTaxCode);
   const code = hint.code;
   const provider = hint.provider ? (PROVIDER_NAMES.get(hint.provider) ?? hint.provider) : t('unknownProvider');
-  useEffect(() => {
-    if (copy !== 'copied') return;
-    const timer = setTimeout(() => setCopy('idle'), COPIED_MS);
-    return () => clearTimeout(timer);
-  }, [copy]);
-  const copyCode = async () => {
-    if (code === null) return;
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopy('copied');
-    } catch {
-      // No clipboard (a plain-HTTP page, or refused): the code stays on screen to copy by hand, and the card says so.
-      setCopy('failed');
-    }
-  };
   return (
     <li className="space-y-1" data-testid="lookup-hint">
       <p className="text-sm font-medium text-foreground">{provider}</p>
       {code !== null && (
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs text-subtle-foreground">{t('code')}</span>
-          <span className="font-mono text-sm break-all text-foreground" data-testid="lookup-code">
-            {code}
-          </span>
-          <Button variant="outline" size="sm" aria-label={`${t('copy')} (${provider})`} onClick={() => void copyCode()}>
-            {copy === 'copied' ? t('copied') : t('copy')}
-          </Button>
-          {copy === 'failed' && <span className="text-xs text-muted-foreground">{t('copyByHand')}</span>}
+        <div className="space-y-1">
+          <CopyField
+            value={code}
+            label={t('code')}
+            inputTestId="lookup-code"
+            copyLabel={t('copy')}
+            copiedLabel={t('copied')}
+            copyAriaLabel={`${t('copy')} (${provider})`}
+            onCopied={() => setCopyFailed(false)}
+            onCopyError={() => setCopyFailed(true)}
+          />
+          {copyFailed && <span className="text-xs text-muted-foreground">{t('copyByHand')}</span>}
         </div>
       )}
       {link !== null ? (

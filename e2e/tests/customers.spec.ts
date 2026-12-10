@@ -7,6 +7,7 @@ import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { confirmUnverifiedSignature } from '../lib/inbox.ts';
 import { nextTotp } from '../lib/totp.ts';
 import { openCustomers, openLedger } from '../lib/finance-nav.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 const INVOICE = fileURLToPath(new URL('../../apps/extract/test/fixtures/einvoice-basic.xml', import.meta.url));
 // The fixture's synthetic tax codes: checksum-invalid on purpose (#157). The org is the fixture's seller here.
@@ -21,7 +22,7 @@ test('lists the customer of an approved sale with its receivable, edits it, and 
   });
   const slug = await createOrg(page, 'Công ty Khách hàng E2E');
   const nav = page.getByRole('navigation');
-  await page.getByRole('banner').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+  await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
   await page.getByRole('button', { name: 'Nhập', exact: true }).click();
   const taxForm = page.getByRole('form', { name: 'Mã số thuế' });
   await taxForm.getByLabel('Mã số thuế').fill(SELLER_TAX_CODE);
@@ -30,14 +31,14 @@ test('lists the customer of an approved sale with its receivable, edits it, and 
   await expect(page.getByRole('definition').getByText(SELLER_TAX_CODE, { exact: true })).toBeVisible();
 
   await test.step('no customers yet', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openCustomers(page);
     await expect(page.getByRole('heading', { name: 'Khách hàng' })).toBeVisible();
     await expect(page.getByText('Chưa có khách hàng')).toBeVisible();
   });
 
   await test.step('the sale proposal links its customer to the customers screen', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await nav.getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
     await page.locator('input[type=file]').setInputFiles(INVOICE);
     const proposal = page.getByRole('row').filter({ has: page.getByRole('link', { name: BUYER }) });
@@ -61,7 +62,7 @@ test('lists the customer of an approved sale with its receivable, edits it, and 
   const row = page.getByRole('row').filter({ hasText: BUYER });
 
   await test.step('the customer with its tax code, invoices, last invoice date and receivable', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openCustomers(page);
     for (const header of ['Tên', 'Mã số thuế', 'Hóa đơn', 'Hóa đơn gần nhất', 'Công nợ phải thu']) {
       await expect(page.getByRole('columnheader', { name: header, exact: true })).toBeVisible();
@@ -96,7 +97,7 @@ test('lists the customer of an approved sale with its receivable, edits it, and 
   });
 
   await test.step('the receivables report links the customer back to the customers screen', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openLedger(page);
     await page.getByLabel('Kỳ báo cáo', { exact: true }).selectOption('month');
     await page.getByLabel('Năm', { exact: true }).selectOption('2026');
