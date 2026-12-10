@@ -140,31 +140,38 @@ suite('invariant: ludy_hr.count_approved_open_slot_claims fail-closed boundaries
   });
 
   it('enforces definer hardening and fails closed across tenant, role, le_scope, department, L1-delegate, and actor boundaries', async () => {
+    const fnSig = `${dbIds.schema('hr')}.count_approved_open_slot_claims(uuid,uuid,uuid[])`;
     const fnProc = (
       await adminPool.query<{
         prosecdef: boolean;
         proconfig: string[] | null;
         pub_exec: boolean;
+        auth_reader_exec: boolean;
+        prober_exec: boolean;
+        reporter_exec: boolean;
+        tenant_exec: boolean;
         app_exec: boolean;
         worker_exec: boolean;
-        auth_reader_exec: boolean;
-        tenant_exec: boolean;
       }>(
         `SELECT p.prosecdef,
                 p.proconfig,
                 pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS pub_exec,
-                pg_catalog.has_function_privilege($2, p.oid, 'EXECUTE') AS app_exec,
-                pg_catalog.has_function_privilege($3, p.oid, 'EXECUTE') AS worker_exec,
-                pg_catalog.has_function_privilege($4, p.oid, 'EXECUTE') AS auth_reader_exec,
-                pg_catalog.has_function_privilege($5, p.oid, 'EXECUTE') AS tenant_exec
+                pg_catalog.has_function_privilege($2, p.oid, 'EXECUTE') AS auth_reader_exec,
+                pg_catalog.has_function_privilege($3, p.oid, 'EXECUTE') AS prober_exec,
+                pg_catalog.has_function_privilege($4, p.oid, 'EXECUTE') AS reporter_exec,
+                pg_catalog.has_function_privilege($5, p.oid, 'EXECUTE') AS tenant_exec,
+                pg_catalog.has_function_privilege($6, p.oid, 'EXECUTE') AS app_exec,
+                pg_catalog.has_function_privilege($7, p.oid, 'EXECUTE') AS worker_exec
            FROM pg_catalog.pg_proc p
           WHERE p.oid = $1::pg_catalog.regprocedure`,
         [
-          `${dbIds.schema('hr')}.count_approved_open_slot_claims(uuid,uuid,uuid[])`,
+          fnSig,
+          dbIds.role('auth_reader'),
+          dbIds.role('prober'),
+          dbIds.role('reporter'),
+          dbIds.role('tenant'),
           dbIds.role('app'),
           dbIds.role('worker'),
-          dbIds.role('auth_reader'),
-          dbIds.role('tenant'),
         ],
       )
     ).rows[0];
@@ -172,11 +179,27 @@ suite('invariant: ludy_hr.count_approved_open_slot_claims fail-closed boundaries
       prosecdef: true,
       proconfig: ['search_path=pg_catalog, pg_temp'],
       pub_exec: false,
-      app_exec: false,
-      worker_exec: false,
       auth_reader_exec: false,
+      prober_exec: false,
+      reporter_exec: false,
       tenant_exec: true,
+      app_exec: true, // inherited via GRANT ludy_tenant TO ludy_app
+      worker_exec: true, // inherited via GRANT ludy_tenant TO ludy_worker
     });
+
+    // Direct ACL grantees: only ludy_tenant (never PUBLIC, ludy_app, ludy_worker, ludy_definer_tenant, etc.).
+    const directAcl = await adminPool.query<{ grantee: string; grantable: boolean }>(
+      `SELECT COALESCE(r.rolname, 'PUBLIC') AS grantee, a.is_grantable AS grantable
+         FROM pg_catalog.pg_proc p
+         CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(p.proacl, pg_catalog.acldefault('f', p.proowner))) a
+         LEFT JOIN pg_catalog.pg_roles r ON r.oid = a.grantee
+        WHERE p.oid = pg_catalog.to_regprocedure($1::text)::oid
+          AND a.privilege_type = 'EXECUTE'
+          AND a.grantee <> p.proowner
+        ORDER BY 1`,
+      [fnSig],
+    );
+    expect(directAcl.rows.map((r) => [r.grantee, r.grantable])).toEqual([[dbIds.role('tenant'), false]]);
 
     const o = await setupOrg('main');
     const orgB = await setupOrg('other');
