@@ -43,7 +43,9 @@ suite('eSign Slice 36 portfolio VietQR receivables query on PostgreSQL 17 (#7881
   let adminUrl = '';
   let adminPool: Pool | undefined;
   let appPool: Pool | undefined;
+  let workerPool: Pool | undefined;
   let runtime: Runtime;
+  let workerRuntime: Runtime;
 
   let orgA = '';
   let orgB = '';
@@ -91,18 +93,29 @@ suite('eSign Slice 36 portfolio VietQR receivables query on PostgreSQL 17 (#7881
 
     await migrate({ adminUrl, dir: MIGRATIONS });
     const appPw = 'test_app_pw_slice36';
-    await setRolePasswords(adminUrl, { ludy_app: appPw });
+    const workerPw = 'test_worker_pw_slice36';
+    await setRolePasswords(adminUrl, { ludy_app: appPw, ludy_worker: workerPw });
 
     const appUrl = new URL(adminUrl);
     appUrl.username = 'ludy_app';
     appUrl.password = appPw;
 
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = workerPw;
+
     adminPool = createPool({ connectionString: adminUrl, max: 3 });
     appPool = createPool({ connectionString: appUrl.toString(), max: 6 });
+    workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
 
     const manifests = [kernelManifest.tables, signManifest.tables];
     const db = createDb(appPool);
     runtime = new Runtime(db, { manifests })
+      .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
+      .register({ commands: signCommands, queries: signQueries });
+
+    const workerDb = createDb(workerPool);
+    workerRuntime = new Runtime(workerDb, { manifests })
       .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
       .register({ commands: signCommands, queries: signQueries });
 
@@ -136,7 +149,7 @@ suite('eSign Slice 36 portfolio VietQR receivables query on PostgreSQL 17 (#7881
       )
     ).envelopeId;
 
-    await runtime.execute(
+    await workerRuntime.execute(
       'sign.envelope.inspect_complete',
       {
         envelopeId: envelopeA,
@@ -312,6 +325,7 @@ suite('eSign Slice 36 portfolio VietQR receivables query on PostgreSQL 17 (#7881
   });
 
   afterAll(async () => {
+    await workerPool?.end();
     await appPool?.end();
     await adminPool?.end();
     if (ADMIN) {
