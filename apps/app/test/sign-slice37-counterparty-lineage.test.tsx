@@ -121,6 +121,8 @@ describe('SignCounterpartyLineagePanel UI & i18n (#7882)', () => {
     expect(htmlVi).toContain('Cong ty Minh Anh');
     expect(htmlVi).toContain('minhanh@example.com');
     expect(htmlVi).toContain('Hiệu lực mới nhất');
+    expect(htmlVi).toContain('150.000.000 VND');
+    expect(htmlVi).not.toContain('VND VND');
     expect(htmlVi).toContain('Hợp đồng gốc');
     expect(htmlVi).toContain('Gia hạn');
     expect(htmlVi).toContain('So sánh phiên bản');

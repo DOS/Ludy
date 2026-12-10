@@ -19,7 +19,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { applyEnvelopeVisibilityFilter, canAccessEnvelopeRow } from './hr-visibility.ts';
-import { applyMeetingMinutesVisibilityFilter, canAccessMeetingMinutesEnvelopeRow } from './meeting-visibility.ts';
+import { applyMeetingMinutesVisibilityFilter } from './meeting-visibility.ts';
 import { OBLIGATION_DUE_SOON_DAYS, addDaysIso } from './obligations.ts';
 
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -174,9 +174,10 @@ function computeChainLatestTerms(
   const latestEffectiveNode = pool.find((n) => n.effectiveDate !== null) ?? null;
 
   const expiryDate = latestExpiryNode?.expiryDate ?? null;
+  const isTerminated = primary.relationshipKind === 'termination' && primary.status === 'completed';
   const dueSoonCutoff = addDaysIso(todayIso, OBLIGATION_DUE_SOON_DAYS);
-  const isExpired = expiryDate !== null && expiryDate < todayIso;
-  const isExpiringSoon = expiryDate !== null && !isExpired && expiryDate <= dueSoonCutoff;
+  const isExpired = !isTerminated && expiryDate !== null && expiryDate < todayIso;
+  const isExpiringSoon = !isTerminated && expiryDate !== null && !isExpired && expiryDate <= dueSoonCutoff;
 
   return {
     sourceEnvelopeId: primary.id,
@@ -501,15 +502,8 @@ export const envelopeCounterpartyLineage = defineQuery({
     const envelopesTruncated = rawRows.length > COUNTERPARTY_LINEAGE_ENVELOPE_LIMIT;
     const boundedRows = envelopesTruncated ? rawRows.slice(0, COUNTERPARTY_LINEAGE_ENVELOPE_LIMIT) : rawRows;
 
-    // Defense-in-depth visibility checks for confidential HR and meeting-minutes envelopes.
-    const visibleRows: typeof boundedRows = [];
-    for (const row of boundedRows) {
-      if (!canAccessEnvelopeRow(ctx, row)) continue;
-      if (row.source_kind === 'meeting_minutes' && !(await canAccessMeetingMinutesEnvelopeRow(ctx, row))) {
-        continue;
-      }
-      visibleRows.push(row);
-    }
+    // Defense-in-depth in-memory HR visibility guard (meeting_minutes already filtered in SQL via applyMeetingMinutesVisibilityFilter).
+    const visibleRows = boundedRows.filter((row) => canAccessEnvelopeRow(ctx, row));
 
     if (visibleRows.length === 0) {
       return { groups: [], totalGroups: 0, truncated: false };
@@ -539,6 +533,7 @@ export const envelopeCounterpartyLineage = defineQuery({
         ])
         .where('org_id', '=', ctx.orgId)
         .where('envelope_id', 'in', envelopeIds)
+        .where('status', '=', 'confirmed')
         .execute(),
     ]);
 

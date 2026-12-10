@@ -3,7 +3,7 @@
 // Groups contracts by external partner, displays master -> addendum/renewal/termination chains
 // with latest effective terms highlighted, and provides quick actions (100% functional with AI off).
 import { useQuery } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type {
   SignCounterpartyChain,
@@ -123,9 +123,7 @@ function relationshipLabelKey(
 }
 
 function formatNodeMoney(value: string | null, currency: string | null): string | null {
-  if (!value) return null;
-  const formatted = formatDecimalMoneyDisplay(value);
-  return currency ? `${formatted} ${currency}` : formatted;
+  return formatDecimalMoneyDisplay(value, currency);
 }
 
 export function SignCounterpartyLineagePanel({
@@ -137,9 +135,20 @@ export function SignCounterpartyLineagePanel({
 }: SignCounterpartyLineagePanelProps) {
   const t = useTranslations('sign');
   const [searchInput, setSearchInput] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>({});
 
-  const trimmedSearch = searchInput.trim();
+  useEffect(() => {
+    const next = searchInput.trim();
+    if (next.length === 0) {
+      setDebouncedSearch('');
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedSearch(next), 200);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
+
+  const trimmedSearch = debouncedSearch;
 
   const lineageQuery = useQuery({
     queryKey: ['sign', 'counterparty-lineage', slug, trimmedSearch],
