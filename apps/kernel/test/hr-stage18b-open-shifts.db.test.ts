@@ -234,15 +234,15 @@ suite('HR Stage 18 S18-2 Open Shifts & Bidding (#7865)', () => {
     });
 
     // Approved leave for empA on 2027-04-22 (Thu)
-    const leaveReq = await o.exec<{ requestId: string }>(o.staffA, 'hr.self.leave.submit', {
+    const leaveReq = await o.exec<{ requestId: string }>(o.staffA, 'hr.self.leave.request_submit', {
       kind: 'annual_leave',
       startOn: '2027-04-22',
       endOn: '2027-04-22',
       days: '1',
       reason: 'Nghỉ phép',
     });
-    await o.exec(o.manager, 'hr.leave.approve_l1', { requestId: leaveReq.requestId });
-    await o.exec(o.owner, 'hr.leave.approve_final', { requestId: leaveReq.requestId }, asMfa(o.owner));
+    await o.exec(o.manager, 'hr.leave_request.approve_l1', { requestId: leaveReq.requestId });
+    await o.exec(o.owner, 'hr.leave_request.approve_final', { requestId: leaveReq.requestId }, asMfa(o.owner));
 
     // RBAC & L1 department scope checks
     await expect(
