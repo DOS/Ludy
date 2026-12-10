@@ -5,7 +5,9 @@ import { useMemo } from 'react';
 import { useTranslations } from 'use-intl';
 import type { NoteSummary } from '@ludy/kernel-contract';
 import {
+  NOTE_SLASH_CATEGORIES,
   filterWikilinkNotes,
+  type NoteSlashCommandCategory,
   type NoteSlashCommandId,
   type NoteSlashCommandItem,
 } from '../lib/note-editor-commands.ts';
@@ -25,6 +27,27 @@ export function NoteSlashMenu({
 }) {
   const t = useTranslations('notes');
 
+  const grouped = useMemo(() => {
+    const byCategory = new Map<NoteSlashCommandCategory, Array<{ cmd: NoteSlashCommandItem; idx: number }>>();
+    for (let idx = 0; idx < commands.length; idx++) {
+      const cmd = commands[idx]!;
+      const bucket = byCategory.get(cmd.category);
+      if (bucket) {
+        bucket.push({ cmd, idx });
+      } else {
+        byCategory.set(cmd.category, [{ cmd, idx }]);
+      }
+    }
+    const ordered: Array<{ category: NoteSlashCommandCategory; items: Array<{ cmd: NoteSlashCommandItem; idx: number }> }> = [];
+    for (const category of NOTE_SLASH_CATEGORIES) {
+      const items = byCategory.get(category);
+      if (items && items.length > 0) {
+        ordered.push({ category, items });
+      }
+    }
+    return ordered;
+  }, [commands]);
+
   return (
     <div
       data-testid="note-slash-menu-container"
@@ -41,37 +64,51 @@ export function NoteSlashMenu({
           role="listbox"
           aria-label={t('slashMenu.label')}
           data-testid="note-slash-menu"
-          className="mt-1 space-y-0.5"
+          className="mt-1 max-h-72 space-y-2 overflow-y-auto"
         >
-          {commands.map((cmd, idx) => {
-            const selected = idx === activeIndex;
+          {grouped.map(({ category, items }) => {
+            const headingId = `${listboxId}-cat-${category}`;
             return (
-              <button
-                key={cmd.id}
-                id={`${listboxId}-opt-${idx}`}
-                type="button"
-                role="option"
-                tabIndex={-1}
-                aria-selected={selected}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => onPick(cmd.id)}
-                data-testid={`note-slash-option-${cmd.id}`}
-                className={
-                  selected
-                    ? 'flex w-full items-center justify-between gap-2 rounded bg-muted px-2 py-1.5 text-left font-medium text-foreground max-md:min-h-11'
-                    : 'flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-foreground hover:bg-muted/50 max-md:min-h-11'
-                }
-              >
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate">{cmd.label}</span>
-                  <span className="block truncate text-xs font-normal text-muted-foreground">
-                    {cmd.description}
-                  </span>
-                </span>
-                <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
-                  {cmd.shortcut}
-                </code>
-              </button>
+              <div key={category} role="group" aria-labelledby={headingId} className="space-y-0.5">
+                <p
+                  id={headingId}
+                  data-testid={`note-slash-category-${category}`}
+                  className="px-2 pt-1 text-xs font-medium tracking-wide text-subtle-foreground uppercase"
+                >
+                  {t(`slashMenu.categories.${category}`)}
+                </p>
+                {items.map(({ cmd, idx }) => {
+                  const selected = idx === activeIndex;
+                  return (
+                    <button
+                      key={cmd.id}
+                      id={`${listboxId}-opt-${idx}`}
+                      type="button"
+                      role="option"
+                      tabIndex={-1}
+                      aria-selected={selected}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => onPick(cmd.id)}
+                      data-testid={`note-slash-option-${cmd.id}`}
+                      className={
+                        selected
+                          ? 'flex w-full items-center justify-between gap-2 rounded bg-muted px-2 py-1.5 text-left font-medium text-foreground max-md:min-h-11'
+                          : 'flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-foreground hover:bg-muted/50 max-md:min-h-11'
+                      }
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate">{cmd.label}</span>
+                        <span className="block truncate text-xs font-normal text-muted-foreground">
+                          {cmd.description}
+                        </span>
+                      </span>
+                      <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+                        {cmd.shortcut}
+                      </code>
+                    </button>
+                  );
+                })}
+              </div>
             );
           })}
         </div>
