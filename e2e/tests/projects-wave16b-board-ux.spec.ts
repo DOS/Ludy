@@ -245,6 +245,7 @@ test('Wave 16B full flow: toolbar, display grouping/swimlanes, inline metadata p
     await page.keyboard.press('Escape');
     await expect(searchInput).toHaveValue('');
     await expect(searchInput).not.toBeFocused();
+    await expect(page.getByTestId('project-task-card')).toHaveCount(2);
 
     // `j` / `k` moves data-kbd-active="true" across visible cards.
     await page.keyboard.press('j');

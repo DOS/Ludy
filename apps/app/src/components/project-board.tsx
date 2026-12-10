@@ -1679,9 +1679,11 @@ export function ProjectBoardView({
   const showReorder = canEdit && onReorderTask !== undefined;
   const lastHandledMoveSeqRef = useRef<number>(0);
 
-  if (visibleTaskIdsRef) {
-    visibleTaskIdsRef.current = view === 'board' ? orderedBoardIds : orderedListIds;
-  }
+  useEffect(() => {
+    if (visibleTaskIdsRef) {
+      visibleTaskIdsRef.current = view === 'board' ? orderedBoardIds : orderedListIds;
+    }
+  }, [visibleTaskIdsRef, view, orderedBoardIds, orderedListIds]);
 
   useEffect(() => {
     if (!activeTaskId || typeof document === 'undefined') return;
@@ -1757,16 +1759,25 @@ export function ProjectBoardView({
 
   useEffect(() => {
     if (!columnMoveRequest || columnMoveRequest.seq === lastHandledMoveSeqRef.current) return;
-    lastHandledMoveSeqRef.current = columnMoveRequest.seq;
-    onColumnMoveHandled?.();
-    if (!canEdit) return;
+    if (!canEdit) {
+      lastHandledMoveSeqRef.current = columnMoveRequest.seq;
+      onColumnMoveHandled?.();
+      return;
+    }
     const task = tasks.find((item) => item.id === columnMoveRequest.taskId);
-    if (!task || task.checkedOut) return;
+    if (!task) return;
+    if (task.checkedOut) {
+      lastHandledMoveSeqRef.current = columnMoveRequest.seq;
+      onColumnMoveHandled?.();
+      return;
+    }
     if (view === 'board' && effectiveBoardGroupBy !== 'status') {
-      if (!onUpdateTaskGroupFields) return;
       const currentKey = taskGroupKeyForField(task, effectiveBoardGroupBy, knownSeatIds);
       const currentIdx = dynamicBoardBuckets.findIndex((b) => b.key === currentKey);
       if (currentIdx === -1) return;
+      lastHandledMoveSeqRef.current = columnMoveRequest.seq;
+      onColumnMoveHandled?.();
+      if (!onUpdateTaskGroupFields) return;
       const targetDynamic = dynamicBoardBuckets[currentIdx + columnMoveRequest.delta];
       if (!targetDynamic || targetDynamic.readOnly) return;
       onUpdateTaskGroupFields(task.id, targetDynamic.seedPatch);
@@ -1775,11 +1786,13 @@ export function ProjectBoardView({
     const currentKey = bucketKeyOfTask(task, customColumns);
     const currentIdx = allBuckets.findIndex((b) => b.key === currentKey);
     if (currentIdx === -1) return;
+    lastHandledMoveSeqRef.current = columnMoveRequest.seq;
+    onColumnMoveHandled?.();
     const targetBucket = allBuckets[currentIdx + columnMoveRequest.delta];
     if (!targetBucket) return;
     moveAcrossBuckets(task.id, targetBucket);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [columnMoveRequest]);
+  }, [columnMoveRequest, canEdit, tasks]);
 
   const handleDropOnBucket = (e: DragEvent<HTMLElement>, bucket: BoardBucket) => {
     e.preventDefault();

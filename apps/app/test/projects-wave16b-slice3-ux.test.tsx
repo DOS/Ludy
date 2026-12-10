@@ -164,7 +164,11 @@ describe('Wave 16B Slice 3: keyboard shortcuts helpers (#7977)', () => {
     expect(resolveProjectBoardShortcutAction({ key: 'c', target: bodyTarget }, { hasOpenOverlay: true })).toBeNull();
     expect(
       resolveProjectBoardShortcutAction(
-        { key: '?', shiftKey: true, target: mockTarget({ closest: () => ({}) }) },
+        {
+          key: '?',
+          shiftKey: true,
+          target: mockTarget({ closest: (sel) => (sel.includes('[role="dialog"]') ? {} : null) }),
+        },
         { shortcutsDialogOpen: true, hasOpenOverlay: true },
       ),
     ).toBe('toggle_shortcuts');

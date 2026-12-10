@@ -165,7 +165,9 @@ export function InlinePriorityEditor({
                 )}
               >
                 <span className="inline-flex items-center gap-1.5">
-                  <ProjectIcon name={PRIORITY_ICON_NAME[level]} className="size-3.5 shrink-0" />
+                  {level !== 'none' && (
+                    <ProjectIcon name={PRIORITY_ICON_NAME[level]} className="size-3.5 shrink-0" />
+                  )}
                   <span>{t(`softwareMeta.priorities.${level}`)}</span>
                 </span>
                 {active && <ProjectIcon name="check" className="size-3.5 shrink-0" />}
