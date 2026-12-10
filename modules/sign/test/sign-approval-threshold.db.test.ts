@@ -349,7 +349,7 @@ suite('eSign Slice 42 VND monetary threshold pre-send approval on PostgreSQL 17 
     );
     await runtime.execute(
       'sign.envelope.approval.decide',
-      { envelopeId, decision: 'approved', note: 'Member checked' },
+      { envelopeId, decision: 'approve', note: 'Member checked' },
       { actor: asUser(member2A), orgId: orgA },
     );
 
@@ -393,7 +393,7 @@ suite('eSign Slice 42 VND monetary threshold pre-send approval on PostgreSQL 17 
     );
     await runtime.execute(
       'sign.envelope.approval.decide',
-      { envelopeId: envTamper, decision: 'approved', note: 'Director approved' },
+      { envelopeId: envTamper, decision: 'approve', note: 'Director approved' },
       { actor: asUser(ownerA), orgId: orgA },
     );
 
@@ -449,7 +449,7 @@ suite('eSign Slice 42 VND monetary threshold pre-send approval on PostgreSQL 17 
     );
     await runtime.execute(
       'sign.envelope.approval.decide',
-      { envelopeId: envOk, decision: 'approved', note: 'Admin approved' },
+      { envelopeId: envOk, decision: 'approve', note: 'Admin approved' },
       { actor: asUser(adminA), orgId: orgA },
     );
 
