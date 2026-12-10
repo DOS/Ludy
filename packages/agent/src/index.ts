@@ -24,6 +24,7 @@ export * from './reminder.ts';
 export * from './followup.ts';
 export * from './meeting-reminder-words.ts';
 export * from './month-close.ts';
+export * from './month-end-summary.ts';
 export * from './year-end.ts';
 export * from './household-qtt.ts';
 export * from './cash-forecast.ts';

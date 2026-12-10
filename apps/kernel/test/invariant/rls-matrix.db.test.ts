@@ -171,8 +171,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_finance.stock_period_layer',
   // #7041 (Inter-warehouse transfers, Build 14c; Refs #2525): ludy_finance.stock_transfer and ludy_finance.stock_transfer_line graduated to active RLS checks in Step 1.
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
-  // #7918 (Wave 64b, step 0; Refs #7891): append-only electronic tax filing receipts (PDF/XML with SHA-256 verification). Lands before its table.
-  'ludy_finance.tax_filing_receipt',
+  // #7930 (Wave 64b, step 1; Refs #7891): ludy_finance.tax_filing_receipt graduated to active RLS checks in Step 1.
   // Stage 18 HR (#7863, #7864): shift_open_claim and shift_open_slot graduated to active RLS checks in S18-1.
   // Stage 17 HR (#7793, #7795): preboarding_invite graduated to active RLS checks in S17-2.
   // Stage 16 HR (#7405, #7406): contractor, contractor_commitment, and contractor_payout are graduated to active RLS checks.

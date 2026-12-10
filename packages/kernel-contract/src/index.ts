@@ -32,6 +32,7 @@ export * from './vietnam-time.ts';
 export * from './bank-statement.ts';
 export * from './payment-reminder.ts';
 export * from './finance-month-close.ts';
+export * from './finance-month-end.ts';
 export * from './finance-year-end.ts';
 export * from './finance-fx-revaluation.ts';
 export * from './finance-cash-forecast.ts';

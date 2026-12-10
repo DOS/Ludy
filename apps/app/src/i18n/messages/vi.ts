@@ -19920,6 +19920,7 @@ export const vi = {
       ads_campaign_draft: 'Soạn nội dung chiến dịch quảng cáo',
       finance_overview_explain: 'Viết một câu giải thích tổng quan Kế toán',
       finance_month_close_explain: 'Viết ghi chú ngắn sắp thứ tự các việc còn mở khi chốt sổ tháng',
+      finance_month_end_summary: 'Tóm tắt chốt sổ cuối tháng và 3 việc ưu tiên hàng đầu từ Ly',
       finance_year_end_explain: 'Viết ghi chú ngắn sắp thứ tự các việc còn mở khi kết thúc năm',
       finance_household_qtt_explain: 'Giải thích dễ hiểu bảng tính quyết toán thuế 02/CNKD-TNCN-QTT của hộ kinh doanh',
       finance_ask_books: 'Đọc câu hỏi về sổ sách và chọn báo cáo phù hợp',
@@ -29336,6 +29337,11 @@ export const vi = {
       },
       managerial_pnl: {
         period: 'Xem báo cáo lãi lỗ quản trị theo kênh bán, sản phẩm và khách hàng của một tháng',
+      },
+      tax_filing_receipt: {
+        record: 'Lưu biên nhận nộp tờ khai thuế điện tử (PDF/XML) kèm mã kiểm tra SHA-256',
+        list: 'Xem danh sách biên nhận nộp thuế và trạng thái nộp tờ khai theo kỳ',
+        meta: 'Đọc thông tin tệp biên nhận nộp thuế để tải về và xác thực SHA-256',
       },
       year_end: 'Xem những việc còn mở khi kết thúc năm',
       signals: {

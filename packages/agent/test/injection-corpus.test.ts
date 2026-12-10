@@ -87,6 +87,7 @@ import {
   type MisaAmisBlockerNotesFacts,
   type MisaCheckLineFacts,
   type MonthCloseFacts,
+  type MonthEndSummaryFacts,
   type YearEndFacts,
   type HouseholdQttFacts,
   type VatWorkingFacts,
@@ -298,6 +299,39 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         monthClose: async () => ({ output: { note: c.poisonedOutput, order: ['proposals', 'bank'] }, usage: zeroUsage }),
       });
       const res = await reader.monthCloseNote({ ...facts, language: c.language });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.month_end_summary: refuses every injection payload via InboxReader.monthEndSummary', async () => {
+    cover('finance.month_end_summary');
+    const facts: MonthEndSummaryFacts = {
+      language: 'vi',
+      regime: 'tt133',
+      riskBand: 'needs_review',
+      riskScore: 80,
+      severityCounts: { high: 1, medium: 0, low: 0, hardBlockers: 1 },
+      openPairs: [{ code: 'vat_ledger', severity: 'high', hardBlocker: true }],
+      filingStatus: 'not_filed',
+      pnlSummary: {
+        netRevenueChangePct: '5.00',
+        grossMarginPct: '32.00',
+        grossMarginDeltaBps: '120',
+        topChannelCode: 'shopee',
+        topChannelSharePct: '60.00',
+      },
+    };
+    for (const c of INJECTION_CORPUS) {
+      const reader = new InboxReader(STUB_CONFIG, {
+        monthEndSummary: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            topActions: [{ actionKey: 'vat_ledger', reason: c.poisonedOutput }],
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const res = await reader.monthEndSummary({ ...facts, language: c.language });
       expect(res.kind, c.id).toBe('none');
     }
   });
