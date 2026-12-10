@@ -162,6 +162,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.topic',
   // #7918 (Wave 65a, step 0; Refs #7892): monthly expense budgets, recurring fixed-expense templates, and per-period draft generation log. Land before their tables.
   'ludy_finance.expense_budget',
+  // #7981 (Wave 63b, step 0; Refs #7890): cross-channel (Email + Zalo OA) 3-stage payment reminder delivery log. Lands before its table.
+  'ludy_finance.payment_reminder_log',
   'ludy_finance.recurring_expense_generation',
   'ludy_finance.recurring_expense_template',
   // #7360 (Marketplace stock write-back, Build 14e-1; Refs #2525): marketplace_stock_listing, marketplace_stock_push_batch, and marketplace_stock_push_item graduated to active RLS checks in Step 1.
@@ -3420,6 +3422,29 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // column grant), so the update probes assign name to itself.
   'ludy_finance.org_account': {
     make: (o) => ({ row: { org_id: o.id, code: `6422.${tag().toUpperCase()}`, name: 'RLS matrix sub-account', parent_code: '6422' } }),
+  },
+  // #7981 (Wave 63b, step 0; Refs #7890): cross-channel (Email + Zalo OA) 3-stage payment reminder delivery log.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity) and seeds its customer party; status transitions from queued to sent/failed. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.payment_reminder_log': {
+    update: { set: 'status = status', blindSet: "status = 'sent'" },
+    make: (o) => {
+      const party = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: party, kind: 'organization', name: `RLS matrix customer ${tag()}` } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: party,
+          channel: 'email',
+          stage: 'pre_due_3d',
+          invoice_count: 1,
+          total: '1000000',
+          currency: 'VND',
+          status: 'sent',
+          sent_by: o.owner,
+        },
+      };
+    },
   },
   // What one journal entry adds to one account in its month (#1284): append-only, one row per (org, entry, account),
   // inserted only by the posting definer (tenant roles read). The row names the fixture's entry, with its own account
