@@ -8845,6 +8845,7 @@ export const vi = {
     langEn: 'Thư tiếng Anh',
     sent: 'Đã chuyển vào hàng gửi thư.',
     suppressed: 'Không gửi được: địa chỉ email của khách đang bị chặn.',
+    sendFailed: 'Không gửi được nhắc nhở qua kênh đã chọn. Bạn có thể thử gửi lại hoặc chuyển sang kênh Email.',
     sendAnyway: 'Gửi lại, tôi xác nhận',
     reopen: 'Mở lại thư',
     hint: 'Gợi ý cho {finance} về giọng văn (không bắt buộc)',

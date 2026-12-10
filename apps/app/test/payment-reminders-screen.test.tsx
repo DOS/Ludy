@@ -13,11 +13,13 @@ import { setActiveLocale } from '../src/i18n/runtime.ts';
 import {
   filterReminderCustomers,
   isWithinRepeatGuard,
+  mapSendStatusToOutcomeState,
   oneLine,
   resolveCustomerStage,
   resolveDisplayTransferTag,
   resolveDraftStage,
   resolveEffectiveChannel,
+  resolveSendSubject,
   sumMoneyStrings,
 } from '../src/lib/payment-reminders.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
@@ -573,6 +575,15 @@ describe('Wave 63c Payment Reminders workbench helpers & 3-stage filters', () =>
     expect(resolveDraftStage(singleWithTag)).toBe('pre_due_3d');
     expect(resolveDisplayTransferTag(singleWithTag)).toBe('LDY 1C26T-0000001');
     expect(resolveDisplayTransferTag(base)).toBe('LNABCD2345');
+
+    expect(mapSendStatusToOutcomeState('failed')).toBe('failed');
+    expect(mapSendStatusToOutcomeState('suppressed')).toBe('suppressed');
+    expect(mapSendStatusToOutcomeState('queued')).toBe('sent');
+    expect(mapSendStatusToOutcomeState('sent')).toBe('sent');
+
+    expect(resolveSendSubject('   ', 'Nhắc thanh toán', 'zalo_oa')).toBe('Nhắc thanh toán');
+    expect(resolveSendSubject('Custom', 'Nhắc thanh toán', 'zalo_oa')).toBe('Custom');
+    expect(resolveSendSubject('', 'Nhắc thanh toán', 'email')).toBe('');
   });
 });
 
@@ -676,6 +687,23 @@ describe('Wave 63c DraftCard channel fallback, AI-off gating, VietQR LDY preview
     expect(viewerHtml).toContain('data-testid="reminder-settings-readonly"');
     expect(viewerHtml).toContain('30');
     expect(viewerHtml).toContain('Zalo OA');
+  });
+
+  it('shows an error alert and keeps the draft editable when send resolves with status failed', () => {
+    const viHtml = renderDraft({ outcome: { state: 'failed' } }, 'vi');
+    expect(viHtml).toContain('data-testid="reminder-failed"');
+    expect(viHtml).toContain('role="alert"');
+    expect(viHtml).toContain(viMessages.paymentReminders.sendFailed);
+    expect(viHtml).not.toContain('data-testid="reminder-sent"');
+    // Card remains actionable (channel toggle and editable fieldset stay enabled, not locked as sent).
+    expect(viHtml).toContain('data-testid="reminder-channel-toggle"');
+    expect(viHtml).not.toMatch(/<fieldset[^>]*disabled=""/);
+
+    const enHtml = renderDraft({ outcome: { state: 'failed' } }, 'en');
+    expect(enHtml).toContain('data-testid="reminder-failed"');
+    expect(enHtml).toContain('role="alert"');
+    expect(enHtml).toContain(en.paymentReminders.sendFailed);
+    expect(enHtml).not.toContain('data-testid="reminder-sent"');
   });
 
   it('keeps vi and en paymentReminders nested keys in sync with zero em or en dashes', () => {

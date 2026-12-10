@@ -8844,6 +8844,7 @@ export const en = {
     langEn: 'Message in English',
     sent: 'Queued for sending.',
     suppressed: "Not sent: the customer's email address is blocked.",
+    sendFailed: 'Could not deliver the reminder on the selected channel. You can retry or switch to Email.',
     sendAnyway: 'Send again, I confirm',
     reopen: 'Open the message again',
     hint: 'Hint for {finance} about the tone (optional)',

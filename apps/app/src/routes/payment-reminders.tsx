@@ -61,12 +61,14 @@ import {
   filterReminderCustomers,
   isRemindedWithinDays,
   isWithinRepeatGuard,
+  mapSendStatusToOutcomeState,
   oneLine,
   REMINDER_WEEK_DAYS,
   resolveCustomerStage,
   resolveDisplayTransferTag,
   resolveDraftStage,
   resolveEffectiveChannel,
+  resolveSendSubject,
   sumMoneyStrings,
   type ReminderChannelFilter,
   type ReminderStageFilter,
@@ -99,7 +101,7 @@ export interface Edit {
   aiClosing?: boolean;
 }
 // How the send of one draft ended.
-export type Outcome = { state: 'sent' } | { state: 'suppressed' } | { state: 'error'; error: unknown; repeat: boolean };
+export type Outcome = { state: 'sent' } | { state: 'suppressed' } | { state: 'failed' } | { state: 'error'; error: unknown; repeat: boolean };
 
 // The answers of a draft that is no longer one: the customer was paused, or owes nothing overdue now.
 const GONE = ['CUSTOMER_PAUSED', 'NOTHING_OVERDUE'];
@@ -459,6 +461,11 @@ export function DraftCard({
           {t('suppressed')}
         </p>
       )}
+      {outcome?.state === 'failed' && (
+        <div className="mt-3" data-testid="reminder-failed">
+          <ErrorText>{t('sendFailed')}</ErrorText>
+        </div>
+      )}
       {outcome?.state === 'error' && (
         <div className="mt-3">
           <ErrorText id={aiTextInvalid ? `${id}-error` : undefined}>{errorMessage(outcome.error)}</ErrorText>
@@ -646,7 +653,7 @@ function Review({ ids, legalEntityId, onClose }: { ids: string[]; legalEntityId:
         invoiceKey: draft.invoiceKey,
         stage,
         channel,
-        subject: words.subject,
+        subject: resolveSendSubject(words.subject, draft.words.subject, channel),
         greeting: words.greeting,
         lead: words.lead,
         closing: words.closing,
@@ -655,7 +662,7 @@ function Review({ ids, legalEntityId, onClose }: { ids: string[]; legalEntityId:
         ...(edit.aiLead ? { aiLead: true } : {}),
         ...(edit.aiClosing ? { aiClosing: true } : {}),
       });
-      setOutcomes((o) => ({ ...o, [draft.partyId]: { state: sent.status === 'suppressed' ? 'suppressed' : 'sent' } }));
+      setOutcomes((o) => ({ ...o, [draft.partyId]: { state: mapSendStatusToOutcomeState(sent.status) } }));
     } catch (error) {
       setOutcomes((o) => ({ ...o, [draft.partyId]: { state: 'error', error, repeat: errorCode(error) === 'ALREADY_REMINDED' } }));
     }

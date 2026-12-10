@@ -112,3 +112,14 @@ export function sumMoneyStrings(values: readonly string[]): string {
   }
   return total.toFixed();
 }
+
+export function mapSendStatusToOutcomeState(status: 'queued' | 'sent' | 'suppressed' | 'failed'): 'sent' | 'suppressed' | 'failed' {
+  if (status === 'suppressed') return 'suppressed';
+  if (status === 'failed') return 'failed';
+  return 'sent';
+}
+
+export function resolveSendSubject(editedSubject: string, fallbackSubject: string, channel: ReminderChannel): string {
+  if (channel === 'zalo_oa') return editedSubject.trim() || fallbackSubject;
+  return editedSubject;
+}
