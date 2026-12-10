@@ -357,6 +357,19 @@ export {
   type SignDepositMatchCandidate,
 } from './deposit.ts';
 export {
+  buildInstallmentPresetItems,
+  formatInstallmentRow,
+  generateUniqueInstallmentMemoToken,
+  signInstallmentCommands,
+  signInstallmentExtractSource,
+  signInstallmentList,
+  signInstallmentMarkPaid,
+  signInstallmentQueries,
+  signInstallmentReplace,
+  signInstallmentWaive,
+  type SignInstallmentExtractSource,
+} from './installments.ts';
+export {
   buildDossierZipWithManifest,
   sanitizeZipSegment,
   type DossierZipEntryInput,

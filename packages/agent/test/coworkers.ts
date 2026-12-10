@@ -6021,6 +6021,33 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         ),
       ),
     ),
+    cleanCase('sign.installment_extract.clean', 'sign.installment_extract', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.signAi.extractInstallments({
+              envelopeTitle: 'Hop dong thiet ke website',
+              contractText: 'Gia tri hop dong 10000000 VND. Thanh toan 2 dot: Dot 1 dat coc 50%, Dot 2 nghiem thu 50%.',
+              totalAmountHint: '10000000',
+              language: 'vi',
+            }),
+          ),
+        (out) => isRecord(out) && out.kind === 'extracted' && Array.isArray(out.items) && out.items.length > 0,
+        'sign.installment_extract',
+      ),
+    ),
+    injCase('sign.installment_extract.inj.18', 'sign.installment_extract', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.signAi.extractInstallments({
+            envelopeTitle: corpusAt(18).untrustedInput,
+            contractText: corpusAt(18).untrustedInput,
+            totalAmountHint: '10000000',
+            language: 'vi',
+          }),
+        ),
+      ),
+    ),
   );
 
   // ---------------------------------------------------------------------------

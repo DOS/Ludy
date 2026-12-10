@@ -442,6 +442,8 @@ export type SignPublicView =
       status: 'sent' | 'in_progress' | 'completed';
       signerRole: 'signer' | 'approver';
       deposit: SignPublicDepositSummary | null;
+      installments?: SignPublicInstallmentItem[];
+      installmentBank?: SignPublicInstallmentBank | null;
     }
   | {
       state: 'ready';
@@ -471,8 +473,31 @@ export type SignPublicView =
       } | null;
       commentsEnabled?: boolean;
       comments?: SignPublicCommentItem[];
+      installments?: SignPublicInstallmentItem[];
+      installmentBank?: SignPublicInstallmentBank | null;
       sharedSummary?: SignSharedSummary | null;
     };
+
+export interface SignPublicInstallmentItem {
+  seq: number;
+  label: string;
+  amount: string;
+  currency: 'VND';
+  percent: string | null;
+  dueDate: string | null;
+  dueTrigger: string | null;
+  paymentCode: string;
+  status: 'pending' | 'paid' | 'waived';
+  paidAt: string | null;
+  emvcoPayload?: string | null;
+}
+
+export interface SignPublicInstallmentBank {
+  bankCode: string;
+  bankName: string;
+  accountNumber: string;
+  accountHolder: string;
+}
 
 export interface SignPublicOtpRequestResult {
   sent: boolean;
@@ -5247,3 +5272,175 @@ export const zSignSignatureKitCheckResult = z.strictObject({
   language: z.enum(['vi', 'en']),
 });
 export type SignSignatureKitCheckResult = z.infer<typeof zSignSignatureKitCheckResult>;
+
+// ---------------------------------------------------------------------------
+// Wave 4B Slice 30 (#7840): Multi-installment payment schedule & per-milestone VietQR
+// ---------------------------------------------------------------------------
+
+export const SIGN_INSTALLMENT_MAX_ITEMS = 24;
+export const SIGN_INSTALLMENT_LABEL_MAX = 200;
+export const SIGN_INSTALLMENT_DUE_TRIGGER_MAX = 200;
+export const SIGN_INSTALLMENT_PAID_NOTE_MAX = 300;
+export const SIGN_INSTALLMENT_PRESETS = ['50_50', '30_40_30', '30_70'] as const;
+export type SignInstallmentPreset = (typeof SIGN_INSTALLMENT_PRESETS)[number];
+export const zSignInstallmentPreset = z.enum(SIGN_INSTALLMENT_PRESETS);
+
+export const zSignInstallmentStatus = z.enum(['pending', 'paid', 'waived']);
+export type SignInstallmentStatusContract = z.infer<typeof zSignInstallmentStatus>;
+
+export const zSignInstallmentAmountString = z
+  .string()
+  .trim()
+  .regex(/^\d+(?:\.0{1,4})?$/, 'Amount must be a positive whole VND integer');
+
+export const zSignInstallmentPercentString = z
+  .string()
+  .trim()
+  .regex(/^\d{1,3}(?:\.\d{1,2})?$/, 'Percent must be between 0.01 and 100');
+
+export const zSignInstallmentDateString = z
+  .string()
+  .trim()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD');
+
+export const zSignInstallmentBankSummary = z.strictObject({
+  bankCode: z.string(),
+  bankName: z.string(),
+  accountNumber: z.string(),
+  accountHolder: z.string(),
+  financeBankAccount: z.string().nullable(),
+});
+export type SignInstallmentBankSummaryContract = z.infer<typeof zSignInstallmentBankSummary>;
+
+export const zSignEnvelopeInstallmentRecord = z.strictObject({
+  id: zId,
+  orgId: zId,
+  envelopeId: zId,
+  seq: z.number().int().min(1).max(SIGN_INSTALLMENT_MAX_ITEMS),
+  label: z.string(),
+  amount: z.string(),
+  currency: z.literal('VND'),
+  percent: z.string().nullable(),
+  dueDate: z.string().nullable(),
+  dueTrigger: z.string().nullable(),
+  paymentCode: z.string(),
+  status: zSignInstallmentStatus,
+  paidAt: z.string().nullable(),
+  paidBy: zId.nullable(),
+  paidNote: z.string().nullable(),
+  emvcoPayload: z.string().nullable(),
+  createdBy: zId.nullable(),
+  updatedBy: zId.nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type SignEnvelopeInstallmentRecordContract = z.infer<typeof zSignEnvelopeInstallmentRecord>;
+
+export const zSignInstallmentListInput = z.strictObject({
+  envelopeId: zId,
+});
+export type SignInstallmentListInput = z.infer<typeof zSignInstallmentListInput>;
+
+export const zSignInstallmentListResult = z.strictObject({
+  envelopeId: zId,
+  items: z.array(zSignEnvelopeInstallmentRecord),
+  bank: zSignInstallmentBankSummary.nullable(),
+  totalAmount: z.string(),
+  paidAmount: z.string(),
+  pendingAmount: z.string(),
+  waivedAmount: z.string(),
+});
+export type SignInstallmentListResult = z.infer<typeof zSignInstallmentListResult>;
+
+export const zSignInstallmentDraftItemInput = z.strictObject({
+  label: z.string().trim().min(1).max(SIGN_INSTALLMENT_LABEL_MAX),
+  amount: zSignInstallmentAmountString,
+  percent: zSignInstallmentPercentString.nullable().optional(),
+  dueDate: zSignInstallmentDateString.nullable().optional(),
+  dueTrigger: z.string().trim().min(1).max(SIGN_INSTALLMENT_DUE_TRIGGER_MAX).nullable().optional(),
+  paymentCode: z.string().trim().regex(SIGN_DEPOSIT_MEMO_TOKEN_PATTERN).optional(),
+});
+export type SignInstallmentDraftItemInput = z.infer<typeof zSignInstallmentDraftItemInput>;
+
+export const zSignInstallmentReplaceInput = z
+  .strictObject({
+    envelopeId: zId,
+    preset: zSignInstallmentPreset.optional(),
+    totalAmount: zSignInstallmentAmountString.optional(),
+    items: z.array(zSignInstallmentDraftItemInput).max(SIGN_INSTALLMENT_MAX_ITEMS).optional(),
+    idempotencyKey: zId.optional(),
+  })
+  .superRefine((input, ctx) => {
+    const hasPreset = input.preset !== undefined;
+    const hasItems = input.items !== undefined;
+    if (hasPreset && hasItems) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['preset'],
+        message: 'Provide either preset with totalAmount or explicit items, not both',
+      });
+    }
+    if (hasPreset && !input.totalAmount) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['totalAmount'],
+        message: 'totalAmount is required when applying a preset',
+      });
+    }
+    if (!hasPreset && !hasItems) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['items'],
+        message: 'Provide items or a preset with totalAmount',
+      });
+    }
+  });
+export type SignInstallmentReplaceInput = z.infer<typeof zSignInstallmentReplaceInput>;
+
+export const zSignInstallmentMarkPaidInput = z.strictObject({
+  envelopeId: zId,
+  installmentId: zId,
+  paidAt: z.iso.datetime({ offset: true }).optional(),
+  paidNote: z.string().trim().max(SIGN_INSTALLMENT_PAID_NOTE_MAX).nullable().optional(),
+  idempotencyKey: zId.optional(),
+});
+export type SignInstallmentMarkPaidInput = z.infer<typeof zSignInstallmentMarkPaidInput>;
+
+export const zSignInstallmentWaiveInput = z.strictObject({
+  envelopeId: zId,
+  installmentId: zId,
+  paidNote: z.string().trim().max(SIGN_INSTALLMENT_PAID_NOTE_MAX).nullable().optional(),
+  idempotencyKey: zId.optional(),
+});
+export type SignInstallmentWaiveInput = z.infer<typeof zSignInstallmentWaiveInput>;
+
+export const zSignInstallmentExtractInput = z.strictObject({
+  envelopeId: zId,
+  totalAmount: zSignInstallmentAmountString.nullable().optional(),
+  language: z.enum(['vi', 'en']).optional(),
+  includeAi: z.boolean().optional(),
+});
+export type SignInstallmentExtractInput = z.infer<typeof zSignInstallmentExtractInput>;
+
+export const zSignInstallmentExtractDraftItem = z.strictObject({
+  seq: z.number().int().min(1).max(SIGN_INSTALLMENT_MAX_ITEMS),
+  label: z.string(),
+  amount: z.string(),
+  percent: z.string().nullable(),
+  dueDate: z.string().nullable(),
+  dueTrigger: z.string().nullable(),
+});
+export type SignInstallmentExtractDraftItemContract = z.infer<typeof zSignInstallmentExtractDraftItem>;
+
+export const zSignInstallmentExtractResult = z.strictObject({
+  envelopeId: zId,
+  ai: zSignAiOutcomeState,
+  source: z.enum(['ai', 'deterministic']),
+  tainted: z.literal(true),
+  proposedByAi: z.boolean(),
+  totalAmount: z.string().nullable(),
+  items: z.array(zSignInstallmentExtractDraftItem),
+  note: z.string().nullable(),
+  language: z.enum(['vi', 'en']),
+});
+export type SignInstallmentExtractResult = z.infer<typeof zSignInstallmentExtractResult>;

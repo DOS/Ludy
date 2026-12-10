@@ -194,8 +194,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_sign.bulk_send_recipient',
   // #7721 Step 0 -> #7731 (eSign Slice 20; Refs #3318): ludy_sign.clause_snippet graduated to active RLS checks.
   // #7358 Step 0 -> #7353 (eSign Slice 15a; Refs #3318): ludy_sign.envelope_folder, ludy_sign.envelope_star, and ludy_sign.folder graduated to active RLS checks.
-  // #7829 (eSign Wave 4 Slice 30, step 0; Refs #3318): multi-installment payment schedule rows per envelope; user or system context only, agent reads none. Lands before its table.
-  'ludy_sign.envelope_installment',
+  // #7835 Step 0 -> #7840 (eSign Wave 4B Slice 30; Refs #3318): ludy_sign.envelope_installment graduated to active RLS checks.
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a

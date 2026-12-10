@@ -325,7 +325,7 @@ suite('HR Stage 17C Ly pre-boarding readiness AI (#7796 S17-3)', () => {
     const auditRows = await adminPool.query<{ detail: string }>(
       `SELECT detail::text AS detail
          FROM ludy_kernel.audit_event
-        WHERE org_id = $1 AND command = 'hr.preboarding.ai_readiness'
+        WHERE org_id = $1 AND command = 'hr.preboarding.ai_readiness' AND outcome = 'ok'
         ORDER BY id`,
       [o.orgId],
     );

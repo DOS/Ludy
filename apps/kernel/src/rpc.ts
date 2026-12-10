@@ -314,6 +314,7 @@ import {
   suggestSignEnvelopeFolder,
   checkSignAttachmentChecklist,
   getSignPipelinePulseBrief,
+  extractSignInstallments,
   getSignRenewalBrief,
   suggestSignTemplateFields,
   checkSignSignatureKit,
@@ -9709,6 +9710,51 @@ export function createRpcHandler(
               input,
               meter: aiMeter ? aiMeter(actor) : 'runtime',
               ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
+        installment_extract: os.sign.ai.installment_extract.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            extractSignInstallments({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
+      },
+      installment: {
+        list: os.sign.installment.list.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) => runtime.query('sign.installment.list', input, { actor, orgId })),
+        ),
+        replace: os.sign.installment.replace.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            runtime.execute('sign.installment.replace', input, {
+              actor,
+              orgId,
+              ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+            }),
+          ),
+        ),
+        mark_paid: os.sign.installment.mark_paid.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            runtime.execute('sign.installment.mark_paid', input, {
+              actor,
+              orgId,
+              ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+            }),
+          ),
+        ),
+        waive: os.sign.installment.waive.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            runtime.execute('sign.installment.waive', input, {
+              actor,
+              orgId,
+              ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
             }),
           ),
         ),

@@ -31,6 +31,7 @@ import {
 
 export const SIGN_TODAY_EXPIRING_HOURS = 48;
 export const SIGN_TODAY_DECLINED_DAYS = 14;
+export const SIGN_TODAY_INSTALLMENT_UPCOMING_DAYS = 7;
 export const SIGN_PRE_EXPIRY_REMIND_HOURS = 24;
 export const SIGN_ACTIVE_VIEW_GRACE_MINUTES = 15;
 export const SIGN_CADENCE_COOLDOWN_HOURS = 12;
@@ -57,6 +58,7 @@ export interface SignTodayEnvelopeRow {
   approval_decided_at?: Date | string | null;
   stalled_reminder_count?: number | null;
   stalled_last_reminded_at?: Date | string | null;
+  next_installment_due_date?: Date | string | null;
   updated_at: Date | string;
 }
 
@@ -260,6 +262,55 @@ export function signTodayItemsOf(
         });
       }
     }
+
+    if (
+      row.next_installment_due_date &&
+      (row.status === 'sent' || row.status === 'in_progress' || row.status === 'completed') &&
+      row.source_kind !== 'hr_contract' &&
+      row.source_kind !== 'meeting_minutes'
+    ) {
+      const dueYmd =
+        typeof row.next_installment_due_date === 'string'
+          ? row.next_installment_due_date.slice(0, 10)
+          : `${row.next_installment_due_date.getUTCFullYear()}-${String(row.next_installment_due_date.getUTCMonth() + 1).padStart(2, '0')}-${String(row.next_installment_due_date.getUTCDate()).padStart(2, '0')}`;
+      const dueMs = Date.parse(`${dueYmd}T00:00:00+07:00`);
+      if (!Number.isNaN(dueMs)) {
+        const dueVnDay = vnCalendarDay(dueMs);
+        const diffDays = dueVnDay - nowVnDay;
+        if (diffDays < 0) {
+          prioritized.push({
+            priority: 1,
+            sortMs: dueMs,
+            envelopeId: row.id,
+            item: {
+              kind: 'flag',
+              app: 'sign',
+              id: `installment-overdue:${row.id}`,
+              title: { key: 'sign.installmentOverdueDays', params: { days: Math.abs(diffDays) } },
+              severity: 'warn',
+              href,
+            },
+          });
+        } else if (diffDays <= SIGN_TODAY_INSTALLMENT_UPCOMING_DAYS) {
+          prioritized.push({
+            priority: 2,
+            sortMs: dueMs,
+            envelopeId: row.id,
+            item: {
+              kind: 'deadline',
+              app: 'sign',
+              id: `installment-due:${row.id}`,
+              title:
+                diffDays === 0
+                  ? { key: 'sign.installmentDueToday', params: {} }
+                  : { key: 'sign.installmentDueDays', params: { days: diffDays } },
+              dueAt: new Date(dueMs).toISOString(),
+              href,
+            },
+          });
+        }
+      }
+    }
   }
 
   prioritized.sort(
@@ -330,12 +381,18 @@ export const signToday = defineQuery({
         : sql<boolean>`created_by = ${ctx.actor.userId}::uuid`;
     const isApprovalChangesExpr = sql<boolean>`status = 'draft' AND approval_status = 'changes_requested' AND (${isDraftOwnerOrAdminExpr})`;
     const isApprovalReadyExpr = sql<boolean>`status = 'draft' AND approval_status = 'approved' AND (${isDraftOwnerOrAdminExpr})`;
+    const installmentUpcomingCutoff = new Date(
+      now.getTime() + VN_TZ_OFFSET_MS + SIGN_TODAY_INSTALLMENT_UPCOMING_DAYS * DAY_MS,
+    )
+      .toISOString()
+      .slice(0, 10);
+    const isInstallmentDueExpr = sql<boolean>`status IN ('sent', 'in_progress', 'completed') AND source_kind NOT IN ('hr_contract', 'meeting_minutes') AND EXISTS (SELECT 1 FROM ludy_sign.envelope_installment ei WHERE ei.org_id = ludy_sign.envelope.org_id AND ei.envelope_id = ludy_sign.envelope.id AND ei.status = 'pending' AND ei.due_date IS NOT NULL AND ei.due_date <= ${installmentUpcomingCutoff}::date)`;
 
     let base = ctx.trx
       .selectFrom('ludy_sign.envelope')
       .where('org_id', '=', ctx.orgId)
       .where(
-        sql<boolean>`((${isDeclinedRecentExpr}) OR (${isExpiringSoonExpr}) OR (${isStalledExpr}) OR (${isCountersignReadyExpr}) OR (${isApprovalWaitingExpr}) OR (${isApprovalChangesExpr}) OR (${isApprovalReadyExpr}))`,
+        sql<boolean>`((${isDeclinedRecentExpr}) OR (${isExpiringSoonExpr}) OR (${isStalledExpr}) OR (${isCountersignReadyExpr}) OR (${isApprovalWaitingExpr}) OR (${isApprovalChangesExpr}) OR (${isApprovalReadyExpr}) OR (${isInstallmentDueExpr}))`,
       );
     base = applyEnvelopeVisibilityFilter(base, ctx);
     base = applyMeetingMinutesVisibilityFilter(base, ctx);
@@ -357,6 +414,7 @@ export const signToday = defineQuery({
         sql<boolean>`(${isApprovalWaitingExpr})`.as('is_approval_waiting'),
         sql<number | null>`CASE WHEN (${isStalledExpr}) THEN (SELECT s.auto_reminder_count FROM ludy_sign.signer s WHERE ${stalledDueSignerSql} ORDER BY s.auto_reminder_count DESC, s.last_auto_reminded_at ASC, s.id ASC LIMIT 1) ELSE NULL END`.as('stalled_reminder_count'),
         sql<Date | null>`CASE WHEN (${isStalledExpr}) THEN (SELECT s.last_auto_reminded_at FROM ludy_sign.signer s WHERE ${stalledDueSignerSql} ORDER BY s.auto_reminder_count DESC, s.last_auto_reminded_at ASC, s.id ASC LIMIT 1) ELSE NULL END`.as('stalled_last_reminded_at'),
+        sql<string | null>`CASE WHEN (${isInstallmentDueExpr}) THEN (SELECT MIN(ei.due_date)::text FROM ludy_sign.envelope_installment ei WHERE ei.org_id = ludy_sign.envelope.org_id AND ei.envelope_id = ludy_sign.envelope.id AND ei.status = 'pending' AND ei.due_date IS NOT NULL AND ei.due_date <= ${installmentUpcomingCutoff}::date) ELSE NULL END`.as('next_installment_due_date'),
       ])
       .orderBy(
         sql`CASE WHEN status = 'declined' THEN 0 WHEN (${isCountersignReadyExpr}) OR (${isApprovalWaitingExpr}) OR (${isApprovalChangesExpr}) THEN 1 WHEN (${isExpiringSoonExpr}) OR (${isApprovalReadyExpr}) THEN 2 ELSE 3 END ASC`,
