@@ -93,25 +93,24 @@ suite('recurring fixed-expense templates & draft generator (Wave 65b)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
-    const appUrl = new URL(adminUrl);
-    appUrl.username = 'ludy_app';
-    appUrl.password = 'test-app-pw';
-    pool = createPool(appUrl.toString());
+    const app = new URL(adminUrl);
+    app.username = 'ludy_app';
+    app.password = 'test-app-pw';
+    pool = createPool({ connectionString: app.toString(), max: 4 });
     db = createDb(pool);
-    rt = new Runtime(db, { manifests: TEST_MANIFESTS });
-    for (const c of [...kernelCommands, ...financeCommands]) rt.registerCommand(c);
-    for (const q of [...kernelQueries, ...financeQueries]) rt.registerQuery(q);
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
   });
 
   afterAll(async () => {
     await pool?.end();
-    if (ADMIN) {
-      const root = new pg.Client({ connectionString: ADMIN });
-      await root.connect();
-      await root.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, [dbName]);
-      await root.query(`DROP DATABASE IF EXISTS ${dbName}`);
-      await root.end();
-    }
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
   });
 
   it('supports template CRUD with PII-free audit/receipts and RBAC enforcement', async () => {
