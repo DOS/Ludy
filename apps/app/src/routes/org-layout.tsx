@@ -20,7 +20,7 @@ import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { ScreenTabs } from '../components/screen-tabs.tsx';
 import { QuickCaptureDialog } from '../components/todo-quick-add.tsx';
 import { OrgLeftNotice } from '../components/ui.tsx';
-import { VyDrawer } from '../components/vy-drawer.tsx';
+import { isDesktopLgViewport, VyDrawer } from '../components/vy-drawer.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { agentPermissions, aiConnectionsVisible } from '../lib/agents.ts';
 import { orpc, errorMessage } from '../lib/api.ts';
@@ -378,7 +378,12 @@ export function OrgLayout() {
       if (
         isSidebarToggleShortcut(event, {
           hasSecondary,
-          modalOpen: paletteOpen || quickCaptureOpen || menuOpen || vyDrawerOpen || hasOpenModalDialog(typeof document !== 'undefined' ? document : null),
+          modalOpen:
+            paletteOpen ||
+            quickCaptureOpen ||
+            menuOpen ||
+            (vyDrawerOpen && !isDesktopLgViewport()) ||
+            hasOpenModalDialog(typeof document !== 'undefined' ? document : null),
           isDesktop: typeof window === 'undefined' || !window.matchMedia ? true : window.matchMedia('(min-width: 768px)').matches,
           activeElement,
         })
@@ -656,7 +661,7 @@ export function OrgLayout() {
           vyOpen={vyDrawerOpen}
           onOpenVy={() => {
             setVyPrompt(null);
-            setVyDrawerOpen(true);
+            setVyDrawerOpen((prev) => !prev);
           }}
           canUseVy={canUseVy}
           gmName={gmName}
@@ -727,30 +732,30 @@ export function OrgLayout() {
             onOpenChange={setPaletteOpen}
           />
           {canQuickCapture && <QuickCaptureDialog slug={slug} open={quickCaptureOpen} onOpenChange={setQuickCaptureOpen} />}
-          <VyDrawer
-            orgId={org?.orgId}
-            slug={slug}
-            open={vyDrawerOpen}
-            onOpenChange={(open) => {
-              setVyDrawerOpen(open);
-              if (!open) setVyPrompt(null);
-            }}
-            gmName={gmName}
-            canUseVy={canUseVy}
-            permissionsLoaded={orgDetail.isSuccess}
-            canViewAiBudgets={canViewAiBudgets}
-            aiMeter={aiMeter.data}
-            todayItems={vyToday.data?.items ?? []}
-            todayLoading={vyToday.isPending}
-            todayError={vyToday.isError ? errorMessage(vyToday.error) : null}
-            role={roleHere}
-            modules={installedModules()}
-            prompt={vyPrompt}
-            canApproveFinance={
-              roleHere !== 'viewer' && canApproveProposals(roleHere, orgDetail.data?.permissions)
-            }
-          />
         </div>
+        <VyDrawer
+          orgId={org?.orgId}
+          slug={slug}
+          open={vyDrawerOpen}
+          onOpenChange={(open) => {
+            setVyDrawerOpen(open);
+            if (!open) setVyPrompt(null);
+          }}
+          gmName={gmName}
+          canUseVy={canUseVy}
+          permissionsLoaded={orgDetail.isSuccess}
+          canViewAiBudgets={canViewAiBudgets}
+          aiMeter={aiMeter.data}
+          todayItems={vyToday.data?.items ?? []}
+          todayLoading={vyToday.isPending}
+          todayError={vyToday.isError ? errorMessage(vyToday.error) : null}
+          role={roleHere}
+          modules={installedModules()}
+          prompt={vyPrompt}
+          canApproveFinance={
+            roleHere !== 'viewer' && canApproveProposals(roleHere, orgDetail.data?.permissions)
+          }
+        />
       </div>
     </div>
     </TooltipProvider>

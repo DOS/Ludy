@@ -22,6 +22,7 @@
 import { BANK_MATCH_REASONS, type BankMatchReason } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { foldVietnamese } from './portal-status.ts';
+import { matchesInvoiceTransferTag } from './vietqr-collection.ts';
 
 export interface MatchParty {
   id: string;
@@ -205,16 +206,30 @@ export function matchLine(
   for (const party of parties) {
     if (party.taxCode && codes.some((c) => sameTaxCode(c, party.taxCode as string))) add({ partyId: party.id, reason: 'tax_code' });
   }
-  const numbers = numbersIn(line.description);
-  for (const invoice of invoices) {
-    const number = invoice.number.replace(/^0+(?=[0-9])/, '');
-    if (numbers.has(number) && new Decimal(invoice.total).equals(amount)) {
-      add({ partyId: invoice.partyId, reason: 'invoice', invoice: { series: invoice.series, number: invoice.number } });
-    }
-  }
   // An account that several parties were matched to (a payment gateway's settlement account, a shared account) points at none of them.
   const accountParties = [...new Set(accounts)];
-  if (accountParties.length === 1) add({ partyId: accountParties[0] as string, reason: 'account' });
+  const knownAccountParty = accountParties.length === 1 ? accountParties[0] : undefined;
+
+  // Deterministic LDY invoice transfer tag (#7910): only emit when the LDY tag matches a single unambiguous
+  // invoice AND does not conflict with a known single-party counterparty account on the bank line.
+  const ldyMatches = invoices.filter(
+    (invoice) => matchesInvoiceTransferTag(line.description, invoice) && new Decimal(invoice.total).greaterThanOrEqualTo(amount),
+  );
+  if (ldyMatches.length === 1) {
+    const only = ldyMatches[0] as MatchInvoice;
+    if (knownAccountParty === undefined || knownAccountParty === only.partyId) {
+      add({ partyId: only.partyId, reason: 'invoice', invoice: { series: only.series, number: only.number } });
+    }
+  } else if (ldyMatches.length === 0) {
+    const numbers = numbersIn(line.description);
+    for (const invoice of invoices) {
+      const number = invoice.number.replace(/^0+(?=[0-9])/, '');
+      if (numbers.has(number) && new Decimal(invoice.total).equals(amount)) {
+        add({ partyId: invoice.partyId, reason: 'invoice', invoice: { series: invoice.series, number: invoice.number } });
+      }
+    }
+  }
+  if (knownAccountParty !== undefined) add({ partyId: knownAccountParty, reason: 'account' });
   for (const partyId of learned) add({ partyId, reason: 'learned' });
   const descriptionWords = words(line.description);
   const compact = descriptionWords.join('');

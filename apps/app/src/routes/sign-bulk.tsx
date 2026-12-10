@@ -9,6 +9,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { CopyField } from '@ludy/ui/components/copy-field';
+import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
@@ -274,6 +275,7 @@ export function SignBulkPage() {
 
 export function SignBulkBatchDetailPage() {
   const t = useTranslations('sign.bulk');
+  const signT = useTranslations('sign');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const { slug, batchId = '' } = useParams({ strict: false }) as { slug?: string; batchId?: string };
 
@@ -537,28 +539,34 @@ export function SignBulkBatchDetailPage() {
             </CardContent>
           </Card>
 
-          <Card>
+          <Card className="overflow-hidden">
             <Tabs
               value={statusFilter}
               onValueChange={(value) => setStatusFilter(value as SignBulkRecipientStatus | 'all')}
             >
-              <CardHeader className="space-y-3 pb-3">
-                <TabsList
-                  className="flex max-w-full flex-wrap group-data-horizontal/tabs:h-auto"
-                  aria-label={t('filterStatusLabel')}
-                >
-                  <TabsTrigger value="all" data-testid="sign-bulk-filter-all">
-                    {t('filterAll', { count: String(recipients.length) })}
-                  </TabsTrigger>
-                  {SIGN_BULK_RECIPIENT_STATUSES.map((st) => (
-                    <TabsTrigger key={st} value={st} data-testid={`sign-bulk-filter-${st}`}>
-                      {t(`recipientStatuses.${st}`)}
+              <FilterBar
+                variant="embedded"
+                filters={
+                  <TabsList
+                    className="flex max-w-full flex-wrap group-data-horizontal/tabs:h-auto"
+                    aria-label={t('filterStatusLabel')}
+                  >
+                    <TabsTrigger value="all" data-testid="sign-bulk-filter-all">
+                      {t('filterAll', { count: String(recipients.length) })}
                     </TabsTrigger>
-                  ))}
-                </TabsList>
-              </CardHeader>
+                    {SIGN_BULK_RECIPIENT_STATUSES.map((st) => (
+                      <TabsTrigger key={st} value={st} data-testid={`sign-bulk-filter-${st}`}>
+                        {t(`recipientStatuses.${st}`)}
+                      </TabsTrigger>
+                    ))}
+                  </TabsList>
+                }
+                hasActiveFilters={statusFilter !== 'all'}
+                onClearAll={() => setStatusFilter('all')}
+                clearLabel={signT('filters.clearAll')}
+              />
 
-              <CardContent>
+              <CardContent className="pt-4">
                 <TabsContent value={statusFilter} className="mt-0">
                   <DataTable
                 head={[t('colRow'), t('colName'), t('colEmail'), t('colStatus'), '']}

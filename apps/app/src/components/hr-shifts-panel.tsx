@@ -25,6 +25,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Empty, ErrorText, TableSkeleton } from './ui.tsx';
+import { HrShiftScheduleAiPanel } from './hr-shift-schedule-ai-panel.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -826,9 +827,11 @@ export function HrShiftsPanel({
                           type="button"
                           onClick={() => openCellEditor(emp.id, emp.displayName, d)}
                           className="flex min-h-11 w-full flex-col items-start justify-center rounded-md border border-border bg-muted/20 px-2 py-1 text-left transition-colors hover:border-primary"
-                          aria-label={t('cellAria', { name: emp.displayName, date: d })}
                           data-testid={`hr-shift-cell-${emp.id}-${d}`}
                         >
+                          <span className="sr-only">
+                            {t('cellAria', { name: emp.displayName, date: d })}{' '}
+                          </span>
                           {assign ? (
                             <>
                               <span className="font-medium text-foreground">{assign.shiftCode}</span>
@@ -950,6 +953,14 @@ export function HrShiftsPanel({
           </form>
         )}
       </Card>
+
+      {isOrgRosterManager && (
+        <HrShiftScheduleAiPanel
+          legalEntityId={legalEntityId}
+          weekStart={weekStart}
+          departmentId={departmentId}
+        />
+      )}
 
       {/* Coverage Conflicts & Ly Coverage Coworker */}
       <Card className="block space-y-4 p-4" data-testid="hr-shifts-coverage-card">

@@ -60,6 +60,13 @@ const MEDIA_UPLOAD_TIMEOUT_MS = 60_000;
 const MEDIA_NAME = /^[A-Za-z0-9._-]{1,128}$/;
 const IMAGE_HASH = /^[A-Za-z0-9_-]{8,128}$/;
 
+// Wraps an ArrayBuffer-backed Uint8Array view directly in a Blob without copying (important for up-to-200 MB videos),
+// falling back to a copy only when the underlying buffer is a SharedArrayBuffer.
+function mediaBlob(bytes: Uint8Array, type: string): Blob {
+  const part: Uint8Array<ArrayBuffer> = bytes.buffer instanceof ArrayBuffer ? (bytes as Uint8Array<ArrayBuffer>) : new Uint8Array(bytes);
+  return new Blob([part], { type });
+}
+
 // The write adapter reaches graph.facebook.com for Marketing API calls and graph-video.facebook.com for advideos uploads, over https with no credentials and no redirects.
 function graphOrVideoHostOnly(fetchImpl?: Fetch): Fetch {
   const send: Fetch = fetchImpl ?? ((input, init) => fetch(input, init));
@@ -266,7 +273,7 @@ export class MetaAdWriter implements AdWriter {
           }
         }
         const body = new FormData();
-        body.set('filename', new Blob([new Uint8Array(media.bytes)], { type: mime }), media.name);
+        body.set('filename', mediaBlob(media.bytes, mime), media.name);
         const uploaded = await this.graph.call<{ images?: Record<string, { hash?: unknown }> }>('POST', `${account.externalAccountId}/adimages`, {
           token,
           multipart: body,
@@ -295,7 +302,7 @@ export class MetaAdWriter implements AdWriter {
       }
       const body = new FormData();
       body.set('title', media.name);
-      body.set('source', new Blob([new Uint8Array(media.bytes)], { type: mime }), media.name);
+      body.set('source', mediaBlob(media.bytes, mime), media.name);
       const uploaded = await this.graph.call<{ id?: unknown }>('POST', `${account.externalAccountId}/advideos`, {
         token,
         multipart: body,

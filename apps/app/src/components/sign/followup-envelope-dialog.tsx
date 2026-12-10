@@ -649,7 +649,7 @@ export function FollowupEnvelopeDialog({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
           <span className="truncate font-medium text-foreground">{parentTitle}</span>
           {parentValueDisplay ? (
-            <span className="font-mono tabular-nums">{t('parentSnapshotValue', { value: parentValueDisplay })}</span>
+            <span className="font-sans tabular-nums whitespace-nowrap">{t('parentSnapshotValue', { value: parentValueDisplay })}</span>
           ) : null}
         </div>
         {resolvedParentSigners.length > 0 ? (
@@ -1085,9 +1085,9 @@ export function FollowupEnvelopeDialog({
               {shiftedInstallments.slice(0, 6).map((item, idx) => (
                 <li key={`${item.label}-${idx}`} className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-foreground">{item.label}</span>
-                  <span className="flex items-center gap-2 font-mono tabular-nums text-muted-foreground">
+                  <span className="flex items-center gap-2 font-sans tabular-nums text-muted-foreground">
                     {item.dueDate ? <span>{item.dueDate}</span> : null}
-                    <span className="text-foreground">
+                    <span className="whitespace-nowrap text-foreground">
                       {formatDecimalMoneyDisplay(item.amount, 'VND') ?? `${item.amount} VND`}
                     </span>
                   </span>

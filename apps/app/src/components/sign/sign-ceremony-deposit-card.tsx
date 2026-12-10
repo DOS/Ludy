@@ -9,7 +9,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
-import { ErrorText } from '../ui.tsx';
+import { ErrorText, MoneyText } from '../ui.tsx';
 import { useFormat } from '../../i18n/provider.tsx';
 import { safeQrSvgPath } from '../../lib/qr-svg.ts';
 import {
@@ -245,9 +245,9 @@ export function SignCeremonyDepositCard({ token, deposit: initialDeposit }: Sign
           <div className="flex items-center justify-between gap-2">
             <dt className="text-xs text-muted-foreground">{t('amountLabel')}</dt>
             <dd className="flex items-center gap-1.5">
-              <span className="font-mono font-semibold text-foreground" data-testid="sign-ceremony-deposit-amount">
+              <MoneyText className="font-semibold text-foreground" data-testid="sign-ceremony-deposit-amount">
                 {f.money(deposit.amount)}
-              </span>
+              </MoneyText>
               <Button
                 type="button"
                 variant="outline"

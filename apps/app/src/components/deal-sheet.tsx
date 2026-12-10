@@ -22,6 +22,7 @@ import { formatDate, formatMoney } from '../lib/format.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { AiWrittenBadge } from './ai-written-badge.tsx';
 import { RoadmapSignalModal } from './roadmap-signal-modal.tsx';
+import { MoneyText } from './ui.tsx';
 
 // What the sheet shows: a new deal (for a customer already chosen, from a contact's panel, or not), or a deal that exists.
 export type DealSheetTarget = { kind: 'new'; presetParty?: PartyChoice | null } | { kind: 'deal'; deal: Deal; focusQuotes?: boolean };
@@ -99,7 +100,9 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
                       </div>
                       <div>
                         <dt className="text-subtle-foreground">{t('form.amount')}</dt>
-                        <dd className="text-foreground tabular-nums">{formatMoney(deal.amount, locale, deal.currency)}</dd>
+                        <dd className="text-foreground">
+                          <MoneyText>{formatMoney(deal.amount, locale, deal.currency)}</MoneyText>
+                        </dd>
                       </div>
                       {deal.expectedClose && (
                         <div>

@@ -877,28 +877,26 @@ export function SocialPage() {
           />
         )}
         <TabsContent value="upcoming">
-          {agendaActions.length > 0 && (
-            <div className="mb-2">
-              <BulkBar
-                posts={(upcoming.data ?? []).filter((p) => picked.has(p.id))}
-                actions={agendaActions}
-                canDecide={canDecide}
-                excerptOf={excerptOf}
-                channelName={channelName}
-                labelOptions={labelList}
-                members={members}
-                channelOptions={channelOptions}
-                findHint={search.q}
-                onClear={() => setPicked(new Set())}
-              />
-            </div>
-          )}
           {upcoming.isLoading ? (
             <Spinner />
           ) : upcoming.error ? (
             <LoadError error={upcoming.error} refetch={upcoming.refetch} isFetching={upcoming.isFetching} />
           ) : (
             <Agenda posts={upcoming.data ?? []} slug={slug} names={names} labels={labelList} picked={agendaActions.length > 0 ? picked : null} onPick={setPicked} action={postAction(false)} />
+          )}
+          {agendaActions.length > 0 && (
+            <BulkBar
+              posts={(upcoming.data ?? []).filter((p) => picked.has(p.id))}
+              actions={agendaActions}
+              canDecide={canDecide}
+              excerptOf={excerptOf}
+              channelName={channelName}
+              labelOptions={labelList}
+              members={members}
+              channelOptions={channelOptions}
+              findHint={search.q}
+              onClear={() => setPicked(new Set())}
+            />
           )}
         </TabsContent>
         <TabsContent value="calendar">
@@ -944,22 +942,6 @@ export function SocialPage() {
                 <LoadError error={list.error} refetch={list.refetch} isFetching={list.isFetching} />
               ) : (
                 <>
-                  {boardActions.length > 0 && (
-                    <div className="mb-2">
-                      <BulkBar
-                        posts={rows.filter((p) => picked.has(p.id))}
-                        actions={boardActions}
-                        canDecide={canDecide}
-                        excerptOf={excerptOf}
-                        channelName={channelName}
-                        labelOptions={labelList}
-                        members={members}
-                        channelOptions={channelOptions}
-                        findHint={search.q}
-                        onClear={() => setPicked(new Set())}
-                      />
-                    </div>
-                  )}
                   <SocialBoard
                     posts={rows}
                     slug={slug}
@@ -971,6 +953,20 @@ export function SocialPage() {
                     onPick={setPicked}
                     connectionId={filters.connectionId}
                   />
+                  {boardActions.length > 0 && (
+                    <BulkBar
+                      posts={rows.filter((p) => picked.has(p.id))}
+                      actions={boardActions}
+                      canDecide={canDecide}
+                      excerptOf={excerptOf}
+                      channelName={channelName}
+                      labelOptions={labelList}
+                      members={members}
+                      channelOptions={channelOptions}
+                      findHint={search.q}
+                      onClear={() => setPicked(new Set())}
+                    />
+                  )}
                 </>
               )}
               {list.hasNextPage && (
@@ -988,22 +984,10 @@ export function SocialPage() {
           <TabsContent key={id} value={id}>
             {tab === id && (
               <>
-                {listActions.length > 0 && (
+                {listActions.length > 0 && canDecide && (id === 'review' || id === 'drafts') && (
                   <div className="mb-2">
-                    <BulkBar
-                      posts={rows.filter((p) => picked.has(p.id))}
-                      actions={listActions}
-                      canDecide={canDecide}
-                      excerptOf={excerptOf}
-                      channelName={channelName}
-                      labelOptions={labelList}
-                      members={members}
-                      channelOptions={channelOptions}
-                      findHint={search.q}
-                      onClear={() => setPicked(new Set())}
-                    />
                     {/* One client review link for the posts selected (#902). */}
-                    {canDecide && (id === 'review' || id === 'drafts') && <PlanFromPosts postIds={rows.filter((p) => picked.has(p.id)).map((p) => p.id)} />}
+                    <PlanFromPosts postIds={rows.filter((p) => picked.has(p.id)).map((p) => p.id)} />
                   </div>
                 )}
                 {list.isLoading ? (
@@ -1062,6 +1046,20 @@ export function SocialPage() {
                       {t('filters.loadMore')}
                     </Button>
                   </div>
+                )}
+                {listActions.length > 0 && (
+                  <BulkBar
+                    posts={rows.filter((p) => picked.has(p.id))}
+                    actions={listActions}
+                    canDecide={canDecide}
+                    excerptOf={excerptOf}
+                    channelName={channelName}
+                    labelOptions={labelList}
+                    members={members}
+                    channelOptions={channelOptions}
+                    findHint={search.q}
+                    onClear={() => setPicked(new Set())}
+                  />
                 )}
               </>
             )}

@@ -779,7 +779,7 @@ export function HrSelfAdvanceTripCards({
                       ? [{ label: th('peek.department'), value: activeSelfAdvance.departmentName }]
                       : []),
                     { label: th('peek.status'), value: t(`statuses.${activeSelfAdvance.status}`) },
-                    { label: t('advanceAmountLabel'), value: f.money(activeSelfAdvance.amount, 'VND'), mono: true },
+                    { label: t('advanceAmountLabel'), value: f.money(activeSelfAdvance.amount, 'VND'), money: true },
                     { label: t('advanceMonthLabel'), value: activeSelfAdvance.month, mono: true },
                     ...(activeSelfAdvance.reason ? [{ label: th('peek.reason'), value: activeSelfAdvance.reason, span2: true }] : []),
                   ]}
@@ -1030,7 +1030,7 @@ export function HrSelfAdvanceTripCards({
                   { label: th('peek.employee'), value: activeSelfTrip.employeeName },
                   { label: th('peek.status'), value: t(`statuses.${activeSelfTrip.status}`) },
                   { label: t('tripDestinationLabel'), value: activeSelfTrip.destination ?? '-' },
-                  { label: t('tripAllowanceLabel'), value: f.money(activeSelfTrip.estimatedAllowance, 'VND'), mono: true },
+                  { label: t('tripAllowanceLabel'), value: f.money(activeSelfTrip.estimatedAllowance, 'VND'), money: true },
                   { label: t('tripStartLabel'), value: f.date(activeSelfTrip.startOn), mono: true },
                   { label: t('tripEndLabel'), value: f.date(activeSelfTrip.endOn), mono: true },
                   ...(activeSelfTrip.purpose ? [{ label: th('peek.reason'), value: activeSelfTrip.purpose, span2: true }] : []),
@@ -1441,7 +1441,7 @@ export function HrStage6bApprovalQueues(
                     ? [{ label: th('peek.department'), value: activeAdvance.departmentName }]
                     : []),
                   { label: th('peek.status'), value: tm(`statuses.${activeAdvance.status}`) },
-                  { label: tm('advanceAmountLabel'), value: f.money(activeAdvance.amount, 'VND'), mono: true },
+                  { label: tm('advanceAmountLabel'), value: f.money(activeAdvance.amount, 'VND'), money: true },
                   { label: tm('advanceMonthLabel'), value: activeAdvance.month, mono: true },
                   ...(activeAdvance.reason ? [{ label: th('peek.reason'), value: activeAdvance.reason, span2: true }] : []),
                 ]}
@@ -1581,7 +1581,7 @@ export function HrStage6bApprovalQueues(
               { label: th('peek.employee'), value: activeTrip.employeeName },
               { label: th('peek.status'), value: tm(`statuses.${activeTrip.status}`) },
               { label: tm('tripDestinationLabel'), value: activeTrip.destination ?? '-' },
-              { label: tm('tripAllowanceLabel'), value: f.money(activeTrip.estimatedAllowance, 'VND'), mono: true },
+              { label: tm('tripAllowanceLabel'), value: f.money(activeTrip.estimatedAllowance, 'VND'), money: true },
               { label: tm('tripStartLabel'), value: f.date(activeTrip.startOn), mono: true },
               { label: tm('tripEndLabel'), value: f.date(activeTrip.endOn), mono: true },
               ...(activeTrip.purpose ? [{ label: th('peek.reason'), value: activeTrip.purpose, span2: true }] : []),
@@ -1932,7 +1932,7 @@ export function HrPayrollAdjustmentsPanel(props: {
             { label: th('peek.employee'), value: activeAdj.employeeName },
             { label: th('peek.status'), value: t(`statuses.${activeAdj.status}`) },
             { label: t('kindLabel'), value: t(`kinds.${activeAdj.kind}`) },
-            { label: t('amountLabel'), value: f.money(activeAdj.amount, 'VND'), mono: true },
+            { label: t('amountLabel'), value: f.money(activeAdj.amount, 'VND'), money: true },
             ...(activeAdj.reason ? [{ label: th('peek.reason'), value: activeAdj.reason, span2: true }] : []),
           ]}
           extraContent={

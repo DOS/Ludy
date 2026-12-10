@@ -24,12 +24,13 @@ import { computeContractorPit, money, sum } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { CollapsibleAlertBar } from '@ludy/ui/components/collapsible-alert-bar';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { StepUpPrompt } from './two-factor.tsx';
-import { DataTable, Empty, ErrorText, Notice, TableSkeleton } from './ui.tsx';
+import { CodeText, DataTable, Empty, ErrorText, MoneyText, Notice, TableSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { safeQrSvgPath } from '../lib/qr-svg.ts';
@@ -865,9 +866,14 @@ export function HrContractorPayoutsPanel({
       <Card className="mt-6 block p-4" data-testid="hr-ctv-posting-card">
         <h4 className="text-sm font-semibold text-foreground">{t('payouts.postingTitle')}</h4>
         <p className="mt-1 text-xs text-muted-foreground">{t('payouts.postingHint')}</p>
-        <p className="mt-1 text-xs text-muted-foreground" data-testid="hr-ctv-posting-regulatory-note">
-          {t('payouts.postingRegulatoryNote')}
-        </p>
+        <CollapsibleAlertBar
+          tone="info"
+          title={t('payouts.postingRegulatoryNoteTitle')}
+          className="mt-2"
+          data-testid="hr-ctv-posting-regulatory-note"
+        >
+          <p className="text-xs text-muted-foreground">{t('payouts.postingRegulatoryNote')}</p>
+        </CollapsibleAlertBar>
         <div className="mt-4 grid gap-3 sm:grid-cols-4">
           {entities.length > 1 && (
             <div className="space-y-1">
@@ -956,17 +962,17 @@ export function HrContractorPayoutsPanel({
             <div className="flex flex-wrap items-center gap-2 font-semibold text-foreground">
               <span>{t('payouts.postingProposalCreated', { count: String(postingResult.payoutCount) })}</span>
               <Badge variant="outline">{postingResult.regime.toUpperCase()}</Badge>
-              <span className="font-mono text-muted-foreground">{postingResult.payableAccount}</span>
+              <CodeText className="text-muted-foreground">{postingResult.payableAccount}</CodeText>
             </div>
-            <div className="mt-2 space-y-1 font-mono">
+            <div className="mt-2 space-y-1">
               {postingResult.lines.map((line, idx) => (
                 <div key={`${line.account}-${idx}`} className="flex justify-between gap-4">
-                  <span>{line.account}</span>
-                  <span>
+                  <CodeText>{line.account}</CodeText>
+                  <MoneyText>
                     {line.debit !== '0'
                       ? `${t('payouts.debitShort')}: ${f.money(line.debit, 'VND')}`
                       : `${t('payouts.creditShort')}: ${f.money(line.credit, 'VND')}`}
-                  </span>
+                  </MoneyText>
                 </div>
               ))}
             </div>

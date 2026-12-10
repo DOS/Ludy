@@ -24,6 +24,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Card } from '@ludy/ui/components/card';
+import { CollapsibleAlertBar } from '@ludy/ui/components/collapsible-alert-bar';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -298,9 +299,9 @@ function S2aBook({ entityId, variant = 'S2a' }: { entityId: string; variant?: 'S
       {download.error && <ErrorText>{errorMessage(download.error)}</ErrorText>}
       {data && (
         <>
-          <Alert className="mb-3" data-testid={`household-${p}-notice`}>
-            <AlertDescription>{t('s2aNotice')}</AlertDescription>
-          </Alert>
+          <CollapsibleAlertBar tone="info" title={t('s2aTitle')} defaultOpen className="mb-3" data-testid={`household-${p}-notice`}>
+            <p>{t('s2aNotice')}</p>
+          </CollapsibleAlertBar>
           {data.commentary && (
             <Alert className="mb-3" data-testid={`household-${p}-draft`}>
               <AlertDescription>
@@ -486,9 +487,9 @@ function S2cBook({ entityId }: { entityId: string }) {
       {download.error && <ErrorText>{errorMessage(download.error)}</ErrorText>}
       {data && (
         <>
-          <Alert className="mb-3" data-testid="household-s2c-notice">
-            <AlertDescription>{t('s2cNotice')}</AlertDescription>
-          </Alert>
+          <CollapsibleAlertBar tone="info" title={t('s2cTitle')} defaultOpen className="mb-3" data-testid="household-s2c-notice">
+            <p>{t('s2cNotice')}</p>
+          </CollapsibleAlertBar>
           {data.commentary && (
             <Alert className="mb-3" data-testid="household-s2c-draft">
               <AlertDescription>
@@ -664,9 +665,9 @@ function S2eBook({ entityId }: { entityId: string }) {
       {download.error && <ErrorText>{errorMessage(download.error)}</ErrorText>}
       {data && (
         <>
-          <Alert className="mb-3" data-testid="household-s2e-notice">
-            <AlertDescription>{t('s2eNotice')}</AlertDescription>
-          </Alert>
+          <CollapsibleAlertBar tone="info" title={t('s2eTitle')} defaultOpen className="mb-3" data-testid="household-s2e-notice">
+            <p>{t('s2eNotice')}</p>
+          </CollapsibleAlertBar>
           {data.commentary && (
             <Alert className="mb-3" data-testid="household-s2e-draft">
               <AlertDescription>
@@ -799,9 +800,9 @@ function S2dBook({ entityId }: { entityId: string }) {
       {download.error && <ErrorText>{errorMessage(download.error)}</ErrorText>}
       {data && (
         <>
-          <Alert className="mb-3" data-testid="household-s2d-notice">
-            <AlertDescription>{t('s2dNotice')}</AlertDescription>
-          </Alert>
+          <CollapsibleAlertBar tone="info" title={t('s2dTitle')} defaultOpen className="mb-3" data-testid="household-s2d-notice">
+            <p>{t('s2dNotice')}</p>
+          </CollapsibleAlertBar>
           {!data.monthClosed && (
             <Alert className="mb-3" data-testid="household-s2d-open">
               <AlertDescription>{t('s2dOpen')}</AlertDescription>
@@ -1028,9 +1029,9 @@ function QttReturn({ entityId, canEdit }: { entityId: string; canEdit: boolean }
       {sheet.error && !bad && <ErrorText>{errorMessage(sheet.error)}</ErrorText>}
       {data && (
         <>
-          <Alert className="mb-3" data-testid="household-qtt-notice">
-            <AlertDescription>{t('cnkdNotice')}</AlertDescription>
-          </Alert>
+          <CollapsibleAlertBar tone="info" title={t('qttTitle')} defaultOpen className="mb-3" data-testid="household-qtt-notice">
+            <p>{t('cnkdNotice')}</p>
+          </CollapsibleAlertBar>
           {data.commentary && (
             <Alert className="mb-3" data-testid="household-qtt-draft">
               <AlertDescription>
@@ -1477,9 +1478,9 @@ export function CnkdReturn({ entityId, trades, income = false, initialCadence = 
               <AlertDescription>{t(isMonthlySheet ? 'cnkdMonthOpen' : 'cnkdQuarterOpen', { date: f.date(cnkdAvailableFrom(data.period.to)) })}</AlertDescription>
             </Alert>
           )}
-          <Alert className="mb-3" data-testid="household-cnkd-notice">
-            <AlertDescription>{t('cnkdNotice')}</AlertDescription>
-          </Alert>
+          <CollapsibleAlertBar tone="info" title={t('cnkdTitle')} defaultOpen className="mb-3" data-testid="household-cnkd-notice">
+            <p>{t('cnkdNotice')}</p>
+          </CollapsibleAlertBar>
           {data.commentary && (
             <Alert className="mb-3" data-testid="household-cnkd-draft">
               <AlertDescription>
@@ -1963,9 +1964,9 @@ function ProfileCard({ entityId, canEdit }: { entityId: string; canEdit: boolean
         </div>
       )}
       {view.data?.commentary && (
-        <Alert className="mt-3" data-testid="household-commentary">
-          <AlertDescription>{t('commentary')}</AlertDescription>
-        </Alert>
+        <CollapsibleAlertBar tone="info" title={t('profileTitle')} defaultOpen className="mt-3" data-testid="household-commentary">
+          <p>{t('commentary')}</p>
+        </CollapsibleAlertBar>
       )}
       {editing && <ProfileForm entityId={entityId} onDone={() => setEditing(false)} />}
     </Card>
@@ -2096,8 +2097,10 @@ export function HouseholdPage({ initialEntityId }: { initialEntityId?: string | 
               {qttIncome && <QttReturn key={`${entity.id}-qtt`} entityId={entity.id} canEdit={canEdit} />}
             </TabsContent>
             <TabsContent value="profile" keepMounted className="pt-4">
-              <ProfileCard key={entity.id} entityId={entity.id} canEdit={canEdit} />
-              <HouseholdCalendar key={`${entity.id}-calendar`} entityId={entity.id} />
+              <div className="grid items-start gap-6 lg:grid-cols-2 [&>*]:mb-0">
+                <ProfileCard key={entity.id} entityId={entity.id} canEdit={canEdit} />
+                <HouseholdCalendar key={`${entity.id}-calendar`} entityId={entity.id} />
+              </div>
             </TabsContent>
           </Tabs>
         </>

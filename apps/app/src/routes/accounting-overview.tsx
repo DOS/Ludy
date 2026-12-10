@@ -10,6 +10,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import { OVERVIEW_RANGES, type FinanceOverview, type OverviewComparison, type OverviewFigure, type OverviewRange } from '@ludy/kernel-contract';
 import { buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { CollapsibleAlertBar } from '@ludy/ui/components/collapsible-alert-bar';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { StatStrip } from '@ludy/ui/components/stat-card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
@@ -236,11 +237,28 @@ export function OverviewCards({ data, slug }: { data: FinanceOverview; slug: str
           <FigureCard key={card} card={card} figure={data[card]} slug={slug} comparison={data.comparison} />
         ))}
       </StatStrip>
-      {data.unmapped > 0 && <p className="mt-3 text-xs text-warning">{t('unmapped', { count: data.unmapped })}</p>}
+      {data.unmapped > 0 && (
+        <CollapsibleAlertBar
+          tone="warning"
+          count={data.unmapped}
+          title={t('unmappedTitle')}
+          defaultOpen
+          className="mt-3"
+        >
+          <p>{t('unmapped', { count: data.unmapped })}</p>
+        </CollapsibleAlertBar>
+      )}
       {data.mixedCharts === true && (
-        <p className="mt-3 text-xs text-warning" role="status" data-testid="overview-mixed-charts">
-          {t('mixedCharts')}
-        </p>
+        <CollapsibleAlertBar
+          tone="warning"
+          title={t('mixedChartsTitle')}
+          defaultOpen
+          role="status"
+          className="mt-3"
+          data-testid="overview-mixed-charts"
+        >
+          <p>{t('mixedCharts')}</p>
+        </CollapsibleAlertBar>
       )}
     </>
   );

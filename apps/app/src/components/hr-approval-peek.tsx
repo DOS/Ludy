@@ -21,6 +21,7 @@ export interface HrPeekField {
   label: string;
   value: ReactNode;
   mono?: boolean;
+  money?: boolean;
   span2?: boolean;
 }
 
@@ -105,7 +106,15 @@ export function HrApprovalPeekSheet<T>({
             {fields.map((field) => (
               <div key={field.label} className={field.span2 ? 'sm:col-span-2' : undefined}>
                 <dt className="text-subtle-foreground">{field.label}</dt>
-                <dd className={field.mono ? 'font-mono tabular-nums text-foreground' : 'text-foreground'}>
+                <dd
+                  className={
+                    field.money
+                      ? 'font-sans tabular-nums whitespace-nowrap text-foreground'
+                      : field.mono
+                        ? 'font-mono tabular-nums text-foreground'
+                        : 'text-foreground'
+                  }
+                >
                   {field.value}
                 </dd>
               </div>

@@ -283,7 +283,7 @@ export function SignDepositConfigCard({
           <dl className="space-y-1.5">
             <div className="flex items-baseline justify-between gap-2">
               <dt className="text-muted-foreground">{t('amountLabel')}</dt>
-              <dd className="text-right font-mono font-semibold text-foreground" data-testid="sign-deposit-snapshot-amount">
+              <dd className="text-right font-sans font-semibold tabular-nums whitespace-nowrap text-foreground" data-testid="sign-deposit-snapshot-amount">
                 {formatDepositAmount(deposit)}
               </dd>
             </div>
@@ -384,7 +384,7 @@ export function SignDepositConfigCard({
           <dl className="space-y-1.5">
             <div className="flex items-baseline justify-between gap-2">
               <dt className="text-muted-foreground">{t('amountLabel')}</dt>
-              <dd className="text-right font-mono font-semibold text-foreground">{formatDepositAmount(deposit)}</dd>
+              <dd className="text-right font-sans font-semibold tabular-nums whitespace-nowrap text-foreground">{formatDepositAmount(deposit)}</dd>
             </div>
             <div className="flex items-baseline justify-between gap-2">
               <dt className="text-muted-foreground">{t('memoTokenLabel')}</dt>
@@ -514,7 +514,7 @@ export function SignDepositConfigCard({
                       type="number"
                       min={1}
                       max={100}
-                      className="min-h-11 font-mono"
+                      className="min-h-11 tabular-nums"
                       value={depositPercentInput}
                       placeholder="30"
                       disabled={saveMutation.isPending}
@@ -533,7 +533,7 @@ export function SignDepositConfigCard({
                   </Label>
                   <Input
                     id={`${idPrefix}-amount`}
-                    className="min-h-11 font-mono"
+                    className="min-h-11 tabular-nums"
                     value={amountInput}
                     placeholder="5000000"
                     disabled={saveMutation.isPending}

@@ -112,9 +112,13 @@ export function DealFilterBar({
   };
   return (
     <FilterBar
-      className="mb-4"
+      variant="embedded"
+      className="mb-4 rounded-xl border border-border"
       role="search"
       aria-label={t('filters.label')}
+      hasActiveFilters={filtered}
+      onClearAll={() => setBar(EMPTY_DEAL_FILTER)}
+      clearLabel={t('filters.clear')}
       search={
         <>
           {leading}
@@ -124,7 +128,6 @@ export function DealFilterBar({
         </>
       }
       filters={
-        <>
         <Popover>
           <PopoverTrigger
             data-testid="deal-filter-button"
@@ -239,23 +242,19 @@ export function DealFilterBar({
             </div>
           </PopoverContent>
         </Popover>
-        {filtered && (
-          <Button type="button" variant="ghost" size="sm" className={PHONE_TARGET} onClick={() => setBar(EMPTY_DEAL_FILTER)}>
-            {t('filters.clear')}
-          </Button>
-        )}
-        </>
       }
       actions={extra}
       activeChips={
-        <ConditionChips
-          scope="deal"
-          rest={bar.rest}
-          onChange={(rest) => setBar({ ...bar, rest })}
-          names={chipNames}
-          listLabel={t('filters.other')}
-          removeLabel={(condition) => t('filters.remove', { condition })}
-        />
+        bar.rest.length > 0 ? (
+          <ConditionChips
+            scope="deal"
+            rest={bar.rest}
+            onChange={(rest) => setBar({ ...bar, rest })}
+            names={chipNames}
+            listLabel={t('filters.other')}
+            removeLabel={(condition) => t('filters.remove', { condition })}
+          />
+        ) : undefined
       }
     />
   );
