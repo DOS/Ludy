@@ -39,6 +39,7 @@ import { NoteAttachments, useNoteAttachmentUploader } from '../components/note-a
 import { NoteImportDialog } from '../components/note-import-dialog.tsx';
 import { NoteInspectorPane, NoteInspectorPaneEmpty } from '../components/note-inspector-pane.tsx';
 import { NotebooksSidebar, wikiComboboxAriaProps } from '../components/note-notebooks.tsx';
+import { NoteSelectionBar } from '../components/note-selection-bar.tsx';
 import { NoteSlashMenu, NoteWikilinkMenu } from '../components/note-slash-menu.tsx';
 import { NewFromTemplateButton } from '../components/note-templates-history.tsx';
 import { NotesMeetingsHub } from '../components/notes-meetings-hub.tsx';
@@ -97,13 +98,18 @@ const isConflict = (error: unknown) => (error as { code?: string } | null)?.code
 const valuesOf = (note: Note): NoteValues => ({ title: note.title, body: note.body, tags: note.tags.join(', ') });
 
 // Each format's key, and its shortcut as aria-keyshortcuts names it (Ctrl, or Cmd on a Mac).
-const FORMATS: ReadonlyArray<{ format: MarkdownFormat; key: string; aria: string }> = [
+const FORMATS: ReadonlyArray<{ format: MarkdownFormat; key?: string | undefined; aria?: string | undefined }> = [
   { format: 'bold', key: 'B', aria: 'Control+B Meta+B' },
+  { format: 'italic', key: 'I', aria: 'Control+I Meta+I' },
+  { format: 'code', key: 'E', aria: 'Control+E Meta+E' },
   { format: 'list', key: 'Shift+8', aria: 'Control+Shift+8 Meta+Shift+8' },
   { format: 'task', key: 'Shift+9', aria: 'Control+Shift+9 Meta+Shift+9' },
+  { format: 'quote' },
   { format: 'link', key: 'K', aria: 'Control+K Meta+K' },
 ];
 const MOD = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.userAgent) ? '⌘' : 'Ctrl+';
+
+type NoteEditorMode = 'write' | 'split' | 'preview';
 
 // The open editors' savers: a download first saves what they hold (#1678), so the file has what the screen shows.
 const openSavers = new Set<Autosaver>();
@@ -147,10 +153,14 @@ function Editor({
 }) {
   const t = useTranslations('notes');
   const common = useTranslations('common');
+  const locale = useLocale();
   const f = useFormat();
   const navigate = useNavigate();
   const [values, setValues] = useState<NoteValues>(() => valuesOf(note));
-  const [preview, setPreview] = useState(!note.mine);
+  const [editorMode, setEditorMode] = useState<NoteEditorMode>(note.mine ? 'write' : 'preview');
+  const isPreviewOnly = editorMode === 'preview';
+  const showPreview = editorMode === 'preview' || editorMode === 'split';
+  const showEditor = editorMode !== 'preview';
   const [state, setState] = useState<SaveState>('idle');
   const [saveError, setSaveError] = useState<unknown>(null);
   const [confirmShare, setConfirmShare] = useState(false);
@@ -160,6 +170,7 @@ function Editor({
   const [applyingSummary, setApplyingSummary] = useState(false);
   const [summarySyncError, setSummarySyncError] = useState(false);
   const [cursorPos, setCursorPos] = useState(0);
+  const [selection, setSelection] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
   const [wikiDismissedAt, setWikiDismissedAt] = useState<number | null>(null);
   const [wikiIndex, setWikiIndex] = useState(0);
   const [slashDismissedAt, setSlashDismissedAt] = useState<number | null>(null);
@@ -193,14 +204,15 @@ function Editor({
 
   // Focus body immediately when opening a newly created Daily Note.
   useEffect(() => {
-    if (!focusBody || !editable || preview) return;
+    if (!focusBody || !editable || isPreviewOnly) return;
     const el = bodyRef.current;
     if (!el) return;
     el.focus();
     const end = el.value.length;
     el.setSelectionRange(end, end);
     setCursorPos(end);
-  }, [focusBody, editable, preview]);
+    setSelection({ start: end, end });
+  }, [focusBody, editable, isPreviewOnly]);
 
   // A change made elsewhere (another tab, the stream's refetch) replaces the text while nothing waits to save.
   useEffect(() => {
@@ -233,7 +245,14 @@ function Editor({
     setValues(next);
     saver.edit(next);
   };
-  // The toolbar and its shortcuts (#1739): Markdown at the cursor, the selection kept where the member expects it.
+  const syncSelection = (el: HTMLTextAreaElement) => {
+    const start = el.selectionStart ?? 0;
+    const end = el.selectionEnd ?? start;
+    setCursorPos(start);
+    setSelection((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
+  };
+
+  // The toolbar and its shortcuts (#1739, #7872): Markdown at the cursor, the selection kept where the member expects it.
   const format = (kind: MarkdownFormat) => {
     if (locked) return;
     const el = bodyRef.current;
@@ -242,6 +261,8 @@ function Editor({
     // A value set from code is not held to the textarea's maxLength; the server would refuse a longer body.
     if (next.value.length > NOTE_BODY_MAX) return;
     edit({ body: next.value });
+    setCursorPos(next.start);
+    setSelection({ start: next.start, end: next.end });
     requestAnimationFrame(() => {
       el.focus();
       el.setSelectionRange(next.start, next.end);
@@ -316,11 +337,11 @@ function Editor({
 
   const openLinkedTodos = useQuery({
     ...orpc.notes.todos.list.queryOptions({ input: { view: 'open', limit: 200 } }),
-    enabled: canMakeTodo && (preview || Boolean(note.sourceMeetingId)),
+    enabled: canMakeTodo && (showPreview || Boolean(note.sourceMeetingId)),
   });
   const doneLinkedTodos = useQuery({
     ...orpc.notes.todos.list.queryOptions({ input: { view: 'done', limit: 200 } }),
-    enabled: canMakeTodo && preview,
+    enabled: canMakeTodo && showPreview,
   });
   const meetingsOn = meetingsInstalled();
   const sourceMeetingQuery = useQuery({
@@ -482,7 +503,7 @@ function Editor({
       })),
     [t],
   );
-  const slashMatch = editable && !preview && !locked ? findActiveSlashCommand(values.body, cursorPos) : null;
+  const slashMatch = editable && showEditor && !locked ? findActiveSlashCommand(values.body, cursorPos) : null;
   const slashOpen = slashMatch !== null && slashDismissedAt !== slashMatch.from ? slashMatch : null;
   const slashFiltered = useMemo(
     () => (slashOpen ? filterSlashCommands(slashOpen.query, slashCommands) : []),
@@ -495,10 +516,13 @@ function Editor({
     const next = applySlashCommand(values.body, slashOpen.from, cursorPos, commandId, {
       tableCol1: t('slashMenu.tableCol1'),
       tableCol2: t('slashMenu.tableCol2'),
+      today: todayLocalDate(browserTimeZone()),
+      locale: locale.startsWith('en') ? 'en' : 'vi',
     });
     if (next.value.length > NOTE_BODY_MAX) return;
     edit({ body: next.value });
     setCursorPos(next.caret);
+    setSelection({ start: next.caret, end: next.caret });
     setSlashDismissedAt(null);
     setSlashIndex(0);
     if (commandId === 'wikilink') {
@@ -526,7 +550,7 @@ function Editor({
     }
     return counts;
   }, [autocompletePool, note]);
-  const wikiMatch = editable && !preview && !locked ? findActiveWikiAutocomplete(values.body, cursorPos) : null;
+  const wikiMatch = editable && showEditor && !locked ? findActiveWikiAutocomplete(values.body, cursorPos) : null;
   const wikiOpen = wikiMatch !== null && wikiDismissedAt !== wikiMatch.from ? wikiMatch : null;
   const wikiFiltered = useMemo(() => {
     if (!wikiOpen) return [];
@@ -650,6 +674,30 @@ function Editor({
   const beforeOpenHistory = editable ? () => saver.settle() : undefined;
   const currentRevision = editable ? () => saver.revision() : undefined;
 
+  const selectedText =
+    editable && showEditor && !locked && selection.end > selection.start
+      ? values.body.slice(selection.start, selection.end)
+      : '';
+
+  const renderMarkdownPreview = () =>
+    values.body.trim() === '' ? (
+      <p className="text-sm text-subtle-foreground">{t('emptyBody')}</p>
+    ) : (
+      <Markdown
+        text={values.body}
+        onMakeTodo={canMakeTodo ? makeTodoFromLine : undefined}
+        makeTodoLabel={t('makeTodo')}
+        makeTodoAriaLabel={(line) => t('makeTodoOf', { line })}
+        makeTodoDisabled={makeTodo.isPending}
+        onToggleTask={toggleTask}
+        toggleTaskDisabled={locked || state === 'conflict'}
+        resolveWikiLink={resolveWikiLink}
+        calloutLabels={calloutLabels}
+        isTaskSynced={canMakeTodo ? isTaskSynced : undefined}
+        syncedTaskLabel={t('syncedTodoBadge')}
+      />
+    );
+
   return (
     <div className="flex min-w-0 flex-1 flex-col xl:flex-row">
       <section
@@ -657,7 +705,12 @@ function Editor({
         aria-label={t('noteLabel')}
         className="min-w-0 flex-1 px-4 py-5 md:px-8"
       >
-        <div className={cn('w-full', focusMode ? 'mx-auto max-w-3xl' : 'mx-auto max-w-4xl')}>
+        <div
+          className={cn(
+            'w-full',
+            focusMode ? 'mx-auto max-w-3xl' : editorMode === 'split' ? 'mx-auto max-w-6xl' : 'mx-auto max-w-4xl',
+          )}
+        >
           {!focusMode && (
             <Link to="/o/$slug/notes" params={{ slug }} search={back} className="mb-3 inline-block text-sm text-link underline lg:hidden">
               {t('back')}
@@ -795,40 +848,50 @@ function Editor({
                   {t('titleLabel')}
                 </label>
                 <Input id="note-title" value={values.title} maxLength={200} disabled={locked} autoFocus={focusTitle} onChange={(e) => edit({ title: e.target.value })} className="text-lg font-semibold" />
-                <div className="flex items-center gap-2">
-                  <Button variant={preview ? 'ghost' : 'outline'} size="sm" onClick={() => setPreview(false)} aria-pressed={!preview}>
+                <div className="flex items-center gap-2" role="group" aria-label={t('editorMode.label')}>
+                  <Button
+                    type="button"
+                    variant={editorMode === 'write' ? 'outline' : 'ghost'}
+                    size="sm"
+                    className="max-md:min-h-11"
+                    onClick={() => setEditorMode('write')}
+                    aria-pressed={editorMode === 'write'}
+                    data-testid="note-mode-write"
+                  >
                     {t('write')}
                   </Button>
-                  <Button variant={preview ? 'outline' : 'ghost'} size="sm" onClick={() => setPreview(true)} aria-pressed={preview}>
+                  <Button
+                    type="button"
+                    variant={editorMode === 'split' ? 'outline' : 'ghost'}
+                    size="sm"
+                    className="hidden lg:inline-flex"
+                    onClick={() => setEditorMode('split')}
+                    aria-pressed={editorMode === 'split'}
+                    data-testid="note-mode-split"
+                  >
+                    {t('split')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={editorMode === 'preview' ? 'outline' : 'ghost'}
+                    size="sm"
+                    className="max-md:min-h-11"
+                    onClick={() => setEditorMode('preview')}
+                    aria-pressed={editorMode === 'preview'}
+                    data-testid="note-mode-preview"
+                  >
                     {t('preview')}
                   </Button>
                 </div>
-                {preview ? (
-                  <div className="min-h-40 rounded-md border px-3 py-2">
-                    {values.body.trim() === '' ? (
-                      <p className="text-sm text-subtle-foreground">{t('emptyBody')}</p>
-                    ) : (
-                      <Markdown
-                        text={values.body}
-                        onMakeTodo={canMakeTodo ? makeTodoFromLine : undefined}
-                        makeTodoLabel={t('makeTodo')}
-                        makeTodoAriaLabel={(line) => t('makeTodoOf', { line })}
-                        makeTodoDisabled={makeTodo.isPending}
-                        onToggleTask={toggleTask}
-                        toggleTaskDisabled={locked || state === 'conflict'}
-                        resolveWikiLink={resolveWikiLink}
-                        calloutLabels={calloutLabels}
-                        isTaskSynced={canMakeTodo ? isTaskSynced : undefined}
-                        syncedTaskLabel={t('syncedTodoBadge')}
-                      />
-                    )}
-                  </div>
+                {isPreviewOnly ? (
+                  <div className="min-h-40 rounded-md border px-3 py-2">{renderMarkdownPreview()}</div>
                 ) : (
                   <>
                     <div role="group" aria-label={t('toolbar.label')} className="flex flex-wrap items-center gap-1">
                       {FORMATS.map(({ format: kind, key, aria }) => (
                         <Button
                           key={kind}
+                          type="button"
                           variant="ghost"
                           size="sm"
                           disabled={locked}
@@ -836,7 +899,8 @@ function Editor({
                           onMouseDown={(e) => e.preventDefault()}
                           onClick={() => format(kind)}
                           aria-keyshortcuts={aria}
-                          title={t(`toolbar.${kind}Hint`, { keys: `${MOD}${key}` })}
+                          aria-label={key ? t(`toolbar.${kind}Hint`, { keys: `${MOD}${key}` }) : t(`toolbar.${kind}`)}
+                          className="max-md:min-h-11"
                         >
                           {t(`toolbar.${kind}`)}
                         </Button>
@@ -846,7 +910,7 @@ function Editor({
                           type="button"
                           variant="outline"
                           size="sm"
-                          className="ml-auto"
+                          className="ml-auto max-md:min-h-11"
                           loading={makeTodo.isPending}
                           disabled={makeTodo.isPending}
                           onMouseDown={(e) => e.preventDefault()}
@@ -857,119 +921,143 @@ function Editor({
                         </Button>
                       )}
                     </div>
-                    <label htmlFor="note-body" className="sr-only">
-                      {t('bodyLabel')}
-                    </label>
-                    <Textarea
-                      id="note-body"
-                      ref={bodyRef}
-                      value={values.body}
-                      rows={16}
-                      maxLength={NOTE_BODY_MAX}
+                    <NoteSelectionBar
+                      selectedText={selectedText}
                       disabled={locked}
-                      {...wikiComboboxAriaProps(
-                        wikiOpen !== null
-                          ? {
-                              open: true,
-                              listboxId: wikiListboxId,
-                              activeIndex: safeWikiIndex,
-                              matchCount: wikiFiltered.length,
-                            }
-                          : {
-                              open: slashOpen !== null,
-                              listboxId: slashListboxId,
-                              activeIndex: safeSlashIndex,
-                              matchCount: slashFiltered.length,
-                            },
-                      )}
-                      onPaste={attachmentUploader.onEditorPaste}
-                      onChange={(e) => {
-                        const nextPos = e.target.selectionStart ?? e.target.value.length;
-                        setCursorPos(nextPos);
-                        setWikiDismissedAt(null);
-                        setWikiIndex(0);
-                        setSlashDismissedAt(null);
-                        setSlashIndex(0);
-                        edit({ body: e.target.value });
-                      }}
-                      onSelect={(e) => setCursorPos(e.currentTarget.selectionStart ?? 0)}
-                      onClick={(e) => setCursorPos(e.currentTarget.selectionStart ?? 0)}
-                      onKeyDown={(e) => {
-                        if (locked) return;
-                        if (wikiOpen !== null && !e.nativeEvent.isComposing) {
-                          if (e.key === 'Escape') {
-                            e.preventDefault();
-                            setWikiDismissedAt(wikiOpen.from);
-                            return;
-                          }
-                          if (wikiFiltered.length > 0 && e.key === 'ArrowDown') {
-                            e.preventDefault();
-                            setWikiIndex((safeWikiIndex + 1) % wikiFiltered.length);
-                            return;
-                          }
-                          if (wikiFiltered.length > 0 && e.key === 'ArrowUp') {
-                            e.preventDefault();
-                            setWikiIndex((safeWikiIndex - 1 + wikiFiltered.length) % wikiFiltered.length);
-                            return;
-                          }
-                          if (wikiFiltered.length > 0 && (e.key === 'Enter' || e.key === 'Tab')) {
-                            e.preventDefault();
-                            const chosen = wikiFiltered[safeWikiIndex]!;
-                            const dup = (wikiTitleCounts.get(normalizeWikiTitle(chosen.title)) ?? 0) > 1;
-                            pickWikiNote(chosen, dup);
-                            return;
-                          }
-                        }
-                        if (slashOpen !== null && !e.nativeEvent.isComposing) {
-                          if (e.key === 'Escape') {
-                            e.preventDefault();
-                            setSlashDismissedAt(slashOpen.from);
-                            return;
-                          }
-                          if (slashFiltered.length > 0 && e.key === 'ArrowDown') {
-                            e.preventDefault();
-                            setSlashIndex((safeSlashIndex + 1) % slashFiltered.length);
-                            return;
-                          }
-                          if (slashFiltered.length > 0 && e.key === 'ArrowUp') {
-                            e.preventDefault();
-                            setSlashIndex((safeSlashIndex - 1 + slashFiltered.length) % slashFiltered.length);
-                            return;
-                          }
-                          if (slashFiltered.length > 0 && e.key === 'Enter') {
-                            e.preventDefault();
-                            const chosen = slashFiltered[safeSlashIndex]!;
-                            pickSlashCommand(chosen.id);
-                            return;
-                          }
-                        }
-                        const kind = shortcutFormat({ ...e, code: e.code, isComposing: e.nativeEvent.isComposing });
-                        if (!kind) return;
-                        e.preventDefault();
-                        // Ctrl+K also opens the command palette from the window; here it is the editor's.
-                        e.stopPropagation();
-                        format(kind);
-                      }}
-                      placeholder={t('bodyPlaceholder')}
-                      className="font-mono text-sm"
+                      canMakeTodo={canMakeTodo}
+                      makeTodoPending={makeTodo.isPending}
+                      onFormat={format}
+                      onMakeTodo={makeTodoFromSelection}
                     />
-                    {slashOpen !== null && (
-                      <NoteSlashMenu
-                        listboxId={slashListboxId}
-                        commands={slashFiltered}
-                        activeIndex={safeSlashIndex}
-                        onPick={pickSlashCommand}
-                      />
-                    )}
-                    {wikiOpen !== null && (
-                      <NoteWikilinkMenu
-                        listboxId={wikiListboxId}
-                        query={wikiOpen.query}
-                        candidates={autocompletePool}
-                        activeIndex={safeWikiIndex}
-                        onPick={pickWikiNote}
-                      />
-                    )}
+                    <div className={cn(editorMode === 'split' ? 'grid grid-cols-1 gap-4 lg:grid-cols-2' : 'space-y-2')}>
+                      <div className="min-w-0 space-y-2">
+                        <label htmlFor="note-body" className="sr-only">
+                          {t('bodyLabel')}
+                        </label>
+                        <Textarea
+                          id="note-body"
+                          ref={bodyRef}
+                          value={values.body}
+                          rows={16}
+                          maxLength={NOTE_BODY_MAX}
+                          disabled={locked}
+                          {...wikiComboboxAriaProps(
+                            wikiOpen !== null
+                              ? {
+                                  open: true,
+                                  listboxId: wikiListboxId,
+                                  activeIndex: safeWikiIndex,
+                                  matchCount: wikiFiltered.length,
+                                }
+                              : {
+                                  open: slashOpen !== null,
+                                  listboxId: slashListboxId,
+                                  activeIndex: safeSlashIndex,
+                                  matchCount: slashFiltered.length,
+                                },
+                          )}
+                          onPaste={attachmentUploader.onEditorPaste}
+                          onChange={(e) => {
+                            const nextPos = e.target.selectionStart ?? e.target.value.length;
+                            setCursorPos(nextPos);
+                            setSelection({ start: nextPos, end: nextPos });
+                            setWikiDismissedAt(null);
+                            setWikiIndex(0);
+                            setSlashDismissedAt(null);
+                            setSlashIndex(0);
+                            edit({ body: e.target.value });
+                          }}
+                          onSelect={(e) => syncSelection(e.currentTarget)}
+                          onClick={(e) => syncSelection(e.currentTarget)}
+                          onKeyUp={(e) => syncSelection(e.currentTarget)}
+                          onMouseUp={(e) => syncSelection(e.currentTarget)}
+                          onKeyDown={(e) => {
+                            if (locked) return;
+                            if (wikiOpen !== null && !e.nativeEvent.isComposing) {
+                              if (e.key === 'Escape') {
+                                e.preventDefault();
+                                setWikiDismissedAt(wikiOpen.from);
+                                return;
+                              }
+                              if (wikiFiltered.length > 0 && e.key === 'ArrowDown') {
+                                e.preventDefault();
+                                setWikiIndex((safeWikiIndex + 1) % wikiFiltered.length);
+                                return;
+                              }
+                              if (wikiFiltered.length > 0 && e.key === 'ArrowUp') {
+                                e.preventDefault();
+                                setWikiIndex((safeWikiIndex - 1 + wikiFiltered.length) % wikiFiltered.length);
+                                return;
+                              }
+                              if (wikiFiltered.length > 0 && (e.key === 'Enter' || e.key === 'Tab')) {
+                                e.preventDefault();
+                                const chosen = wikiFiltered[safeWikiIndex]!;
+                                const dup = (wikiTitleCounts.get(normalizeWikiTitle(chosen.title)) ?? 0) > 1;
+                                pickWikiNote(chosen, dup);
+                                return;
+                              }
+                            }
+                            if (slashOpen !== null && !e.nativeEvent.isComposing) {
+                              if (e.key === 'Escape') {
+                                e.preventDefault();
+                                setSlashDismissedAt(slashOpen.from);
+                                return;
+                              }
+                              if (slashFiltered.length > 0 && e.key === 'ArrowDown') {
+                                e.preventDefault();
+                                setSlashIndex((safeSlashIndex + 1) % slashFiltered.length);
+                                return;
+                              }
+                              if (slashFiltered.length > 0 && e.key === 'ArrowUp') {
+                                e.preventDefault();
+                                setSlashIndex((safeSlashIndex - 1 + slashFiltered.length) % slashFiltered.length);
+                                return;
+                              }
+                              if (slashFiltered.length > 0 && e.key === 'Enter') {
+                                e.preventDefault();
+                                const chosen = slashFiltered[safeSlashIndex]!;
+                                pickSlashCommand(chosen.id);
+                                return;
+                              }
+                            }
+                            const kind = shortcutFormat({ ...e, code: e.code, isComposing: e.nativeEvent.isComposing });
+                            if (!kind) return;
+                            e.preventDefault();
+                            // Ctrl+K also opens the command palette from the window; here it is the editor's.
+                            e.stopPropagation();
+                            format(kind);
+                          }}
+                          placeholder={t('bodyPlaceholder')}
+                          className="font-mono text-sm"
+                        />
+                        {slashOpen !== null && (
+                          <NoteSlashMenu
+                            listboxId={slashListboxId}
+                            commands={slashFiltered}
+                            activeIndex={safeSlashIndex}
+                            onPick={pickSlashCommand}
+                          />
+                        )}
+                        {wikiOpen !== null && (
+                          <NoteWikilinkMenu
+                            listboxId={wikiListboxId}
+                            query={wikiOpen.query}
+                            candidates={autocompletePool}
+                            activeIndex={safeWikiIndex}
+                            onPick={pickWikiNote}
+                          />
+                        )}
+                      </div>
+                      {editorMode === 'split' && (
+                        <div
+                          data-testid="note-split-preview"
+                          aria-label={t('preview')}
+                          className="hidden min-h-40 min-w-0 rounded-md border px-3 py-2 lg:block"
+                        >
+                          {renderMarkdownPreview()}
+                        </div>
+                      )}
+                    </div>
                   </>
                 )}
                 {looksLikePassword(`${values.title}\n${values.body}`) && (
