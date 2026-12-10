@@ -62,10 +62,12 @@ export function NoteSelectionBar({
       data-testid="note-selection-bar"
       className="gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1.5"
       status={
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Badge variant="secondary" data-testid="note-selection-count" className="tabular-nums">
-            {t('selectionBar.count', { words: String(words), chars: String(chars) })}
-          </Badge>
+        <Badge variant="secondary" data-testid="note-selection-count" className="tabular-nums">
+          {t('selectionBar.count', { words: String(words), chars: String(chars) })}
+        </Badge>
+      }
+      actions={
+        <>
           <div className="flex flex-wrap items-center gap-1">
             {SELECTION_FORMATS.map((kind) => (
               <Button
@@ -84,10 +86,6 @@ export function NoteSelectionBar({
               </Button>
             ))}
           </div>
-        </div>
-      }
-      actions={
-        <>
           {extraActions}
           {canMakeTodo && onMakeTodo && (
             <Button
