@@ -18,6 +18,7 @@ import {
   draftSignCommentReply,
   getEnvelopeAiAnalysis,
   proposeEnvelopeAnalysis,
+  proposeSignFollowupDraft,
   signAi,
 } from '../src/sign-ai.ts';
 
@@ -1322,5 +1323,109 @@ describe('kernel sign-ai orchestration', () => {
     expect(stoppedRes).toEqual({ ai: 'off', draftText: null, tainted: true });
     expect(fetchCalls).toBe(1);
     vi.unstubAllGlobals();
+  });
+
+  it('proposeSignFollowupDraft (#7853) returns validated AI changeSummary and deterministic AI-off fallback', async () => {
+    let aiStopped = false;
+    const followupSource = {
+      parentTitle: 'Hợp đồng dịch vụ bảo trì 2026',
+      parentCertificateCode: 'CS-2026-0001',
+      parentCompletedAt: '2026-01-05T00:00:00.000Z',
+      counterpartyName: 'Công ty TNHH Minh Anh',
+      effectiveDate: '2026-01-01',
+      expiryDate: '2026-12-31',
+      contractValue: '24000000',
+      currency: 'VND',
+      parties: [{ name: 'Nguyễn Văn A', email: 'a@example.com', roleLabel: 'Bên B' }],
+      aiStopped: false,
+    };
+
+    const followupRuntime = {
+      query: vi.fn(async (name: string) => {
+        if (name === 'sign.drafter.followup_source') return { ...followupSource, aiStopped };
+        if (name === 'sign.drafter.ai_source') return { aiStopped };
+        throw new Error(`Unexpected query ${name}`);
+      }),
+    } as unknown as Runtime;
+
+    const noopMeter: AiMeter = { admit: async () => {}, record: async () => {} };
+
+    // 1. AI off -> deterministic 3-point changeSummary
+    const offRes = await proposeSignFollowupDraft({
+      ai: signAi(null, new DraftBudget()),
+      runtime: followupRuntime,
+      orgId: ORG_ID,
+      actor: USER,
+      input: {
+        parentEnvelopeId: ENVELOPE_ID,
+        relationshipKind: 'renewal',
+        effectiveDate: '2027-01-01',
+        newExpiryDate: '2028-01-01',
+      },
+      meter: noopMeter,
+    });
+    expect(offRes.ai).toBe('off');
+    expect(offRes.changeSummary).toHaveLength(3);
+    expect(offRes.changeSummary[0]?.after).toBe('2027-01-01 -> 2028-01-01');
+
+    // 2. AI on with grounded changeSummary -> returns AI changeSummary
+    const aiReader = new SignAiReader(
+      { baseURL: 'http://model.invalid/v1', apiKey: null, model: 'test' },
+      {
+        addendumDraft: async () => ({
+          output: {
+            suggestedTitle: 'Gia hạn hợp đồng bảo trì 2027',
+            suggestedEffectiveDate: '2027-01-01',
+            suggestedExpiryDate: '2028-01-01',
+            clauses: [
+              {
+                heading: 'Điều 1. Gia hạn',
+                body: 'Gia hạn từ 2027-01-01 đến 2028-01-01 với giá trị 24.000.000 VND.',
+              },
+            ],
+            changeSummary: [
+              { label: 'Thời hạn', before: 'Hết hạn 2026-12-31', after: '2027-01-01 -> 2028-01-01' },
+              { label: 'Giá trị', before: '24.000.000 VND', after: '24.000.000 VND' },
+            ],
+          },
+        }),
+      },
+    );
+    const usedRes = await proposeSignFollowupDraft({
+      ai: signAi(aiReader, new DraftBudget()),
+      runtime: followupRuntime,
+      orgId: ORG_ID,
+      actor: USER,
+      input: {
+        parentEnvelopeId: ENVELOPE_ID,
+        relationshipKind: 'renewal',
+        effectiveDate: '2027-01-01',
+        newExpiryDate: '2028-01-01',
+      },
+      meter: noopMeter,
+    });
+    expect(usedRes.ai).toBe('used');
+    expect(usedRes.changeSummary).toEqual([
+      { label: 'Thời hạn', before: 'Hết hạn 2026-12-31', after: '2027-01-01 -> 2028-01-01' },
+      { label: 'Giá trị', before: '24.000.000 VND', after: '24.000.000 VND' },
+    ]);
+
+    // 3. Kill switch on -> ai: 'off' with deterministic fallback
+    aiStopped = true;
+    const stoppedFollowup = await proposeSignFollowupDraft({
+      ai: signAi(aiReader, new DraftBudget()),
+      runtime: followupRuntime,
+      orgId: ORG_ID,
+      actor: USER,
+      input: {
+        parentEnvelopeId: ENVELOPE_ID,
+        relationshipKind: 'renewal',
+        effectiveDate: '2027-01-01',
+        newExpiryDate: '2028-01-01',
+      },
+      meter: noopMeter,
+    });
+    expect(stoppedFollowup.ai).toBe('off');
+    expect(stoppedFollowup.changeSummary).toHaveLength(3);
   });
 });
