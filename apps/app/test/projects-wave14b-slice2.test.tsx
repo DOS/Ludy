@@ -111,7 +111,20 @@ describe('Wave 14B Slice 2: Display preferences, Filter chips, and Collapsible K
   it('returns SSR-safe defaults and detects customized display preferences', () => {
     expect(getProjectDisplayPrefs()).toEqual(DEFAULT_PROJECT_DISPLAY_PREFS);
     expect(isDefaultProjectDisplayPrefs(DEFAULT_PROJECT_DISPLAY_PREFS)).toBe(true);
-    expect(PROJECT_DISPLAY_PROPERTIES).toEqual(['id', 'priority', 'milestone', 'labels', 'dueDate', 'assignee']);
+    expect(PROJECT_DISPLAY_PROPERTIES).toEqual([
+      'id',
+      'priority',
+      'milestone',
+      'labels',
+      'dueDate',
+      'assignee',
+      'issueType',
+      'subIssues',
+      'github',
+      'estimates',
+      'dependencies',
+      'customFields',
+    ]);
     expect(getCollapsedBoardColumns('proj-1')).toEqual([]);
 
     const custom: ProjectDisplayPrefs = {
@@ -125,8 +138,11 @@ describe('Wave 14B Slice 2: Display preferences, Filter chips, and Collapsible K
 
   it('renders ProjectDisplayPopover trigger with localized label and active indicator when customized', () => {
     const actions = {
+      setGroupBy: () => undefined,
+      setSwimlaneBy: () => undefined,
       setShowEmptyCols: () => undefined,
       setShowSubIssues: () => undefined,
+      setShowCompleted: () => undefined,
       toggleProperty: () => undefined,
       reset: () => undefined,
     };
@@ -213,8 +229,11 @@ describe('Wave 14B Slice 2: Display preferences, Filter chips, and Collapsible K
     expect(fullBoardHtml).toContain('aria-expanded="true"');
 
     const minimalPrefs: ProjectDisplayPrefs = {
+      groupBy: 'status',
+      swimlaneBy: 'none',
       showEmptyCols: true,
       showSubIssues: false,
+      showCompleted: true,
       properties: {
         id: false,
         priority: false,
@@ -222,6 +241,12 @@ describe('Wave 14B Slice 2: Display preferences, Filter chips, and Collapsible K
         labels: false,
         dueDate: false,
         assignee: false,
+        issueType: false,
+        subIssues: false,
+        github: false,
+        estimates: false,
+        dependencies: false,
+        customFields: false,
       },
     };
     const minimalBoardHtml = renderToStaticMarkup(
