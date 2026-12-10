@@ -280,3 +280,27 @@ Each step is one issue, one worktree, and one PR targeting `dev`, starting with 
 | `S17-1` | [#7794](https://github.com/DOS/Ludy/issues/7794) | Zalo OA channel for PDPL-safe HR notifications, sealed credentials, employee opt-in & worker delivery | `S17-0` (#7793) |
 | `S17-2` | [#7795](https://github.com/DOS/Ludy/issues/7795) | Public Pre-boarding portal (`/-/preboard`) with 0-LLM OCR, `SubjectVault` sealing, `org_purge` & 1-click HR approval | `S17-0` (#7793) |
 | `S17-3` | [#7796](https://github.com/DOS/Ludy/issues/7796) | Ly AI `hr.preboarding_readiness` coworker & Stage 17 Playwright E2E suite | `S17-1` (#7794), `S17-2` (#7795) |
+
+## 14. Stage 18: Smart Shift Operations (weekly copy, draft/publish, open shifts & Ly schedule check)
+
+### Owner decisions (2026-12-10)
+
+- **Scope (OPC & SME Fit):** Extend Stage 7A shift scheduling (`modules/hr/src/shifts.ts`, `/hr/attendance`, `/hr/my`) for Vietnamese SME retail, F&B, clinic, and service teams without adding new top-level pages or enterprise factory complexity.
+  - **Fit:** Managers rebuild weekly rosters, fill last-minute vacant shifts, and check labor rest/overtime limits every week.
+  - **Smallest slice:** 1-click Copy Week (1 to 4 weeks) into editable draft shifts, 1-click Publish Week (with optional PDPL-safe link-only Chat/Zalo OA notify), and self-service open-shift bidding on `/hr/my` with manager 1-click approval.
+  - **AI part:** Copy, publish, conflict detection (`< 12h` short rest, approved leave/trips, org holidays, annual 200h/300h OT cap), and open-shift claims run 100% deterministically (0 AI calls). Ly coworker `hr.shift_schedule_check` reviews the week's schedule using strictly pseudonymized `E1..En` and `S1..Sn` aliases (zero names, PII, or free-text notes sent to the LLM; metered under `hr`; full deterministic fallback when AI is off; never auto-publishes rosters or auto-approves claims).
+- **Schema & Security:**
+  - `ludy_hr.shift_assignment`: adds `publish_status` (`'draft' | 'published'`, default `'published'`) and `published_at`. Employees only see `'published'` shifts on `/hr/my`.
+  - `ludy_hr.shift_open_slot` & `ludy_hr.shift_open_claim`: tenant RLS (`ludy_kernel.apply_tenant_rls`, `le_scope`), reuses existing `ludy_hr.is_active_linked_employee` and `ludy_hr.has_managed_department` (zero new public definers), cleans up cleanly in `ludy_kernel.org_purge` and PDPL erasure.
+  - Optional roster publish / open-shift decision notifications reuse Stage 15/17 `chat_delivery` (Telegram, Slack, Zalo OA) with strictly link-only PDPL-safe deep-links (`/o/<slug>/hr/my`).
+
+### Stage 18 build issues
+
+Each step is one issue, one worktree, and one PR targeting `dev`, starting with Step 0 invariant pre-registration before any migration or runtime change:
+
+| Step | Issue | Scope | Depends on |
+| --- | --- | --- | --- |
+| `S18-0` | [#7863](https://github.com/DOS/Ludy/issues/7863) | Step 0 invariant pre-registration (`rls-matrix`) | none |
+| `S18-1` | [#7864](https://github.com/DOS/Ludy/issues/7864) | Schema migration, weekly roster copy (1..4 weeks), draft/publish lifecycle & Chat/Zalo OA notify | `S18-0` (#7863) |
+| `S18-2` | [#7865](https://github.com/DOS/Ludy/issues/7865) | Open shift slots & employee self-pickup bidding on `/hr/my` with 12h rest & leave guards | `S18-0` (#7863), `S18-1` (#7864) |
+| `S18-3` | [#7866](https://github.com/DOS/Ludy/issues/7866) | Ly AI `hr.shift_schedule_check` coworker & Stage 18 Playwright E2E suite | `S18-1` (#7864), `S18-2` (#7865) |
