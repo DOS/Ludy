@@ -246,13 +246,13 @@ describe('SignSignerProgressPanel & WaitingViewToggle SSR (#7963)', () => {
       /<button[^>]*data-testid="signer-remind-btn-01900000-0000-7000-8000-000000000001"[^>]*>/,
     );
     expect(activeBtnMatch?.[0]).toBeTruthy();
-    expect(activeBtnMatch?.[0]).not.toContain('disabled');
+    expect(activeBtnMatch?.[0]).not.toMatch(/\sdisabled(?:=""|(?=\s|>))/);
 
     const signedBtnMatch = html.match(
       /<button[^>]*data-testid="signer-remind-btn-01900000-0000-7000-8000-000000000004"[^>]*>/,
     );
     expect(signedBtnMatch?.[0]).toBeTruthy();
-    expect(signedBtnMatch?.[0]).toContain('disabled');
+    expect(signedBtnMatch?.[0]).toMatch(/\sdisabled(?:=""|(?=\s|>))/);
   });
 
   it('shows loading state when a signer reminder is in flight', () => {
