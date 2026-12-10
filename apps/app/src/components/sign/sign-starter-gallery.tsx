@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Vietnamese SME Starter Template Gallery (Slice 12b, #6668):
-// 6 ready-to-use SME starter templates (4 featured staples + 2 additional) with 1-click installStarter
+// Vietnamese SME Starter Template Gallery (Slice 12b, #6668; Slice 38, #7883):
+// 9 ready-to-use SME starter templates (4 featured staples + 5 additional) with 1-click installStarter
 // (pre-placed Party A / Party B roles & 6 fields) and "Customize with Vy" handoff into ContractDrafterDialog.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
@@ -98,10 +98,49 @@ const FALLBACK_SIGN_STARTER_CATALOG: readonly SignStarterCatalogItem[] = [
     defaultFieldsCount: 6,
     featuredOrder: 6,
   },
+  {
+    kind: 'goods_purchase',
+    category: 'commercial',
+    labelVi: 'Hợp đồng mua bán hàng hóa',
+    labelEn: 'Goods Purchase Agreement',
+    descriptionVi: 'Hợp đồng mua bán hàng hóa chuẩn Luật Thương mại 2005: danh mục hàng, giao nhận, giá trị, thuế GTGT/hóa đơn điện tử và bảo hành.',
+    descriptionEn: 'Goods purchase contract under Vietnam Commercial Law 2005 covering goods list, delivery, price + VAT/e-invoice, warranty, and payment.',
+    estimatedMinutes: 3,
+    requiresValue: true,
+    defaultRolesCount: 2,
+    defaultFieldsCount: 6,
+    featuredOrder: 7,
+  },
+  {
+    kind: 'business_cooperation',
+    category: 'commercial',
+    labelVi: 'Hợp đồng hợp tác kinh doanh / đại lý',
+    labelEn: 'Business Cooperation & Agency Agreement',
+    descriptionVi: 'Hợp đồng hợp tác kinh doanh hoặc đại lý theo Bộ luật Dân sự 2015 và Luật Thương mại 2005: phạm vi, chia doanh thu/hoa hồng, đối soát và chấm dứt.',
+    descriptionEn: 'Business cooperation or agency contract under Civil Code 2015 & Commercial Law 2005 covering scope, revenue/commission split, settlement cycle, and termination.',
+    estimatedMinutes: 4,
+    requiresValue: true,
+    defaultRolesCount: 2,
+    defaultFieldsCount: 6,
+    featuredOrder: 8,
+  },
+  {
+    kind: 'combined_acceptance_liquidation',
+    category: 'handover',
+    labelVi: 'Biên bản nghiệm thu & thanh lý gộp',
+    labelEn: 'Combined Acceptance & Liquidation Minutes',
+    descriptionVi: 'Biên bản 1 trang gộp nghiệm thu bàn giao và thanh lý quyết toán: số hợp đồng gốc, ngày nghiệm thu, số tiền quyết toán và hóa đơn GTGT.',
+    descriptionEn: 'One-page combined handover and final settlement minutes with contract ref, acceptance date, final payable amount, and VAT invoice confirmation.',
+    estimatedMinutes: 2,
+    requiresValue: true,
+    defaultRolesCount: 2,
+    defaultFieldsCount: 6,
+    featuredOrder: 9,
+  },
 ] as const;
 
 interface SignStarterGalleryProps {
-  /** Limit how many starter cards to display (e.g. 4 on /sign/envelopes quick-start). Defaults to all 6. */
+  /** Limit how many starter cards to display (e.g. 4 on /sign/envelopes quick-start). Defaults to all 9. */
   limit?: number | undefined;
   /** Compact styling for quick-start strip above existing lists. */
   compact?: boolean | undefined;

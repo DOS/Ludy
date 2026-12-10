@@ -74,6 +74,9 @@ const NOT_SHOWN: Record<string, string> = {
   MEETING_LABEL_INVALID: 'meetings labels',
   MEETING_LABEL_LIMIT: 'meetings labels',
   MEETING_LABEL_NOT_FOUND: 'meetings labels',
+  // Ly Finance read-only tool dispatcher (Wave 67a, #7913): internal LLM tool-loop refusals, never returned directly to SPA screens.
+  LY_TOOL_NOT_ALLOWED: 'ly ops tools',
+  LY_TOOL_INVALID_INPUT: 'ly ops tools',
   // AI agents: codes only the worker and agent runs get; the agents screens (issue #258) word the others.
   AGENT_PROGRAM_MISSING: 'agents',
   AGENT_RUN_NOT_LIVE: 'agents',

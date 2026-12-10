@@ -9,6 +9,10 @@ import {
   type HrShiftAssignmentView,
   type HrShiftConflictKind,
   type HrShiftCoverageBrief,
+  type HrShiftOpenSlotStatus,
+  type HrShiftPublishStatus,
+  type HrShiftRosterCopyWeekResult,
+  type HrShiftRosterPublishResult,
   type HrShiftSwapStatus,
   type HrShiftTemplateView,
 } from '@ludy/kernel-contract';
@@ -60,6 +64,13 @@ const SWAP_BADGE: Record<HrShiftSwapStatus, 'default' | 'secondary' | 'success' 
   cancelled: 'secondary',
 };
 
+const OPEN_SLOT_BADGE: Record<HrShiftOpenSlotStatus, 'default' | 'secondary' | 'success' | 'warning' | 'destructive'> = {
+  open: 'warning',
+  filled: 'success',
+  closed: 'secondary',
+  cancelled: 'secondary',
+};
+
 const CONFLICT_BADGE: Record<HrShiftConflictKind, 'default' | 'secondary' | 'success' | 'warning' | 'destructive'> = {
   approved_leave: 'destructive',
   approved_trip: 'warning',
@@ -88,9 +99,33 @@ export function HrShiftsPanel({
   } | null>(null);
   const [cellTemplateId, setCellTemplateId] = useState('');
   const [cellNote, setCellNote] = useState('');
+  const [cellPublishStatus, setCellPublishStatus] = useState<HrShiftPublishStatus>('published');
+
+  const [copyOpen, setCopyOpen] = useState(false);
+  const [copySourceWeek, setCopySourceWeek] = useState(() =>
+    addDaysLocal(mondayOfWeekLocal(vietnamToday(new Date())), -7),
+  );
+  const [copyTargetWeek, setCopyTargetWeek] = useState(() => mondayOfWeekLocal(vietnamToday(new Date())));
+  const [copyRepeatWeeks, setCopyRepeatWeeks] = useState('1');
+  const [copyDepartmentId, setCopyDepartmentId] = useState('');
+  const [copyStatus, setCopyStatus] = useState<HrShiftPublishStatus>('draft');
+  const [copyResult, setCopyResult] = useState<HrShiftRosterCopyWeekResult | null>(null);
+
+  const [publishOpen, setPublishOpen] = useState(false);
+  const [publishNotifyChat, setPublishNotifyChat] = useState(false);
+  const [publishResult, setPublishResult] = useState<HrShiftRosterPublishResult | null>(null);
 
   const [coverageBrief, setCoverageBrief] = useState<HrShiftCoverageBrief | null>(null);
   const [decisionNotes, setDecisionNotes] = useState<Record<string, string>>({});
+
+  const [openSlotOpen, setOpenSlotOpen] = useState(false);
+  const [openSlotTemplateId, setOpenSlotTemplateId] = useState('');
+  const [openSlotWorkDate, setOpenSlotWorkDate] = useState(() => vietnamToday(new Date()));
+  const [openSlotDeptId, setOpenSlotDeptId] = useState('');
+  const [openSlotCount, setOpenSlotCount] = useState('1');
+  const [openSlotNote, setOpenSlotNote] = useState('');
+  const [openClaimNotes, setOpenClaimNotes] = useState<Record<string, string>>({});
+  const [openClaimNotifyChat, setOpenClaimNotifyChat] = useState(false);
 
   const [tplOpen, setTplOpen] = useState(false);
   const [editingTpl, setEditingTpl] = useState<HrShiftTemplateView | null>(null);
@@ -124,6 +159,28 @@ export function HrShiftsPanel({
     staleTime: 15_000,
   });
 
+  const openSlotsQ = useQuery({
+    ...orpc.hr.shifts.openSlots.list.queryOptions({
+      input: {
+        ...(legalEntityId ? { legalEntityId } : {}),
+        weekStart,
+        ...(departmentId ? { departmentId } : {}),
+      },
+    }),
+    staleTime: 15_000,
+  });
+
+  const openClaimsQ = useQuery({
+    ...orpc.hr.shifts.openClaims.list.queryOptions({
+      input: {
+        ...(legalEntityId ? { legalEntityId } : {}),
+        weekStart,
+        ...(departmentId ? { departmentId } : {}),
+      },
+    }),
+    staleTime: 15_000,
+  });
+
   const deptsQ = useQuery({
     ...orpc.hr.departments.list.queryOptions({
       input: legalEntityId ? { legalEntityId } : {},
@@ -134,6 +191,7 @@ export function HrShiftsPanel({
 
   const refreshShifts = async () => {
     await queryClient.invalidateQueries({ queryKey: orpc.hr.shifts.key() });
+    await queryClient.invalidateQueries({ queryKey: orpc.hr.self.shifts.key() });
     await queryClient.invalidateQueries({ queryKey: orpc.hr.attendance.key() });
   };
 
@@ -200,11 +258,60 @@ export function HrShiftsPanel({
     },
   });
 
+  const copyWeekMut = useMutation({
+    ...orpc.hr.shifts.roster.copyWeek.mutationOptions(),
+    onSuccess: async (data) => {
+      setCopyResult(data);
+      setCopyOpen(false);
+      if (data.createdWeeks[0]) {
+        setWeekStart(data.createdWeeks[0]);
+      }
+      await refreshShifts();
+    },
+  });
+
+  const publishWeekMut = useMutation({
+    ...orpc.hr.shifts.roster.publish.mutationOptions(),
+    onSuccess: async (data) => {
+      setPublishResult(data);
+      setPublishOpen(false);
+      await refreshShifts();
+    },
+  });
+
+  const createOpenSlotMut = useMutation({
+    ...orpc.hr.shifts.openSlots.create.mutationOptions(),
+    onSuccess: async () => {
+      setOpenSlotOpen(false);
+      setOpenSlotNote('');
+      setOpenSlotCount('1');
+      await refreshShifts();
+    },
+  });
+
+  const closeOpenSlotMut = useMutation({
+    ...orpc.hr.shifts.openSlots.close.mutationOptions(),
+    onSuccess: refreshShifts,
+  });
+
+  const approveOpenClaimMut = useMutation({
+    ...orpc.hr.shifts.openClaims.approve.mutationOptions(),
+    onSuccess: refreshShifts,
+  });
+
+  const rejectOpenClaimMut = useMutation({
+    ...orpc.hr.shifts.openClaims.reject.mutationOptions(),
+    onSuccess: refreshShifts,
+  });
+
   const roster = rosterQ.data;
   const templates = roster?.templates ?? [];
   const employees = roster?.employees ?? [];
   const assignments = roster?.assignments ?? [];
   const swaps = swapsQ.data?.swaps ?? [];
+  const openSlots = openSlotsQ.data?.slots ?? [];
+  const openClaims = openClaimsQ.data?.claims ?? [];
+  const isOrgRosterManager = canManageOrgRoster || Boolean(roster?.canManageOrgRoster);
 
   const weekDates = Array.from({ length: 7 }, (_, i) => addDaysLocal(weekStart, i));
   const assignmentByCell = new Map(assignments.map((a) => [`${a.employeeId}:${a.workDate}`, a]));
@@ -225,6 +332,7 @@ export function HrShiftsPanel({
     setEditingCell({ employeeId: empId, employeeName: empName, workDate, existing });
     setCellTemplateId(existing?.shiftTemplateId ?? templates[0]?.id ?? '');
     setCellNote(existing?.note ?? '');
+    setCellPublishStatus(existing?.publishStatus ?? 'published');
   };
 
   const handleSaveCell = (e: FormEvent) => {
@@ -236,6 +344,53 @@ export function HrShiftsPanel({
       shiftTemplateId: cellTemplateId,
       workDate: editingCell.workDate,
       note: cellNote.trim() ? cellNote.trim() : null,
+      publishStatus: cellPublishStatus,
+    });
+  };
+
+  const handleCopyWeek = (e: FormEvent) => {
+    e.preventDefault();
+    if (!copySourceWeek || !copyTargetWeek) return;
+    copyWeekMut.mutate({
+      ...(legalEntityId ? { legalEntityId } : {}),
+      sourceWeekStart: copySourceWeek,
+      targetWeekStart: copyTargetWeek,
+      repeatWeeks: Math.min(4, Math.max(1, Number(copyRepeatWeeks) || 1)),
+      ...(copyDepartmentId ? { departmentId: copyDepartmentId } : {}),
+      publishStatus: copyStatus,
+    });
+  };
+
+  const handlePublishWeek = (e: FormEvent) => {
+    e.preventDefault();
+    publishWeekMut.mutate({
+      ...(legalEntityId ? { legalEntityId } : {}),
+      weekStart,
+      ...(departmentId ? { departmentId } : {}),
+      notifyChat: publishNotifyChat,
+    });
+  };
+
+  const openNewOpenSlotForm = () => {
+    setOpenSlotTemplateId(templates[0]?.id ?? '');
+    setOpenSlotWorkDate(weekStart);
+    setOpenSlotDeptId(departmentId || (!isOrgRosterManager ? (deptOptions[0]?.id ?? '') : ''));
+    setOpenSlotCount('1');
+    setOpenSlotNote('');
+    setOpenSlotOpen(true);
+  };
+
+  const handleCreateOpenSlot = (e: FormEvent) => {
+    e.preventDefault();
+    if (!openSlotTemplateId || !openSlotWorkDate) return;
+    const count = Math.min(50, Math.max(1, Math.floor(Number(openSlotCount)) || 1));
+    createOpenSlotMut.mutate({
+      ...(legalEntityId ? { legalEntityId } : {}),
+      shiftTemplateId: openSlotTemplateId,
+      workDate: openSlotWorkDate,
+      ...(openSlotDeptId ? { departmentId: openSlotDeptId } : {}),
+      slotsNeeded: count,
+      note: openSlotNote.trim() ? openSlotNote.trim() : null,
     });
   };
 
@@ -327,6 +482,16 @@ export function HrShiftsPanel({
             <p className="text-sm text-muted-foreground">
               {t('weekRangeLabel', { start: weekStart, end: roster?.weekEnd ?? addDaysLocal(weekStart, 6) })}
             </p>
+            {roster && (roster.draftCount > 0 || roster.publishedCount > 0) && (
+              <div className="mt-1 flex flex-wrap items-center gap-1.5" data-testid="hr-shifts-publish-counts">
+                {roster.draftCount > 0 && (
+                  <Badge variant="warning">{t('draftCountBadge', { count: String(roster.draftCount) })}</Badge>
+                )}
+                {roster.publishedCount > 0 && (
+                  <Badge variant="success">{t('publishedCountBadge', { count: String(roster.publishedCount) })}</Badge>
+                )}
+              </div>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -401,8 +566,223 @@ export function HrShiftsPanel({
                 {t('seedDefaultsBtn')}
               </Button>
             )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className={PHONE_TARGET}
+              onClick={() => {
+                setCopySourceWeek(weekStart);
+                setCopyTargetWeek(addDaysLocal(weekStart, 7));
+                setCopyDepartmentId(departmentId);
+                setCopyResult(null);
+                setPublishOpen(false);
+                setCopyOpen((v) => !v);
+              }}
+              data-testid="hr-shifts-copy-open"
+            >
+              {t('copyWeekOpenBtn')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              className={PHONE_TARGET}
+              disabled={assignments.length === 0}
+              onClick={() => {
+                setPublishResult(null);
+                setCopyOpen(false);
+                setPublishOpen((v) => !v);
+              }}
+              data-testid="hr-shifts-publish-open"
+            >
+              {t('publishWeekOpenBtn')}
+            </Button>
           </div>
         </div>
+
+        {copyOpen && (
+          <form
+            onSubmit={handleCopyWeek}
+            className="space-y-3 rounded-lg border border-border bg-muted/20 p-4"
+            data-testid="hr-shifts-copy-form"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-sm font-medium text-foreground">{t('copyWeekTitle')}</span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className={PHONE_TARGET}
+                onClick={() => setCopyOpen(false)}
+              >
+                {t('cancelBtn')}
+              </Button>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="space-y-1">
+                <Label htmlFor="hr-copy-source">{t('copySourceWeekLabel')}</Label>
+                <Input
+                  id="hr-copy-source"
+                  type="date"
+                  value={copySourceWeek}
+                  onChange={(e) => setCopySourceWeek(e.target.value)}
+                  required
+                  className={PHONE_TARGET}
+                  data-testid="hr-shifts-copy-source"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="hr-copy-target">{t('copyTargetWeekLabel')}</Label>
+                <Input
+                  id="hr-copy-target"
+                  type="date"
+                  value={copyTargetWeek}
+                  onChange={(e) => setCopyTargetWeek(e.target.value)}
+                  required
+                  className={PHONE_TARGET}
+                  data-testid="hr-shifts-copy-target"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="hr-copy-repeat">{t('copyRepeatWeeksLabel')}</Label>
+                <div className={PHONE_SELECT}>
+                  <NativeSelect
+                    id="hr-copy-repeat"
+                    value={copyRepeatWeeks}
+                    onChange={(e) => setCopyRepeatWeeks(e.target.value)}
+                    data-testid="hr-shifts-copy-repeat"
+                  >
+                    {['1', '2', '3', '4'].map((cnt) => (
+                      <NativeSelectOption key={cnt} value={cnt}>
+                        {t('copyRepeatWeekOption', { count: cnt })}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="hr-copy-status">{t('copyPublishStatusLabel')}</Label>
+                <div className={PHONE_SELECT}>
+                  <NativeSelect
+                    id="hr-copy-status"
+                    value={copyStatus}
+                    onChange={(e) => setCopyStatus(e.target.value === 'published' ? 'published' : 'draft')}
+                    data-testid="hr-shifts-copy-status"
+                  >
+                    <NativeSelectOption value="draft">{t('publishStatuses.draft')}</NativeSelectOption>
+                    <NativeSelectOption value="published">{t('publishStatuses.published')}</NativeSelectOption>
+                  </NativeSelect>
+                </div>
+              </div>
+              {deptOptions.length > 0 && (
+                <div className="space-y-1">
+                  <Label htmlFor="hr-copy-dept">{t('departmentFilterLabel')}</Label>
+                  <div className={PHONE_SELECT}>
+                    <NativeSelect
+                      id="hr-copy-dept"
+                      value={copyDepartmentId}
+                      onChange={(e) => setCopyDepartmentId(e.target.value)}
+                      data-testid="hr-shifts-copy-dept"
+                    >
+                      <NativeSelectOption value="">{t('allDepartments')}</NativeSelectOption>
+                      {deptOptions.map((d) => (
+                        <NativeSelectOption key={d.id} value={d.id}>
+                          {d.name}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </div>
+                </div>
+              )}
+            </div>
+            {copyWeekMut.error && <ErrorText>{errorMessage(copyWeekMut.error)}</ErrorText>}
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="submit"
+                size="sm"
+                className={PHONE_TARGET}
+                disabled={copyWeekMut.isPending}
+                data-testid="hr-shifts-copy-submit"
+              >
+                {copyWeekMut.isPending ? t('copyingBtn') : t('copySubmitBtn')}
+              </Button>
+            </div>
+          </form>
+        )}
+
+        {publishOpen && (
+          <form
+            onSubmit={handlePublishWeek}
+            className="space-y-3 rounded-lg border border-border bg-muted/20 p-4"
+            data-testid="hr-shifts-publish-form"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-sm font-medium text-foreground">{t('publishWeekTitle')}</span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className={PHONE_TARGET}
+                onClick={() => setPublishOpen(false)}
+              >
+                {t('cancelBtn')}
+              </Button>
+            </div>
+            <p className="text-sm text-muted-foreground">
+              {t('publishSummary', {
+                start: weekStart,
+                end: roster?.weekEnd ?? addDaysLocal(weekStart, 6),
+                draftCount: String(roster?.draftCount ?? 0),
+              })}
+            </p>
+            {(canManageOrgRoster || roster?.canManageOrgRoster) && (
+              <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
+                <Checkbox
+                  checked={publishNotifyChat}
+                  onCheckedChange={(checked) => setPublishNotifyChat(Boolean(checked))}
+                  data-testid="hr-shifts-publish-notify"
+                />
+                <span>{t('publishNotifyChatLabel')}</span>
+              </label>
+            )}
+            {publishWeekMut.error && <ErrorText>{errorMessage(publishWeekMut.error)}</ErrorText>}
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="submit"
+                size="sm"
+                className={PHONE_TARGET}
+                disabled={publishWeekMut.isPending}
+                data-testid="hr-shifts-publish-submit"
+              >
+                {publishWeekMut.isPending ? t('publishingBtn') : t('publishSubmitBtn')}
+              </Button>
+            </div>
+          </form>
+        )}
+
+        {copyResult && (
+          <div
+            className="rounded-md border border-border bg-muted/20 px-3 py-2 text-sm text-foreground"
+            data-testid="hr-shifts-copy-result"
+          >
+            {t('copyResultNotice', {
+              created: String(copyResult.createdCount),
+              skipped: String(copyResult.skippedCount),
+            })}
+          </div>
+        )}
+
+        {publishResult && (
+          <div
+            className="rounded-md border border-border bg-muted/20 px-3 py-2 text-sm text-foreground"
+            data-testid="hr-shifts-publish-result"
+          >
+            {t('publishResultNotice', {
+              published: String(publishResult.publishedCount),
+              queued: String(publishResult.queuedChatCount),
+            })}
+          </div>
+        )}
 
         {rosterQ.error && <ErrorText>{errorMessage(rosterQ.error)}</ErrorText>}
         {seedDefaultsMut.error && <ErrorText>{errorMessage(seedDefaultsMut.error)}</ErrorText>}
@@ -455,6 +835,13 @@ export function HrShiftsPanel({
                               <span className="text-xs text-muted-foreground tabular-nums">
                                 {formatMinuteClock(assign.startMinute)} - {formatMinuteClock(assign.endMinute)}
                               </span>
+                              <Badge
+                                variant={assign.publishStatus === 'draft' ? 'warning' : 'success'}
+                                className="mt-1 text-xs"
+                                data-testid={`hr-shift-status-${assign.id}`}
+                              >
+                                {t(`publishStatuses.${assign.publishStatus}`)}
+                              </Badge>
                             </>
                           ) : (
                             <span className="text-xs text-muted-foreground">{t('assignCellEmpty')}</span>
@@ -517,6 +904,20 @@ export function HrShiftsPanel({
                   className={PHONE_TARGET}
                   data-testid="hr-shifts-cell-note"
                 />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="hr-shift-cell-publish">{t('publishStatusLabel')}</Label>
+                <div className={PHONE_SELECT}>
+                  <NativeSelect
+                    id="hr-shift-cell-publish"
+                    value={cellPublishStatus}
+                    onChange={(e) => setCellPublishStatus(e.target.value === 'draft' ? 'draft' : 'published')}
+                    data-testid="hr-shifts-cell-publish-status"
+                  >
+                    <NativeSelectOption value="published">{t('publishStatuses.published')}</NativeSelectOption>
+                    <NativeSelectOption value="draft">{t('publishStatuses.draft')}</NativeSelectOption>
+                  </NativeSelect>
+                </div>
               </div>
             </div>
             {(upsertAssignMut.error || deleteAssignMut.error) && (
@@ -654,6 +1055,305 @@ export function HrShiftsPanel({
                 ))}
               </div>
             )}
+          </div>
+        )}
+      </Card>
+
+      {/* Open Shifts & Self-Pickup Claims */}
+      <Card className="block space-y-4 p-4" data-testid="hr-shifts-open-card">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-base font-medium text-foreground">{t('openShiftsTitle')}</h3>
+            <p className="text-sm text-muted-foreground">{t('openShiftsHint')}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="outline">
+              {t('openSlotPendingBadge', {
+                count: String(openClaims.filter((c) => c.status === 'pending').length),
+              })}
+            </Badge>
+            <Button
+              type="button"
+              size="sm"
+              className={PHONE_TARGET}
+              disabled={templates.length === 0}
+              onClick={openNewOpenSlotForm}
+              data-testid="hr-shifts-open-slot-new"
+            >
+              {t('newOpenSlotBtn')}
+            </Button>
+          </div>
+        </div>
+
+        {openSlotOpen && (
+          <form
+            onSubmit={handleCreateOpenSlot}
+            className="space-y-3 rounded-lg border border-border bg-muted/20 p-4"
+            data-testid="hr-shifts-open-slot-form"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-sm font-medium text-foreground">{t('openSlotFormTitle')}</span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className={PHONE_TARGET}
+                onClick={() => setOpenSlotOpen(false)}
+              >
+                {t('cancelBtn')}
+              </Button>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="space-y-1">
+                <Label htmlFor="hr-open-slot-template">{t('templateFieldLabel')}</Label>
+                <div className={PHONE_SELECT}>
+                  <NativeSelect
+                    id="hr-open-slot-template"
+                    value={openSlotTemplateId}
+                    onChange={(e) => setOpenSlotTemplateId(e.target.value)}
+                    data-testid="hr-shifts-open-slot-template"
+                  >
+                    {templates.map((tpl) => (
+                      <NativeSelectOption key={tpl.id} value={tpl.id}>
+                        {tpl.code} - {tpl.name} ({formatMinuteClock(tpl.startMinute)} - {formatMinuteClock(tpl.endMinute)})
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="hr-open-slot-date">{t('openSlotDateLabel')}</Label>
+                <Input
+                  id="hr-open-slot-date"
+                  type="date"
+                  value={openSlotWorkDate}
+                  onChange={(e) => setOpenSlotWorkDate(e.target.value)}
+                  required
+                  className={PHONE_TARGET}
+                  data-testid="hr-shifts-open-slot-date"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="hr-open-slot-count">{t('openSlotCountLabel')}</Label>
+                <Input
+                  id="hr-open-slot-count"
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={openSlotCount}
+                  onChange={(e) => setOpenSlotCount(e.target.value)}
+                  required
+                  className={PHONE_TARGET}
+                  data-testid="hr-shifts-open-slot-count"
+                />
+              </div>
+              {deptOptions.length > 0 && (
+                <div className="space-y-1">
+                  <Label htmlFor="hr-open-slot-dept">{t('departmentFilterLabel')}</Label>
+                  <div className={PHONE_SELECT}>
+                    <NativeSelect
+                      id="hr-open-slot-dept"
+                      value={openSlotDeptId}
+                      onChange={(e) => setOpenSlotDeptId(e.target.value)}
+                      data-testid="hr-shifts-open-slot-dept"
+                    >
+                      {isOrgRosterManager && (
+                        <NativeSelectOption value="">{t('allDepartments')}</NativeSelectOption>
+                      )}
+                      {deptOptions.map((d) => (
+                        <NativeSelectOption key={d.id} value={d.id}>
+                          {d.name}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </div>
+                </div>
+              )}
+              <div className="space-y-1 sm:col-span-2">
+                <Label htmlFor="hr-open-slot-note">{t('noteFieldLabel')}</Label>
+                <Input
+                  id="hr-open-slot-note"
+                  value={openSlotNote}
+                  onChange={(e) => setOpenSlotNote(e.target.value)}
+                  maxLength={500}
+                  className={PHONE_TARGET}
+                  data-testid="hr-shifts-open-slot-note"
+                />
+              </div>
+            </div>
+            {createOpenSlotMut.error && <ErrorText>{errorMessage(createOpenSlotMut.error)}</ErrorText>}
+            <Button
+              type="submit"
+              size="sm"
+              className={PHONE_TARGET}
+              disabled={createOpenSlotMut.isPending || !openSlotTemplateId}
+              data-testid="hr-shifts-open-slot-submit"
+            >
+              {t('openSlotCreateBtn')}
+            </Button>
+          </form>
+        )}
+
+        {(openSlotsQ.error || openClaimsQ.error || closeOpenSlotMut.error || approveOpenClaimMut.error || rejectOpenClaimMut.error) && (
+          <ErrorText>
+            {errorMessage(
+              openSlotsQ.error ??
+                openClaimsQ.error ??
+                closeOpenSlotMut.error ??
+                approveOpenClaimMut.error ??
+                rejectOpenClaimMut.error,
+            )}
+          </ErrorText>
+        )}
+
+        {openSlots.length === 0 ? (
+          <Empty title={t('noOpenSlotsTitle')} hint={t('noOpenSlotsBody')} />
+        ) : (
+          <div className="space-y-2" data-testid="hr-shifts-open-slots-list">
+            {openSlots.map((slot) => (
+              <div
+                key={slot.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-3 text-sm"
+                data-testid={`hr-open-slot-row-${slot.id}`}
+              >
+                <div>
+                  <div className="font-medium text-foreground">
+                    {slot.workDate} · {slot.shiftCode} ({slot.shiftName})
+                  </div>
+                  <div className="text-xs text-muted-foreground tabular-nums">
+                    {formatMinuteClock(slot.startMinute)} - {formatMinuteClock(slot.endMinute)} ·{' '}
+                    {slot.departmentName ?? t('allDepartments')}
+                    {slot.note ? ` · ${slot.note}` : ''}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant="outline" className="tabular-nums">
+                    {t('openSlotCapacity', {
+                      approved: String(slot.approvedCount),
+                      total: String(slot.slotsNeeded),
+                    })}
+                  </Badge>
+                  <Badge variant={OPEN_SLOT_BADGE[slot.status]}>
+                    {t(`openSlotStatuses.${slot.status}`)}
+                  </Badge>
+                  {slot.status === 'open' && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className={PHONE_TARGET}
+                      disabled={closeOpenSlotMut.isPending}
+                      onClick={() => closeOpenSlotMut.mutate({ id: slot.id })}
+                      data-testid={`hr-open-slot-close-${slot.id}`}
+                    >
+                      {t('closeOpenSlotBtn')}
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {openClaims.length > 0 && (
+          <div className="space-y-3 pt-2" data-testid="hr-shifts-open-claims-list">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-sm font-medium text-foreground">{t('openClaimsTitle')}</h4>
+              {isOrgRosterManager && (
+                <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
+                  <Checkbox
+                    checked={openClaimNotifyChat}
+                    onCheckedChange={(checked) => setOpenClaimNotifyChat(Boolean(checked))}
+                    data-testid="hr-shifts-open-claim-notify"
+                  />
+                  <span>{t('openClaimNotifyChatLabel')}</span>
+                </label>
+              )}
+            </div>
+            <div className="space-y-2">
+              {openClaims.map((claim) => (
+                <div
+                  key={claim.id}
+                  className="space-y-2 rounded-md border border-border p-3 text-sm"
+                  data-testid={`hr-open-claim-row-${claim.id}`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-medium text-foreground">
+                      {claim.employeeName}
+                      {claim.employeeDepartmentName ? ` (${claim.employeeDepartmentName})` : ''} · {claim.workDate} ·{' '}
+                      {claim.shiftCode}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {claim.status === 'pending' && claim.hasRestConflict && (
+                        <Badge variant="destructive" data-testid={`hr-open-claim-rest-conflict-${claim.id}`}>
+                          {t('openClaimRestConflict')}
+                        </Badge>
+                      )}
+                      {claim.status === 'pending' && claim.hasLeaveConflict && (
+                        <Badge variant="destructive" data-testid={`hr-open-claim-leave-conflict-${claim.id}`}>
+                          {t('openClaimLeaveConflict')}
+                        </Badge>
+                      )}
+                      <Badge variant={SWAP_BADGE[claim.status]}>{t(`swapStatuses.${claim.status}`)}</Badge>
+                    </div>
+                  </div>
+                  {claim.note && <p className="text-xs text-muted-foreground">{claim.note}</p>}
+                  {claim.reviewNote && (
+                    <p className="text-xs text-muted-foreground">
+                      {t('decisionNotePrefix')}: {claim.reviewNote}
+                    </p>
+                  )}
+                  {claim.status === 'pending' && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <Input
+                        value={openClaimNotes[claim.id] ?? ''}
+                        onChange={(e) =>
+                          setOpenClaimNotes((prev) => ({ ...prev, [claim.id]: e.target.value }))
+                        }
+                        aria-label={t('openClaimReviewPlaceholder')}
+                        placeholder={t('openClaimReviewPlaceholder')}
+                        maxLength={500}
+                        className={`max-w-xs ${PHONE_TARGET}`}
+                        data-testid={`hr-open-claim-note-${claim.id}`}
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        className={PHONE_TARGET}
+                        disabled={approveOpenClaimMut.isPending || rejectOpenClaimMut.isPending}
+                        onClick={() =>
+                          approveOpenClaimMut.mutate({
+                            claimId: claim.id,
+                            reviewNote: openClaimNotes[claim.id]?.trim() || null,
+                            notifyChat: isOrgRosterManager ? openClaimNotifyChat : false,
+                          })
+                        }
+                        data-testid={`hr-open-claim-approve-${claim.id}`}
+                      >
+                        {t('approveOpenClaimBtn')}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className={PHONE_TARGET}
+                        disabled={approveOpenClaimMut.isPending || rejectOpenClaimMut.isPending}
+                        onClick={() =>
+                          rejectOpenClaimMut.mutate({
+                            claimId: claim.id,
+                            reviewNote: openClaimNotes[claim.id]?.trim() || null,
+                            notifyChat: isOrgRosterManager ? openClaimNotifyChat : false,
+                          })
+                        }
+                        data-testid={`hr-open-claim-reject-${claim.id}`}
+                      >
+                        {t('rejectOpenClaimBtn')}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </Card>

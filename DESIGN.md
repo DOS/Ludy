@@ -10,7 +10,7 @@ colors:
   # packages/ui/src/styles/globals.css: light on :root, dark on .dark. Used by apps/app and packages/ui.
   app:
     light:
-      background: "oklch(0.985 0.003 290)"
+      background: "oklch(0.978 0.004 290)"
       foreground: "oklch(0.141 0.004 285.8)"
       card: "oklch(1 0 0)"
       card-foreground: "oklch(0.141 0.004 285.8)"
@@ -321,6 +321,7 @@ parity:
   brand-spark-lip: "brand-spark-lip"
   brand-spark-ink: "brand-spark-ink"
   exceptions: "fg"
+  light-exceptions: "bg"
 rules:
   # Decided in DESIGN.md prose; each value must still appear in the text (the test checks that).
   type-scale-rem:
@@ -472,7 +473,7 @@ The mark is interim: the owner is still choosing among the round-2 options of th
 
 ### 3.1 Color
 
-All colors are tokens in [packages/ui/src/styles/globals.css](packages/ui/src/styles/globals.css) (OKLCH, light on `:root`, dark on `.dark`). The marketing site has its own token file, [apps/web/src/app/globals.css](apps/web/src/app/globals.css), with names of its own (`bg`, `surface`, `fg`, `line`, `accent`, `ok`, `warn`, `bad`); its values equal the app's counterparts in both themes, except `fg`, the primary text, which is a little softer (light `oklch(0.2 0.02 285)` against the app's `oklch(0.141 0.004 285.8)`, dark `oklch(0.97 0.003 285)` against white). The `parity` map of the token block lists the counterparts and `tools/test/design-tokens.test.ts` holds them equal. The exact values of every token, per theme and role, are in the token block at the top of this file; the CSS files stay the source of truth.
+All colors are tokens in [packages/ui/src/styles/globals.css](packages/ui/src/styles/globals.css) (OKLCH, light on `:root`, dark on `.dark`). The marketing site has its own token file, [apps/web/src/app/globals.css](apps/web/src/app/globals.css), with names of its own (`bg`, `surface`, `fg`, `line`, `accent`, `ok`, `warn`, `bad`); its values equal the app's counterparts in both themes, except `fg` (the primary text, softer on the marketing site: light `oklch(0.2 0.02 285)` against the app's `oklch(0.141 0.004 285.8)`, dark `oklch(0.97 0.003 285)` against white) and `bg` in the light theme (the app canvas is `oklch(0.978 0.004 290)` for crisp separation behind white cards, while the marketing site keeps `oklch(0.985 0.003 290)`; dark mode stays identical). The `parity` map of the token block lists the counterparts and `tools/test/design-tokens.test.ts` holds them equal. The exact values of every token, per theme and role, are in the token block at the top of this file; the CSS files stay the source of truth.
 
 Components use token classes only; `pnpm lint` rejects palette classes and literal colors in `apps/app` and `packages/ui` ([tools/ui-colors.mjs](tools/ui-colors.mjs)). `apps/web` follows the same rule by convention until it moves onto `@ludy/ui`.
 
@@ -506,11 +507,11 @@ Rules:
 ### 3.2 Typography
 
 - **Every font must ship the Vietnamese subset** and render stacked diacritics (`Ở`, `ữ`, `ặ`) cleanly at all weights. Test with "Hoá đơn giá trị gia tăng, Thuế GTGT được khấu trừ, Người mua hàng" before adopting a face.
-- At most two families: one for display and UI, an optional second for display or for numbers. Monospace only for amounts in dense tables, account numbers, codes (MST, mã CQT, invoice numbers) and keyboard keys, never for decorative labels.
+- At most two families: `Be Vietnam Pro` (`font-sans`) for headings, body, UI, money amounts, and numeric counters, and `JetBrains Mono` (`font-mono`) strictly for tax IDs (MST), GL account codes, voucher/invoice IDs, hashes, and `<kbd>` shortcuts (never for money amounts, KPI counters, or decorative labels).
 - Subset to latin, latin-ext and vietnamese, `font-display: swap`, self-hosted in production (no third-party font requests from the app). Use the variable font where the family has one (JetBrains Mono); Be Vietnam Pro has none, so the app ships the four static weights its UI uses, 400 to 700. The app's files and their OFL licenses live in `packages/ui/src/fonts/`; the marketing site loads the same faces through `next/font` (Be Vietnam Pro 400, 500 and 600; JetBrains Mono 400 and 500, `apps/web/src/app/fonts.ts`). The families, weights and CSS variables are in the token block.
 - Line height: running text at least 1.55 (the marketing body is 1.6; the app's UI text takes Tailwind's own line heights, 1.43 at 0.875rem), headings at least 1.12. Letter spacing on headings no tighter than -0.025em, or diacritics collide. No all-caps on Vietnamese phrases longer than two words; uppercase labels get `tracking-wide` (+0.025em).
 - Line length 60 to 75 characters for running text.
-- Numbers: `font-variant-numeric: tabular-nums` wherever digits line up.
+- Money and numeric counters: `Be Vietnam Pro` with `tabular-nums whitespace-nowrap` (`font-variant-numeric: tabular-nums; white-space: nowrap;`) wherever digits line up.
 
 Scale as shipped (rem at 16px root, measured 2026-11-02; new screens follow it):
 

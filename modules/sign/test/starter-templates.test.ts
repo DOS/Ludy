@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Unit tests for Ludy eSign Slice 12a (#6667): 6 Vietnamese SME starter templates (including office_house_lease),
+// Unit tests for Ludy eSign Slice 12a (#6667) & Slice 38 (#7883): 9 Vietnamese SME starter templates,
 // STARTER_TEMPLATE_CATALOG ordering, deterministic zero-typing variables, preplacedFields 0..1 geometry,
 // {{ / }} neutralization, and decimal string money formatting.
 import { describe, expect, it } from 'vitest';
@@ -16,7 +16,7 @@ import {
 } from '../src/contract-drafter.ts';
 
 describe('Vietnamese SME starter template pack (#6667)', () => {
-  it('exposes all 6 starter kinds with top 4 SME staples ordered first in STARTER_TEMPLATE_CATALOG', () => {
+  it('exposes all 9 starter kinds with top 4 SME staples ordered first in STARTER_TEMPLATE_CATALOG', () => {
     expect(SIGN_STARTER_TEMPLATE_KINDS).toEqual([
       'service_agreement',
       'office_house_lease',
@@ -24,6 +24,9 @@ describe('Vietnamese SME starter template pack (#6667)', () => {
       'acceptance_minutes',
       'liquidation_minutes',
       'freelancer_contract',
+      'goods_purchase',
+      'business_cooperation',
+      'combined_acceptance_liquidation',
     ]);
 
     expect(STARTER_TEMPLATE_CATALOG.map((item) => item.kind)).toEqual([
@@ -33,6 +36,9 @@ describe('Vietnamese SME starter template pack (#6667)', () => {
       'acceptance_minutes',
       'liquidation_minutes',
       'freelancer_contract',
+      'goods_purchase',
+      'business_cooperation',
+      'combined_acceptance_liquidation',
     ]);
 
     STARTER_TEMPLATE_CATALOG.forEach((item, index) => {
@@ -80,7 +86,7 @@ describe('Vietnamese SME starter template pack (#6667)', () => {
     expect(fullText).not.toMatch(/[\u2013\u2014]/);
   });
 
-  it('renders valid A4 PDFs with bounded, non-overlapping r1/r2 preplacedFields across all 6 kinds', () => {
+  it('renders valid A4 PDFs with bounded, non-overlapping r1/r2 preplacedFields across all 9 kinds', () => {
     for (const kind of SIGN_STARTER_TEMPLATE_KINDS as readonly SignStarterTemplateKind[]) {
       const vars = buildDeterministicStarterVariables({
         kind,
@@ -150,5 +156,58 @@ describe('Vietnamese SME starter template pack (#6667)', () => {
     expect(addMonthsToIsoDate('2026-08-31', 1)).toBe('2026-09-30');
     expect(addMonthsToIsoDate('2026-08-31', 6)).toBe('2027-02-28');
     expect(addMonthsToIsoDate('2026-01-31', 12)).toBe('2027-01-31');
+  });
+
+  it('includes Vietnam SME legal clauses and valid 2-role / 6-field PDFs for goods_purchase, business_cooperation, and combined_acceptance_liquidation (#7883)', () => {
+    const newKinds: readonly SignStarterTemplateKind[] = [
+      'goods_purchase',
+      'business_cooperation',
+      'combined_acceptance_liquidation',
+    ];
+    for (const kind of newKinds) {
+      const vars = buildDeterministicStarterVariables({
+        kind,
+        orgName: 'Công ty TNHH Minh Phát',
+        orgTaxCode: '0312345678',
+        orgAddress: '100 Pasteur, Quận 1, TP. Hồ Chí Minh',
+        orgRepresentative: 'Nguyễn Văn Hùng',
+        crmContact: {
+          name: 'Phạm Thị Lan',
+          companyName: 'Công ty Cổ phần Thương mại Việt Tiến',
+          taxCode: '0109876543',
+          address: '45 Tràng Tiền, Hà Nội',
+        },
+        todayIso: '2026-12-10',
+      });
+      const draft = {
+        ...vars,
+        contractNumber: '38/2026/HĐ-LUDY',
+        contractValue: '120000000',
+        currency: 'VND' as const,
+      };
+      const clauses = buildStarterContractClauses(draft);
+      const fullText = clauses.map((c) => `${c.heading} ${c.body}`).join('\n');
+      expect(fullText).toContain('120.000.000 VND');
+      expect(fullText).toContain('GTGT');
+      expect(fullText).toContain('hóa đơn điện tử');
+      expect(fullText).not.toMatch(/[\u2013\u2014]/);
+
+      if (kind === 'goods_purchase') {
+        expect(fullText).toContain('Luật Thương mại 2005');
+        expect(fullText).toContain('8%');
+      } else if (kind === 'business_cooperation') {
+        expect(fullText).toContain('Bộ luật Dân sự 2015');
+        expect(fullText).toContain('30 ngày');
+      } else {
+        expect(fullText).toContain('38/2026/HĐ-LUDY');
+        expect(fullText).toContain('2026-12-10');
+        expect(vars.expiryDate).toBeNull();
+      }
+
+      const rendered = renderStarterContractPdf(draft);
+      expect(Buffer.from(rendered.bytes.subarray(0, 8)).toString('latin1')).toBe('%PDF-1.7');
+      expect(rendered.preplacedFields).toHaveLength(6);
+      expect(new Set(rendered.preplacedFields.map((f) => f.roleKey))).toEqual(new Set(['r1', 'r2']));
+    }
   });
 });

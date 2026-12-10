@@ -39,6 +39,7 @@ import {
   type HrShiftCoverageConflict,
   type HrShiftCoverageGap,
   type HrShiftCoverageSnapshot,
+  type HrShiftPublishStatus,
   type HrShiftRosterGet,
   type HrShiftRosterResult,
   type HrShiftSwapDecide,
@@ -107,7 +108,7 @@ interface UnavailableSpan {
   end_on: Date | string;
 }
 
-function isoDateOnly(value: Date | string): string {
+export function isoDateOnly(value: Date | string): string {
   if (typeof value === 'string') return value.slice(0, 10);
   return value.toISOString().slice(0, 10);
 }
@@ -280,7 +281,7 @@ function isPgCode(error: unknown, code: string): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === code;
 }
 
-function forbiddenRosterError(): DomainError {
+export function forbiddenRosterError(): DomainError {
   return new DomainError('FORBIDDEN', 403, 'Chỉ quản lý phòng ban hoặc quản trị viên nhân sự mới được thao tác lịch phân ca');
 }
 
@@ -296,7 +297,7 @@ function swapNotFound(): DomainError {
   return new DomainError('NOT_FOUND', 404, 'Không tìm thấy yêu cầu đổi ca');
 }
 
-async function lockShiftEmployee(
+export async function lockShiftEmployee(
   trx: Trx,
   orgId: string,
   employeeId: string,
@@ -319,7 +320,7 @@ async function lockShiftEmployee(
   return emp;
 }
 
-async function loadVisibleEmployees(trx: Trx, orgId: string, legalEntityId: string): Promise<VisibleShiftEmployee[]> {
+export async function loadVisibleEmployees(trx: Trx, orgId: string, legalEntityId: string): Promise<VisibleShiftEmployee[]> {
   const { rows } = await sql<VisibleShiftEmployee>`
     SELECT id, legal_entity_id, department_id, display_name, status
       FROM ludy_hr.shift_visible_employees(${orgId}::uuid, ${legalEntityId}::uuid)
@@ -327,7 +328,7 @@ async function loadVisibleEmployees(trx: Trx, orgId: string, legalEntityId: stri
   return rows;
 }
 
-async function loadUnavailableSpans(
+export async function loadUnavailableSpans(
   trx: Trx,
   orgId: string,
   legalEntityId: string,
@@ -384,7 +385,7 @@ async function loadSwapAssignmentLabels(
   return new Map(rows.map((r) => [r.assignment_id, { code: r.shift_code, name: r.shift_name }]));
 }
 
-async function resolveManagerScope(
+export async function resolveManagerScope(
   ctx: Parameters<Parameters<typeof defineQuery>[0]['handler']>[0],
   requestedEntityId: string | undefined,
   requestedDepartmentId?: string | undefined,
@@ -423,6 +424,18 @@ async function resolveManagerScope(
 
   if (requestedDepartmentId && !isAdmin && !managedDeptIds.has(requestedDepartmentId)) {
     throw forbiddenRosterError();
+  }
+  if (requestedDepartmentId && isAdmin) {
+    const deptRow = await ctx.trx
+      .selectFrom('ludy_hr.department')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('id', '=', requestedDepartmentId)
+      .executeTakeFirst();
+    if (!deptRow) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy phòng ban');
+    }
   }
 
   return { callerUserId, isAdmin, legalEntityId, managedDeptIds };
@@ -476,6 +489,8 @@ async function mapAssignmentViews(
     shift_template_id: string;
     work_date: Date | string;
     note: string | null;
+    publish_status: string;
+    published_at: Date | string | null;
     updated_at: Date | string;
   }[],
   preloaded?: {
@@ -532,6 +547,8 @@ async function mapAssignmentViews(
       crossesMidnight: tpl?.crosses_midnight ?? false,
       workDate: isoDateOnly(row.work_date),
       note: row.note,
+      publishStatus: (row.publish_status === 'draft' ? 'draft' : 'published') as HrShiftPublishStatus,
+      publishedAt: isoTsNullable(row.published_at),
       updatedAt: isoTs(row.updated_at),
     };
   });
@@ -1248,6 +1265,9 @@ export const shiftRosterGet = defineQuery({
       deptNames,
     });
 
+    const draftCount = assignments.filter((a) => a.publishStatus === 'draft').length;
+    const publishedCount = assignments.length - draftCount;
+
     return {
       legalEntityId,
       weekStart,
@@ -1262,6 +1282,8 @@ export const shiftRosterGet = defineQuery({
         departmentName: e.department_id ? (deptNames.get(e.department_id) ?? null) : null,
       })),
       assignments,
+      draftCount,
+      publishedCount,
       pendingSwapsCount: pendingSwaps.length,
     };
   },
@@ -1283,6 +1305,8 @@ export const shiftAssignmentUpsert = defineCommand({
       'shift_template_id',
       'work_date',
       'note',
+      'publish_status',
+      'published_at',
       'created_by',
       'created_at',
       'updated_at',
@@ -1323,12 +1347,18 @@ export const shiftAssignmentUpsert = defineCommand({
 
     let saved;
     if (existing) {
+      const nextPublishStatus: HrShiftPublishStatus =
+        parsed.publishStatus ?? (existing.publish_status === 'draft' ? 'draft' : 'published');
+      const nextPublishedAt =
+        nextPublishStatus === 'published' ? (existing.published_at ?? ctx.now) : null;
       saved = await ctx.trx
         .updateTable('ludy_hr.shift_assignment')
         .set({
           shift_template_id: tpl.id,
           department_id: emp.department_id,
           note: parsed.note !== undefined ? (parsed.note ?? null) : existing.note,
+          publish_status: nextPublishStatus,
+          published_at: nextPublishedAt,
           updated_at: ctx.now,
         })
         .where('org_id', '=', ctx.orgId)
@@ -1336,6 +1366,7 @@ export const shiftAssignmentUpsert = defineCommand({
         .returningAll()
         .executeTakeFirstOrThrow();
     } else {
+      const nextPublishStatus: HrShiftPublishStatus = parsed.publishStatus ?? 'published';
       saved = await ctx.trx
         .insertInto('ludy_hr.shift_assignment')
         .values({
@@ -1346,6 +1377,8 @@ export const shiftAssignmentUpsert = defineCommand({
           shift_template_id: tpl.id,
           work_date: parsed.workDate,
           note: parsed.note ?? null,
+          publish_status: nextPublishStatus,
+          published_at: nextPublishStatus === 'published' ? ctx.now : null,
           created_by: callerUserId,
           created_at: ctx.now,
           updated_at: ctx.now,
@@ -1463,6 +1496,7 @@ export const selfShiftsList = defineQuery({
         .selectAll()
         .where('org_id', '=', ctx.orgId)
         .where('employee_id', '=', emp.id)
+        .where('publish_status', '=', 'published')
         .where('work_date', '>=', weekStart)
         .where('work_date', '<=', weekEnd)
         .orderBy('work_date', 'asc')
@@ -1571,6 +1605,7 @@ export const selfShiftSwapSubmit = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', parsed.requesterAssignmentId)
       .where('employee_id', '=', reqEmp.id)
+      .where('publish_status', '=', 'published')
       .executeTakeFirst();
     if (!reqAssignment) {
       throw assignmentNotFound();

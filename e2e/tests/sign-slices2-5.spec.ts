@@ -272,18 +272,18 @@ test.describe('eSign Slices 2-5 E2E', () => {
     await page.getByRole('link', { name: 'Chữ ký số & con dấu', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/settings`));
 
-    // Verify 6 VN SME default playbook rules and add a custom keyword rule.
+    // Verify 7 VN SME default playbook rules and add a custom keyword rule.
     await page.getByTestId('sign-settings-tab-playbook').click();
     const playbookCard = page.getByTestId('sign-playbook-rules-card');
     await expect(playbookCard).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId('playbook-rules-list').locator('li')).toHaveCount(6);
+    await expect(page.getByTestId('playbook-rules-list').locator('li')).toHaveCount(7);
 
     await page.getByTestId('playbook-add-rule-btn').click();
     await page.locator('#playbook-rule-title').fill('Custom Exclusivity Check');
     await page.locator('#playbook-rule-guidance').fill('Flag custom exclusivity clause for manual review');
     await page.locator('#playbook-rule-keywords').fill('exclusivity_e2e_clause');
     await page.getByTestId('playbook-save-rule-btn').click();
-    await expect(page.getByTestId('playbook-rules-list').locator('li')).toHaveCount(7);
+    await expect(page.getByTestId('playbook-rules-list').locator('li')).toHaveCount(8);
 
     // Create a scoped API key (sign:read + sign:draft) and capture its once-shown secret.
     await page.getByTestId('sign-settings-tab-api-keys').click();

@@ -724,6 +724,8 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.okr_key_result': { from: 'ludy_hr.okr_key_result', omit: [] },
   'hr.shift_template': { from: 'ludy_hr.shift_template', omit: [] },
   'hr.shift_assignment': { from: 'ludy_hr.shift_assignment', omit: [] },
+  'hr.shift_open_slot': { from: 'ludy_hr.shift_open_slot', omit: [] },
+  'hr.shift_open_claim': { from: 'ludy_hr.shift_open_claim', omit: [] },
   'hr.shift_swap_request': { from: 'ludy_hr.shift_swap_request', omit: [] },
   'hr.payslip_email_delivery': { from: 'ludy_hr.payslip_email_delivery', omit: [] },
   'hr.payslip_receipt': { from: 'ludy_hr.payslip_receipt', omit: [] },

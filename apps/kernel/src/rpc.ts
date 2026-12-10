@@ -334,11 +334,12 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runNotesTransformSelection, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
 import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, type EInvoiceSuggestSource, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource } from '@ludy/mod-finance';
+import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { askBooks, askBooksAi, askBooksFiscalYearEndMonth, type AskBooksQuery } from './finance-ask-books.ts';
 import { explainOverview, overviewAi } from './finance-overview-ai.ts';
@@ -2359,6 +2360,13 @@ export function createRpcHandler(
           list: os.hr.self.shifts.list.handler(hrQuery('hr.self.shifts.list')),
           swapSubmit: os.hr.self.shifts.swapSubmit.handler(hrCommand('hr.self.shift_swap.submit')),
           swapCancel: os.hr.self.shifts.swapCancel.handler(hrCommand('hr.self.shift_swap.cancel')),
+          openSlots: {
+            list: os.hr.self.shifts.openSlots.list.handler(hrQuery('hr.self.shift.open_slot.list')),
+          },
+          openClaims: {
+            submit: os.hr.self.shifts.openClaims.submit.handler(hrCommand('hr.self.shift.open_claim.submit')),
+            cancel: os.hr.self.shifts.openClaims.cancel.handler(hrCommand('hr.self.shift.open_claim.cancel')),
+          },
         },
         compensation: {
           list: os.hr.self.compensation.list.handler(hrQuery('hr.self.compensation.list')),
@@ -2400,6 +2408,8 @@ export function createRpcHandler(
         },
         roster: {
           get: os.hr.shifts.roster.get.handler(hrQuery('hr.shift.roster.get')),
+          copyWeek: os.hr.shifts.roster.copyWeek.handler(hrCommand('hr.shift.roster.copy_week')),
+          publish: os.hr.shifts.roster.publish.handler(hrCommand('hr.shift.roster.publish')),
         },
         assignments: {
           upsert: os.hr.shifts.assignments.upsert.handler(hrCommand('hr.shift.assignment.upsert')),
@@ -2416,6 +2426,16 @@ export function createRpcHandler(
               generateShiftCoverageBrief(shiftCoverageAi, shiftCoveragePorts(orgId, actor), orgId, actor.userId, input),
             ),
           ),
+        },
+        openSlots: {
+          list: os.hr.shifts.openSlots.list.handler(hrQuery('hr.shift.open_slot.list')),
+          create: os.hr.shifts.openSlots.create.handler(hrCommand('hr.shift.open_slot.create')),
+          close: os.hr.shifts.openSlots.close.handler(hrCommand('hr.shift.open_slot.close')),
+        },
+        openClaims: {
+          list: os.hr.shifts.openClaims.list.handler(hrQuery('hr.shift.open_claim.list')),
+          approve: os.hr.shifts.openClaims.approve.handler(hrCommand('hr.shift.open_claim.approve')),
+          reject: os.hr.shifts.openClaims.reject.handler(hrCommand('hr.shift.open_claim.reject')),
         },
       },
       team: {
@@ -3286,6 +3306,11 @@ export function createRpcHandler(
       organize: os.notes.organize.handler(({ context, input }) =>
         inNotes(context, (orgId, actor) =>
           runNotesOrganize({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: noteOrganizeBudget }, orgId, actor, input),
+        ),
+      ),
+      transformSelection: os.notes.transformSelection.handler(({ context, input }) =>
+        inNotes(context, (orgId, actor) =>
+          runNotesTransformSelection({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: noteOrganizeBudget }, orgId, actor, input),
         ),
       ),
       vyResults: os.notes.vyResults.handler(({ context, input }) =>
@@ -6023,6 +6048,21 @@ export function createRpcHandler(
     },
     financeFxRevaluation: {
       get: os.financeFxRevaluation.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FxRevaluation>('finance.fx.revaluation', input, { actor, orgId }))),
+    },
+    financeFxRates: {
+      reference: os.financeFxRates.reference.handler(({ context, input }) =>
+        guard(async () => {
+          if (!finance) throw new ORPCError('NOT_FOUND', { status: 404, message: 'Mô-đun tài chính chưa được bật' });
+          // Resolve membership and role in a short DB read; outbound HTTP fetch runs strictly outside any DB transaction.
+          const membership = await resolveMembership(runtime, context.user, context.orgSlug);
+          return lookupFxRates({
+            source: input.source,
+            ...(input.currencies ? { currencies: input.currencies } : {}),
+            ...(input.forceRefresh !== undefined ? { forceRefresh: input.forceRefresh } : {}),
+            actorRole: membership.role,
+          });
+        }),
+      ),
     },
     financeYearEnd: {
       get: os.financeYearEnd.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<YearEnd>('finance.year_end', input, { actor, orgId }))),
@@ -9522,6 +9562,9 @@ export function createRpcHandler(
         events: os.sign.envelope.events.handler(signQuery('sign.envelope.events')),
         by_source: os.sign.envelope.by_source.handler(signQuery('sign.envelope.by_source')),
         lineage: os.sign.envelope.lineage.handler(signQuery('sign.envelope.lineage')),
+        counterparty_lineage: os.sign.envelope.counterparty_lineage.handler(
+          signQuery('sign.envelope.counterparty_lineage'),
+        ),
         verify: os.sign.envelope.verify.handler(signQuery('sign.envelope.verify')),
         create: os.sign.envelope.create.handler(signCommand('sign.envelope.create')),
         archive_external: os.sign.envelope.archive_external.handler(signCommand('sign.envelope.archive_external')),

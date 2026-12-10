@@ -160,6 +160,10 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // #7918 (Wave 65a, step 0; Refs #7892): monthly expense budgets, recurring fixed-expense templates, and per-period draft generation log. Land before their tables.
+  'ludy_finance.expense_budget',
+  'ludy_finance.recurring_expense_generation',
+  'ludy_finance.recurring_expense_template',
   // #7360 (Marketplace stock write-back, Build 14e-1; Refs #2525): marketplace_stock_listing, marketplace_stock_push_batch, and marketplace_stock_push_item graduated to active RLS checks in Step 1.
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
@@ -167,9 +171,9 @@ const PENDING_TABLES = new Set<string>([
   'ludy_finance.stock_period_layer',
   // #7041 (Inter-warehouse transfers, Build 14c; Refs #2525): ludy_finance.stock_transfer and ludy_finance.stock_transfer_line graduated to active RLS checks in Step 1.
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
-  // Stage 18 HR (#7863, #7864, Step 0): smart shift open-slot postings and employee self-pickup claims.
-  'ludy_hr.shift_open_claim',
-  'ludy_hr.shift_open_slot',
+  // #7918 (Wave 64b, step 0; Refs #7891): append-only electronic tax filing receipts (PDF/XML with SHA-256 verification). Lands before its table.
+  'ludy_finance.tax_filing_receipt',
+  // Stage 18 HR (#7863, #7864): shift_open_claim and shift_open_slot graduated to active RLS checks in S18-1.
   // Stage 17 HR (#7793, #7795): preboarding_invite graduated to active RLS checks in S17-2.
   // Stage 16 HR (#7405, #7406): contractor, contractor_commitment, and contractor_payout are graduated to active RLS checks.
   // Stage 15 HR (#7123, #7126): chat_channel, chat_channel_target, chat_delivery, and member_chat_link are graduated to active RLS checks.
@@ -724,6 +728,8 @@ const APPEND_ONLY = new Set<string>([
   'ludy_finance.stock_transfer_line',
   // #3113 S1: a change of a supplier's bank account is a new row; the history is never edited or deleted.
   'ludy_finance.supplier_bank_account_change',
+  // #7918 (Wave 64b, step 0; Refs #7891): archived electronic tax filing receipts (PDF/XML with SHA-256 verification); append-only (SELECT and INSERT only; amendments add a new row via supersedes_receipt_id).
+  'ludy_finance.tax_filing_receipt',
   // #4487 (Stage 5D): append-only candidate stage-entry history for funnel BI (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
   'ludy_hr.candidate_stage_transition',
   // #7279 (per-call AI ledger, step 0): one row per metered model call; a tenant context reads and inserts, never edits or deletes (the retention prune and the org purge are definers).
@@ -866,6 +872,12 @@ const stockMonth = () => {
 // A stock costing policy (#7039, Refs #2525) is unique per entity and fiscal year; start at 2080 (disjoint from stockMonth()) so stock_costing_policy_guard() never collides with seeded stock_period rows in the same org.
 let stockCostingYearSeq = 0;
 const stockCostingYear = () => 2080 + (stockCostingYearSeq++ % 20);
+// An expense budget (#7918, Refs #7892) is unique per (org_id, legal_entity_id, period_ym, category): each seeded row takes the next month from 2030-01.
+let expenseBudgetMonthSeq = 0;
+const expenseBudgetMonth = () => {
+  const n = expenseBudgetMonthSeq++;
+  return `${2030 + Math.floor(n / 12)}-${String((n % 12) + 1).padStart(2, '0')}`;
+};
 // A warehouse (#7040, Refs #2525) has a unique case-insensitive code per legal entity.
 let stockWarehouseSeq = 0;
 const stockWarehouseCode = () => `WH-${++stockWarehouseSeq}`;
@@ -2966,6 +2978,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return { row: { org_id: o.id, id: randomUUID(), entry_id: o.entry, rule: seeded ? 'off_day' : 'amount_outlier', marked_by: o.owner } };
     },
   },
+  // #7918 (Wave 65a, step 0; Refs #7892): per-entity monthly operating expense budget cap by category.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity); tenant roles read, insert, update editable columns (budget_amount), and delete; agent writes are refused by agent_write_guard. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.expense_budget': {
+    update: { set: 'budget_amount = budget_amount' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        period_ym: expenseBudgetMonth(),
+        category: 'rent',
+        budget_amount: '15000000',
+        created_by: o.owner,
+      },
+    }),
+  },
   'ludy_finance.fixed_asset': {
     // An ended asset is frozen (its before-update trigger refuses any update, 55000), and the seeded rows of fixed_asset_end_proposal are ended assets: the probes touch the rows still open.
     update: { set: 'end_reason = end_reason', where: 'ended_month IS NULL' },
@@ -3497,6 +3524,72 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #7918 (Wave 65a, step 0; Refs #7892): idempotency log tying a recurring fixed-expense template and month to its generated voucher proposal.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity) and seeds its parent template and proposal. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.recurring_expense_generation': {
+    make: (o) => {
+      const template = randomUUID();
+      const proposal = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_finance.recurring_expense_template',
+            values: {
+              org_id: o.id,
+              id: template,
+              label: `RLS matrix recurring ${tag()}`,
+              category: 'rent',
+              voucher_type: 'cash_payment',
+              amount: '5000000',
+              expense_account: '6422',
+              cash_account: '1111',
+              day_of_month: 5,
+              created_by: o.owner,
+            },
+          },
+          {
+            table: 'ludy_kernel.proposal',
+            values: {
+              org_id: o.id,
+              id: proposal,
+              kind: 'rls.matrix',
+              command: 'rls.matrix',
+              status: 'pending',
+              title: 'RLS matrix',
+              payload: '{}',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          template_id: template,
+          period_ym: '2026-12',
+          proposal_id: proposal,
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // #7918 (Wave 65a, step 0; Refs #7892): monthly recurring fixed-expense voucher template per legal entity.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity); tenant roles read, insert, update editable columns (label), and delete; agent writes are refused by agent_write_guard. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.recurring_expense_template': {
+    update: { set: 'label = label' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        label: `RLS matrix template ${tag()}`,
+        category: 'rent',
+        voucher_type: 'cash_payment',
+        amount: '5000000',
+        expense_account: '6422',
+        cash_account: '1111',
+        day_of_month: 5,
+        created_by: o.owner,
+      },
+    }),
+  },
   // #2512: a name a source uses for an item (a purchase line's description, a marketplace SKU); it takes its item's entity, and the item is seeded with it.
   'ludy_finance.stock_alias': {
     make: (o) => {
@@ -3741,6 +3834,38 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           proposal_id: randomUUID(),
           approved_by: o.owner,
           approver_step_up_at: '2026-11-18T00:00:00Z',
+        },
+      };
+    },
+  },
+  // #7918 (Wave 64b, step 0; Refs #7891): archived electronic tax filing receipt (PDF/XML) with SHA-256 integrity link to ludy_kernel.file.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity); append-only (SELECT and INSERT only). Lands in PENDING_TABLES before its migration.
+  'ludy_finance.tax_filing_receipt': {
+    make: (o) => {
+      const sha256 = hex64();
+      const file = {
+        org_id: o.id,
+        id: randomUUID(),
+        sha256,
+        storage_key: `org/${o.id}/${sha256}`,
+        filename: 'etax-receipt.pdf',
+        content_type: 'application/pdf',
+        size_bytes: 1,
+        source: 'upload',
+      };
+      return {
+        setup: [{ table: 'ludy_kernel.file', values: file }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          period: '2026-09',
+          return_kind: 'vat_01_gtgt',
+          file_id: file.id,
+          file_sha256: sha256,
+          file_name: 'etax-receipt.pdf',
+          content_type: 'application/pdf',
+          submitted_on: '2026-10-15',
+          recorded_by: o.owner,
         },
       };
     },
@@ -4886,7 +5011,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #7863 / #7864 (Stage 18, Step 0): employee self-pickup claim on an open shift slot (owner/admin/L1 and linked self-employee in a user context; closed to system and agent contexts). Lands in PENDING_TABLES before its migration.
+  // #7863 / #7864 (Stage 18, S18-1): employee self-pickup claim on an open shift slot (owner/admin/L1 and linked self-employee in a user context; closed to system and agent contexts).
   'ludy_hr.shift_open_claim': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
@@ -4927,7 +5052,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #7863 / #7864 (Stage 18, Step 0): open shift slot posted by owner/admin/L1 manager (linked active employee read in a user context; closed to system and agent contexts). Lands in PENDING_TABLES before its migration.
+  // #7863 / #7864 (Stage 18, S18-1): open shift slot posted by owner/admin/L1 manager (linked active employee read in a user context; closed to system and agent contexts).
   'ludy_hr.shift_open_slot': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {

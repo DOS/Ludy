@@ -42,10 +42,10 @@ import {
   DealUpdateError, proposeDealUpdate, AdherenceError, checkAgenda, NOTE_AI_LIMITS, NOTE_AI_TIMEOUT_MS,
   TASKS_FROM_NOTE_LIMITS, AskError, DigestError, writeDigest, AssigneeError, pickAssignee,
   BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError,
-  NoteOrganizeError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError,
-  TranslationError, askAcrossDecisions, askAcrossMeetings, bindPorts, noKnowledge,
+  NoteOrganizeError, NoteSelectionAiError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError,
+  TranslationError, askAcrossDecisions, askAcrossMeetings, bindPorts, deterministicNoteSelectionTransform, noKnowledge,
   organizeUnfiledNotes, planTodosForToday, privateText, proposeTasksFromNote, proposeTasksFromSource,
-  revealPrivateText, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote,
+  revealPrivateText, runNoteSelectionTransform, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote,
   translateSummary, translateTranscriptChunk, planTranscriptChunks, chunkExpectedUsage, lineHash,
   type BoundPorts, type CheckedAnswer, type MemberRef, type MemoryEntry, type MemoryPort,
   type ModelPort, type NoteOrganizeInputNote, type NoteOrganizeInputNotebook, type Ports,
@@ -77,6 +77,7 @@ import {
   type FollowupReplyCheckAnswer, type FollowupReplyFacts, type FollowupReplyStatus,
   type LiveNotesDone, type LiveNotesInput, type MeetingSummaryTemplate, type MinutesTemplateCopy,
   type Note, type NoteOrganizeInput, type NoteOrganizeResult, type NoteOrganizeSuggestion,
+  type NoteSelectionTransformInput, type NoteSelectionTransformResult,
   type NoteSuggestTodosInput, type NoteSuggestTodosResult, type NoteSummarizeInput, type NoteSummarizeResult,
   type NoteVyResults, type NoteVyStatus, type ProjectSeat, type ProjectTaskSourceType,
   type ProjectTasksFromNoteInput, type ProjectTasksFromNoteResult, type ProjectTasksFromNoteStatus,
@@ -347,6 +348,7 @@ function codeOf(error: unknown): string {
   if (error instanceof NoteAiError) return error.code;
   if (error instanceof TodoPlanError) return error.code;
   if (error instanceof NoteOrganizeError) return error.code;
+  if (error instanceof NoteSelectionAiError) return error.code;
   if (error instanceof NoteAiModelError) return error.kind === 'timeout' ? 'NOTE_AI_TIMEOUT' : 'NOTE_AI_FAILED';
   return 'SUMMARY_FAILED';
 }
@@ -4196,6 +4198,122 @@ export async function runNotesOrganize(
     };
   } finally {
     ctx.release();
+  }
+}
+
+// Member-scoped Vy inline selection transform for Notes (Wave 16A Slice 2, #7873, ADR-0049):
+// verifies note readability and non-trashed status, enforces vy.use, reuses notes.organize metering with
+// subjectType='notes.note' (never clobbering notes.summary), persists counts-only JSON in member_vy_result,
+// and falls back cleanly to deterministic output when AI is off, over budget, or fails validation.
+export async function runNotesTransformSelection(
+  deps: MeetingSummaryDeps,
+  orgId: string,
+  actor: UserActor,
+  input: NoteSelectionTransformInput,
+): Promise<NoteSelectionTransformResult> {
+  const timeoutMs = deps.timeoutMs ?? NOTE_AI_TIMEOUT_MS;
+  const as = { actor, orgId };
+  const language = input.language ?? 'vi';
+
+  const note = await deps.runtime.query<Note>('notes.note.get', { noteId: input.noteId }, as);
+  if (note.deletedAt !== null) {
+    throw new DomainError('NOTE_IN_TRASH', 409, 'Ghi chú đang ở thùng rác; hãy khôi phục trước');
+  }
+
+  const fallback = (ai: 'off' | 'budget' | 'unavailable'): NoteSelectionTransformResult => {
+    const det = deterministicNoteSelectionTransform(input.selection, input.mode, language);
+    return {
+      ai,
+      mode: input.mode,
+      outputText: det.outputText,
+      actionItems: det.actionItems,
+      tainted: false,
+    };
+  };
+
+  const status = await notesVyStatusOf(deps, orgId, actor);
+  if (status.reason === 'forbidden') {
+    throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+  }
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  if (!model || !meter || !status.available) {
+    if (status.reason === 'budget') return fallback('budget');
+    return fallback('off');
+  }
+
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) {
+    return fallback('budget');
+  }
+
+  try {
+    let runId: string;
+    try {
+      const started = await deps.runtime.execute<{ runId: string }>(
+        'kernel.member_vy.run.start',
+        { feature: 'notes.organize', subjectType: 'notes.note', subjectId: input.noteId },
+        as,
+      );
+      runId = started.runId;
+    } catch (error: unknown) {
+      if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
+        return fallback('budget');
+      }
+      throw error;
+    }
+
+    const ports = bindPorts(
+      { orgId, memberUserId: actor.userId },
+      { model, memory: nothingToRemember, knowledge: noKnowledge },
+    );
+    let result: Awaited<ReturnType<typeof runNoteSelectionTransform>>;
+    try {
+      result = await withDeadline(
+        withAiScope({ orgId, memberRunId: runId, meter }, () =>
+          runNoteSelectionTransform(
+            { selection: input.selection, mode: input.mode, language },
+            ports,
+          ),
+        ),
+        timeoutMs,
+      );
+    } catch (error: unknown) {
+      const errorCode = notesAiCodeOf(error);
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[notes-selection-vy] failed result not stored: ${notesAiCodeOf(storeError)}`);
+      }
+      console.error(`[notes-selection-vy] run failed: ${errorCode}`);
+      if (
+        error instanceof AiBudgetExhaustedError ||
+        errorCode === 'AI_BUDGET_EXHAUSTED' ||
+        errorCode === 'AI_BUDGET_EXCEEDED'
+      ) {
+        return fallback('budget');
+      }
+      return fallback('unavailable');
+    }
+
+    await verifyNoteReadableForRun(deps, as, 'notes-selection-vy', runId, input.noteId);
+
+    // Store counts only in member_vy_result (ADR-0049: zero private selection or output text persisted).
+    const countsJson = JSON.stringify(result.counts);
+    const stoppedCode = await storeNotesVyReady(deps, as, 'notes-selection-vy', runId, countsJson, note.revision);
+    if (stoppedCode !== null) {
+      return fallback('off');
+    }
+
+    return {
+      ai: 'used',
+      mode: input.mode,
+      outputText: result.parsed.outputText,
+      actionItems: result.parsed.actionItems,
+      tainted: true,
+    };
+  } finally {
+    ticket.release();
   }
 }
 

@@ -61,7 +61,8 @@ export type DefaultPlaybookRuleSlot =
   | 'termination_notice'
   | 'auto_renewal_notice'
   | 'dispute_venue'
-  | 'acceptance_criteria';
+  | 'acceptance_criteria'
+  | 'value_vat_clarity';
 
 export interface DefaultVietnamSmePlaybookRuleSpec {
   slot: DefaultPlaybookRuleSlot;
@@ -164,17 +165,38 @@ export const DEFAULT_VIETNAM_SME_PLAYBOOK_RULES: readonly DefaultVietnamSmePlayb
     slot: 'acceptance_criteria',
     title: 'Tiêu chí và thời hạn nghiệm thu bàn giao rõ ràng (Acceptance criteria)',
     guidance:
-      'Cần nêu rõ tiêu chí nghiệm thu, biên bản nghiệm thu và số ngày tối đa bên mua phản hồi nghiệm thu (ví dụ 5 đến 7 ngày làm việc) để tránh treo thanh toán vô thời hạn.',
+      'Cần nêu rõ tiêu chí nghiệm thu, biên bản nghiệm thu, ngày bàn giao/nghiệm thu và số ngày tối đa bên mua phản hồi nghiệm thu (ví dụ 5 đến 7 ngày làm việc) để tránh treo thanh toán vô thời hạn.',
     severity: 'info',
     matchKeywords: [
       'nghiệm thu',
       'bàn giao',
       'biên bản nghiệm thu',
+      'ngày nghiệm thu',
+      'ngày bàn giao',
       'chấp thuận',
       'acceptance',
       'deliverables',
       'handover',
       'deemed accepted',
+    ],
+  },
+  {
+    slot: 'value_vat_clarity',
+    title: 'Giá trị hợp đồng, thuế GTGT (VAT) và hóa đơn điện tử rõ ràng (Value, VAT & e-invoice clarity)',
+    guidance:
+      'Hợp đồng thương mại, dịch vụ hoặc mua bán hàng hóa cần ghi rõ tổng giá trị hợp đồng, mức thuế suất GTGT (VAT) hoặc tình trạng đã/chưa bao gồm VAT và nghĩa vụ xuất hóa đơn điện tử hợp lệ.',
+    severity: 'warn',
+    matchKeywords: [
+      'giá trị hợp đồng',
+      'tổng giá trị',
+      'thuế gtgt',
+      'vat',
+      'hóa đơn điện tử',
+      'hóa đơn gtgt',
+      'contract value',
+      'total price',
+      'value added tax',
+      'e-invoice',
     ],
   },
 ];
@@ -1455,10 +1477,17 @@ function evaluateSingleRuleDeterministically(
     );
     const redline = `Bên mua kiểm tra kết quả bàn giao và ký biên bản nghiệm thu hoặc phản hồi bằng văn bản nêu rõ nội dung cần hiệu chỉnh trong vòng ${Math.min(5, maxResponseDays)} ngày làm việc kể từ ngày nhận bàn giao.`;
     if (matches.length === 0) {
+      const joinedDoc = snippets.map((s) => s.raw).join('\n');
+      const isDeliveryContract =
+        /dịch\s+vụ|hàng\s+hóa|mua\s+bán|giao\s+nhận|công\s+việc|sản\s+phẩm|service|goods|delivery|work\s+scope/iu.test(
+          joinedDoc,
+        );
       return {
         ...base,
         verdict: 'warn',
-        rationale: 'Chưa tìm thấy điều khoản quy định tiêu chí và thời hạn nghiệm thu bàn giao.',
+        rationale: isDeliveryContract
+          ? 'Hợp đồng dịch vụ / mua bán hàng hóa chưa quy định tiêu chí, thời hạn phản hồi nghiệm thu hoặc ngày bàn giao/nghiệm thu cụ thể.'
+          : 'Chưa tìm thấy điều khoản quy định tiêu chí, thời hạn phản hồi nghiệm thu hoặc ngày bàn giao cụ thể.',
         pageNumber: null,
         quoteExcerpt: null,
         suggestedRedline: redline,
@@ -1467,23 +1496,34 @@ function evaluateSingleRuleDeterministically(
 
     let overHit: { snippet: PageClauseSnippet; days: number } | null = null;
     let passHit: PageClauseSnippet | null = null;
+    let missingDeadlineHit: PageClauseSnippet | null = null;
     let partialHit: PageClauseSnippet | null = null;
+
+    const ACCEPTANCE_DATE_RE =
+      /(?:ngày\s+(?:nghiệm\s+thu|bàn\s+giao|giao\s+nhận)|hạn\s+(?:nghiệm\s+thu|bàn\s+giao)|thời\s+hạn\s+(?:bàn\s+giao|nghiệm\s+thu)|acceptance\s+(?:date|deadline)|handover\s+(?:date|deadline)|delivery\s+date)[^.;\n]{0,40}(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{4})/iu;
 
     for (const match of matches) {
       const days = extractDayAnalysis(match.raw);
       const longest = days.values.length > 0 ? Math.max(...days.values) : null;
       const hasProtocolOrCriteria =
-        /biên\s+bản\s+nghiệm\s+thu|tiêu\s+chí\s+nghiệm\s+thu|điều\s+kiện\s+nghiệm\s+thu|acceptance\s+criteria|acceptance\s+certificate|written\s+acceptance|ký\s+nghiệm\s+thu|deemed\s+accepted/iu.test(
+        /biên\s+bản\s+nghiệm\s+thu|tiêu\s+chí\s+nghiệm\s+thu|điều\s+kiện\s+nghiệm\s+thu|xác\s+nhận\s+(?:hoàn\s+tất\s+)?bàn\s+giao\s+và\s+nghiệm\s+thu|acceptance\s+criteria|acceptance\s+certificate|written\s+acceptance|ký\s+nghiệm\s+thu|deemed\s+accepted/iu.test(
           match.raw,
         );
+      const hasExplicitAcceptanceDate = ACCEPTANCE_DATE_RE.test(match.raw);
       if (longest !== null && longest > maxResponseDays) {
         if (!overHit || longest > overHit.days) {
           overHit = { snippet: match, days: longest };
         }
         continue;
       }
-      if (hasProtocolOrCriteria && !days.hasUnsupported && longest !== null && longest >= 1 && longest <= maxResponseDays) {
+      if (
+        hasProtocolOrCriteria &&
+        ((!days.hasUnsupported && longest !== null && longest >= 1 && longest <= maxResponseDays) ||
+          (longest === null && hasExplicitAcceptanceDate))
+      ) {
         if (!passHit) passHit = match;
+      } else if (longest === null && !hasExplicitAcceptanceDate) {
+        if (!missingDeadlineHit) missingDeadlineHit = match;
       } else if (!partialHit) {
         partialHit = match;
       }
@@ -1503,10 +1543,20 @@ function evaluateSingleRuleDeterministically(
       return {
         ...base,
         verdict: 'pass',
-        rationale: `Hợp đồng có quy định thủ tục hoặc tiêu chí nghiệm thu kèm thời hạn phản hồi <= ${maxResponseDays} ngày.`,
+        rationale: `Hợp đồng có quy định thủ tục hoặc tiêu chí nghiệm thu kèm thời hạn phản hồi <= ${maxResponseDays} ngày hoặc ngày bàn giao/nghiệm thu cụ thể.`,
         pageNumber: passHit.page,
         quoteExcerpt: cleanMultiLine(passHit.raw, 600),
         suggestedRedline: null,
+      };
+    }
+    if (missingDeadlineHit) {
+      return {
+        ...base,
+        verdict: 'warn',
+        rationale: `Điều khoản nghiệm thu / bàn giao thiếu thời hạn phản hồi (<= ${maxResponseDays} ngày) hoặc ngày bàn giao/nghiệm thu cụ thể.`,
+        pageNumber: missingDeadlineHit.page,
+        quoteExcerpt: cleanMultiLine(missingDeadlineHit.raw, 600),
+        suggestedRedline: redline,
       };
     }
     return {
@@ -1515,6 +1565,93 @@ function evaluateSingleRuleDeterministically(
       rationale: `Điều khoản nghiệm thu chỉ đáp ứng một phần quy tắc (thiếu tiêu chí/biên bản hoặc thiếu thời hạn phản hồi <= ${maxResponseDays} ngày).`,
       pageNumber: (partialHit ?? matches[0]!).page,
       quoteExcerpt: cleanMultiLine((partialHit ?? matches[0]!).raw, 600),
+      suggestedRedline: redline,
+    };
+  }
+
+  if (slot === 'value_vat_clarity') {
+    const keywords = [
+      ...new Set([
+        ...rule.matchKeywords,
+        'giá trị hợp đồng',
+        'tổng giá trị',
+        'giá trị',
+        'thuế gtgt',
+        'vat',
+        'hóa đơn điện tử',
+        'hóa đơn',
+        'contract value',
+        'total price',
+        'e-invoice',
+      ]),
+    ];
+    const asksValueOrVat =
+      /giá\s+trị|thuế\s+gtgt|\bvat\b|hóa\s+đơn|contract\s+value|total\s+price|e-?invoice/iu.test(rule.guidance);
+    if (!asksValueOrVat) {
+      return evaluateCustomOrUnparseableRule(
+        rule,
+        snippets,
+        keywords,
+        `Hướng dẫn quy tắc "${cleanSingleLine(rule.title, 120)}" đã được tùy chỉnh ngoài chuẩn giá trị/VAT/hóa đơn; cần rà soát thủ công.`,
+      );
+    }
+
+    const redline =
+      'Tổng giá trị hợp đồng là [số tiền] VND (đã/chưa bao gồm thuế GTGT 8% hoặc 10% theo quy định pháp luật hiện hành). Bên bán có nghĩa vụ xuất hóa đơn điện tử GTGT hợp lệ cho Bên mua khi nghiệm thu và thanh toán.';
+    const joinedDoc = snippets.map((s) => s.raw).join('\n');
+    const isCommercialOrService =
+      /hợp\s+đồng\s+(?:dịch\s+vụ|mua\s+bán|kinh\s+tế|thương\s+mại|hợp\s+tác|đại\s+lý|thuê|cộng\s+tác|cung\s+cấp)|thanh\s+toán|giá\s+trị|đơn\s+giá|phí\s+dịch\s+vụ|tiền\s+thuê|thù\s+lao|hóa\s+đơn|hàng\s+hóa|dịch\s+vụ|nghiệm\s+thu|quyết\s+toán|service\s+agreement|purchase|goods|payment|invoice|fee|price|contract\s+value|commission/iu.test(
+        joinedDoc,
+      );
+    const isNdaOnly =
+      !isCommercialOrService &&
+      /bảo\s+mật|thông\s+tin\s+mật|non-?disclosure|\bnda\b|confidentiality/iu.test(joinedDoc);
+    if (isNdaOnly) {
+      return {
+        ...base,
+        verdict: 'unknown',
+        rationale: 'Văn bản là thỏa thuận bảo mật không phát sinh nghĩa vụ giá trị thanh toán hay thuế GTGT.',
+        pageNumber: null,
+        quoteExcerpt: null,
+        suggestedRedline: null,
+      };
+    }
+
+    const MONETARY_VALUE_RE =
+      /(?:(?:\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(?:vn[dđ]|đồng|usd|\$|triệu(?:\s+đồng)?|tỷ(?:\s+đồng)?)|(?:usd|\$)\s*\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?)/iu;
+    const VAT_CLARITY_RE =
+      /(?:thuế\s*(?:suất\s*)?(?:gtgt|giá\s+trị\s+gia\s+tăng)|\bvat\b|value\s+added\s+tax|(?:đã|chưa)\s+bao\s+gồm\s+(?:thuế\s+)?(?:gtgt|vat)|không\s+chịu\s+thuế\s+gtgt|(?:inclusive|exclusive)\s+of\s+vat|plus\s+vat|vat\s+(?:included|excluded|rate))/iu;
+    const EINVOICE_RE =
+      /(?:hóa\s+đơn\s+(?:điện\s+tử|gtgt|tài\s+chính|hợp\s+lệ)|xuất\s+hóa\s+đơn|e-?invoice|(?:vat|tax|valid)\s+invoice|issue\s+(?:an?\s+)?(?:electronic\s+|vat\s+|tax\s+)?invoice)/iu;
+
+    const valueSnippet = snippets.find((s) => MONETARY_VALUE_RE.test(s.raw)) ?? null;
+    const vatSnippet = snippets.find((s) => VAT_CLARITY_RE.test(s.raw)) ?? null;
+    const invoiceSnippet = snippets.find((s) => EINVOICE_RE.test(s.raw)) ?? null;
+
+    const missingParts: string[] = [];
+    if (!valueSnippet) missingParts.push('tổng giá trị hợp đồng');
+    if (!vatSnippet) missingParts.push('thuế suất GTGT (VAT) hoặc tình trạng đã/chưa bao gồm VAT');
+    if (!invoiceSnippet) missingParts.push('nghĩa vụ xuất hóa đơn điện tử hợp lệ');
+
+    if (missingParts.length === 0) {
+      const cited = valueSnippet ?? vatSnippet ?? invoiceSnippet!;
+      return {
+        ...base,
+        verdict: 'pass',
+        rationale: 'Hợp đồng nêu rõ tổng giá trị, tình trạng thuế GTGT (VAT) và nghĩa vụ xuất hóa đơn điện tử hợp lệ.',
+        pageNumber: cited.page,
+        quoteExcerpt: cleanMultiLine(cited.raw, 600),
+        suggestedRedline: null,
+      };
+    }
+
+    const bestMatch = findBestSnippet(snippets, keywords) ?? valueSnippet ?? vatSnippet ?? invoiceSnippet;
+    return {
+      ...base,
+      verdict: rule.severity === 'critical' ? 'fail' : 'warn',
+      rationale: `Hợp đồng còn thiếu thông tin tài chính/thuế quan trọng: ${missingParts.join(', ')}.`,
+      pageNumber: bestMatch ? bestMatch.page : null,
+      quoteExcerpt: bestMatch ? cleanMultiLine(bestMatch.raw, 600) : null,
       suggestedRedline: redline,
     };
   }

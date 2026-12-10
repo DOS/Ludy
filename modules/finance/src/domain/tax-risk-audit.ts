@@ -1,0 +1,1122 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Pure domain engine for Wave 64a (issue #7911):
+// 1. Deterministic 6-Pair Cross-Audit and Tax Risk Score (0-100) with mutually exclusive risk bands.
+// 2. Reconciled Managerial P&L by sales channel, top products/SKUs, and top customers (duplicate_of folded)
+//    with explicit unattributed reconciliation rows and Operating Contribution clearly labeled as before
+//    financial income (515) / financial expense (635).
+// All monetary math uses decimal.js via @ludy/l10n-vn (never JS floating-point numbers).
+import { Decimal, money, type DecimalValue, type Money } from '@ludy/l10n-vn';
+import { canonical } from './money.ts';
+import { nonCashThreshold, type NonCashThreshold } from './non-cash-payment.ts';
+import type { StatementsRegime } from './tt99-reports.ts';
+
+export const TAX_RISK_PAIR_KEYS = [
+  'invoices_vat',
+  'vat_ledger',
+  'bank_cash_arap',
+  'payroll_ledger',
+  'stock_ledger',
+  'cash_threshold_unusual',
+] as const;
+export type TaxRiskPairKey = (typeof TAX_RISK_PAIR_KEYS)[number];
+
+export const TAX_RISK_SEVERITIES = ['high', 'medium', 'low'] as const;
+export type TaxRiskSeverity = (typeof TAX_RISK_SEVERITIES)[number];
+
+export const TAX_RISK_BANDS = ['low_risk', 'needs_review', 'high_risk'] as const;
+export type TaxRiskBand = (typeof TAX_RISK_BANDS)[number];
+
+export const TAX_RISK_PAIR_STATUSES = ['clean', 'finding', 'not_applicable'] as const;
+export type TaxRiskPairStatus = (typeof TAX_RISK_PAIR_STATUSES)[number];
+
+export const TAX_RISK_SCORE_MAX = 100;
+export const TAX_RISK_HIGH_WEIGHT = 20;
+export const TAX_RISK_HIGH_CAP = 80;
+export const TAX_RISK_MEDIUM_WEIGHT = 5;
+export const TAX_RISK_MEDIUM_CAP = 25;
+export const TAX_RISK_LOW_WEIGHT = 1;
+export const TAX_RISK_LOW_CAP = 10;
+
+export interface TaxRiskFinding {
+  pair: TaxRiskPairKey;
+  code: string;
+  severity: TaxRiskSeverity;
+  hardBlocker: boolean;
+  count: number;
+  amount: Money | null;
+}
+
+export interface TaxRiskPairSummary {
+  key: TaxRiskPairKey;
+  status: TaxRiskPairStatus;
+  highestSeverity: TaxRiskSeverity | null;
+  findings: TaxRiskFinding[];
+}
+
+export interface TaxRiskSeverityCounts {
+  high: number;
+  medium: number;
+  low: number;
+  hardBlockers: number;
+}
+
+export interface TaxRiskScoreResult {
+  score: number;
+  riskBand: TaxRiskBand;
+  counts: TaxRiskSeverityCounts;
+}
+
+export interface TaxRiskAuditReport extends TaxRiskScoreResult {
+  month: string;
+  legalEntityId: string;
+  regime: StatementsRegime;
+  pairs: TaxRiskPairSummary[];
+  findings: TaxRiskFinding[];
+}
+
+export interface CashVoucherThresholdInput {
+  id: string;
+  voucherDate: string;
+  amount: Money;
+  partyId: string | null;
+}
+
+export type CashVoucherThresholdReason = 'single' | 'same_day_total';
+
+// Finds posted 111% cash payment vouchers at or above the dated statutory non-cash threshold
+// (5,000,000 VND from 2025-07-01 under Law 48/2024/QH15 Art. 14 & Decree 181/2025/ND-CP Art. 26;
+// 20,000,000 VND prior under Circular 219/2013/TT-BTC Art. 15), either singly or summed per
+// (partyId, voucherDate) on the same day.
+export function findCashVouchersAboveThreshold(
+  vouchers: readonly CashVoucherThresholdInput[],
+  rules?: readonly NonCashThreshold[],
+): Map<string, CashVoucherThresholdReason> {
+  const flagged = new Map<string, CashVoucherThresholdReason>();
+  const byPartyDay = new Map<string, CashVoucherThresholdInput[]>();
+
+  for (const v of vouchers) {
+    const threshold = nonCashThreshold(v.voucherDate, rules);
+    const amt = money(v.amount).abs();
+    if (amt.greaterThanOrEqualTo(money(threshold.amount))) {
+      flagged.set(v.id, 'single');
+    }
+    if (v.partyId === null || v.partyId.trim() === '') continue;
+    const key = `${v.partyId}\0${v.voucherDate}`;
+    const list = byPartyDay.get(key);
+    if (list) list.push(v);
+    else byPartyDay.set(key, [v]);
+  }
+
+  for (const group of byPartyDay.values()) {
+    if (group.length < 2) continue;
+    const first = group[0];
+    if (!first) continue;
+    const threshold = nonCashThreshold(first.voucherDate, rules);
+    let dayTotal = money(0);
+    for (const v of group) {
+      dayTotal = dayTotal.plus(money(v.amount).abs());
+    }
+    if (!dayTotal.greaterThanOrEqualTo(money(threshold.amount))) continue;
+    for (const v of group) {
+      if (!flagged.has(v.id)) flagged.set(v.id, 'same_day_total');
+    }
+  }
+
+  return flagged;
+}
+
+// Deterministic 0-100 score from distinct finding counts by severity.
+export function computeTaxRiskScore(counts: Pick<TaxRiskSeverityCounts, 'high' | 'medium' | 'low'>): number {
+  const highDeduction = Math.min(TAX_RISK_HIGH_CAP, Math.max(0, counts.high) * TAX_RISK_HIGH_WEIGHT);
+  const mediumDeduction = Math.min(TAX_RISK_MEDIUM_CAP, Math.max(0, counts.medium) * TAX_RISK_MEDIUM_WEIGHT);
+  const lowDeduction = Math.min(TAX_RISK_LOW_CAP, Math.max(0, counts.low) * TAX_RISK_LOW_WEIGHT);
+  return Math.max(0, TAX_RISK_SCORE_MAX - highDeduction - mediumDeduction - lowDeduction);
+}
+
+// Mutually exclusive risk band classification.
+// high_risk MUST be evaluated strictly BEFORE needs_review so high === 1 && score < 60 maps to high_risk.
+export function classifyTaxRiskBand(input: { high: number; score: number }): TaxRiskBand {
+  if (input.high >= 2 || input.score < 60) return 'high_risk';
+  if (input.high === 1 || (input.score >= 60 && input.score < 85)) return 'needs_review';
+  return 'low_risk';
+}
+
+export function scoreTaxRiskFindings(findings: readonly TaxRiskFinding[]): TaxRiskScoreResult {
+  let high = 0;
+  let medium = 0;
+  let low = 0;
+  let hardBlockers = 0;
+  for (const f of findings) {
+    if (f.severity === 'high') high += 1;
+    else if (f.severity === 'medium') medium += 1;
+    else low += 1;
+    if (f.hardBlocker) hardBlockers += 1;
+  }
+  const score = computeTaxRiskScore({ high, medium, low });
+  const riskBand = classifyTaxRiskBand({ high, score });
+  return { score, riskBand, counts: { high, medium, low, hardBlockers } };
+}
+
+export interface TaxRiskAuditFacts {
+  month: string;
+  legalEntityId: string;
+  regime: StatementsRegime;
+  pair1InvoicesVat: {
+    portalListUploaded: boolean;
+    missingPortalCount: number;
+    amountMismatchCount: number;
+    supplementarySalesCount: number;
+    salesNumberGapCount: number;
+    rateSplitWarningCount: number;
+  };
+  pair2VatLedger: {
+    inputDifference: Money;
+    outputDifference: Money;
+    explainedByMarketplaceOrOpening: boolean;
+  };
+  pair3BankCashArAp: {
+    bankMismatchCount: number;
+    bankMismatchTotal: Money;
+    negativeCashDays: number;
+    balanceBreakCount: number;
+    unbookedBankLines: number;
+    duplicateLineCount: number;
+    unallocatedArApLines: number;
+    openStaffAdvances: number;
+    manualBankVoucherCount: number;
+  };
+  pair4PayrollLedger: {
+    account334NetDebit: Money;
+    account338NetDebit: Money;
+    reversedUnreplacedPayrollRuns: number;
+    pendingPayrollProposals: number;
+  };
+  pair5StockLedger: {
+    hasStockActivity: boolean;
+    stockCloseOpen: boolean;
+    stockPeriodClosed: boolean;
+    negativeClosingItems: number;
+    inventory156Difference: Money;
+    waitingShortage1381Applies: boolean;
+    waitingShortage1381Balance: Money;
+    cogs632Difference: Money;
+  };
+  pair6CashThresholdUnusual: {
+    unresolvedNonCashInvoices: number;
+    unresolvedNonCashVatAtRisk: Money;
+    cashVouchersAboveThreshold: number;
+    cashVouchersAboveThresholdTotal: Money;
+    unreviewedDuplicateInvoices: number;
+    unreviewedControlManual: number;
+    unreviewedAmountOutliers: number;
+    unreviewedNewAccounts: number;
+    unreviewedOffDay: number;
+  };
+}
+
+function highestSeverityOf(findings: readonly TaxRiskFinding[]): TaxRiskSeverity | null {
+  if (findings.some((f) => f.severity === 'high')) return 'high';
+  if (findings.some((f) => f.severity === 'medium')) return 'medium';
+  if (findings.some((f) => f.severity === 'low')) return 'low';
+  return null;
+}
+
+function summarizePair(key: TaxRiskPairKey, findings: TaxRiskFinding[], notApplicable = false): TaxRiskPairSummary {
+  if (notApplicable && findings.length === 0) {
+    return { key, status: 'not_applicable', highestSeverity: null, findings: [] };
+  }
+  return {
+    key,
+    status: findings.length > 0 ? 'finding' : 'clean',
+    highestSeverity: highestSeverityOf(findings),
+    findings,
+  };
+}
+
+export function evaluateTaxRiskAudit(facts: TaxRiskAuditFacts): TaxRiskAuditReport {
+  // Pair 1: Invoices <-> VAT Return (01/GTGT)
+  const p1: TaxRiskFinding[] = [];
+  const portalMismatchTotal = facts.pair1InvoicesVat.missingPortalCount + facts.pair1InvoicesVat.amountMismatchCount;
+  if (portalMismatchTotal > 0) {
+    p1.push({
+      pair: 'invoices_vat',
+      code: 'portal_invoice_mismatch',
+      severity: 'high',
+      hardBlocker: true,
+      count: portalMismatchTotal,
+      amount: null,
+    });
+  }
+  if (facts.pair1InvoicesVat.supplementarySalesCount > 0) {
+    p1.push({
+      pair: 'invoices_vat',
+      code: 'unfiled_supplementary_sales',
+      severity: 'high',
+      hardBlocker: true,
+      count: facts.pair1InvoicesVat.supplementarySalesCount,
+      amount: null,
+    });
+  }
+  if (facts.pair1InvoicesVat.salesNumberGapCount > 0) {
+    p1.push({
+      pair: 'invoices_vat',
+      code: 'sales_number_gaps',
+      severity: 'medium',
+      hardBlocker: false,
+      count: facts.pair1InvoicesVat.salesNumberGapCount,
+      amount: null,
+    });
+  }
+  if (facts.pair1InvoicesVat.rateSplitWarningCount > 0) {
+    p1.push({
+      pair: 'invoices_vat',
+      code: 'vat_rate_split_estimate',
+      severity: 'medium',
+      hardBlocker: false,
+      count: facts.pair1InvoicesVat.rateSplitWarningCount,
+      amount: null,
+    });
+  }
+  if (!facts.pair1InvoicesVat.portalListUploaded) {
+    p1.push({
+      pair: 'invoices_vat',
+      code: 'portal_list_not_uploaded',
+      severity: 'low',
+      hardBlocker: false,
+      count: 1,
+      amount: null,
+    });
+  }
+
+  // Pair 2: VAT Return <-> 133 / 3331 Ledger
+  const p2: TaxRiskFinding[] = [];
+  const inputDiff = money(facts.pair2VatLedger.inputDifference);
+  const outputDiff = money(facts.pair2VatLedger.outputDifference);
+  if (!inputDiff.isZero()) {
+    const severity: TaxRiskSeverity = facts.pair2VatLedger.explainedByMarketplaceOrOpening ? 'medium' : 'high';
+    p2.push({
+      pair: 'vat_ledger',
+      code: 'input_vat_133_mismatch',
+      severity,
+      hardBlocker: severity === 'high',
+      count: 1,
+      amount: canonical(inputDiff.abs()),
+    });
+  }
+  if (!outputDiff.isZero()) {
+    const severity: TaxRiskSeverity = facts.pair2VatLedger.explainedByMarketplaceOrOpening ? 'medium' : 'high';
+    p2.push({
+      pair: 'vat_ledger',
+      code: 'output_vat_3331_mismatch',
+      severity,
+      hardBlocker: severity === 'high',
+      count: 1,
+      amount: canonical(outputDiff.abs()),
+    });
+  }
+
+  // Pair 3: Bank Statements <-> Cash / AR / AP (112 / 131 / 331)
+  const p3: TaxRiskFinding[] = [];
+  if (facts.pair3BankCashArAp.bankMismatchCount > 0) {
+    p3.push({
+      pair: 'bank_cash_arap',
+      code: 'bank_112_balance_mismatch',
+      severity: 'high',
+      hardBlocker: true,
+      count: facts.pair3BankCashArAp.bankMismatchCount,
+      amount: canonical(money(facts.pair3BankCashArAp.bankMismatchTotal).abs()),
+    });
+  }
+  if (facts.pair3BankCashArAp.negativeCashDays > 0) {
+    p3.push({
+      pair: 'bank_cash_arap',
+      code: 'negative_cash_111_days',
+      severity: 'high',
+      hardBlocker: true,
+      count: facts.pair3BankCashArAp.negativeCashDays,
+      amount: null,
+    });
+  }
+  if (facts.pair3BankCashArAp.balanceBreakCount > 0) {
+    p3.push({
+      pair: 'bank_cash_arap',
+      code: 'bank_statement_balance_break',
+      severity: 'high',
+      hardBlocker: true,
+      count: facts.pair3BankCashArAp.balanceBreakCount,
+      amount: null,
+    });
+  }
+  if (facts.pair3BankCashArAp.unbookedBankLines > 0) {
+    p3.push({
+      pair: 'bank_cash_arap',
+      code: 'unbooked_bank_lines',
+      severity: 'medium',
+      hardBlocker: false,
+      count: facts.pair3BankCashArAp.unbookedBankLines,
+      amount: null,
+    });
+  }
+  if (facts.pair3BankCashArAp.duplicateLineCount > 0) {
+    p3.push({
+      pair: 'bank_cash_arap',
+      code: 'duplicate_bank_lines',
+      severity: 'medium',
+      hardBlocker: false,
+      count: facts.pair3BankCashArAp.duplicateLineCount,
+      amount: null,
+    });
+  }
+  if (facts.pair3BankCashArAp.unallocatedArApLines > 0) {
+    p3.push({
+      pair: 'bank_cash_arap',
+      code: 'unallocated_ar_ap_lines',
+      severity: 'medium',
+      hardBlocker: false,
+      count: facts.pair3BankCashArAp.unallocatedArApLines,
+      amount: null,
+    });
+  }
+  if (facts.pair3BankCashArAp.openStaffAdvances > 0) {
+    p3.push({
+      pair: 'bank_cash_arap',
+      code: 'open_staff_advances_141',
+      severity: 'low',
+      hardBlocker: false,
+      count: facts.pair3BankCashArAp.openStaffAdvances,
+      amount: null,
+    });
+  }
+  if (facts.pair3BankCashArAp.manualBankVoucherCount > 0) {
+    p3.push({
+      pair: 'bank_cash_arap',
+      code: 'manual_bank_112_vouchers',
+      severity: 'low',
+      hardBlocker: false,
+      count: facts.pair3BankCashArAp.manualBankVoucherCount,
+      amount: null,
+    });
+  }
+
+  // Pair 4: Payroll Postings <-> 334 / 338 Ledger
+  const p4: TaxRiskFinding[] = [];
+  const net334 = money(facts.pair4PayrollLedger.account334NetDebit);
+  const net338 = money(facts.pair4PayrollLedger.account338NetDebit);
+  if (net334.greaterThan(0)) {
+    p4.push({
+      pair: 'payroll_ledger',
+      code: 'payroll_334_debit_overpayment',
+      severity: 'high',
+      hardBlocker: true,
+      count: 1,
+      amount: canonical(net334),
+    });
+  }
+  if (net338.greaterThan(0)) {
+    p4.push({
+      pair: 'payroll_ledger',
+      code: 'payroll_338_debit_overpayment',
+      severity: 'high',
+      hardBlocker: true,
+      count: 1,
+      amount: canonical(net338),
+    });
+  }
+  if (facts.pair4PayrollLedger.reversedUnreplacedPayrollRuns > 0) {
+    p4.push({
+      pair: 'payroll_ledger',
+      code: 'payroll_reversed_unreplaced',
+      severity: 'high',
+      hardBlocker: true,
+      count: facts.pair4PayrollLedger.reversedUnreplacedPayrollRuns,
+      amount: null,
+    });
+  }
+  if (facts.pair4PayrollLedger.pendingPayrollProposals > 0) {
+    p4.push({
+      pair: 'payroll_ledger',
+      code: 'payroll_pending_proposals',
+      severity: 'medium',
+      hardBlocker: false,
+      count: facts.pair4PayrollLedger.pendingPayrollProposals,
+      amount: null,
+    });
+  }
+  if (net334.lessThan(0)) {
+    p4.push({
+      pair: 'payroll_ledger',
+      code: 'payroll_334_unpaid_balance',
+      severity: 'medium',
+      hardBlocker: false,
+      count: 1,
+      amount: canonical(net334.abs()),
+    });
+  }
+  if (net338.lessThan(0)) {
+    p4.push({
+      pair: 'payroll_ledger',
+      code: 'payroll_338_outstanding_payable',
+      severity: 'low',
+      hardBlocker: false,
+      count: 1,
+      amount: canonical(net338.abs()),
+    });
+  }
+
+  // Pair 5: Stock Sub-Ledger <-> 156 / 632 Ledger
+  const p5: TaxRiskFinding[] = [];
+  if (facts.pair5StockLedger.stockCloseOpen) {
+    p5.push({
+      pair: 'stock_ledger',
+      code: 'stock_close_open',
+      severity: 'high',
+      hardBlocker: true,
+      count: 1,
+      amount: null,
+    });
+  }
+  if (facts.pair5StockLedger.negativeClosingItems > 0) {
+    p5.push({
+      pair: 'stock_ledger',
+      code: 'stock_negative_closing',
+      severity: 'high',
+      hardBlocker: true,
+      count: facts.pair5StockLedger.negativeClosingItems,
+      amount: null,
+    });
+  }
+  const inv156Diff = money(facts.pair5StockLedger.inventory156Difference);
+  if (facts.pair5StockLedger.stockPeriodClosed && !inv156Diff.isZero()) {
+    p5.push({
+      pair: 'stock_ledger',
+      code: 'stock_156_ledger_mismatch',
+      severity: 'high',
+      hardBlocker: true,
+      count: 1,
+      amount: canonical(inv156Diff.abs()),
+    });
+  }
+  if (facts.pair5StockLedger.waitingShortage1381Applies) {
+    p5.push({
+      pair: 'stock_ledger',
+      code: 'stock_1381_waiting_shortage',
+      severity: 'medium',
+      hardBlocker: false,
+      count: 1,
+      amount: canonical(money(facts.pair5StockLedger.waitingShortage1381Balance).abs()),
+    });
+  }
+  const cogs632Diff = money(facts.pair5StockLedger.cogs632Difference);
+  if (facts.pair5StockLedger.stockPeriodClosed && !cogs632Diff.isZero()) {
+    p5.push({
+      pair: 'stock_ledger',
+      code: 'stock_632_cogs_variance',
+      severity: 'medium',
+      hardBlocker: false,
+      count: 1,
+      amount: canonical(cogs632Diff.abs()),
+    });
+  }
+
+  // Pair 6: Cash Vouchers >= Statutory Threshold & Unusual Entries
+  const p6: TaxRiskFinding[] = [];
+  if (facts.pair6CashThresholdUnusual.unresolvedNonCashInvoices > 0) {
+    p6.push({
+      pair: 'cash_threshold_unusual',
+      code: 'non_cash_invoice_unchecked',
+      severity: 'high',
+      hardBlocker: true,
+      count: facts.pair6CashThresholdUnusual.unresolvedNonCashInvoices,
+      amount: canonical(money(facts.pair6CashThresholdUnusual.unresolvedNonCashVatAtRisk).abs()),
+    });
+  }
+  if (facts.pair6CashThresholdUnusual.cashVouchersAboveThreshold > 0) {
+    p6.push({
+      pair: 'cash_threshold_unusual',
+      code: 'cash_voucher_above_threshold',
+      severity: 'high',
+      hardBlocker: true,
+      count: facts.pair6CashThresholdUnusual.cashVouchersAboveThreshold,
+      amount: canonical(money(facts.pair6CashThresholdUnusual.cashVouchersAboveThresholdTotal).abs()),
+    });
+  }
+  if (facts.pair6CashThresholdUnusual.unreviewedDuplicateInvoices > 0) {
+    p6.push({
+      pair: 'cash_threshold_unusual',
+      code: 'unusual_duplicate_invoice',
+      severity: 'high',
+      hardBlocker: true,
+      count: facts.pair6CashThresholdUnusual.unreviewedDuplicateInvoices,
+      amount: null,
+    });
+  }
+  if (facts.pair6CashThresholdUnusual.unreviewedControlManual > 0) {
+    p6.push({
+      pair: 'cash_threshold_unusual',
+      code: 'unusual_control_manual',
+      severity: 'high',
+      hardBlocker: false,
+      count: facts.pair6CashThresholdUnusual.unreviewedControlManual,
+      amount: null,
+    });
+  }
+  if (facts.pair6CashThresholdUnusual.unreviewedAmountOutliers > 0) {
+    p6.push({
+      pair: 'cash_threshold_unusual',
+      code: 'unusual_amount_outlier',
+      severity: 'medium',
+      hardBlocker: false,
+      count: facts.pair6CashThresholdUnusual.unreviewedAmountOutliers,
+      amount: null,
+    });
+  }
+  if (facts.pair6CashThresholdUnusual.unreviewedNewAccounts > 0) {
+    p6.push({
+      pair: 'cash_threshold_unusual',
+      code: 'unusual_new_account',
+      severity: 'medium',
+      hardBlocker: false,
+      count: facts.pair6CashThresholdUnusual.unreviewedNewAccounts,
+      amount: null,
+    });
+  }
+  if (facts.pair6CashThresholdUnusual.unreviewedOffDay > 0) {
+    p6.push({
+      pair: 'cash_threshold_unusual',
+      code: 'unusual_off_day',
+      severity: 'low',
+      hardBlocker: false,
+      count: facts.pair6CashThresholdUnusual.unreviewedOffDay,
+      amount: null,
+    });
+  }
+
+  const pairs: TaxRiskPairSummary[] = [
+    summarizePair('invoices_vat', p1),
+    summarizePair('vat_ledger', p2),
+    summarizePair('bank_cash_arap', p3),
+    summarizePair('payroll_ledger', p4),
+    summarizePair('stock_ledger', p5, !facts.pair5StockLedger.hasStockActivity),
+    summarizePair('cash_threshold_unusual', p6),
+  ];
+
+  const findings = pairs.flatMap((pair) => pair.findings);
+  const scored = scoreTaxRiskFindings(findings);
+
+  return {
+    month: facts.month,
+    legalEntityId: facts.legalEntityId,
+    regime: facts.regime,
+    ...scored,
+    pairs,
+    findings,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Managerial P&L (Wave 64a, issue #7911)
+// ---------------------------------------------------------------------------
+
+export const MANAGERIAL_PNL_CHANNELS = ['shopee', 'tiktok', 'lazada', 'direct', 'unattributed'] as const;
+export type ManagerialPnlChannel = (typeof MANAGERIAL_PNL_CHANNELS)[number];
+
+export const MANAGERIAL_PNL_OPERATING_CONTRIBUTION_LABEL =
+  'Operating Contribution (before financial income 515 / expense 635)';
+
+export const MANAGERIAL_PNL_TOP_LIMIT_DEFAULT = 10;
+export const MANAGERIAL_PNL_TOP_LIMIT_MAX = 25;
+
+export interface ManagerialPnlLedgerLine {
+  accountCode: string;
+  debit: Money;
+  credit: Money;
+  // True when this line belongs to an entry that also touches account 521% (TT99 closing entry Dr 511 / Cr 521).
+  entryTouches521?: boolean;
+}
+
+export interface ManagerialPnlChannelInput {
+  channel: Exclude<ManagerialPnlChannel, 'unattributed'>;
+  netRevenue: Money;
+  cogs: Money;
+  platformFees?: Money;
+}
+
+export interface ManagerialPnlSkuInput {
+  itemId: string;
+  skuCode: string;
+  itemName: string;
+  netRevenue: Money;
+  cogs: Money;
+}
+
+export interface ManagerialPnlCustomerInput {
+  partyId: string;
+  duplicateOf?: string | null;
+  customerName: string;
+  netRevenue: Money;
+  cogs: Money;
+}
+
+export interface ManagerialPnlInput {
+  month: string;
+  legalEntityId: string;
+  regime: StatementsRegime;
+  stockClosePending?: boolean;
+  topLimit?: number;
+  lines: readonly ManagerialPnlLedgerLine[];
+  previousLines?: readonly ManagerialPnlLedgerLine[] | null;
+  channels?: readonly ManagerialPnlChannelInput[];
+  skus?: readonly ManagerialPnlSkuInput[];
+  customers?: readonly ManagerialPnlCustomerInput[];
+}
+
+export interface ManagerialPnlSummary {
+  grossRevenue: Money;
+  revenueDeductions: Money;
+  netRevenue: Money;
+  cogs: Money;
+  grossProfit: Money;
+  grossMarginPct: string | null;
+  sellingExpenses: Money;
+  adminExpenses: Money;
+  operatingExpenses: Money;
+  // Explicitly distinct from statutory B02 Line 30 (which includes 515 financial income and 635 financial expense).
+  operatingContribution: Money;
+  operatingContributionLabel: string;
+  operatingContributionMarginPct: string | null;
+}
+
+export interface ManagerialPnlComparison {
+  previousNetRevenue: Money;
+  netRevenueDelta: Money;
+  netRevenueChangePct: string | null;
+  previousGrossMarginPct: string | null;
+  grossMarginDeltaBps: string | null;
+  previousOperatingContribution: Money;
+  operatingContributionDelta: Money;
+}
+
+export interface ManagerialPnlChannelRow {
+  channel: ManagerialPnlChannel;
+  netRevenue: Money;
+  cogs: Money;
+  grossProfit: Money;
+  grossMarginPct: string | null;
+  platformFees: Money;
+  contributionAfterFees: Money;
+  revenueSharePct: string | null;
+}
+
+export interface ManagerialPnlSkuRow {
+  itemId: string | null;
+  skuCode: string | null;
+  itemName: string;
+  kind: 'item' | 'other_items' | 'unattributed';
+  netRevenue: Money;
+  cogs: Money;
+  grossProfit: Money;
+  grossMarginPct: string | null;
+  revenueSharePct: string | null;
+}
+
+export interface ManagerialPnlCustomerRow {
+  partyId: string | null;
+  customerName: string;
+  kind: 'customer' | 'other_customers' | 'unattributed';
+  netRevenue: Money;
+  cogs: Money;
+  grossProfit: Money;
+  grossMarginPct: string | null;
+  revenueSharePct: string | null;
+}
+
+export interface ManagerialPnlReport {
+  month: string;
+  legalEntityId: string;
+  regime: StatementsRegime;
+  stockClosePending: boolean;
+  summary: ManagerialPnlSummary;
+  comparison: ManagerialPnlComparison | null;
+  byChannel: ManagerialPnlChannelRow[];
+  bySku: ManagerialPnlSkuRow[];
+  byCustomer: ManagerialPnlCustomerRow[];
+}
+
+function pctString(numerator: DecimalValue, denominator: DecimalValue): string | null {
+  if (denominator.isZero()) return null;
+  const pct = numerator.dividedBy(denominator).times(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+  return pct.isZero() ? '0.00' : pct.toFixed(2);
+}
+
+export function summarizeManagerialPnlLines(
+  regime: StatementsRegime,
+  lines: readonly ManagerialPnlLedgerLine[],
+): ManagerialPnlSummary {
+  let grossRevenue = money(0);
+  let revenueDeductions = money(0);
+  let cogs = money(0);
+  let sellingExpenses = money(0);
+  let adminExpenses = money(0);
+
+  for (const line of lines) {
+    const code = line.accountCode;
+    const debit = money(line.debit);
+    const credit = money(line.credit);
+
+    if (code.startsWith('511')) {
+      grossRevenue = grossRevenue.plus(credit);
+      if (regime === 'tt99') {
+        if (!line.entryTouches521) {
+          revenueDeductions = revenueDeductions.plus(debit);
+        }
+      } else {
+        revenueDeductions = revenueDeductions.plus(debit);
+      }
+    } else if (regime === 'tt99' && code.startsWith('521')) {
+      revenueDeductions = revenueDeductions.plus(debit);
+    } else if (code.startsWith('632')) {
+      cogs = cogs.plus(debit).minus(credit);
+    } else if (regime === 'tt99') {
+      if (code.startsWith('641')) {
+        sellingExpenses = sellingExpenses.plus(debit).minus(credit);
+      } else if (code.startsWith('642')) {
+        adminExpenses = adminExpenses.plus(debit).minus(credit);
+      }
+    } else if (code.startsWith('6421')) {
+      sellingExpenses = sellingExpenses.plus(debit).minus(credit);
+    } else if (code.startsWith('642')) {
+      adminExpenses = adminExpenses.plus(debit).minus(credit);
+    }
+  }
+
+  const netRevenue = grossRevenue.minus(revenueDeductions);
+  const grossProfit = netRevenue.minus(cogs);
+  const operatingExpenses = sellingExpenses.plus(adminExpenses);
+  const operatingContribution = grossProfit.minus(operatingExpenses);
+
+  return {
+    grossRevenue: canonical(grossRevenue),
+    revenueDeductions: canonical(revenueDeductions),
+    netRevenue: canonical(netRevenue),
+    cogs: canonical(cogs),
+    grossProfit: canonical(grossProfit),
+    grossMarginPct: pctString(grossProfit, netRevenue),
+    sellingExpenses: canonical(sellingExpenses),
+    adminExpenses: canonical(adminExpenses),
+    operatingExpenses: canonical(operatingExpenses),
+    operatingContribution: canonical(operatingContribution),
+    operatingContributionLabel: MANAGERIAL_PNL_OPERATING_CONTRIBUTION_LABEL,
+    operatingContributionMarginPct: pctString(operatingContribution, netRevenue),
+  };
+}
+
+function buildChannelBreakdown(
+  totalNetRevenue: DecimalValue,
+  totalCogs: DecimalValue,
+  channels: readonly ManagerialPnlChannelInput[],
+): ManagerialPnlChannelRow[] {
+  const knownChannels: readonly Exclude<ManagerialPnlChannel, 'unattributed'>[] = [
+    'shopee',
+    'tiktok',
+    'lazada',
+    'direct',
+  ];
+  const acc = new Map<Exclude<ManagerialPnlChannel, 'unattributed'>, { rev: DecimalValue; cogs: DecimalValue; fees: DecimalValue }>();
+  for (const ch of knownChannels) {
+    acc.set(ch, { rev: money(0), cogs: money(0), fees: money(0) });
+  }
+  for (const row of channels) {
+    const slot = acc.get(row.channel);
+    if (!slot) continue;
+    slot.rev = slot.rev.plus(money(row.netRevenue));
+    slot.cogs = slot.cogs.plus(money(row.cogs));
+    slot.fees = slot.fees.plus(money(row.platformFees ?? '0'));
+  }
+
+  let attributedRev = money(0);
+  let attributedCogs = money(0);
+  const rows: ManagerialPnlChannelRow[] = [];
+
+  for (const ch of knownChannels) {
+    const slot = acc.get(ch);
+    if (!slot) continue;
+    if (slot.rev.isZero() && slot.cogs.isZero() && slot.fees.isZero()) continue;
+    attributedRev = attributedRev.plus(slot.rev);
+    attributedCogs = attributedCogs.plus(slot.cogs);
+    const grossProfit = slot.rev.minus(slot.cogs);
+    const contributionAfterFees = grossProfit.minus(slot.fees);
+    rows.push({
+      channel: ch,
+      netRevenue: canonical(slot.rev),
+      cogs: canonical(slot.cogs),
+      grossProfit: canonical(grossProfit),
+      grossMarginPct: pctString(grossProfit, slot.rev),
+      platformFees: canonical(slot.fees),
+      contributionAfterFees: canonical(contributionAfterFees),
+      revenueSharePct: pctString(slot.rev, totalNetRevenue),
+    });
+  }
+
+  rows.sort((a, b) => {
+    const cmp = money(b.netRevenue).comparedTo(money(a.netRevenue));
+    return cmp !== 0 ? cmp : a.channel.localeCompare(b.channel);
+  });
+
+  const unattributedRev = totalNetRevenue.minus(attributedRev);
+  const unattributedCogs = totalCogs.minus(attributedCogs);
+  if (!unattributedRev.isZero() || !unattributedCogs.isZero() || rows.length === 0) {
+    const unattributedGp = unattributedRev.minus(unattributedCogs);
+    rows.push({
+      channel: 'unattributed',
+      netRevenue: canonical(unattributedRev),
+      cogs: canonical(unattributedCogs),
+      grossProfit: canonical(unattributedGp),
+      grossMarginPct: pctString(unattributedGp, unattributedRev),
+      platformFees: '0',
+      contributionAfterFees: canonical(unattributedGp),
+      revenueSharePct: pctString(unattributedRev, totalNetRevenue),
+    });
+  }
+
+  return rows;
+}
+
+function buildSkuBreakdown(
+  totalNetRevenue: DecimalValue,
+  totalCogs: DecimalValue,
+  skus: readonly ManagerialPnlSkuInput[],
+  topLimit: number,
+): ManagerialPnlSkuRow[] {
+  const merged = new Map<string, { itemId: string; skuCode: string; itemName: string; rev: DecimalValue; cogs: DecimalValue }>();
+  for (const s of skus) {
+    const existing = merged.get(s.itemId);
+    if (existing) {
+      existing.rev = existing.rev.plus(money(s.netRevenue));
+      existing.cogs = existing.cogs.plus(money(s.cogs));
+    } else {
+      merged.set(s.itemId, {
+        itemId: s.itemId,
+        skuCode: s.skuCode,
+        itemName: s.itemName,
+        rev: money(s.netRevenue),
+        cogs: money(s.cogs),
+      });
+    }
+  }
+
+  const sorted = [...merged.values()]
+    .filter((r) => !r.rev.isZero() || !r.cogs.isZero())
+    .sort((a, b) => {
+      const cmp = b.rev.comparedTo(a.rev);
+      if (cmp !== 0) return cmp;
+      const skuCmp = a.skuCode.localeCompare(b.skuCode);
+      return skuCmp !== 0 ? skuCmp : a.itemId.localeCompare(b.itemId);
+    });
+
+  const top = sorted.slice(0, topLimit);
+  const rest = sorted.slice(topLimit);
+
+  let accountedRev = money(0);
+  let accountedCogs = money(0);
+  const rows: ManagerialPnlSkuRow[] = [];
+
+  for (const item of top) {
+    accountedRev = accountedRev.plus(item.rev);
+    accountedCogs = accountedCogs.plus(item.cogs);
+    const gp = item.rev.minus(item.cogs);
+    rows.push({
+      itemId: item.itemId,
+      skuCode: item.skuCode,
+      itemName: item.itemName,
+      kind: 'item',
+      netRevenue: canonical(item.rev),
+      cogs: canonical(item.cogs),
+      grossProfit: canonical(gp),
+      grossMarginPct: pctString(gp, item.rev),
+      revenueSharePct: pctString(item.rev, totalNetRevenue),
+    });
+  }
+
+  if (rest.length > 0) {
+    let otherRev = money(0);
+    let otherCogs = money(0);
+    for (const item of rest) {
+      otherRev = otherRev.plus(item.rev);
+      otherCogs = otherCogs.plus(item.cogs);
+    }
+    accountedRev = accountedRev.plus(otherRev);
+    accountedCogs = accountedCogs.plus(otherCogs);
+    const otherGp = otherRev.minus(otherCogs);
+    rows.push({
+      itemId: null,
+      skuCode: null,
+      itemName: 'other_items',
+      kind: 'other_items',
+      netRevenue: canonical(otherRev),
+      cogs: canonical(otherCogs),
+      grossProfit: canonical(otherGp),
+      grossMarginPct: pctString(otherGp, otherRev),
+      revenueSharePct: pctString(otherRev, totalNetRevenue),
+    });
+  }
+
+  const unattributedRev = totalNetRevenue.minus(accountedRev);
+  const unattributedCogs = totalCogs.minus(accountedCogs);
+  if (!unattributedRev.isZero() || !unattributedCogs.isZero() || rows.length === 0) {
+    const unattributedGp = unattributedRev.minus(unattributedCogs);
+    rows.push({
+      itemId: null,
+      skuCode: null,
+      itemName: 'unattributed',
+      kind: 'unattributed',
+      netRevenue: canonical(unattributedRev),
+      cogs: canonical(unattributedCogs),
+      grossProfit: canonical(unattributedGp),
+      grossMarginPct: pctString(unattributedGp, unattributedRev),
+      revenueSharePct: pctString(unattributedRev, totalNetRevenue),
+    });
+  }
+
+  return rows;
+}
+
+function buildCustomerBreakdown(
+  totalNetRevenue: DecimalValue,
+  totalCogs: DecimalValue,
+  customers: readonly ManagerialPnlCustomerInput[],
+  topLimit: number,
+): ManagerialPnlCustomerRow[] {
+  // Fold duplicate_of into the canonical partyId when present.
+  const merged = new Map<string, { partyId: string; customerName: string; rev: DecimalValue; cogs: DecimalValue }>();
+  for (const c of customers) {
+    const canonicalId = c.duplicateOf ?? c.partyId;
+    const isCanonical = c.duplicateOf === undefined || c.duplicateOf === null;
+    const existing = merged.get(canonicalId);
+    if (existing) {
+      existing.rev = existing.rev.plus(money(c.netRevenue));
+      existing.cogs = existing.cogs.plus(money(c.cogs));
+      if (isCanonical) existing.customerName = c.customerName;
+    } else {
+      merged.set(canonicalId, {
+        partyId: canonicalId,
+        customerName: c.customerName,
+        rev: money(c.netRevenue),
+        cogs: money(c.cogs),
+      });
+    }
+  }
+
+  const sorted = [...merged.values()]
+    .filter((r) => !r.rev.isZero() || !r.cogs.isZero())
+    .sort((a, b) => {
+      const cmp = b.rev.comparedTo(a.rev);
+      return cmp !== 0 ? cmp : a.partyId.localeCompare(b.partyId);
+    });
+
+  const top = sorted.slice(0, topLimit);
+  const rest = sorted.slice(topLimit);
+
+  let accountedRev = money(0);
+  let accountedCogs = money(0);
+  const rows: ManagerialPnlCustomerRow[] = [];
+
+  for (const cust of top) {
+    accountedRev = accountedRev.plus(cust.rev);
+    accountedCogs = accountedCogs.plus(cust.cogs);
+    const gp = cust.rev.minus(cust.cogs);
+    rows.push({
+      partyId: cust.partyId,
+      customerName: cust.customerName,
+      kind: 'customer',
+      netRevenue: canonical(cust.rev),
+      cogs: canonical(cust.cogs),
+      grossProfit: canonical(gp),
+      grossMarginPct: pctString(gp, cust.rev),
+      revenueSharePct: pctString(cust.rev, totalNetRevenue),
+    });
+  }
+
+  if (rest.length > 0) {
+    let otherRev = money(0);
+    let otherCogs = money(0);
+    for (const cust of rest) {
+      otherRev = otherRev.plus(cust.rev);
+      otherCogs = otherCogs.plus(cust.cogs);
+    }
+    accountedRev = accountedRev.plus(otherRev);
+    accountedCogs = accountedCogs.plus(otherCogs);
+    const otherGp = otherRev.minus(otherCogs);
+    rows.push({
+      partyId: null,
+      customerName: 'other_customers',
+      kind: 'other_customers',
+      netRevenue: canonical(otherRev),
+      cogs: canonical(otherCogs),
+      grossProfit: canonical(otherGp),
+      grossMarginPct: pctString(otherGp, otherRev),
+      revenueSharePct: pctString(otherRev, totalNetRevenue),
+    });
+  }
+
+  const unattributedRev = totalNetRevenue.minus(accountedRev);
+  const unattributedCogs = totalCogs.minus(accountedCogs);
+  if (!unattributedRev.isZero() || !unattributedCogs.isZero() || rows.length === 0) {
+    const unattributedGp = unattributedRev.minus(unattributedCogs);
+    rows.push({
+      partyId: null,
+      customerName: 'unattributed',
+      kind: 'unattributed',
+      netRevenue: canonical(unattributedRev),
+      cogs: canonical(unattributedCogs),
+      grossProfit: canonical(unattributedGp),
+      grossMarginPct: pctString(unattributedGp, unattributedRev),
+      revenueSharePct: pctString(unattributedRev, totalNetRevenue),
+    });
+  }
+
+  return rows;
+}
+
+export function buildManagerialPnl(input: ManagerialPnlInput): ManagerialPnlReport {
+  const topLimit = Math.max(
+    1,
+    Math.min(MANAGERIAL_PNL_TOP_LIMIT_MAX, input.topLimit ?? MANAGERIAL_PNL_TOP_LIMIT_DEFAULT),
+  );
+  const summary = summarizeManagerialPnlLines(input.regime, input.lines);
+  const totalNetRevenue = money(summary.netRevenue);
+  const totalCogs = money(summary.cogs);
+
+  let comparison: ManagerialPnlComparison | null = null;
+  if (input.previousLines !== undefined && input.previousLines !== null) {
+    const prev = summarizeManagerialPnlLines(input.regime, input.previousLines);
+    const prevNetRev = money(prev.netRevenue);
+    const netRevenueDelta = totalNetRevenue.minus(prevNetRev);
+    const prevOpContrib = money(prev.operatingContribution);
+    const operatingContributionDelta = money(summary.operatingContribution).minus(prevOpContrib);
+    const grossMarginDeltaBps =
+      summary.grossMarginPct !== null && prev.grossMarginPct !== null
+        ? canonical(money(summary.grossMarginPct).minus(money(prev.grossMarginPct)).times(100).toDecimalPlaces(0, Decimal.ROUND_HALF_UP))
+        : null;
+    comparison = {
+      previousNetRevenue: prev.netRevenue,
+      netRevenueDelta: canonical(netRevenueDelta),
+      netRevenueChangePct: pctString(netRevenueDelta, prevNetRev),
+      previousGrossMarginPct: prev.grossMarginPct,
+      grossMarginDeltaBps,
+      previousOperatingContribution: prev.operatingContribution,
+      operatingContributionDelta: canonical(operatingContributionDelta),
+    };
+  }
+
+  return {
+    month: input.month,
+    legalEntityId: input.legalEntityId,
+    regime: input.regime,
+    stockClosePending: input.stockClosePending ?? false,
+    summary,
+    comparison,
+    byChannel: buildChannelBreakdown(totalNetRevenue, totalCogs, input.channels ?? []),
+    bySku: buildSkuBreakdown(totalNetRevenue, totalCogs, input.skus ?? [], topLimit),
+    byCustomer: buildCustomerBreakdown(totalNetRevenue, totalCogs, input.customers ?? [], topLimit),
+  };
+}
