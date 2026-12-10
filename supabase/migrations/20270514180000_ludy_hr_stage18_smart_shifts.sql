@@ -122,7 +122,7 @@ BEGIN
     'CREATE POLICY shift_assignment_select ON ludy_hr.shift_assignment AS RESTRICTIVE FOR SELECT TO ludy_tenant '
     'USING ((SELECT ludy_kernel.ctx_actor_type()) = ''user'' AND ('
     '  EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = shift_assignment.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role IN (''owner'', ''admin''))'
-    '  OR (department_id IS NOT NULL AND ludy_hr.is_active_dept_manager(shift_assignment.org_id, shift_assignment.department_id))'
+    '  OR (department_id IS NOT NULL AND (ludy_hr.is_active_dept_manager(shift_assignment.org_id, shift_assignment.department_id) OR ludy_hr.is_active_operational_l1_delegate(shift_assignment.org_id, shift_assignment.department_id)))'
     '  OR (publish_status = ''published'' AND ludy_hr.is_self_employee(shift_assignment.org_id, shift_assignment.employee_id))'
     '))';
 END $$;

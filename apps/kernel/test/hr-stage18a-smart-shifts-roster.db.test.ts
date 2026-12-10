@@ -273,15 +273,15 @@ suite('HR Stage 18 S18-1 Smart Shifts weekly copy & publish roster (#7864)', () 
     await o.exec(o.admin, 'hr.shift.template.archive', { templateId: tplToArchive.id });
     await o.exec(o.owner, 'hr.payroll.employee.end', { employeeId: empEnded!, endedOn: '2027-04-10' }, asMfa(o.owner));
 
-    const leaveReq = await o.exec<{ requestId: string }>(o.staffB, 'hr.self.leave.submit', {
+    const leaveReq = await o.exec<{ requestId: string }>(o.staffB, 'hr.self.leave.request_submit', {
       kind: 'annual_leave',
       startOn: '2027-04-14',
       endOn: '2027-04-14',
       days: '1',
       reason: 'Nghỉ phép gia đình',
     });
-    await o.exec(o.manager, 'hr.leave.approve_l1', { requestId: leaveReq.requestId });
-    await o.exec(o.owner, 'hr.leave.approve_final', { requestId: leaveReq.requestId }, asMfa(o.owner));
+    await o.exec(o.manager, 'hr.leave_request.approve_l1', { requestId: leaveReq.requestId });
+    await o.exec(o.owner, 'hr.leave_request.approve_final', { requestId: leaveReq.requestId }, asMfa(o.owner));
 
     const tripReq = await o.exec<{ requestId: string }>(o.staffB, 'hr.self.business_trip.submit', {
       startOn: '2027-04-15',

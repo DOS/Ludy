@@ -314,6 +314,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_hr_stage17b_preboarding.sql',
       // #7840 (eSign Wave 4B Slice 30 Multi-installment payment schedule): org_purge restates the full table list adding ludy_sign.envelope_installment ahead of ludy_sign.envelope.
       'ludy_kernel_org_purge_sign_installment.sql',
+      // #7864 (HR Stage 18 S18-1): org_purge restates the full table list adding ludy_hr.shift_open_claim and ludy_hr.shift_open_slot before ludy_hr.shift_swap_request.
+      'ludy_hr_stage18_smart_shifts.sql',
     ]);
   });
 });
