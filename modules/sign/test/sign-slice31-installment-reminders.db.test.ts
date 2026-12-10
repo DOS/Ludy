@@ -97,6 +97,7 @@ suite('eSign Slice 31 installment payment reminders on PostgreSQL 17 (#7852)', (
   let appPool: Pool | undefined;
   let workerPool: Pool | undefined;
   let runtime: Runtime;
+  let workerRuntime: Runtime;
 
   let orgA = '';
   let orgB = '';
@@ -152,6 +153,11 @@ suite('eSign Slice 31 installment payment reminders on PostgreSQL 17 (#7852)', (
     const manifests = [kernelManifest.tables, signManifest.tables];
     const db = createDb(appPool);
     runtime = new Runtime(db, { manifests })
+      .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
+      .register({ commands: signCommands, queries: signQueries });
+
+    const workerDbForRuntime = createDb(workerPool);
+    workerRuntime = new Runtime(workerDbForRuntime, { manifests })
       .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
       .register({ commands: signCommands, queries: signQueries });
 
@@ -318,7 +324,7 @@ suite('eSign Slice 31 installment payment reminders on PostgreSQL 17 (#7852)', (
     expect(dueOrgs.rows.map((r) => r.org_id)).toEqual([orgA]);
 
     // 3. First sweep sends 1 pre-due (#1) and 1 overdue (#2), skips #3 (opted out) and #4 (paid).
-    const pass1 = await runtime.execute<SignInstallmentRemindSweepResult>(
+    const pass1 = await workerRuntime.execute<SignInstallmentRemindSweepResult>(
       'sign.installment.remind_sweep',
       { now: sweepTime },
       { actor: asSystem, orgId: orgA },
@@ -329,7 +335,7 @@ suite('eSign Slice 31 installment payment reminders on PostgreSQL 17 (#7852)', (
     expect(pass1.queuedEmails).toBe(2);
 
     // Second sweep at same time is completely idempotent (0 new emails).
-    const pass2 = await runtime.execute<SignInstallmentRemindSweepResult>(
+    const pass2 = await workerRuntime.execute<SignInstallmentRemindSweepResult>(
       'sign.installment.remind_sweep',
       { now: sweepTime },
       { actor: asSystem, orgId: orgA },
