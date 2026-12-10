@@ -601,7 +601,7 @@ async function enterOrg(slug: string) {
   await requireAuth();
   if (getCurrentOrg() !== slug) {
     // Cached data belongs to one org; cancel in-flight prefetches and clear before switching orgs.
-    void queryClient.cancelQueries();
+    await queryClient.cancelQueries();
     queryClient.clear();
     setCurrentOrg(slug);
     appsLoadedFor = null;

@@ -269,7 +269,7 @@ export function ShellNav({
     }
   };
   const encodedSlug = encodeURIComponent(slug);
-  const resolveRoutePath = (to: string) => to.replace('$slug', encodedSlug);
+  const resolveRoutePath = (to: string) => to.replaceAll('$slug', encodedSlug);
   const [projectNavMode] = useProjectNavMode();
   const [automationsTabEnabled] = useProjectAutomationsTabEnabled();
   const [projectsExpanded, setProjectsExpanded] = useProjectsSidebarExpanded();
