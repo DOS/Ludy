@@ -338,7 +338,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, type EInvoiceSuggestSource, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, lookupFxRates, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, type EInvoiceSuggestSource, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource } from '@ludy/mod-finance';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { askBooks, askBooksAi, askBooksFiscalYearEndMonth, type AskBooksQuery } from './finance-ask-books.ts';
 import { explainOverview, overviewAi } from './finance-overview-ai.ts';
@@ -6025,6 +6025,21 @@ export function createRpcHandler(
     },
     financeFxRevaluation: {
       get: os.financeFxRevaluation.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FxRevaluation>('finance.fx.revaluation', input, { actor, orgId }))),
+    },
+    financeFxRates: {
+      reference: os.financeFxRates.reference.handler(({ context, input }) =>
+        guard(async () => {
+          if (!finance) throw new ORPCError('NOT_FOUND', { status: 404, message: 'Mô-đun tài chính chưa được bật' });
+          // Resolve membership and role in a short DB read; outbound HTTP fetch runs strictly outside any DB transaction.
+          const membership = await resolveMembership(runtime, context.user, context.orgSlug);
+          return lookupFxRates({
+            source: input.source,
+            ...(input.currencies ? { currencies: input.currencies } : {}),
+            ...(input.forceRefresh !== undefined ? { forceRefresh: input.forceRefresh } : {}),
+            actorRole: membership.role,
+          });
+        }),
+      ),
     },
     financeYearEnd: {
       get: os.financeYearEnd.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<YearEnd>('finance.year_end', input, { actor, orgId }))),

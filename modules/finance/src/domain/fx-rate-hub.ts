@@ -121,7 +121,7 @@ export function parseEffectiveDate(raw: unknown, order: 'mdy' | 'dmy'): string |
 }
 
 function parseXmlAttributes(rawAttrs: string): Record<string, string> {
-  const attrs: Record<string, string> = {};
+  const attrs = Object.create(null) as Record<string, string>;
   const attrPattern = /\b([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
   let match: RegExpExecArray | null = attrPattern.exec(rawAttrs);
   while (match !== null) {

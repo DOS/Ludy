@@ -18,10 +18,10 @@ import {
 import {
   FX_RATE_ENDPOINTS,
   FX_RATE_FETCH_TIMEOUT_MS,
+  FX_RATE_FORCE_REFRESH_COOLDOWN_MS,
+  FX_RATE_FORCE_REFRESH_ROLES,
   FX_RATE_MAX_RESPONSE_BYTES,
   buildFxRateEgressOptions,
-  createFxRatesReferenceQuery,
-  financeFxRatesReferenceQuery,
   lookupFxRates,
   type FxRateFetcher,
 } from '../src/fx-rate-hub.ts';
@@ -95,6 +95,14 @@ describe('FX Rate Hub domain parsers', () => {
     });
 
     expect(result.rates.find((r) => r.currency === 'VND')).toBeUndefined();
+  });
+
+  it('safely ignores prototype-key XML attributes via null-prototype attribute map', () => {
+    const xml = '<ExrateList><Exrate __proto__="polluted" CurrencyCode="USD" Buy="25,100" Transfer="25,200" Sell="25,500" /></ExrateList>';
+    const result = parseVietcombankXml(xml);
+    expect(result.rates).toHaveLength(1);
+    expect(result.rates[0]?.currency).toBe('USD');
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
 
   it('parses BIDV JSON payload and skips non-ISO sub-denominations', () => {
@@ -214,7 +222,7 @@ describe('FxRateMemoryCache', () => {
   });
 });
 
-describe('lookupFxRates and finance.fx_rates.reference query', () => {
+describe('lookupFxRates', () => {
   it('enforces hardcoded HTTPS allowlist, timeout, and 512 KB cap on EgressOptions', () => {
     for (const source of ['vietcombank', 'bidv', 'sbv'] as const) {
       const opts = buildFxRateEgressOptions(source);
@@ -230,7 +238,7 @@ describe('lookupFxRates and finance.fx_rates.reference query', () => {
     }
   });
 
-  it('caches fresh responses and falls back to stale cache on upstream 500 or timeout', async () => {
+  it('caches fresh responses, returns defensive copies, and falls back to stale cache on upstream 500 or timeout', async () => {
     const cache = new FxRateMemoryCache();
     let nowMs = Date.UTC(2026, 11, 10, 9, 0, 0);
     const mockFetch = vi.fn<FxRateFetcher>(async (url: string, _req: GuardedRequest, _opts: EgressOptions) =>
@@ -238,12 +246,21 @@ describe('lookupFxRates and finance.fx_rates.reference query', () => {
     );
 
     const first = await lookupFxRates(
-      { source: 'vietcombank', currencies: ['usd', 'jpy'] },
+      { source: 'vietcombank' },
       { cache, fetcher: mockFetch, now: () => nowMs, enabled: true },
     );
     expect(first.stale).toBe(false);
     expect(first.unavailableReason).toBeNull();
-    expect(first.rates.map((r) => r.currency)).toEqual(['USD', 'JPY']);
+    expect(first.rates).toHaveLength(4);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    // Mutating returned array must not corrupt cached entries.
+    first.rates.pop();
+    const second = await lookupFxRates(
+      { source: 'vietcombank' },
+      { cache, fetcher: mockFetch, now: () => nowMs, enabled: true },
+    );
+    expect(second.rates).toHaveLength(4);
     expect(mockFetch).toHaveBeenCalledTimes(1);
 
     // Within 30-min fresh TTL: served from cache without calling upstream.
@@ -282,6 +299,66 @@ describe('lookupFxRates and finance.fx_rates.reference query', () => {
     expect(staleOnTimeout.stale).toBe(true);
     expect(staleOnTimeout.unavailableReason).toBe('upstream_unavailable');
     expect(staleOnTimeout.rates[0]?.currency).toBe('JPY');
+  });
+
+  it('coalesces concurrent cold-cache requests into a single upstream fetch (single-flight)', async () => {
+    const cache = new FxRateMemoryCache();
+    let release!: (res: EgressResponse) => void;
+    const deferred = new Promise<EgressResponse>((resolve) => {
+      release = resolve;
+    });
+    const mockFetch = vi.fn<FxRateFetcher>(() => deferred);
+
+    const p1 = lookupFxRates({ source: 'vietcombank', currencies: ['USD'] }, { cache, fetcher: mockFetch, enabled: true });
+    const p2 = lookupFxRates({ source: 'vietcombank', currencies: ['JPY'] }, { cache, fetcher: mockFetch, enabled: true });
+    const p3 = lookupFxRates({ source: 'vietcombank' }, { cache, fetcher: mockFetch, enabled: true });
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    release(okResponse(FX_RATE_ENDPOINTS.vietcombank.url, SAMPLE_VCB_XML, 'application/xml'));
+
+    const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+    expect(r1.rates.map((r) => r.currency)).toEqual(['USD']);
+    expect(r2.rates.map((r) => r.currency)).toEqual(['JPY']);
+    expect(r3.rates).toHaveLength(4);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('enforces 60s forceRefresh cooldown and owner/admin role guard', async () => {
+    expect(FX_RATE_FORCE_REFRESH_ROLES).toEqual(['owner', 'admin']);
+    const cache = new FxRateMemoryCache();
+    let nowMs = Date.UTC(2026, 11, 10, 9, 0, 0);
+    const mockFetch = vi.fn<FxRateFetcher>(async (url) => okResponse(url, SAMPLE_BIDV_JSON, 'application/json'));
+
+    await lookupFxRates({ source: 'bidv' }, { cache, fetcher: mockFetch, now: () => nowMs, enabled: true });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    // Within 60s cooldown: even owner forceRefresh is ignored and served from cache.
+    nowMs += FX_RATE_FORCE_REFRESH_COOLDOWN_MS - 1_000;
+    const withinCooldown = await lookupFxRates(
+      { source: 'bidv', forceRefresh: true, actorRole: 'owner' },
+      { cache, fetcher: mockFetch, now: () => nowMs, enabled: true },
+    );
+    expect(withinCooldown.stale).toBe(false);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    // Past 60s cooldown: viewer and member forceRefresh are still ignored.
+    nowMs += 2_000;
+    await lookupFxRates(
+      { source: 'bidv', forceRefresh: true, actorRole: 'viewer' },
+      { cache, fetcher: mockFetch, now: () => nowMs, enabled: true },
+    );
+    await lookupFxRates(
+      { source: 'bidv', forceRefresh: true, actorRole: 'member' },
+      { cache, fetcher: mockFetch, now: () => nowMs, enabled: true },
+    );
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    // Past 60s cooldown: admin forceRefresh hits upstream.
+    await lookupFxRates(
+      { source: 'bidv', forceRefresh: true, actorRole: 'admin' },
+      { cache, fetcher: mockFetch, now: () => nowMs, enabled: true },
+    );
+    expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
   it('returns empty unavailable response on cold-start failure or oversized body without throwing', async () => {
@@ -324,28 +401,26 @@ describe('lookupFxRates and finance.fx_rates.reference query', () => {
     });
   });
 
-  it('skips network calls completely when disabled', async () => {
+  it('checks disabled kill switch before returning fresh cache hit and skips network calls', async () => {
     const cache = new FxRateMemoryCache();
-    const fetcher = vi.fn<FxRateFetcher>();
-    const res = await lookupFxRates({ source: 'vietcombank' }, { cache, fetcher, enabled: false });
+    const nowMs = Date.UTC(2026, 11, 10, 9, 0, 0);
+    const fetcher = vi.fn<FxRateFetcher>(async (url) => okResponse(url, SAMPLE_BIDV_JSON, 'application/json'));
+
+    // Cold cache + disabled -> empty disabled response, zero fetches.
+    const coldDisabled = await lookupFxRates({ source: 'vietcombank' }, { cache, fetcher, now: () => nowMs, enabled: false });
     expect(fetcher).not.toHaveBeenCalled();
-    expect(res.stale).toBe(true);
-    expect(res.unavailableReason).toBe('disabled');
-    expect(res.rates).toEqual([]);
-  });
+    expect(coldDisabled.stale).toBe(true);
+    expect(coldDisabled.unavailableReason).toBe('disabled');
+    expect(coldDisabled.rates).toEqual([]);
 
-  it('registers read-only query finance.fx_rates.reference for all member roles', async () => {
-    expect(financeFxRatesReferenceQuery.name).toBe('finance.fx_rates.reference');
-    expect(financeFxRatesReferenceQuery.access).toEqual(['owner', 'admin', 'member', 'viewer']);
+    // Populate fresh cache for bidv, then disable hub -> immediately reports disabled + stale.
+    await lookupFxRates({ source: 'bidv' }, { cache, fetcher, now: () => nowMs, enabled: true });
+    expect(fetcher).toHaveBeenCalledTimes(1);
 
-    const cache = new FxRateMemoryCache();
-    const fetcher: FxRateFetcher = async (url) => okResponse(url, SAMPLE_BIDV_JSON, 'application/json');
-    const query = createFxRatesReferenceQuery({ cache, fetcher, enabled: true });
-    const parsedInput = query.input.parse({ source: 'bidv', currencies: ['USD'] });
-    const result = await query.handler({} as never, parsedInput);
-    expect(result.source).toBe('bidv');
-    expect(result.stale).toBe(false);
-    expect(result.rates).toHaveLength(1);
-    expect(result.rates[0]?.currency).toBe('USD');
+    const warmDisabled = await lookupFxRates({ source: 'bidv', currencies: ['USD'] }, { cache, fetcher, now: () => nowMs + 1_000, enabled: false });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(warmDisabled.stale).toBe(true);
+    expect(warmDisabled.unavailableReason).toBe('disabled');
+    expect(warmDisabled.rates.map((r) => r.currency)).toEqual(['USD']);
   });
 });

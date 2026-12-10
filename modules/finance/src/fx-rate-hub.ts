@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Multi-Bank & SBV FX Rate Lookup Hub service and read-only query finance.fx_rates.reference (#7912).
+// Multi-Bank & SBV FX Rate Lookup Hub service (#7912).
 // Fetches public daily FX rates strictly from hardcoded allowlisted HTTPS endpoints via guardedRequest (zero user-supplied URLs),
-// enforces 5s timeout and 512 KB response limit, and falls back gracefully to cached stale rates or an empty unavailable response offline.
+// enforces 5s timeout and 512 KB response limit, coalesces concurrent upstream fetches per source, enforces a 60s cooldown and
+// role guard on forceRefresh, and falls back gracefully to cached stale rates or an empty unavailable response offline.
+// Callers invoke lookupFxRates strictly outside any PostgreSQL transaction (see apps/kernel/src/rpc.ts financeFxRates.reference).
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { defineQuery, guardedRequest, type EgressOptions, type EgressResponse, type GuardedRequest } from '@ludy/kernel-runtime';
+import { guardedRequest, type EgressOptions, type EgressResponse, type GuardedRequest } from '@ludy/kernel-runtime';
 import {
   FX_RATE_SOURCES,
   FxRateMemoryCache,
@@ -17,10 +19,10 @@ import {
   type FxRateSource,
 } from './domain/fx-rate-hub.ts';
 
-const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
-
 export const FX_RATE_FETCH_TIMEOUT_MS = 5_000;
 export const FX_RATE_MAX_RESPONSE_BYTES = 512 * 1024;
+export const FX_RATE_FORCE_REFRESH_COOLDOWN_MS = 60_000;
+export const FX_RATE_FORCE_REFRESH_ROLES: readonly MemberRole[] = ['owner', 'admin'];
 
 export interface FxRateEndpoint {
   readonly url: string;
@@ -61,13 +63,14 @@ export interface FxRatesReferenceResult {
   readonly fetchedAt: string | null;
   readonly stale: boolean;
   readonly unavailableReason: FxRateUnavailableReason;
-  readonly rates: readonly FxRateQuote[];
+  readonly rates: FxRateQuote[];
 }
 
 export interface FxRateLookupParams {
   readonly source: FxRateSource;
   readonly currencies?: readonly string[];
   readonly forceRefresh?: boolean;
+  readonly actorRole?: MemberRole;
 }
 
 export interface FxRateHubDeps {
@@ -75,6 +78,7 @@ export interface FxRateHubDeps {
   readonly fetcher?: FxRateFetcher;
   readonly now?: () => number;
   readonly enabled?: boolean;
+  readonly forceRefreshCooldownMs?: number;
 }
 
 export const zFxRatesReferenceInput = z.object({
@@ -85,7 +89,25 @@ export const zFxRatesReferenceInput = z.object({
 
 export type FxRatesReferenceInput = z.infer<typeof zFxRatesReferenceInput>;
 
+interface FxRateFetchOutcome {
+  readonly effectiveDate: string | null;
+  readonly fetchedAt: string | null;
+  readonly stale: boolean;
+  readonly unavailableReason: FxRateUnavailableReason;
+  readonly rates: readonly FxRateQuote[];
+}
+
 const defaultCache = new FxRateMemoryCache();
+const inFlightByCache = new WeakMap<FxRateMemoryCache, Map<FxRateSource, Promise<FxRateFetchOutcome>>>();
+
+function inFlightMapFor(cache: FxRateMemoryCache): Map<FxRateSource, Promise<FxRateFetchOutcome>> {
+  let map = inFlightByCache.get(cache);
+  if (map === undefined) {
+    map = new Map<FxRateSource, Promise<FxRateFetchOutcome>>();
+    inFlightByCache.set(cache, map);
+  }
+  return map;
+}
 
 function parseSourcePayload(source: FxRateSource, bodyText: string): FxRateFeedResult {
   switch (source) {
@@ -98,8 +120,8 @@ function parseSourcePayload(source: FxRateSource, bodyText: string): FxRateFeedR
   }
 }
 
-function filterCurrencies(rates: readonly FxRateQuote[], currencies?: readonly string[]): readonly FxRateQuote[] {
-  if (!currencies || currencies.length === 0) return rates;
+function filterCurrencies(rates: readonly FxRateQuote[], currencies?: readonly string[]): FxRateQuote[] {
+  if (!currencies || currencies.length === 0) return [...rates];
   const wanted = new Set<string>();
   for (const raw of currencies) {
     const normalized = normalizeCurrencyCode(raw);
@@ -112,6 +134,17 @@ function filterCurrencies(rates: readonly FxRateQuote[], currencies?: readonly s
 function isHubEnabled(override?: boolean): boolean {
   if (override !== undefined) return override;
   return process.env.FX_RATE_HUB_ENABLED !== 'false';
+}
+
+function canForceRefresh(params: FxRateLookupParams, cachedStoredAtMs: number | null, nowMs: number, cooldownMs: number): boolean {
+  if (!params.forceRefresh) return false;
+  if (params.actorRole !== undefined && !FX_RATE_FORCE_REFRESH_ROLES.includes(params.actorRole)) {
+    return false;
+  }
+  if (cachedStoredAtMs !== null && nowMs - cachedStoredAtMs < cooldownMs) {
+    return false;
+  }
+  return true;
 }
 
 export function buildFxRateEgressOptions(source: FxRateSource): EgressOptions {
@@ -132,21 +165,13 @@ export async function lookupFxRates(
 ): Promise<FxRatesReferenceResult> {
   const cache = deps.cache ?? defaultCache;
   const fetcher = deps.fetcher ?? guardedRequest;
-  const nowMs = (deps.now ?? Date.now)();
+  const nowFn = deps.now ?? Date.now;
+  const nowMs = nowFn();
+  const cooldownMs = Math.max(0, deps.forceRefreshCooldownMs ?? FX_RATE_FORCE_REFRESH_COOLDOWN_MS);
   const source = params.source;
   const cached = cache.get(source, nowMs);
 
-  if (cached !== null && !cached.stale && !params.forceRefresh) {
-    return {
-      source,
-      effectiveDate: cached.entry.effectiveDate,
-      fetchedAt: cached.entry.fetchedAt,
-      stale: false,
-      unavailableReason: null,
-      rates: filterCurrencies(cached.entry.rates, params.currencies),
-    };
-  }
-
+  // Check hub kill switch BEFORE returning any fresh cache hit so disabling FX_RATE_HUB_ENABLED takes effect immediately.
   if (!isHubEnabled(deps.enabled)) {
     if (cached !== null) {
       return {
@@ -168,78 +193,89 @@ export async function lookupFxRates(
     };
   }
 
-  const endpoint = FX_RATE_ENDPOINTS[source];
-  const egressOptions = buildFxRateEgressOptions(source);
+  const shouldForceRefresh = canForceRefresh(params, cached ? cached.entry.storedAtMs : null, nowMs, cooldownMs);
 
-  try {
-    const response = await fetcher(
-      endpoint.url,
-      { method: 'GET', headers: { accept: endpoint.accept } },
-      egressOptions,
-    );
-    if (response.status !== 200) {
-      throw new Error(`FX upstream HTTP ${response.status}`);
-    }
-    if (response.truncated || response.body.byteLength > FX_RATE_MAX_RESPONSE_BYTES) {
-      throw new Error('FX upstream response exceeded maximum byte limit');
-    }
-    const parsed = parseSourcePayload(source, response.body.toString('utf8'));
-    const fetchedAt = new Date(nowMs).toISOString();
-    cache.set(
-      source,
-      {
-        source,
-        effectiveDate: parsed.effectiveDate,
-        fetchedAt,
-        rates: parsed.rates,
-      },
-      nowMs,
-    );
+  if (cached !== null && !cached.stale && !shouldForceRefresh) {
     return {
       source,
-      effectiveDate: parsed.effectiveDate,
-      fetchedAt,
+      effectiveDate: cached.entry.effectiveDate,
+      fetchedAt: cached.entry.fetchedAt,
       stale: false,
       unavailableReason: null,
-      rates: filterCurrencies(parsed.rates, params.currencies),
-    };
-  } catch {
-    if (cached !== null) {
-      return {
-        source,
-        effectiveDate: cached.entry.effectiveDate,
-        fetchedAt: cached.entry.fetchedAt,
-        stale: true,
-        unavailableReason: 'upstream_unavailable',
-        rates: filterCurrencies(cached.entry.rates, params.currencies),
-      };
-    }
-    return {
-      source,
-      effectiveDate: null,
-      fetchedAt: null,
-      stale: true,
-      unavailableReason: 'upstream_unavailable',
-      rates: [],
+      rates: filterCurrencies(cached.entry.rates, params.currencies),
     };
   }
-}
 
-export function createFxRatesReferenceQuery(deps: FxRateHubDeps = {}) {
-  return defineQuery({
-    name: 'finance.fx_rates.reference',
-    input: zFxRatesReferenceInput,
-    access: ALL,
-    handler: (_ctx, input): Promise<FxRatesReferenceResult> =>
-      lookupFxRates(
-        {
-          source: input.source,
-          ...(input.currencies ? { currencies: input.currencies } : {}),
-          ...(input.forceRefresh !== undefined ? { forceRefresh: input.forceRefresh } : {}),
-        },
-        deps,
-      ),
-  });
-}
+  const inFlight = inFlightMapFor(cache);
+  let pending = inFlight.get(source);
+  if (pending === undefined) {
+    const endpoint = FX_RATE_ENDPOINTS[source];
+    const egressOptions = buildFxRateEgressOptions(source);
+    pending = (async (): Promise<FxRateFetchOutcome> => {
+      try {
+        const response = await fetcher(
+          endpoint.url,
+          { method: 'GET', headers: { accept: endpoint.accept } },
+          egressOptions,
+        );
+        if (response.status !== 200) {
+          throw new Error(`FX upstream HTTP ${response.status}`);
+        }
+        if (response.truncated || response.body.byteLength > FX_RATE_MAX_RESPONSE_BYTES) {
+          throw new Error('FX upstream response exceeded maximum byte limit');
+        }
+        const parsed = parseSourcePayload(source, response.body.toString('utf8'));
+        const completedAtMs = nowFn();
+        const fetchedAt = new Date(completedAtMs).toISOString();
+        cache.set(
+          source,
+          {
+            source,
+            effectiveDate: parsed.effectiveDate,
+            fetchedAt,
+            rates: parsed.rates,
+          },
+          completedAtMs,
+        );
+        return {
+          effectiveDate: parsed.effectiveDate,
+          fetchedAt,
+          stale: false,
+          unavailableReason: null,
+          rates: parsed.rates,
+        };
+      } catch {
+        const fallback = cache.get(source, nowFn());
+        if (fallback !== null) {
+          return {
+            effectiveDate: fallback.entry.effectiveDate,
+            fetchedAt: fallback.entry.fetchedAt,
+            stale: true,
+            unavailableReason: 'upstream_unavailable',
+            rates: fallback.entry.rates,
+          };
+        }
+        return {
+          effectiveDate: null,
+          fetchedAt: null,
+          stale: true,
+          unavailableReason: 'upstream_unavailable',
+          rates: [],
+        };
+      } finally {
+        inFlight.delete(source);
+      }
+    })();
+    inFlight.set(source, pending);
+  }
 
-export const financeFxRatesReferenceQuery = createFxRatesReferenceQuery();
+  const outcome = await pending;
+  return {
+    source,
+    effectiveDate: outcome.effectiveDate,
+    fetchedAt: outcome.fetchedAt,
+    stale: outcome.stale,
+    unavailableReason: outcome.unavailableReason,
+    rates: filterCurrencies(outcome.rates, params.currencies),
+  };
+}
