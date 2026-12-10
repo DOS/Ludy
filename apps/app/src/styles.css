@@ -23,16 +23,27 @@ body,
   size: A4 portrait;
   margin: 15mm;
 }
+/* Printable single note sheet (Wave 16A Slice 3, #7874): portrait A4, hide app chrome when printing the dialog sheet. */
+@page note-sheet {
+  size: A4 portrait;
+  margin: 15mm;
+}
 @media print {
-  body:has(.balance-confirmation-sheet) #root {
+  body:has(.balance-confirmation-sheet) #root,
+  body:has(.note-print-sheet) #root {
     display: none;
   }
   body:has(.balance-confirmation-sheet) [data-slot='dialog-overlay'],
-  body:has(.balance-confirmation-sheet) [data-slot='dialog-close'] {
+  body:has(.balance-confirmation-sheet) [data-slot='dialog-close'],
+  body:has(.note-print-sheet) [data-slot='dialog-overlay'],
+  body:has(.note-print-sheet) [data-slot='dialog-close'] {
     display: none;
   }
   .balance-confirmation-sheet {
     page: balance-confirmation;
+  }
+  .note-print-sheet {
+    page: note-sheet;
   }
   .minutes-sheet {
     page: minutes;
