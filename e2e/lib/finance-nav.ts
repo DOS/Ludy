@@ -1,10 +1,38 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The Tài chính menu steps shared by the specs (lean nav F2, #4792). The menu names the money jobs: Bán hàng opens the sales invoices (the customers and the payment reminders are its tabs), Mua hàng is the
-// vendors, and Hàng hóa and Sổ sách (the journal; the ledger and the assets are its tabs) sit in the collapsed "Thêm" group. Every step starts from an open Tài chính menu.
+// The Tài chính menu steps shared by the specs (lean nav F2, #4792; Wave 5 #7972).
+// Horizontal <ScreenTabs> above <main> are retired: every sub-screen lives in the left sidebar's 2-level AppSidebarTree.
 import { expect, type Page } from '@playwright/test';
 
-// The strip of tabs over a screen that is a tab of a menu item (not a navigation landmark: the menu stays the one place a test finds "the menu").
-const tabStrip = (page: Page) => page.getByRole('list', { name: 'Các thẻ của màn hình' });
+const SIDEBAR_TAB_TESTID: Record<string, string> = {
+  'Chờ duyệt': 'sidebar-finance-documents-inbox',
+  'Tất cả chứng từ': 'sidebar-finance-documents-all',
+  'Phiếu thu chi': 'sidebar-finance-documents-vouchers',
+  'Hóa đơn bán ra': 'sidebar-finance-sales-invoices',
+  'Khách hàng': 'sidebar-finance-sales-customers',
+  'Nhắc thu nợ': 'sidebar-finance-sales-reminders',
+  'Bút toán': 'sidebar-finance-books-journal',
+  'Sổ sách': 'sidebar-finance-books-ledger',
+  'Sổ cái': 'sidebar-finance-books-ledger',
+  'Tài sản': 'sidebar-finance-books-fixed-assets',
+  'Tài sản cố định': 'sidebar-finance-books-fixed-assets',
+  'Tồn kho': 'sidebar-finance-stock-levels',
+  'Sàn': 'sidebar-finance-stock-marketplace',
+  'Sàn TMĐT': 'sidebar-finance-stock-marketplace',
+  'Tờ khai GTGT': 'sidebar-finance-tax-vat',
+  'Thuế GTGT': 'sidebar-finance-tax-vat',
+  'Đối chiếu cổng thuế': 'sidebar-finance-tax-portal',
+  'Hóa đơn Cổng thuế': 'sidebar-finance-tax-portal',
+  'Hộ kinh doanh': 'sidebar-finance-tax-household',
+  'Công ty': 'sidebar-engage-contacts-companies',
+  'Cập nhật bài đăng': 'sidebar-engage-social-notifications',
+  'Thông báo bài đăng': 'sidebar-engage-social-notifications',
+  'Chiến dịch': 'sidebar-engage-ads-campaigns',
+  'Chiến dịch QC': 'sidebar-engage-ads-campaigns',
+  'Bảng kê khai báo': 'sidebar-hr-payroll-declarations',
+  'Tờ khai BHXH/TNCN': 'sidebar-hr-payroll-declarations',
+  'Mẫu file lương': 'sidebar-hr-payroll-bank-templates',
+  'Mẫu ngân hàng': 'sidebar-hr-payroll-bank-templates',
+};
 
 // A menu item of the first group, by the name the menu gives it.
 export async function openMenu(page: Page, name: string): Promise<void> {
@@ -23,24 +51,32 @@ export async function openMoreItem(page: Page, name: string): Promise<void> {
   await nav.getByRole('link', { name, exact: true }).click();
 }
 
-// A tab of the current screen's strip.
+// A 2-level submenu item inside the left sidebar (formerly horizontal <ScreenTabs>, #7972).
 export async function openTab(page: Page, name: string): Promise<void> {
-  await tabStrip(page).getByRole('link', { name, exact: true }).click();
+  const nav = page.getByRole('navigation');
+  const testId = SIDEBAR_TAB_TESTID[name];
+  if (testId) {
+    const link = nav.getByTestId(testId);
+    await expect(link).toBeVisible();
+    await link.click();
+    return;
+  }
+  await nav.getByRole('link', { name, exact: true }).click();
 }
 
-// Khách hàng: the second tab of Bán hàng.
+// Khách hàng: submenu item under Bán hàng.
 export async function openCustomers(page: Page): Promise<void> {
   await openMenu(page, 'Bán hàng');
   await openTab(page, 'Khách hàng');
 }
 
-// Sổ sách (the ledger): the second tab of Sổ sách in "Thêm", after the journal.
+// Sổ cái (the ledger): submenu item under Sổ sách in "Thêm", after the journal.
 export async function openLedger(page: Page): Promise<void> {
   await openMoreItem(page, 'Sổ sách');
-  await openTab(page, 'Sổ sách');
+  await openTab(page, 'Sổ cái');
 }
 
-// Phiếu thu chi: the third tab of Chứng từ (lean nav F3, #4793). The menu item carries the pending count, so its name is matched with or without it.
+// Phiếu thu chi: submenu item under Chứng từ (lean nav F3, #4793; Wave 5 #7972).
 export async function openVouchers(page: Page): Promise<void> {
   await page.getByRole('navigation').getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
   await openTab(page, 'Phiếu thu chi');

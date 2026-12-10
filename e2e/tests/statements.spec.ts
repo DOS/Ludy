@@ -4,12 +4,13 @@
 import { expect, test } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { openLedger } from '../lib/finance-nav.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 test('shows the draft B01 and B02 of a period and exports them', async ({ page }) => {
   await page.goto('/');
   await signInNewUser(page, newEmail('statements'));
   const slug = await createOrg(page, 'Công ty Báo cáo tài chính');
-  await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
+  await openApp(page, 'Tài chính');
   await openLedger(page);
   await page.getByRole('tab', { name: 'Báo cáo tài chính' }).click();
   await expect(page.getByText('Bản nháp: mã chỉ tiêu và cách lấy số liệu từ tài khoản chưa được kế toán kiểm tra', { exact: false })).toBeVisible();
@@ -38,7 +39,7 @@ test('shows the start-of-year and previous-period columns, on a desktop and on a
   await page.goto('/');
   await signInNewUser(page, newEmail('statements-compare'));
   await createOrg(page, 'Công ty cột so sánh');
-  await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
+  await openApp(page, 'Tài chính');
   await openLedger(page);
   await page.getByRole('tab', { name: 'Báo cáo tài chính' }).click();
   const b01 = page.locator('section').filter({ has: page.getByRole('heading', { name: /Báo cáo tình hình tài chính \(B01-DNN\)/ }) });

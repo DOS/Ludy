@@ -11,6 +11,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { connectSandboxChannel, openChannelSettings, openPublishingSetting } from '../lib/social-channels.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 // The schedule form takes local times; the browser runs in the queue's default zone whatever the machine's zone is.
 const TIME_ZONE = 'Asia/Ho_Chi_Minh';
@@ -41,7 +42,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 
 // From the org's first screen: connects one sandbox channel per name, and stays on the channels screen.
 async function connectSandbox(page: Page, ...names: string[]): Promise<void> {
-  await page.getByRole('navigation').getByRole('link', { name: 'Engage' }).click();
+  await openApp(page, 'Engage');
   await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
   for (const name of names) {

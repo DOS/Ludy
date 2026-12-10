@@ -7,6 +7,7 @@ import { expect, test } from '@playwright/test';
 import { buildXlsx, type XlsxCell } from '../../apps/extract/test/xlsx-fixture.ts';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { openMoreItem } from '../lib/finance-nav.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 // What the report carries about the buyer: the importer never reads these columns, so none of it may appear anywhere.
 const BUYER = { name: 'Lê Thị Mua Thử', phone: '0900000004', email: 'mua.thu.e2e@example.com', address: '42 Phố Thử, Quận Thử, Hà Nội' };
@@ -46,7 +47,7 @@ test('an imported report waits for its shipped line to be assigned, then takes t
   });
 
   await test.step('the shipped line waits on the stock screen, and no item exists yet to assign it to', async () => {
-    await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openMoreItem(page, 'Hàng hóa');
     await expect(page.getByRole('heading', { name: 'Hàng hóa' })).toBeVisible();
     const waiting = page.getByTestId('marketplace-unassigned-line');

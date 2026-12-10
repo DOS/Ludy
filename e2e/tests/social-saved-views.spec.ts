@@ -5,6 +5,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { connectSandboxChannel } from '../lib/social-channels.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 const userIdOf = (email: string) => sql<{ id: string }>(`SELECT id FROM ludy_kernel.user_account WHERE lower(email) = lower(:'email')`, { email })[0]?.id ?? '';
 
@@ -19,7 +20,7 @@ async function draft(page: Page, slug: string, body: string): Promise<void> {
 test('filters the drafts by a writer, keeps it in the link, and shares it as a saved view (#1300)', async ({ page, browser }) => {
   await signInNewUser(page, newEmail('social-views-owner'));
   const slug = await createOrg(page, 'Công ty Bộ Lọc');
-  await page.getByRole('navigation').getByRole('link', { name: 'Engage' }).click();
+  await openApp(page, 'Engage');
   await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
   await connectSandboxChannel(page, 'Kênh Chung');

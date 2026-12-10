@@ -17,7 +17,6 @@ import { GlobalTopBar } from '../components/global-top-bar.tsx';
 import { PhoneHeader } from '../components/phone-header.tsx';
 import { CommandPalette, type PaletteEntry } from '../components/command-palette.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
-import { ScreenTabs } from '../components/screen-tabs.tsx';
 import { QuickCaptureDialog } from '../components/todo-quick-add.tsx';
 import { OrgLeftNotice } from '../components/ui.tsx';
 import { isDesktopLgViewport, VyDrawer } from '../components/vy-drawer.tsx';
@@ -46,7 +45,7 @@ import { documentNumber } from '../lib/search.ts';
 import { canApproveProposals, proposalName } from '../lib/review.ts';
 import { useThemeSetting } from '../lib/theme-runtime.ts';
 import { signOut } from '../lib/session-actions.ts';
-import { hasSecondaryNav, isSidebarToggleShortcut, useSidebarCollapsed } from '../lib/sidebar-rail.ts';
+import { isSidebarToggleShortcut, useSidebarCollapsed } from '../lib/sidebar-rail.ts';
 import { isFullBleedWorkspacePath } from '../lib/project-nav-prefs.ts';
 import { useRouteFocus } from '../lib/route-focus.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
@@ -159,8 +158,7 @@ export function OrgLayout() {
   const [userCollapsed, setUserCollapsed] = useSidebarCollapsed();
   const secondarySidebarRef = useRef<HTMLDivElement>(null);
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
-  const hasSecondary = hasSecondaryNav(screenApp, apps, pathname);
-  const sidebarCollapsed = !hasSecondary || userCollapsed;
+  const sidebarCollapsed = userCollapsed;
   useEffect(() => {
     setVyDrawerOpen(false);
     setVyPrompt(null);
@@ -377,7 +375,7 @@ export function OrgLayout() {
       const activeElement = typeof document !== 'undefined' ? document.activeElement : null;
       if (
         isSidebarToggleShortcut(event, {
-          hasSecondary,
+          hasSecondary: true,
           modalOpen:
             paletteOpen ||
             quickCaptureOpen ||
@@ -389,7 +387,7 @@ export function OrgLayout() {
         })
       ) {
         event.preventDefault();
-        // secondarySidebarRef.current is only mounted when the desktop secondary sidebar is expanded.
+        // secondarySidebarRef.current is only mounted when the desktop sidebar is expanded.
         const collapsingFromSecondary =
           Boolean(activeElement) &&
           Boolean(secondarySidebarRef.current?.contains(activeElement));
@@ -401,7 +399,7 @@ export function OrgLayout() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [notesOn, me.isSuccess, org, roleHere, hasSecondary, paletteOpen, quickCaptureOpen, menuOpen, vyDrawerOpen, setUserCollapsed]);
+  }, [notesOn, me.isSuccess, org, roleHere, paletteOpen, quickCaptureOpen, menuOpen, vyDrawerOpen, setUserCollapsed]);
 
   const recentEntries = useMemo<PaletteEntry[]>(
     () =>
@@ -588,19 +586,17 @@ export function OrgLayout() {
     ];
   }, [found.data, notesFound.data, financeOn, notesOn, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, navigate]);
 
-  // The count on a tab: the pending proposals on Chứng từ's first tab, the unread updates on Bài đăng's second.
-  const tabBadges = { inbox: menuBadges.inbox, socialNotifications: unread };
-
   const shellNav = ({ mode, onNavigate }: { mode: 'sidebar' | 'drawer'; onNavigate?: () => void }) => (
     <ShellNav
       slug={slug}
       apps={apps}
       app={screenApp}
       settingsItems={settingsItems}
-      // The unread post updates are the badge of Bài đăng's second tab: Engage's rail icon still shows the dot.
+      visibleNav={NAV}
+      // The unread post updates are the badge of Bài đăng's notification submenu item: Engage's switcher still shows the dot.
       appDots={{ engage: unread !== null }}
-      // The pending count sits on the Documents item, whose first tab is "Chờ duyệt" (#3225).
-      badges={{ documents: menuBadges.inbox, social: menuBadges.social, alerts: workUnread }}
+      // The pending count sits on the Documents item and its Chờ duyệt submenu item (#3225, #7972).
+      badges={{ documents: menuBadges.inbox, social: menuBadges.social, socialNotifications: unread, alerts: workUnread }}
       sidebarProjects={projectsOn ? sidebarProjects : undefined}
       sidebarMyWork={sidebarMyWork}
       sidebarNotes={sidebarNotes}
@@ -650,9 +646,9 @@ export function OrgLayout() {
         <GlobalTopBar
           slug={slug}
           pathname={pathname}
-          hasSecondary={hasSecondary}
+          hasSecondary
           secondaryCollapsed={sidebarCollapsed}
-          onToggleSecondary={hasSecondary ? () => setUserCollapsed((prev) => !prev) : undefined}
+          onToggleSecondary={() => setUserCollapsed((prev) => !prev)}
           toggleRef={sidebarToggleRef}
           onOpenPalette={() => setPaletteOpen(true)}
           paletteKeys={paletteKeys}
@@ -692,8 +688,8 @@ export function OrgLayout() {
           data-testid="desktop-sidebar"
           data-collapsed={sidebarCollapsed ? 'true' : 'false'}
           className={cn(
-            'sticky top-12 hidden h-[calc(100dvh-3rem)] shrink-0 border-r bg-sidebar md:flex print:hidden',
-            sidebarCollapsed ? 'w-16' : 'w-72',
+            'sticky top-12 hidden h-[calc(100dvh-3rem)] shrink-0 flex-col bg-sidebar md:flex print:hidden',
+            sidebarCollapsed ? 'w-0 overflow-hidden border-r-0' : 'w-60 border-r border-sidebar-border',
           )}
         >
           {shellNav({ mode: 'sidebar' })}
@@ -714,13 +710,6 @@ export function OrgLayout() {
             )}
           >
             <OrgLeftNotice />
-            {fullBleed ? (
-              <div className="px-4 pt-2 md:px-6">
-                <ScreenTabs slug={slug} installed={NAV} badges={tabBadges} />
-              </div>
-            ) : (
-              <ScreenTabs slug={slug} installed={NAV} badges={tabBadges} />
-            )}
             {me.isSuccess && !org ? <p className="text-sm text-destructive">{t('notMember')}</p> : <Outlet />}
           </main>
           <CommandPalette

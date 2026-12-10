@@ -8,6 +8,7 @@ import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { confirmUnverifiedSignature } from '../lib/inbox.ts';
 import { nextTotp } from '../lib/totp.ts';
 import { openMoreItem } from '../lib/finance-nav.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 const INVOICE = fileURLToPath(new URL('../../apps/extract/test/fixtures/einvoice-basic.xml', import.meta.url));
 // The fixture's synthetic tax codes: checksum-invalid on purpose (#157). The org is the fixture's seller here.
@@ -39,7 +40,7 @@ test('set the tax code, upload a sales e-invoice, approve it, then find it in th
   });
 
   await test.step('upload the e-invoice the org issued and open the sale proposal', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await nav.getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
     await page.locator('input[type=file]').setInputFiles(INVOICE);
     const proposal = page.getByRole('row').filter({ has: page.getByRole('link', { name: BUYER }) });
@@ -67,13 +68,13 @@ test('set the tax code, upload a sales e-invoice, approve it, then find it in th
   });
 
   await test.step('the sale in Documents and the journal', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await nav.getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
     await page.getByRole('link', { name: 'Tất cả chứng từ' }).click();
     const document = page.getByRole('row').filter({ hasText: 'C26TAB-1234' });
     await expect(document.getByRole('cell')).toHaveText(['15/09/2026', 'C26TAB-1234', 'Bán ra', BUYER, /^1\.800\.000/, /^180\.000/, /^1\.980\.000/, 'Đã ghi sổ', 'Xem nhanhGhi chú']);
 
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openMoreItem(page, 'Sổ sách');
     await expect(page.getByText(MEMO)).toBeVisible();
     const line = (account: string) => page.getByRole('row').filter({ has: page.getByRole('cell', { name: new RegExp(`^${account} `) }) });
@@ -106,7 +107,7 @@ test('set the tax code, upload a sales e-invoice, approve it, then find it in th
   });
 
   await test.step('the output side of the VAT working for September 2026', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await nav.getByRole('link', { name: 'Thuế', exact: true }).click();
     await page.getByLabel('Kỳ khai', { exact: true }).selectOption('month');
     await page.getByLabel('Năm', { exact: true }).selectOption('2026');

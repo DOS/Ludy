@@ -5,13 +5,14 @@
 import { expect, test } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { openMoreItem } from '../lib/finance-nav.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 test('recreate and revoke the booking feed address through a dialog that names the outcome', async ({ page }) => {
   const email = newEmail('booking-feed');
   await page.goto('/');
   await signInNewUser(page, email);
   await createOrg(page, 'Công ty Lịch Đăng Ký');
-  await page.getByRole('navigation').getByRole('link', { name: 'Engage', exact: true }).click();
+  await openApp(page, 'Engage');
   await openMoreItem(page, 'Lịch hẹn');
   // The feed sits inside the "Chia sẻ link đặt lịch" sheet opened from the page header (#7075).
   await page.getByTestId('booking-share-open').click();

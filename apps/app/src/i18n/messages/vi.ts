@@ -158,6 +158,8 @@ export const vi = {
     },
     myWorkSidebar: {
       toggleList: 'Mở rộng hoặc thu gọn danh mục việc',
+      teamTasks: 'Việc của nhóm',
+      myWork: 'Việc của tôi',
       inbox: 'Hộp thư',
       today: 'Hôm nay',
       upcoming: 'Sắp tới',
@@ -174,16 +176,26 @@ export const vi = {
       toggleInbox: 'Mở rộng hoặc thu gọn mục hội thoại',
       toggleContacts: 'Mở rộng hoặc thu gọn mục liên hệ',
       toggleSocial: 'Mở rộng hoặc thu gọn mục bài đăng',
+      toggleAds: 'Mở rộng hoặc thu gọn mục quảng cáo',
       inboxNew: 'Mới',
       inboxPending: 'Đang chờ',
       inboxResolved: 'Đã xong',
       contactsPeople: 'Người liên hệ',
       contactsCompanies: 'Công ty',
       socialCalendar: 'Lịch đăng',
+      socialNotifications: 'Thông báo bài đăng',
       socialChannels: 'Kênh đã kết nối',
       socialIdeas: 'Ý tưởng',
       socialBio: 'Trang bio',
       socialFeeds: 'Nguồn tin',
+      adsFigures: 'Số liệu QC',
+      adsCampaigns: 'Chiến dịch QC',
+    },
+    hrSidebar: {
+      togglePayroll: 'Mở rộng hoặc thu gọn mục bảng lương',
+      payrollRuns: 'Bảng lương',
+      payrollDeclarations: 'Tờ khai BHXH/TNCN',
+      payrollBankTemplates: 'Mẫu ngân hàng',
     },
     financeSidebar: {
       toggleDocuments: 'Mở rộng hoặc thu gọn mục chứng từ',
@@ -313,6 +325,7 @@ export const vi = {
       ai: '{brand} AI',
     },
     appsLabel: 'Ứng dụng',
+    appSwitcherLabel: 'Chuyển ứng dụng',
     // The headings of a menu's groups: the three areas of work of the Engage app (#2435) and the foot group. Tài chính has one group, its headings are retired (lean nav F2, #4792).
     groups: {
       inbox: 'Hộp thư',

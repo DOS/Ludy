@@ -12,6 +12,7 @@ import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { openMoreItem } from '../lib/finance-nav.ts';
 import { connectSandboxAdAccount, openSandboxConnectForm } from '../lib/ads-accounts.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 // The rules of the layout walk (layout.spec.ts): WCAG 2.2 AA, then landmarks and heading order by id.
 const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
@@ -46,7 +47,6 @@ test('an owner connects a sandbox ad account and reads its spend, results and co
   test.setTimeout(420_000);
   await signInNewUser(page, newEmail('ads'));
   const slug = await createOrg(page, 'Công ty Quảng cáo');
-  const nav = page.getByRole('navigation');
   const totals = page.getByRole('region', { name: 'Tổng cộng' });
   const settings = page.getByRole('form', { name: 'Cài đặt tài khoản quảng cáo' });
   const books = page.getByRole('region', { name: 'So với sổ sách' });
@@ -71,7 +71,7 @@ test('an owner connects a sandbox ad account and reads its spend, results and co
   };
 
   await test.step('Ads is an item of the "Thêm" group of the Engage app on the rail', async () => {
-    await nav.getByRole('link', { name: 'Engage' }).click();
+    await openApp(page, 'Engage');
     await openMoreItem(page, 'Quảng cáo');
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/ads$`));
     await expect(page.getByRole('heading', { name: 'Quảng cáo', level: 1 })).toBeVisible();

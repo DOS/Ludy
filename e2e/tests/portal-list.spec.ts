@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
 import ExcelJS from 'exceljs';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 const INVOICE = fileURLToPath(new URL('../../apps/extract/test/fixtures/einvoice-basic.xml', import.meta.url));
 // The fixture's synthetic tax codes (checksum-invalid on purpose, #157). The org is the fixture's buyer here.
@@ -96,14 +97,14 @@ test('import the tax portal purchase list and see which invoices Ludy lacks', as
   await expect(page.getByRole('definition').getByText(BUYER_TAX_CODE, { exact: true })).toBeVisible();
 
   await test.step('upload a purchase e-invoice; it waits in the Inbox', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await nav.getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
     await page.locator('input[type=file]').setInputFiles(INVOICE);
     await expect(page.getByRole('row').filter({ has: page.getByRole('link', { name: SELLER }) })).toBeVisible({ timeout: 60_000 });
   });
 
   await test.step('open the reconciliation screen: no list yet', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await nav.getByRole('link', { name: 'Thuế', exact: true }).click();
     await page.getByRole('link', { name: 'Đối chiếu cổng thuế' }).click();
     await expect(page.getByRole('heading', { name: 'Đối chiếu hóa đơn mua vào với cổng thuế' })).toBeVisible();
@@ -142,7 +143,7 @@ test('import the tax portal purchase list and see which invoices Ludy lacks', as
     await form.getByLabel('Email liên hệ của công ty').fill('ketoan@nguoimua.example');
     await form.getByRole('button', { name: 'Lưu email' }).click();
     await expect(page.getByText('ketoan@nguoimua.example', { exact: true })).toBeVisible();
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await nav.getByRole('link', { name: 'Thuế', exact: true }).click();
     await page.getByRole('link', { name: 'Đối chiếu cổng thuế' }).click();
     await choosePeriod(page);

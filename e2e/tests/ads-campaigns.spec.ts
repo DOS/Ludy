@@ -11,6 +11,7 @@ import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { openMoreItem } from '../lib/finance-nav.ts';
 import { connectSandboxAdAccount } from '../lib/ads-accounts.ts';
 import { connectSandboxChannel } from '../lib/social-channels.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
@@ -30,7 +31,7 @@ test('an owner starts a campaign from a post, sees the most it can spend, and wh
   let postId = '';
 
   await test.step('a Social post to start from', async () => {
-    await nav.getByRole('link', { name: 'Engage' }).click();
+    await openApp(page, 'Engage');
     await nav.getByRole('link', { name: 'Bài đăng', exact: true }).click();
     await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
     await connectSandboxChannel(page, 'Trang Chiến dịch');
@@ -43,7 +44,7 @@ test('an owner starts a campaign from a post, sees the most it can spend, and wh
   });
 
   await test.step('Campaigns is a tab of Quảng cáo, an item of the "Thêm" group, and with no ad account it says to connect one first', async () => {
-    await nav.getByRole('link', { name: 'Engage' }).click();
+    await openApp(page, 'Engage');
     await openMoreItem(page, 'Quảng cáo');
     await page.getByRole('link', { name: 'Chiến dịch', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/ads/campaigns$`));
