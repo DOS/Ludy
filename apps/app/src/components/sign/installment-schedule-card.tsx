@@ -3,7 +3,7 @@
 // Hidden on hr_contract and meeting_minutes envelopes. Core presets and manual editing work with AI off.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -13,9 +13,11 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { AiActionButton } from '../ai-action-button.tsx';
+import { useLegalEntity } from '../entity-switcher.tsx';
 import { ErrorText } from '../ui.tsx';
 import { useFormat } from '../../i18n/provider.tsx';
-import { errorMessage, queryClient } from '../../lib/api.ts';
+import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { installedModules, useModulesVersion } from '../../lib/org-modules.ts';
 import { safeQrSvgPath } from '../../lib/qr-svg.ts';
 import {
   signApi,
@@ -26,6 +28,11 @@ import {
   type SignPublicInstallmentItem,
 } from '../../lib/sign-api.ts';
 import { copyTextToClipboard } from '../../lib/sign-hash.ts';
+import {
+  buildInstallmentEInvoiceDraftSaveInput,
+  isSignInstallmentPreset,
+  normalizePositiveWholeVnd,
+} from '../../lib/sign-installment-invoice.ts';
 import { toast } from '../../lib/toast.ts';
 import { InstallmentRemindDialog } from './installment-remind-dialog.tsx';
 import { SIGN_QR_QUIET_ZONE } from './sign-qr-modal.tsx';
@@ -38,7 +45,15 @@ export interface InstallmentScheduleCardProps {
   envelopeTitle?: string | null | undefined;
   envelopeStatus: string;
   sourceKind: string;
+  sourceId?: string | null | undefined;
   canEdit: boolean;
+  initialTotalAmount?: string | null | undefined;
+  initialPreset?: SignInstallmentPreset | null | undefined;
+  buyerName?: string | null | undefined;
+  buyerTaxCode?: string | null | undefined;
+  buyerEmail?: string | null | undefined;
+  buyerAddress?: string | null | undefined;
+  buyerPartyId?: string | null | undefined;
 }
 
 interface EditableRow {
@@ -59,12 +74,25 @@ export function InstallmentScheduleCard({
   envelopeTitle,
   envelopeStatus,
   sourceKind,
+  sourceId,
   canEdit,
+  initialTotalAmount,
+  initialPreset,
+  buyerName,
+  buyerTaxCode,
+  buyerEmail,
+  buyerAddress,
+  buyerPartyId,
 }: InstallmentScheduleCardProps) {
   const t = useTranslations('sign.installments');
   const locale = useLocale();
   const f = useFormat();
   const idPrefix = useId();
+  useModulesVersion();
+  const activeModules = installedModules();
+  const hasFinance = activeModules.includes('finance');
+  const hasCrm = activeModules.includes('crm');
+  const { entityId } = useLegalEntity(slug);
 
   const isConfidential = sourceKind === 'hr_contract' || sourceKind === 'meeting_minutes';
   const isClosed = envelopeStatus === 'voided' || envelopeStatus === 'declined' || envelopeStatus === 'expired';
@@ -75,13 +103,80 @@ export function InstallmentScheduleCard({
     enabled: !isConfidential,
   });
 
-  const [totalInput, setTotalInput] = useState('');
+  const quoteQueryEnabled =
+    hasCrm &&
+    sourceKind === 'crm_quote' &&
+    Boolean(sourceId) &&
+    !isConfidential &&
+    typeof orpc.crm?.quotes?.get?.queryOptions === 'function';
+  const linkedQuoteQuery = useQuery({
+    ...(quoteQueryEnabled
+      ? orpc.crm.quotes.get.queryOptions({ input: { quoteId: sourceId ?? '' } })
+      : { queryKey: ['crm', 'quotes', 'get', 'disabled'] as const, queryFn: async () => null }),
+    enabled: quoteQueryEnabled,
+    retry: false,
+  });
+
+  const seriesQueryEnabled =
+    hasFinance &&
+    canEdit &&
+    !isConfidential &&
+    typeof orpc.einvoice?.series?.list?.queryOptions === 'function';
+  const seriesQuery = useQuery({
+    ...(seriesQueryEnabled
+      ? orpc.einvoice.series.list.queryOptions()
+      : { queryKey: ['einvoice', 'series', 'list', 'disabled'] as const, queryFn: async () => [] }),
+    enabled: seriesQueryEnabled,
+    retry: false,
+  });
+
+  const defaultSeriesId = useMemo(() => {
+    const all = seriesQuery.data ?? [];
+    const filtered = entityId ? all.filter((s) => s.legalEntityId === entityId) : all;
+    const picked = filtered.find((s) => s.isDefault) ?? filtered[0] ?? null;
+    return picked?.id ?? null;
+  }, [seriesQuery.data, entityId]);
+
+  const normalizedInitialTotal = normalizePositiveWholeVnd(initialTotalAmount);
+  const linkedQuoteTotal = normalizePositiveWholeVnd(linkedQuoteQuery.data?.total);
+  const suggestedTotal = normalizedInitialTotal ?? linkedQuoteTotal;
+  const validInitialPreset = isSignInstallmentPreset(initialPreset) ? initialPreset : null;
+
+  const [totalInput, setTotalInput] = useState(() => normalizedInitialTotal ?? '');
+  const [userEditedTotal, setUserEditedTotal] = useState(false);
+  const [selectedPreset, setSelectedPreset] = useState<SignInstallmentPreset | null>(validInitialPreset);
   const [editing, setEditing] = useState(false);
   const [draftRows, setDraftRows] = useState<EditableRow[]>([]);
   const [vyDraftNote, setVyDraftNote] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const [expandedQrId, setExpandedQrId] = useState<string | null>(null);
   const [remindingItem, setRemindingItem] = useState<SignEnvelopeInstallmentRecordContract | null>(null);
+  const [createdDraftIdsByInstallment, setCreatedDraftIdsByInstallment] = useState<Record<string, string>>({});
+  const [creatingDraftForId, setCreatingDraftForId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!userEditedTotal && totalInput === '' && suggestedTotal) {
+      setTotalInput(suggestedTotal);
+    }
+  }, [userEditedTotal, totalInput, suggestedTotal]);
+
+  useEffect(() => {
+    if (validInitialPreset) {
+      setSelectedPreset((prev) => prev ?? validInitialPreset);
+    }
+  }, [validInitialPreset]);
+
+  const effectiveTotalInput = userEditedTotal || totalInput !== '' ? totalInput : (suggestedTotal ?? '');
+
+  const resolvedBuyerName =
+    linkedQuoteQuery.data?.buyer?.name?.trim() ||
+    linkedQuoteQuery.data?.partyName?.trim() ||
+    buyerName?.trim() ||
+    null;
+  const resolvedBuyerTaxCode = linkedQuoteQuery.data?.buyer?.taxCode?.trim() || buyerTaxCode?.trim() || null;
+  const resolvedBuyerEmail = linkedQuoteQuery.data?.buyer?.email?.trim() || buyerEmail?.trim() || null;
+  const resolvedBuyerAddress = linkedQuoteQuery.data?.buyer?.address?.trim() || buyerAddress?.trim() || null;
+  const resolvedBuyerPartyId = linkedQuoteQuery.data?.partyId ?? buyerPartyId ?? null;
 
   const replaceMutation = useMutation({
     mutationFn: (input: {
@@ -127,9 +222,43 @@ export function InstallmentScheduleCard({
     },
   });
 
+  const createDraftInvoiceMutation = useMutation({
+    mutationFn: async (item: SignEnvelopeInstallmentRecordContract) => {
+      setCreatingDraftForId(item.id);
+      const payload = buildInstallmentEInvoiceDraftSaveInput({
+        installment: item,
+        envelopeTitle: envelopeTitle ?? null,
+        seriesId: defaultSeriesId,
+        legalEntityId: entityId ?? null,
+        buyerName: resolvedBuyerName,
+        buyerTaxCode: resolvedBuyerTaxCode,
+        buyerEmail: resolvedBuyerEmail,
+        buyerAddress: resolvedBuyerAddress,
+        buyerPartyId: resolvedBuyerPartyId,
+        unit: t('draftInvoiceLineUnit'),
+        draftId: createdDraftIdsByInstallment[item.id] ?? null,
+      });
+      const draft = await client.einvoice.drafts.save(payload);
+      return { installmentId: item.id, draftId: draft.id };
+    },
+    onSuccess: ({ installmentId, draftId }) => {
+      setCreatedDraftIdsByInstallment((prev) => ({ ...prev, [installmentId]: draftId }));
+      toast(t('draftInvoiceCreatedToast'), 'success');
+      if (typeof orpc.einvoice?.drafts?.key === 'function') {
+        void queryClient.invalidateQueries({ queryKey: orpc.einvoice.drafts.key() });
+      }
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+    },
+    onSettled: () => {
+      setCreatingDraftForId(null);
+    },
+  });
+
   const vyExtractMutation = useMutation({
     mutationFn: () => {
-      const cleanedTotal = totalInput.replace(/[,\s._]/g, '').trim();
+      const cleanedTotal = effectiveTotalInput.replace(/[,\s._]/g, '').trim();
       return signApi.extractInstallments({
         envelopeId,
         totalAmount: WHOLE_VND_RE.test(cleanedTotal) && cleanedTotal !== '0' ? cleanedTotal : null,
@@ -148,7 +277,10 @@ export function InstallmentScheduleCard({
             dueTrigger: item.dueTrigger ?? '',
           })),
         );
-        if (res.totalAmount) setTotalInput(res.totalAmount);
+        if (res.totalAmount) {
+          setUserEditedTotal(true);
+          setTotalInput(res.totalAmount);
+        }
         setVyDraftNote(res.note ?? t('vyDraftBanner'));
         setEditing(true);
       } else if (res.note) {
@@ -165,7 +297,8 @@ export function InstallmentScheduleCard({
   const editableNow = canEdit && !isClosed && !hasPaidRows;
 
   const handleApplyPreset = (preset: SignInstallmentPreset) => {
-    const cleaned = totalInput.replace(/[,\s._]/g, '').trim();
+    setSelectedPreset(preset);
+    const cleaned = effectiveTotalInput.replace(/[,\s._]/g, '').trim();
     if (!WHOLE_VND_RE.test(cleaned) || cleaned === '0') {
       setLocalError(t('invalidTotalError'));
       return;
@@ -228,7 +361,11 @@ export function InstallmentScheduleCard({
     replaceMutation.isPending ||
     markPaidMutation.isPending ||
     waiveMutation.isPending ||
-    setAutoRemindMutation.isPending;
+    setAutoRemindMutation.isPending ||
+    createDraftInvoiceMutation.isPending;
+
+  const presetLabel = (preset: SignInstallmentPreset): string =>
+    preset === '50_50' ? t('preset5050') : preset === '30_40_30' ? t('preset304030') : t('preset3070');
 
   return (
     <Card data-testid="sign-installments-card">
@@ -292,14 +429,22 @@ export function InstallmentScheduleCard({
 
         {editableNow && !editing ? (
           <div className="space-y-2 rounded-lg border border-border/70 p-3">
+            {selectedPreset && items.length === 0 ? (
+              <p className="text-xs text-muted-foreground" data-testid="sign-installments-handoff-preset-hint">
+                {t('handoffPresetHint', { preset: presetLabel(selectedPreset) })}
+              </p>
+            ) : null}
             <Label htmlFor={`${idPrefix}-total`} className="text-xs">
               {t('totalAmountLabel')}
             </Label>
             <Input
               id={`${idPrefix}-total`}
               inputMode="numeric"
-              value={totalInput}
-              onChange={(e) => setTotalInput(e.target.value)}
+              value={effectiveTotalInput}
+              onChange={(e) => {
+                setUserEditedTotal(true);
+                setTotalInput(e.target.value);
+              }}
               placeholder={t('totalAmountPlaceholder')}
               data-testid="sign-installments-total-input"
             />
@@ -310,17 +455,15 @@ export function InstallmentScheduleCard({
                   key={preset}
                   type="button"
                   size="sm"
-                  variant="secondary"
+                  variant={selectedPreset === preset ? 'default' : 'secondary'}
+                  aria-pressed={selectedPreset === preset}
                   className="min-h-11 sm:min-h-9"
                   disabled={busy}
                   onClick={() => handleApplyPreset(preset)}
+                  data-selected={selectedPreset === preset ? 'true' : undefined}
                   data-testid={`sign-installments-preset-${preset}`}
                 >
-                  {preset === '50_50'
-                    ? t('preset5050')
-                    : preset === '30_40_30'
-                      ? t('preset304030')
-                      : t('preset3070')}
+                  {presetLabel(preset)}
                 </Button>
               ))}
             </div>
@@ -575,6 +718,35 @@ export function InstallmentScheduleCard({
                         {expandedQrId === item.id ? t('hideQr') : t('showQr')}
                       </Button>
                     ) : null}
+                    {hasFinance && canEdit && !isClosed && item.status !== 'waived' ? (
+                      <>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="min-h-11 sm:min-h-9 text-xs"
+                          disabled={busy || creatingDraftForId === item.id}
+                          onClick={() => createDraftInvoiceMutation.mutate(item)}
+                          data-testid={`sign-installment-draft-invoice-${item.seq}`}
+                        >
+                          {creatingDraftForId === item.id
+                            ? t('creatingDraftInvoice')
+                            : createdDraftIdsByInstallment[item.id]
+                              ? t('updateDraftInvoice')
+                              : t('createDraftInvoice')}
+                        </Button>
+                        {createdDraftIdsByInstallment[item.id] ? (
+                          <Link
+                            to="/o/$slug/sales-invoices"
+                            params={{ slug }}
+                            className="inline-flex min-h-11 sm:min-h-9 items-center px-1 text-xs font-medium text-link underline underline-offset-2"
+                            data-testid={`sign-installment-draft-invoice-link-${item.seq}`}
+                          >
+                            {t('openDraftInvoice')}
+                          </Link>
+                        ) : null}
+                      </>
+                    ) : null}
                     {canEdit && item.status === 'pending' ? (
                       <>
                         {!isClosed ? (
@@ -636,6 +808,11 @@ export function InstallmentScheduleCard({
                 </div>
               );
             })}
+            {!hasFinance && canEdit && !isClosed ? (
+              <p className="text-xs text-muted-foreground" data-testid="sign-installments-finance-hint">
+                {t('financeNotInstalledHint')}
+              </p>
+            ) : null}
           </div>
         ) : !editing ? (
           <p className="text-xs text-muted-foreground">{t('emptyHint')}</p>
