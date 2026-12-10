@@ -14,11 +14,12 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Stepper } from '@ludy/ui/components/stepper';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { HrBhxhC12ReconcilePanel } from '../components/hr-bhxh-c12-panel.tsx';
 import { HrPitFinalizationPanel } from '../components/hr-pit-finalization-panel.tsx';
-import { DataTable, ErrorText, Notice, PageCanvas, PageHeader } from '../components/ui.tsx';
+import { DataTable, ErrorText, MoneyText, Notice, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, clientForOrg, errorMessage, getCurrentOrg, isStepUpRequired } from '../lib/api.ts';
 
@@ -47,7 +48,7 @@ export function isCurrentDeclarationRequest(
   );
 }
 
-const NUM = 'text-right tabular-nums';
+const NUM = 'text-right font-sans tabular-nums whitespace-nowrap';
 
 const FINDING_CODE_KEYS = [
   'MISSING_IDENTITY_NUMBER',
@@ -98,7 +99,7 @@ function SheetTable({ sheet, noRows }: { sheet: Sheet; noRows: string }) {
   const numeric = sheet.columns.flatMap((c, i) => (c.kind === 'text' ? [] : [i]));
   const cell = (kind: Sheet['columns'][number]['kind'], value: string | undefined) => {
     const v = value ?? '';
-    if (kind === 'money' && v !== '') return f.money(v, 'VND');
+    if (kind === 'money' && v !== '') return <MoneyText>{f.money(v, 'VND')}</MoneyText>;
     return v;
   };
   return (
@@ -268,11 +269,32 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
     actionNotice && actionNotice.orgSlug === orgSlug && actionNotice.kind === kind && actionNotice.period === period
       ? actionNotice.message
       : null;
+  const declarationSteps = [
+    { id: 'select', label: t('stepper.select'), status: valid ? ('completed' as const) : ('current' as const) },
+    {
+      id: 'check',
+      label: t('stepper.check'),
+      status: shown || shownCheck ? ('completed' as const) : valid ? ('current' as const) : ('upcoming' as const),
+    },
+    {
+      id: 'export',
+      label: t('stepper.export'),
+      status: shownActionNotice ? ('completed' as const) : shown ? ('current' as const) : ('upcoming' as const),
+    },
+  ] as const;
   return (
     <PageCanvas>
       <div className="print:hidden">
         <PageHeader title={t('title')} subtitle={t('subtitle')} info={t('subtitleInfo')} />
       </div>
+      <Card className="mb-4 block min-w-0 max-w-full overflow-hidden px-4 py-2.5 print:hidden">
+        <Stepper
+          steps={declarationSteps}
+          ariaLabel={t('stepper.ariaLabel')}
+          className="max-w-full [&_ol]:max-md:min-w-0 [&_ol]:max-md:flex-wrap"
+          data-testid="hr-declarations-stepper"
+        />
+      </Card>
       <Card className="mb-6 block p-4 print:hidden" aria-label={t('kind')}>
         <div className="flex flex-wrap items-end gap-3">
           <div className="space-y-1">

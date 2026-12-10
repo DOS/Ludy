@@ -38,6 +38,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -77,12 +78,12 @@ export {
   ReturningApplicantHistoryPanel,
 };
 import { DateInput, datesBlockSave } from '../components/date-input.tsx';
-import { DataTable, Empty, ErrorText, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, MoneyText, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
-const NUM = 'text-right tabular-nums';
+const NUM = 'text-right font-sans tabular-nums whitespace-nowrap';
 const WAGE_RE = /^\d{1,16}(\.\d{1,2})?$/;
 export const CANDIDATE_PAGE_SIZE = HR_CANDIDATE_PAGE_MAX;
 
@@ -1828,10 +1829,28 @@ export function HrRecruitingContent() {
       )}
 
       <StatStrip columns={4} data-testid="hr-recruiting-stat-strip">
-        <StatCard label={t('openingsTitle')} value={f.number(openPositionsCount)} />
-        <StatCard label={t('candidatesTitle')} value={f.number(trustworthyTotal ?? candidates.length)} />
-        <StatCard label={t('stages.interview')} value={f.number(interviewCount)} />
-        <StatCard label={t('stages.offer')} value={f.number(offerCount)} />
+        <StatCard density="compact" label={t('openingsTitle')} value={f.number(openPositionsCount)} />
+        <StatCard
+          density="compact"
+          label={t('candidatesTitle')}
+          value={f.number(trustworthyTotal ?? candidates.length)}
+          active={selectedStage === ''}
+          onClick={() => setSelectedStage('')}
+        />
+        <StatCard
+          density="compact"
+          label={t('stages.interview')}
+          value={f.number(interviewCount)}
+          active={selectedStage === 'interview'}
+          onClick={() => setSelectedStage((cur) => (cur === 'interview' ? '' : 'interview'))}
+        />
+        <StatCard
+          density="compact"
+          label={t('stages.offer')}
+          value={f.number(offerCount)}
+          active={selectedStage === 'offer'}
+          onClick={() => setSelectedStage((cur) => (cur === 'offer' ? '' : 'offer'))}
+        />
       </StatStrip>
 
       {isManager && <FunnelAnalyticsSection {...(selectedOpeningId ? { selectedOpeningId } : {})} />}
@@ -1889,7 +1908,7 @@ export function HrRecruitingContent() {
                     )}
                   </TableCell>
                   <TableCell>{o.departmentName ?? '-'}</TableCell>
-                  <TableCell className={NUM}>{band}</TableCell>
+                  <TableCell className={NUM}>{band === '-' ? '-' : <MoneyText>{band}</MoneyText>}</TableCell>
                   <TableCell className={NUM}>{o.candidateCount}</TableCell>
                   <TableCell className="space-x-1 text-right">
                     <Button variant="ghost" size="sm" onClick={() => setEditingOpening(o)}>
@@ -1909,61 +1928,81 @@ export function HrRecruitingContent() {
       <section className="min-w-0">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-medium text-foreground">{t('candidatesTitle')}</h2>
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <NativeSelect className="min-w-0 max-w-full" value={selectedOpeningId} onChange={(e) => setSelectedOpeningId(e.target.value)} aria-label={t('fields.opening')}>
-              <NativeSelectOption value="">{t('allOpenings')}</NativeSelectOption>
-              {openings.map((o) => (
-                <NativeSelectOption key={o.id} value={o.id}>
-                  {o.title}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-            <NativeSelect className="min-w-0 max-w-full" value={selectedStage} onChange={(e) => setSelectedStage(e.target.value as HrCandidateStage | '')} aria-label={t('fields.stage')}>
-              <NativeSelectOption value="">{t('allStages')}</NativeSelectOption>
-              {HR_CANDIDATE_STAGES.map((st) => (
-                <NativeSelectOption key={st} value={st}>
-                  {t(`stages.${st}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-            <NativeSelect
-              className="min-w-0 max-w-full max-md:[&_select]:min-h-11"
-              value={selectedSource}
-              onChange={(e) => setSelectedSource(e.target.value as HrCandidateSource | '')}
-              aria-label={t('sourceLabel')}
-              data-testid="hr-filter-source"
-            >
-              <NativeSelectOption value="">{t('allSources')}</NativeSelectOption>
-              {HR_CANDIDATE_SOURCES.map((src) => (
-                <NativeSelectOption key={src} value={src}>
-                  {t(`sources.${src}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-            <NativeSelect
-              className="min-w-0 max-w-full max-md:[&_select]:min-h-11"
-              value={selectedSourceChannel}
-              onChange={(e) => setSelectedSourceChannel(e.target.value as HrCandidateSourceChannel | '')}
-              aria-label={t('channelLabel')}
-              data-testid="hr-filter-source-channel"
-            >
-              <NativeSelectOption value="">{t('allChannels')}</NativeSelectOption>
-              {HR_CANDIDATE_SOURCE_CHANNELS.map((ch) => (
-                <NativeSelectOption key={ch} value={ch}>
-                  {t(`channels.${ch}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </div>
         </div>
-        {candidatesQuery.isPending ? (
-          <TableSkeleton columns={7} />
-        ) : candidatesQuery.error && candidates.length === 0 ? (
-          <ErrorText>{errorMessage(candidatesQuery.error)}</ErrorText>
-        ) : candidates.length === 0 ? (
-          <Empty title={t('emptyCandidates')} hint={t('emptyCandidatesHint')} />
-        ) : (
-          <>
+        <Card className="block gap-0 py-0 [&>div:last-child]:rounded-none [&>div:last-child]:border-0" data-testid="hr-recruiting-candidates-card">
+          <FilterBar
+            variant="embedded"
+            data-testid="hr-recruiting-candidates-filter"
+            filters={
+              <>
+                <NativeSelect className="min-w-0 max-w-full" value={selectedOpeningId} onChange={(e) => setSelectedOpeningId(e.target.value)} aria-label={t('fields.opening')}>
+                  <NativeSelectOption value="">{t('allOpenings')}</NativeSelectOption>
+                  {openings.map((o) => (
+                    <NativeSelectOption key={o.id} value={o.id}>
+                      {o.title}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+                <NativeSelect className="min-w-0 max-w-full" value={selectedStage} onChange={(e) => setSelectedStage(e.target.value as HrCandidateStage | '')} aria-label={t('fields.stage')}>
+                  <NativeSelectOption value="">{t('allStages')}</NativeSelectOption>
+                  {HR_CANDIDATE_STAGES.map((st) => (
+                    <NativeSelectOption key={st} value={st}>
+                      {t(`stages.${st}`)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+                <NativeSelect
+                  className="min-w-0 max-w-full max-md:[&_select]:min-h-11"
+                  value={selectedSource}
+                  onChange={(e) => setSelectedSource(e.target.value as HrCandidateSource | '')}
+                  aria-label={t('sourceLabel')}
+                  data-testid="hr-filter-source"
+                >
+                  <NativeSelectOption value="">{t('allSources')}</NativeSelectOption>
+                  {HR_CANDIDATE_SOURCES.map((src) => (
+                    <NativeSelectOption key={src} value={src}>
+                      {t(`sources.${src}`)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+                <NativeSelect
+                  className="min-w-0 max-w-full max-md:[&_select]:min-h-11"
+                  value={selectedSourceChannel}
+                  onChange={(e) => setSelectedSourceChannel(e.target.value as HrCandidateSourceChannel | '')}
+                  aria-label={t('channelLabel')}
+                  data-testid="hr-filter-source-channel"
+                >
+                  <NativeSelectOption value="">{t('allChannels')}</NativeSelectOption>
+                  {HR_CANDIDATE_SOURCE_CHANNELS.map((ch) => (
+                    <NativeSelectOption key={ch} value={ch}>
+                      {t(`channels.${ch}`)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </>
+            }
+            hasActiveFilters={selectedOpeningId !== '' || selectedStage !== '' || selectedSource !== '' || selectedSourceChannel !== ''}
+            onClearAll={() => {
+              setSelectedOpeningId('');
+              setSelectedStage('');
+              setSelectedSource('');
+              setSelectedSourceChannel('');
+            }}
+            clearLabel={t('clearFilters')}
+          />
+          {candidatesQuery.isPending ? (
+            <div className="p-4">
+              <TableSkeleton columns={7} />
+            </div>
+          ) : candidatesQuery.error && candidates.length === 0 ? (
+            <div className="p-4">
+              <ErrorText>{errorMessage(candidatesQuery.error)}</ErrorText>
+            </div>
+          ) : candidates.length === 0 ? (
+            <div className="p-4">
+              <Empty title={t('emptyCandidates')} hint={t('emptyCandidatesHint')} compact />
+            </div>
+          ) : (
             <DataTable head={[t('fields.candidateName'), t('fields.opening'), t('sourceLabel'), t('fields.stage'), t('fields.expectedWage'), t('fields.interview'), '']} numeric={[4]}>
               {candidates.map((c) => (
                 <TableRow key={c.id} data-testid="hr-candidate-row">
@@ -1980,7 +2019,15 @@ export function HrRecruitingContent() {
                   <TableCell>
                     <Badge variant="outline">{t(`stages.${c.stage}`)}</Badge>
                   </TableCell>
-                  <TableCell className={NUM}>{c.agreedWage ? f.money(c.agreedWage, 'VND') : c.expectedWage ? f.money(c.expectedWage, 'VND') : '-'}</TableCell>
+                  <TableCell className={NUM}>
+                    {c.agreedWage ? (
+                      <MoneyText>{f.money(c.agreedWage, 'VND')}</MoneyText>
+                    ) : c.expectedWage ? (
+                      <MoneyText>{f.money(c.expectedWage, 'VND')}</MoneyText>
+                    ) : (
+                      '-'
+                    )}
+                  </TableCell>
                   <TableCell>
                     {c.interviewStartsAt ? (
                       <div>
@@ -1999,34 +2046,34 @@ export function HrRecruitingContent() {
                 </TableRow>
               ))}
             </DataTable>
-            {candidatesQuery.error && (
-              <div className="mt-3">
-                <ErrorText>{errorMessage(candidatesQuery.error)}</ErrorText>
-              </div>
+          )}
+        </Card>
+        {candidatesQuery.error && candidates.length > 0 && (
+          <div className="mt-3">
+            <ErrorText>{errorMessage(candidatesQuery.error)}</ErrorText>
+          </div>
+        )}
+        {showPaginationStatus && candidates.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3" data-testid="hr-candidate-pagination">
+            <p className="text-xs text-muted-foreground" data-testid="hr-candidate-loaded-count">
+              {trustworthyTotal !== undefined
+                ? t('pagination.loadedOfTotal', { loaded: String(candidates.length), total: String(trustworthyTotal) })
+                : candidatesQuery.hasNextPage
+                  ? t('pagination.loadedMoreAvailable', { loaded: String(candidates.length) })
+                  : t('pagination.loadedAll', { loaded: String(candidates.length) })}
+            </p>
+            {candidatesQuery.hasNextPage && (
+              <Button
+                variant="outline"
+                size="sm"
+                loading={candidatesQuery.isFetchingNextPage}
+                onClick={() => void candidatesQuery.fetchNextPage()}
+                data-testid="hr-candidate-load-more"
+              >
+                {t('pagination.loadMore')}
+              </Button>
             )}
-            {showPaginationStatus && (
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-3" data-testid="hr-candidate-pagination">
-                <p className="text-xs text-muted-foreground" data-testid="hr-candidate-loaded-count">
-                  {trustworthyTotal !== undefined
-                    ? t('pagination.loadedOfTotal', { loaded: String(candidates.length), total: String(trustworthyTotal) })
-                    : candidatesQuery.hasNextPage
-                      ? t('pagination.loadedMoreAvailable', { loaded: String(candidates.length) })
-                      : t('pagination.loadedAll', { loaded: String(candidates.length) })}
-                </p>
-                {candidatesQuery.hasNextPage && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    loading={candidatesQuery.isFetchingNextPage}
-                    onClick={() => void candidatesQuery.fetchNextPage()}
-                    data-testid="hr-candidate-load-more"
-                  >
-                    {t('pagination.loadMore')}
-                  </Button>
-                )}
-              </div>
-            )}
-          </>
+          </div>
         )}
       </section>
     </PageCanvas>
