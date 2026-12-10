@@ -13,10 +13,10 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { AiActionButton } from '../ai-action-button.tsx';
-import { useLegalEntity } from '../entity-switcher.tsx';
 import { ErrorText } from '../ui.tsx';
 import { useFormat } from '../../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { chooseEntity, useKeptEntity } from '../../lib/legal-entity-choice.ts';
 import { installedModules, useModulesVersion } from '../../lib/org-modules.ts';
 import { safeQrSvgPath } from '../../lib/qr-svg.ts';
 import {
@@ -38,6 +38,14 @@ import { InstallmentRemindDialog } from './installment-remind-dialog.tsx';
 import { SIGN_QR_QUIET_ZONE } from './sign-qr-modal.tsx';
 
 const WHOLE_VND_RE = /^[0-9]+$/;
+
+function safeInstalledModules(): string[] {
+  try {
+    return installedModules();
+  } catch {
+    return [];
+  }
+}
 
 export interface InstallmentScheduleCardProps {
   slug: string;
@@ -89,13 +97,31 @@ export function InstallmentScheduleCard({
   const f = useFormat();
   const idPrefix = useId();
   useModulesVersion();
-  const activeModules = installedModules();
+  const activeModules = safeInstalledModules();
   const hasFinance = activeModules.includes('finance');
   const hasCrm = activeModules.includes('crm');
-  const { entityId } = useLegalEntity(slug);
+  const keptEntityId = useKeptEntity(slug);
 
   const isConfidential = sourceKind === 'hr_contract' || sourceKind === 'meeting_minutes';
   const isClosed = envelopeStatus === 'voided' || envelopeStatus === 'declined' || envelopeStatus === 'expired';
+
+  const entitiesQueryEnabled =
+    hasFinance &&
+    canEdit &&
+    !isConfidential &&
+    typeof orpc.bookEntities?.list?.queryOptions === 'function';
+  const bookEntitiesQuery = useQuery({
+    ...(entitiesQueryEnabled
+      ? orpc.bookEntities.list.queryOptions()
+      : { queryKey: ['bookEntities', 'list', 'disabled'] as const, queryFn: async () => [] }),
+    enabled: entitiesQueryEnabled,
+    staleTime: 60_000,
+    retry: false,
+  });
+  const entityId = useMemo(
+    () => (hasFinance ? chooseEntity(bookEntitiesQuery.data ?? [], keptEntityId) : null),
+    [hasFinance, bookEntitiesQuery.data, keptEntityId],
+  );
 
   const listQuery = useQuery({
     queryKey: installmentsQueryKey(envelopeId),
