@@ -21,6 +21,7 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Label } from '@ludy/ui/components/label';
@@ -229,6 +230,8 @@ export function HrAttendancePage() {
   const [adjMethod, setAdjMethod] = useState<'manual' | 'web' | 'qr'>('manual');
   const [adjStatus, setAdjStatus] = useState<'adjusted' | 'present' | 'half_day'>('adjusted');
   const [adjNote, setAdjNote] = useState('');
+  const [logSearch, setLogSearch] = useState('');
+  const [logStatusFilter, setLogStatusFilter] = useState('');
 
   const meQ = useQuery(orpc.me.get.queryOptions());
   const roleHere = meQ.data?.orgs.find((o) => o.slug === slug)?.role;
@@ -1230,6 +1233,46 @@ export function HrAttendancePage() {
 
         {decideExceptionMut.error && <ErrorText>{errorMessage(decideExceptionMut.error)}</ErrorText>}
 
+        {logs.length > 0 && (
+          <FilterBar
+            variant="embedded"
+            className="-mx-4 border-t border-border"
+            data-testid="hr-attendance-logs-filter"
+            search={
+              <Input
+                type="search"
+                value={logSearch}
+                onChange={(e) => setLogSearch(e.target.value)}
+                placeholder={t('filter.searchEmployee')}
+                aria-label={t('filter.searchEmployee')}
+                className="w-56 max-w-full"
+                data-testid="hr-attendance-logs-search"
+              />
+            }
+            filters={
+              <NativeSelect
+                value={logStatusFilter}
+                onChange={(e) => setLogStatusFilter(e.target.value)}
+                aria-label={t('colStatus')}
+                data-testid="hr-attendance-logs-status-filter"
+              >
+                <NativeSelectOption value="">{t('filter.statusAll')}</NativeSelectOption>
+                {Array.from(new Set(logs.map((row) => row.status))).map((st) => (
+                  <NativeSelectOption key={st} value={st}>
+                    {ta(`statuses.${st}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            }
+            hasActiveFilters={logSearch.trim() !== '' || logStatusFilter !== ''}
+            onClearAll={() => {
+              setLogSearch('');
+              setLogStatusFilter('');
+            }}
+            clearLabel={t('filter.clearFilters')}
+          />
+        )}
+
         {logs.length === 0 ? (
           <p className="text-sm text-muted-foreground">{t('empty')}</p>
         ) : (
@@ -1247,7 +1290,14 @@ export function HrAttendancePage() {
               t('colActions'),
             ]}
           >
-            {logs.map((row) => (
+            {logs
+              .filter((row) => {
+                if (logStatusFilter !== '' && row.status !== logStatusFilter) return false;
+                const q = logSearch.trim().toLowerCase();
+                if (q !== '' && !row.employeeName.toLowerCase().includes(q)) return false;
+                return true;
+              })
+              .map((row) => (
               <TableRow key={row.id} data-testid={`hr-attendance-row-${row.id}`}>
                 <TableCell data-label={t('colEmployee')} className="font-medium">{row.employeeName}</TableCell>
                 <TableCell data-label={t('colDate')} className="tabular-nums">{row.workDate}</TableCell>

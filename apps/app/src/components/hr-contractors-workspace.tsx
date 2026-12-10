@@ -21,6 +21,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -529,8 +530,12 @@ function ContractorDetailPanel({
 
       {!summary.erased && (
         <div className="mt-5 border-t border-border pt-4" data-testid="hr-contractor-commitments">
-          <h4 className="text-sm font-semibold text-foreground">{t('commitmentSection')}</h4>
-          <p className="mt-1 text-xs text-muted-foreground">{t('commitmentHint')}</p>
+          <div className="flex items-center gap-1.5">
+            <h4 className="text-sm font-semibold text-foreground">{t('commitmentSection')}</h4>
+            <InfoPopover label={t('commitmentSection')} side="bottom" align="start">
+              {t('commitmentHint')}
+            </InfoPopover>
+          </div>
 
           {!canCreateCommitment && active && (
             <p className="mt-2 rounded-md border border-warning/40 bg-warning/10 p-2 text-xs text-warning" data-testid="hr-contractor-commitment-prereq">
