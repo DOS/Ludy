@@ -13,7 +13,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@ludy/ui/components/select';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CodeText, Empty, ErrorText, LoadError, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
@@ -322,21 +322,18 @@ export function IntakePage() {
                         <TableCell>
                           {isEditing ? (
                             <div className="space-y-2 py-1">
-                              <Select
+                              <NativeSelect
+                                aria-label={t('colTargetKind')}
                                 value={editTargetKind}
-                                onValueChange={(v) => setEditTargetKind(v as IntakeRuleTargetKindContract)}
+                                onChange={(e) => setEditTargetKind(e.target.value as IntakeRuleTargetKindContract)}
+                                className="min-h-11 w-48"
                               >
-                                <SelectTrigger className="min-h-11 w-48">
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {TARGET_KINDS.map((kind) => (
-                                    <SelectItem key={kind} value={kind}>
-                                      {t(`targetKinds.${kind}`)}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
+                                {TARGET_KINDS.map((kind) => (
+                                  <NativeSelectOption key={kind} value={kind}>
+                                    {t(`targetKinds.${kind}`)}
+                                  </NativeSelectOption>
+                                ))}
+                              </NativeSelect>
                               <label className="flex items-center gap-2 text-xs text-foreground">
                                 <Checkbox
                                   checked={teachRule}
@@ -346,19 +343,22 @@ export function IntakePage() {
                               </label>
                               {teachRule ? (
                                 <div className="flex flex-wrap items-center gap-2">
-                                  <Select
+                                  <NativeSelect
+                                    aria-label={t('colMatchKind')}
                                     value={teachMatchKind}
-                                    onValueChange={(v) => setTeachMatchKind(v as IntakeRuleMatchKindContract)}
+                                    onChange={(e) => setTeachMatchKind(e.target.value as IntakeRuleMatchKindContract)}
+                                    className="min-h-11 w-40"
                                   >
-                                    <SelectTrigger className="min-h-11 w-40">
-                                      <SelectValue />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                      <SelectItem value="filename_keyword">{t('matchKinds.filename_keyword')}</SelectItem>
-                                      <SelectItem value="header_keyword">{t('matchKinds.header_keyword')}</SelectItem>
-                                      <SelectItem value="tax_code">{t('matchKinds.tax_code')}</SelectItem>
-                                    </SelectContent>
-                                  </Select>
+                                    <NativeSelectOption value="filename_keyword">
+                                      {t('matchKinds.filename_keyword')}
+                                    </NativeSelectOption>
+                                    <NativeSelectOption value="header_keyword">
+                                      {t('matchKinds.header_keyword')}
+                                    </NativeSelectOption>
+                                    <NativeSelectOption value="tax_code">
+                                      {t('matchKinds.tax_code')}
+                                    </NativeSelectOption>
+                                  </NativeSelect>
                                   <Input
                                     value={teachMatchText}
                                     onChange={(e) => setTeachMatchText(e.target.value)}
