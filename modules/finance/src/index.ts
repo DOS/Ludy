@@ -378,6 +378,7 @@ export * from './domain/opening-balance.ts';
 export * from './domain/stock-opening.ts';
 export * from './domain/cash-voucher.ts';
 export * from './domain/foreign-currency.ts';
+export * from './domain/fx-rate-hub.ts';
 export * from './domain/bank-statement.ts';
 export * from './domain/bank-match.ts';
 export * from './domain/tax-risk-audit.ts';
