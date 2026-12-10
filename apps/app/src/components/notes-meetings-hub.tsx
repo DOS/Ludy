@@ -154,7 +154,7 @@ export function NotesMeetingsHub({
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-xs font-medium text-muted-foreground">{t('unsavedHeading')}</h3>
           {unsavedMeetings.length > 0 && (
-            <Badge variant="outline" className="text-[11px] tabular-nums">
+            <Badge variant="outline" className="text-xs tabular-nums">
               {unsavedMeetings.length}
             </Badge>
           )}
@@ -181,7 +181,7 @@ export function NotesMeetingsHub({
                     >
                       {meeting.title}
                     </Link>
-                    <span className="text-[11px] text-subtle-foreground tabular-nums">
+                    <span className="text-xs text-subtle-foreground tabular-nums">
                       {f.date(meeting.startedAt ?? meeting.createdAt)}
                     </span>
                   </div>
@@ -209,7 +209,7 @@ export function NotesMeetingsHub({
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-xs font-medium text-muted-foreground">{t('upcomingHeading')}</h3>
           {upcomingEvents.length > 0 && (
-            <Badge variant="outline" className="text-[11px] tabular-nums">
+            <Badge variant="outline" className="text-xs tabular-nums">
               {upcomingEvents.length}
             </Badge>
           )}
@@ -231,7 +231,7 @@ export function NotesMeetingsHub({
                 >
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-medium text-foreground">{ev.title}</p>
-                    <span className="text-[11px] text-subtle-foreground tabular-nums">
+                    <span className="text-xs text-subtle-foreground tabular-nums">
                       {f.dateTime(ev.startsAt)}
                     </span>
                   </div>

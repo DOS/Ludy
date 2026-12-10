@@ -219,6 +219,8 @@ export function TasksPage() {
         <ViewTabs scope="kernel.task" filters={filters} sort={sort} onApply={applyView} />
         <TaskFilterBar
           popover
+          variant="embedded"
+          className="rounded-lg border border-border"
           idPrefix="tasks-filter"
           bar={bar}
           setBar={setBar}
@@ -281,7 +283,7 @@ export function TasksPage() {
                     {(task.checklist?.length ?? 0) > 0 && (
                       <TaskChecklistBadge
                         steps={task.checklist ?? []}
-                        className="ml-2 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] tabular-nums text-muted-foreground"
+                        className="ml-2 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground"
                       />
                     )}
                     {task.tainted && (
