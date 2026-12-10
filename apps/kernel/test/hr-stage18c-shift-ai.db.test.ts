@@ -315,6 +315,8 @@ suite('HR Stage 18 S18-3 Ly shift schedule check AI (#7866)', () => {
             orgId: o.orgId,
             actor: asUser(o.admin),
             role: 'admin',
+            query: async () => ({ status: 'not_installed' as const, module: 'hr' }),
+            reviserOf: () => null,
             agent: null,
             memberVy: null,
             installed: () => true,
