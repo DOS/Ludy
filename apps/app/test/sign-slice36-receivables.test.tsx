@@ -4,7 +4,6 @@
 // - SignReceivablesPanelView KPI strip, filter pills, and batch reminder confirmation dialog SSR rendering
 // - Max-20 batch reminder cap and VI/EN i18n parity
 import type { ReactNode } from 'react';
-import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi as vitest } from 'vitest';
@@ -223,33 +222,31 @@ describe('SignReceivablesPanelView SSR rendering, max-20 cap, and i18n parity (#
     };
 
     const html = renderToStaticMarkup(
-      createElement(
-        IntlProvider,
-        { locale: 'vi', messages: vi },
-        createElement(SignReceivablesPanelView, {
-          slug: 'demo',
-          canWriteSign: true,
-          data: sampleData,
-          isLoading: false,
-          isError: false,
-          bucketFilter: 'all',
-          onBucketFilterChange: () => {},
-          search: '',
-          onSearchChange: () => {},
-          selectedIds: ['01950000-0000-7000-8000-000000000001'],
-          onToggleRow: () => {},
-          onToggleSelectAllVisible: () => {},
-          onExportCsv: () => {},
-          onOpenBatchRemind: () => {},
-          batchDialogOpen: true,
-          batchChannel: 'email',
-          onBatchChannelChange: () => {},
-          batchSending: false,
-          batchOutcomes: null,
-          onCloseBatchDialog: () => {},
-          onSubmitBatchRemind: () => {},
-        }),
-      ),
+      <IntlProvider locale="vi" messages={vi}>
+        <SignReceivablesPanelView
+          slug="demo"
+          canWriteSign
+          data={sampleData}
+          isLoading={false}
+          isError={false}
+          bucketFilter="all"
+          onBucketFilterChange={() => {}}
+          search=""
+          onSearchChange={() => {}}
+          selectedIds={['01950000-0000-7000-8000-000000000001']}
+          onToggleRow={() => {}}
+          onToggleSelectAllVisible={() => {}}
+          onExportCsv={() => {}}
+          onOpenBatchRemind={() => {}}
+          batchDialogOpen
+          batchChannel="email"
+          onBatchChannelChange={() => {}}
+          batchSending={false}
+          batchOutcomes={null}
+          onCloseBatchDialog={() => {}}
+          onSubmitBatchRemind={() => {}}
+        />
+      </IntlProvider>,
     );
 
     expect(html).toContain('data-testid="sign-receivables-kpi-strip"');
