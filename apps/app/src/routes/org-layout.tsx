@@ -656,7 +656,7 @@ export function OrgLayout() {
           vyOpen={vyDrawerOpen}
           onOpenVy={() => {
             setVyPrompt(null);
-            setVyDrawerOpen(true);
+            setVyDrawerOpen((prev) => !prev);
           }}
           canUseVy={canUseVy}
           gmName={gmName}
@@ -727,30 +727,30 @@ export function OrgLayout() {
             onOpenChange={setPaletteOpen}
           />
           {canQuickCapture && <QuickCaptureDialog slug={slug} open={quickCaptureOpen} onOpenChange={setQuickCaptureOpen} />}
-          <VyDrawer
-            orgId={org?.orgId}
-            slug={slug}
-            open={vyDrawerOpen}
-            onOpenChange={(open) => {
-              setVyDrawerOpen(open);
-              if (!open) setVyPrompt(null);
-            }}
-            gmName={gmName}
-            canUseVy={canUseVy}
-            permissionsLoaded={orgDetail.isSuccess}
-            canViewAiBudgets={canViewAiBudgets}
-            aiMeter={aiMeter.data}
-            todayItems={vyToday.data?.items ?? []}
-            todayLoading={vyToday.isPending}
-            todayError={vyToday.isError ? errorMessage(vyToday.error) : null}
-            role={roleHere}
-            modules={installedModules()}
-            prompt={vyPrompt}
-            canApproveFinance={
-              roleHere !== 'viewer' && canApproveProposals(roleHere, orgDetail.data?.permissions)
-            }
-          />
         </div>
+        <VyDrawer
+          orgId={org?.orgId}
+          slug={slug}
+          open={vyDrawerOpen}
+          onOpenChange={(open) => {
+            setVyDrawerOpen(open);
+            if (!open) setVyPrompt(null);
+          }}
+          gmName={gmName}
+          canUseVy={canUseVy}
+          permissionsLoaded={orgDetail.isSuccess}
+          canViewAiBudgets={canViewAiBudgets}
+          aiMeter={aiMeter.data}
+          todayItems={vyToday.data?.items ?? []}
+          todayLoading={vyToday.isPending}
+          todayError={vyToday.isError ? errorMessage(vyToday.error) : null}
+          role={roleHere}
+          modules={installedModules()}
+          prompt={vyPrompt}
+          canApproveFinance={
+            roleHere !== 'viewer' && canApproveProposals(roleHere, orgDetail.data?.permissions)
+          }
+        />
       </div>
     </div>
     </TooltipProvider>
