@@ -365,7 +365,16 @@ export function JournalPage() {
                 </p>
               )}
               {/* The lines (#3601, #7887): semantic @ludy/ui Table with account, Debit, and Credit columns. */}
-              <Table container={{ className: 'mt-2' }} className="[&_td]:whitespace-normal" aria-label={t('linesOf', { name: entry.description })}>
+              <Table
+                container={{
+                  className: 'mt-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  role: 'group',
+                  tabIndex: 0,
+                  'aria-label': t('linesOf', { name: entry.description }),
+                }}
+                className="[&_td]:whitespace-normal"
+                aria-label={t('linesOf', { name: entry.description })}
+              >
                 <TableHeader>
                   <TableRow className="text-xs text-subtle-foreground hover:bg-transparent">
                     <TableHead scope="col" className="h-auto pb-1 pr-3 pl-0 font-medium text-subtle-foreground">

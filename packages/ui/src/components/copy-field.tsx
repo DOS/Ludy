@@ -123,6 +123,7 @@ function CopyField({
           )}
           <span>{copied ? copiedLabel : copyLabel}</span>
         </Button>
+        {/* Keep the polite live region mounted while toggling role="status" only when copied so SSR checks do not see an idle status landmark. */}
         <span role={copied ? "status" : undefined} aria-live="polite" className="sr-only">
           {copied ? copiedLabel : ""}
         </span>

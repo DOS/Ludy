@@ -806,7 +806,7 @@ export function ResultStrip({
               {due ? f.date(due) : t('deadlineUnknown')}
             </span>
           }
-          hint={`${f.date(data.period.from)} - ${f.date(data.period.to)}`}
+          hint={`${t('period')}: ${f.date(data.period.from)} - ${f.date(data.period.to)}`}
           className="p-3"
         />
         <StatCard

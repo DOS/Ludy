@@ -37,6 +37,7 @@ export function MoneyTilesView({ slug, data }: { slug: string; data: Available }
           hint={t('receivables.hint')}
           href={`/o/${slug}/customers`}
           linkTestId="home-money-receivables"
+          className="min-h-11"
         />
         <StatCard
           label={t('payables.label')}
@@ -44,6 +45,7 @@ export function MoneyTilesView({ slug, data }: { slug: string; data: Available }
           hint={t('payables.hint')}
           href={`/o/${slug}/vendors`}
           linkTestId="home-money-payables"
+          className="min-h-11"
         />
         <StatCard
           label={t('bank.label')}
@@ -65,6 +67,7 @@ export function MoneyTilesView({ slug, data }: { slug: string; data: Available }
           }
           href={`/o/${slug}/bank`}
           linkTestId="home-money-bank"
+          className="min-h-11"
         />
       </StatStrip>
     </section>

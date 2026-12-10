@@ -429,6 +429,7 @@ export function InboxPage() {
             ) : org.data?.inboundAddress ? (
               <CopyField
                 value={org.data.inboundAddress}
+                inputAriaLabel={t('forwardTitle')}
                 copyLabel={t('copyAddress')}
                 copiedLabel={t('addressCopied')}
                 onCopied={() => toast(t('addressCopied'))}
@@ -458,6 +459,7 @@ export function InboxPage() {
               <span className="text-xs text-subtle-foreground">{t('forwardTo')}</span>
               <CopyField
                 value={org.data.inboundAddress}
+                inputAriaLabel={t('forwardTo')}
                 copyLabel={t('copyAddress')}
                 copiedLabel={t('addressCopied')}
                 onCopied={() => toast(t('addressCopied'))}
