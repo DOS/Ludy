@@ -8,6 +8,7 @@ import { useTranslations } from 'use-intl';
 import type { LegalEntity, MarketplaceVatRateRow } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ErrorText, RowsSkeleton } from '../components/ui.tsx';
@@ -176,15 +177,19 @@ export function MarketplaceVatRateCard({ role }: { role: Role }) {
   const entity = list.find((e) => e.id === chosen) ?? list[0];
   if (!canManage) return null;
   return (
-    <Card role="group" aria-labelledby={headingId} className="block p-4">
-      <details data-testid="marketplace-vat-card">
-        <summary className="flex min-h-11 cursor-pointer flex-wrap items-center gap-x-3 gap-y-1">
+    <Card role="group" aria-labelledby={headingId} className="block p-0">
+      <DisclosureCard
+        title={
           <span id={headingId} className="text-sm font-medium text-muted-foreground">
             {t('title')}
           </span>
-          {entity && <Status legalEntityId={entity.id} />}
-        </summary>
-        <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
+        }
+        badge={entity ? <Status legalEntityId={entity.id} /> : undefined}
+        keepMounted
+        className="border-0"
+        data-testid="marketplace-vat-card"
+      >
+        <p className="text-sm text-muted-foreground">{t('intro')}</p>
         {entities.isLoading ? (
           <RowsSkeleton />
         ) : entities.error ? (
@@ -203,7 +208,7 @@ export function MarketplaceVatRateCard({ role }: { role: Role }) {
             <Rows key={entity.id} legalEntityId={entity.id} entities={list} canManage={canManage} />
           </>
         ) : null}
-      </details>
+      </DisclosureCard>
     </Card>
   );
 }

@@ -11,9 +11,9 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { AdvanceSettlePanel } from '../components/advance-settle-panel.tsx';
-import { DataTable, ErrorText } from '../components/ui.tsx';
+import { DataTable, LoadError } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, orpc } from '../lib/api.ts';
+import { orpc } from '../lib/api.ts';
 import { settleByCash, settleByJournal, settleByPurchaseDocuments } from '../lib/staff-advances.ts';
 import { canEnterVoucher } from '../lib/vouchers.ts';
 import { JournalVoucherFormPanel } from './journal-voucher.tsx';
@@ -121,12 +121,7 @@ export function StaffAdvancesCard({ slug, legalEntityId, ready }: { slug: string
       <p className="mt-1 text-xs text-subtle-foreground">{t('subtitle')}</p>
       <Card className="mt-3 block p-4">
         {read.isError ? (
-          <ErrorText>
-            {errorMessage(read.error)}{' '}
-            <button type="button" className="min-h-11 underline md:min-h-8" onClick={() => void read.refetch()}>
-              {t('retry')}
-            </button>
-          </ErrorText>
+          <LoadError error={read.error} refetch={read.refetch} isFetching={read.isFetching} />
         ) : !data ? (
           <p className="text-sm text-muted-foreground" role="status" aria-busy="true">
             {t('loading')}

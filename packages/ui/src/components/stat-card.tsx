@@ -40,9 +40,10 @@ interface StatCardProps
   value: React.ReactNode
   delta?: string | undefined
   deltaTone?: StatDeltaTone | undefined
-  hint?: string | undefined
-  info?: React.ReactNode
+  hint?: React.ReactNode | undefined
+  info?: React.ReactNode | undefined
   href?: string | undefined
+  linkTestId?: string | undefined
   density?: StatCardDensity | undefined
   onClick?: (() => void) | undefined
   active?: boolean | undefined
@@ -56,6 +57,7 @@ function StatCard({
   hint,
   info,
   href,
+  linkTestId,
   density = "default",
   onClick,
   active = false,
@@ -137,6 +139,7 @@ function StatCard({
         {href ? (
           <a
             href={href}
+            data-testid={linkTestId}
             onClick={onClick ? () => onClick() : undefined}
             className="text-xs font-medium text-muted-foreground outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-3 focus-visible:after:ring-ring/50"
           >
@@ -162,7 +165,7 @@ function StatCard({
         <span className={valueClasses}>{value}</span>
         {deltaNode}
       </div>
-      {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
+      {hint ? <div className="text-xs text-muted-foreground">{hint}</div> : null}
     </div>
   )
 }

@@ -9,6 +9,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { CollapsibleAlertBar } from '@ludy/ui/components/collapsible-alert-bar';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Stepper, type StepperStep } from '@ludy/ui/components/stepper';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
@@ -779,30 +780,47 @@ export function ResultStrip({
         </div>
         <div className="md:shrink-0 [&>*]:w-full md:[&>*]:w-auto">{action}</div>
       </div>
-      <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 text-sm md:grid-cols-5">
-        <div>
-          <dt className="text-xs text-muted-foreground">{t('period')}</dt>
-          <dd className="text-foreground">{`${f.date(data.period.from)} - ${f.date(data.period.to)}`}</dd>
-        </div>
-        <div>
-          <dt className="text-xs text-muted-foreground">{t('inputVat')}</dt>
-          <dd className="tabular-nums whitespace-nowrap text-foreground" data-testid="vat-strip-input">{f.money(amountOf('24'))}</dd>
-        </div>
-        <div>
-          <dt className="text-xs text-muted-foreground">{t('outputVat')}</dt>
-          <dd className="tabular-nums whitespace-nowrap text-foreground" data-testid="vat-strip-output">{f.money(amountOf('35'))}</dd>
-        </div>
-        <div>
-          <dt className="text-xs text-muted-foreground">{t('deadline')}</dt>
-          <dd className="text-foreground" data-testid="vat-strip-deadline">{due ? f.date(due) : t('deadlineUnknown')}</dd>
-        </div>
-        <div>
-          <dt className="text-xs text-muted-foreground">{t('status')}</dt>
-          <dd>
-            {data.filed ? <Badge variant="success">{t('filed', { date: f.date(data.filed.markedAt.slice(0, 10)) })}</Badge> : <Badge variant="warning">{t('notFiled')}</Badge>}
-          </dd>
-        </div>
-      </dl>
+      <StatStrip columns={4} className="mt-4 gap-3">
+        <StatCard
+          label={t('inputVat')}
+          value={
+            <span className="text-base font-medium whitespace-nowrap" data-testid="vat-strip-input">
+              {f.money(amountOf('24'))}
+            </span>
+          }
+          className="p-3"
+        />
+        <StatCard
+          label={t('outputVat')}
+          value={
+            <span className="text-base font-medium whitespace-nowrap" data-testid="vat-strip-output">
+              {f.money(amountOf('35'))}
+            </span>
+          }
+          className="p-3"
+        />
+        <StatCard
+          label={t('deadline')}
+          value={
+            <span className="text-base font-medium" data-testid="vat-strip-deadline">
+              {due ? f.date(due) : t('deadlineUnknown')}
+            </span>
+          }
+          hint={`${t('period')}: ${f.date(data.period.from)} - ${f.date(data.period.to)}`}
+          className="p-3"
+        />
+        <StatCard
+          label={t('status')}
+          value={
+            data.filed ? (
+              <Badge variant="success">{t('filed', { date: f.date(data.filed.markedAt.slice(0, 10)) })}</Badge>
+            ) : (
+              <Badge variant="warning">{t('notFiled')}</Badge>
+            )
+          }
+          className="p-3"
+        />
+      </StatStrip>
       <p className="mt-3 text-xs text-subtle-foreground">{data.filed ? t('basisFiled') : t('basis', { amount: f.money(suggested25) })}</p>
       {!data.filed && fileDeduct25 !== suggested25 && <p className="mt-1 text-xs text-warning">{t('fileNote', { amount: f.money(fileDeduct25) })}</p>}
     </section>

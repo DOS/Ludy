@@ -8,7 +8,7 @@ import { RECEIVABLE_REVIEW_BANDS, type ReceivableReview } from '@ludy/kernel-con
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
-import { DataTable, ErrorText } from '../components/ui.tsx';
+import { DataTable, ErrorText, LoadError } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc } from '../lib/api.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
@@ -120,12 +120,7 @@ export function ReceivableReviewCard({ legalEntityId, ready }: { legalEntityId?:
       <p className="mt-1 text-xs text-subtle-foreground">{t('subtitle')}</p>
       <Card className="mt-3 block p-4">
         {read.isError ? (
-          <ErrorText>
-            {errorMessage(read.error)}{' '}
-            <button type="button" className="min-h-11 underline md:min-h-8" onClick={() => void read.refetch()}>
-              {t('retry')}
-            </button>
-          </ErrorText>
+          <LoadError error={read.error} refetch={read.refetch} isFetching={read.isFetching} />
         ) : !data ? (
           <p className="text-sm text-muted-foreground" role="status" aria-busy="true">
             {t('loading')}

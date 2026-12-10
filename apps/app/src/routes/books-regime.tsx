@@ -10,6 +10,7 @@ import type { BooksRegimeCode, BooksRegimeEntity } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { ErrorText, RowsSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -288,15 +289,19 @@ export function BooksRegimeCard({ role }: { role: string | null | undefined }) {
   const state = useQuery(orpc.booksRegime.state.queryOptions());
   const entities = state.data?.entities ?? [];
   return (
-    <Card role="group" aria-labelledby={headingId} className="block p-4" data-testid="books-regime-card">
-      <details data-testid="books-regime-details">
-        <summary className="flex min-h-11 cursor-pointer flex-wrap items-center gap-x-3 gap-y-1">
+    <Card role="group" aria-labelledby={headingId} className="block p-0" data-testid="books-regime-card">
+      <DisclosureCard
+        title={
           <span id={headingId} className="text-sm font-medium text-muted-foreground">
             {t('title')}
           </span>
-          <Status entities={entities} />
-        </summary>
-        <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
+        }
+        badge={<Status entities={entities} />}
+        keepMounted
+        className="border-0"
+        data-testid="books-regime-details"
+      >
+        <p className="text-sm text-muted-foreground">{t('intro')}</p>
         {state.error && <ErrorText>{errorMessage(state.error)}</ErrorText>}
         {!state.data && !state.error && <RowsSkeleton rows={2} />}
         {entities.length > 0 && (
@@ -306,7 +311,7 @@ export function BooksRegimeCard({ role }: { role: string | null | undefined }) {
             ))}
           </div>
         )}
-      </details>
+      </DisclosureCard>
     </Card>
   );
 }

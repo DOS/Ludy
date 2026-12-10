@@ -22,9 +22,10 @@ import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { AiActionButton, useAiBlock } from './ai-action-button.tsx';
-import { DataTable, ErrorText, Notice } from './ui.tsx';
+import { DataTable, ErrorText, LoadError, Notice } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 
@@ -218,15 +219,13 @@ export function AdvanceSettlePanelView({
               return (
                 <TableRow key={doc.documentId} data-testid="advance-settle-candidate-row">
                   <TableCell data-label={t('colPick')}>
-                    <label className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center md:min-h-0 md:min-w-0">
-                      <input
-                        type="checkbox"
+                    <div className="inline-flex min-h-11 min-w-11 items-center justify-center md:min-h-0 md:min-w-0">
+                      <Checkbox
                         checked={checked}
-                        onChange={() => toggle(doc.documentId)}
+                        onCheckedChange={() => toggle(doc.documentId)}
                         aria-label={t('pickDocumentAria', { invoice: invLabel, supplier: doc.supplierName })}
-                        className="h-4 w-4 rounded border-input"
                       />
-                    </label>
+                    </div>
                   </TableCell>
                   <TableCell className="font-medium tabular-nums" data-label={t('colInvoice')}>
                     {invLabel}
@@ -309,12 +308,7 @@ export function AdvanceSettlePanel({
   if (candidatesQuery.isError) {
     return (
       <Card className="mt-4 block p-4">
-        <ErrorText>
-          {errorMessage(candidatesQuery.error)}{' '}
-          <button type="button" className="min-h-11 underline md:min-h-8" onClick={() => void candidatesQuery.refetch()}>
-            {t('retry')}
-          </button>
-        </ErrorText>
+        <LoadError error={candidatesQuery.error} refetch={candidatesQuery.refetch} isFetching={candidatesQuery.isFetching} />
       </Card>
     );
   }
