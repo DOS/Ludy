@@ -29476,6 +29476,7 @@ export const vi = {
       payment_reminder: {
         draft: 'Soạn thư nhắc thu nợ của một khách hàng',
         send: 'Gửi thư nhắc thu nợ cho khách hàng',
+        vietqr: 'Tạo mã VietQR thanh toán cho một hóa đơn bán hàng',
       },
       payment_reminders: {
         list: 'Xem khách hàng có hóa đơn quá hạn thanh toán',

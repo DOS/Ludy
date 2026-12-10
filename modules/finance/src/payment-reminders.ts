@@ -22,11 +22,14 @@ import {
   zPaymentReminderDraft,
   zPaymentReminderList,
   zPaymentReminderSend,
+  zPaymentReminderVietQr,
+  zPaymentReminderVietQrInput,
   zId,
   type PaymentReminderCustomer,
   type PaymentReminderDraft,
   type PaymentReminderList,
   type PaymentReminderSent,
+  type PaymentReminderVietQr,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { createMailMessage } from '@ludy/kernel';
@@ -51,6 +54,7 @@ import {
   type Receivable,
   type SaleInvoice,
 } from './domain/payment-reminder.ts';
+import { buildInvoiceTransferTag, buildInvoiceVietQr, buildInvoiceWireTag } from './domain/vietqr-collection.ts';
 import { settledFxAmountsByDocument } from './fx-settlement.ts';
 import { namedReceiptsByDocument } from './named-receipts.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -457,19 +461,25 @@ export const paymentReminderDraft = defineQuery({
       invoiceKey: invoiceKey(customer.overdue),
       level: row.level,
       lang: row.lang,
-      invoices: customer.overdue.map((i) => ({
-        id: i.id,
-        series: i.series,
-        number: i.number,
-        date: i.date,
-        dueDate: i.dueDate,
-        daysOverdue: i.daysOverdue,
-        amountDue: i.amountDue,
-        currency: i.currency.trim().toUpperCase(),
-        foreignTotal: i.foreignTotal,
-        foreignAmountDue: i.foreignAmountDue,
-        ...(i.opening ? { opening: true } : {}),
-      })),
+      invoices: customer.overdue.map((i) => {
+        const transferTag = buildInvoiceTransferTag(i.series, i.number);
+        const wireTag = buildInvoiceWireTag(i.series, i.number);
+        return {
+          id: i.id,
+          series: i.series,
+          number: i.number,
+          date: i.date,
+          dueDate: i.dueDate,
+          daysOverdue: i.daysOverdue,
+          amountDue: i.amountDue,
+          currency: i.currency.trim().toUpperCase(),
+          foreignTotal: i.foreignTotal,
+          foreignAmountDue: i.foreignAmountDue,
+          ...(i.opening ? { opening: true } : {}),
+          ...(transferTag ? { transferTag } : {}),
+          ...(wireTag ? { wireTag } : {}),
+        };
+      }),
       total: row.total,
       foreignTotals: row.foreignTotals,
       hasForeignCurrency: row.hasForeignCurrency,
@@ -666,5 +676,80 @@ export async function remindersToSendThisWeek(ctx: QueryContext, entity: string,
   return { monday, count: due.filter((c) => (last.get(c.partyId)?.at ?? '') < since).length };
 }
 
-export const paymentReminderQueries = [paymentRemindersList, paymentReminderDraft];
+export const paymentReminderVietQr = defineQuery({
+  name: 'finance.payment_reminder.vietqr',
+  input: zPaymentReminderVietQrInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<PaymentReminderVietQr> => {
+    const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+    const docId = input.documentId.toLowerCase();
+    const doc = await ctx.trx
+      .selectFrom('ludy_finance.purchase_document as d')
+      .leftJoin('ludy_finance.purchase_document_void as v', (join) => join.onRef('v.org_id', '=', 'd.org_id').onRef('v.document_id', '=', 'd.id'))
+      .select(['d.id', 'd.party_id', 'd.invoice_series', 'd.invoice_number', 'd.total', 'd.currency'])
+      .where('d.org_id', '=', ctx.orgId)
+      .where('d.legal_entity_id', '=', entity)
+      .where('d.id', '=', docId)
+      .where('d.direction', '=', 'sale')
+      .where('v.document_id', 'is', null)
+      .executeTakeFirst();
+    if (!doc) {
+      throw new DomainError('DOCUMENT_NOT_FOUND', 404, 'Không tìm thấy hóa đơn bán hàng này');
+    }
+
+    const today = await databaseToday(ctx.trx);
+    const [customer] = await loadCustomers(ctx, entity, today, doc.party_id);
+    const openInvoice = customer?.receivable.open.find((i) => i.id.toLowerCase() === doc.id.toLowerCase());
+    const amountDue = openInvoice ? openInvoice.amountDue : '0';
+
+    const book = (await bookCurrency(ctx)).trim().toUpperCase();
+    const docCurrency = doc.currency.trim().toUpperCase();
+    const effectiveCurrency = book === 'VND' ? docCurrency : book;
+
+    const allOptions = await payToOptions(ctx, entity);
+    const selectedOptions =
+      input.payToId === undefined
+        ? allOptions
+        : allOptions.filter((option) => option.id.toLowerCase() === input.payToId?.toLowerCase());
+    if (input.payToId !== undefined && selectedOptions.length === 0) {
+      throw new DomainError('PAY_TO_NOT_FOUND', 404, 'Tài khoản nhận tiền đã chọn không còn; hãy chọn lại');
+    }
+
+    const transferTag = buildInvoiceTransferTag(doc.invoice_series, doc.invoice_number);
+    const wireTag = buildInvoiceWireTag(doc.invoice_series, doc.invoice_number);
+    const payTo = selectedOptions.map(({ bankCode, ...option }) => {
+      const built = buildInvoiceVietQr({
+        bankCode,
+        accountNumber: option.number,
+        amountDue,
+        series: doc.invoice_series,
+        number: doc.invoice_number,
+        currency: effectiveCurrency,
+      });
+      return {
+        ...option,
+        qrPayload: built.qrPayload,
+      };
+    });
+    const qrPayload = payTo.find((option) => option.qrPayload !== null)?.qrPayload ?? null;
+
+    return zPaymentReminderVietQr.parse({
+      documentId: doc.id,
+      partyId: customer?.partyId ?? doc.party_id,
+      series: doc.invoice_series,
+      number: doc.invoice_number,
+      currency: docCurrency,
+      total: canonical(money(doc.total)),
+      amountDue,
+      dueDate: openInvoice?.dueDate ?? null,
+      ...(openInvoice ? { daysOverdue: openInvoice.daysOverdue } : {}),
+      transferTag,
+      wireTag,
+      qrPayload,
+      payTo,
+    });
+  },
+});
+
+export const paymentReminderQueries = [paymentRemindersList, paymentReminderDraft, paymentReminderVietQr];
 export const paymentReminderCommands = [paymentReminderSend];

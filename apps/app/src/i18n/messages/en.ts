@@ -29472,6 +29472,7 @@ export const en = {
       payment_reminder: {
         draft: 'Draft a payment reminder for a customer',
         send: 'Send a payment reminder to a customer',
+        vietqr: 'Generate a VietQR payment payload for an open sales invoice',
       },
       payment_reminders: {
         list: 'List customers with overdue invoices',
