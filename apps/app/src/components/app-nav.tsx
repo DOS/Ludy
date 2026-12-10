@@ -294,7 +294,7 @@ export function ShellNav({
   const settingsSelected = current === undefined && isSettingsPath(effectivePathname);
   const isDrawer = mode === 'drawer';
   const visibleNavPaths = useMemo(
-    () => new Set((visibleNav ?? installedItems(installedModules(), ALL_NAV)).map((entry) => entry.to)),
+    () => new Set<string>((visibleNav ?? installedItems(installedModules(), ALL_NAV)).map((entry) => entry.to)),
     [visibleNav],
   );
   const isPathVisible = (to: string) => visibleNavPaths.has(to);
@@ -1589,23 +1589,23 @@ export function ShellNav({
         )}
         <div className="mt-auto shrink-0 border-t border-sidebar-border/60 pt-2">
           <ul className="flex flex-col gap-0.5">
-            {isDrawer && BELL_ITEM && (() => {
-              const bellCurrent = BELL_ITEM.to === currentTo;
-              const bellBadge = badges[BELL_ITEM.label] as string | number | null | undefined;
+            {isDrawer && BELL_ITEM && ((bellItem) => {
+              const bellCurrent = bellItem.to === currentTo;
+              const bellBadge = badges[bellItem.label] as string | number | null | undefined;
               return (
-                <li key={BELL_ITEM.to}>
+                <li key={bellItem.to}>
                   <Link
-                    to={BELL_ITEM.to}
+                    to={bellItem.to}
                     params={{ slug }}
                     onClick={(event) => {
-                      markPendingPath(resolveRoutePath(BELL_ITEM.to), event);
+                      markPendingPath(resolveRoutePath(bellItem.to), event);
                       onNavigate?.();
                     }}
                     activeOptions={{ exact: true }}
                     {...(bellCurrent ? { 'aria-current': 'page' as const } : {})}
                     className={sidebarRowClass(bellCurrent)}
                   >
-                    <NavIcon name={menuIcon(BELL_ITEM.label)} className={cn('size-4 shrink-0', bellCurrent && 'text-primary')} />
+                    <NavIcon name={menuIcon(bellItem.label)} className={cn('size-4 shrink-0', bellCurrent && 'text-primary')} />
                     <span className="min-w-0 flex-1 truncate">{t('bell')}</span>
                     {bellBadge ? (
                       <span className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">{bellBadge}</span>
@@ -1613,7 +1613,7 @@ export function ShellNav({
                   </Link>
                 </li>
               );
-            })()}
+            })(BELL_ITEM)}
             {ADMIN_ITEMS.map((item) => {
               if (item.to !== '/o/$slug/settings') {
                 const isItemCurrent = item.to === currentTo;

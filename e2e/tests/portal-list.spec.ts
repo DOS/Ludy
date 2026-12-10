@@ -10,6 +10,7 @@ import { expect, test, type Page } from '@playwright/test';
 import ExcelJS from 'exceljs';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { openApp } from '../lib/app-nav.ts';
+import { openTab } from '../lib/finance-nav.ts';
 
 const INVOICE = fileURLToPath(new URL('../../apps/extract/test/fixtures/einvoice-basic.xml', import.meta.url));
 // The fixture's synthetic tax codes (checksum-invalid on purpose, #157). The org is the fixture's buyer here.
@@ -106,7 +107,7 @@ test('import the tax portal purchase list and see which invoices Ludy lacks', as
   await test.step('open the reconciliation screen: no list yet', async () => {
     await openApp(page, 'Tài chính');
     await nav.getByRole('link', { name: 'Thuế', exact: true }).click();
-    await page.getByRole('link', { name: 'Đối chiếu cổng thuế' }).click();
+    await openTab(page, 'Hóa đơn Cổng thuế');
     await expect(page.getByRole('heading', { name: 'Đối chiếu hóa đơn mua vào với cổng thuế' })).toBeVisible();
     await choosePeriod(page);
     await expect(page.getByText('Kỳ này chưa có danh sách nào')).toBeVisible();
@@ -145,7 +146,7 @@ test('import the tax portal purchase list and see which invoices Ludy lacks', as
     await expect(page.getByText('ketoan@nguoimua.example', { exact: true })).toBeVisible();
     await openApp(page, 'Tài chính');
     await nav.getByRole('link', { name: 'Thuế', exact: true }).click();
-    await page.getByRole('link', { name: 'Đối chiếu cổng thuế' }).click();
+    await openTab(page, 'Hóa đơn Cổng thuế');
     await choosePeriod(page);
     await expect(card.getByText('Gửi email tới ketoan@nguoimua.example liệt kê 1 hóa đơn', { exact: false })).toBeVisible();
     await card.getByRole('button', { name: 'Gửi email đề nghị' }).click();
