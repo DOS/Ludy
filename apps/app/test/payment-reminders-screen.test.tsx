@@ -6,11 +6,20 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { act, type ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CustomerCollectionList, PaymentReminderDraft } from '@ludy/kernel-contract';
+import type { CollectionSetting, CustomerCollectionList, PaymentReminderCustomer, PaymentReminderDraft } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
-import { oneLine } from '../src/lib/payment-reminders.ts';
+import {
+  filterReminderCustomers,
+  isWithinRepeatGuard,
+  oneLine,
+  resolveCustomerStage,
+  resolveDisplayTransferTag,
+  resolveDraftStage,
+  resolveEffectiveChannel,
+  sumMoneyStrings,
+} from '../src/lib/payment-reminders.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
@@ -45,7 +54,7 @@ const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
-const { CustomerTermsSection, DraftCard } = await import('../src/routes/payment-reminders.tsx');
+const { CustomerTermsSection, DraftCard, SettingsCard } = await import('../src/routes/payment-reminders.tsx');
 
 const KEY = ['paymentReminders', 'customer', 'list'] as const;
 
@@ -475,5 +484,215 @@ describe('DraftCard invoice number normalization (#7014)', () => {
     expect(enHtml).toContain(`No. ${longNumber.slice(0, 49)}…, series -`);
     expect(enHtml).not.toContain('\u202E');
     expect(enHtml).not.toContain('\u202C');
+  });
+});
+
+describe('Wave 63c Payment Reminders workbench helpers & 3-stage filters', () => {
+  const sampleCustomer = (overrides: Partial<PaymentReminderCustomer>): PaymentReminderCustomer => ({
+    partyId: '0195a1b2-c3d4-7000-8000-000000000101',
+    name: 'Công ty An Khang',
+    email: 'ketoan@example.com',
+    level: 1,
+    lang: 'vi',
+    invoiceCount: 1,
+    daysOverdue: 5,
+    total: '1500000',
+    foreignTotals: [],
+    hasForeignCurrency: false,
+    allForeignAmounts: false,
+    other: '0',
+    lastReminder: null,
+    stage: 'overdue',
+    noticeLevel: 1,
+    zaloAvailable: false,
+    zaloUnavailableReason: null,
+    ...overrides,
+  });
+
+  it('classifies and filters customers across pre_due_3d, due, overdue, channel, and search', () => {
+    const preDue = sampleCustomer({
+      partyId: '0195a1b2-c3d4-7000-8000-000000000101',
+      name: 'Công ty Sắp Hạn',
+      daysOverdue: -2,
+      stage: 'pre_due_3d',
+      noticeLevel: null,
+      zaloAvailable: true,
+      total: '1200000.50',
+    });
+    const due = sampleCustomer({
+      partyId: '0195a1b2-c3d4-7000-8000-000000000102',
+      name: 'Công ty Đúng Hạn',
+      email: null,
+      daysOverdue: 0,
+      stage: 'due',
+      noticeLevel: null,
+      zaloAvailable: true,
+      total: '500000',
+    });
+    const overdue = sampleCustomer({
+      partyId: '0195a1b2-c3d4-7000-8000-000000000103',
+      name: 'Công ty Quá Hạn',
+      daysOverdue: 18,
+      stage: 'overdue',
+      level: 2,
+      noticeLevel: 2,
+      zaloAvailable: false,
+      total: '3000000.25',
+    });
+    const all = [preDue, due, overdue];
+
+    expect(resolveCustomerStage(preDue)).toBe('pre_due_3d');
+    expect(resolveCustomerStage(due)).toBe('due');
+    expect(resolveCustomerStage(overdue)).toBe('overdue');
+    expect(filterReminderCustomers(all, { stage: 'all', channel: 'all', search: '' })).toHaveLength(3);
+    expect(filterReminderCustomers(all, { stage: 'pre_due_3d', channel: 'all', search: '' }).map((c) => c.partyId)).toEqual([preDue.partyId]);
+    expect(filterReminderCustomers(all, { stage: 'due', channel: 'all', search: '' }).map((c) => c.partyId)).toEqual([due.partyId]);
+    expect(filterReminderCustomers(all, { stage: 'overdue', channel: 'all', search: '' }).map((c) => c.partyId)).toEqual([overdue.partyId]);
+    expect(filterReminderCustomers(all, { stage: 'all', channel: 'zalo_oa', search: '' }).map((c) => c.partyId)).toEqual([preDue.partyId, due.partyId]);
+    expect(filterReminderCustomers(all, { stage: 'all', channel: 'email', search: '' }).map((c) => c.partyId)).toEqual([preDue.partyId, overdue.partyId]);
+    expect(filterReminderCustomers(all, { stage: 'all', channel: 'all', search: 'quá hạn' }).map((c) => c.partyId)).toEqual([overdue.partyId]);
+    expect(sumMoneyStrings([preDue.total, due.total, overdue.total])).toBe('4700000.75');
+  });
+
+  it('enforces 3-day repeat guard window and resolves effective channel and transfer tags', () => {
+    expect(isWithinRepeatGuard('2026-12-09T10:00:00Z', '2026-12-10')).toBe(true);
+    expect(isWithinRepeatGuard('2026-12-07T10:00:00Z', '2026-12-10')).toBe(true);
+    expect(isWithinRepeatGuard('2026-12-06T10:00:00Z', '2026-12-10')).toBe(false);
+    expect(isWithinRepeatGuard(null, '2026-12-10')).toBe(false);
+
+    expect(resolveEffectiveChannel({ defaultChannel: 'zalo_oa', zaloAvailable: false }, undefined)).toBe('email');
+    expect(resolveEffectiveChannel({ defaultChannel: 'zalo_oa', zaloAvailable: true }, undefined)).toBe('zalo_oa');
+    expect(resolveEffectiveChannel({ defaultChannel: 'email', zaloAvailable: false }, 'zalo_oa')).toBe('email');
+
+    const base = sampleDraft();
+    const singleWithTag: PaymentReminderDraft = {
+      ...base,
+      stage: 'pre_due_3d',
+      invoices: [{ ...base.invoices[0]!, daysOverdue: -3, transferTag: 'LDY 1C26T-0000001' }],
+    };
+    expect(resolveDraftStage(singleWithTag)).toBe('pre_due_3d');
+    expect(resolveDisplayTransferTag(singleWithTag)).toBe('LDY 1C26T-0000001');
+    expect(resolveDisplayTransferTag(base)).toBe('LNABCD2345');
+  });
+});
+
+describe('Wave 63c DraftCard channel fallback, AI-off gating, VietQR LDY preview, and SettingsCard', () => {
+  beforeEach(() => {
+    client.current.clear();
+    client.current.setDefaultOptions({});
+  });
+
+  it('shows unconnected Zalo OA banner and defaults to Email when zaloAvailable is false', () => {
+    const draft: PaymentReminderDraft = {
+      ...sampleDraft(),
+      stage: 'pre_due_3d',
+      defaultChannel: 'zalo_oa',
+      zaloAvailable: false,
+      zaloUnavailableReason: 'Chưa liên kết Zalo OA',
+    };
+    const html = renderDraft({ draft }, 'vi');
+    expect(html).toContain('data-testid="reminder-channel-toggle"');
+    expect(html).toContain('data-testid="reminder-zalo-unavailable"');
+    expect(html).toContain('Chưa liên kết Zalo OA');
+    // Email subject field stays visible because channel gracefully defaulted to email.
+    expect(html).toContain(`id="${CARD_ID}-subject"`);
+  });
+
+  it('renders live VietQR SVG with LDY transfer tag, CoworkerAttribution, and hides QR when payToId is null', () => {
+    const account = '0195a1b2-c3d4-7000-8000-000000000021';
+    const base = sampleDraft();
+    const draft: PaymentReminderDraft = {
+      ...base,
+      invoices: [{ ...base.invoices[0]!, transferTag: 'LDY 1C26T-0000001' }],
+      payTo: [
+        {
+          id: account,
+          bank: 'VCB',
+          number: '0123456789',
+          holder: 'Công ty Mẫu',
+          qr: '00020101021238540010A00000072701240006970001011001234567890208QRIBFTTA5303704540710000005802VN62180814LDY1C26T0000016304ABCD',
+        },
+      ],
+    };
+
+    const html = renderDraft({ draft }, 'vi');
+    expect(html).toContain('data-testid="reminder-qr"');
+    expect(html).toContain('LDY 1C26T-0000001');
+    expect(html).toContain('data-testid="reminder-memo-input"');
+    expect(html).toContain('data-testid="coworker-attribution"');
+    expect(html).toContain('Ly');
+    expect(html).not.toContain('trợ lý');
+
+    const skippedHtml = renderDraft({ draft, edit: { payToId: null } }, 'vi');
+    expect(skippedHtml).not.toContain('data-testid="reminder-qr"');
+    expect(skippedHtml).not.toContain('data-testid="reminder-transfer-note"');
+  });
+
+  it('disables Ly drafting cleanly and keeps template editable when useAiAvailability reports off or budgetStop', () => {
+    client.current.setQueryData(['ai', 'meter'], { aiOn: false, state: 'ok', resetAt: null, percent: null });
+    const offHtml = renderDraft({}, 'vi');
+    expect(offHtml).toContain('data-testid="reminder-ai-off"');
+    expect(offHtml).toMatch(/<button[^>]*disabled=""[^>]*data-testid="reminder-wording"|<button[^>]*data-testid="reminder-wording"[^>]*disabled=""/);
+    expect(offHtml).toContain('Mở đầu mặc định.');
+
+    client.current.setQueryData(['ai', 'meter'], { aiOn: true, state: 'stop', resetAt: '2027-01-01', percent: 100 });
+    const budgetHtml = renderDraft({}, 'en');
+    expect(budgetHtml).toContain('data-testid="reminder-ai-budget"');
+    expect(budgetHtml).toContain('Using deterministic template from the books');
+  });
+
+  it('renders 3-stage cadence SettingsCard controls for admins and read-only summary for viewers', () => {
+    client.current.setQueryData(['paymentReminders', 'settings', 'get'], {
+      termsDays: 30,
+      weeklyItem: true,
+      preDueDays: 3,
+      enablePreDue: true,
+      enableDueDay: true,
+      defaultChannel: 'zalo_oa',
+    } satisfies CollectionSetting);
+
+    setActiveLocale('vi');
+    const adminHtml = renderToStaticMarkup(
+      <QueryClientProvider client={client.current}>
+        <I18nProvider>
+          <SettingsCard canManage />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(adminHtml).toContain('data-testid="reminder-settings"');
+    expect(adminHtml).toContain('id="reminder-pre-due-days"');
+    expect(adminHtml).toContain('id="reminder-enable-pre-due"');
+    expect(adminHtml).toContain('id="reminder-enable-due-day"');
+    expect(adminHtml).toContain('data-testid="reminder-settings-channel"');
+    expect(adminHtml).toContain('data-slot="info-popover-trigger"');
+
+    const viewerHtml = renderToStaticMarkup(
+      <QueryClientProvider client={client.current}>
+        <I18nProvider>
+          <SettingsCard canManage={false} />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(viewerHtml).toContain('data-testid="reminder-settings-readonly"');
+    expect(viewerHtml).toContain('30');
+    expect(viewerHtml).toContain('Zalo OA');
+  });
+
+  it('keeps vi and en paymentReminders nested keys in sync with zero em or en dashes', () => {
+    const collectStrings = (obj: Record<string, unknown>, prefix = ''): Array<[string, string]> => {
+      const out: Array<[string, string]> = [];
+      for (const [k, v] of Object.entries(obj)) {
+        const path = prefix ? `${prefix}.${k}` : k;
+        if (typeof v === 'string') out.push([path, v]);
+        else if (v && typeof v === 'object') out.push(...collectStrings(v as Record<string, unknown>, path));
+      }
+      return out;
+    };
+    const viEntries = collectStrings(viMessages.paymentReminders as Record<string, unknown>);
+    const enEntries = collectStrings(en.paymentReminders as Record<string, unknown>);
+    expect(viEntries.map(([k]) => k).sort()).toEqual(enEntries.map(([k]) => k).sort());
+    for (const [, value] of [...viEntries, ...enEntries]) {
+      expect(value).not.toMatch(/[\u2013\u2014]/);
+    }
   });
 });

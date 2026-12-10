@@ -1,49 +1,105 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Customer payment reminders (#2488, "Nhắc thu nợ"): the customers with a sales invoice past its due date, and the reminder mail a person reads,
-// edits and sends. Nothing here sends by itself: every mail goes out on a click of Gửi, one customer or several at once, each through
-// finance.payment_reminder.send, which rebuilds the invoices, amounts and bank account from the books at that moment. The screen shows those facts as
-// the mail will carry them and lets a person edit only the words around them.
+// Customer payment reminders workbench (#2488, #7890 Wave 63c, "Nhắc thu nợ"): 3-stage cadence
+// (pre-due, due today, overdue), Email / Zalo OA delivery, live EMVCo/NAPAS 247 VietQR preview
+// with deterministic LDY transfer tag, Ly coworker draft gated by useAiAvailability('finance'),
+// and human-approved single or batch send through finance.payment_reminder.send.
 import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { vietnamToday, type CustomerCollectionSummary, type PausedCustomer, type PaymentReminderCustomer, type PaymentReminderDraft } from '@ludy/kernel-contract';
-import { PAYMENT_REMINDER_HINT_MAX, PAYMENT_REMINDER_SUBJECT_MAX, PAYMENT_REMINDER_TEXT_MAX } from '@ludy/kernel-contract';
+import {
+  PAYMENT_REMINDER_HINT_MAX,
+  PAYMENT_REMINDER_SUBJECT_MAX,
+  PAYMENT_REMINDER_TEXT_MAX,
+  vietnamToday,
+  type CustomerCollectionSummary,
+  type PausedCustomer,
+  type PaymentReminderCustomer,
+  type PaymentReminderDraft,
+  type ReminderChannel,
+  type ReminderStage,
+} from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { CopyField } from '@ludy/ui/components/copy-field';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
+import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
+import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
+import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
+import { Switch } from '@ludy/ui/components/switch';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
-import { DataTable, Empty, ErrorText, fieldControl, fieldErrorId, fieldHintId, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
+import {
+  CodeText,
+  DataTable,
+  Empty,
+  ErrorText,
+  fieldControl,
+  fieldErrorId,
+  fieldHintId,
+  LoadError,
+  MoneyText,
+  PageCanvas,
+  PageHeader,
+  PeekSheet,
+  TableSkeleton,
+} from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { oneLine } from '../lib/payment-reminders.ts';
-import { safeQrSvgPath } from '../lib/qr-svg.ts';
+import { useAiAvailability } from '../lib/ai-availability.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import {
+  filterReminderCustomers,
+  isRemindedWithinDays,
+  isWithinRepeatGuard,
+  oneLine,
+  REMINDER_WEEK_DAYS,
+  resolveCustomerStage,
+  resolveDisplayTransferTag,
+  resolveDraftStage,
+  resolveEffectiveChannel,
+  sumMoneyStrings,
+  type ReminderChannelFilter,
+  type ReminderStageFilter,
+} from '../lib/payment-reminders.ts';
+import { safeQrSvgPath } from '../lib/qr-svg.ts';
 
 const NUM = 'text-right tabular-nums';
 const LEVEL = { 1: 'levels.first', 2: 'levels.second', 3: 'levels.third' } as const;
-const WORDING = { used: 'wording.used', off: 'wording.off', busy: 'wording.busy', budget: 'wording.budget', failed: 'wording.failed' } as const;
+const CHANNEL_KEY = {
+  email: 'channels.email',
+  zalo_oa: 'channels.zalo_oa',
+} as const;
+const WORDING = {
+  used: 'wording.used',
+  off: 'wording.off',
+  busy: 'wording.busy',
+  budget: 'wording.budget',
+  failed: 'wording.failed',
+} as const;
 
 // What a person changed in a draft; whatever is left out is the server's draft.
-interface Edit {
+export interface Edit {
   subject?: string;
   greeting?: string;
   lead?: string;
   closing?: string;
   payToId?: string | null;
+  channel?: ReminderChannel;
   aiLead?: boolean;
   aiClosing?: boolean;
 }
 // How the send of one draft ended.
-type Outcome = { state: 'sent' } | { state: 'suppressed' } | { state: 'error'; error: unknown; repeat: boolean };
+export type Outcome = { state: 'sent' } | { state: 'suppressed' } | { state: 'error'; error: unknown; repeat: boolean };
 
 // The answers of a draft that is no longer one: the customer was paused, or owes nothing overdue now.
 const GONE = ['CUSTOMER_PAUSED', 'NOTHING_OVERDUE'];
@@ -51,6 +107,19 @@ const errorCode = (error: unknown): string | null => {
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === 'string' ? code : null;
 };
+
+function StageBadge({ stage, level }: { stage: ReminderStage; level: 1 | 2 | 3 }) {
+  const t = useTranslations('paymentReminders');
+  if (stage === 'pre_due_3d') return <Badge variant="brand">{t('stages.pre_due_3d')}</Badge>;
+  if (stage === 'due') return <Badge variant="warning">{t('stages.due')}</Badge>;
+  return <Badge variant={level === 3 ? 'destructive' : 'outline'}>{t(LEVEL[level])}</Badge>;
+}
+
+function formatDueDays(daysOverdue: number, t: ReturnType<typeof useTranslations<'paymentReminders'>>): string {
+  if (daysOverdue < 0) return t('daysUntil', { count: Math.abs(daysOverdue) });
+  if (daysOverdue === 0) return t('dueToday');
+  return t('days', { count: daysOverdue });
+}
 
 export function DraftCard({
   draft,
@@ -80,8 +149,14 @@ export function DraftCard({
 }) {
   const t = useTranslations('paymentReminders');
   const f = useFormat();
+  const ai = useAiAvailability('finance');
   const id = `reminder-${draft.partyId}`;
   const words = { ...draft.words, ...edit };
+  const stage = resolveDraftStage(draft);
+  const channel = resolveEffectiveChannel(draft, edit.channel);
+  const zaloAvailable = draft.zaloAvailable === true;
+  const showZaloUnavailable = draft.zaloAvailable === false;
+  const cannotSendChannel = channel === 'email' && draft.email === null;
   const payToId = edit.payToId === undefined ? (draft.payTo[0]?.id ?? null) : edit.payToId;
   const sent = outcome?.state === 'sent' || outcome?.state === 'suppressed';
   const aiTextError = outcome?.state === 'error' && errorCode(outcome.error) === 'REMINDER_AI_TEXT_INVALID' ? outcome.error : null;
@@ -92,15 +167,21 @@ export function DraftCard({
   const leadRef = useRef<HTMLTextAreaElement>(null);
   const closingRef = useRef<HTMLTextAreaElement>(null);
   const lastFocusedErrorRef = useRef<unknown>(null);
-  // The finance coworker words the opening and the closing; the table, the total and the bank account stay the books'. A refusal of any kind leaves the words
-  // as they are.
+  // Ly (the finance coworker) words the opening and the closing; the table, the total and the bank account stay the books'.
   const [hint, setHint] = useState('');
-  // The person's own words before the coworker's replaced them, for a way back.
+  // The person's own words before Ly's replaced them, for a way back.
   const [before, setBefore] = useState<{ lead: string; closing: string; aiLead: boolean; aiClosing: boolean } | null>(null);
   const wording = useMutation({
     onMutate: () => onAsking(true),
     onSettled: () => onAsking(false),
-    mutationFn: () => client.paymentReminders.wording({ partyId: draft.partyId, ...(legalEntityId ? { legalEntityId } : {}), ...(hint.trim() ? { hint: hint.trim() } : {}) }),
+    mutationFn: () =>
+      client.paymentReminders.wording({
+        partyId: draft.partyId,
+        ...(legalEntityId ? { legalEntityId } : {}),
+        ...(hint.trim() ? { hint: hint.trim() } : {}),
+        stage,
+        channel,
+      }),
     onSuccess: (answer) => {
       if (answer.words && !sent) {
         setBefore({ lead: words.lead, closing: words.closing, aiLead: edit.aiLead === true, aiClosing: edit.aiClosing === true });
@@ -108,6 +189,7 @@ export function DraftCard({
       }
     },
   });
+  const aiUnavailable = ai.status === 'off' || ai.status === 'budgetStop';
   const disabled = busy || sent || wording.isPending;
 
   useEffect(() => {
@@ -120,24 +202,63 @@ export function DraftCard({
     if (leadInvalid) leadRef.current?.focus();
     else if (closingInvalid) closingRef.current?.focus();
   }, [aiTextError, disabled, leadInvalid, closingInvalid]);
+
   return (
     <Card className="block p-4" aria-label={t('draftOf', { name: draft.name })} data-testid="reminder-draft">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="break-words text-base font-medium text-foreground">{draft.name}</h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="break-words text-base font-medium text-foreground">{draft.name}</h3>
+            <StageBadge stage={stage} level={draft.level} />
+          </div>
           <p className="mt-1 text-xs text-subtle-foreground">
-            {draft.email ?? t('noEmail')} · {t(LEVEL[draft.level])} · {t(draft.lang === 'en' ? 'langEn' : 'langVi')}
+            {draft.email ?? t('noEmail')} · {t(draft.lang === 'en' ? 'langEn' : 'langVi')}
           </p>
         </div>
         {!sent && (
-          <Label className="flex items-center gap-2 text-sm">
-            <Checkbox checked={approved} disabled={busy || draft.email === null} onCheckedChange={(value) => onApprove(value === true)} aria-label={t('approve', { name: draft.name })} />
+          <Label className="flex min-h-11 items-center gap-2 text-sm md:min-h-0">
+            <Checkbox
+              checked={approved && !cannotSendChannel}
+              disabled={busy || cannotSendChannel}
+              onCheckedChange={(value) => onApprove(value === true)}
+              aria-label={t('approve', { name: draft.name })}
+            />
             {t('approveShort')}
           </Label>
         )}
       </div>
 
-      {draft.email === null && (
+      {!sent && (
+        <div className="mt-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Label className="text-xs text-muted-foreground">{t('channels.toggleLabel')}</Label>
+            <SegmentedControl
+              value={channel}
+              onValueChange={(next) => onEdit({ channel: next })}
+              disabled={disabled}
+              size="sm"
+              aria-label={t('channels.toggleLabel')}
+              data-testid="reminder-channel-toggle"
+            >
+              <SegmentedControlItem value="email">{t('channels.email')}</SegmentedControlItem>
+              <SegmentedControlItem value="zalo_oa" disabled={!zaloAvailable}>
+                {t('channels.zalo_oa')}
+              </SegmentedControlItem>
+            </SegmentedControl>
+          </div>
+          {showZaloUnavailable && (
+            <Alert data-testid="reminder-zalo-unavailable">
+              <AlertDescription>
+                {draft.zaloUnavailableReason
+                  ? t('channels.zaloFallbackBanner', { reason: draft.zaloUnavailableReason })
+                  : t('channels.zaloFallbackDefault')}
+              </AlertDescription>
+            </Alert>
+          )}
+        </div>
+      )}
+
+      {cannotSendChannel && (
         <Alert className="mt-3">
           <AlertDescription>{t('noEmailHint')}</AlertDescription>
         </Alert>
@@ -146,18 +267,48 @@ export function DraftCard({
       {!sent && <CustomerSettings draft={draft} />}
 
       {!sent && (
-        <div className="mt-3 space-y-2 rounded-lg border border-dashed p-3">
+        <ProposalSurface proposed={hasAiFlag} className="mt-3 space-y-2.5" data-testid="reminder-ly-surface">
+          <CoworkerAttribution
+            coworker="finance"
+            badgeLabel={hasAiFlag ? t('ai.badge') : undefined}
+            source={aiUnavailable ? t('ai.fallbackSource') : undefined}
+          />
           <Label htmlFor={`${id}-hint`}>{t('hint')}</Label>
           <div className="flex flex-wrap gap-2">
-            <Input id={`${id}-hint`} className="min-w-48 flex-1" value={hint} maxLength={PAYMENT_REMINDER_HINT_MAX} placeholder={t('hintExample')} disabled={busy || wording.isPending} onChange={(e) => {
+            <Input
+              id={`${id}-hint`}
+              className="min-w-48 flex-1"
+              value={hint}
+              maxLength={PAYMENT_REMINDER_HINT_MAX}
+              placeholder={t('hintExample')}
+              disabled={busy || wording.isPending || aiUnavailable}
+              onChange={(e) => {
                 setHint(e.target.value);
                 wording.reset();
               }}
             />
-            <Button variant="outline" size="sm" loading={wording.isPending} disabled={busy} onClick={() => wording.mutate()} data-testid="reminder-wording">
+            <Button
+              variant="outline"
+              size="sm"
+              className="max-md:min-h-11"
+              loading={wording.isPending}
+              disabled={busy || aiUnavailable}
+              onClick={() => wording.mutate()}
+              data-testid="reminder-wording"
+            >
               {t('wordingButton')}
             </Button>
           </div>
+          {ai.status === 'off' && (
+            <p className="text-xs text-subtle-foreground" data-testid="reminder-ai-off">
+              {t('ai.offHint')}
+            </p>
+          )}
+          {ai.status === 'budgetStop' && (
+            <p className="text-xs text-subtle-foreground" data-testid="reminder-ai-budget">
+              {t('ai.budgetHint')}
+            </p>
+          )}
           {wording.data && (
             <p className="text-xs text-subtle-foreground" role="status" data-testid="reminder-wording-state">
               {t(WORDING[wording.data.ai])}
@@ -165,23 +316,30 @@ export function DraftCard({
           )}
           {wording.error && <ErrorText>{errorMessage(wording.error)}</ErrorText>}
           {before && wording.data?.words && (
-            <Button variant="ghost" size="sm" onClick={() => {
+            <Button
+              variant="ghost"
+              size="sm"
+              className="max-md:min-h-11"
+              onClick={() => {
                 onEdit(before);
                 setBefore(null);
                 wording.reset();
-              }}>
+              }}
+            >
               {t('wordingUndo')}
             </Button>
           )}
-        </div>
+        </ProposalSurface>
       )}
 
       <fieldset className="mt-3 space-y-3" disabled={disabled}>
         <legend className="sr-only">{t('wordsLegend')}</legend>
-        <div className="space-y-1">
-          <Label htmlFor={`${id}-subject`}>{t('subject')}</Label>
-          <Input id={`${id}-subject`} value={words.subject} maxLength={PAYMENT_REMINDER_SUBJECT_MAX} onChange={(e) => onEdit({ subject: e.target.value })} />
-        </div>
+        {channel === 'email' && (
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-subject`}>{t('subject')}</Label>
+            <Input id={`${id}-subject`} value={words.subject} maxLength={PAYMENT_REMINDER_SUBJECT_MAX} onChange={(e) => onEdit({ subject: e.target.value })} />
+          </div>
+        )}
         <div className="space-y-1">
           <Label htmlFor={`${id}-greeting`}>{t('greeting')}</Label>
           <Input id={`${id}-greeting`} value={words.greeting} maxLength={PAYMENT_REMINDER_TEXT_MAX} onChange={(e) => onEdit({ greeting: e.target.value })} />
@@ -207,17 +365,24 @@ export function DraftCard({
               {draft.invoices.map((i) => (
                 <TableRow key={i.id}>
                   <TableCell>
-                    {i.opening
-                      ? t('openingInvoiceName', { number: oneLine(i.number, 50) })
-                      : t('invoiceName', { number: oneLine(i.number, 50), series: oneLine(i.series, 50) || '-' })}
+                    <div>
+                      {i.opening
+                        ? t('openingInvoiceName', { number: oneLine(i.number, 50) })
+                        : t('invoiceName', { number: oneLine(i.number, 50), series: oneLine(i.series, 50) || '-' })}
+                    </div>
+                    {i.transferTag && (
+                      <div className="mt-0.5 text-xs text-subtle-foreground">
+                        <CodeText>{i.transferTag}</CodeText>
+                      </div>
+                    )}
                   </TableCell>
                   <TableCell className="tabular-nums">{f.date(i.date)}</TableCell>
                   <TableCell className="tabular-nums">{f.date(i.dueDate)}</TableCell>
-                  <TableCell className="tabular-nums">{t('days', { count: i.daysOverdue })}</TableCell>
+                  <TableCell className="tabular-nums">{formatDueDays(i.daysOverdue, t)}</TableCell>
                   <TableCell className={NUM}>
                     {i.currency.toUpperCase() !== draft.currency.toUpperCase() && i.foreignAmountDue !== null ? (
                       <div>
-                        <div>{f.money(i.foreignAmountDue, i.currency)}</div>
+                        <MoneyText>{f.money(i.foreignAmountDue, i.currency)}</MoneyText>
                         <div className="text-xs text-subtle-foreground">
                           {i.foreignTotal && i.foreignTotal !== i.foreignAmountDue
                             ? t('partialBookedAmount', { total: f.money(i.foreignTotal, i.currency), booked: f.money(i.amountDue, draft.currency) })
@@ -226,13 +391,13 @@ export function DraftCard({
                       </div>
                     ) : i.currency.toUpperCase() !== draft.currency.toUpperCase() ? (
                       <div>
-                        <div>{f.money(i.amountDue, draft.currency)}</div>
+                        <MoneyText>{f.money(i.amountDue, draft.currency)}</MoneyText>
                         <div className="text-xs text-subtle-foreground">
                           {i.foreignTotal ? t('bookedInvoice', { total: f.money(i.foreignTotal, i.currency) }) : t('bookedOnly', { currency: i.currency })}
                         </div>
                       </div>
                     ) : (
-                      f.money(i.amountDue, draft.currency)
+                      <MoneyText>{f.money(i.amountDue, draft.currency)}</MoneyText>
                     )}
                   </TableCell>
                 </TableRow>
@@ -247,7 +412,11 @@ export function DraftCard({
           {draft.payTo.length === 0 ? (
             <p className="text-xs text-subtle-foreground">{t('payToNone')}</p>
           ) : (
-            <NativeSelect id={`${id}-payto`} value={payToId ?? ''} onChange={(e) => onEdit({ payToId: e.target.value === '' ? null : e.target.value })}>
+            <NativeSelect
+              id={`${id}-payto`}
+              value={payToId ?? ''}
+              onChange={(e) => onEdit({ payToId: e.target.value === '' ? null : e.target.value })}
+            >
               {draft.payTo.map((p) => (
                 <NativeSelectOption key={p.id} value={p.id}>
                   {t('payToOption', { bank: p.bank, number: p.number })}
@@ -274,7 +443,10 @@ export function DraftCard({
       </fieldset>
 
       {draft.lastReminder && !sent && (
-        <p className="mt-3 text-xs text-subtle-foreground">{t('lastReminder', { date: f.date(draft.lastReminder.at), level: t(LEVEL[draft.lastReminder.level]) })}</p>
+        <p className="mt-3 text-xs text-subtle-foreground">
+          {t('lastReminder', { date: f.date(draft.lastReminder.at), level: t(LEVEL[draft.lastReminder.level]) })}
+          {draft.lastReminder.channel ? ` · ${t(CHANNEL_KEY[draft.lastReminder.channel])}` : ''}
+        </p>
       )}
 
       {outcome?.state === 'sent' && (
@@ -293,12 +465,12 @@ export function DraftCard({
           {(outcome.repeat || errorCode(outcome.error) === 'STALE_REMINDER' || errorCode(outcome.error) === 'PAY_TO_NOT_FOUND') && (
             <div className="mt-2 flex flex-wrap gap-2">
               {outcome.repeat && (
-                <Button variant="destructive" size="sm" disabled={busy} onClick={onResend}>
+                <Button variant="destructive" size="sm" className="max-md:min-h-11" disabled={busy} onClick={onResend}>
                   {t('sendAnyway')}
                 </Button>
               )}
               {(errorCode(outcome.error) === 'STALE_REMINDER' || errorCode(outcome.error) === 'PAY_TO_NOT_FOUND') && (
-                <Button variant="outline" size="sm" disabled={busy} onClick={onRefresh}>
+                <Button variant="outline" size="sm" className="max-md:min-h-11" disabled={busy} onClick={onRefresh}>
                   {t('reopen')}
                 </Button>
               )}
@@ -310,26 +482,65 @@ export function DraftCard({
   );
 }
 
-// The transfer note the mail asks the customer to write with the account (#6709), and the VietQR picture of the transfer when the chosen account can have one. The picture shows when the account's bank is recorded
-// and has a verified NAPAS BIN (`VN_BANK_BINS`); otherwise `qr` is null and only the note shows.
+// Live EMVCo/NAPAS 247 VietQR preview card with deterministic LDY transfer tag (or aggregate LN memo)
+// and copy controls (#6709, #7890 Wave 63c). Renders nothing when payToId is null ("Không kèm tài khoản").
 function TransferNote({ draft, payToId }: { draft: PaymentReminderDraft; payToId: string | null }) {
   const t = useTranslations('paymentReminders');
+  const f = useFormat();
   const chosen = draft.payTo.find((p) => p.id === payToId);
   if (!chosen) return null;
   const qr = chosen.qr ? safeQrSvgPath(chosen.qr) : null;
+  const transferTag = resolveDisplayTransferTag(draft);
   return (
-    <div className="mt-2 space-y-2" data-testid="reminder-transfer-note">
-      <p className="text-xs text-subtle-foreground">
-        {t('memoLabel')}: <span className="font-mono font-medium text-foreground" data-testid="reminder-memo">{draft.memo}</span>
-      </p>
-      <p className="text-xs text-subtle-foreground">{t('memoHint')}</p>
-      {qr?.ok && (
-        <div className="w-fit rounded-xl border border-border bg-image-surface p-3 text-foreground dark:text-background">
-          <svg viewBox={qr.viewBox} className="h-40 w-40" role="img" aria-label={t('qrAlt')} shapeRendering="crispEdges" data-testid="reminder-qr">
-            <path d={qr.d} fill="currentColor" />
-          </svg>
+    <div className="mt-3 rounded-xl border border-border bg-muted/30 p-3.5" data-testid="reminder-transfer-note">
+      <div className="flex flex-wrap items-start gap-4">
+        {qr?.ok && (
+          <div className="w-fit shrink-0 rounded-xl border border-border bg-image-surface p-3 text-foreground dark:text-background">
+            <svg viewBox={qr.viewBox} className="h-36 w-36" role="img" aria-label={t('qrAlt')} shapeRendering="crispEdges" data-testid="reminder-qr">
+              <path d={qr.d} fill="currentColor" />
+            </svg>
+          </div>
+        )}
+        <div className="min-w-0 flex-1 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-medium text-foreground">{t('vietqr.title')}</p>
+            <MoneyText className="text-sm font-semibold text-foreground">{f.money(draft.total, draft.currency)}</MoneyText>
+          </div>
+          <div className="grid gap-1 text-xs text-subtle-foreground sm:grid-cols-2">
+            <div>
+              {t('vietqr.bankLabel')}: <span className="font-medium text-foreground">{chosen.bank}</span>
+            </div>
+            <div>
+              {t('vietqr.holderLabel')}: <span className="font-medium text-foreground">{chosen.holder}</span>
+            </div>
+          </div>
+          <CopyField
+            value={chosen.number}
+            label={t('vietqr.accountLabel')}
+            copyLabel={t('vietqr.copyTag')}
+            copiedLabel={t('vietqr.copied')}
+            copyAriaLabel={t('vietqr.copyAccountAria')}
+            buttonClassName="max-md:min-h-11"
+          />
+          <CopyField
+            value={transferTag}
+            label={t('memoLabel')}
+            copyLabel={t('vietqr.copyTag')}
+            copiedLabel={t('vietqr.copied')}
+            copyAriaLabel={t('vietqr.copyTagAria')}
+            inputTestId="reminder-memo-input"
+            buttonClassName="max-md:min-h-11"
+          />
+          <p className="text-xs text-subtle-foreground">
+            {t('memoLabel')}:{' '}
+            <CodeText className="font-medium text-foreground" data-testid="reminder-memo">
+              {transferTag}
+            </CodeText>
+          </p>
+          <p className="text-xs text-subtle-foreground">{t('memoHint')}</p>
+          {!qr?.ok && <p className="text-xs text-subtle-foreground">{t('vietqr.noQrNotice')}</p>}
         </div>
-      )}
+      </div>
     </div>
   );
 }
@@ -355,7 +566,7 @@ function OwedAmount({
   if (allForeignAmounts && foreignText) {
     return (
       <div>
-        <div>{foreignText}</div>
+        <MoneyText>{foreignText}</MoneyText>
         <div className={`text-xs ${noteWeight} text-subtle-foreground`.trim()}>{t('bookedAmount', { amount: f.money(total, currency) })}</div>
       </div>
     );
@@ -363,12 +574,12 @@ function OwedAmount({
   if (hasForeignCurrency) {
     return (
       <div>
-        <div>{f.money(total, currency)}</div>
+        <MoneyText>{f.money(total, currency)}</MoneyText>
         <div className={`text-xs ${noteWeight} text-subtle-foreground`.trim()}>{foreignText ? t('includesForeign', { amount: foreignText }) : t('bookedShort')}</div>
       </div>
     );
   }
-  return <>{f.money(total, currency)}</>;
+  return <MoneyText>{f.money(total, currency)}</MoneyText>;
 }
 
 function FactsTotal({ draft }: { draft: PaymentReminderDraft }) {
@@ -395,24 +606,37 @@ function FactsTotal({ draft }: { draft: PaymentReminderDraft }) {
 function Review({ ids, legalEntityId, onClose }: { ids: string[]; legalEntityId: string | undefined; onClose: () => void }) {
   const t = useTranslations('paymentReminders');
   const results = useQueries({
-    queries: ids.map((partyId) => ({ ...orpc.paymentReminders.draft.queryOptions({ input: { partyId, ...(legalEntityId ? { legalEntityId } : {}) } }), staleTime: 0, gcTime: 0, retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false })),
+    queries: ids.map((partyId) => ({
+      ...orpc.paymentReminders.draft.queryOptions({ input: { partyId, ...(legalEntityId ? { legalEntityId } : {}) } }),
+      staleTime: 0,
+      gcTime: 0,
+      retry: false,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+    })),
   });
   const [edits, setEdits] = useState<Record<string, Edit>>({});
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set());
   const [outcomes, setOutcomes] = useState<Record<string, Outcome>>({});
   const [sending, setSending] = useState(false);
-  // The drafts the coworker is wording right now.
+  // The drafts Ly is wording right now.
   const [asking, setAsking] = useState<ReadonlySet<string>>(new Set());
 
   // A draft whose last read was refused (a customer paused since, nothing overdue any more) is no draft to send, whatever it held before.
   const drafts = results.flatMap((r) => (r.data && !r.isError ? [r.data] : []));
   const failed = results.find((r) => r.error);
-  const pending = drafts.filter((d) => d.email !== null && !skipped.has(d.partyId) && outcomes[d.partyId]?.state !== 'sent' && outcomes[d.partyId]?.state !== 'suppressed');
+  const pending = drafts.filter((d) => {
+    const channel = resolveEffectiveChannel(d, edits[d.partyId]?.channel);
+    if (channel === 'email' && d.email === null) return false;
+    return !skipped.has(d.partyId) && outcomes[d.partyId]?.state !== 'sent' && outcomes[d.partyId]?.state !== 'suppressed';
+  });
 
   async function sendOne(draft: PaymentReminderDraft, confirm: boolean): Promise<void> {
     const edit = edits[draft.partyId] ?? {};
     const words = { ...draft.words, ...edit };
     const payToId = edit.payToId === undefined ? (draft.payTo[0]?.id ?? null) : edit.payToId;
+    const stage = resolveDraftStage(draft);
+    const channel = resolveEffectiveChannel(draft, edit.channel);
     try {
       const sent = await client.paymentReminders.send({
         partyId: draft.partyId,
@@ -420,6 +644,8 @@ function Review({ ids, legalEntityId, onClose }: { ids: string[]; legalEntityId:
         level: draft.level,
         total: draft.total,
         invoiceKey: draft.invoiceKey,
+        stage,
+        channel,
         subject: words.subject,
         greeting: words.greeting,
         lead: words.lead,
@@ -451,76 +677,119 @@ function Review({ ids, legalEntityId, onClose }: { ids: string[]; legalEntityId:
   }
 
   return (
-    <section className="mt-6 space-y-4" aria-label={t('reviewTitle')}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-base font-medium text-foreground">{t('reviewTitle')}</h2>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="ghost" size="sm" disabled={sending} onClick={onClose}>
+    <PeekSheet
+      open
+      onClose={onClose}
+      peekId="payment-reminder-review"
+      size="wide"
+      title={t('reviewTitle')}
+      description={t('reviewDescription')}
+      closeLabel={t('close')}
+      data-testid="reminder-review-sheet"
+      actions={
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button variant="ghost" size="sm" className="max-md:min-h-11" disabled={sending} onClick={onClose}>
             {t('close')}
           </Button>
-          <Button loading={sending} disabled={pending.length === 0 || asking.size > 0} onClick={() => void sendAll()} data-testid="reminder-send">
+          <Button
+            className="max-md:min-h-11"
+            loading={sending}
+            disabled={pending.length === 0 || asking.size > 0}
+            onClick={() => void sendAll()}
+            data-testid="reminder-send"
+          >
             {t('send', { count: pending.length })}
           </Button>
         </div>
+      }
+    >
+      <div className="space-y-4">
+        <p className="text-xs text-subtle-foreground">{t('nothingAutomatic')}</p>
+        {failed?.error && (GONE.includes(errorCode(failed.error) ?? '') ? <p className="text-sm text-muted-foreground">{t('draftGone')}</p> : <ErrorText>{errorMessage(failed.error)}</ErrorText>)}
+        {results.some((r) => r.isPending) && <TableSkeleton columns={4} rows={2} />}
+        {drafts.map((draft) => (
+          <DraftCard
+            key={draft.partyId}
+            draft={draft}
+            legalEntityId={legalEntityId}
+            edit={edits[draft.partyId] ?? {}}
+            approved={!skipped.has(draft.partyId)}
+            outcome={outcomes[draft.partyId]}
+            busy={sending}
+            onEdit={(patch) => setEdits((e) => ({ ...e, [draft.partyId]: { ...e[draft.partyId], ...patch } }))}
+            onApprove={(value) =>
+              setSkipped((s) => {
+                const next = new Set(s);
+                if (value) next.delete(draft.partyId);
+                else next.add(draft.partyId);
+                return next;
+              })
+            }
+            onAsking={(value) =>
+              setAsking((s) => {
+                const next = new Set(s);
+                if (value) next.add(draft.partyId);
+                else next.delete(draft.partyId);
+                return next;
+              })
+            }
+            onRefresh={() => {
+              setOutcomes(({ [draft.partyId]: _gone, ...rest }) => rest);
+              setEdits(({ [draft.partyId]: _kept, ...rest }) => rest);
+              void queryClient.invalidateQueries({ queryKey: orpc.paymentReminders.draft.key() });
+            }}
+            onResend={() => void resend(draft)}
+          />
+        ))}
       </div>
-      <p className="text-xs text-subtle-foreground">{t('nothingAutomatic')}</p>
-      {failed?.error && (GONE.includes(errorCode(failed.error) ?? '') ? <p className="text-sm text-muted-foreground">{t('draftGone')}</p> : <ErrorText>{errorMessage(failed.error)}</ErrorText>)}
-      {results.some((r) => r.isPending) && <TableSkeleton columns={4} rows={2} />}
-      {drafts.map((draft) => (
-        <DraftCard
-          key={draft.partyId}
-          draft={draft}
-          legalEntityId={legalEntityId}
-          edit={edits[draft.partyId] ?? {}}
-          approved={!skipped.has(draft.partyId)}
-          outcome={outcomes[draft.partyId]}
-          busy={sending}
-          onEdit={(patch) => setEdits((e) => ({ ...e, [draft.partyId]: { ...e[draft.partyId], ...patch } }))}
-          onApprove={(value) =>
-            setSkipped((s) => {
-              const next = new Set(s);
-              if (value) next.delete(draft.partyId);
-              else next.add(draft.partyId);
-              return next;
-            })
-          }
-          onAsking={(value) =>
-            setAsking((s) => {
-              const next = new Set(s);
-              if (value) next.add(draft.partyId);
-              else next.delete(draft.partyId);
-              return next;
-            })
-          }
-          onRefresh={() => {
-            setOutcomes(({ [draft.partyId]: _gone, ...rest }) => rest);
-            setEdits(({ [draft.partyId]: _kept, ...rest }) => rest);
-            void queryClient.invalidateQueries({ queryKey: orpc.paymentReminders.draft.key() });
-          }}
-          onResend={() => void resend(draft)}
-        />
-      ))}
-    </section>
+    </PeekSheet>
   );
 }
 
-function Row({ customer, checked, onCheck, onOpen, currency }: { customer: PaymentReminderCustomer; checked: boolean; onCheck: (value: boolean) => void; onOpen: () => void; currency: string }) {
+function Row({
+  customer,
+  checked,
+  onCheck,
+  onOpen,
+  currency,
+  today,
+}: {
+  customer: PaymentReminderCustomer;
+  checked: boolean;
+  onCheck: (value: boolean) => void;
+  onOpen: () => void;
+  currency: string;
+  today: string;
+}) {
   const t = useTranslations('paymentReminders');
   const f = useFormat();
+  const stage = resolveCustomerStage(customer);
+  const repeatGuarded = isWithinRepeatGuard(customer.lastReminder?.at, today);
   return (
-    <TableRow data-testid="reminder-row">
+    <TableRow data-testid="reminder-row" data-stage={stage}>
       <TableCell className="w-10">
         <Checkbox checked={checked} onCheckedChange={(value) => onCheck(value === true)} aria-label={t('select', { name: customer.name })} />
       </TableCell>
       <TableCell>
-        <p className="break-words text-foreground">{customer.name}</p>
-        {customer.email === null && <p className="mt-1 text-xs text-destructive">{t('noEmail')}</p>}
+        <p className="break-words font-medium text-foreground">{customer.name}</p>
+        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+          {customer.email !== null ? (
+            <Badge variant="secondary">{t('channels.email')}</Badge>
+          ) : (
+            <Badge variant="destructive">{t('noEmail')}</Badge>
+          )}
+          {customer.zaloAvailable === true && <Badge variant="brand">{t('channels.zalo_oa')}</Badge>}
+        </div>
         {customer.other !== '0' && <p className="mt-1 text-xs text-subtle-foreground">{t('other', { amount: f.money(customer.other, currency) })}</p>}
       </TableCell>
-      <TableCell data-label={t('columns.invoices')} className={NUM}>{customer.invoiceCount}</TableCell>
-      <TableCell data-label={t('columns.overdue')} className={NUM}>{t('days', { count: customer.daysOverdue })}</TableCell>
+      <TableCell data-label={t('columns.invoices')} className={NUM}>
+        {customer.invoiceCount}
+      </TableCell>
+      <TableCell data-label={t('columns.overdue')} className={NUM}>
+        {formatDueDays(customer.daysOverdue, t)}
+      </TableCell>
       <TableCell data-label={t('columns.level')}>
-        <Badge variant={customer.level === 3 ? 'destructive' : 'outline'}>{t(LEVEL[customer.level])}</Badge>
+        <StageBadge stage={stage} level={customer.level} />
       </TableCell>
       <TableCell data-label={t('columns.owed')} className={NUM}>
         <OwedAmount
@@ -532,10 +801,28 @@ function Row({ customer, checked, onCheck, onOpen, currency }: { customer: Payme
         />
       </TableCell>
       <TableCell data-label={t('columns.last')} className="text-sm text-muted-foreground">
-        {customer.lastReminder ? t('lastReminder', { date: f.date(customer.lastReminder.at), level: t(LEVEL[customer.lastReminder.level]) }) : t('never')}
+        {customer.lastReminder ? (
+          <div className="space-y-1">
+            <div>
+              {customer.lastReminder.channel
+                ? t('lastReminderChannel', {
+                    date: f.date(customer.lastReminder.at),
+                    channel: t(CHANNEL_KEY[customer.lastReminder.channel]),
+                  })
+                : t('lastReminder', { date: f.date(customer.lastReminder.at), level: t(LEVEL[customer.lastReminder.level]) })}
+            </div>
+            {repeatGuarded && (
+              <Badge variant="warning" data-testid="reminder-repeat-guard">
+                {t('repeatGuard')}
+              </Badge>
+            )}
+          </div>
+        ) : (
+          t('never')
+        )}
       </TableCell>
       <TableCell className="text-right">
-        <Button variant="outline" size="sm" onClick={onOpen} aria-label={t('composeFor', { name: customer.name })}>
+        <Button variant="outline" size="sm" className="max-md:min-h-11" onClick={onOpen} aria-label={t('composeFor', { name: customer.name })}>
           {t('compose')}
         </Button>
       </TableCell>
@@ -543,23 +830,30 @@ function Row({ customer, checked, onCheck, onOpen, currency }: { customer: Payme
   );
 }
 
-// What the org and a customer set for the reminders (#2488, slice 3). Saving refreshes the list and every open draft: the terms change the due dates, the levels and the
-// totals, a pause takes the customer out of the list.
+// What the org and a customer set for the reminders (#2488, slice 3; #7890 Wave 63c). Saving refreshes the list and every open draft.
 const refreshReminders = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.paymentReminders.list.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.paymentReminders.draft.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.paymentReminders.customer.list.key() });
 };
 
-function SettingsCard({ canManage }: { canManage: boolean }) {
+export function SettingsCard({ canManage }: { canManage: boolean }) {
   const t = useTranslations('paymentReminders');
   const settings = useQuery(orpc.paymentReminders.settings.get.queryOptions());
   const [terms, setTerms] = useState<string | null>(null);
+  const [preDueDays, setPreDueDays] = useState<string | null>(null);
+  const [enablePreDue, setEnablePreDue] = useState<boolean | null>(null);
+  const [enableDueDay, setEnableDueDay] = useState<boolean | null>(null);
+  const [defaultChannel, setDefaultChannel] = useState<ReminderChannel | null>(null);
   const [weekly, setWeekly] = useState<boolean | null>(null);
   const save = useMutation(
     orpc.paymentReminders.settings.set.mutationOptions({
       onSuccess: () => {
         setTerms(null);
+        setPreDueDays(null);
+        setEnablePreDue(null);
+        setEnableDueDay(null);
+        setDefaultChannel(null);
         setWeekly(null);
         void queryClient.invalidateQueries({ queryKey: orpc.paymentReminders.settings.get.key() });
         refreshReminders();
@@ -569,35 +863,145 @@ function SettingsCard({ canManage }: { canManage: boolean }) {
   if (settings.isPending) return null;
   if (settings.error) return <ErrorText>{errorMessage(settings.error)}</ErrorText>;
   const current = settings.data;
-  const typed = terms ?? String(current.termsDays);
-  const days = Number(typed);
-  const valid = Number.isInteger(days) && days >= 1 && days <= 365;
-  const changed = terms !== null || weekly !== null;
+  const currentPreDueDays = current.preDueDays ?? 3;
+  const currentEnablePreDue = current.enablePreDue ?? true;
+  const currentEnableDueDay = current.enableDueDay ?? true;
+  const currentDefaultChannel: ReminderChannel = current.defaultChannel ?? 'email';
+
+  const typedTerms = terms ?? String(current.termsDays);
+  const days = Number(typedTerms);
+  const termsValid = Number.isInteger(days) && days >= 1 && days <= 365;
+
+  const typedPreDue = preDueDays ?? String(currentPreDueDays);
+  const preDueNum = Number(typedPreDue);
+  const preDueValid = Number.isInteger(preDueNum) && preDueNum >= 1 && preDueNum <= 14;
+
+  const activeEnablePreDue = enablePreDue ?? currentEnablePreDue;
+  const activeEnableDueDay = enableDueDay ?? currentEnableDueDay;
+  const activeDefaultChannel = defaultChannel ?? currentDefaultChannel;
+  const activeWeekly = weekly ?? current.weeklyItem;
+
+  const valid = termsValid && preDueValid;
+  const changed =
+    terms !== null ||
+    preDueDays !== null ||
+    enablePreDue !== null ||
+    enableDueDay !== null ||
+    defaultChannel !== null ||
+    weekly !== null;
+
   if (!canManage) {
     return (
-      <p className="mb-4 text-xs text-subtle-foreground" data-testid="reminder-settings-readonly">
-        {t('settings.readOnly', { days: String(current.termsDays) })}
+      <p className="text-xs text-subtle-foreground" data-testid="reminder-settings-readonly">
+        {t('settings.readOnly', {
+          days: String(current.termsDays),
+          preDueDays: String(currentPreDueDays),
+          channel: t(CHANNEL_KEY[currentDefaultChannel]),
+        })}
       </p>
     );
   }
   return (
-    <Card className="mb-4 block p-4" aria-label={t('settings.title')} data-testid="reminder-settings">
-      <p className="text-sm font-medium text-muted-foreground">{t('settings.title')}</p>
-      <div className="mt-3 flex flex-wrap items-end gap-4">
+    <Card className="block p-4" aria-label={t('settings.title')} data-testid="reminder-settings">
+      <div className="flex items-center gap-1.5">
+        <p className="text-sm font-medium text-foreground">{t('settings.title')}</p>
+        <InfoPopover label={t('settings.cadenceInfoLabel')} title={t('settings.cadenceInfoTitle')} side="bottom" align="start">
+          {t('settings.cadenceInfoBody')}
+        </InfoPopover>
+      </div>
+      <div className="mt-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="space-y-1">
           <Label htmlFor="reminder-terms">{t('settings.terms')}</Label>
-          <Input id="reminder-terms" className="w-28" type="number" inputMode="numeric" min={1} max={365} value={typed} aria-invalid={!valid} onChange={(e) => setTerms(e.target.value)} />
+          <Input
+            id="reminder-terms"
+            className="w-28"
+            type="number"
+            inputMode="numeric"
+            min={1}
+            max={365}
+            value={typedTerms}
+            aria-invalid={!termsValid}
+            onChange={(e) => setTerms(e.target.value)}
+          />
         </div>
+        <div className="space-y-1">
+          <Label htmlFor="reminder-pre-due-days">{t('settings.preDueDays')}</Label>
+          <Input
+            id="reminder-pre-due-days"
+            className="w-28"
+            type="number"
+            inputMode="numeric"
+            min={1}
+            max={14}
+            value={typedPreDue}
+            aria-invalid={!preDueValid}
+            onChange={(e) => setPreDueDays(e.target.value)}
+          />
+        </div>
+        <div className="space-y-2 pt-1">
+          <div className="flex items-center justify-between gap-2">
+            <Label htmlFor="reminder-enable-pre-due" className="text-sm">
+              {t('settings.enablePreDue')}
+            </Label>
+            <Switch
+              id="reminder-enable-pre-due"
+              checked={activeEnablePreDue}
+              onCheckedChange={(checked) => setEnablePreDue(checked)}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <Label htmlFor="reminder-enable-due-day" className="text-sm">
+              {t('settings.enableDueDay')}
+            </Label>
+            <Switch
+              id="reminder-enable-due-day"
+              checked={activeEnableDueDay}
+              onCheckedChange={(checked) => setEnableDueDay(checked)}
+            />
+          </div>
+        </div>
+        <div className="space-y-1.5">
+          <Label>{t('settings.defaultChannel')}</Label>
+          <SegmentedControl
+            value={activeDefaultChannel}
+            onValueChange={(value) => setDefaultChannel(value)}
+            size="sm"
+            aria-label={t('settings.defaultChannel')}
+            data-testid="reminder-settings-channel"
+          >
+            <SegmentedControlItem value="email">{t('channels.email')}</SegmentedControlItem>
+            <SegmentedControlItem value="zalo_oa">{t('channels.zalo_oa')}</SegmentedControlItem>
+          </SegmentedControl>
+        </div>
+      </div>
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
         <Label className="flex items-center gap-2 text-sm">
-          <Checkbox checked={weekly ?? current.weeklyItem} onCheckedChange={(value) => setWeekly(value === true)} />
+          <Checkbox checked={activeWeekly} onCheckedChange={(value) => setWeekly(value === true)} />
           {t('settings.weekly')}
         </Label>
-        <Button size="sm" loading={save.isPending} disabled={!changed || !valid} onClick={() => save.mutate({ termsDays: days, weeklyItem: weekly ?? current.weeklyItem })}>
+        <Button
+          size="sm"
+          className="max-md:min-h-11"
+          loading={save.isPending}
+          disabled={!changed || !valid}
+          onClick={() =>
+            save.mutate({
+              termsDays: days,
+              weeklyItem: activeWeekly,
+              preDueDays: preDueNum,
+              enablePreDue: activeEnablePreDue,
+              enableDueDay: activeEnableDueDay,
+              defaultChannel: activeDefaultChannel,
+            })
+          }
+          data-testid="reminder-settings-save"
+        >
           {t('settings.save')}
         </Button>
       </div>
       <p className="mt-2 text-xs text-subtle-foreground">{t('settings.weeklyHint')}</p>
-      {!valid && <ErrorText>{t('settings.termsInvalid')}</ErrorText>}
+      {!termsValid && <ErrorText>{t('settings.termsInvalid')}</ErrorText>}
+      {!preDueValid && <ErrorText>{t('settings.preDueDaysInvalid')}</ErrorText>}
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
     </Card>
   );
@@ -634,6 +1038,7 @@ function CustomerSettings({ draft }: { draft: PaymentReminderDraft }) {
         <Button
           variant="outline"
           size="sm"
+          className="max-md:min-h-11"
           loading={save.isPending}
           disabled={!valid || !changed || (until !== null && until !== '' && until < vietnamToday())}
           onClick={() => save.mutate({ partyId: draft.partyId, ...changes })}
@@ -658,7 +1063,7 @@ function PausedCustomers({ paused, currency, canEdit }: { paused: PausedCustomer
   const resume = useMutation(orpc.paymentReminders.customer.set.mutationOptions({ onSuccess: refreshReminders }));
   if (paused.length === 0) return null;
   return (
-    <section className="mt-6" aria-label={t('paused.title', { count: paused.length })} data-testid="reminder-paused">
+    <section aria-label={t('paused.title', { count: paused.length })} data-testid="reminder-paused">
       <h2 className="text-sm font-medium text-muted-foreground">{t('paused.title', { count: paused.length })}</h2>
       <ul className="mt-2 divide-y rounded-xl border bg-card">
         {paused.map((c) => {
@@ -678,7 +1083,14 @@ function PausedCustomers({ paused, currency, canEdit }: { paused: PausedCustomer
                 <p className="mt-1 text-xs text-subtle-foreground">{t('paused.until', { date: f.date(c.pausedUntil), total: pausedTotal })}</p>
               </div>
               {canEdit && (
-                <Button variant="outline" size="sm" loading={resume.isPending && resume.variables?.partyId === c.partyId} onClick={() => resume.mutate({ partyId: c.partyId, pausedUntil: null })} aria-label={t('paused.resumeOf', { name: c.name })}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="max-md:min-h-11"
+                  loading={resume.isPending && resume.variables?.partyId === c.partyId}
+                  onClick={() => resume.mutate({ partyId: c.partyId, pausedUntil: null })}
+                  aria-label={t('paused.resumeOf', { name: c.name })}
+                >
                   {t('paused.resume')}
                 </Button>
               )}
@@ -856,7 +1268,7 @@ export function CustomerTermsSection({ canEdit }: { canEdit: boolean }) {
   if (customTerms.isPending) return null;
   if (customTerms.error) {
     return (
-      <section className="mt-6" aria-label={t('customTerms.title', { count: 0 })} data-testid="reminder-custom-terms">
+      <section aria-label={t('customTerms.title', { count: 0 })} data-testid="reminder-custom-terms">
         <ErrorText>{errorMessage(customTerms.error)}</ErrorText>
       </section>
     );
@@ -865,7 +1277,7 @@ export function CustomerTermsSection({ canEdit }: { canEdit: boolean }) {
   if (customers.length === 0) return null;
   const focusHeading = () => requestAnimationFrame(() => headingRef.current?.focus());
   return (
-    <section className="mt-6" aria-label={t('customTerms.title', { count: customers.length })} data-testid="reminder-custom-terms">
+    <section aria-label={t('customTerms.title', { count: customers.length })} data-testid="reminder-custom-terms">
       <h2 ref={headingRef} tabIndex={-1} className="text-sm font-medium text-muted-foreground outline-none">
         {t('customTerms.title', { count: customers.length })}
       </h2>
@@ -882,18 +1294,60 @@ export function CustomerTermsSection({ canEdit }: { canEdit: boolean }) {
 
 export function PaymentRemindersPage() {
   const t = useTranslations('paymentReminders');
+  const f = useFormat();
   const entity = useChosenEntity();
   const list = useQuery({ ...orpc.paymentReminders.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
   const org = useQuery(orpc.org.get.queryOptions());
   const canSend = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
+  const [stageFilter, setStageFilter] = useState<ReminderStageFilter>('all');
+  const [channelFilter, setChannelFilter] = useState<ReminderChannelFilter>('all');
+  const [search, setSearch] = useState('');
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
   // Each opening of the review is a fresh one (its own key): reopening a customer whose reminder just went out starts a new draft, not the sent one.
   const [reviewing, setReviewing] = useState<{ ids: string[]; opened: number } | null>(null);
   const open = (ids: string[]) => setReviewing((r) => ({ ids, opened: (r?.opened ?? 0) + 1 }));
-  const customers = list.data?.customers ?? [];
+  const today = vietnamToday();
+
+  const customers = useMemo(() => list.data?.customers ?? [], [list.data?.customers]);
   const currency = list.data?.currency ?? 'VND';
-  const ids = useMemo(() => customers.filter((c) => checked.has(c.partyId)).map((c) => c.partyId), [customers, checked]);
-  const all = customers.length > 0 && ids.length === customers.length;
+  const pausedCount = list.data?.paused.length ?? 0;
+
+  const counts = useMemo(() => {
+    if (list.data?.stageCounts) return list.data.stageCounts;
+    const derived = { pre_due_3d: 0, due: 0, overdue: 0 };
+    for (const c of customers) derived[resolveCustomerStage(c)] += 1;
+    return derived;
+  }, [customers, list.data?.stageCounts]);
+
+  const overdueTotal = useMemo(
+    () => sumMoneyStrings(customers.filter((c) => resolveCustomerStage(c) === 'overdue').map((c) => c.total)),
+    [customers],
+  );
+  const sentThisWeekCount = useMemo(
+    () => customers.filter((c) => isRemindedWithinDays(c.lastReminder?.at, today, REMINDER_WEEK_DAYS)).length,
+    [customers, today],
+  );
+
+  const visibleCustomers = useMemo(
+    () => filterReminderCustomers(customers, { stage: stageFilter, channel: channelFilter, search }),
+    [customers, stageFilter, channelFilter, search],
+  );
+
+  const selectedCustomers = useMemo(() => customers.filter((c) => checked.has(c.partyId)), [customers, checked]);
+  const ids = useMemo(() => selectedCustomers.map((c) => c.partyId), [selectedCustomers]);
+  const selectedTotal = useMemo(() => sumMoneyStrings(selectedCustomers.map((c) => c.total)), [selectedCustomers]);
+  const selectedZaloCount = useMemo(
+    () => selectedCustomers.filter((c) => c.zaloAvailable === true && (list.data?.defaultChannel === 'zalo_oa' || c.email === null)).length,
+    [selectedCustomers, list.data?.defaultChannel],
+  );
+  const selectedEmailCount = selectedCustomers.length - selectedZaloCount;
+
+  const visibleSelectedCount = useMemo(
+    () => visibleCustomers.filter((c) => checked.has(c.partyId)).length,
+    [visibleCustomers, checked],
+  );
+  const allVisible = visibleCustomers.length > 0 && visibleSelectedCount === visibleCustomers.length;
+  const hasActiveFilters = stageFilter !== 'all' || channelFilter !== 'all' || search.trim().length > 0;
 
   const toggle = (id: string, value: boolean) =>
     setChecked((s) => {
@@ -903,21 +1357,67 @@ export function PaymentRemindersPage() {
       return next;
     });
 
+  const toggleAllVisible = (value: boolean) =>
+    setChecked((s) => {
+      const next = new Set(s);
+      for (const c of visibleCustomers) {
+        if (value) next.add(c.partyId);
+        else next.delete(c.partyId);
+      }
+      return next;
+    });
+
   return (
-    <>
+    <PageCanvas>
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
-        info={t('subtitleInfo')}
+        info={t('infoBody')}
+        infoLabel={t('infoLabel')}
         actions={
           canSend && customers.length > 0 ? (
-            <Button disabled={ids.length === 0} onClick={() => open(ids)} data-testid="reminder-compose-selected">
+            <Button className="max-md:min-h-11" disabled={ids.length === 0} onClick={() => open(ids)} data-testid="reminder-compose-header">
               {t('composeSelected', { count: ids.length })}
             </Button>
           ) : undefined
         }
       />
+
+      {list.data && (
+        <StatStrip columns={4} data-testid="reminder-stat-strip">
+          <StatCard
+            density="compact"
+            label={t('stats.preDue')}
+            value={t('stats.customersCount', { count: counts.pre_due_3d })}
+            active={stageFilter === 'pre_due_3d'}
+            onClick={() => setStageFilter((cur) => (cur === 'pre_due_3d' ? 'all' : 'pre_due_3d'))}
+          />
+          <StatCard
+            density="compact"
+            label={t('stats.due')}
+            value={t('stats.customersCount', { count: counts.due })}
+            active={stageFilter === 'due'}
+            onClick={() => setStageFilter((cur) => (cur === 'due' ? 'all' : 'due'))}
+          />
+          <StatCard
+            density="compact"
+            label={t('stats.overdue')}
+            value={<MoneyText>{f.money(overdueTotal, currency)}</MoneyText>}
+            hint={t('stats.customersCount', { count: counts.overdue })}
+            active={stageFilter === 'overdue'}
+            onClick={() => setStageFilter((cur) => (cur === 'overdue' ? 'all' : 'overdue'))}
+          />
+          <StatCard
+            density="compact"
+            label={t('stats.sentThisWeek')}
+            value={t('stats.customersCount', { count: sentThisWeekCount })}
+            hint={pausedCount > 0 ? t('stats.pausedHint', { count: pausedCount }) : undefined}
+          />
+        </StatStrip>
+      )}
+
       <SettingsCard canManage={org.data?.role === 'owner' || org.data?.role === 'admin'} />
+
       {list.isPending ? (
         <TableSkeleton columns={6} />
       ) : list.error ? (
@@ -925,33 +1425,136 @@ export function PaymentRemindersPage() {
       ) : customers.length === 0 ? (
         <Empty title={t('empty')} hint={t('emptyHint', { days: String(list.data?.termsDays ?? 30) })} />
       ) : (
-        <>
-          <div className="mb-3 flex items-center gap-2 text-sm">
-            <Checkbox
-              checked={all}
-              indeterminate={ids.length > 0 && !all}
-              onCheckedChange={(value) => setChecked(value === true ? new Set(customers.map((c) => c.partyId)) : new Set())}
-              aria-label={t('selectAll')}
-            />
-            <span className="text-muted-foreground">{t('selectAll')}</span>
-          </div>
-          <DataTable head={['', t('columns.customer'), t('columns.invoices'), t('columns.overdue'), t('columns.level'), t('columns.owed'), t('columns.last'), '']} numeric={[2, 3, 5]} stacked>
-            {customers.map((c) => (
-              <Row key={c.partyId} customer={c} currency={currency} checked={checked.has(c.partyId)} onCheck={(value) => toggle(c.partyId, value)} onOpen={() => open([c.partyId])} />
-            ))}
-          </DataTable>
-          {list.data?.more && <p className="mt-3 text-xs text-subtle-foreground">{t('more')}</p>}
-          <div className="mt-3 flex items-center gap-1.5 text-xs text-subtle-foreground">
+        <div className="space-y-4">
+          <FilterBar
+            search={
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={t('filters.searchPlaceholder')}
+                aria-label={t('filters.searchLabel')}
+                className="w-full sm:w-64"
+                data-testid="reminder-search"
+              />
+            }
+            filters={
+              <div className="flex flex-wrap items-center gap-2">
+                <SegmentedControl
+                  value={stageFilter}
+                  onValueChange={(value) => setStageFilter(value)}
+                  size="sm"
+                  aria-label={t('filters.stageLabel')}
+                  data-testid="reminder-stage-tabs"
+                >
+                  <SegmentedControlItem value="all">
+                    {t('stages.all')} ({customers.length})
+                  </SegmentedControlItem>
+                  <SegmentedControlItem value="pre_due_3d">
+                    {t('stages.pre_due_3d')} ({counts.pre_due_3d})
+                  </SegmentedControlItem>
+                  <SegmentedControlItem value="due">
+                    {t('stages.due')} ({counts.due})
+                  </SegmentedControlItem>
+                  <SegmentedControlItem value="overdue">
+                    {t('stages.overdue')} ({counts.overdue})
+                  </SegmentedControlItem>
+                </SegmentedControl>
+                <SegmentedControl
+                  value={channelFilter}
+                  onValueChange={(value) => setChannelFilter(value)}
+                  size="sm"
+                  aria-label={t('filters.channelLabel')}
+                  data-testid="reminder-channel-filter"
+                >
+                  <SegmentedControlItem value="all">{t('channels.all')}</SegmentedControlItem>
+                  <SegmentedControlItem value="email">{t('channels.email')}</SegmentedControlItem>
+                  <SegmentedControlItem value="zalo_oa">{t('channels.zalo_oa')}</SegmentedControlItem>
+                </SegmentedControl>
+              </div>
+            }
+            hasActiveFilters={hasActiveFilters}
+            onClearAll={() => {
+              setStageFilter('all');
+              setChannelFilter('all');
+              setSearch('');
+            }}
+            clearLabel={t('filters.clear')}
+          />
+
+          {visibleCustomers.length === 0 ? (
+            <Empty title={t('filters.emptyFiltered')} compact />
+          ) : (
+            <>
+              <div className="flex items-center gap-2 text-sm">
+                <Checkbox
+                  checked={allVisible}
+                  indeterminate={visibleSelectedCount > 0 && !allVisible}
+                  onCheckedChange={(value) => toggleAllVisible(value === true)}
+                  aria-label={t('selectAll')}
+                />
+                <span className="text-muted-foreground">{t('selectAll')}</span>
+              </div>
+              <DataTable head={['', t('columns.customer'), t('columns.invoices'), t('columns.overdue'), t('columns.level'), t('columns.owed'), t('columns.last'), '']} numeric={[2, 3, 5]} stacked>
+                {visibleCustomers.map((c) => (
+                  <Row
+                    key={c.partyId}
+                    customer={c}
+                    currency={currency}
+                    today={today}
+                    checked={checked.has(c.partyId)}
+                    onCheck={(value) => toggle(c.partyId, value)}
+                    onOpen={() => open([c.partyId])}
+                  />
+                ))}
+              </DataTable>
+            </>
+          )}
+          {list.data?.more && <p className="text-xs text-subtle-foreground">{t('more')}</p>}
+          <div className="flex items-center gap-1.5 text-xs text-subtle-foreground">
             <p>{t('termsNote', { days: String(list.data?.termsDays ?? 30) })}</p>
             <InfoPopover label={`${t('title')} (${list.data?.termsDays ?? 30})`} side="top" align="start">
               {t('termsNoteInfo', { days: String(list.data?.termsDays ?? 30) })}
             </InfoPopover>
           </div>
-        </>
+        </div>
       )}
+
       {list.data && <PausedCustomers paused={list.data.paused} currency={currency} canEdit={canSend} />}
       <CustomerTermsSection canEdit={canSend} />
-      {reviewing && canSend && <Review key={`${reviewing.opened}:${entity.legalEntityId ?? ''}`} ids={reviewing.ids} legalEntityId={entity.legalEntityId} onClose={() => setReviewing(null)} />}
-    </>
+
+      {canSend && ids.length > 0 && (
+        <StickyActionBar
+          data-testid="reminder-batch-dock"
+          status={
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium text-foreground">{t('batch.selected', { count: ids.length })}</span>
+              <span>·</span>
+              <MoneyText className="font-semibold text-foreground">{f.money(selectedTotal, currency)}</MoneyText>
+              <span>·</span>
+              <span>{t('batch.channelSplit', { email: String(selectedEmailCount), zalo: String(selectedZaloCount) })}</span>
+            </div>
+          }
+          actions={
+            <>
+              <Button variant="ghost" size="sm" onClick={() => setChecked(new Set())}>
+                {t('batch.clear')}
+              </Button>
+              <Button size="sm" onClick={() => open(ids)} data-testid="reminder-compose-selected">
+                {t('composeSelected', { count: ids.length })}
+              </Button>
+            </>
+          }
+        />
+      )}
+
+      {reviewing && canSend && (
+        <Review
+          key={`${reviewing.opened}:${entity.legalEntityId ?? ''}`}
+          ids={reviewing.ids}
+          legalEntityId={entity.legalEntityId}
+          onClose={() => setReviewing(null)}
+        />
+      )}
+    </PageCanvas>
   );
 }
