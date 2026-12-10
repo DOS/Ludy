@@ -23,6 +23,31 @@ const aiState = vi.hoisted(() => ({
   status: 'ready' as 'ready' | 'off' | 'budgetStop',
 }));
 
+vi.mock('@ludy/ui/components/dialog', async () => {
+  const { createElement } = await import('react');
+  const wrap =
+    (tag: string) =>
+    ({ children, className, ...rest }: { children?: ReactNode | undefined; className?: string } & Record<string, unknown>) =>
+      createElement(
+        tag,
+        {
+          ...(className ? { className } : {}),
+          ...(typeof rest['data-testid'] === 'string' ? { 'data-testid': rest['data-testid'] } : {}),
+        },
+        children,
+      );
+  return {
+    Dialog: ({ open = true, children }: { open?: boolean; children?: ReactNode }) =>
+      open ? createElement('div', { 'data-slot': 'dialog' }, children) : null,
+    DialogClose: wrap('button'),
+    DialogContent: wrap('div'),
+    DialogDescription: wrap('p'),
+    DialogFooter: wrap('div'),
+    DialogHeader: wrap('div'),
+    DialogTitle: wrap('h2'),
+  };
+});
+
 vi.mock('../src/lib/ai-availability.ts', () => ({
   useAiAvailability: () => ({
     status: aiState.status,
