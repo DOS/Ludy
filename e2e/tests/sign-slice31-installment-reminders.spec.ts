@@ -43,7 +43,7 @@ test('eSign Slice 31: toggles installment auto-remind and records human-approved
 
   const autoRemindCheckbox = page.getByTestId('sign-installment-auto-remind-1');
   await expect(autoRemindCheckbox).not.toBeChecked();
-  await autoRemindCheckbox.check();
+  await autoRemindCheckbox.click();
   await expect(autoRemindCheckbox).toBeChecked();
 
   await page.getByTestId('sign-installment-remind-1').click();
