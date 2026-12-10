@@ -2,6 +2,7 @@
 // Shared validation, coordinate normalization, file lookup, and envelope send helpers for @ludy/mod-sign.
 import { sql } from 'kysely';
 import { z } from 'zod';
+import { Decimal } from '@ludy/l10n-vn';
 import type { MemberRole, SignInspectStatus } from '@ludy/db';
 import { EXTRACT_LIMITS } from '@ludy/extract-contract';
 import { kernelManifest } from '@ludy/kernel';
@@ -13,6 +14,8 @@ import {
   SIGN_SHARED_KEY_TERMS_MAX,
   SIGN_SHARED_SUMMARY_MAX_CHARS,
   SIGN_UNCONDITIONAL_FIELD_TYPES,
+  evaluateSignPricingTable,
+  parseSignPricingTableComputed,
   tableWrite,
   validateSignFieldLogicGraph,
   zSignDetectedTag,
@@ -31,7 +34,11 @@ import {
   type SignSharedSummary,
 } from '@ludy/kernel-contract';
 import { DomainError, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { ENVELOPE_DEPOSIT_FREEZE_WRITE, freezeEnvelopeDepositSnapshot } from './deposit.ts';
+import {
+  ENVELOPE_DEPOSIT_FREEZE_WRITE,
+  freezeEnvelopeDepositSnapshot,
+  trimDepositDecimalString,
+} from './deposit.ts';
 import { appendSigningEvent, canonicalJson, sha256Hex } from './events.ts';
 import { signManifest } from './manifest.ts';
 import { generateRawSigningToken, hashSigningToken } from './sealing.ts';
@@ -162,6 +169,25 @@ export async function computeEnvelopeApprovalContentHash(
     .where('envelope_id', '=', envelopeId)
     .executeTakeFirst();
 
+  const installments = await trx
+    .selectFrom('ludy_sign.envelope_installment')
+    .select([
+      'id',
+      'seq',
+      'label',
+      'amount',
+      'currency',
+      'percent',
+      'due_date',
+      'due_trigger',
+      'memo_token',
+    ])
+    .where('org_id', '=', orgId)
+    .where('envelope_id', '=', envelopeId)
+    .orderBy('seq', 'asc')
+    .orderBy('id', 'asc')
+    .execute();
+
   return sha256Hex(
     canonicalJson({
       envelope: {
@@ -230,8 +256,215 @@ export async function computeEnvelopeApprovalContentHash(
             note: deposit.note,
           }
         : null,
+      installments: installments.map((inst) => ({
+        id: inst.id,
+        seq: inst.seq,
+        label: inst.label,
+        amount: inst.amount,
+        currency: inst.currency,
+        percent: inst.percent,
+        due_date: inst.due_date ? String(inst.due_date) : null,
+        due_trigger: inst.due_trigger,
+        memo_token: inst.memo_token,
+      })),
     }),
   );
+}
+
+type DecimalInstance = InstanceType<typeof Decimal>;
+
+function parsePositiveVndDecimal(raw: string | null | undefined): DecimalInstance | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const dec = new Decimal(trimmed);
+    if (!dec.isFinite() || dec.lte(0)) return null;
+    return dec;
+  } catch {
+    return null;
+  }
+}
+
+function extractVndPricingTableValue(valueText: string | null, rawOptions: unknown): DecimalInstance | null {
+  const parsedOptions = parseFieldOptions(rawOptions);
+  const cfg = zSignPricingTableConfig.safeParse(parsedOptions);
+  const cfgCurrency = cfg.success ? cfg.data.currency : 'VND';
+  if (cfgCurrency !== 'VND') return null;
+  const computed = parseSignPricingTableComputed(valueText);
+  if (computed) {
+    return parsePositiveVndDecimal(computed.grandTotal);
+  }
+  if (!cfg.success || cfg.data.packages.length === 0) return null;
+  const defaultPkg = cfg.data.packages.find((p) => p.defaultSelected) ?? cfg.data.packages[0];
+  if (!defaultPkg) return null;
+  const evaluated = evaluateSignPricingTable(
+    cfg.data,
+    { packageId: defaultPkg.id, addons: {} },
+    Decimal,
+  );
+  if (!evaluated.ok) return null;
+  return parsePositiveVndDecimal(evaluated.result.grandTotal);
+}
+
+/**
+ * Deterministically computes the envelope's VND monetary value using Decimal arithmetic
+ * across installments (sum), obligation contract_value, pricing_table grand total, and deposit amount.
+ * Taking the maximum VND candidate prevents bypassing org approval thresholds via any monetary rail.
+ */
+export async function computeEnvelopeContractValueVnd(
+  trx: CommandContext['trx'] | QueryContext['trx'],
+  orgId: string,
+  envelopeId: string,
+): Promise<string | null> {
+  const [installmentRows, obligationRow, depositRow, pricingFieldRows] = await Promise.all([
+    trx
+      .selectFrom('ludy_sign.envelope_installment')
+      .select(['amount', 'currency'])
+      .where('org_id', '=', orgId)
+      .where('envelope_id', '=', envelopeId)
+      .execute(),
+    trx
+      .selectFrom('ludy_sign.envelope_obligation')
+      .select(['contract_value', 'currency'])
+      .where('org_id', '=', orgId)
+      .where('envelope_id', '=', envelopeId)
+      .executeTakeFirst(),
+    trx
+      .selectFrom('ludy_sign.envelope_deposit')
+      .select(['amount', 'currency'])
+      .where('org_id', '=', orgId)
+      .where('envelope_id', '=', envelopeId)
+      .executeTakeFirst(),
+    trx
+      .selectFrom('ludy_sign.field')
+      .select(['value_text', 'options_json'])
+      .where('org_id', '=', orgId)
+      .where('envelope_id', '=', envelopeId)
+      .where('field_type', '=', 'pricing_table')
+      .execute(),
+  ]);
+
+  let maxDec: DecimalInstance | null = null;
+  const consider = (candidate: DecimalInstance | null) => {
+    if (!candidate || candidate.lte(0)) return;
+    if (!maxDec || candidate.gt(maxDec)) {
+      maxDec = candidate;
+    }
+  };
+
+  let installmentSum = new Decimal(0);
+  for (const inst of installmentRows) {
+    if ((inst.currency || 'VND').toUpperCase() !== 'VND') continue;
+    const dec = parsePositiveVndDecimal(inst.amount);
+    if (dec) {
+      installmentSum = installmentSum.plus(dec);
+    }
+  }
+  if (installmentSum.gt(0)) {
+    consider(installmentSum);
+  }
+
+  if (obligationRow && (obligationRow.currency || 'VND').toUpperCase() === 'VND') {
+    consider(parsePositiveVndDecimal(obligationRow.contract_value));
+  }
+
+  if (depositRow && (depositRow.currency || 'VND').toUpperCase() === 'VND') {
+    consider(parsePositiveVndDecimal(depositRow.amount));
+  }
+
+  for (const pf of pricingFieldRows) {
+    consider(extractVndPricingTableValue(pf.value_text, pf.options_json));
+  }
+
+  return maxDec ? trimDepositDecimalString((maxDec as DecimalInstance).toFixed()) : null;
+}
+
+export interface EnvelopeApprovalThresholdEvaluation {
+  thresholdRequired: boolean;
+  thresholdVnd: string | null;
+  contractValueVnd: string | null;
+  ownerAdminApproved: boolean;
+}
+
+export async function evaluateEnvelopeApprovalThreshold(
+  trx: CommandContext['trx'] | QueryContext['trx'],
+  orgId: string,
+  env: {
+    id: string;
+    approval_status: string;
+    approval_round: number;
+    approval_content_hash: string | null;
+  },
+  precomputedLiveHash?: string,
+): Promise<EnvelopeApprovalThresholdEvaluation> {
+  const [settingsRow, contractValueVnd] = await Promise.all([
+    trx
+      .selectFrom('ludy_sign.reminder_settings')
+      .select(['approval_threshold_enabled', 'approval_threshold_vnd'])
+      .where('org_id', '=', orgId)
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
+      .executeTakeFirst(),
+    computeEnvelopeContractValueVnd(trx, orgId, env.id),
+  ]);
+
+  const thresholdDec =
+    settingsRow?.approval_threshold_vnd != null
+      ? parsePositiveVndDecimal(settingsRow.approval_threshold_vnd)
+      : null;
+  const thresholdVnd = thresholdDec ? trimDepositDecimalString(thresholdDec.toFixed()) : null;
+  const thresholdRequired = Boolean(
+    settingsRow?.approval_threshold_enabled &&
+      thresholdDec !== null &&
+      contractValueVnd !== null &&
+      new Decimal(contractValueVnd).gte(thresholdDec),
+  );
+
+  let ownerAdminApproved = false;
+  if (
+    env.approval_status === 'approved' &&
+    env.approval_round > 0 &&
+    env.approval_content_hash !== null
+  ) {
+    const liveHash =
+      precomputedLiveHash ?? (await computeEnvelopeApprovalContentHash(trx, orgId, env.id));
+    if (liveHash === env.approval_content_hash) {
+      const approvedSteps = await trx
+        .selectFrom('ludy_sign.envelope_approval_step')
+        .select(['decided_by', 'approver_user_id'])
+        .where('org_id', '=', orgId)
+        .where('envelope_id', '=', env.id)
+        .where('round', '=', env.approval_round)
+        .where('status', '=', 'approved')
+        .execute();
+      const approverIds = Array.from(
+        new Set(
+          approvedSteps
+            .map((s) => s.decided_by ?? s.approver_user_id)
+            .filter((id): id is string => Boolean(id)),
+        ),
+      );
+      if (approverIds.length > 0) {
+        const ownerAdminMember = await trx
+          .selectFrom('ludy_kernel.tenant_member')
+          .select(['user_id'])
+          .where('org_id', '=', orgId)
+          .where('user_id', 'in', approverIds)
+          .where('role', 'in', ['owner', 'admin'])
+          .limit(1)
+          .executeTakeFirst();
+        ownerAdminApproved = Boolean(ownerAdminMember);
+      }
+    }
+  }
+
+  return {
+    thresholdRequired,
+    thresholdVnd,
+    contractValueVnd,
+    ownerAdminApproved,
+  };
 }
 
 export function assertValidEnvelopeExpiry(expiresAt: Date | null, now: Date): void {
@@ -1119,11 +1352,12 @@ export async function sendDraftEnvelope(
 
   const approvalMeta = await ctx.trx
     .selectFrom('ludy_sign.envelope')
-    .select(['approval_status', 'approval_content_hash'])
+    .select(['approval_status', 'approval_round', 'approval_content_hash'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', row.id)
     .executeTakeFirstOrThrow();
 
+  let precomputedLiveHash: string | undefined;
   if (approvalMeta.approval_status === 'pending' || approvalMeta.approval_status === 'changes_requested') {
     throw new DomainError(
       'SIGN_APPROVAL_NOT_APPROVED',
@@ -1149,14 +1383,33 @@ export async function sendDraftEnvelope(
       );
     }
   } else if (approvalMeta.approval_status === 'approved') {
-    const currentHash = await computeEnvelopeApprovalContentHash(ctx.trx, ctx.orgId, row.id);
-    if (!approvalMeta.approval_content_hash || approvalMeta.approval_content_hash !== currentHash) {
+    precomputedLiveHash = await computeEnvelopeApprovalContentHash(ctx.trx, ctx.orgId, row.id);
+    if (!approvalMeta.approval_content_hash || approvalMeta.approval_content_hash !== precomputedLiveHash) {
       throw new DomainError(
         'SIGN_APPROVAL_STALE',
         409,
         'Envelope content changed after approval; re-request internal approval before sending',
       );
     }
+  }
+
+  const thresholdEval = await evaluateEnvelopeApprovalThreshold(
+    ctx.trx,
+    ctx.orgId,
+    {
+      id: row.id,
+      approval_status: approvalMeta.approval_status,
+      approval_round: approvalMeta.approval_round,
+      approval_content_hash: approvalMeta.approval_content_hash,
+    },
+    precomputedLiveHash,
+  );
+  if (thresholdEval.thresholdRequired && !thresholdEval.ownerAdminApproved) {
+    throw new DomainError(
+      'SIGN_APPROVAL_THRESHOLD_REQUIRED',
+      409,
+      'Envelope contract value meets or exceeds the organization approval threshold and requires Owner or Admin approval before sending',
+    );
   }
 
   const nextVersion = row.version + 1;

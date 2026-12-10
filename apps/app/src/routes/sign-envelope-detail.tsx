@@ -150,6 +150,8 @@ import {
   isConfidentialSignSourceKind,
   type SignZaloHandoffMode,
 } from '../lib/sign-zalo-handoff.ts';
+import { parseInstallmentHandoffSearch } from '../lib/sign-installment-invoice.ts';
+import { extractSignedPricingTable } from '../lib/sign-pricing-invoice.ts';
 import { toast } from '../lib/toast.ts';
 
 export type ResolveDetailDocxWarningsResult =
@@ -773,6 +775,16 @@ export function SignEnvelopeDetailPage() {
   }, [parentDiffEnvelopeQuery.data?.envelope, envelope]);
   const signers = useMemo(() => detailQuery.data?.signers ?? [], [detailQuery.data?.signers]);
   const assignableSigners = useMemo(() => signers.filter((s) => s.signerRole !== 'cc'), [signers]);
+  const currentLocationSearch = typeof window !== 'undefined' ? window.location.search : '';
+  const installmentHandoff = useMemo(
+    () => parseInstallmentHandoffSearch(currentLocationSearch),
+    [currentLocationSearch],
+  );
+  const installmentFallbackTotal = useMemo(
+    () => extractSignedPricingTable(detailQuery.data?.fields)?.grandTotal ?? null,
+    [detailQuery.data?.fields],
+  );
+  const primaryInstallmentBuyer = assignableSigners[0] ?? null;
   const isDraft = envelope?.status === 'draft';
   const hasUploadedAttachments = Boolean(detailQuery.data?.fields.some((fItem) => Boolean(fItem.attachmentFileId)));
   const kycGateQuery = useQuery({
@@ -3583,7 +3595,12 @@ export function SignEnvelopeDetailPage() {
                 envelopeTitle={envelope.title}
                 envelopeStatus={envelope.status}
                 sourceKind={envelope.sourceKind}
+                sourceId={envelope.sourceId}
                 canEdit={hasWriterRole}
+                initialTotalAmount={installmentHandoff.totalAmount ?? installmentFallbackTotal}
+                initialPreset={installmentHandoff.preset}
+                buyerName={primaryInstallmentBuyer?.name ?? null}
+                buyerEmail={primaryInstallmentBuyer?.email ?? null}
               />
             </DetailSidebarSection>
           ) : null}
