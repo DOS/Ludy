@@ -29228,6 +29228,12 @@ export const vi = {
       },
       today: 'Xem việc kế toán cần bạn hôm nay',
       month_close: 'Xem những việc còn mở khi chốt sổ tháng',
+      tax_risk_audit: {
+        period: 'Xem đối chiếu 6 cặp và điểm rủi ro thuế của một tháng',
+      },
+      managerial_pnl: {
+        period: 'Xem báo cáo lãi lỗ quản trị theo kênh bán, sản phẩm và khách hàng của một tháng',
+      },
       year_end: 'Xem những việc còn mở khi kết thúc năm',
       signals: {
         overdue_receivables: 'Xem khách nào đang nợ quá hạn, để đối chiếu với deal đang mở',
