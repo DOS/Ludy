@@ -321,7 +321,7 @@ function ProjectBulkActionBarSticky({
       role="region"
       aria-label={t('softwareMeta.bulk.regionLabel')}
       data-testid="project-bulk-action-bar"
-      className="bottom-3 rounded-xl border"
+      className="rounded-xl border"
       status={
         <div className="flex flex-col gap-1">
           <div className="flex items-center gap-2">

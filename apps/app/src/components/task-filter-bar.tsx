@@ -91,7 +91,7 @@ export function TaskFilterBar({
   );
 
   const searchField = (
-    <div className="flex min-w-48 max-w-sm flex-1 flex-col gap-1">
+    <div className="flex min-w-0 max-w-sm flex-1 basis-40 flex-col gap-1 sm:min-w-48">
       <Label htmlFor={`${idPrefix}-search`} className="text-xs text-subtle-foreground">
         {t('filters.search')}
       </Label>

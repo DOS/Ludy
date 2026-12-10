@@ -900,7 +900,7 @@ export function MeetingsPage() {
               data-testid="meetings-toolbar"
               className="rounded-lg border border-border"
               search={
-                <div className="min-w-48 flex-1 sm:max-w-sm">
+                <div className="min-w-0 flex-1 basis-40 sm:max-w-sm">
                   <Label htmlFor="meeting-search" className="sr-only">
                     {t('searchLabel')}
                   </Label>
