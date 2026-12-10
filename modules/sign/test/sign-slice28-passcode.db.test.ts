@@ -18,7 +18,7 @@ import {
   kernelQueries,
   upsertIdentity,
 } from '@ludy/kernel';
-import { Runtime, contentGeneration, fileKey, sha256Hex } from '@ludy/kernel-runtime';
+import { Runtime, contentGeneration, fileKey, mintContextToken, sha256Hex } from '@ludy/kernel-runtime';
 import { deriveSignPasscodeKey, hashSigningToken } from '../src/sealing.ts';
 import { signCommands, signManifest, signQueries } from '../src/index.ts';
 
@@ -357,15 +357,24 @@ suite('eSign Slice 28 signer passcode / access PIN on PostgreSQL 17 (#7839)', ()
     const client = await appPool!.connect();
     try {
       await client.query('BEGIN');
-      await client.query(`SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)`, [ownerA, orgA]);
+      await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
+        orgA,
+        mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '', {
+          userId: ownerA,
+          orgId: orgA,
+          sessionId: null,
+          aal: 'aal1',
+          mfaAt: null,
+        }),
+      ]);
       await expect(
         client.query(
           `UPDATE ludy_sign.signer SET passcode_verified_at = now() WHERE org_id = $1 AND id = $2`,
           [orgA, env.signerId],
         ),
       ).rejects.toMatchObject({ code: '42501', message: 'SIGNER_SYSTEM_ONLY' });
-      await client.query('ROLLBACK');
     } finally {
+      await client.query('ROLLBACK').catch(() => {});
       client.release();
     }
   });
