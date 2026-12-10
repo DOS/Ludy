@@ -8,6 +8,7 @@ import { COWORKER_ROSTER } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { CopyField } from '@ludy/ui/components/copy-field';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
 import {
@@ -17,9 +18,12 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@ludy/ui/components/dropdown-menu';
+import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
-import { NavIcon, type NavIconName } from '@ludy/ui/components/nav-icon';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
+import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
@@ -96,7 +100,7 @@ import { buildSignZaloRemindDraft, isConfidentialSignSourceKind } from '../lib/s
 import { toast } from '../lib/toast.ts';
 import { ArchiveExternalDialog } from '../components/sign/archive-external-dialog.tsx';
 import { BulkArchiveExternalDialog } from '../components/sign/bulk-archive-external-dialog.tsx';
-import { DataTable, Empty, ErrorText, PageCanvas, PageHeader, PeekSheet, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, MoneyText, PageCanvas, PageHeader, PeekSheet, TableSkeleton } from '../components/ui.tsx';
 
 export type RadarFilterKind = 'all' | 'expiring' | 'obligations' | 'deposits';
 
@@ -322,22 +326,32 @@ export function SignRenewalRadarSection({
         ) : null}
       </div>
 
-      <div data-testid="sign-radar-filters" className="flex flex-wrap items-center gap-1.5">
-        {filterPills.map((pill) => (
-          <Button
-            key={pill.key}
-            type="button"
-            size="sm"
-            variant={radarFilter === pill.key ? 'secondary' : 'ghost'}
-            className="max-md:min-h-11"
-            data-testid={`sign-radar-filter-${pill.key}`}
-            aria-pressed={radarFilter === pill.key}
-            onClick={() => onFilterChange(pill.key)}
-          >
-            {pill.label}
-          </Button>
-        ))}
-      </div>
+      <FilterBar
+        variant="embedded"
+        data-testid="sign-radar-filters"
+        className="rounded-lg border border-border"
+        filters={
+          <div className="flex flex-wrap items-center gap-1.5">
+            {filterPills.map((pill) => (
+              <Button
+                key={pill.key}
+                type="button"
+                size="sm"
+                variant={radarFilter === pill.key ? 'secondary' : 'ghost'}
+                className="max-md:min-h-11"
+                data-testid={`sign-radar-filter-${pill.key}`}
+                aria-pressed={radarFilter === pill.key}
+                onClick={() => onFilterChange(pill.key)}
+              >
+                {pill.label}
+              </Button>
+            ))}
+          </div>
+        }
+        hasActiveFilters={radarFilter !== 'all'}
+        onClearAll={() => onFilterChange('all')}
+        clearLabel={t('filters.clearAll')}
+      />
 
       {isLoading ? <TableSkeleton columns={5} rows={4} /> : null}
       {isError && errorText ? <ErrorText>{errorText}</ErrorText> : null}
@@ -431,8 +445,12 @@ export function SignRenewalRadarSection({
                       ) : null}
                     </span>
                   </TableCell>
-                  <TableCell data-label={t('radar.colAmount')} className="text-right font-mono tabular-nums text-foreground">
-                    {obligation.contractValue !== null ? f.money(obligation.contractValue, obligation.currency) : ''}
+                  <TableCell data-label={t('radar.colAmount')} className="text-right text-foreground">
+                    {obligation.contractValue !== null ? (
+                      <MoneyText>{f.money(obligation.contractValue, obligation.currency)}</MoneyText>
+                    ) : (
+                      ''
+                    )}
                   </TableCell>
                   <TableCell data-label={t('radar.colDue')} className="text-muted-foreground tabular-nums">
                     {dueDateDisplay}
@@ -550,8 +568,8 @@ export function SignRenewalRadarSection({
                       <span className="font-mono text-xs text-muted-foreground">{dep.memoToken}</span>
                     </span>
                   </TableCell>
-                  <TableCell data-label={t('radar.colAmount')} className="text-right font-mono tabular-nums text-foreground">
-                    {f.money(dep.amount, dep.currency)}
+                  <TableCell data-label={t('radar.colAmount')} className="text-right text-foreground">
+                    <MoneyText>{f.money(dep.amount, dep.currency)}</MoneyText>
                   </TableCell>
                   <TableCell data-label={t('radar.colDue')} className="text-muted-foreground tabular-nums">
                     {dep.dueDate ? f.date(dep.dueDate) : ''}
@@ -1962,8 +1980,8 @@ function SignEnvelopePeekContent({
             {obligation.contractValue !== null ? (
               <div>
                 <dt className="text-subtle-foreground">{t('peek.contractValue')}</dt>
-                <dd className="font-mono tabular-nums text-foreground">
-                  {f.money(obligation.contractValue, obligation.currency)}
+                <dd className="text-foreground">
+                  <MoneyText>{f.money(obligation.contractValue, obligation.currency)}</MoneyText>
                 </dd>
               </div>
             ) : null}
@@ -2034,6 +2052,8 @@ export function SignEnvelopesPage() {
   const [moveFolderTarget, setMoveFolderTarget] = useState<SignEnvelopeSummary | null>(null);
   const [voidTarget, setVoidTarget] = useState<SignEnvelopeSummary | null>(null);
   const [starPendingId, setStarPendingId] = useState<string | null>(null);
+  const [selectedEnvelopeIds, setSelectedEnvelopeIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [bulkActionPending, setBulkActionPending] = useState<'star' | 'remind' | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [archiveExternalOpen, setArchiveExternalOpen] = useState(false);
   const [bulkArchiveOpen, setBulkArchiveOpen] = useState(false);
@@ -2080,6 +2100,7 @@ export function SignEnvelopesPage() {
   } | null>(null);
   const inPersonReqRef = useRef(0);
   const rowActionReqRef = useRef(0);
+  const bulkActionReqRef = useRef(0);
   const docxNoticeReqRef = useRef(0);
   const activeSlugRef = useRef(slug);
   activeSlugRef.current = slug;
@@ -2091,6 +2112,7 @@ export function SignEnvelopesPage() {
     let cancelled = false;
     inPersonReqRef.current += 1;
     rowActionReqRef.current += 1;
+    bulkActionReqRef.current += 1;
     docxNoticeReqRef.current += 1;
     setInPersonModal(null);
     setSharedLinkDialog(null);
@@ -2104,6 +2126,8 @@ export function SignEnvelopesPage() {
     setFollowupTarget(null);
     setMoveFolderTarget(null);
     setVoidTarget(null);
+    setSelectedEnvelopeIds(new Set());
+    setBulkActionPending(null);
     setPendingRowAction(null);
     setVyBrief(null);
     setPulseVyBrief(null);
@@ -2126,6 +2150,7 @@ export function SignEnvelopesPage() {
       mountedRef.current = false;
       inPersonReqRef.current += 1;
       rowActionReqRef.current += 1;
+      bulkActionReqRef.current += 1;
       docxNoticeReqRef.current += 1;
     };
   }, []);
@@ -2310,6 +2335,7 @@ export function SignEnvelopesPage() {
 
   useEffect(() => {
     syncWorkspaceFiltersToUrl({ tab, folderId: activeFolderId, starredOnly, stuckOnly });
+    setSelectedEnvelopeIds(new Set());
   }, [tab, activeFolderId, starredOnly, stuckOnly]);
 
   const pulseSupported = typeof signApi.getEnvelopePulse === 'function';
@@ -2665,33 +2691,159 @@ export function SignEnvelopesPage() {
     tab: EnvelopeFilterTab;
     label: string;
     count: number;
-    icon: NavIconName;
   }> = [
     {
       tab: 'actionNeeded',
       label: t('overviewStats.actionNeeded'),
       count: overviewCounts.actionNeeded,
-      icon: 'signEnvelopes',
     },
     {
       tab: 'waiting',
       label: t('overviewStats.waiting'),
       count: overviewCounts.waiting,
-      icon: 'inbox',
     },
     {
       tab: 'completed',
       label: t('overviewStats.completed'),
       count: overviewCounts.completed,
-      icon: 'portalList',
     },
     {
       tab: 'renewals',
       label: t('overviewStats.renewals'),
       count: overviewCounts.renewals,
-      icon: 'bookings',
     },
   ];
+
+  const selectedEnvelopes = filtered.filter((item) => selectedEnvelopeIds.has(item.id));
+  const selectedRemindableEnvelopes = selectedEnvelopes.filter(
+    (item) => (item.status === 'sent' || item.status === 'in_progress') && canActOnEnvelope(item),
+  );
+  const allSelectedStarred = selectedEnvelopes.length > 0 && selectedEnvelopes.every((item) => Boolean(item.starred));
+
+  const toggleSelectEnvelope = (envelopeId: string) => {
+    setSelectedEnvelopeIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(envelopeId)) next.delete(envelopeId);
+      else next.add(envelopeId);
+      return next;
+    });
+  };
+
+  const handleBulkStar = async (nextStarred: boolean) => {
+    if (bulkActionPending !== null || selectedEnvelopes.length === 0) return;
+    const reqId = (bulkActionReqRef.current += 1);
+    const capturedSlug = slug;
+    const isBulkCurrent = () =>
+      mountedRef.current && bulkActionReqRef.current === reqId && activeSlugRef.current === capturedSlug;
+    setBulkActionPending('star');
+    let updated = 0;
+    const completedIds = new Set<string>();
+    let firstError: unknown = null;
+    try {
+      for (const item of selectedEnvelopes) {
+        if (!isBulkCurrent()) return;
+        if (Boolean(item.starred) === nextStarred) {
+          completedIds.add(item.id);
+          continue;
+        }
+        try {
+          await signApi.setEnvelopeStar({ envelopeId: item.id, starred: nextStarred });
+          updated += 1;
+          completedIds.add(item.id);
+        } catch (error) {
+          if (firstError === null) firstError = error;
+        }
+      }
+      if (!isBulkCurrent()) return;
+      if (updated > 0) {
+        await refreshFoldersAndEnvelopes();
+      }
+      if (!isBulkCurrent()) return;
+      if (completedIds.size > 0) {
+        setSelectedEnvelopeIds((prev) => {
+          const next = new Set(prev);
+          for (const id of completedIds) next.delete(id);
+          return next;
+        });
+      }
+      if (updated > 0) {
+        toast(
+          nextStarred
+            ? t('bulkSelection.starredBatchToast', { count: String(updated) })
+            : t('bulkSelection.unstarredBatchToast', { count: String(updated) }),
+        );
+      }
+      if (firstError !== null) {
+        toast(errorMessage(firstError), 'error');
+      }
+    } finally {
+      if (isBulkCurrent()) setBulkActionPending(null);
+    }
+  };
+
+  const handleBulkRemind = async () => {
+    if (bulkActionPending !== null || selectedRemindableEnvelopes.length === 0) return;
+    const reqId = (bulkActionReqRef.current += 1);
+    const capturedSlug = slug;
+    const isBulkCurrent = () =>
+      mountedRef.current && bulkActionReqRef.current === reqId && activeSlugRef.current === capturedSlug;
+    setBulkActionPending('remind');
+    let reminded = 0;
+    const completedIds = new Set<string>();
+    let firstError: unknown = null;
+    try {
+      for (const item of selectedRemindableEnvelopes) {
+        if (!isBulkCurrent()) return;
+        try {
+          const detail = await signApi.getEnvelope(item.id);
+          if (!isBulkCurrent()) return;
+          const dueSigners = getDueSigners(detail.signers);
+          const emailDue = dueSigners.filter((s) => s.deliveryMode === 'email' && Boolean(s.email));
+          if (emailDue.length > 0) {
+            if (emailDue.length === dueSigners.length) {
+              await signApi.remindEnvelope(item.id);
+            } else {
+              let signerFailed = false;
+              for (const signer of emailDue) {
+                if (!isBulkCurrent()) return;
+                try {
+                  await signApi.remindEnvelope(item.id, signer.id);
+                } catch (signerErr) {
+                  signerFailed = true;
+                  if (firstError === null) firstError = signerErr;
+                }
+              }
+              if (signerFailed) continue;
+            }
+            reminded += 1;
+            completedIds.add(item.id);
+          } else {
+            completedIds.add(item.id);
+          }
+        } catch (error) {
+          if (firstError === null) firstError = error;
+        }
+      }
+      if (!isBulkCurrent()) return;
+      if (completedIds.size > 0) {
+        setSelectedEnvelopeIds((prev) => {
+          const next = new Set(prev);
+          for (const id of completedIds) next.delete(id);
+          return next;
+        });
+      }
+      if (reminded > 0) {
+        toast(t('bulkSelection.remindedBatchToast', { count: String(reminded) }));
+      } else if (firstError === null) {
+        toast(t('actions.noActiveSignerToast'));
+      }
+      if (firstError !== null) {
+        toast(errorMessage(firstError), 'error');
+      }
+    } finally {
+      if (isBulkCurrent()) setBulkActionPending(null);
+    }
+  };
 
   const peek = useListPeekNav({
     items: visibleEnvelopes,
@@ -3067,45 +3219,25 @@ export function SignEnvelopesPage() {
         </div>
       ) : null}
 
-      <div
-        className="grid grid-cols-2 gap-3 lg:grid-cols-4"
-        data-testid="sign-overview-stats"
-      >
+      <StatStrip columns={4} data-testid="sign-overview-stats">
         {overviewStatCards.map((card) => {
           const isActive = tab === card.tab && !stuckOnly;
           return (
-            <button
+            <StatCard
               key={card.tab}
-              type="button"
-              aria-pressed={isActive}
+              density="compact"
+              label={card.label}
+              value={card.count}
+              active={isActive}
               onClick={() => {
                 setStuckOnly(false);
                 setTab((prev) => (prev === card.tab ? 'all' : card.tab));
               }}
-              className={cn(
-                'min-h-11 rounded-xl border p-3.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
-                isActive
-                  ? 'border-primary/60 bg-primary/5'
-                  : 'border-border bg-card hover:bg-muted/40',
-              )}
               data-testid={`sign-stat-${card.tab}`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="truncate text-xs font-medium text-muted-foreground">
-                  {card.label}
-                </span>
-                <NavIcon
-                  name={card.icon}
-                  className={isActive ? 'text-primary' : 'text-muted-foreground'}
-                />
-              </div>
-              <p className="mt-1.5 text-2xl font-semibold tabular-nums text-foreground">
-                {card.count}
-              </p>
-            </button>
+            />
           );
         })}
-      </div>
+      </StatStrip>
 
       <SignConversionPulseStrip
         pulse={pulseQuery.data}
@@ -3286,26 +3418,41 @@ export function SignEnvelopesPage() {
         });
       })()}
 
-      <Tabs value={tab} onValueChange={(next) => setTab(next as EnvelopeFilterTab)}>
-        <TabsList className="flex max-w-full flex-wrap group-data-horizontal/tabs:h-auto">
-          <TabsTrigger value="all">{t('tabs.all')}</TabsTrigger>
-          <TabsTrigger value="actionNeeded">{t('tabs.actionNeeded')}</TabsTrigger>
-          <TabsTrigger value="approvals" data-testid="sign-tab-approvals">
-            {t('tabs.approvals')}
-          </TabsTrigger>
-          <TabsTrigger value="waiting">{t('tabs.waiting')}</TabsTrigger>
-          <TabsTrigger value="completed">{t('tabs.completed')}</TabsTrigger>
-          <TabsTrigger value="renewals" data-testid="sign-tab-renewals">
-            {t('tabs.renewals')}
-          </TabsTrigger>
-          <TabsTrigger value="counterparties" data-testid="sign-tab-counterparties">
-            {t('tabs.counterparties')}
-          </TabsTrigger>
-          <TabsTrigger value="closed">{t('tabs.closed')}</TabsTrigger>
-        </TabsList>
-      </Tabs>
+      <div className="overflow-clip rounded-xl border border-border bg-card">
+        <FilterBar
+          variant="embedded"
+          data-testid="sign-envelopes-filter-bar"
+          filters={
+            <Tabs value={tab} onValueChange={(next) => setTab(next as EnvelopeFilterTab)}>
+              <TabsList className="flex max-w-full flex-wrap group-data-horizontal/tabs:h-auto">
+                <TabsTrigger value="all">{t('tabs.all')}</TabsTrigger>
+                <TabsTrigger value="actionNeeded">{t('tabs.actionNeeded')}</TabsTrigger>
+                <TabsTrigger value="approvals" data-testid="sign-tab-approvals">
+                  {t('tabs.approvals')}
+                </TabsTrigger>
+                <TabsTrigger value="waiting">{t('tabs.waiting')}</TabsTrigger>
+                <TabsTrigger value="completed">{t('tabs.completed')}</TabsTrigger>
+                <TabsTrigger value="renewals" data-testid="sign-tab-renewals">
+                  {t('tabs.renewals')}
+                </TabsTrigger>
+                <TabsTrigger value="counterparties" data-testid="sign-tab-counterparties">
+                  {t('tabs.counterparties')}
+                </TabsTrigger>
+                <TabsTrigger value="closed">{t('tabs.closed')}</TabsTrigger>
+              </TabsList>
+            </Tabs>
+          }
+          hasActiveFilters={tab !== 'all' || Boolean(activeFolderId) || starredOnly || stuckOnly}
+          onClearAll={() => {
+            setTab('all');
+            setActiveFolderId(null);
+            setStarredOnly(false);
+            setStuckOnly(false);
+          }}
+          clearLabel={t('filters.clearAll')}
+        />
 
-      <div ref={listContainerRef}>
+      <div ref={listContainerRef} className="p-4">
         {isRenewalsTab ? (
           <SignRenewalRadarSection
             key={slug}
@@ -3433,6 +3580,17 @@ export function SignEnvelopesPage() {
                     >
                       <TableCell data-label={t('columns.title')}>
                         <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className="inline-flex items-center justify-center max-md:min-h-11 max-md:min-w-11"
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            <Checkbox
+                              checked={selectedEnvelopeIds.has(item.id)}
+                              onCheckedChange={() => toggleSelectEnvelope(item.id)}
+                              aria-label={t('bulkSelection.selectRowAria', { title: item.title })}
+                              data-testid={`sign-row-select-${item.id}`}
+                            />
+                          </span>
                           <button
                             type="button"
                             aria-pressed={isStarred}
@@ -3667,6 +3825,52 @@ export function SignEnvelopesPage() {
           ) : null}
         </>
       )}
+      </div>
+      {!isRenewalsTab && !isCounterpartiesTab && selectedEnvelopes.length > 0 ? (
+        <StickyActionBar
+          placement="sticky"
+          data-testid="sign-envelopes-bulk-bar"
+          status={t('bulkSelection.selectedCount', { count: String(selectedEnvelopes.length) })}
+          actions={
+            <>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                loading={bulkActionPending === 'star'}
+                disabled={bulkActionPending !== null}
+                onClick={() => void handleBulkStar(!allSelectedStarred)}
+                data-testid="sign-bulk-select-star-btn"
+              >
+                {allSelectedStarred ? t('bulkSelection.unstarSelected') : t('bulkSelection.starSelected')}
+              </Button>
+              {selectedRemindableEnvelopes.length > 0 ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  loading={bulkActionPending === 'remind'}
+                  disabled={bulkActionPending !== null}
+                  onClick={() => void handleBulkRemind()}
+                  data-testid="sign-bulk-select-remind-btn"
+                >
+                  {t('bulkSelection.remindSelected', { count: String(selectedRemindableEnvelopes.length) })}
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={bulkActionPending !== null}
+                onClick={() => setSelectedEnvelopeIds(new Set())}
+                data-testid="sign-bulk-select-clear-btn"
+              >
+                {t('bulkSelection.clearSelection')}
+              </Button>
+            </>
+          }
+        />
+      ) : null}
       </div>
 
       {activeEnvelope ? (

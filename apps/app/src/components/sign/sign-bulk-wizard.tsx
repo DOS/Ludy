@@ -18,6 +18,8 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { Stepper } from '@ludy/ui/components/stepper';
+import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
@@ -801,45 +803,32 @@ export function SignBulkWizard({
   );
 
   return (
-    <Card data-testid="sign-bulk-wizard">
+    <Card className="overflow-hidden" data-testid="sign-bulk-wizard">
       <CardHeader className="space-y-3 pb-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle className="text-base">{t('wizardHeading')}</CardTitle>
-          <span className="text-xs font-medium text-muted-foreground" aria-live="polite">
+          <span className="text-xs font-medium text-muted-foreground tabular-nums" aria-live="polite">
             {t('stepShort', { step: String(step) })}
           </span>
         </div>
 
-        <nav aria-label={t('stepProgressLabel')}>
-          <ol className="grid grid-cols-1 gap-2 sm:grid-cols-5">
-            {stepItems.map((item) => {
-              const isCurrent = step === item.id;
-              const isUnlocked = item.id <= maxReachableStep && !launchBusy;
-              return (
-                <li key={item.id}>
-                  <button
-                    type="button"
-                    disabled={!isUnlocked}
-                    aria-current={isCurrent ? 'step' : undefined}
-                    onClick={() => {
-                      if (isUnlocked) setStep(item.id);
-                    }}
-                    className={`flex min-h-11 w-full items-center justify-start rounded-md border px-3 py-2 text-left text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 ${
-                      isCurrent
-                        ? 'border-primary bg-primary/10 text-foreground'
-                        : isUnlocked
-                          ? 'border-border bg-card text-foreground hover:bg-muted/40'
-                          : 'cursor-not-allowed border-border bg-muted/30 text-muted-foreground opacity-60'
-                    }`}
-                    data-testid={`sign-bulk-step-tab-${item.id}`}
-                  >
-                    <span className="truncate">{item.label}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ol>
-        </nav>
+        <Stepper
+          ariaLabel={t('stepProgressLabel')}
+          completedLabel={t('statuses.completed')}
+          currentStep={step - 1}
+          steps={stepItems.map((item) => ({
+            id: String(item.id),
+            label: item.label,
+            disabled: item.id > maxReachableStep || launchBusy,
+          }))}
+          onStepClick={(stepIndex) => {
+            const nextStep = (stepIndex + 1) as WizardStep;
+            if (nextStep <= maxReachableStep && !launchBusy) {
+              setStep(nextStep);
+            }
+          }}
+          data-testid="sign-bulk-stepper"
+        />
       </CardHeader>
 
       <CardContent className="space-y-4">
@@ -892,7 +881,7 @@ export function SignBulkWizard({
             ) : null}
 
             {templateDetail && eligibility ? (
-              <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3 text-sm" data-testid="sign-bulk-template-eligibility">
+              <div className="space-y-2 border-t border-border pt-3 text-sm" data-testid="sign-bulk-template-eligibility">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-medium text-foreground">{templateDetail.template.title}</span>
                   <Badge variant={eligibility.eligible ? 'success' : 'destructive'}>
@@ -973,7 +962,7 @@ export function SignBulkWizard({
             </div>
 
             {sourceMode === 'file' ? (
-              <div className="space-y-3 rounded-lg border border-border bg-card p-4">
+              <div className="space-y-3 border-t border-border pt-4">
                 <Label htmlFor="sign-bulk-file-input">{t('fileInputLabel')}</Label>
                 <input
                   id="sign-bulk-file-input"
@@ -1004,7 +993,7 @@ export function SignBulkWizard({
                 ) : null}
               </div>
             ) : (
-              <div className="space-y-3 rounded-lg border border-border bg-card p-4" data-testid="sign-bulk-crm-picker">
+              <div className="space-y-3 border-t border-border pt-4" data-testid="sign-bulk-crm-picker">
                 {!crmEnabled ? (
                   <Alert>
                     <AlertDescription>{t('crmDisabledHint')}</AlertDescription>
@@ -1127,7 +1116,7 @@ export function SignBulkWizard({
               <p className="text-sm text-muted-foreground">{t('step3Hint')}</p>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 rounded-lg border border-border bg-card p-4 sm:grid-cols-2 sm:items-end">
+            <div className="grid grid-cols-1 gap-3 border-t border-border pt-4 sm:grid-cols-2 sm:items-end">
               <div className="space-y-1">
                 <Label htmlFor="sign-bulk-delivery-mode">{t('deliveryModeLabel')}</Label>
                 <NativeSelect
@@ -1152,7 +1141,7 @@ export function SignBulkWizard({
             </div>
 
             {sourceMode === 'file' && parsedFile ? (
-              <div className="space-y-3 rounded-lg border border-border bg-card p-4">
+              <div className="space-y-3 border-t border-border pt-4">
                 <h3 className="text-sm font-semibold text-foreground">{t('columnMappingHeading')}</h3>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {parsedFile.table.header.map((colHeader, idx) => {
@@ -1204,7 +1193,7 @@ export function SignBulkWizard({
               </div>
             ) : null}
 
-            <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-4">
+            <div className="space-y-3 border-t border-border pt-4">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="space-y-1">
                   <p className="text-sm font-medium text-foreground" aria-live="polite">
@@ -1642,7 +1631,7 @@ export function SignBulkWizard({
               <p className="text-sm text-muted-foreground">{t('step5Hint')}</p>
             </div>
 
-            <div className="space-y-1.5 rounded-lg border border-border bg-muted/20 p-4 text-sm">
+            <div className="space-y-1.5 border-t border-border pt-3 text-sm">
               <p className="font-medium text-foreground">{batchTitle}</p>
               <p className="text-xs text-muted-foreground">
                 {t('batchSummaryTemplate', { template: templateDetail?.template.title ?? '' })}
@@ -1701,13 +1690,19 @@ export function SignBulkWizard({
           </div>
         ) : null}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
-          <div className="flex flex-wrap gap-2">
+      </CardContent>
+
+      <StickyActionBar
+        placement="card-footer"
+        status={t('stepShort', { step: String(step) })}
+        data-testid="sign-bulk-wizard-footer"
+        actions={
+          <>
             {step > 1 ? (
               <Button
                 type="button"
                 variant="outline"
-                className="min-h-11"
+                className="min-h-11 sm:min-h-9"
                 disabled={launchBusy}
                 onClick={() => {
                   setStep((prev) => (prev > 1 ? ((prev - 1) as WizardStep) : 1));
@@ -1721,7 +1716,7 @@ export function SignBulkWizard({
               <Button
                 type="button"
                 variant="ghost"
-                className="min-h-11"
+                className="min-h-11 sm:min-h-9"
                 disabled={launchBusy}
                 onClick={onCancel}
                 data-testid="sign-bulk-cancel-wizard-btn"
@@ -1729,26 +1724,25 @@ export function SignBulkWizard({
                 {t('cancelWizardButton')}
               </Button>
             ) : null}
-          </div>
-
-          {step < 5 ? (
-            <Button
-              type="button"
-              className="min-h-11"
-              disabled={
-                (step === 1 && !canProceedStep1) ||
-                (step === 2 && !canProceedStep2) ||
-                (step === 3 && !canProceedStep3) ||
-                (step === 4 && !canProceedStep4)
-              }
-              onClick={() => setStep((prev) => (prev < 5 ? ((prev + 1) as WizardStep) : 5))}
-              data-testid="sign-bulk-next-btn"
-            >
-              {t('nextButton')}
-            </Button>
-          ) : null}
-        </div>
-      </CardContent>
+            {step < 5 ? (
+              <Button
+                type="button"
+                className="min-h-11 sm:min-h-9"
+                disabled={
+                  (step === 1 && !canProceedStep1) ||
+                  (step === 2 && !canProceedStep2) ||
+                  (step === 3 && !canProceedStep3) ||
+                  (step === 4 && !canProceedStep4)
+                }
+                onClick={() => setStep((prev) => (prev < 5 ? ((prev + 1) as WizardStep) : 5))}
+                data-testid="sign-bulk-next-btn"
+              >
+                {t('nextButton')}
+              </Button>
+            ) : null}
+          </>
+        }
+      />
     </Card>
   );
 }
