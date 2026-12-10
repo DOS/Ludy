@@ -280,6 +280,7 @@ suite('eSign Slice 36 portfolio VietQR receivables query on PostgreSQL 17 (#7881
           title: 'Hop dong Lao dong Mat HR',
           routingMode: 'sequential',
           sourceKind: 'hr_contract',
+          sourceId: randomUUID(),
           sourceFileId: fileHr,
         },
         { actor: asUser(ownerA), orgId: orgA },
