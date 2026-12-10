@@ -11,8 +11,8 @@ const SELLER = '0309876546';
 const BUYER = '0101234564';
 const noWait = async () => {};
 
-function jsonResponse(body: string, status = 200): EgressResponse {
-  return { status, contentType: 'application/json', body: Buffer.from(body, 'utf8') };
+function jsonResponse(body: string, status = 200, url = 'http://127.0.0.1:30000/api'): EgressResponse {
+  return { status, url, contentType: 'application/json', body: Buffer.from(body, 'utf8'), truncated: false };
 }
 
 describe('tax portal salesInvoices client', () => {
@@ -76,7 +76,7 @@ describe('tax portal salesInvoices client', () => {
       baseUrl: 'http://127.0.0.1:30000/api',
       gapMs: 0,
       sleep: noWait,
-      request: async () => ({ status: 200, contentType: 'text/html', body: Buffer.from('<html>Request Rejected</html>', 'utf8') }),
+      request: async (url) => ({ status: 200, url, contentType: 'text/html', body: Buffer.from('<html>Request Rejected</html>', 'utf8'), truncated: false }),
     });
     await expect(htmlBlocked.salesInvoices('tok.1234567890123456', '2026-09-01', '2026-09-30')).rejects.toMatchObject({ kind: 'BLOCKED' });
 
