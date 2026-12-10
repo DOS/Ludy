@@ -1707,7 +1707,7 @@ export function SignCeremonyPage() {
         }
       />
 
-      <main className="mx-auto w-full max-w-3xl flex-1 overflow-x-hidden px-3 py-5 pb-28 sm:px-6">
+      <main className="mx-auto w-full max-w-3xl flex-1 overflow-x-clip px-3 py-5 pb-28 sm:px-6">
         {qrHandoffEndedTitle !== null ? (
           <SignCeremonyQrEndedCard title={qrHandoffEndedTitle} />
         ) : !token || viewError ? (
@@ -2432,7 +2432,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
 
   return (
     <div
-      className={cn('space-y-4 overflow-x-hidden', !isApproverCeremony ? 'pb-28 sm:pb-8' : '')}
+      className={cn('space-y-4 overflow-x-clip', !isApproverCeremony ? 'pb-28 sm:pb-8' : '')}
       data-testid="sign-ceremony-ready"
     >
       <div className="sticky top-2 z-20 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border/80 bg-card/95 px-3 py-2.5 shadow-sm backdrop-blur sm:static sm:px-4 sm:py-3">
@@ -3181,7 +3181,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                       <Button
                         type="button"
                         variant={complete ? 'outline' : 'default'}
-                        className="min-h-11"
+                        className="min-h-11 scroll-mt-24 scroll-mb-32"
                         onClick={() => props.onOpenPad(field.id)}
                         data-testid={`ceremony-sign-btn-${field.id}`}
                       >
@@ -3872,7 +3872,7 @@ export function SignCeremonyPasscodeCard({
     passcodeRemainingAttempts > 0;
 
   return (
-    <Card className="mx-auto max-w-md overflow-x-hidden" data-testid="sign-ceremony-passcode">
+    <Card className="mx-auto max-w-md overflow-x-clip" data-testid="sign-ceremony-passcode">
       <CardHeader className="pt-6 text-center">
         <CeremonyStatusIcon kind="shield" tone="brand" />
         <CardTitle className="text-lg">{t('passcodeTitle')}</CardTitle>

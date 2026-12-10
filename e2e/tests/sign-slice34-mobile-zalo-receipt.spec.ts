@@ -190,9 +190,13 @@ test('eSign Slice 34: 375px PIN & key-terms mobile sheet + post-seal Verificatio
       await mobilePage.locator('#typed-signature-input').fill('Nguyen Van Mobile');
       await mobilePage.getByTestId('signature-pad-apply').click();
 
-      await expect(mobilePage.getByTestId('ceremony-mobile-finish-btn')).toBeVisible();
-      await mobilePage.getByTestId('ceremony-consent-checkbox').click();
-      await mobilePage.getByTestId('ceremony-submit-btn').click();
+      const finishBtn = mobilePage.getByTestId('ceremony-mobile-finish-btn');
+      await expect(finishBtn).toBeVisible();
+      const consentCheckbox = mobilePage.getByTestId('ceremony-consent-checkbox');
+      await consentCheckbox.scrollIntoViewIfNeeded();
+      await consentCheckbox.click();
+      await expect(mobilePage.getByTestId('ceremony-submit-btn')).toBeEnabled();
+      await finishBtn.click();
       await expect(mobilePage.getByTestId('sign-ceremony-completed')).toBeVisible({ timeout: 25_000 });
     } finally {
       await mobileCtx.close();
