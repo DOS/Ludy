@@ -145,7 +145,7 @@ export function writeConnectWay(provider: string, offer: AdWriteOffer): WriteCon
 
 // The platform's name where the screen says which platform an account or a connection belongs to; the sandbox keeps its
 // own badge, so it has no name here, and an unknown platform is shown by its id.
-const AD_PROVIDER_NAMES: Record<string, string> = { meta_ads: 'Meta', google_ads: 'Google Ads', metawrite_ads: 'Meta' };
+const AD_PROVIDER_NAMES: Record<string, string> = { meta_ads: 'Meta', google_ads: 'Google Ads', linkedin_ads: 'LinkedIn Ads', metawrite_ads: 'Meta' };
 export const adProviderName = (provider: string): string => AD_PROVIDER_NAMES[provider] ?? provider;
 
 // The result kinds the screen has its own words for; any other key is shown as the platform gives it.
@@ -246,6 +246,7 @@ export const AD_PLATFORM_SELLER_NAMES: Readonly<Record<string, readonly string[]
   meta_ads: ['Meta Platforms', 'Facebook'],
   metawrite_ads: ['Meta Platforms', 'Facebook'],
   google_ads: ['Google'],
+  linkedin_ads: ['LinkedIn'],
   tiktok_ads: ['TikTok'],
   sandbox_ads: ['Sandbox Ads'],
 };

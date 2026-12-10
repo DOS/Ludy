@@ -55,7 +55,7 @@ vi.mock('../src/lib/api.ts', async () => {
 const { AdsBankLines } = await import('../src/components/ads-bank-lines.tsx');
 const { AdsBooksStrip } = await import('../src/components/ads-books-strip.tsx');
 const { AdsCommittedStrip } = await import('../src/components/ads-committed.tsx');
-const { AccountHeader, AdsEmpty, AdsSettingsCard, Breakdowns, ConnectGoogle, ConnectMeta, ConnectSandboxForm, Totals } = await import('../src/routes/ads.tsx');
+const { AccountHeader, AdsEmpty, AdsSettingsCard, Breakdowns, ConnectGoogle, ConnectLinkedIn, ConnectMeta, ConnectSandboxForm, Totals } = await import('../src/routes/ads.tsx');
 const { AdsWeeklyNoteCard } = await import('../src/components/ads-weekly-note.tsx');
 const { AdsWriteCard, CapForm, capAmountOf, isCapAmount } = await import('../src/components/ads-write.tsx');
 const { AdsProposalCard } = await import('../src/components/ads-proposal-card.tsx');
@@ -1859,6 +1859,30 @@ describe('Google Ads connection, short refresh-token warning, and 7-day comparis
     expect(html).toContain('Brand Search VN');
     expect(html).toContain('Google Tìm kiếm');
     expect(html).toContain('Chưa tính trong VND');
+  });
+});
+
+describe('LinkedIn Ads connection UI and locale parity (#7926)', () => {
+  it('offers LinkedIn Ads on the empty screen when configured and renders ConnectLinkedIn copy cleanly in EN and VI', () => {
+    const withLinkedIn = render(<AdsEmpty canManage sandbox={false} linkedin={{ slug: 'acme' }} entities={one} onConnected={() => undefined} />);
+    expect(withLinkedIn).toContain(en.ads.connectDialog.openButton);
+    expect(withLinkedIn).not.toContain(en.ads.noPlatform);
+
+    const card = render(<ConnectLinkedIn slug="acme" />);
+    expect(card).toContain(en.ads.connectLinkedIn.title);
+    expect(card).toContain(en.ads.connectLinkedIn.action);
+    expect(card).toContain(filled(en.ads.connectLinkedIn.note));
+    expect(card).not.toMatch(/r_ads|api\.linkedin|adAnalytics/);
+
+    const reconnect = render(<ConnectLinkedIn slug="acme" another reconnect />, 'vi');
+    expect(reconnect).toContain(viMessages.ads.connectLinkedIn.reconnect);
+
+    const header = render(<AccountHeader account={account({ provider: 'linkedin_ads', name: 'Acme B2B LinkedIn' })} canRefresh onRequested={() => undefined} />);
+    expect(header).toContain('LinkedIn Ads');
+    expect(header).toContain(filled(en.ads.readOnly));
+
+    expect(Object.keys(viMessages.ads.connectLinkedIn).sort()).toEqual(Object.keys(en.ads.connectLinkedIn).sort());
+    expect(Object.keys(viMessages.ads.connectDialog.platforms.linkedin).sort()).toEqual(Object.keys(en.ads.connectDialog.platforms.linkedin).sort());
   });
 });
 
