@@ -2316,7 +2316,7 @@ export function ProjectDetailView({
             onOpenProposeFromSource={
               project.canWrite && project.status !== 'archived' ? () => setProposeSourceOpen(true) : undefined
             }
-            showExportCsv={(view === 'board' || view === 'list') && !showCustomFieldsToolbar}
+            showExportCsv={!showCustomFieldsToolbar}
             exportCsvDisabled={tasks.length === 0}
             onExportCsv={handleExportCsv}
             filterSlot={

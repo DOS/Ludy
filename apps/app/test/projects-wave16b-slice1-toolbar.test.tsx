@@ -184,14 +184,15 @@ describe('Wave 16B Slice 1: Unified Work Items Toolbar & Mobile Snap Board (#797
   });
 
   it('restores prior view and filters when toggling off an active saved view pill without forcing board', () => {
-    const priorSnapshot = {
-      view: 'list' as const,
-      filters: { search: 'hợp đồng', priorityFilters: ['high'] as const },
+    type TestFilters = { search: string; priorityFilters: readonly string[] };
+    const priorSnapshot: { view: 'board' | 'list' | 'timeline'; filters: TestFilters } = {
+      view: 'list',
+      filters: { search: 'hợp đồng', priorityFilters: ['high'] },
     };
-    const emptyFilters = { search: '', priorityFilters: [] as const };
+    const emptyFilters: TestFilters = { search: '', priorityFilters: [] };
 
     expect(resolveSavedViewDeselectState(priorSnapshot, 'board', emptyFilters)).toEqual(priorSnapshot);
-    expect(resolveSavedViewDeselectState(null, 'timeline', emptyFilters)).toEqual({
+    expect(resolveSavedViewDeselectState<typeof priorSnapshot.view, TestFilters>(null, 'timeline', emptyFilters)).toEqual({
       view: 'timeline',
       filters: emptyFilters,
     });
