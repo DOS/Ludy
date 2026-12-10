@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for Finance 5-group collapsible sidebar preferences, active sub-item helpers, and URL tab deep-link resolution (#7886).
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  FINANCE_SIDEBAR_EXPANDED_KEYS,
+  activeFinanceBooksItem,
+  activeFinanceDocumentsItem,
+  activeFinanceSalesItem,
+  activeFinanceStockItem,
+  activeFinanceTaxItem,
+  getFinanceSidebarGroupExpanded,
+  resolveTabFromUrl,
+  setFinanceSidebarGroupExpanded,
+  syncTabToUrl,
+  type FinanceSidebarGroup,
+} from '../src/lib/finance-nav-prefs.ts';
+
+function stubBrowserStorage(initial: Record<string, string> = {}) {
+  const store = new Map<string, string>(Object.entries(initial));
+  const listeners = new Map<string, Set<EventListener>>();
+  const replaceState = vi.fn();
+  const win = {
+    localStorage: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        store.set(key, value);
+      },
+      removeItem: (key: string) => {
+        store.delete(key);
+      },
+    },
+    location: {
+      href: 'https://app.ludy.vn/o/acme/vat?period=2026-09',
+      pathname: '/o/acme/vat',
+      search: '?period=2026-09',
+      hash: '',
+    },
+    history: {
+      state: null,
+      replaceState,
+    },
+    addEventListener: (type: string, fn: EventListener) => {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener: (type: string, fn: EventListener) => {
+      listeners.get(type)?.delete(fn);
+    },
+    dispatchEvent: (event: Event) => {
+      listeners.get(event.type)?.forEach((fn) => fn(event));
+      return true;
+    },
+  };
+  vi.stubGlobal('window', win);
+  return { store, win, replaceState };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('Finance 5-group sidebar preferences', () => {
+  const allGroups: readonly FinanceSidebarGroup[] = ['documents', 'sales', 'tax', 'stock', 'books'];
+
+  it('defaults all 5 groups to expanded and persists collapse/expand changes in localStorage', () => {
+    const { store } = stubBrowserStorage();
+
+    for (const group of allGroups) {
+      expect(getFinanceSidebarGroupExpanded(group), group).toBe(true);
+    }
+
+    setFinanceSidebarGroupExpanded('documents', false);
+    setFinanceSidebarGroupExpanded('tax', false);
+    expect(store.get(FINANCE_SIDEBAR_EXPANDED_KEYS.documents)).toBe('false');
+    expect(store.get(FINANCE_SIDEBAR_EXPANDED_KEYS.tax)).toBe('false');
+    expect(getFinanceSidebarGroupExpanded('documents')).toBe(false);
+    expect(getFinanceSidebarGroupExpanded('sales')).toBe(true);
+    expect(getFinanceSidebarGroupExpanded('tax')).toBe(false);
+    expect(getFinanceSidebarGroupExpanded('stock')).toBe(true);
+    expect(getFinanceSidebarGroupExpanded('books')).toBe(true);
+
+    setFinanceSidebarGroupExpanded('documents', true);
+    expect(store.get(FINANCE_SIDEBAR_EXPANDED_KEYS.documents)).toBe('true');
+    expect(getFinanceSidebarGroupExpanded('documents')).toBe(true);
+  });
+
+  it('falls back safely to expanded when localStorage throws (private browsing)', () => {
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: () => {
+          throw new Error('SecurityError');
+        },
+        setItem: () => {
+          throw new Error('SecurityError');
+        },
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => true,
+    });
+
+    for (const group of allGroups) {
+      expect(getFinanceSidebarGroupExpanded(group)).toBe(true);
+      expect(() => setFinanceSidebarGroupExpanded(group, false)).not.toThrow();
+    }
+  });
+});
+
+describe('Finance active sub-item helpers', () => {
+  it('matches Documents sub-routes (inbox, documents, vouchers)', () => {
+    expect(activeFinanceDocumentsItem('/o/acme/inbox')).toBe('inbox');
+    expect(activeFinanceDocumentsItem('/o/acme/inbox/0190-abc')).toBe('inbox');
+    expect(activeFinanceDocumentsItem('/o/acme/documents')).toBe('documents');
+    expect(activeFinanceDocumentsItem('/o/acme/vouchers')).toBe('vouchers');
+    expect(activeFinanceDocumentsItem('/o/acme/vouchers/0190-abc/print')).toBe('vouchers');
+    expect(activeFinanceDocumentsItem('/o/acme/bank')).toBeNull();
+  });
+
+  it('matches Sales sub-routes (sales-invoices, customers, payment-reminders)', () => {
+    expect(activeFinanceSalesItem('/o/acme/sales-invoices')).toBe('salesInvoices');
+    expect(activeFinanceSalesItem('/o/acme/sales-invoices/0190-abc')).toBe('salesInvoices');
+    expect(activeFinanceSalesItem('/o/acme/customers')).toBe('customers');
+    expect(activeFinanceSalesItem('/o/acme/customers/0190-abc')).toBe('customers');
+    expect(activeFinanceSalesItem('/o/acme/payment-reminders')).toBe('paymentReminders');
+    expect(activeFinanceSalesItem('/o/acme/vendors')).toBeNull();
+  });
+
+  it('matches Tax sub-routes (vat, portal-invoices, household)', () => {
+    expect(activeFinanceTaxItem('/o/acme/vat')).toBe('vat');
+    expect(activeFinanceTaxItem('/o/acme/portal-invoices')).toBe('portalInvoices');
+    expect(activeFinanceTaxItem('/o/acme/household')).toBe('household');
+    expect(activeFinanceTaxItem('/o/acme/accounting')).toBeNull();
+  });
+
+  it('matches Stock & Marketplace sub-routes (stock, marketplace)', () => {
+    expect(activeFinanceStockItem('/o/acme/stock')).toBe('stock');
+    expect(activeFinanceStockItem('/o/acme/marketplace')).toBe('marketplace');
+    expect(activeFinanceStockItem('/o/acme/journal')).toBeNull();
+  });
+
+  it('matches Books sub-routes (journal, ledger, fixed-assets)', () => {
+    expect(activeFinanceBooksItem('/o/acme/journal')).toBe('journal');
+    expect(activeFinanceBooksItem('/o/acme/journal/opening-balances')).toBe('journal');
+    expect(activeFinanceBooksItem('/o/acme/ledger')).toBe('ledger');
+    expect(activeFinanceBooksItem('/o/acme/fixed-assets')).toBe('fixedAssets');
+    expect(activeFinanceBooksItem('/o/acme/stock')).toBeNull();
+  });
+});
+
+describe('URL tab deep-link helpers', () => {
+  it('resolves valid query param, falls back to hash, and ignores unknown values', () => {
+    const allowed = ['return', 'invoices', 'rules'] as const;
+    expect(resolveTabFromUrl(allowed, 'return', '?period=2026-09&tab=rules', '')).toBe('rules');
+    expect(resolveTabFromUrl(allowed, 'return', '?period=2026-09', '#invoices')).toBe('invoices');
+    expect(resolveTabFromUrl(allowed, 'return', '?tab=invalid', '#also-invalid')).toBe('return');
+    expect(resolveTabFromUrl(allowed, 'return', '', '')).toBe('return');
+  });
+
+  it('syncs tab selection into URL while preserving existing query parameters', () => {
+    const { replaceState } = stubBrowserStorage();
+    syncTabToUrl('rules', 'return');
+    expect(replaceState).toHaveBeenCalledWith(null, '', '/o/acme/vat?period=2026-09&tab=rules');
+  });
+});
