@@ -19,9 +19,16 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
-import { TableCell, TableRow } from '@ludy/ui/components/table';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@ludy/ui/components/table';
 import { FormDialog } from '../form-dialog.tsx';
-import { DataTable, Empty, ErrorText, TableSkeleton } from '../ui.tsx';
+import { Empty, ErrorText, TableSkeleton } from '../ui.tsx';
 import { errorMessage, queryClient } from '../../lib/api.ts';
 import { signApi } from '../../lib/sign-api.ts';
 import {
@@ -139,9 +146,14 @@ export function SignReceivablesPanelView({
   const items = data?.items ?? [];
   const summary = data?.summary;
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
-  const unpaidVisible = useMemo(() => items.filter((item) => item.status === 'pending'), [items]);
+  const isRemindableRow = (item: SignInstallmentPortfolioItem): boolean =>
+    item.status === 'pending' &&
+    item.envelopeStatus !== 'voided' &&
+    item.envelopeStatus !== 'declined' &&
+    item.envelopeStatus !== 'expired';
+  const unpaidVisible = useMemo(() => items.filter(isRemindableRow), [items]);
   const selectedItems = useMemo(
-    () => items.filter((item) => item.status === 'pending' && selectedSet.has(item.id)),
+    () => items.filter((item) => isRemindableRow(item) && selectedSet.has(item.id)),
     [items, selectedSet],
   );
   const selectableCap = Math.min(unpaidVisible.length, SIGN_RECEIVABLES_BATCH_REMIND_MAX);
@@ -335,103 +347,106 @@ export function SignReceivablesPanelView({
           hint={bucketFilter === 'all' && !search.trim() ? t('emptyHint') : t('emptyFilteredHint')}
         />
       ) : (
-        <div className="min-w-0 overflow-x-auto">
-          <DataTable
-            columns={[
-              canWriteSign ? (
-                <div className="flex min-h-11 items-center justify-center">
-                  <Checkbox
-                    checked={allVisibleSelected}
-                    disabled={unpaidVisible.length === 0}
-                    aria-label={t('selectAllLabel')}
-                    data-testid="sign-receivables-select-all"
-                    onCheckedChange={(checked) => onToggleSelectAllVisible(Boolean(checked))}
-                  />
-                </div>
-              ) : (
-                ''
-              ),
-              t('colContract'),
-              t('colInstallment'),
-              t('colAmount'),
-              t('colDueAndStatus'),
-              t('colReminders'),
-            ]}
-          >
-            {items.map((item) => {
-              const isUnpaid = item.status === 'pending';
-              const isChecked = selectedSet.has(item.id);
-              const atCap = !isChecked && selectedIds.length >= SIGN_RECEIVABLES_BATCH_REMIND_MAX;
-              return (
-                <TableRow key={item.id} data-testid={`sign-receivables-row-${item.id}`}>
-                  <TableCell data-label={t('colSelect')}>
-                    {canWriteSign && isUnpaid ? (
-                      <div className="flex min-h-11 items-center justify-center">
-                        <Checkbox
-                          checked={isChecked}
-                          disabled={atCap}
-                          aria-label={t('selectRowLabel', {
-                            title: item.envelopeTitle,
-                            label: item.label,
-                          })}
-                          data-testid={`sign-receivables-checkbox-${item.id}`}
-                          onCheckedChange={(checked) => onToggleRow(item.id, Boolean(checked))}
-                        />
-                      </div>
-                    ) : (
-                      <span className="text-xs text-muted-foreground">-</span>
-                    )}
-                  </TableCell>
-                  <TableCell data-label={t('colContract')} className="min-w-0">
-                    <div className="min-w-0 space-y-0.5">
-                      {slug ? (
-                        <Link
-                          to="/o/$slug/sign/envelopes/$envelopeId"
-                          params={{ slug, envelopeId: item.envelopeId }}
-                          className="inline-flex min-h-11 items-center break-words text-sm font-medium text-foreground underline-offset-4 hover:underline"
-                        >
-                          {item.envelopeTitle}
-                        </Link>
+        <div className="min-w-0 overflow-x-auto rounded-lg border border-border bg-card">
+          <Table className="min-w-[640px]">
+            <TableHeader>
+              <TableRow>
+                <TableHead className="w-12">
+                  {canWriteSign ? (
+                    <div className="flex min-h-11 items-center justify-center">
+                      <Checkbox
+                        checked={allVisibleSelected}
+                        disabled={unpaidVisible.length === 0}
+                        aria-label={t('selectAllLabel')}
+                        data-testid="sign-receivables-select-all"
+                        onCheckedChange={(checked) => onToggleSelectAllVisible(Boolean(checked))}
+                      />
+                    </div>
+                  ) : null}
+                </TableHead>
+                <TableHead>{t('colContract')}</TableHead>
+                <TableHead>{t('colInstallment')}</TableHead>
+                <TableHead>{t('colAmount')}</TableHead>
+                <TableHead>{t('colDueAndStatus')}</TableHead>
+                <TableHead>{t('colReminders')}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {items.map((item) => {
+                const isRemindable = isRemindableRow(item);
+                const isChecked = selectedSet.has(item.id);
+                const atCap = !isChecked && selectedIds.length >= SIGN_RECEIVABLES_BATCH_REMIND_MAX;
+                return (
+                  <TableRow key={item.id} data-testid={`sign-receivables-row-${item.id}`}>
+                    <TableCell data-label={t('colSelect')}>
+                      {canWriteSign && isRemindable ? (
+                        <div className="flex min-h-11 items-center justify-center">
+                          <Checkbox
+                            checked={isChecked}
+                            disabled={atCap}
+                            aria-label={t('selectRowLabel', {
+                              title: item.envelopeTitle,
+                              label: item.label,
+                            })}
+                            data-testid={`sign-receivables-checkbox-${item.id}`}
+                            onCheckedChange={(checked) => onToggleRow(item.id, Boolean(checked))}
+                          />
+                        </div>
                       ) : (
-                        <p className="break-words text-sm font-medium text-foreground">{item.envelopeTitle}</p>
+                        <span className="text-xs text-muted-foreground">-</span>
                       )}
-                      {item.signerName ? (
-                        <p className="break-words text-xs text-muted-foreground">
-                          {item.signerName}
-                          {item.signerEmail ? ` (${item.signerEmail})` : ''}
+                    </TableCell>
+                    <TableCell data-label={t('colContract')} className="min-w-0">
+                      <div className="min-w-0 space-y-0.5">
+                        {slug ? (
+                          <Link
+                            to="/o/$slug/sign/envelopes/$envelopeId"
+                            params={{ slug, envelopeId: item.envelopeId }}
+                            className="inline-flex min-h-11 items-center break-words text-sm font-medium text-foreground underline-offset-4 hover:underline"
+                          >
+                            {item.envelopeTitle}
+                          </Link>
+                        ) : (
+                          <p className="break-words text-sm font-medium text-foreground">{item.envelopeTitle}</p>
+                        )}
+                        {item.signerName ? (
+                          <p className="break-words text-xs text-muted-foreground">
+                            {item.signerName}
+                            {item.signerEmail ? ` (${item.signerEmail})` : ''}
+                          </p>
+                        ) : null}
+                      </div>
+                    </TableCell>
+                    <TableCell data-label={t('colInstallment')} className="min-w-0">
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="break-words text-sm text-foreground">
+                          #{String(item.seq)} - {item.label}
                         </p>
-                      ) : null}
-                    </div>
-                  </TableCell>
-                  <TableCell data-label={t('colInstallment')} className="min-w-0">
-                    <div className="min-w-0 space-y-0.5">
-                      <p className="break-words text-sm text-foreground">
-                        #{String(item.seq)} - {item.label}
-                      </p>
-                      <p className="font-mono text-xs text-muted-foreground">{item.paymentCode}</p>
-                    </div>
-                  </TableCell>
-                  <TableCell
-                    data-label={t('colAmount')}
-                    className="whitespace-nowrap font-mono text-sm font-medium tabular-nums text-foreground"
-                  >
-                    {formatReceivableVnd(item.amount, locale)}
-                  </TableCell>
-                  <TableCell data-label={t('colDueAndStatus')}>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge variant={bucketBadgeVariant(item.bucket)}>{bucketLabels[item.bucket]}</Badge>
-                      <span className="text-xs tabular-nums text-muted-foreground">
-                        {item.dueDate ?? t('noDueDate')}
-                      </span>
-                    </div>
-                  </TableCell>
-                  <TableCell data-label={t('colReminders')} className="text-xs tabular-nums text-muted-foreground">
-                    {t('reminderCountLabel', { count: String(item.reminderCount) })}
-                  </TableCell>
-                </TableRow>
-              );
-            })}
-          </DataTable>
+                        <p className="font-mono text-xs text-muted-foreground">{item.paymentCode}</p>
+                      </div>
+                    </TableCell>
+                    <TableCell
+                      data-label={t('colAmount')}
+                      className="whitespace-nowrap font-mono text-sm font-medium tabular-nums text-foreground"
+                    >
+                      {formatReceivableVnd(item.amount, locale)}
+                    </TableCell>
+                    <TableCell data-label={t('colDueAndStatus')}>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant={bucketBadgeVariant(item.bucket)}>{bucketLabels[item.bucket]}</Badge>
+                        <span className="text-xs tabular-nums text-muted-foreground">
+                          {item.dueDate ?? t('noDueDate')}
+                        </span>
+                      </div>
+                    </TableCell>
+                    <TableCell data-label={t('colReminders')} className="text-xs tabular-nums text-muted-foreground">
+                      {t('reminderCountLabel', { count: String(item.reminderCount) })}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
         </div>
       )}
 
@@ -555,12 +570,18 @@ export function SignReceivablesPanel({ slug, canWriteSign = true }: SignReceivab
     });
   };
 
+  const isRemindableItem = (item: SignInstallmentPortfolioItem): boolean =>
+    item.status === 'pending' &&
+    item.envelopeStatus !== 'voided' &&
+    item.envelopeStatus !== 'declined' &&
+    item.envelopeStatus !== 'expired';
+
   const handleToggleSelectAllVisible = (checked: boolean) => {
     if (!checked) {
       setSelectedIds([]);
       return;
     }
-    const unpaidIds = items.filter((item) => item.status === 'pending').map((item) => item.id);
+    const unpaidIds = items.filter(isRemindableItem).map((item) => item.id);
     setSelectedIds(capBatchReminderIds(unpaidIds));
   };
 
@@ -595,7 +616,7 @@ export function SignReceivablesPanel({ slug, canWriteSign = true }: SignReceivab
     event.preventDefault();
     if (batchSending) return;
     const targetItems = items
-      .filter((item) => item.status === 'pending' && selectedIds.includes(item.id))
+      .filter((item) => isRemindableItem(item) && selectedIds.includes(item.id))
       .slice(0, SIGN_RECEIVABLES_BATCH_REMIND_MAX);
     if (targetItems.length === 0) return;
 
