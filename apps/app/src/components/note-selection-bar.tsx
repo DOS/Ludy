@@ -61,7 +61,7 @@ export function NoteSelectionBar({
       className="flex flex-wrap items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1.5"
     >
       <Badge variant="secondary" data-testid="note-selection-count" className="tabular-nums">
-        {t('selectionBar.count', { words, chars })}
+        {t('selectionBar.count', { words: String(words), chars: String(chars) })}
       </Badge>
       <div className="flex flex-wrap items-center gap-1">
         {SELECTION_FORMATS.map((kind) => (
