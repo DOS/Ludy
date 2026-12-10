@@ -22,12 +22,13 @@ import {
 } from '@ludy/ui/components/dialog';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { projectsInstalled } from '../lib/projects.ts';
 import { toast } from '../lib/toast.ts';
 import { buildProjectCommsHref } from './projects/project-comms-workspace.tsx';
-import { ErrorText, Spinner } from './ui.tsx';
+import { ErrorText } from './ui.tsx';
 
 export type ShareCommsMode = 'new_thread' | 'reply';
 
@@ -135,7 +136,20 @@ export function NoteShareCommsDialog({
   const [body, setBody] = useState(() => clampCommsBody(initialExcerpt));
   const [privateConfirmed, setPrivateConfirmed] = useState(false);
   const [posted, setPosted] = useState<NoteShareCommsSubmitResult | null>(null);
+  const [prevOpen, setPrevOpen] = useState(open);
   const openSessionRef = useRef(0);
+
+  // Reset form state only on open/close transitions so live autosave updates never wipe user edits.
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    setPrivateConfirmed(false);
+    setPosted(null);
+    if (open) {
+      setMode('new_thread');
+      setTitle(clampCommsTitle(initialTitle));
+      setBody(clampCommsBody(initialExcerpt));
+    }
+  }
 
   const api = useMemo(() => clientForOrg(slug), [slug]);
 
@@ -267,19 +281,12 @@ export function NoteShareCommsDialog({
     },
   });
 
-  // Always reset private confirmation, session token, and form fields when the dialog opens or closes (ADR-0037).
+  // Advance session token and clear mutation status on open/close transitions (ADR-0037).
   const resetMutation = submitMutation.reset;
   useEffect(() => {
     openSessionRef.current += 1;
-    setPrivateConfirmed(false);
-    setPosted(null);
     resetMutation();
-    if (open) {
-      setMode('new_thread');
-      setTitle(clampCommsTitle(initialTitle));
-      setBody(clampCommsBody(initialExcerpt));
-    }
-  }, [open, initialTitle, initialExcerpt, resetMutation]);
+  }, [open, resetMutation]);
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (!nextOpen && submitMutation.isPending) return;
@@ -400,14 +407,19 @@ export function NoteShareCommsDialog({
                   {t('shareComms.projectLabel')}
                 </label>
                 {projectsQuery.isLoading ? (
-                  <div className="flex min-h-11 items-center gap-2 text-xs text-subtle-foreground">
-                    <Spinner />
-                    <span>{t('shareComms.loadingProjects')}</span>
+                  <div className="space-y-1" aria-label={t('shareComms.loadingProjects')}>
+                    <Skeleton className="h-9 w-full" />
                   </div>
                 ) : projectsQuery.isError ? (
                   <div className="space-y-1.5" data-testid="note-share-comms-projects-error">
                     <ErrorText>{errorMessage(projectsQuery.error)}</ErrorText>
-                    <Button type="button" size="sm" variant="outline" onClick={() => void projectsQuery.refetch()}>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="max-md:min-h-11"
+                      onClick={() => void projectsQuery.refetch()}
+                    >
                       {t('shareComms.retryLoad')}
                     </Button>
                   </div>
@@ -443,14 +455,19 @@ export function NoteShareCommsDialog({
                   {t('shareComms.channelLabel')}
                 </label>
                 {channelsQuery.isLoading ? (
-                  <div className="flex min-h-11 items-center gap-2 text-xs text-subtle-foreground">
-                    <Spinner />
-                    <span>{t('shareComms.loadingChannels')}</span>
+                  <div className="space-y-1" aria-label={t('shareComms.loadingChannels')}>
+                    <Skeleton className="h-9 w-full" />
                   </div>
                 ) : channelsQuery.isError ? (
                   <div className="space-y-1.5" data-testid="note-share-comms-channels-error">
                     <ErrorText>{errorMessage(channelsQuery.error)}</ErrorText>
-                    <Button type="button" size="sm" variant="outline" onClick={() => void channelsQuery.refetch()}>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="max-md:min-h-11"
+                      onClick={() => void channelsQuery.refetch()}
+                    >
                       {t('shareComms.retryLoad')}
                     </Button>
                   </div>
@@ -529,14 +546,19 @@ export function NoteShareCommsDialog({
                   {t('shareComms.threadSelectLabel')}
                 </label>
                 {threadsQuery.isLoading ? (
-                  <div className="flex min-h-11 items-center gap-2 text-xs text-subtle-foreground">
-                    <Spinner />
-                    <span>{t('shareComms.loadingThreads')}</span>
+                  <div className="space-y-1" aria-label={t('shareComms.loadingThreads')}>
+                    <Skeleton className="h-9 w-full" />
                   </div>
                 ) : threadsQuery.isError ? (
                   <div className="space-y-1.5" data-testid="note-share-comms-threads-error">
                     <ErrorText>{errorMessage(threadsQuery.error)}</ErrorText>
-                    <Button type="button" size="sm" variant="outline" onClick={() => void threadsQuery.refetch()}>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="max-md:min-h-11"
+                      onClick={() => void threadsQuery.refetch()}
+                    >
                       {t('shareComms.retryLoad')}
                     </Button>
                   </div>

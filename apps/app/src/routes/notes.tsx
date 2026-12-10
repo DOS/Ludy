@@ -261,6 +261,8 @@ function Editor({
         },
       );
       saveText(noteSlugFilename(liveTitle), md, 'text/markdown;charset=utf-8');
+    } catch (error) {
+      toast(errorMessage(error), 'error');
     } finally {
       setExportingSingle(false);
     }

@@ -22,8 +22,8 @@ async function createProjectViaUi(page: Page, slug: string, name: string): Promi
   await page.getByTestId('new-project-button').click();
   const createDialog = page.getByTestId('create-project-dialog');
   await expect(createDialog).toBeVisible();
-  await createDialog.getByLabel('Tên dự án').fill(name);
-  await createDialog.getByLabel('Tên dự án').press('Control+Enter');
+  await createDialog.getByLabel('Tên dự án', { exact: true }).fill(name);
+  await createDialog.getByLabel('Tên dự án', { exact: true }).press('Control+Enter');
   await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
   const path = new URL(page.url()).pathname;
   const id = path.split('/').at(-1) ?? '';
@@ -120,13 +120,13 @@ test('Wave 16A full flow: slash commands, split preview, @Vy selection AI-off, .
     await page.waitForLoadState('networkidle');
     await expect(page.getByRole('heading', { name: 'Ghi chú', level: 1 })).toBeVisible();
 
-    await page.getByRole('button', { name: 'Ghi chú mới' }).first().click();
-    const titleInput = page.getByLabel('Tiêu đề');
+    await page.getByRole('button', { name: 'Ghi chú mới', exact: true }).first().click();
+    const titleInput = page.getByLabel('Tiêu đề', { exact: true });
     await expect(titleInput).toBeVisible();
-    await expect(page.getByRole('article').getByText('Riêng tư')).toBeVisible();
+    await expect(page.getByRole('article').getByText('Riêng tư', { exact: true })).toBeVisible();
 
     await titleInput.fill(noteTitle);
-    const body = page.getByLabel('Nội dung');
+    const body = page.getByLabel('Nội dung', { exact: true });
     await body.click();
     await body.type('/hop');
     await expect(page.getByRole('listbox')).toBeVisible();
@@ -151,7 +151,7 @@ test('Wave 16A full flow: slash commands, split preview, @Vy selection AI-off, .
   });
 
   await test.step('Step 2: Selection Bar -> deterministic @Vy AI-off polish & action-items preview -> apply & 1-click Undo', async () => {
-    const body = page.getByLabel('Nội dung');
+    const body = page.getByLabel('Nội dung', { exact: true });
     const rawDraft = '##Tieu de hop\n*  Can gui bao gia cho khach hang\n*  Can goi lai anh Minh';
     await body.fill(rawDraft);
     await expect(page.getByRole('status').filter({ hasText: 'Đã lưu' })).toBeVisible({ timeout: 10_000 });
@@ -207,7 +207,7 @@ test('Wave 16A full flow: slash commands, split preview, @Vy selection AI-off, .
   });
 
   await test.step('Step 4: Share ONLY selected excerpt from private note to Project Comms with ADR-0037 guard', async () => {
-    const body = page.getByLabel('Nội dung');
+    const body = page.getByLabel('Nội dung', { exact: true });
     const privateSecret = 'Ghi chú nội bộ riêng: không chia sẻ dòng này';
     const approvedExcerpt = 'Quyết định: chốt lịch phát hành thứ 6';
     const fullBody = `${privateSecret}\n${approvedExcerpt}`;
