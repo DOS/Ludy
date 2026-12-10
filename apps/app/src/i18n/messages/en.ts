@@ -30405,6 +30405,7 @@ export const en = {
         enqueue: 'Queue a link-only HR chat notification delivery',
         reminders_preview: 'Preview due missing-punch attendance reminders and pending HR approval digests',
         reminders_run: 'Queue due missing-punch attendance reminders and pending HR approval digests',
+        reminders_sweep: 'Sweep and queue due HR attendance reminders and pending approval digests',
         reseal: 'Re-seal HR chat channel target credentials under the active key',
         target: 'Unseal HR chat channel target credentials for delivery or key rotation',
       },

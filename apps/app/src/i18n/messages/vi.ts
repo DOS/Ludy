@@ -30409,6 +30409,7 @@ export const vi = {
         enqueue: 'Đưa một thông báo nhân sự chỉ chứa liên kết vào hàng đợi gửi qua chat',
         reminders_preview: 'Xem trước số lượng nhắc chấm công thiếu và tổng hợp đơn chờ duyệt HR',
         reminders_run: 'Đưa các thông báo nhắc chấm công thiếu và tổng hợp đơn chờ duyệt HR vào hàng đợi gửi',
+        reminders_sweep: 'Quét tự động và đưa lời nhắc chấm công cùng tổng hợp đơn chờ duyệt HR vào hàng đợi gửi',
         reseal: 'Mã hóa lại thông tin kết nối kênh thông báo nhân sự theo khóa đang hoạt động',
         target: 'Mở niêm phong thông tin đích kênh thông báo nhân sự để gửi tin hoặc xoay khóa',
       },
