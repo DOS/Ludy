@@ -281,7 +281,7 @@ export function ContractVaultBar({
             })}
           </span>
           {portfolioSummary.currencyTotals.map((cur) => (
-            <span key={cur.currency} className="font-mono font-medium tabular-nums text-foreground">
+            <span key={cur.currency} className="font-sans font-medium tabular-nums whitespace-nowrap text-foreground">
               {f.money(cur.totalValue, cur.currency)}
             </span>
           ))}
@@ -437,7 +437,7 @@ export function ContractVaultBar({
                           <span>{t('vault.expiryChip', { date: f.date(item.expiryDate) })}</span>
                         ) : null}
                         {item.contractValue ? (
-                          <span className="font-mono tabular-nums text-foreground">
+                          <span className="font-sans tabular-nums whitespace-nowrap text-foreground">
                             {f.money(item.contractValue, item.currency ?? 'VND')}
                           </span>
                         ) : null}

@@ -152,11 +152,15 @@ test('eSign Slice 8b: template -> bulk send wizard -> CSV import -> AI-off check
 
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/bulk\\?templateId=`));
     await expect(page.getByTestId('sign-bulk-wizard')).toBeVisible();
-    await expect(page.getByTestId('sign-bulk-step-tab-1')).toHaveAttribute('aria-current', 'step');
+    await expect(
+      page.getByTestId('sign-bulk-stepper').locator('[data-slot="stepper-item"]').nth(0).locator('[data-slot="stepper-trigger"]'),
+    ).toHaveAttribute('aria-current', 'step');
     await expect(page.getByTestId('sign-bulk-template-eligibility')).toContainText('Đủ điều kiện gửi hàng loạt');
 
     await page.getByTestId('sign-bulk-next-btn').click();
-    await expect(page.getByTestId('sign-bulk-step-tab-2')).toHaveAttribute('aria-current', 'step');
+    await expect(
+      page.getByTestId('sign-bulk-stepper').locator('[data-slot="stepper-item"]').nth(1).locator('[data-slot="stepper-trigger"]'),
+    ).toHaveAttribute('aria-current', 'step');
 
     const csvPayload = [
       'Họ và tên,Email,Số điện thoại',
@@ -171,7 +175,9 @@ test('eSign Slice 8b: template -> bulk send wizard -> CSV import -> AI-off check
     await expect(page.getByTestId('sign-bulk-file-loaded')).toContainText('2');
 
     await page.getByTestId('sign-bulk-next-btn').click();
-    await expect(page.getByTestId('sign-bulk-step-tab-3')).toHaveAttribute('aria-current', 'step');
+    await expect(
+      page.getByTestId('sign-bulk-stepper').locator('[data-slot="stepper-item"]').nth(2).locator('[data-slot="stepper-trigger"]'),
+    ).toHaveAttribute('aria-current', 'step');
     await expect(page.getByTestId('sign-bulk-preview-row-1')).toContainText('Nguyễn Văn An');
     await expect(page.getByTestId('sign-bulk-preview-row-2')).toContainText('Trần Thị Bình');
 
@@ -185,12 +191,16 @@ test('eSign Slice 8b: template -> bulk send wizard -> CSV import -> AI-off check
     const nextBtn = page.getByTestId('sign-bulk-next-btn');
     await nextBtn.focus();
     await page.keyboard.press('Enter');
-    await expect(page.getByTestId('sign-bulk-step-tab-4')).toHaveAttribute('aria-current', 'step');
+    await expect(
+      page.getByTestId('sign-bulk-stepper').locator('[data-slot="stepper-item"]').nth(3).locator('[data-slot="stepper-trigger"]'),
+    ).toHaveAttribute('aria-current', 'step');
 
     await page.getByTestId('sign-bulk-delivery-mode-select').selectOption('link');
     await page.getByTestId('sign-bulk-confirm-checkbox').check();
     await page.getByTestId('sign-bulk-next-btn').click();
-    await expect(page.getByTestId('sign-bulk-step-tab-5')).toHaveAttribute('aria-current', 'step');
+    await expect(
+      page.getByTestId('sign-bulk-stepper').locator('[data-slot="stepper-item"]').nth(4).locator('[data-slot="stepper-trigger"]'),
+    ).toHaveAttribute('aria-current', 'step');
 
     const createBatchPromise = page.waitForResponse(
       (res) => res.url().includes('/api/rpc/sign/bulk/create') && res.request().method() === 'POST',

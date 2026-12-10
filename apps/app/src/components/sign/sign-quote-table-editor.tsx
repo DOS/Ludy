@@ -179,7 +179,7 @@ export function SignQuoteTableEditor({
                     {t('rowHeading', { index: String(idx + 1) })}
                   </span>
                   <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs text-muted-foreground" data-testid={`quote-row-${idx}-line-total`}>
+                    <span className="font-sans text-xs tabular-nums whitespace-nowrap text-muted-foreground" data-testid={`quote-row-${idx}-line-total`}>
                       {preview.lineTotals[idx]} {normalizedCurrency}
                     </span>
                     <Button
@@ -291,19 +291,19 @@ export function SignQuoteTableEditor({
       >
         <div className="flex items-center justify-between gap-2">
           <span className="text-muted-foreground">{t('subtotalLabel')}</span>
-          <span className="font-mono font-medium text-foreground" data-testid="quote-table-subtotal">
+          <span className="font-sans font-medium tabular-nums whitespace-nowrap text-foreground" data-testid="quote-table-subtotal">
             {preview.subtotalDisplay} {normalizedCurrency}
           </span>
         </div>
         <div className="flex items-center justify-between gap-2">
           <span className="text-muted-foreground">{t('vatTotalLabel')}</span>
-          <span className="font-mono font-medium text-foreground" data-testid="quote-table-vat">
+          <span className="font-sans font-medium tabular-nums whitespace-nowrap text-foreground" data-testid="quote-table-vat">
             {preview.vatDisplay} {normalizedCurrency}
           </span>
         </div>
         <div className="flex items-center justify-between gap-2 border-t border-border pt-1.5">
           <span className="font-semibold text-foreground">{t('grandTotalLabel')}</span>
-          <span className="font-mono text-sm font-semibold text-foreground" data-testid="quote-table-grand-total">
+          <span className="font-sans text-sm font-semibold tabular-nums whitespace-nowrap text-foreground" data-testid="quote-table-grand-total">
             {preview.grandTotalDisplay} {normalizedCurrency}
           </span>
         </div>

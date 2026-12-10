@@ -193,7 +193,7 @@ export function PricingTableConfigEditor({
                 disabled={disabled}
                 placeholder="5000000"
                 aria-label={t('unitPriceVndLabel')}
-                className="h-8 w-28 font-mono text-xs tabular-nums max-md:min-h-11"
+                className="h-8 w-28 text-xs tabular-nums max-md:min-h-11"
                 onChange={(e) => updatePackage(idx, { unitPrice: sanitizeDecimalDigits(e.target.value) })}
                 data-testid={`pricing-package-price-${idx}`}
               />
@@ -257,7 +257,7 @@ export function PricingTableConfigEditor({
                   disabled={disabled}
                   placeholder="1000000"
                   aria-label={t('unitPriceVndLabel')}
-                  className="h-8 w-28 font-mono text-xs tabular-nums max-md:min-h-11"
+                  className="h-8 w-28 text-xs tabular-nums max-md:min-h-11"
                   onChange={(e) => updateAddon(idx, { unitPrice: sanitizeDecimalDigits(e.target.value) })}
                   data-testid={`pricing-addon-price-${idx}`}
                 />

@@ -231,26 +231,26 @@ export function CeremonyPricingTableField({
           <>
             <div className="flex items-center justify-between gap-2 text-muted-foreground">
               <span>{t('subtotalLabel')}</span>
-              <span className="font-mono tabular-nums" data-testid={`ceremony-pricing-subtotal-${fieldId}`}>
+              <span className="font-sans tabular-nums whitespace-nowrap" data-testid={`ceremony-pricing-subtotal-${fieldId}`}>
                 {formatSignNumericValue(computed.subtotal, { decimals: 0, currency: 'VND' })}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2 text-muted-foreground">
               <span>{t('vatLabel', { rate: computed.vatRate })}</span>
-              <span className="font-mono tabular-nums" data-testid={`ceremony-pricing-vat-${fieldId}`}>
+              <span className="font-sans tabular-nums whitespace-nowrap" data-testid={`ceremony-pricing-vat-${fieldId}`}>
                 {formatSignNumericValue(computed.vatAmount, { decimals: 0, currency: 'VND' })}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2 border-t border-border pt-1.5 text-sm font-semibold text-foreground">
               <span>{t('grandTotalLabel')}</span>
-              <span className="font-mono tabular-nums" data-testid={`ceremony-pricing-total-${fieldId}`}>
+              <span className="font-sans tabular-nums whitespace-nowrap" data-testid={`ceremony-pricing-total-${fieldId}`}>
                 {formatSignNumericValue(computed.grandTotal, { decimals: 0, currency: 'VND' })}
               </span>
             </div>
             {estimatedDeposit && depositPercent ? (
               <div className="flex items-center justify-between gap-2 pt-1 text-xs font-medium text-primary">
                 <span>{t('estimatedDepositLabel', { percent: String(depositPercent) })}</span>
-                <span className="font-mono tabular-nums" data-testid={`ceremony-pricing-deposit-preview-${fieldId}`}>
+                <span className="font-sans tabular-nums whitespace-nowrap" data-testid={`ceremony-pricing-deposit-preview-${fieldId}`}>
                   {formatSignNumericValue(estimatedDeposit, { decimals: 0, currency: 'VND' })}
                 </span>
               </div>
