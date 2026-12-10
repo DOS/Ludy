@@ -116,6 +116,7 @@ export function ProjectTaskAttachmentsPanel({
                 type="file"
                 multiple
                 className="sr-only"
+                aria-label={t('softwareMeta.attachments.attachButton')}
                 data-testid="project-attachment-file-input"
                 onChange={(e) => {
                   const selected = Array.from(e.target.files ?? []);
