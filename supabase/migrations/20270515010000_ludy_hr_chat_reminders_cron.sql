@@ -125,6 +125,7 @@ BEGIN
         ON u.id = tm.user_id
        AND u.disabled_at IS NULL
       WHERE tm.org_id = v_org
+        AND tm.role IN ('owner', 'admin', 'member')
     ),
     'channels', (
       SELECT COALESCE(
@@ -542,6 +543,7 @@ DECLARE
   v_dedupe_key text;
   v_deep_link_path text;
   v_summary_meta jsonb;
+  v_existing_keys text[];
   v_att_queued integer := 0;
   v_appr_queued integer := 0;
 BEGIN
@@ -568,6 +570,17 @@ BEGIN
     RETURN QUERY SELECT 0::integer, 0::integer, 0::integer;
     RETURN;
   END IF;
+
+  SELECT COALESCE(pg_catalog.array_agg(d.dedupe_key), ARRAY[]::text[])
+  INTO v_existing_keys
+  FROM ludy_hr.chat_delivery d
+  WHERE d.org_id = v_org
+    AND d.dedupe_key = ANY (
+      SELECT DISTINCT (e.val ->> 'dedupe_key')
+      FROM pg_catalog.jsonb_array_elements(p_items) AS e(val)
+      WHERE pg_catalog.jsonb_typeof(e.val) = 'object'
+        AND (e.val ->> 'dedupe_key') IS NOT NULL
+    );
 
   FOR v_item IN SELECT e.value FROM pg_catalog.jsonb_array_elements(p_items) AS e(value) LOOP
     IF v_item IS NULL OR pg_catalog.jsonb_typeof(v_item) <> 'object' THEN
@@ -606,38 +619,44 @@ BEGIN
        OR v_deep_link_path IS NULL
        OR pg_catalog.char_length(v_deep_link_path) NOT BETWEEN 1 AND 500
        OR pg_catalog.left(v_deep_link_path, 1) <> '/'
-       OR NOT ludy_hr.chat_standing(v_org, v_channel_id)
-       OR NOT EXISTS (
-         SELECT 1
-         FROM ludy_hr.chat_channel c
-         WHERE c.org_id = v_org
-           AND c.id = v_channel_id
-           AND c.enabled = true
-       )
        OR NOT ludy_hr.chat_summary_meta_ok(v_summary_meta) THEN
       RAISE EXCEPTION 'HR_CHAT_DELIVERY_INVALID' USING ERRCODE = '22023';
     END IF;
 
-    IF v_recipient_user_id IS NOT NULL AND (
-      NOT EXISTS (
-        SELECT 1
-        FROM ludy_hr.member_chat_link l
-        WHERE l.org_id = v_org
-          AND l.user_id = v_recipient_user_id
-          AND l.channel_id = v_channel_id
-          AND l.consent_given_at IS NOT NULL
-          AND l.revoked_at IS NULL
-      )
-      OR NOT EXISTS (
-        SELECT 1
-        FROM ludy_kernel.tenant_member tm
-        JOIN ludy_kernel.user_account ua ON ua.id = tm.user_id
-        WHERE tm.org_id = v_org
-          AND tm.user_id = v_recipient_user_id
-          AND ua.disabled_at IS NULL
-      )
-    ) THEN
-      RAISE EXCEPTION 'HR_CHAT_DELIVERY_INVALID' USING ERRCODE = '22023';
+    IF NOT (v_dedupe_key = ANY (v_existing_keys)) THEN
+      IF NOT ludy_hr.chat_standing(v_org, v_channel_id)
+         OR NOT EXISTS (
+           SELECT 1
+           FROM ludy_hr.chat_channel c
+           WHERE c.org_id = v_org
+             AND c.id = v_channel_id
+             AND c.enabled = true
+         ) THEN
+        RAISE EXCEPTION 'HR_CHAT_DELIVERY_INVALID' USING ERRCODE = '22023';
+      END IF;
+
+      IF v_recipient_user_id IS NOT NULL AND (
+        NOT EXISTS (
+          SELECT 1
+          FROM ludy_hr.member_chat_link l
+          WHERE l.org_id = v_org
+            AND l.user_id = v_recipient_user_id
+            AND l.channel_id = v_channel_id
+            AND l.consent_given_at IS NOT NULL
+            AND l.revoked_at IS NULL
+        )
+        OR NOT EXISTS (
+          SELECT 1
+          FROM ludy_kernel.tenant_member tm
+          JOIN ludy_kernel.user_account ua ON ua.id = tm.user_id
+          WHERE tm.org_id = v_org
+            AND tm.user_id = v_recipient_user_id
+            AND tm.role IN ('owner', 'admin', 'member')
+            AND ua.disabled_at IS NULL
+        )
+      ) THEN
+        RAISE EXCEPTION 'HR_CHAT_DELIVERY_INVALID' USING ERRCODE = '22023';
+      END IF;
     END IF;
   END LOOP;
 
@@ -655,6 +674,7 @@ BEGIN
       (e.val ->> 'deep_link_path') AS deep_link_path,
       (e.val -> 'summary_meta') AS summary_meta
     FROM pg_catalog.jsonb_array_elements(p_items) WITH ORDINALITY AS e(val, ord)
+    WHERE NOT ((e.val ->> 'dedupe_key') = ANY (v_existing_keys))
     ORDER BY (e.val ->> 'dedupe_key'), e.ord ASC
   ),
   inserted AS (
@@ -741,6 +761,7 @@ BEGIN
        JOIN ludy_kernel.user_account ua ON ua.id = tm.user_id
        WHERE tm.org_id = d.org_id
          AND tm.user_id = d.recipient_user_id
+         AND tm.role IN ('owner', 'admin', 'member')
          AND ua.disabled_at IS NULL
      )),
     d.kind,

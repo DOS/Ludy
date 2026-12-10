@@ -944,9 +944,9 @@ suite('HR Stage 15B deterministic attendance & approval digest reminders (#7127)
       const empBRow = await sqlAdmin<{ id: string }>(
         `INSERT INTO ludy_hr.payroll_employee
            (org_id, legal_entity_id, department_id, user_id, display_name, status)
-         VALUES ($1, $2, $3, $4, 'Nhan vien B', 'active')
+         VALUES ($1, $2, $3, NULL, 'Nhan vien B', 'active')
          RETURNING id`,
-        [orgId, leB, deptBId, users.empNoOptIn],
+        [orgId, leB, deptBId],
       );
       empBId = empBRow.rows[0]!.id;
       await sqlAdmin(

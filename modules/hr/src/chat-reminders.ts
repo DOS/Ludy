@@ -279,11 +279,12 @@ function computeRemindersPlanFromSnapshot(
       empByUserId.set(emp.user_id, emp);
     }
     const endedOn = emp.ended_on ? isoDate(emp.ended_on) : null;
+    const empRole = emp.user_id ? roleByUserId.get(emp.user_id) : undefined;
     if (
       emp.status === 'active' &&
       (!endedOn || endedOn >= clock.dateVn) &&
       emp.user_id &&
-      roleByUserId.has(emp.user_id)
+      (empRole === 'owner' || empRole === 'admin' || empRole === 'member')
     ) {
       activeLinkedEmployees.push(emp);
     }

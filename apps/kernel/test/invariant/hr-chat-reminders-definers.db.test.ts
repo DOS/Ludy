@@ -220,7 +220,7 @@ describe.skipIf(!ADMIN)(
       }
     });
 
-    it('marks recipient_consented = false in chat_delivery_context when user_account.disabled_at IS NOT NULL (#7267)', async () => {
+    it('marks recipient_consented = false in chat_delivery_context when demoted to viewer or user_account.disabled_at IS NOT NULL (#7267)', async () => {
       const leRes = await adminClient.query<{ id: string }>(
         `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`,
         [orgId],
@@ -275,11 +275,25 @@ describe.skipIf(!ADMIN)(
 
       try {
         expect(await readCtx()).toBe(true);
+        await adminClient.query(
+          `UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`,
+          [orgId, users.member],
+        );
+        expect(await readCtx()).toBe(false);
+        await adminClient.query(
+          `UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`,
+          [orgId, users.member],
+        );
+        expect(await readCtx()).toBe(true);
         await adminClient.query(`UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1`, [
           users.member,
         ]);
         expect(await readCtx()).toBe(false);
       } finally {
+        await adminClient.query(
+          `UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`,
+          [orgId, users.member],
+        );
         await adminClient.query(`UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1`, [
           users.member,
         ]);
