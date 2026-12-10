@@ -375,7 +375,7 @@ export function SignReceivablesPanelView({
               {items.map((item) => {
                 const isRemindable = isRemindableRow(item);
                 const isChecked = selectedSet.has(item.id);
-                const atCap = !isChecked && selectedIds.length >= SIGN_RECEIVABLES_BATCH_REMIND_MAX;
+                const atCap = !isChecked && selectedItems.length >= SIGN_RECEIVABLES_BATCH_REMIND_MAX;
                 return (
                   <TableRow key={item.id} data-testid={`sign-receivables-row-${item.id}`}>
                     <TableCell data-label={t('colSelect')}>
@@ -559,22 +559,24 @@ export function SignReceivablesPanel({ slug, canWriteSign = true }: SignReceivab
 
   const items: readonly SignInstallmentPortfolioItem[] = portfolioQuery.data?.items ?? [];
 
-  const handleToggleRow = (id: string, checked: boolean) => {
-    setSelectedIds((prev) => {
-      if (checked) {
-        if (prev.includes(id)) return prev;
-        if (prev.length >= SIGN_RECEIVABLES_BATCH_REMIND_MAX) return prev;
-        return [...prev, id];
-      }
-      return prev.filter((item) => item !== id);
-    });
-  };
-
   const isRemindableItem = (item: SignInstallmentPortfolioItem): boolean =>
     item.status === 'pending' &&
     item.envelopeStatus !== 'voided' &&
     item.envelopeStatus !== 'declined' &&
     item.envelopeStatus !== 'expired';
+
+  const handleToggleRow = (id: string, checked: boolean) => {
+    const remindableIds = new Set(items.filter(isRemindableItem).map((item) => item.id));
+    setSelectedIds((prev) => {
+      const livePrev = prev.filter((itemId) => remindableIds.has(itemId));
+      if (checked) {
+        if (!remindableIds.has(id) || livePrev.includes(id)) return livePrev;
+        if (livePrev.length >= SIGN_RECEIVABLES_BATCH_REMIND_MAX) return livePrev;
+        return [...livePrev, id];
+      }
+      return livePrev.filter((itemId) => itemId !== id);
+    });
+  };
 
   const handleToggleSelectAllVisible = (checked: boolean) => {
     if (!checked) {
@@ -664,6 +666,14 @@ export function SignReceivablesPanel({ slug, canWriteSign = true }: SignReceivab
             failed: String(failed),
           }),
           'success',
+        );
+      } else if (failed > 0) {
+        toast(
+          t('batchToastResult', {
+            succeeded: String(succeeded),
+            failed: String(failed),
+          }),
+          'error',
         );
       }
     } finally {
