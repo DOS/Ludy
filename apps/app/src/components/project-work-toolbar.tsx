@@ -48,7 +48,7 @@ export interface ProjectWorkToolbarProps {
   displaySlot: ReactNode;
   canEdit: boolean;
   onOpenWeeklyStatus: () => void;
-  onOpenProposeFromSource?: () => void;
+  onOpenProposeFromSource?: (() => void) | undefined;
   showExportCsv: boolean;
   exportCsvDisabled: boolean;
   onExportCsv: () => void;
@@ -73,12 +73,14 @@ export function ProjectWorkToolbar({
 }: ProjectWorkToolbarProps) {
   const t = useTranslations('projects');
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const showInlineSearch = view === 'board' || view === 'list';
   const vyActions = resolveVyQuickMenuActions({
     canEdit,
     hasProposeFromSource: Boolean(onOpenProposeFromSource),
   });
 
   useEffect(() => {
+    if (!showInlineSearch) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
@@ -96,7 +98,7 @@ export function ProjectWorkToolbar({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [showInlineSearch]);
 
   return (
     <div
@@ -105,50 +107,53 @@ export function ProjectWorkToolbar({
       aria-label={t('workToolbar.label')}
       className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 px-3 py-1.5 md:px-4"
     >
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-        <div className="relative min-w-44 flex-1 sm:max-w-64 sm:flex-initial">
-          <NavIcon
-            name="search"
-            className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-          />
-          <Input
-            ref={searchInputRef}
-            type="search"
-            value={search}
-            onChange={(e) => onSearchChange(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape' && search) {
-                e.preventDefault();
-                onSearchChange('');
-              }
-            }}
-            aria-label={t('workToolbar.searchLabel')}
-            placeholder={t('workToolbar.searchPlaceholder')}
-            data-testid="project-inline-search"
-            className="h-11 pr-11 pl-8 text-xs md:h-7 md:pr-8"
-          />
-          {search.length > 0 ? (
-            <button
-              type="button"
-              onClick={() => {
-                onSearchChange('');
-                searchInputRef.current?.focus();
+      <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:min-w-48 sm:flex-1">
+        {showInlineSearch && (
+          <div className="relative min-w-44 flex-1 sm:max-w-64 sm:flex-initial">
+            <NavIcon
+              name="search"
+              className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+            />
+            <Input
+              ref={searchInputRef}
+              type="search"
+              maxLength={100}
+              value={search}
+              onChange={(e) => onSearchChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && search) {
+                  e.preventDefault();
+                  onSearchChange('');
+                }
               }}
-              aria-label={t('workToolbar.clearSearch')}
-              data-testid="project-inline-search-clear"
-              className="absolute top-1/2 right-0 inline-flex size-11 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:right-0.5 md:size-6"
-            >
-              <ProjectIcon name="remove" className="size-3.5" />
-            </button>
-          ) : (
-            <kbd
-              aria-hidden="true"
-              className="pointer-events-none absolute top-1/2 right-2 hidden -translate-y-1/2 rounded border border-border bg-muted/60 px-1.5 font-mono text-xs text-muted-foreground sm:inline-block"
-            >
-              /
-            </kbd>
-          )}
-        </div>
+              aria-label={t('workToolbar.searchLabel')}
+              placeholder={t('workToolbar.searchPlaceholder')}
+              data-testid="project-inline-search"
+              className="h-11 pr-11 pl-8 text-xs md:h-7 md:pr-8"
+            />
+            {search.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onSearchChange('');
+                  searchInputRef.current?.focus();
+                }}
+                aria-label={t('workToolbar.clearSearch')}
+                data-testid="project-inline-search-clear"
+                className="absolute top-1/2 right-0 inline-flex size-11 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:right-0.5 md:size-6"
+              >
+                <ProjectIcon name="remove" className="size-3.5" />
+              </button>
+            ) : (
+              <kbd
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1/2 right-2 hidden -translate-y-1/2 rounded border border-border bg-muted/60 px-1.5 font-mono text-xs text-muted-foreground sm:inline-block"
+              >
+                /
+              </kbd>
+            )}
+          </div>
+        )}
 
         {savedViews.length > 0 && (
           <div

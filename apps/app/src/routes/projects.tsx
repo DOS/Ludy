@@ -123,7 +123,6 @@ import {
   ProjectSavedViewsBar,
   resolveSavedViewIssueTypes,
   resolveSavedViewPriorities,
-  sameProjectSavedViewState,
   type ProjectSavedViewState,
 } from '../components/project-saved-views-bar.tsx';
 import { TaskFilterBar } from '../components/task-filter-bar.tsx';
@@ -869,6 +868,7 @@ export function ProjectDetailView({
   const [sortDirection, setSortDirection] = useState<ProjectCustomFieldSortDirection>('asc');
   const [selectedMetricsCycleId, setSelectedMetricsCycleId] = useState('');
   const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
+  const [selectedSavedViewId, setSelectedSavedViewId] = useState<string | null>(null);
   const [savedViewClearKey, setSavedViewClearKey] = useState(0);
   const [kernelViewClearKey, setKernelViewClearKey] = useState(0);
   const lastSelectedTaskIdRef = useRef<string | null>(null);
@@ -901,6 +901,7 @@ export function ProjectDetailView({
     setSort(nextSort);
     setSortByCustomFieldId('');
     setSortDirection('asc');
+    setSelectedSavedViewId(null);
     setSavedViewClearKey((n) => n + 1);
   };
   const applySavedView = (next: ProjectSavedViewState) => {
@@ -969,6 +970,7 @@ export function ProjectDetailView({
     setSortDirection('asc');
     setSelectedMetricsCycleId('');
     setSelectedTaskIds([]);
+    setSelectedSavedViewId(null);
     setSavedViewClearKey((n) => n + 1);
     setKernelViewClearKey((n) => n + 1);
     lastSelectedTaskIdRef.current = null;
@@ -1441,10 +1443,11 @@ export function ProjectDetailView({
 
   const clearAllProjectFilters = () => {
     if (view === 'timeline') {
-      setTimelinePositionId('');
-      setTimelineIncludeCancelled(false);
-      setSavedViewClearKey((n) => n + 1);
-      return;
+    setTimelinePositionId('');
+    setTimelineIncludeCancelled(false);
+    setSelectedSavedViewId(null);
+    setSavedViewClearKey((n) => n + 1);
+    return;
     }
     setBar(EMPTY_TASK_FILTER);
     setSort(null);
@@ -1457,6 +1460,7 @@ export function ProjectDetailView({
     setCustomFieldFilters([]);
     setSortByCustomFieldId('');
     setSortDirection('asc');
+    setSelectedSavedViewId(null);
     setSavedViewClearKey((n) => n + 1);
     setKernelViewClearKey((n) => n + 1);
   };
@@ -1692,18 +1696,10 @@ export function ProjectDetailView({
     });
     downloadProjectTasksCsv(projectCsvFilename(project.name), csv);
   };
-  const currentWorkSavedViewState: ProjectSavedViewState = {
-    viewMode: toProjectSavedViewMode(view),
-    filters: currentSavedViewFilters,
-    sort: currentSavedViewSort,
-  };
   const activeSavedViewId =
-    projectSavedViews.find((saved) =>
-      sameProjectSavedViewState(
-        { viewMode: saved.viewMode, filters: saved.filters, sort: saved.sort },
-        currentWorkSavedViewState,
-      ),
-    )?.id ?? null;
+    selectedSavedViewId !== null && projectSavedViews.some((saved) => saved.id === selectedSavedViewId)
+      ? selectedSavedViewId
+      : null;
 
   return (
     <div className="flex min-w-0 flex-col">
@@ -2223,9 +2219,11 @@ export function ProjectDetailView({
             activeSavedViewId={activeSavedViewId}
             onSelectSavedView={(saved) => {
               if (!saved) {
-                clearAllProjectFilters();
+                setSelectedSavedViewId(null);
+                applySavedView({ viewMode: 'board', filters: {}, sort: null });
                 return;
               }
+              setSelectedSavedViewId(saved.id);
               applySavedView({ viewMode: saved.viewMode, filters: saved.filters, sort: saved.sort });
             }}
             canEdit={project.canWrite && project.status !== 'archived'}
@@ -2552,6 +2550,8 @@ export function ProjectDetailView({
                         onApply={applySavedView}
                         clearKey={savedViewClearKey}
                         archived={project.status === 'archived'}
+                        activeId={activeSavedViewId}
+                        onActiveIdChange={setSelectedSavedViewId}
                       />
                       {(view === 'board' || view === 'list') && (
                         <ViewTabs

@@ -53,6 +53,7 @@ const SEAT: ProjectSeat = {
 const SAVED_VIEW_1: ProjectSavedView = {
   id: '00000000-0000-4000-8000-000000000501',
   projectId: '00000000-0000-4000-8000-000000000001',
+  ownerId: '00000000-0000-4000-8000-000000000099',
   name: 'Việc khẩn cấp',
   viewMode: 'board',
   filters: { priority: 'urgent' },
@@ -60,13 +61,13 @@ const SAVED_VIEW_1: ProjectSavedView = {
   shared: true,
   mine: true,
   canChange: true,
-  createdAt: '2026-12-01T00:00:00.000Z',
   updatedAt: '2026-12-01T00:00:00.000Z',
 };
 
 const SAVED_VIEW_2: ProjectSavedView = {
   id: '00000000-0000-4000-8000-000000000502',
   projectId: '00000000-0000-4000-8000-000000000001',
+  ownerId: '00000000-0000-4000-8000-000000000099',
   name: 'Của tôi',
   viewMode: 'list',
   filters: {},
@@ -74,7 +75,6 @@ const SAVED_VIEW_2: ProjectSavedView = {
   shared: false,
   mine: true,
   canChange: true,
-  createdAt: '2026-12-02T00:00:00.000Z',
   updatedAt: '2026-12-02T00:00:00.000Z',
 };
 
@@ -137,6 +137,7 @@ describe('Wave 16B Slice 1: Unified Work Items Toolbar & Mobile Snap Board (#797
     const emptyHtml = renderToStaticMarkup(wrap('vi', <ProjectWorkToolbar {...baseToolbarProps} search="" />));
     expect(emptyHtml).toContain('data-testid="project-work-toolbar"');
     expect(emptyHtml).toContain('data-testid="project-inline-search"');
+    expect(emptyHtml).toContain('maxlength="100"');
     expect(emptyHtml).toContain('>/<');
     expect(emptyHtml).not.toContain('data-testid="project-inline-search-clear"');
     expect(emptyHtml).toContain('data-testid="view-toggle-board"');
@@ -145,6 +146,11 @@ describe('Wave 16B Slice 1: Unified Work Items Toolbar & Mobile Snap Board (#797
     expect(emptyHtml).toContain('data-testid="project-vy-quick-menu"');
     expect(emptyHtml).toContain('data-testid="project-filter-button"');
     expect(emptyHtml).toContain('data-testid="project-display-button"');
+
+    const timelineHtml = renderToStaticMarkup(
+      wrap('vi', <ProjectWorkToolbar {...baseToolbarProps} view="timeline" search="" />),
+    );
+    expect(timelineHtml).not.toContain('data-testid="project-inline-search"');
 
     const filledHtml = renderToStaticMarkup(wrap('vi', <ProjectWorkToolbar {...baseToolbarProps} search="báo giá" />));
     expect(filledHtml).toContain('data-testid="project-inline-search-clear"');

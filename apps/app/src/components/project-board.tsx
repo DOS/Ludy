@@ -1606,6 +1606,7 @@ export function ProjectBoardView({
     moveAcrossBuckets(droppedId, targetBucket, !customSortActive && onReorderTask ? { place, anchorId: targetTask.id } : undefined);
   };
 
+  const boardScrollRef = useRef<HTMLDivElement>(null);
   const columnRefs = useRef<Record<string, HTMLElement | null>>({});
   const [activeMobileColKey, setActiveMobileColKey] = useState<string | null>(null);
 
@@ -1619,6 +1620,26 @@ export function ProjectBoardView({
     const targetEl = columnRefs.current[bucketKey];
     if (targetEl && typeof targetEl.scrollIntoView === 'function') {
       targetEl.scrollIntoView({ behavior: 'smooth', inline: 'start', block: 'nearest' });
+    }
+  };
+
+  const handleBoardScroll = () => {
+    const container = boardScrollRef.current;
+    if (!container || buckets.length === 0) return;
+    const containerLeft = container.getBoundingClientRect().left;
+    let closestKey: string | null = null;
+    let closestDist = Number.POSITIVE_INFINITY;
+    for (const bucket of buckets) {
+      const el = columnRefs.current[bucket.key];
+      if (!el) continue;
+      const dist = Math.abs(el.getBoundingClientRect().left - containerLeft);
+      if (dist < closestDist) {
+        closestDist = dist;
+        closestKey = bucket.key;
+      }
+    }
+    if (closestKey && closestKey !== activeMobileColKey) {
+      setActiveMobileColKey(closestKey);
     }
   };
 
@@ -1731,6 +1752,8 @@ export function ProjectBoardView({
             })}
           </nav>
           <div
+            ref={boardScrollRef}
+            onScroll={handleBoardScroll}
             data-testid="project-board"
             className={
               hasCustomColumns || hasCollapsedColumns
