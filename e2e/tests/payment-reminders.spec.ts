@@ -46,7 +46,7 @@ test('lists an overdue customer, drafts the reminder, sends it on a click with t
   const nav = page.getByRole('navigation');
 
   await test.step('the org tax code, so the invoice is read as a sale', async () => {
-    await page.getByRole('banner').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
     await page.getByRole('button', { name: 'Nhập', exact: true }).click();
     const taxForm = page.getByRole('form', { name: 'Mã số thuế' });
     await taxForm.getByLabel('Mã số thuế').fill(SELLER_TAX_CODE);

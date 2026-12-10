@@ -2,8 +2,13 @@
 // Public entrypoint of @ludy/mod-sign (#3323).
 import { signCounterpartyLineageQueries } from './counterparty-lineage.ts';
 import { signQueries as baseSignQueries } from './queries.ts';
+import { signSignerProgressQueries } from './signer-progress.ts';
 
-export const signQueries = [...baseSignQueries, ...signCounterpartyLineageQueries];
+export const signQueries = [
+  ...baseSignQueries,
+  ...signCounterpartyLineageQueries,
+  ...signSignerProgressQueries,
+];
 
 export {
   DEFAULT_OTP_RETENTION_HOURS,
@@ -492,3 +497,10 @@ export {
   computeTurnaroundMetrics,
   type SignPipelinePulseBriefSource,
 } from './pulse.ts';
+export {
+  DEFAULT_SIGNER_PROGRESS_EXPIRING_HOURS,
+  classifySignerProgressBucket,
+  envelopeSignerProgress,
+  signSignerProgressQueries,
+  type ClassifySignerProgressInput,
+} from './signer-progress.ts';

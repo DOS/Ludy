@@ -167,7 +167,7 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
   it.each(['/o/acme/overview', '/o/acme/notifications', '/o/acme/personal-data'])('draws the rail and no app or Settings menu on %s, in both languages', (path) => {
     for (const locale of ['vi', 'en'] as const) {
       const html = shell(path, locale);
-      // Desktop rail holds navigation destinations (Overview + installed apps); Bell and Settings live in GlobalTopBar.
+      // Desktop rail holds navigation destinations (Overview, installed apps, and bottom-pinned Settings); Bell lives in GlobalTopBar.
       expect(html).toContain('aria-label="' + (locale === 'vi' ? 'Ứng dụng' : 'Apps') + '"');
       // No app or Settings menu: not the Cộng tác one the shell used to start with, and not any other app's or Settings'.
       expect(html).not.toContain('Việc nhóm');
@@ -187,10 +187,10 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
     expect(shell('/o/acme/notifications', 'vi', undefined, undefined, { mode: 'drawer' })).toContain('aria-current="page"');
   });
 
-  it('renders the installed Settings sub-pages in the secondary sidebar, highlights GlobalTopBar / drawer Settings with aria-current="true", and marks only the active sub-page (#4499)', () => {
+  it('renders the installed Settings sub-pages in the secondary sidebar, highlights rail Settings with aria-current="true", omits topbar-settings-link, and marks only the active sub-page (#4499, #7958)', () => {
     for (const locale of ['vi', 'en'] as const) {
       const desktopBar = topBar('/o/acme/settings', locale);
-      expect(desktopBar).toMatch(/aria-current="true"[^>]*data-testid="topbar-settings-link"/);
+      expect(desktopBar).not.toContain('data-testid="topbar-settings-link"');
 
       const drawerHtml = shell('/o/acme/settings', locale, undefined, undefined, { mode: 'drawer' });
       const switcher = drawerHtml.slice(drawerHtml.indexOf('<ul'), drawerHtml.indexOf('</ul>'));
@@ -200,20 +200,23 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
       const membersLabel = locale === 'vi' ? 'Thành viên và quyền' : 'Members and roles';
       expect(drawerHtml).toContain(`<p class="px-3 pb-1.5 text-sm font-semibold text-foreground">${settingsLabel}</p>`);
       expect(drawerHtml).toContain(`aria-label="${settingsLabel}"`);
-      expect(drawerHtml).toMatch(new RegExp(`href="/o/acme/settings"[^>]*aria-current="true"[^>]*>.*?<span class="whitespace-nowrap">${settingsLabel}</span>`, 's'));
+      expect(drawerHtml).toMatch(new RegExp(`href="/o/acme/settings"[^>]*data-testid="rail-settings-link"[^>]*aria-current="true"[^>]*>.*?<span class="whitespace-nowrap">${settingsLabel}</span>`, 's'));
       expect(drawerHtml).toMatch(new RegExp(`href="/o/acme/settings"[^>]*aria-current="page"[^>]*>.*?<span[^>]*>${orgLabel}</span>`, 's'));
       expect(drawerHtml).toContain(membersLabel);
       expect(drawerHtml).not.toMatch(/href="\/o\/acme\/settings\/members"[^>]*aria-current="page"/);
 
       const desktopHtml = shell('/o/acme/settings', locale);
+      expect(desktopHtml).toMatch(new RegExp(`href="/o/acme/settings"[^>]*data-testid="rail-settings-link"[^>]*aria-current="true"[^>]*>.*?<span class="whitespace-nowrap">${settingsLabel}</span>`, 's'));
       expect(desktopHtml).toContain(`<p class="px-3 pb-1.5 text-sm font-semibold text-foreground">${settingsLabel}</p>`);
       expect(desktopHtml).toMatch(new RegExp(`href="/o/acme/settings"[^>]*aria-current="page"[^>]*>.*?<span[^>]*>${orgLabel}</span>`, 's'));
     }
 
-    expect(topBar('/o/acme/settings/members', 'vi')).toMatch(/aria-current="true"[^>]*data-testid="topbar-settings-link"/);
+    expect(topBar('/o/acme/settings/members', 'vi')).not.toContain('data-testid="topbar-settings-link"');
+    const membersDesktopHtml = shell('/o/acme/settings/members', 'vi');
+    expect(membersDesktopHtml).toMatch(/href="\/o\/acme\/settings"[^>]*data-testid="rail-settings-link"[^>]*aria-current="true"[^>]*>.*?<span class="whitespace-nowrap">Cài đặt<\/span>/s);
     const onNavigate = vi.fn();
     const membersDrawerHtml = shell('/o/acme/settings/members', 'vi', undefined, onNavigate, { mode: 'drawer' });
-    expect(membersDrawerHtml).toMatch(/href="\/o\/acme\/settings"[^>]*aria-current="true"[^>]*>.*?<span class="whitespace-nowrap">Cài đặt<\/span>/s);
+    expect(membersDrawerHtml).toMatch(/href="\/o\/acme\/settings"[^>]*data-testid="rail-settings-link"[^>]*aria-current="true"[^>]*>.*?<span class="whitespace-nowrap">Cài đặt<\/span>/s);
     expect(membersDrawerHtml).toMatch(/href="\/o\/acme\/settings\/members"[^>]*aria-current="page"[^>]*>.*?<span[^>]*>Thành viên và quyền<\/span>/s);
     expect(membersDrawerHtml).not.toMatch(/href="\/o\/acme\/settings"[^>]*aria-current="page"[^>]*>.*?<span[^>]*>Tổ chức<\/span>/s);
     expect(membersDrawerHtml).toContain('min-h-11');
@@ -488,9 +491,9 @@ describe('SH-8: Persistent 48px Global Top Bar, fixed-padding 80px rail, and con
       expect(desktopRail).not.toContain('data-testid="shell-quick-capture-btn"');
       expect(desktopRail).not.toContain('data-testid="account-menu-trigger"');
       expect(desktopRail).not.toContain('href="/o/acme/notifications"');
-      expect(desktopRail).not.toContain('href="/o/acme/settings"');
+      expect(desktopRail).toContain('data-testid="rail-settings-link"');
 
-      // Persistent 48px Global Top Bar has Home logo, Cmd+K search, Vy, +, Notifications, Settings, and AccountPopover; no `[` toggle on no-secondary routes.
+      // Persistent 48px Global Top Bar has Home logo, Cmd+K search, Vy, +, Notifications, and AccountPopover; no Settings gear and no `[` toggle on no-secondary routes.
       const barVi = topBar(path, 'vi', { hasSecondary: false });
       expect(barVi).toContain('data-testid="global-top-bar"');
       expect(barVi).toContain('h-12');
@@ -503,11 +506,11 @@ describe('SH-8: Persistent 48px Global Top Bar, fixed-padding 80px rail, and con
       expect(barVi).toContain('data-testid="topbar-vy-btn"');
       expect(barVi).toContain('data-testid="shell-quick-capture-btn"');
       expect(barVi).toContain('data-testid="topbar-notifications-link"');
-      expect(barVi).toContain('data-testid="topbar-settings-link"');
+      expect(barVi).not.toContain('data-testid="topbar-settings-link"');
       expect(barVi).toContain('data-testid="account-menu-trigger"');
       expect(barVi).toContain('focus-visible:ring-3');
 
-      // Viewer / no quick-create actions omits `+` cleanly without shifting Logo or Bell/Settings.
+      // Viewer / no quick-create actions omits `+` cleanly without shifting Logo or Bell.
       const barViewerEn = topBar(path, 'en', { hasSecondary: false, quickCreate: [] });
       expect(barViewerEn).not.toContain('data-testid="shell-quick-capture-btn"');
       expect(barViewerEn).toContain(`<span class="truncate">${enMessages.palette.open}</span><span class="sr-only"> (Ctrl K)</span>`);
@@ -613,11 +616,15 @@ describe('SH-8: Persistent 48px Global Top Bar, fixed-padding 80px rail, and con
     );
     expect(overviewEn).toContain('<span class="whitespace-nowrap">Teamwork</span>');
 
-    // Mobile drawer includes Bell and Settings with single-line labels and >= 44px targets (min-h-14).
+    // Desktop sidebar and mobile drawer include Settings with single-line labels and >= 44px targets (min-h-14); drawer also includes Bell.
+    const settingsDesktopEn = shell('/o/acme/settings', 'en', undefined, undefined, { mode: 'sidebar' });
+    expect(settingsDesktopEn).toMatch(
+      /<a href="\/o\/acme\/settings" data-testid="rail-settings-link" aria-current="true" class="[^"]*min-h-14 w-14[^"]*bg-primary\/15 font-medium text-primary hover:text-primary">(?:<svg[^>]*>.*?<\/svg>)?<span class="whitespace-nowrap">Settings<\/span>/s,
+    );
     const settingsDrawerEn = shell('/o/acme/settings', 'en', undefined, undefined, { mode: 'drawer' });
     expect(settingsDrawerEn).toContain('<span class="whitespace-nowrap">Alerts</span>');
     expect(settingsDrawerEn).toMatch(
-      /<a href="\/o\/acme\/settings" aria-current="true" class="[^"]*min-h-14 w-14[^"]*bg-primary\/15 font-medium text-primary hover:text-primary">(?:<svg[^>]*>.*?<\/svg>)?<span class="whitespace-nowrap">Settings<\/span>/s,
+      /<a href="\/o\/acme\/settings" data-testid="rail-settings-link" aria-current="true" class="[^"]*min-h-14 w-14[^"]*bg-primary\/15 font-medium text-primary hover:text-primary">(?:<svg[^>]*>.*?<\/svg>)?<span class="whitespace-nowrap">Settings<\/span>/s,
     );
 
     // Collapsed desktop sidebar width in org-layout matches the 64px rail (DESIGN.md §3.4).
