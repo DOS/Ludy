@@ -122,6 +122,12 @@ import {
   buildS2dWorkbook,
   buildS2eWorkbook,
   buildMisaWorkbook,
+  buildCustomExportWorkbook,
+  buildPresetExportWorkbook,
+  isBuiltinExportPresetId,
+  resolveCashField,
+  resolvePurchaseField,
+  resolveSalesField,
   buildSupplierPaymentBankFileWorkbook,
   buildVat01Xml,
   buildVatWorkbook,
@@ -7333,6 +7339,99 @@ export function createHttpApp(deps: HttpDeps) {
         }
       });
     }
+
+    // Custom Excel export templates & built-in presets (MISA SME, Fast Accounting, Bravo; Wave 66c, #7990).
+    app.get('/api/export/custom.xlsx', async (c) => {
+      try {
+        const user = c.get('user');
+        const orgSlug = readOrgHeader(c);
+        const orgId = await resolveOrg(runtime, user, orgSlug);
+        const actor = actorOf(user);
+        const templateId = c.req.query('templateId')?.trim() || '';
+        const presetParam = c.req.query('preset')?.trim() || '';
+        const voucherKindParam = c.req.query('voucherKind')?.trim() || '';
+        const cashTypeParam = c.req.query('cashType')?.trim() || undefined;
+        const range = { from: c.req.query('from') || undefined, to: c.req.query('to') || undefined, limit: JOURNAL_EXPORT_LIMIT, ...entityQuery(c) };
+
+        let voucherKind: 'purchase' | 'sale' | 'cash';
+        let fileTag: string;
+        let customTemplate: { sheetName: string; dateFormat: 'DD/MM/YYYY' | 'YYYY-MM-DD'; columns: Array<{ header: string; fieldKey: string; staticValue?: string | undefined }> } | null = null;
+        let presetId: 'misa_sme' | 'fast_accounting' | 'bravo' | null = null;
+
+        if (templateId) {
+          const loaded = await runtime.query<{
+            id: string;
+            name: string;
+            voucherKind: 'purchase' | 'sale' | 'cash';
+            sheetName: string;
+            dateFormat: 'DD/MM/YYYY' | 'YYYY-MM-DD';
+            columns: Array<{ header: string; fieldKey: string; staticValue?: string | undefined }>;
+          }>('finance.export_template.get', { id: templateId }, { actor, orgId });
+          voucherKind = loaded.voucherKind;
+          customTemplate = loaded;
+          fileTag = `template-${voucherKind}`;
+        } else if (isBuiltinExportPresetId(presetParam) && (voucherKindParam === 'purchase' || voucherKindParam === 'sale' || voucherKindParam === 'cash')) {
+          presetId = presetParam;
+          voucherKind = voucherKindParam;
+          fileTag = `${presetParam}-${voucherKind}`;
+        } else {
+          throw new DomainError('EXPORT_TEMPLATE_NOT_FOUND', 404, 'Không tìm thấy mẫu xuất Excel này');
+        }
+
+        let bytes: Uint8Array;
+        let entryCount = 0;
+        if (voucherKind === 'purchase') {
+          const vouchers = await runtime.query<PurchaseVoucher[]>('finance.vouchers.purchases', range, { actor, orgId });
+          if (vouchers.length >= JOURNAL_EXPORT_LIMIT) {
+            throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều chứng từ để xuất một lần; hãy chọn khoảng ngày ngắn hơn');
+          }
+          const rows = vouchers.flatMap(servicePurchaseRows);
+          entryCount = vouchers.length;
+          bytes = presetId
+            ? await buildPresetExportWorkbook(presetId, 'purchase', rows, config.BRAND_NAME)
+            : await buildCustomExportWorkbook(customTemplate as Parameters<typeof buildCustomExportWorkbook>[0], rows, resolvePurchaseField, config.BRAND_NAME);
+        } else if (voucherKind === 'sale') {
+          const vouchers = await runtime.query<SalesVoucher[]>('finance.vouchers.sales', range, { actor, orgId });
+          if (vouchers.length >= JOURNAL_EXPORT_LIMIT) {
+            throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều chứng từ để xuất một lần; hãy chọn khoảng ngày ngắn hơn');
+          }
+          const rows = vouchers.flatMap(salesRows);
+          entryCount = vouchers.length;
+          bytes = presetId
+            ? await buildPresetExportWorkbook(presetId, 'sale', rows, config.BRAND_NAME)
+            : await buildCustomExportWorkbook(customTemplate as Parameters<typeof buildCustomExportWorkbook>[0], rows, resolveSalesField, config.BRAND_NAME);
+        } else {
+          const vouchers = await runtime.query<CashVoucher[]>(
+            'finance.vouchers.cash',
+            { ...range, ...(cashTypeParam ? { type: cashTypeParam } : {}) },
+            { actor, orgId },
+          );
+          if (vouchers.length >= JOURNAL_EXPORT_LIMIT) {
+            throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều chứng từ để xuất một lần; hãy chọn khoảng ngày ngắn hơn');
+          }
+          const rows = vouchers.flatMap(cashRows);
+          entryCount = vouchers.length;
+          bytes = presetId
+            ? await buildPresetExportWorkbook(presetId, 'cash', rows, config.BRAND_NAME)
+            : await buildCustomExportWorkbook(customTemplate as Parameters<typeof buildCustomExportWorkbook>[0], rows, resolveCashField, config.BRAND_NAME);
+        }
+
+        await runtime.execute(
+          'finance.journal.export',
+          { from: range.from, to: range.to, ...entityQuery(c), entries: entryCount, format: 'custom_template' },
+          { actor, orgId },
+        );
+        return new Response(body(bytes), {
+          headers: {
+            'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'content-disposition': attachmentDisposition(orgSlug, [brandSlug(config.BRAND_NAME), fileTag, ORG_SLUG], 'xlsx'),
+            'cache-control': 'private, no-store',
+          },
+        });
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
 
     // VAT working of one month or quarter (issue #316), ?period=2026-09 or ?period=2026-Q3. The query checks the
     // period (422 otherwise) and the roles, so the file name below only ever holds a valid period.

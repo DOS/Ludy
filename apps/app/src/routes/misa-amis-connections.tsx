@@ -14,6 +14,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { MisaAmisPreviewPanel } from '../components/misa-amis-preview-panel.tsx';
 import { MisaAmisPushList } from '../components/misa-amis-push-panel.tsx';
+import { IntegrationProbeButton } from '../components/integration-probe-button.tsx';
 import { ErrorText, RowsSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -196,6 +197,16 @@ function ConnectForm({ entities, namesEntity, products }: { entities: readonly L
           </Label>
           <Input id={codeKey} className="min-w-48" maxLength={500} autoComplete="off" type="password" value={accessCode} onChange={(e) => setAccessCode(e.target.value)} />
         </div>
+        <IntegrationProbeButton
+          size="sm"
+          disabled={accessCode.trim() === ''}
+          buildInput={() => ({
+            family: 'misa_amis',
+            product,
+            legalEntityId: entity?.id ?? null,
+            accessCode: accessCode.trim(),
+          })}
+        />
         <Button loading={connect.isPending} disabled={accessCode.trim() === ''} type="submit" variant="outline" size="sm">
           {t('connect')}
         </Button>

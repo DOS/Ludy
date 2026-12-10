@@ -98,6 +98,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.einvoice_notice': FinanceEinvoiceNoticeTable;
   'ludy_finance.einvoice_series': FinanceEinvoiceSeriesTable;
   'ludy_finance.entry_review_mark': FinanceEntryReviewMarkTable;
+  'ludy_finance.export_template': FinanceExportTemplateTable;
   'ludy_finance.fixed_asset': FinanceFixedAssetTable;
   'ludy_finance.fixed_asset_end_proposal': FinanceFixedAssetEndProposalTable;
   'ludy_finance.household_expense_group_map': FinanceHouseholdExpenseGroupMapTable;
@@ -1907,6 +1908,22 @@ export interface FinanceEntryReviewMarkTable {
   rule: ColumnType<string, string, NotGranted>;
   marked_by: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_finance.export_template */
+export interface FinanceExportTemplateTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  name: ColumnType<string, string, string>;
+  voucher_kind: ColumnType<string, string, string>;
+  sheet_name: ColumnType<string, string, string>;
+  date_format: ColumnType<string, string, string>;
+  columns: ColumnType<unknown, string, string>;
+  updated_by: ColumnType<string, string, string>;
+  created_by: ColumnType<string | null, string | null | undefined, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.fixed_asset_end_proposal */

@@ -191,6 +191,8 @@ export const EXPORT_TABLES = {
   'finance.supplier_bank_account_change': { from: 'ludy_finance.supplier_bank_account_change', omit: ['old_number_hash', 'new_number_hash'] },
   'finance.supplier_payment': { from: 'ludy_finance.supplier_payment', omit: ['number_hash'] },
   'finance.einvoice_series': { from: 'ludy_finance.einvoice_series', omit: [] },
+  // Org-scoped custom Excel export templates (Wave 66c, #7990): column headers, canonical field keys, and formatting preferences; no secrets or customer data.
+  'finance.export_template': { from: 'ludy_finance.export_template', omit: [] },
   'finance.einvoice_draft': { from: 'ludy_finance.einvoice_draft', omit: ['idempotency_key'] },
   'finance.einvoice_draft_line': { from: 'ludy_finance.einvoice_draft_line', omit: [] },
   'finance.input_vat_check': { from: 'ludy_finance.input_vat_check', omit: [] },

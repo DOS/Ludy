@@ -162,8 +162,6 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.topic',
   // #7918 (Wave 65a, step 0; Refs #7892): monthly expense budgets, recurring fixed-expense templates, and per-period draft generation log. Land before their tables.
   'ludy_finance.expense_budget',
-  // #7986 (Wave 66c, step 0; Refs #7895): org-scoped custom Excel export templates (Fast, Bravo, and user profiles). Lands before its table.
-  'ludy_finance.export_template',
   // #7986 (Wave 66a, step 0; Refs #7895): universal multi-file intake batches, learned Tier 1.5 classification rules, and per-file intake items. Land before their tables.
   'ludy_finance.intake_batch',
   'ludy_finance.intake_classification_rule',

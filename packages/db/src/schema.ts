@@ -936,6 +936,21 @@ export type ChartTable = Refine<G.FinanceChartTable, { regime: ColumnType<BooksR
 // The chart an entity's books follow from a fiscal year on (no row: TT133 2026.1). Read only for tenant roles.
 export type LegalEntityBooksTable = Refine<G.FinanceLegalEntityBooksTable, { regime: ColumnType<BooksRegime, never, never> }>;
 
+// Org-scoped custom Excel export templates (Wave 66c, #7990).
+export const EXPORT_TEMPLATE_VOUCHER_KINDS = ['purchase', 'sale', 'cash'] as const;
+export type ExportTemplateVoucherKind = (typeof EXPORT_TEMPLATE_VOUCHER_KINDS)[number];
+export const EXPORT_TEMPLATE_DATE_FORMATS = ['DD/MM/YYYY', 'YYYY-MM-DD'] as const;
+export type ExportTemplateDateFormat = (typeof EXPORT_TEMPLATE_DATE_FORMATS)[number];
+export type ExportTemplateTable = Refine<
+  G.FinanceExportTemplateTable,
+  {
+    voucher_kind: ColumnType<ExportTemplateVoucherKind, ExportTemplateVoucherKind, ExportTemplateVoucherKind>;
+    date_format: ColumnType<ExportTemplateDateFormat, ExportTemplateDateFormat, ExportTemplateDateFormat>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+
 // The register of fixed assets and prepaid costs (#919). Tenant roles update only the end of a schedule, once.
 export const FIXED_ASSET_KINDS = ['fixed_asset', 'prepaid_cost'] as const;
 export type FixedAssetKind = (typeof FIXED_ASSET_KINDS)[number];
@@ -3486,6 +3501,7 @@ type Refined = Tables<{
   'ludy_finance.legal_entity_books': LegalEntityBooksTable;
   'ludy_finance.input_vat_check': InputVatCheckTable;
   'ludy_finance.entry_review_mark': EntryReviewMarkTable;
+  'ludy_finance.export_template': ExportTemplateTable;
   'ludy_finance.vat_return_filed': VatReturnFiledTable;
   'ludy_finance.journal_voucher': JournalVoucherTable;
   'ludy_finance.portal_invoice_list': PortalInvoiceListTable;

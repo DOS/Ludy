@@ -14,6 +14,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { EInvoiceSeriesBadge } from '../components/einvoice-series-badge.tsx';
+import { IntegrationProbeButton } from '../components/integration-probe-button.tsx';
 import { ErrorText, RowsSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -236,6 +237,16 @@ function ConnectForm({ providers, entities }: { providers: readonly EInvoiceProv
             </div>
           );
         })}
+        <IntegrationProbeButton
+          size="sm"
+          buildInput={() => ({
+            family: 'einvoice',
+            provider: provider.id,
+            legalEntityId: entity?.id ?? null,
+            sellerTaxCode: entity?.taxCode ? null : taxCode.trim() || null,
+            fields: Object.fromEntries(provider.connectFields.map((name) => [name, fields[name] ?? ''])),
+          })}
+        />
         <Button loading={connect.isPending} type="submit" variant="outline" size="sm">
           {t('connect')}
         </Button>
