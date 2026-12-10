@@ -1137,8 +1137,8 @@ export function ShellNav({
                         aria-current={settingsSelected ? 'true' : undefined}
                         onClick={(event) => {
                           if (!isPlainLeftClick(event)) return;
-                          event.preventDefault();
                           markPendingPath(resolveRoutePath(item.to), event);
+                          event.preventDefault();
                           void navigate({ to: item.to, params: { slug } });
                         }}
                         className={railItemClass(settingsSelected)}
