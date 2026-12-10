@@ -10,7 +10,7 @@ import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Spinner as SpinnerIcon } from '@ludy/ui/components/spinner';
 import { Table, TableBody, TableFooter, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef, type ReactNode, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslations } from 'use-intl';
 import { brandName } from '../i18n/brand.ts';
@@ -571,6 +571,31 @@ export function PhoneActionBar({
   );
 }
 
+// Displays formatted monetary amounts in Be Vietnam Pro with tabular numerals and no line wrap (#7905).
+export function MoneyText({ className, children, ...props }: ComponentPropsWithoutRef<'span'>) {
+  return (
+    <span data-slot="money-text" className={cn('font-sans tabular-nums whitespace-nowrap', className)} {...props}>
+      {children}
+    </span>
+  );
+}
+
+// Displays codes, tax IDs, account numbers and document references in monospace with tabular numerals (#7905).
+export function CodeText({ className, children, ...props }: ComponentPropsWithoutRef<'span'>) {
+  return (
+    <span data-slot="code-text" className={cn('font-mono tabular-nums', className)} {...props}>
+      {children}
+    </span>
+  );
+}
+
+const PEEK_SHEET_SIZES = {
+  default: 'sm:max-w-lg',
+  wide: 'sm:max-w-2xl lg:max-w-3xl',
+} as const;
+
+export type PeekSheetSize = keyof typeof PEEK_SHEET_SIZES;
+
 export interface PeekSheetProps {
   open: boolean;
   onClose: () => void;
@@ -587,13 +612,15 @@ export interface PeekSheetProps {
   onPrevious?: (() => void) | undefined;
   onNext?: (() => void) | undefined;
   actions?: ReactNode | undefined;
+  size?: PeekSheetSize | undefined;
   children: ReactNode;
   'data-testid'?: string | undefined;
   className?: string | undefined;
 }
 
 // Right-hand inspection drawer for list rows (#4645): full screen on phones with primary actions in PhoneActionBar,
-// column on desktop with SheetFooter, and K/J stepping controls in the header.
+// column on desktop with SheetFooter, and K/J stepping controls in the header. Keeps the shared Sheet z-50 layer
+// so VyDrawer and PeekSheet coordinate cleanly without z-index occlusion (#7905).
 export function PeekSheet({
   open,
   onClose,
@@ -610,6 +637,7 @@ export function PeekSheet({
   onPrevious,
   onNext,
   actions,
+  size = 'default',
   children,
   'data-testid': testId = 'peek-sheet',
   className,
@@ -626,8 +654,9 @@ export function PeekSheet({
       <SheetContent
         closeLabel={resolvedClose}
         data-peek-sheet={peekId}
+        data-size={size}
         data-testid={testId}
-        className={cn('sm:max-w-lg', className)}
+        className={cn(PEEK_SHEET_SIZES[size], className)}
       >
         <SheetHeader>
           {(badges || onPrevious || onNext || positionLabel) && (

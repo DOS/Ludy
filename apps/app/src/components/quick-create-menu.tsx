@@ -77,7 +77,7 @@ export function QuickCreateMenu({
                 >
                   <NavIcon name={item.icon} />
                   <span className="min-w-0 flex-1 truncate">{t(item.id)}</span>
-                  <kbd className="shrink-0 rounded-sm border bg-muted/50 px-1 font-mono text-[10px] leading-tight text-muted-foreground">
+                  <kbd className="shrink-0 rounded-sm border bg-muted/50 px-1 font-mono text-xs leading-tight text-muted-foreground">
                     {item.shortcut}
                   </kbd>
                 </DropdownMenuItem>
