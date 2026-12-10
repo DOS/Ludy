@@ -157,6 +157,52 @@ describe('createPiiShield', () => {
     expect(unmasker.end()).toBe('[PAR');
   });
 
+  it('does not hold trailing brackets from an unmasked party name in stream buffer', () => {
+    const shield = createPiiShield({ parties: ['Cong ty ABC ['] });
+    const token = shield.maskText('Cong ty ABC [');
+    expect(token).toBe('[PARTY_1]');
+
+    const unmasker = shield.createStreamUnmasker();
+    expect(unmasker.push(token)).toBe('Cong ty ABC [');
+    expect(unmasker.push(' da thanh toan')).toBe(' da thanh toan');
+    expect(unmasker.end()).toBe('');
+  });
+
+  it('masks shared DAG references and cyclic objects without leaking raw PII', () => {
+    const shield = createPiiShield();
+    const sharedParty = {
+      partyId: '660e8400-e29b-41d4-a716-446655440001',
+      name: 'Cong ty TNHH Dung Chung',
+      email: 'shared@acme.example.com',
+      reviewedByName: 'Nguyen Van Kiem Tra',
+    };
+    const dag = { a: sharedParty, b: sharedParty };
+    const maskedDag = shield.maskValue(dag);
+
+    expect(maskedDag.a.name).toBe('[PARTY_1]');
+    expect(maskedDag.a.email).toBe('[EMAIL_1]');
+    expect(maskedDag.a.reviewedByName).toBe('[PARTY_2]');
+    expect(maskedDag.b.name).toBe('[PARTY_1]');
+    expect(maskedDag.b.email).toBe('[EMAIL_1]');
+    expect(maskedDag.b.reviewedByName).toBe('[PARTY_2]');
+    expect(maskedDag.a).toBe(maskedDag.b);
+    expect(JSON.stringify(maskedDag)).not.toContain('Dung Chung');
+    expect(JSON.stringify(maskedDag)).not.toContain('shared@acme.example.com');
+    expect(JSON.stringify(maskedDag)).not.toContain('Nguyen Van Kiem Tra');
+
+    const cyclic: Record<string, unknown> = {
+      partyName: 'Cong ty Vong Tron',
+      phone: '0912345678',
+    };
+    cyclic['self'] = cyclic;
+    const maskedCyclic = shield.maskValue(cyclic);
+
+    expect(maskedCyclic['partyName']).toBe('[PARTY_3]');
+    expect(maskedCyclic['phone']).toBe('[PHONE_1]');
+    expect(maskedCyclic['self']).toBe(maskedCyclic);
+    expect((maskedCyclic['self'] as Record<string, unknown>)['partyName']).toBe('[PARTY_3]');
+  });
+
   it('does not expose raw PII maps via JSON.stringify(shield)', () => {
     const shield = createPiiShield({
       parties: ['Cong ty Bi Mat'],

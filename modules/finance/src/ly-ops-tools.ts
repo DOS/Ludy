@@ -227,9 +227,9 @@ async function runOverview(
     opts,
   );
   const rec = asRecord(result);
-  const monthlyCount = asArray(rec['monthly']).length;
+  const monthsCount = asArray(rec['months']).length;
   const expensesCount = asArray(rec['expenses']).length;
-  const rawFactsCount = Math.max(1, monthlyCount + expensesCount);
+  const rawFactsCount = Math.max(1, monthsCount + expensesCount);
   return { payload: result, rawFactsCount, truncated: false, periodLabel: input.range };
 }
 
@@ -310,6 +310,7 @@ async function runPayablesOpen(
     opts,
   );
 
+  // Note: finance.supplier_payment.payable (`openInvoices`) is org-wide (no legalEntityId filter).
   let askableItems: unknown[] = [];
   let askableMore = false;
   let askableRestricted = false;
@@ -371,9 +372,9 @@ async function runCashForecast(
   );
 
   const rec = asRecord(raw);
-  const allItems = asArray(rec['items']);
+  const allTopItems = asArray(rec['topItems']);
   // Strip any free-text owner label from forecast items before reaching the shield/LLM.
-  const projectedItems = allItems.slice(0, LY_CASH_FORECAST_ITEMS_MAX).map((item) => {
+  const projectedTopItems = allTopItems.slice(0, LY_CASH_FORECAST_ITEMS_MAX).map((item) => {
     const itemRec = asRecord(item);
     const rest: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(itemRec)) {
@@ -385,14 +386,14 @@ async function runCashForecast(
   });
 
   const checkpoints = asArray(rec['checkpoints']);
-  const truncated = rec['truncated'] === true || allItems.length > LY_CASH_FORECAST_ITEMS_MAX;
+  const truncated = rec['truncated'] === true || allTopItems.length > LY_CASH_FORECAST_ITEMS_MAX;
 
   return {
     payload: {
       ...rec,
-      items: projectedItems,
+      topItems: projectedTopItems,
     },
-    rawFactsCount: projectedItems.length + checkpoints.length,
+    rawFactsCount: projectedTopItems.length + checkpoints.length,
     truncated,
     periodLabel: '30/60/90d',
   };
@@ -417,22 +418,22 @@ async function runVatPosition(
   const periodRec = asRecord(periodRaw);
   const inputSide = asRecord(periodRec['input']);
   const outputSide = asRecord(periodRec['output']);
-  const inputInvoices = asArray(inputSide['invoices']);
-  const outputInvoices = asArray(outputSide['invoices']);
+  const inputDocs = asArray(inputSide['documents']);
+  const outputDocs = asArray(outputSide['documents']);
   const lateSales = asArray(periodRec['lateSales']);
 
-  const countFlagged = (invoices: unknown[]): number =>
-    invoices.filter((inv) => asArray(asRecord(inv)['warnings']).length > 0).length;
+  const countFlagged = (docs: unknown[]): number =>
+    docs.filter((doc) => asArray(asRecord(doc)['warnings']).length > 0).length;
 
   const payload = {
     period: periodRec['period'] ?? input.period,
     legalEntityId: periodRec['legalEntityId'] ?? legalEntityId ?? null,
     inputTotals: inputSide['totals'] ?? null,
     outputTotals: outputSide['totals'] ?? null,
-    inputInvoiceCount: inputInvoices.length,
-    outputInvoiceCount: outputInvoices.length,
-    inputFlaggedCount: countFlagged(inputInvoices),
-    outputFlaggedCount: countFlagged(outputInvoices),
+    inputInvoiceCount: inputDocs.length,
+    outputInvoiceCount: outputDocs.length,
+    inputFlaggedCount: countFlagged(inputDocs),
+    outputFlaggedCount: countFlagged(outputDocs),
     lateSalesCount: lateSales.length,
     indicators: periodRec['indicators'] ?? null,
     carryForward: periodRec['carryForward'] ?? null,
@@ -443,7 +444,7 @@ async function runVatPosition(
 
   return {
     payload,
-    rawFactsCount: Math.max(1, inputInvoices.length + outputInvoices.length),
+    rawFactsCount: Math.max(1, inputDocs.length + outputDocs.length),
     truncated: false,
     periodLabel: input.period,
   };
@@ -491,8 +492,22 @@ async function runExpenseVariance(
   );
   const rec = asRecord(raw);
   const allLines = asArray(rec['lines']);
-  const slicedLines = allLines.slice(0, input.limit);
-  const truncated = rec['moreFlagged'] === true || allLines.length > input.limit;
+  const slicedLines = allLines.slice(0, input.limit).map((line) => {
+    const lineRec = asRecord(line);
+    if (!Array.isArray(lineRec['contributors'])) return lineRec;
+    // Strip raw ledger description from contributors before reaching the shield/LLM.
+    const contributors = lineRec['contributors'].map((c) => {
+      const cRec = asRecord(c);
+      const rest: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(cRec)) {
+        if (k !== 'description') rest[k] = v;
+      }
+      return rest;
+    });
+    return { ...lineRec, contributors };
+  });
+  const moreFlagged = typeof rec['moreFlagged'] === 'number' ? rec['moreFlagged'] : 0;
+  const truncated = moreFlagged > 0 || allLines.length > input.limit;
 
   return {
     payload: {
@@ -522,13 +537,26 @@ async function runUnusualEntries(
   );
   const rec = asRecord(raw);
   const allHits = asArray(rec['hits']);
-  const slicedHits = allHits.slice(0, input.limit);
-  const openTotal = typeof rec['openTotal'] === 'number' ? rec['openTotal'] : allHits.length;
-  const truncated = allHits.length > input.limit || openTotal > slicedHits.length;
+  // Strip raw ledger description from hits and omit reviewedHits (which hold reviewedByName and hit descriptions).
+  const slicedHits = allHits.slice(0, input.limit).map((hit) => {
+    const hitRec = asRecord(hit);
+    const rest: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(hitRec)) {
+      if (k !== 'description') rest[k] = v;
+    }
+    return rest;
+  });
+  const moreHits = typeof rec['moreHits'] === 'number' ? rec['moreHits'] : 0;
+  const truncated = moreHits > 0 || allHits.length > input.limit;
+
+  const restPayload: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(rec)) {
+    if (k !== 'reviewedHits') restPayload[k] = v;
+  }
 
   return {
     payload: {
-      ...rec,
+      ...restPayload,
       hits: slicedHits,
     },
     rawFactsCount: slicedHits.length,

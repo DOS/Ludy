@@ -88,6 +88,8 @@ const PARTY_FIELD_KEYS = new Set([
   'vendor_name',
   'counterpartyName',
   'counterparty_name',
+  'reviewedByName',
+  'reviewed_by_name',
 ]);
 
 const PARTY_CONTAINER_KEYS = new Set(['parties', 'customers', 'suppliers', 'vendors', 'paused']);
@@ -314,20 +316,25 @@ export function createPiiShield(initial?: KnownPiiEntities): PiiShield {
     return maskText(value);
   }
 
-  function maskNode(value: unknown, parentKey: string | undefined, seen: WeakSet<object>): unknown {
+  function maskNode(value: unknown, parentKey: string | undefined, seen: WeakMap<object, unknown>): unknown {
     if (typeof value === 'string') return maskStringField(value);
     if (value === null || typeof value !== 'object') return value;
     if (value instanceof Date) return value;
-    if (seen.has(value)) return value;
-    seen.add(value);
+    if (seen.has(value)) return seen.get(value);
 
     if (Array.isArray(value)) {
-      return value.map((item) => maskNode(item, parentKey, seen));
+      const out: unknown[] = [];
+      seen.set(value, out);
+      for (const item of value) {
+        out.push(maskNode(item, parentKey, seen));
+      }
+      return out;
     }
     if (!isPlainObject(value)) return value;
 
     const partyObj = isPartyRecord(value, parentKey);
     const out: Record<string, unknown> = {};
+    seen.set(value, out);
     for (const [k, v] of Object.entries(value)) {
       if (typeof v === 'string' && v.trim() !== '') {
         if (PARTY_FIELD_KEYS.has(k) || (k === 'name' && partyObj)) {
@@ -357,7 +364,7 @@ export function createPiiShield(initial?: KnownPiiEntities): PiiShield {
   }
 
   function maskValue<T>(value: T): T {
-    return maskNode(value, undefined, new WeakSet<object>()) as T;
+    return maskNode(value, undefined, new WeakMap<object, unknown>()) as T;
   }
 
   function unmaskText(output: string): string {
@@ -371,18 +378,18 @@ export function createPiiShield(initial?: KnownPiiEntities): PiiShield {
     return {
       push(chunk: string): string {
         if (chunk === '') return '';
-        const combined = unmaskText(pending + chunk);
+        const raw = pending + chunk;
         pending = '';
 
-        const lastOpen = combined.lastIndexOf('[');
-        if (lastOpen === -1) return combined;
-
-        const tail = combined.slice(lastOpen);
-        if (tail.length <= MAX_PLACEHOLDER_PREFIX_LEN && PLACEHOLDER_PREFIX_RE.test(tail)) {
-          pending = tail;
-          return combined.slice(0, lastOpen);
+        const lastOpen = raw.lastIndexOf('[');
+        if (lastOpen !== -1) {
+          const tail = raw.slice(lastOpen);
+          if (tail.length <= MAX_PLACEHOLDER_PREFIX_LEN && PLACEHOLDER_PREFIX_RE.test(tail)) {
+            pending = tail;
+            return unmaskText(raw.slice(0, lastOpen));
+          }
         }
-        return combined;
+        return unmaskText(raw);
       },
 
       end(): string {

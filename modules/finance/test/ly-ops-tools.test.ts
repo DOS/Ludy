@@ -111,7 +111,7 @@ describe('executeLyFinanceTool dispatches all 8 read-only tools with PII masking
             return {
               range: 'last_30_days',
               cash: { amount: '125000000' },
-              monthly: [{ month: '2026-09', revenue: '80000000', costs: '50000000', profit: '30000000' }],
+              months: [{ month: '2026-09', revenue: '80000000', costs: '50000000', profit: '30000000' }],
               expenses: [{ group: '642', amount: '20000000', previous: '15000000', percent: '40.0' }],
             } as O;
           case 'finance.aging': {
@@ -167,15 +167,15 @@ describe('executeLyFinanceTool dispatches all 8 read-only tools with PII masking
               asOf: '2026-10-15',
               openingCash: '125000000',
               checkpoints: [{ days: 30, balance: '110000000' }],
-              items: [{ kind: 'payable', date: '2026-10-25', amount: '15000000', label: 'Owner private note' }],
+              topItems: [{ kind: 'payable', date: '2026-10-25', amount: '15000000', label: 'Owner private note' }],
               truncated: false,
             } as O;
           case 'finance.vat.period':
             return {
               period: '2026-10',
               legalEntityId: LEGAL_ENTITY_ID,
-              input: { totals: { vat: '12000000' }, invoices: [{ id: 'a', warnings: ['rate_split'] }] },
-              output: { totals: { vat: '18000000' }, invoices: [{ id: 'b', warnings: [] }] },
+              input: { totals: { vat: '12000000' }, documents: [{ id: 'a', warnings: ['rate_split'] }] },
+              output: { totals: { vat: '18000000' }, documents: [{ id: 'b', warnings: [] }] },
               lateSales: [],
               indicators: { vatPayable: '6000000' },
               carryForward: '0',
@@ -202,16 +202,22 @@ describe('executeLyFinanceTool dispatches all 8 read-only tools with PII masking
                   code: '642',
                   amount: '45000000',
                   basis: '20000000',
-                  contributors: [{ partyName: 'Cong ty TNHH An Phat', amount: '25000000' }],
+                  contributors: [
+                    {
+                      partyName: 'Cong ty TNHH An Phat',
+                      amount: '25000000',
+                      description: 'Raw ledger memo with private details',
+                    },
+                  ],
                 },
               ],
-              moreFlagged: false,
+              moreFlagged: 2,
             } as O;
           case 'finance.unusual_entries.list':
             return {
               month: '2026-09',
               legalEntityId: LEGAL_ENTITY_ID,
-              openTotal: 1,
+              moreHits: 3,
               hits: [
                 {
                   entryId: '77777777-7777-4777-8777-777777777777',
@@ -219,6 +225,14 @@ describe('executeLyFinanceTool dispatches all 8 read-only tools with PII masking
                   kind: 'manual',
                   amount: '95000000',
                   partyName: 'Cong ty TNHH Sao Mai',
+                  description: 'Sensitive ledger description text',
+                },
+              ],
+              reviewedHits: [
+                {
+                  entryId: '88888888-8888-4888-8888-888888888888',
+                  reviewedByName: 'Nguyen Van Duyet',
+                  hit: { description: 'Reviewed secret memo' },
                 },
               ],
             } as O;
@@ -258,6 +272,10 @@ describe('executeLyFinanceTool dispatches all 8 read-only tools with PII masking
     const forecastJson = JSON.stringify(forecast.maskedPayload);
     expect(forecastJson).not.toContain('Owner private note');
     expect(forecastJson).toContain('125000000');
+    expect(forecast.maskedPayload).not.toHaveProperty('items');
+    expect(forecast.maskedPayload).toMatchObject({
+      topItems: [{ kind: 'payable', date: '2026-10-25', amount: '15000000' }],
+    });
     expect(forecast.traceChip.periodLabel).toBe('30/60/90d');
 
     const vat = await executeLyFinanceTool(runner, 'ly_vat_position', { period: '2026-10' }, ctx);
@@ -276,13 +294,20 @@ describe('executeLyFinanceTool dispatches all 8 read-only tools with PII masking
 
     const variance = await executeLyFinanceTool(runner, 'ly_expense_variance', { month: '2026-09' }, ctx);
     const varJson = JSON.stringify(variance.maskedPayload);
+    expect(variance.traceChip.status).toBe('truncated');
     expect(varJson).not.toContain('Cong ty TNHH An Phat');
+    expect(varJson).not.toContain('Raw ledger memo with private details');
     // Same shield instance reuses [PARTY_2] for Cong ty TNHH An Phat!
     expect(varJson).toContain('[PARTY_2]');
 
     const unusual = await executeLyFinanceTool(runner, 'ly_unusual_entries', { month: '2026-09' }, ctx);
     const unusualJson = JSON.stringify(unusual.maskedPayload);
+    expect(unusual.traceChip.status).toBe('truncated');
     expect(unusualJson).not.toContain('Cong ty TNHH Sao Mai');
+    expect(unusualJson).not.toContain('Sensitive ledger description text');
+    expect(unusualJson).not.toContain('Nguyen Van Duyet');
+    expect(unusualJson).not.toContain('Reviewed secret memo');
+    expect(unusual.maskedPayload).not.toHaveProperty('reviewedHits');
     // Same shield instance reuses [PARTY_1] for Cong ty TNHH Sao Mai!
     expect(unusualJson).toContain('[PARTY_1]');
 
