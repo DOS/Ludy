@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unified compact Work Items toolbar for Project Detail (Wave 16B Slice 1, #7975).
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import type { ProjectSavedView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -66,6 +66,9 @@ export interface ProjectWorkToolbarProps {
   showExportCsv: boolean;
   exportCsvDisabled: boolean;
   onExportCsv: () => void;
+  searchInputRef?: RefObject<HTMLInputElement | null> | undefined;
+  disableBuiltInSearchShortcut?: boolean | undefined;
+  onOpenShortcuts?: (() => void) | undefined;
 }
 
 export function ProjectWorkToolbar({
@@ -84,9 +87,13 @@ export function ProjectWorkToolbar({
   showExportCsv,
   exportCsvDisabled,
   onExportCsv,
+  searchInputRef: externalSearchInputRef,
+  disableBuiltInSearchShortcut = false,
+  onOpenShortcuts,
 }: ProjectWorkToolbarProps) {
   const t = useTranslations('projects');
-  const searchInputRef = useRef<HTMLInputElement>(null);
+  const internalSearchInputRef = useRef<HTMLInputElement>(null);
+  const searchInputRef = externalSearchInputRef ?? internalSearchInputRef;
   const showInlineSearch = view === 'board' || view === 'list';
   const vyActions = resolveVyQuickMenuActions({
     canEdit,
@@ -94,7 +101,7 @@ export function ProjectWorkToolbar({
   });
 
   useEffect(() => {
-    if (!showInlineSearch) return;
+    if (!showInlineSearch || disableBuiltInSearchShortcut) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
@@ -112,7 +119,7 @@ export function ProjectWorkToolbar({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showInlineSearch]);
+  }, [showInlineSearch, disableBuiltInSearchShortcut, searchInputRef]);
 
   return (
     <div
@@ -135,9 +142,10 @@ export function ProjectWorkToolbar({
               value={search}
               onChange={(e) => onSearchChange(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Escape' && search) {
+                if (e.key === 'Escape') {
                   e.preventDefault();
-                  onSearchChange('');
+                  if (search) onSearchChange('');
+                  e.currentTarget.blur();
                 }
               }}
               aria-label={t('workToolbar.searchLabel')}
@@ -304,6 +312,27 @@ export function ProjectWorkToolbar({
             )}
           </DropdownMenuContent>
         </DropdownMenu>
+
+        {onOpenShortcuts && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={onOpenShortcuts}
+                  aria-label={t('workToolbar.shortcutsAria')}
+                  data-testid="project-shortcuts-button"
+                  className="min-h-11 min-w-11 px-2 font-mono text-xs md:min-h-7 md:min-w-7"
+                />
+              }
+            >
+              ?
+            </TooltipTrigger>
+            <TooltipContent>{t('workToolbar.shortcutsAria')}</TooltipContent>
+          </Tooltip>
+        )}
 
         {showExportCsv && (
           <Tooltip>

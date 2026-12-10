@@ -17,7 +17,7 @@ import {
   type TaskChecklistStep,
 } from '@ludy/kernel-contract';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent, type MutableRefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -28,6 +28,12 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
+import {
+  InlineAssigneeEditor,
+  InlineDueDateEditor,
+  InlineMilestoneEditor,
+  InlinePriorityEditor,
+} from './project-inline-meta-editors.tsx';
 import { applyIssueTemplateTitle } from './project-issue-templates-dialog.tsx';
 import {
   ProjectIssueTriageCard,
@@ -58,14 +64,11 @@ import {
   COLUMN_COLOR_DOT_CLASS,
   ISSUE_TYPE_BADGE_VARIANT,
   ISSUE_TYPE_ICON_NAME,
-  PRIORITY_BADGE_VARIANT,
-  PRIORITY_ICON_NAME,
   PROJECT_LABEL_SWATCH,
   PROJECT_LABEL_TONE,
   PROJECT_TASK_ISSUE_TYPES,
   PROJECT_TASK_PRIORITIES,
   groupBoardTasksByColumn,
-  isTaskOverdue,
   resolveBoardColumnId,
   taskStatusVariant,
   type BoardBucket,
@@ -79,8 +82,19 @@ import { taskTitleText } from '../lib/task-title.ts';
 import {
   DEFAULT_PROJECT_DISPLAY_PREFS,
   useCollapsedBoardColumns,
+  useCollapsedBoardSwimlanes,
+  useCollapsedListGroups,
   type ProjectDisplayPrefs,
 } from '../lib/project-display-prefs.ts';
+import {
+  buildBoardSwimlanes,
+  filterVisibleProjectTasks,
+  groupTasksByField,
+  taskGroupKeyForField,
+  type TaskGroupBucket,
+  type TaskGroupSeedPatch,
+  type TaskGroupingContext,
+} from '../lib/project-board-grouping.ts';
 
 export type BoardColumnStatus = 'todo' | 'in_progress' | 'waiting' | 'in_review' | 'done';
 
@@ -93,31 +107,13 @@ const COLUMN_DOT_CLASS: Record<TaskStatus, string> = {
   cancelled: 'bg-muted-foreground/30',
 };
 
-function seatDisplay(
-  assigneePositionId: string | null,
-  seats: readonly ProjectSeat[],
-  rootLabel: string,
-  unknownLabel: string,
-): { label: string; isAgent: boolean } {
-  if (assigneePositionId === null) return { label: rootLabel, isAgent: false };
-  const seat = seats.find((s) => s.id === assigneePositionId);
-  if (!seat) return { label: unknownLabel, isAgent: false };
-  if (seat.holder?.type === 'agent') {
-    const who = seat.holder.name?.trim();
-    return { label: who ? `${seat.title} · ${who}` : seat.title, isAgent: true };
-  }
-  if (seat.holder?.type === 'user') {
-    const who = seat.holder.displayName?.trim() || seat.holder.email?.trim();
-    return { label: who ? `${seat.title} · ${who}` : seat.title, isAgent: false };
-  }
-  return { label: seat.title, isAgent: false };
-}
-
 function QuickAddTask({
   slug,
   projectId,
   status,
   columnId,
+  seedPatch,
+  quickAddTestId,
   seats,
   labels = [],
   milestones = [],
@@ -129,6 +125,8 @@ function QuickAddTask({
   projectId?: string | undefined;
   status: BoardColumnStatus;
   columnId?: string | undefined;
+  seedPatch?: TaskGroupSeedPatch | undefined;
+  quickAddTestId?: string | undefined;
   seats: readonly ProjectSeat[];
   labels?: readonly ProjectLabel[] | undefined;
   milestones?: readonly ProjectMilestone[] | undefined;
@@ -154,15 +152,20 @@ function QuickAddTask({
 }) {
   const t = useTranslations('projects');
   const rootAssignee = useRootAssigneeLabel();
+  const seededStatus: BoardColumnStatus = seedPatch?.status ?? status;
+  const seededAssignee = seedPatch?.assigneePositionId ?? '';
+  const seededPriority: ProjectTaskPriority = seedPatch?.priority ?? 'none';
+  const seededIssueType: ProjectTaskIssueType = seedPatch?.issueType ?? 'task';
+  const seededMilestoneId = seedPatch?.milestoneId ?? '';
   const [open, setOpen] = useState(false);
   const [templateId, setTemplateId] = useState('');
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [assignee, setAssignee] = useState('');
+  const [assignee, setAssignee] = useState(seededAssignee);
   const [dueOn, setDueOn] = useState('');
-  const [priority, setPriority] = useState<ProjectTaskPriority>('none');
-  const [issueType, setIssueType] = useState<ProjectTaskIssueType>('task');
-  const [milestoneId, setMilestoneId] = useState('');
+  const [priority, setPriority] = useState<ProjectTaskPriority>(seededPriority);
+  const [issueType, setIssueType] = useState<ProjectTaskIssueType>(seededIssueType);
+  const [milestoneId, setMilestoneId] = useState(seededMilestoneId);
   const [labelIds, setLabelIds] = useState<string[]>([]);
   const [checklist, setChecklist] = useState<TaskChecklistStep[]>([]);
   const [stepError, setStepError] = useState(false);
@@ -174,11 +177,11 @@ function QuickAddTask({
     setTemplateId('');
     setTitle('');
     setDescription('');
-    setAssignee('');
+    setAssignee(seededAssignee);
     setDueOn('');
-    setPriority('none');
-    setIssueType('task');
-    setMilestoneId('');
+    setPriority(seededPriority);
+    setIssueType(seededIssueType);
+    setMilestoneId(seededMilestoneId);
     setLabelIds([]);
     setChecklist([]);
     setStepError(false);
@@ -209,8 +212,8 @@ function QuickAddTask({
         setDescription('');
       }
     } else {
-      setIssueType('task');
-      setPriority('none');
+      setIssueType(seededIssueType);
+      setPriority(seededPriority);
       setLabelIds([]);
       if (description === (prevTpl?.bodyTemplate ?? '')) {
         setDescription('');
@@ -239,10 +242,10 @@ function QuickAddTask({
         ...(nextChecklist.length > 0 ? { checklist: nextChecklist } : {}),
         priority,
         issueType,
-        ...(milestoneId ? { milestoneId } : {}),
+        ...(milestoneId ? { milestoneId } : seedPatch?.milestoneId === null ? { milestoneId: null } : {}),
         ...(labelIds.length > 0 || templateId ? { labelIds } : {}),
         ...(templateId ? { templateId } : {}),
-        status,
+        status: seededStatus,
         ...(columnId ? { columnId } : {}),
       },
       () => {
@@ -264,7 +267,7 @@ function QuickAddTask({
       <button
         ref={triggerRef}
         type="button"
-        data-testid={columnId ? `quick-add-column-${columnId}` : `quick-add-${status}`}
+        data-testid={quickAddTestId ?? (columnId ? `quick-add-column-${columnId}` : `quick-add-${status}`)}
         onClick={() => setOpen(true)}
         className="flex min-h-11 w-full items-center gap-1.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-8"
       >
@@ -278,7 +281,13 @@ function QuickAddTask({
     <form
       onSubmit={submit}
       onKeyDown={onKeyDown}
-      data-testid={columnId ? `quick-add-form-column-${columnId}` : `quick-add-form-${status}`}
+      data-testid={
+        quickAddTestId
+          ? `${quickAddTestId}-form`
+          : columnId
+            ? `quick-add-form-column-${columnId}`
+            : `quick-add-form-${status}`
+      }
       className="space-y-2 rounded-lg border border-primary/40 bg-card p-2.5"
     >
       {issueTemplates.length > 0 && (
@@ -582,10 +591,16 @@ function StoryPointsChip({
 
 function TaskSoftwareMetaBadges({
   task,
+  projectId,
+  milestones = [],
+  canEdit = false,
   parentTitle,
   displayPrefs = DEFAULT_PROJECT_DISPLAY_PREFS,
 }: {
   task: ProjectTaskCard;
+  projectId?: string | undefined;
+  milestones?: readonly ProjectMilestone[] | undefined;
+  canEdit?: boolean | undefined;
   parentTitle?: string | undefined;
   displayPrefs?: ProjectDisplayPrefs | undefined;
 }) {
@@ -595,17 +610,22 @@ function TaskSoftwareMetaBadges({
   const labels = task.labels ?? [];
   const visibleLabels = displayPrefs.properties.labels ? labels.slice(0, 3) : [];
   const overflowCount = displayPrefs.properties.labels ? Math.max(0, labels.length - 3) : 0;
-  const hasMilestone = displayPrefs.properties.milestone && Boolean(task.milestoneName);
-  const showPriority = displayPrefs.properties.priority && priority !== 'none';
-  const subIssueCount = displayPrefs.showSubIssues ? (task.subIssueCount ?? 0) : 0;
+  const editableMeta = canEdit && !task.checkedOut && projectId !== undefined;
+  const hasSelectableMilestones = milestones.some((m) => m.status !== 'archived' || m.id === task.milestoneId);
+  const showMilestone =
+    displayPrefs.properties.milestone && (Boolean(task.milestoneName) || (editableMeta && hasSelectableMilestones));
+  const showPriority = displayPrefs.properties.priority && (priority !== 'none' || editableMeta);
+  const showIssueType = displayPrefs.properties.issueType && issueType !== 'task';
+  const showSubIssuesMeta = displayPrefs.showSubIssues && displayPrefs.properties.subIssues;
+  const subIssueCount = showSubIssuesMeta ? (task.subIssueCount ?? 0) : 0;
   const subIssueDoneCount = task.subIssueDoneCount ?? 0;
   const attachmentCount = task.attachmentCount ?? 0;
-  const hasParent = displayPrefs.showSubIssues && Boolean(task.parentTaskId);
+  const hasParent = showSubIssuesMeta && Boolean(task.parentTaskId);
 
   if (
     !showPriority &&
-    issueType === 'task' &&
-    !hasMilestone &&
+    !showIssueType &&
+    !showMilestone &&
     visibleLabels.length === 0 &&
     subIssueCount === 0 &&
     attachmentCount === 0 &&
@@ -638,17 +658,9 @@ function TaskSoftwareMetaBadges({
         </Tooltip>
       )}
       {showPriority && (
-        <Badge
-          variant={PRIORITY_BADGE_VARIANT[priority]}
-          className="h-5 gap-1 px-1.5 text-xs"
-          aria-label={`${t('softwareMeta.priorityLabel')}: ${t(`softwareMeta.priorities.${priority}`)}`}
-          data-testid="task-priority-badge"
-        >
-          <ProjectIcon name={PRIORITY_ICON_NAME[priority]} className="size-3" />
-          <span>{t(`softwareMeta.priorities.${priority}`)}</span>
-        </Badge>
+        <InlinePriorityEditor task={task} projectId={projectId} canEdit={canEdit} />
       )}
-      {issueType !== 'task' && (
+      {showIssueType && (
         <Badge
           variant={ISSUE_TYPE_BADGE_VARIANT[issueType]}
           className="h-5 gap-1 px-1.5 text-xs"
@@ -659,22 +671,13 @@ function TaskSoftwareMetaBadges({
           <span>{t(`softwareMeta.issueTypes.${issueType}`)}</span>
         </Badge>
       )}
-      {hasMilestone && task.milestoneName && (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Badge
-                variant="outline"
-                className="h-5 max-w-36 gap-1 px-1.5 text-xs"
-                data-testid="task-milestone-badge"
-              />
-            }
-          >
-            <ProjectIcon name="target" className="size-3 shrink-0" />
-            <span className="truncate">{task.milestoneName}</span>
-          </TooltipTrigger>
-          <TooltipContent>{task.milestoneName}</TooltipContent>
-        </Tooltip>
+      {showMilestone && (
+        <InlineMilestoneEditor
+          task={task}
+          projectId={projectId}
+          milestones={milestones}
+          canEdit={canEdit}
+        />
       )}
       {visibleLabels.map((lbl) => (
         <span
@@ -738,7 +741,9 @@ function TaskSoftwareMetaBadges({
 
 function TaskMetaBadges({
   task,
+  projectId,
   seats,
+  milestones = [],
   customFields = [],
   displayPrefs = DEFAULT_PROJECT_DISPLAY_PREFS,
   pointsEnabled = false,
@@ -750,7 +755,9 @@ function TaskMetaBadges({
   onSetTaskPoints,
 }: {
   task: ProjectTaskCard;
+  projectId?: string | undefined;
   seats: readonly ProjectSeat[];
+  milestones?: readonly ProjectMilestone[] | undefined;
   customFields?: readonly ProjectCustomField[] | undefined;
   displayPrefs?: ProjectDisplayPrefs | undefined;
   pointsEnabled?: boolean;
@@ -762,39 +769,34 @@ function TaskMetaBadges({
   onSetTaskPoints?: ((taskId: string, storyPoints: number | null) => void) | undefined;
 }) {
   const t = useTranslations('projects');
-  const tt = useTranslations('tasks');
-  const rootAssignee = useRootAssigneeLabel();
   const f = useFormat();
-  const seat = seatDisplay(task.assigneePositionId, seats, rootAssignee, tt('unknownPosition'));
-  const overdue = isTaskOverdue(task);
 
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       {displayPrefs.properties.assignee && (
-        <span
-          data-testid="task-assignee-chip"
-          className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-xs font-medium text-foreground"
-        >
-          {seat.isAgent ? <ProjectIcon name="bot" className="size-3 text-primary" /> : <ProjectIcon name="user" className="size-3 text-muted-foreground" />}
-          <span className="truncate">{seat.label}</span>
-        </span>
+        <InlineAssigneeEditor task={task} seats={seats} canEdit={canEdit} variant="card" />
       )}
-      <TaskSoftwareMetaBadges task={task} parentTitle={parentTitle} displayPrefs={displayPrefs} />
+      <TaskSoftwareMetaBadges
+        task={task}
+        projectId={projectId}
+        milestones={milestones}
+        canEdit={canEdit}
+        parentTitle={parentTitle}
+        displayPrefs={displayPrefs}
+      />
       {displayPrefs.properties.milestone && cyclesEnabled && cycleName && (
         <Badge variant="outline" className="h-5 px-1.5 text-xs" data-testid="task-cycle-badge">
           {cycleName}
         </Badge>
       )}
-      <StoryPointsChip task={task} pointsEnabled={pointsEnabled} canEdit={canEdit} onSetTaskPoints={onSetTaskPoints} />
-      {displayPrefs.properties.dueDate && task.due && (
-        <Badge
-          variant={overdue ? 'destructive' : 'outline'}
-          className="h-5 gap-1 px-1.5 text-xs tabular-nums"
-          data-testid="task-due-badge"
-        >
-          <ProjectIcon name="calendar" className="size-3" />
-          <span>{overdue ? `${t('task.overdue')} · ${f.date(task.due)}` : f.date(task.due)}</span>
-        </Badge>
+      <StoryPointsChip
+        task={task}
+        pointsEnabled={pointsEnabled && displayPrefs.properties.estimates}
+        canEdit={canEdit}
+        onSetTaskPoints={onSetTaskPoints}
+      />
+      {displayPrefs.properties.dueDate && (
+        <InlineDueDateEditor task={task} canEdit={canEdit} variant="card" />
       )}
       {task.recurrence && (
         <Badge variant="outline" className="h-5 gap-1 px-1.5 text-xs" data-testid="task-recurrence-badge">
@@ -819,19 +821,23 @@ function TaskMetaBadges({
           <TooltipContent>{t('task.checkedOutLocked')}</TooltipContent>
         </Tooltip>
       )}
-      {displayPrefs.showSubIssues && <TaskChecklistBadge steps={task.checklist ?? []} />}
-      <ProjectCustomFieldCardPills
-        values={task.customFields ?? []}
-        customFields={customFields}
-        formatDate={(iso) => f.date(iso)}
-      />
-      {(task.openBlockerCount ?? 0) > 0 && (
+      {displayPrefs.showSubIssues && displayPrefs.properties.subIssues && (
+        <TaskChecklistBadge steps={task.checklist ?? []} />
+      )}
+      {displayPrefs.properties.customFields && (
+        <ProjectCustomFieldCardPills
+          values={task.customFields ?? []}
+          customFields={customFields}
+          formatDate={(iso) => f.date(iso)}
+        />
+      )}
+      {displayPrefs.properties.dependencies && (task.openBlockerCount ?? 0) > 0 && (
         <Badge variant="warning" className="h-5 gap-1 px-1.5 text-xs tabular-nums" data-testid="task-blocked-by-badge">
           <ProjectIcon name="link" className="size-3" />
           <span>{t('dependencies.cardBlockedByBadge', { count: task.openBlockerCount ?? 0 })}</span>
         </Badge>
       )}
-      {(task.blockingCount ?? 0) > 0 && (
+      {displayPrefs.properties.dependencies && (task.blockingCount ?? 0) > 0 && (
         <Badge variant="outline" className="h-5 gap-1 px-1.5 text-xs tabular-nums" data-testid="task-blocking-badge">
           <ProjectIcon name="arrowUp" className="size-3" />
           <span>{t('dependencies.cardBlockingBadge', { count: task.blockingCount ?? 0 })}</span>
@@ -843,7 +849,7 @@ function TaskMetaBadges({
           <span>{task.commentCount}</span>
         </span>
       )}
-      {githubEnabled && (task.githubLinkCount ?? 0) > 0 && (
+      {githubEnabled && displayPrefs.properties.github && (task.githubLinkCount ?? 0) > 0 && (
         <Badge
           variant="outline"
           className="h-5 gap-1 px-1.5 text-xs tabular-nums"
@@ -860,7 +866,7 @@ function TaskMetaBadges({
           </span>
         </Badge>
       )}
-      {githubEnabled && task.githubBranchName && (
+      {githubEnabled && displayPrefs.properties.github && task.githubBranchName && (
         <Tooltip>
           <TooltipTrigger
             render={
@@ -877,7 +883,7 @@ function TaskMetaBadges({
           <TooltipContent>{task.githubBranchName}</TooltipContent>
         </Tooltip>
       )}
-      {githubEnabled && shortCommitSha(task.githubLatestCommitSha) && (
+      {githubEnabled && displayPrefs.properties.github && shortCommitSha(task.githubLatestCommitSha) && (
         (() => {
           const sha = shortCommitSha(task.githubLatestCommitSha) ?? '';
           const commitLabel = task.githubLatestCommitMessage ? `${sha} ${task.githubLatestCommitMessage}` : sha;
@@ -899,7 +905,7 @@ function TaskMetaBadges({
           );
         })()
       )}
-      {githubEnabled && task.githubReviewState && (
+      {githubEnabled && displayPrefs.properties.github && task.githubReviewState && (
         <Badge
           variant={githubReviewBadgeVariant(task.githubReviewState)}
           className="h-5 px-1.5 text-xs"
@@ -908,7 +914,7 @@ function TaskMetaBadges({
           {t(`github.${reviewStateMessageKey(task.githubReviewState)}`)}
         </Badge>
       )}
-      {githubEnabled && task.githubCiState && (
+      {githubEnabled && displayPrefs.properties.github && task.githubCiState && (
         (() => {
           const safeDetails = task.githubCiDetailsUrl ? safeGitItemUrl(task.githubCiDetailsUrl) : null;
           const label = t(`github.${ciStateMessageKey(task.githubCiState)}`);
@@ -965,8 +971,10 @@ function dropPlaceForCard(
 
 function TaskBoardCard({
   slug,
+  projectId,
   task,
   seats,
+  milestones = [],
   customColumns,
   customFields = [],
   displayPrefs = DEFAULT_PROJECT_DISPLAY_PREFS,
@@ -979,6 +987,7 @@ function TaskBoardCard({
   dragging,
   dropEdge,
   selected = false,
+  kbdActive = false,
   onToggleSelect,
   canMoveUp,
   canMoveDown,
@@ -995,12 +1004,15 @@ function TaskBoardCard({
   onMoveStatus,
   onMoveColumn,
   onSetTaskPoints,
+  onQuickVy,
   onEdit,
   onRemove,
 }: {
   slug: string;
+  projectId?: string | undefined;
   task: ProjectTaskCard;
   seats: readonly ProjectSeat[];
+  milestones?: readonly ProjectMilestone[] | undefined;
   customColumns: readonly ProjectColumn[];
   customFields?: readonly ProjectCustomField[] | undefined;
   displayPrefs?: ProjectDisplayPrefs | undefined;
@@ -1013,6 +1025,7 @@ function TaskBoardCard({
   dragging: boolean;
   dropEdge: 'before' | 'after' | null;
   selected?: boolean | undefined;
+  kbdActive?: boolean | undefined;
   onToggleSelect?: ((shiftKey: boolean) => void) | undefined;
   canMoveUp: boolean;
   canMoveDown: boolean;
@@ -1029,6 +1042,7 @@ function TaskBoardCard({
   onMoveStatus: (taskId: string, nextStatus: TaskStatus) => void;
   onMoveColumn?: ((taskId: string, column: ProjectColumn) => void) | undefined;
   onSetTaskPoints?: ((taskId: string, storyPoints: number | null) => void) | undefined;
+  onQuickVy?: ((task: ProjectTaskCard) => void) | undefined;
   onEdit: (task: ProjectTaskCard) => void;
   onRemove: (task: ProjectTaskCard) => void;
 }) {
@@ -1038,7 +1052,7 @@ function TaskBoardCard({
   const draggable = canEdit && !task.checkedOut;
   const resolvedColumnId = resolveBoardColumnId(customColumns, task);
   const cardBranchName =
-    githubEnabled && task.taskKey
+    githubEnabled && displayPrefs.properties.github && task.taskKey
       ? buildProjectGitBranchName({
           issueType: task.issueType,
           taskKey: task.taskKey,
@@ -1059,6 +1073,8 @@ function TaskBoardCard({
       data-task-id={task.id}
       data-task-status={task.status}
       data-column-id={resolvedColumnId ?? undefined}
+      data-kbd-active={kbdActive ? 'true' : undefined}
+      tabIndex={kbdActive ? 0 : -1}
       draggable={draggable}
       onDragStart={(e) => {
         if (!draggable) return;
@@ -1071,7 +1087,9 @@ function TaskBoardCard({
       onDrop={onDropOnCard}
       className={`group rounded-lg border border-border bg-card p-3 transition-colors hover:border-foreground/25 ${
         draggable ? 'cursor-grab active:cursor-grabbing' : ''
-      } ${dragging ? 'opacity-40' : ''} ${selected ? 'border-primary/60 bg-primary/5 ring-1 ring-primary' : ''} ${dropRing}`}
+      } ${dragging ? 'opacity-40' : ''} ${selected ? 'border-primary/60 bg-primary/5 ring-1 ring-primary' : ''} ${
+        kbdActive ? 'ring-2 ring-primary ring-offset-1 ring-offset-background' : ''
+      } ${dropRing}`}
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
@@ -1191,6 +1209,20 @@ function TaskBoardCard({
                 </Tooltip>
               </>
             )}
+            {onQuickVy && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onQuickVy(task);
+                }}
+                aria-label={t('workToolbar.quickVyTaskAria', { title: taskTitleText(task) })}
+                data-testid="task-quick-vy-button"
+                className="grid size-11 place-items-center rounded text-primary hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7"
+              >
+                <ProjectIcon name="sparkles" className="size-3.5" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onEdit(task)}
@@ -1214,7 +1246,9 @@ function TaskBoardCard({
       <div className="mt-2.5">
         <TaskMetaBadges
           task={task}
+          projectId={projectId}
           seats={seats}
+          milestones={milestones}
           customFields={customFields}
           displayPrefs={displayPrefs}
           pointsEnabled={pointsEnabled}
@@ -1405,12 +1439,18 @@ export function ProjectBoardView({
   githubEnabled = false,
   cycleNamesById,
   selectedTaskIds = [],
+  activeTaskId = null,
+  visibleTaskIdsRef,
+  columnMoveRequest = null,
+  onColumnMoveHandled,
   onToggleTaskSelect,
   onSetTaskPoints,
   onMoveStatus,
   onMoveColumn,
   onReorderTask,
+  onUpdateTaskGroupFields,
   onCreateTask,
+  onQuickVyTask,
   onEditTask,
   onRemoveTask,
 }: {
@@ -1436,11 +1476,16 @@ export function ProjectBoardView({
   githubEnabled?: boolean;
   cycleNamesById?: ReadonlyMap<string, string>;
   selectedTaskIds?: readonly string[] | undefined;
+  activeTaskId?: string | null | undefined;
+  visibleTaskIdsRef?: MutableRefObject<readonly string[]> | undefined;
+  columnMoveRequest?: { taskId: string; delta: -1 | 1; seq: number } | null | undefined;
+  onColumnMoveHandled?: (() => void) | undefined;
   onToggleTaskSelect?: ((taskId: string, opts: { shiftKey: boolean; orderedIds: readonly string[] }) => void) | undefined;
   onSetTaskPoints?: ((taskId: string, storyPoints: number | null) => void) | undefined;
   onMoveStatus: (taskId: string, nextStatus: TaskStatus, placement?: TaskPlacement) => void;
   onMoveColumn?: ((taskId: string, column: ProjectColumn, placement?: TaskPlacement) => void) | undefined;
   onReorderTask?: (taskId: string, placement: TaskPlacement) => void;
+  onUpdateTaskGroupFields?: ((taskId: string, patch: TaskGroupSeedPatch) => void) | undefined;
   onCreateTask: (
     input: {
       title: string;
@@ -1458,6 +1503,7 @@ export function ProjectBoardView({
     },
     done: () => void,
   ) => void;
+  onQuickVyTask?: ((task: ProjectTaskCard) => void) | undefined;
   onEditTask: (task: ProjectTaskCard) => void;
   onRemoveTask: (taskId: string) => void;
 }) {
@@ -1481,51 +1527,214 @@ export function ProjectBoardView({
     }
     setLocalCollapsedCols((prev) => (prev.includes(colKey) ? prev.filter((k) => k !== colKey) : [...prev, colKey]));
   };
+
+  const [persistedCollapsedSwimlanes, togglePersistedCollapsedSwimlane] = useCollapsedBoardSwimlanes(projectId);
+  const [localCollapsedSwimlanes, setLocalCollapsedSwimlanes] = useState<string[]>([]);
+  const collapsedSwimlaneKeys = projectId ? persistedCollapsedSwimlanes : localCollapsedSwimlanes;
+  const toggleSwimlaneCollapsed = (laneKey: string) => {
+    if (projectId) {
+      togglePersistedCollapsedSwimlane(laneKey);
+      return;
+    }
+    setLocalCollapsedSwimlanes((prev) =>
+      prev.includes(laneKey) ? prev.filter((k) => k !== laneKey) : [...prev, laneKey],
+    );
+  };
+
+  const [persistedCollapsedListGroups, togglePersistedCollapsedListGroup] = useCollapsedListGroups(projectId);
+  const [localCollapsedListGroups, setLocalCollapsedListGroups] = useState<string[]>([]);
+  const collapsedListGroupKeys = projectId ? persistedCollapsedListGroups : localCollapsedListGroups;
+  const toggleListGroupCollapsed = (groupKey: string) => {
+    if (projectId) {
+      togglePersistedCollapsedListGroup(groupKey);
+      return;
+    }
+    setLocalCollapsedListGroups((prev) =>
+      prev.includes(groupKey) ? prev.filter((k) => k !== groupKey) : [...prev, groupKey],
+    );
+  };
+
   const [pendingBlockedMove, setPendingBlockedMove] = useState<{
     task: ProjectTaskCard;
     nextStatus: TaskStatus;
     column?: ProjectColumn | undefined;
     placement?: TaskPlacement | undefined;
+    groupPatch?: TaskGroupSeedPatch | undefined;
   } | null>(null);
 
   const customColumns = customColumnsProp ?? [];
-  const activeCustomFields = customFields.filter((f) => f.archivedAt === null);
+  const activeCustomFields = customFields.filter((cf) => cf.archivedAt === null);
   const hasCustomColumns = customColumns.length > 0;
-  const boardVisibleTasks = displayPrefs.showSubIssues ? tasks : tasks.filter((item) => !item.parentTaskId);
-  const allBuckets = groupBoardTasksByColumn(boardVisibleTasks, customColumns, includeCancelled);
+  const boardVisibleTasks = filterVisibleProjectTasks(tasks, {
+    showCompleted: displayPrefs.showCompleted,
+    includeCancelled,
+    showSubIssues: displayPrefs.showSubIssues,
+  });
+  const effectiveBoardGroupBy = displayPrefs.groupBy === 'none' ? 'status' : displayPrefs.groupBy;
+  const swimlaneBy =
+    displayPrefs.swimlaneBy !== 'none' && displayPrefs.swimlaneBy === effectiveBoardGroupBy
+      ? 'none'
+      : displayPrefs.swimlaneBy;
+
+  const groupingContext: TaskGroupingContext = {
+    seats,
+    milestones,
+    includeCancelled,
+    showEmptyCols: displayPrefs.showEmptyCols,
+    showCompleted: displayPrefs.showCompleted,
+    labels: {
+      status: {
+        todo: tt('status.todo'),
+        in_progress: tt('status.in_progress'),
+        waiting: tt('status.waiting'),
+        in_review: tt('status.in_review'),
+        done: tt('status.done'),
+        cancelled: tt('status.cancelled'),
+      },
+      priority: {
+        none: t('softwareMeta.priorities.none'),
+        low: t('softwareMeta.priorities.low'),
+        medium: t('softwareMeta.priorities.medium'),
+        high: t('softwareMeta.priorities.high'),
+        urgent: t('softwareMeta.priorities.urgent'),
+      },
+      issueType: {
+        task: t('softwareMeta.issueTypes.task'),
+        bug: t('softwareMeta.issueTypes.bug'),
+        feature: t('softwareMeta.issueTypes.feature'),
+        improvement: t('softwareMeta.issueTypes.improvement'),
+      },
+      unassigned: rootAssignee,
+      noMilestone: t('softwareMeta.milestoneOptionNone'),
+      allTasks: t('display.groupByOptions.none'),
+    },
+  };
+
+  const rawStatusBuckets = groupBoardTasksByColumn(boardVisibleTasks, customColumns, includeCancelled);
+  const allBuckets = displayPrefs.showCompleted
+    ? rawStatusBuckets
+    : rawStatusBuckets.filter((bucket) =>
+        bucket.kind === 'canonical' ? bucket.status !== 'done' : bucket.column.taskStatus !== 'done',
+      );
   const buckets = displayPrefs.showEmptyCols ? allBuckets : allBuckets.filter((bucket) => bucket.tasks.length > 0);
-  const hasCollapsedColumns = buckets.some((bucket) => collapsedColKeys.includes(bucket.key));
-  const listTasks = includeCancelled ? tasks : tasks.filter((item) => item.status !== 'cancelled');
+  const dynamicBoardBuckets: TaskGroupBucket[] =
+    effectiveBoardGroupBy === 'status'
+      ? []
+      : groupTasksByField(boardVisibleTasks, effectiveBoardGroupBy, groupingContext);
+  const boardSwimlanes = buildBoardSwimlanes(boardVisibleTasks, swimlaneBy, groupingContext);
+  const knownSeatIds = new Set(seats.map((s) => s.id));
+  const hasCollapsedColumns =
+    effectiveBoardGroupBy === 'status'
+      ? buckets.some((bucket) => collapsedColKeys.includes(bucket.key))
+      : dynamicBoardBuckets.some((bucket) => collapsedColKeys.includes(bucket.key));
+  const listTasks = filterVisibleProjectTasks(tasks, {
+    showCompleted: displayPrefs.showCompleted,
+    includeCancelled,
+  });
   const taskTitleById = new Map(tasks.map((item) => [item.id, taskTitleText(item)]));
   const hasAnyHierarchy = tasks.some((item) => Boolean(item.parentTaskId) || (item.subIssueCount ?? 0) > 0);
   const effectiveSubIssueListMode: SubIssueListMode = displayPrefs.showSubIssues ? subIssueListMode : 'hide';
   const displayListRows = arrangeListTasksByHierarchy(listTasks, effectiveSubIssueListMode);
   const listReorderPeers = computeListReorderPeers(displayListRows, effectiveSubIssueListMode);
+  const listTasksForGrouping =
+    effectiveSubIssueListMode === 'hide' ? listTasks.filter((item) => !item.parentTaskId) : listTasks;
+  const listGroups: TaskGroupBucket[] =
+    displayPrefs.groupBy === 'none'
+      ? []
+      : groupTasksByField(listTasksForGrouping, displayPrefs.groupBy, groupingContext);
   const selectedSet = new Set(selectedTaskIds);
-  const orderedBoardIds = buckets.flatMap((bucket) => bucket.tasks.map((item) => item.id));
-  const orderedListIds = displayListRows.map(({ task }) => task.id);
+  const orderedBoardIds: string[] =
+    swimlaneBy !== 'none'
+      ? boardSwimlanes.flatMap((lane) => {
+          if (collapsedSwimlaneKeys.includes(lane.key)) return [];
+          if (effectiveBoardGroupBy === 'status') {
+            const laneRaw = groupBoardTasksByColumn(lane.tasks, customColumns, includeCancelled);
+            const laneFiltered = displayPrefs.showCompleted
+              ? laneRaw
+              : laneRaw.filter((b) => (b.kind === 'canonical' ? b.status !== 'done' : b.column.taskStatus !== 'done'));
+            const laneVisible = displayPrefs.showEmptyCols
+              ? laneFiltered
+              : laneFiltered.filter((b) => b.tasks.length > 0);
+            return laneVisible.flatMap((b) => b.tasks.map((item) => item.id));
+          }
+          return groupTasksByField(lane.tasks, effectiveBoardGroupBy, groupingContext).flatMap((b) =>
+            b.tasks.map((item) => item.id),
+          );
+        })
+      : effectiveBoardGroupBy === 'status'
+        ? buckets.flatMap((bucket) =>
+            collapsedColKeys.includes(bucket.key) ? [] : bucket.tasks.map((item) => item.id),
+          )
+        : dynamicBoardBuckets.flatMap((bucket) =>
+            collapsedColKeys.includes(bucket.key) ? [] : bucket.tasks.map((item) => item.id),
+          );
+  const orderedListIds: string[] =
+    displayPrefs.groupBy === 'none'
+      ? displayListRows.map(({ task }) => task.id)
+      : listGroups.flatMap((group) =>
+          collapsedListGroupKeys.includes(group.key)
+            ? []
+            : arrangeListTasksByHierarchy(group.tasks, effectiveSubIssueListMode).map(({ task }) => task.id),
+        );
   const showReorder = canEdit && onReorderTask !== undefined;
+  const lastHandledMoveSeqRef = useRef<number>(0);
 
-  const requestMoveStatus = (taskId: string, nextStatus: TaskStatus, placement?: TaskPlacement) => {
+  useEffect(() => {
+    if (visibleTaskIdsRef) {
+      visibleTaskIdsRef.current = view === 'board' ? orderedBoardIds : orderedListIds;
+    }
+  }, [visibleTaskIdsRef, view, orderedBoardIds, orderedListIds]);
+
+  useEffect(() => {
+    if (!activeTaskId || typeof document === 'undefined') return;
+    const activeEl = document.querySelector<HTMLElement>(
+      `[data-task-id="${activeTaskId}"][data-kbd-active="true"]`,
+    );
+    if (!activeEl) return;
+    if (typeof activeEl.scrollIntoView === 'function') {
+      activeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+    }
+    if (typeof activeEl.focus === 'function') {
+      activeEl.focus({ preventScroll: true });
+    }
+  }, [activeTaskId, view]);
+
+  const requestMoveStatus = (
+    taskId: string,
+    nextStatus: TaskStatus,
+    placement?: TaskPlacement,
+    groupPatch?: TaskGroupSeedPatch,
+  ) => {
     const targetTask = tasks.find((item) => item.id === taskId);
     if (targetTask && shouldConfirmBlockedStatusMove(targetTask.status, nextStatus, targetTask.openBlockerCount ?? 0)) {
-      setPendingBlockedMove({ task: targetTask, nextStatus, placement });
+      setPendingBlockedMove({ task: targetTask, nextStatus, placement, groupPatch });
       return;
     }
     onMoveStatus(taskId, nextStatus, placement);
+    if (groupPatch && onUpdateTaskGroupFields) {
+      onUpdateTaskGroupFields(taskId, groupPatch);
+    }
   };
 
-  const requestMoveColumn = (taskId: string, column: ProjectColumn, placement?: TaskPlacement) => {
+  const requestMoveColumn = (
+    taskId: string,
+    column: ProjectColumn,
+    placement?: TaskPlacement,
+    groupPatch?: TaskGroupSeedPatch,
+  ) => {
     if (!onMoveColumn) {
-      requestMoveStatus(taskId, column.taskStatus, placement);
+      requestMoveStatus(taskId, column.taskStatus, placement, groupPatch);
       return;
     }
     const targetTask = tasks.find((item) => item.id === taskId);
     if (targetTask && shouldConfirmBlockedStatusMove(targetTask.status, column.taskStatus, targetTask.openBlockerCount ?? 0)) {
-      setPendingBlockedMove({ task: targetTask, nextStatus: column.taskStatus, column, placement });
+      setPendingBlockedMove({ task: targetTask, nextStatus: column.taskStatus, column, placement, groupPatch });
       return;
     }
     onMoveColumn(taskId, column, placement);
+    if (groupPatch && onUpdateTaskGroupFields) {
+      onUpdateTaskGroupFields(taskId, groupPatch);
+    }
   };
 
   const clearDrag = () => {
@@ -1534,14 +1743,56 @@ export function ProjectBoardView({
     setDropTarget(null);
   };
 
-  const moveAcrossBuckets = (taskId: string, bucket: BoardBucket, placement?: TaskPlacement) => {
+  const moveAcrossBuckets = (
+    taskId: string,
+    bucket: BoardBucket,
+    placement?: TaskPlacement,
+    groupPatch?: TaskGroupSeedPatch,
+  ) => {
     if (bucket.kind === 'custom' && onMoveColumn) {
-      requestMoveColumn(taskId, bucket.column, placement);
+      requestMoveColumn(taskId, bucket.column, placement, groupPatch);
       return;
     }
     const nextStatus = bucket.kind === 'canonical' ? bucket.status : bucket.column.taskStatus;
-    requestMoveStatus(taskId, nextStatus, placement);
+    requestMoveStatus(taskId, nextStatus, placement, groupPatch);
   };
+
+  useEffect(() => {
+    if (!columnMoveRequest || columnMoveRequest.seq === lastHandledMoveSeqRef.current) return;
+    if (!canEdit) {
+      lastHandledMoveSeqRef.current = columnMoveRequest.seq;
+      onColumnMoveHandled?.();
+      return;
+    }
+    const task = tasks.find((item) => item.id === columnMoveRequest.taskId);
+    if (!task) return;
+    if (task.checkedOut) {
+      lastHandledMoveSeqRef.current = columnMoveRequest.seq;
+      onColumnMoveHandled?.();
+      return;
+    }
+    if (view === 'board' && effectiveBoardGroupBy !== 'status') {
+      const currentKey = taskGroupKeyForField(task, effectiveBoardGroupBy, knownSeatIds);
+      const currentIdx = dynamicBoardBuckets.findIndex((b) => b.key === currentKey);
+      if (currentIdx === -1) return;
+      lastHandledMoveSeqRef.current = columnMoveRequest.seq;
+      onColumnMoveHandled?.();
+      if (!onUpdateTaskGroupFields) return;
+      const targetDynamic = dynamicBoardBuckets[currentIdx + columnMoveRequest.delta];
+      if (!targetDynamic || targetDynamic.readOnly) return;
+      onUpdateTaskGroupFields(task.id, targetDynamic.seedPatch);
+      return;
+    }
+    const currentKey = bucketKeyOfTask(task, customColumns);
+    const currentIdx = allBuckets.findIndex((b) => b.key === currentKey);
+    if (currentIdx === -1) return;
+    lastHandledMoveSeqRef.current = columnMoveRequest.seq;
+    onColumnMoveHandled?.();
+    const targetBucket = allBuckets[currentIdx + columnMoveRequest.delta];
+    if (!targetBucket) return;
+    moveAcrossBuckets(task.id, targetBucket);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [columnMoveRequest, canEdit, tasks]);
 
   const handleDropOnBucket = (e: DragEvent<HTMLElement>, bucket: BoardBucket) => {
     e.preventDefault();
@@ -1606,14 +1857,85 @@ export function ProjectBoardView({
     moveAcrossBuckets(droppedId, targetBucket, !customSortActive && onReorderTask ? { place, anchorId: targetTask.id } : undefined);
   };
 
+  const handleDropOnDynamicBucket = (
+    e: DragEvent<HTMLElement>,
+    bucket: TaskGroupBucket,
+    lane?: { key: string; patch: TaskGroupSeedPatch; readOnly?: boolean | undefined } | undefined,
+  ) => {
+    e.preventDefault();
+    const droppedId = e.dataTransfer.getData('text/plain') || draggingId;
+    clearDrag();
+    if (!canEdit || !droppedId || !onUpdateTaskGroupFields) return;
+    const task = tasks.find((item) => item.id === droppedId);
+    if (!task || task.checkedOut) return;
+    const colKeyChanged =
+      effectiveBoardGroupBy !== 'status' &&
+      taskGroupKeyForField(task, effectiveBoardGroupBy, knownSeatIds) !== bucket.key;
+    const laneKeyChanged =
+      swimlaneBy !== 'none' &&
+      lane !== undefined &&
+      taskGroupKeyForField(task, swimlaneBy, knownSeatIds) !== lane.key;
+    if ((colKeyChanged && bucket.readOnly) || (laneKeyChanged && lane?.readOnly)) return;
+    const patch: TaskGroupSeedPatch = {
+      ...(laneKeyChanged && lane ? lane.patch : {}),
+      ...(colKeyChanged ? bucket.seedPatch : {}),
+    };
+    if (Object.keys(patch).length === 0) return;
+    onUpdateTaskGroupFields(droppedId, patch);
+  };
+
+  const handleDropOnSwimlaneStatusBucket = (
+    e: DragEvent<HTMLElement>,
+    bucket: BoardBucket,
+    laneKey: string,
+    lanePatch: TaskGroupSeedPatch,
+    laneReadOnly?: boolean | undefined,
+  ) => {
+    e.preventDefault();
+    const droppedId = e.dataTransfer.getData('text/plain') || draggingId;
+    clearDrag();
+    if (!canEdit || !droppedId) return;
+    const task = tasks.find((item) => item.id === droppedId);
+    if (!task || task.checkedOut) return;
+    const currentStatusKey = bucketKeyOfTask(task, customColumns);
+    const statusChanged = currentStatusKey !== bucket.key;
+    const laneChanged =
+      swimlaneBy !== 'none' &&
+      taskGroupKeyForField(task, swimlaneBy, knownSeatIds) !== laneKey;
+    if (laneChanged && laneReadOnly) return;
+    const groupPatch = laneChanged && onUpdateTaskGroupFields ? lanePatch : undefined;
+    if (statusChanged) {
+      moveAcrossBuckets(droppedId, bucket, undefined, groupPatch);
+      return;
+    }
+    if (groupPatch && onUpdateTaskGroupFields) {
+      onUpdateTaskGroupFields(droppedId, groupPatch);
+    }
+  };
+
   const boardScrollRef = useRef<HTMLDivElement>(null);
   const columnRefs = useRef<Record<string, HTMLElement | null>>({});
   const [activeMobileColKey, setActiveMobileColKey] = useState<string | null>(null);
 
+  const mobileNavColumns =
+    effectiveBoardGroupBy === 'status'
+      ? buckets.map((bucket) => ({
+          key: bucket.key,
+          title: bucket.kind === 'custom' ? bucket.column.name : tt(`status.${bucket.status}`),
+          dotClass: bucket.kind === 'custom' ? COLUMN_COLOR_DOT_CLASS[bucket.column.color] : COLUMN_DOT_CLASS[bucket.status],
+          count: bucket.tasks.length,
+        }))
+      : dynamicBoardBuckets.map((bucket) => ({
+          key: bucket.key,
+          title: bucket.label,
+          dotClass: bucket.dotClass ?? 'bg-muted-foreground/50',
+          count: bucket.tasks.length,
+        }));
+
   const effectiveMobileColKey =
-    activeMobileColKey && buckets.some((b) => b.key === activeMobileColKey)
+    activeMobileColKey && mobileNavColumns.some((b) => b.key === activeMobileColKey)
       ? activeMobileColKey
-      : (buckets[0]?.key ?? null);
+      : (mobileNavColumns[0]?.key ?? null);
 
   const scrollToMobileColumn = (bucketKey: string) => {
     setActiveMobileColKey(bucketKey);
@@ -1625,22 +1947,594 @@ export function ProjectBoardView({
 
   const handleBoardScroll = () => {
     const container = boardScrollRef.current;
-    if (!container || buckets.length === 0) return;
+    if (!container || mobileNavColumns.length === 0) return;
     const containerLeft = container.getBoundingClientRect().left;
     let closestKey: string | null = null;
     let closestDist = Number.POSITIVE_INFINITY;
-    for (const bucket of buckets) {
-      const el = columnRefs.current[bucket.key];
+    for (const col of mobileNavColumns) {
+      const el = columnRefs.current[col.key];
       if (!el) continue;
       const dist = Math.abs(el.getBoundingClientRect().left - containerLeft);
       if (dist < closestDist) {
         closestDist = dist;
-        closestKey = bucket.key;
+        closestKey = col.key;
       }
     }
     if (closestKey && closestKey !== activeMobileColKey) {
       setActiveMobileColKey(closestKey);
     }
+  };
+
+  const renderDynamicBoardColumn = (
+    bucket: TaskGroupBucket,
+    opts?: {
+      laneKey?: string | undefined;
+      lanePatch?: TaskGroupSeedPatch | undefined;
+      laneReadOnly?: boolean | undefined;
+      compactWidth?: boolean | undefined;
+    },
+  ) => {
+    const colDragKey = opts?.laneKey ? `${opts.laneKey}::${bucket.key}` : bucket.key;
+    const items = bucket.tasks;
+    const isOver = overBucketKey === colDragKey;
+    const isCollapsed = !opts?.laneKey && collapsedColKeys.includes(bucket.key);
+    const dotClass = bucket.dotClass ?? 'bg-muted-foreground/50';
+    const mergedSeed: TaskGroupSeedPatch = { ...opts?.lanePatch, ...bucket.seedPatch };
+    const quickAddKey = opts?.laneKey ? `quick-add-${opts.laneKey}-${bucket.key}` : `quick-add-${bucket.key}`;
+    const cellReadOnly = Boolean(bucket.readOnly || opts?.laneReadOnly);
+
+    return (
+      <section
+        key={colDragKey}
+        ref={
+          opts?.laneKey
+            ? undefined
+            : (el) => {
+                columnRefs.current[bucket.key] = el;
+              }
+        }
+        aria-label={t('board.columnLabel', { status: bucket.label })}
+        data-testid="project-column"
+        data-group-key={bucket.key}
+        data-collapsed={isCollapsed ? 'true' : 'false'}
+        onDragEnter={(e) => {
+          if (canEdit && !cellReadOnly) e.preventDefault();
+        }}
+        onDragOver={(e) => {
+          if (!canEdit || !onUpdateTaskGroupFields || cellReadOnly) return;
+          e.preventDefault();
+          setOverBucketKey((cur) => (cur === colDragKey ? cur : colDragKey));
+          setDropTarget((cur) => (cur ? null : cur));
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setOverBucketKey((cur) => (cur === colDragKey ? null : cur));
+          }
+        }}
+        onDrop={(e) =>
+          handleDropOnDynamicBucket(
+            e,
+            bucket,
+            opts?.laneKey && opts.lanePatch
+              ? { key: opts.laneKey, patch: opts.lanePatch, readOnly: opts.laneReadOnly }
+              : undefined,
+          )
+        }
+        className={`flex min-w-0 flex-col rounded-xl border bg-muted/35 transition-colors max-md:w-[85vw] max-md:max-w-[320px] max-md:shrink-0 max-md:snap-start ${
+          isCollapsed
+            ? 'p-1.5 md:w-12 md:shrink-0 md:items-center md:py-2.5'
+            : opts?.compactWidth
+              ? 'p-2.5 md:w-72 md:shrink-0'
+              : hasCollapsedColumns
+                ? 'p-2.5 md:min-w-64 md:flex-1'
+                : 'p-2.5 md:w-72 md:shrink-0'
+        } ${isOver ? 'border-primary/60 bg-primary/5 ring-2 ring-primary/30' : 'border-border'}`}
+      >
+        {isCollapsed ? (
+          <div className="flex items-center justify-between gap-2 md:flex-col md:justify-start md:gap-2.5">
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-expanded={false}
+                    aria-label={t('board.expandColumn', { status: bucket.label })}
+                    data-testid={`column-collapse-toggle-${bucket.key}`}
+                    onClick={() => toggleColumnCollapsed(bucket.key)}
+                    className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
+                  />
+                }
+              >
+                <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+                  <path d="M6 3.5L10.5 8L6 12.5" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </TooltipTrigger>
+              <TooltipContent>{t('board.expandColumn', { status: bucket.label })}</TooltipContent>
+            </Tooltip>
+            <div className="flex min-w-0 items-center gap-2 md:flex-col">
+              <span className={`size-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
+              <Badge variant="outline" className="h-5 shrink-0 px-1.5 text-xs tabular-nums">
+                {items.length}
+              </Badge>
+              <h2 className="truncate text-xs font-semibold text-foreground md:[writing-mode:vertical-rl] md:rotate-180 md:py-1">
+                {bucket.label}
+              </h2>
+            </div>
+          </div>
+        ) : (
+          <>
+            <header className="mb-2.5 flex items-center justify-between gap-1.5 px-1">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className={`size-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
+                <h2 className="truncate text-xs font-semibold text-foreground">{bucket.label}</h2>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <Badge variant="outline" className="h-5 shrink-0 px-1.5 text-xs tabular-nums">
+                  {items.length}
+                </Badge>
+                {!opts?.laneKey && (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <button
+                          type="button"
+                          aria-expanded={true}
+                          aria-label={t('board.collapseColumn', { status: bucket.label })}
+                          data-testid={`column-collapse-toggle-${bucket.key}`}
+                          onClick={() => toggleColumnCollapsed(bucket.key)}
+                          className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6 md:min-h-0 md:min-w-0"
+                        />
+                      }
+                    >
+                      <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+                        <path d="M10 3.5L5.5 8L10 12.5" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                    </TooltipTrigger>
+                    <TooltipContent>{t('board.collapseColumn', { status: bucket.label })}</TooltipContent>
+                  </Tooltip>
+                )}
+              </div>
+            </header>
+
+            <ul className="space-y-2" aria-label={bucket.label}>
+              {items.length === 0 ? (
+                <li className="rounded-lg border border-dashed border-border/70 px-3 py-5 text-center text-xs text-muted-foreground">
+                  {t('board.emptyColumn')}
+                </li>
+              ) : (
+                items.map((task) => (
+                  <TaskBoardCard
+                    key={task.id}
+                    slug={slug}
+                    projectId={projectId}
+                    task={task}
+                    seats={seats}
+                    milestones={milestones}
+                    customColumns={customColumns}
+                    customFields={activeCustomFields}
+                    displayPrefs={displayPrefs}
+                    canEdit={canEdit}
+                    pointsEnabled={pointsEnabled}
+                    cyclesEnabled={cyclesEnabled}
+                    githubEnabled={githubEnabled}
+                    cycleName={task.cycleId ? cycleNamesById?.get(task.cycleId) : undefined}
+                    parentTitle={task.parentTaskId ? taskTitleById.get(task.parentTaskId) : undefined}
+                    dragging={draggingId === task.id}
+                    dropEdge={null}
+                    selected={selectedSet.has(task.id)}
+                    kbdActive={activeTaskId === task.id}
+                    onToggleSelect={
+                      onToggleTaskSelect
+                        ? (shiftKey) =>
+                            onToggleTaskSelect(task.id, { shiftKey, orderedIds: orderedBoardIds })
+                        : undefined
+                    }
+                    canMoveUp={false}
+                    canMoveDown={false}
+                    isSecondInColumn={false}
+                    isSecondToLastInColumn={false}
+                    customSortActive={customSortActive}
+                    showReorder={false}
+                    onDragStart={() => setDraggingId(task.id)}
+                    onDragEnd={clearDrag}
+                    onDragOverCard={() => undefined}
+                    onDropOnCard={() => undefined}
+                    onMoveUp={() => undefined}
+                    onMoveDown={() => undefined}
+                    onMoveStatus={(taskId, nextStatus) => requestMoveStatus(taskId, nextStatus)}
+                    onMoveColumn={onMoveColumn ? (taskId, col) => requestMoveColumn(taskId, col) : undefined}
+                    onSetTaskPoints={onSetTaskPoints}
+                    onQuickVy={onQuickVyTask}
+                    onEdit={onEditTask}
+                    onRemove={setConfirmRemove}
+                  />
+                ))
+              )}
+            </ul>
+
+            {canEdit && !cellReadOnly && (
+              <div className="mt-2 pt-1">
+                <QuickAddTask
+                  slug={slug}
+                  projectId={projectId}
+                  status="todo"
+                  seedPatch={mergedSeed}
+                  quickAddTestId={quickAddKey}
+                  seats={seats}
+                  labels={labels}
+                  milestones={milestones}
+                  issueTemplates={issueTemplates}
+                  busy={creatingTask}
+                  onCreate={onCreateTask}
+                />
+              </div>
+            )}
+          </>
+        )}
+      </section>
+    );
+  };
+
+  const renderListRow = (
+    task: ProjectTaskCard,
+    isChildRow: boolean,
+    peer: ListRowReorderPeers | undefined,
+  ) => {
+    const prev = peer?.prev;
+    const next = peer?.next;
+    const isSecondInGroup = peer?.isSecondInGroup ?? false;
+    const isSecondToLastInGroup = peer?.isSecondToLastInGroup ?? false;
+    const parentTitle = task.parentTaskId ? taskTitleById.get(task.parentTaskId) : undefined;
+    const indentedChild = isChildRow && subIssueListMode === 'grouped';
+    const rowSelected = selectedSet.has(task.id);
+    const rowKbdActive = activeTaskId === task.id;
+    return (
+      <li
+        key={task.id}
+        data-testid={indentedChild ? 'list-sub-issue-row' : 'project-list-row'}
+        data-task-id={task.id}
+        data-kbd-active={rowKbdActive ? 'true' : undefined}
+        tabIndex={rowKbdActive ? 0 : -1}
+        className={`flex flex-col gap-2.5 p-3.5 transition-colors hover:bg-muted/30 sm:flex-row sm:items-center sm:justify-between sm:gap-4 ${
+          indentedChild ? 'border-l-2 border-l-primary/40 bg-muted/10 pl-8' : ''
+        } ${rowSelected ? 'bg-primary/5 ring-1 ring-inset ring-primary/50' : ''} ${
+          rowKbdActive ? 'ring-2 ring-inset ring-primary' : ''
+        }`}
+      >
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {canEdit && onToggleTaskSelect && (
+              <button
+                type="button"
+                role="checkbox"
+                aria-checked={rowSelected}
+                aria-label={t('softwareMeta.bulk.selectTaskAria', { title: taskTitleText(task) })}
+                data-testid="task-bulk-select"
+                data-task-id={task.id}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleTaskSelect(task.id, {
+                    shiftKey: e.shiftKey,
+                    orderedIds: orderedListIds,
+                  });
+                }}
+                className="grid size-11 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`grid size-4 place-items-center rounded-[4px] border transition-colors ${
+                    rowSelected
+                      ? 'border-primary bg-primary text-primary-foreground'
+                      : 'border-input bg-background'
+                  }`}
+                >
+                  {rowSelected && <span className="text-xs leading-none font-bold">✓</span>}
+                </span>
+              </button>
+            )}
+            {indentedChild && (
+              <ProjectIcon name="cornerDownRight" className="size-3.5 shrink-0 text-muted-foreground" />
+            )}
+            {(() => {
+              const listDotColId = hasCustomColumns ? resolveBoardColumnId(customColumns, task) : null;
+              const listDotCol = listDotColId ? customColumns.find((c) => c.id === listDotColId) : undefined;
+              const dot = listDotCol ? COLUMN_COLOR_DOT_CLASS[listDotCol.color] : COLUMN_DOT_CLASS[task.status];
+              return <span className={`size-2 shrink-0 rounded-full ${dot}`} aria-hidden="true" />;
+            })()}
+            <Link
+              to="/o/$slug/tasks/$id"
+              params={{ slug, id: task.id }}
+              className="min-w-0 break-words rounded text-sm font-medium text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              {taskTitleText(task)}
+            </Link>
+            {displayPrefs.properties.id && githubEnabled && task.taskKey && (
+              <Badge variant="outline" className="h-5 px-1.5 font-mono text-xs" data-testid="task-github-key">
+                {task.taskKey}
+              </Badge>
+            )}
+            {task.tainted && (
+              <Tooltip>
+                <TooltipTrigger render={<Badge variant="warning" className="h-5 px-1.5 text-xs" />}>
+                  {t('task.tainted')}
+                </TooltipTrigger>
+                <TooltipContent>{t('task.taintedHint')}</TooltipContent>
+              </Tooltip>
+            )}
+            {task.checkedOut && (
+              <Tooltip>
+                <TooltipTrigger render={<Badge variant="brand" className="h-5 gap-1 px-1.5 text-xs" />}>
+                  <ProjectIcon name="bot" className="size-3" />
+                  <span>{t('task.checkedOut')}</span>
+                </TooltipTrigger>
+                <TooltipContent>{t('task.checkedOutLocked')}</TooltipContent>
+              </Tooltip>
+            )}
+            {task.recurrence && (
+              <Badge variant="outline" className="h-5 gap-1 px-1.5 text-xs" data-testid="task-recurrence-badge">
+                <ProjectIcon name="repeat" className="size-3" />
+                <span>{formatRecurrenceBadgeLabel(task.recurrence, t)}</span>
+              </Badge>
+            )}
+            {displayPrefs.properties.dependencies && (task.openBlockerCount ?? 0) > 0 && (
+              <Badge variant="warning" className="h-5 gap-1 px-1.5 text-xs tabular-nums" data-testid="task-blocked-by-badge">
+                <ProjectIcon name="link" className="size-3" />
+                <span>{t('dependencies.cardBlockedByBadge', { count: task.openBlockerCount ?? 0 })}</span>
+              </Badge>
+            )}
+            {displayPrefs.properties.dependencies && (task.blockingCount ?? 0) > 0 && (
+              <Badge variant="outline" className="h-5 gap-1 px-1.5 text-xs tabular-nums" data-testid="task-blocking-badge">
+                <ProjectIcon name="arrowUp" className="size-3" />
+                <span>{t('dependencies.cardBlockingBadge', { count: task.blockingCount ?? 0 })}</span>
+              </Badge>
+            )}
+            {displayPrefs.properties.milestone && cyclesEnabled && task.cycleId && cycleNamesById?.get(task.cycleId) && (
+              <Badge variant="outline" className="h-5 px-1.5 text-xs" data-testid="task-cycle-badge">
+                {cycleNamesById.get(task.cycleId)}
+              </Badge>
+            )}
+            <TaskSoftwareMetaBadges
+              task={task}
+              projectId={projectId}
+              milestones={milestones}
+              canEdit={canEdit}
+              parentTitle={parentTitle}
+              displayPrefs={displayPrefs}
+            />
+            <StoryPointsChip
+              task={task}
+              pointsEnabled={pointsEnabled && displayPrefs.properties.estimates}
+              canEdit={canEdit}
+              onSetTaskPoints={onSetTaskPoints}
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            {displayPrefs.properties.assignee && (
+              <InlineAssigneeEditor task={task} seats={seats} canEdit={canEdit} variant="list" />
+            )}
+            {displayPrefs.properties.dueDate && (
+              <InlineDueDateEditor task={task} canEdit={canEdit} variant="list" />
+            )}
+            {displayPrefs.showSubIssues && displayPrefs.properties.subIssues && (
+              <TaskChecklistBadge steps={task.checklist ?? []} className="inline-flex items-center gap-1 tabular-nums" />
+            )}
+            {task.commentCount > 0 && (
+              <span className="inline-flex items-center gap-1 tabular-nums">
+                <NavIcon name="comments" className="size-3.5" />
+                <span>{t('task.commentsCount', { count: String(task.commentCount) })}</span>
+              </span>
+            )}
+            {githubEnabled && displayPrefs.properties.github && (task.githubLinkCount ?? 0) > 0 && (
+              <Badge
+                variant="outline"
+                className="h-5 gap-1 px-1.5 text-xs tabular-nums"
+                data-testid="task-github-link-count"
+              >
+                <ProjectIcon name="link" className="size-3" />
+                <span>
+                  {task.githubProvider
+                    ? t('github.cardLinksProviderBadge', {
+                        provider: gitProviderDisplayName(task.githubProvider),
+                        count: task.githubLinkCount ?? 0,
+                      })
+                    : t('github.cardLinksBadge', { count: task.githubLinkCount ?? 0 })}
+                </span>
+              </Badge>
+            )}
+            {githubEnabled && displayPrefs.properties.github && shortCommitSha(task.githubLatestCommitSha) && (
+              (() => {
+                const sha = shortCommitSha(task.githubLatestCommitSha) ?? '';
+                const commitLabel = task.githubLatestCommitMessage ? `${sha} ${task.githubLatestCommitMessage}` : sha;
+                return (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Badge
+                          variant="outline"
+                          className="h-5 px-1.5 font-mono text-xs"
+                          data-testid="task-git-commit-badge"
+                        />
+                      }
+                    >
+                      {sha}
+                    </TooltipTrigger>
+                    <TooltipContent>{commitLabel}</TooltipContent>
+                  </Tooltip>
+                );
+              })()
+            )}
+          </div>
+          {displayPrefs.properties.customFields && activeCustomFields.length > 0 && (
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5 text-xs">
+              {activeCustomFields.map((cf) => {
+                const val = (task.customFields ?? []).find((item) => item.fieldId === cf.id);
+                return (
+                  <ProjectListInlineCustomFieldCell
+                    key={cf.id}
+                    slug={slug}
+                    projectId={projectId}
+                    taskId={task.id}
+                    taskTitle={taskTitleText(task)}
+                    field={cf}
+                    value={val}
+                    canEdit={canEdit}
+                    checkedOut={task.checkedOut}
+                    formatDate={(iso) => f.date(iso)}
+                  />
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
+          {(() => {
+            const listColId = hasCustomColumns ? resolveBoardColumnId(customColumns, task) : null;
+            const listCol = listColId ? customColumns.find((c) => c.id === listColId) : undefined;
+            if (canEdit) {
+              if (hasCustomColumns && onMoveColumn) {
+                return (
+                  <NativeSelect
+                    aria-label={t('task.changeColumnOf', { title: taskTitleText(task) })}
+                    disabled={task.checkedOut}
+                    value={task.status === 'cancelled' ? '__cancelled__' : (listColId ?? `__unmapped__:${task.status}`)}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      if (nextVal === '__cancelled__') {
+                        requestMoveStatus(task.id, 'cancelled');
+                        return;
+                      }
+                      const target = customColumns.find((col) => col.id === nextVal);
+                      if (target) requestMoveColumn(task.id, target);
+                    }}
+                    className="min-w-36 [&_select]:min-h-11 [&_select]:text-xs"
+                  >
+                    {listColId === null && task.status !== 'cancelled' && (
+                      <NativeSelectOption value={`__unmapped__:${task.status}`} disabled>
+                        {tt(`status.${task.status}`)}
+                      </NativeSelectOption>
+                    )}
+                    {customColumns.map((col) => (
+                      <NativeSelectOption key={col.id} value={col.id}>
+                        {col.name}
+                      </NativeSelectOption>
+                    ))}
+                    <NativeSelectOption value="__cancelled__">{tt('status.cancelled')}</NativeSelectOption>
+                  </NativeSelect>
+                );
+              }
+              return (
+                <NativeSelect
+                  aria-label={t('task.changeStatusOf', { title: taskTitleText(task) })}
+                  disabled={task.checkedOut}
+                  value={task.status}
+                  onChange={(e) => requestMoveStatus(task.id, e.target.value as TaskStatus)}
+                  className="h-10 min-w-32 text-xs sm:h-8"
+                >
+                  {TASK_STATUSES.map((st) => (
+                    <NativeSelectOption key={st} value={st}>
+                      {tt(`status.${st}`)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              );
+            }
+            return <Badge variant={taskStatusVariant(task.status)}>{listCol ? listCol.name : tt(`status.${task.status}`)}</Badge>;
+          })()}
+          {canEdit && (
+            <div className="flex items-center gap-1">
+              {showReorder && (
+                <>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={customSortActive || prev === undefined}
+                          aria-label={t('task.moveUpOf', { title: taskTitleText(task) })}
+                          data-testid="move-task-up"
+                          onClick={(e) => {
+                            if (!customSortActive && onReorderTask && prev) {
+                              if (isSecondInGroup) focusSiblingAfterBoundaryMove(e.currentTarget, 'up');
+                              onReorderTask(task.id, { place: 'before', anchorId: prev.id });
+                            }
+                          }}
+                        />
+                      }
+                    >
+                      <ProjectIcon name="arrowUp" />
+                    </TooltipTrigger>
+                    <TooltipContent>{customSortActive ? t('task.reorderDisabledBySort') : t('task.moveUp')}</TooltipContent>
+                  </Tooltip>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={customSortActive || next === undefined}
+                          aria-label={t('task.moveDownOf', { title: taskTitleText(task) })}
+                          data-testid="move-task-down"
+                          onClick={(e) => {
+                            if (!customSortActive && onReorderTask && next) {
+                              if (isSecondToLastInGroup) focusSiblingAfterBoundaryMove(e.currentTarget, 'down');
+                              onReorderTask(task.id, { place: 'after', anchorId: next.id });
+                            }
+                          }}
+                        />
+                      }
+                    >
+                      <ProjectIcon name="arrowDown" />
+                    </TooltipTrigger>
+                    <TooltipContent>{customSortActive ? t('task.reorderDisabledBySort') : t('task.moveDown')}</TooltipContent>
+                  </Tooltip>
+                </>
+              )}
+              {onQuickVyTask && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  aria-label={t('workToolbar.quickVyTaskAria', { title: taskTitleText(task) })}
+                  data-testid="task-quick-vy-button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onQuickVyTask(task);
+                  }}
+                  className="max-sm:min-h-11 max-sm:min-w-11 text-primary hover:bg-primary/10 hover:text-primary"
+                >
+                  <ProjectIcon name="sparkles" />
+                  <span className="sr-only sm:not-sr-only">{t('workToolbar.vyLabel')}</span>
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label={t('task.editTaskOf', { title: taskTitleText(task) })}
+                onClick={() => onEditTask(task)}
+              >
+                <ProjectIcon name="edit" />
+                <span className="sr-only sm:not-sr-only">{t('task.editAction')}</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label={t('task.removeFromProjectOf', { title: taskTitleText(task) })}
+                onClick={() => setConfirmRemove(task)}
+              >
+                <ProjectIcon name="unlink" />
+                <span className="sr-only sm:not-sr-only">{t('task.removeAction')}</span>
+              </Button>
+            </div>
+          )}
+        </div>
+      </li>
+    );
   };
 
   return (
@@ -1683,6 +2577,9 @@ export function ProjectBoardView({
                 pendingBlockedMove.placement,
               );
             }
+            if (pendingBlockedMove.groupPatch && onUpdateTaskGroupFields) {
+              onUpdateTaskGroupFields(pendingBlockedMove.task.id, pendingBlockedMove.groupPatch);
+            }
             setPendingBlockedMove(null);
           }}
         />
@@ -1695,7 +2592,297 @@ export function ProjectBoardView({
       )}
 
       {view === 'board' ? (
-        buckets.length === 0 ? (
+        swimlaneBy !== 'none' ? (
+          boardSwimlanes.length === 0 ? (
+            <div
+              data-testid="project-board-all-columns-empty"
+              className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border bg-muted/20 px-4 py-10 text-center"
+            >
+              <div className="space-y-1">
+                <p className="text-sm font-medium text-foreground">{t('board.allColumnsEmptyTitle')}</p>
+                <p className="text-xs text-muted-foreground">{t('board.allColumnsEmptyHint')}</p>
+              </div>
+              {onShowEmptyCols && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={onShowEmptyCols}
+                  data-testid="board-show-empty-cols-btn"
+                  className="min-h-11 md:min-h-8"
+                >
+                  {t('board.showEmptyColsBtn')}
+                </Button>
+              )}
+            </div>
+          ) : (
+            <div data-testid="project-board" className="min-w-0 space-y-4">
+              {boardSwimlanes.map((lane) => {
+                const isLaneCollapsed = collapsedSwimlaneKeys.includes(lane.key);
+                const laneDotClass = lane.dotClass ?? 'bg-muted-foreground/50';
+                const laneRawStatusBuckets =
+                  effectiveBoardGroupBy === 'status'
+                    ? groupBoardTasksByColumn(lane.tasks, customColumns, includeCancelled)
+                    : [];
+                const laneStatusBuckets =
+                  effectiveBoardGroupBy === 'status'
+                    ? (displayPrefs.showCompleted
+                        ? laneRawStatusBuckets
+                        : laneRawStatusBuckets.filter((b) =>
+                            b.kind === 'canonical' ? b.status !== 'done' : b.column.taskStatus !== 'done',
+                          ))
+                    : [];
+                const laneVisibleStatusBuckets = displayPrefs.showEmptyCols
+                  ? laneStatusBuckets
+                  : laneStatusBuckets.filter((b) => b.tasks.length > 0);
+                const laneDynamicBuckets =
+                  effectiveBoardGroupBy === 'status'
+                    ? []
+                    : groupTasksByField(lane.tasks, effectiveBoardGroupBy, groupingContext);
+
+                return (
+                  <section
+                    key={lane.key}
+                    data-testid={`board-swimlane-${lane.key}`}
+                    data-collapsed={isLaneCollapsed ? 'true' : 'false'}
+                    aria-label={lane.label}
+                    className="overflow-hidden rounded-xl border border-border bg-muted/15"
+                  >
+                    <header className="flex items-center justify-between gap-2 border-b border-border/70 bg-muted/30 px-3 py-2">
+                      <button
+                        type="button"
+                        aria-expanded={!isLaneCollapsed}
+                        data-testid={`board-swimlane-toggle-${lane.key}`}
+                        onClick={() => toggleSwimlaneCollapsed(lane.key)}
+                        className="inline-flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md px-1 text-left text-xs font-semibold text-foreground transition-colors hover:bg-background/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7"
+                      >
+                        <svg
+                          viewBox="0 0 16 16"
+                          className={`size-3.5 shrink-0 text-muted-foreground transition-transform ${isLaneCollapsed ? '' : 'rotate-90'}`}
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.75"
+                          aria-hidden="true"
+                        >
+                          <path d="M6 3.5L10.5 8L6 12.5" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                        <span className={`size-2 shrink-0 rounded-full ${laneDotClass}`} aria-hidden="true" />
+                        <span className="truncate">{lane.label}</span>
+                        <Badge variant="outline" className="h-5 shrink-0 px-1.5 text-xs tabular-nums">
+                          {String(lane.tasks.length)}
+                        </Badge>
+                      </button>
+                    </header>
+
+                    {!isLaneCollapsed && (
+                      <div className="flex flex-nowrap gap-3 overflow-x-auto p-2.5 max-md:snap-x max-md:snap-mandatory">
+                        {effectiveBoardGroupBy === 'status'
+                          ? laneVisibleStatusBuckets.map((bucket) => {
+                              const items = bucket.tasks;
+                              const cellKey = `${lane.key}::${bucket.key}`;
+                              const isOver = overBucketKey === cellKey;
+                              const isCustom = bucket.kind === 'custom';
+                              const status = isCustom ? bucket.column.taskStatus : bucket.status;
+                              const title = isCustom ? bucket.column.name : tt(`status.${bucket.status}`);
+                              const dotClass = isCustom
+                                ? COLUMN_COLOR_DOT_CLASS[bucket.column.color]
+                                : COLUMN_DOT_CLASS[bucket.status];
+                              const quickAddStatus: BoardColumnStatus | null = status === 'cancelled' ? null : status;
+                              const quickAddColumnId = isCustom ? bucket.column.id : undefined;
+
+                              return (
+                                <section
+                                  key={cellKey}
+                                  aria-label={`${lane.label} - ${title}`}
+                                  data-testid="project-column"
+                                  data-column-id={isCustom ? bucket.column.id : undefined}
+                                  data-status={status}
+                                  onDragEnter={(e) => {
+                                    if (canEdit) e.preventDefault();
+                                  }}
+                                  onDragOver={(e) => {
+                                    if (!canEdit) return;
+                                    e.preventDefault();
+                                    setOverBucketKey((cur) => (cur === cellKey ? cur : cellKey));
+                                    setDropTarget((cur) => (cur ? null : cur));
+                                  }}
+                                  onDragLeave={(e) => {
+                                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                                      setOverBucketKey((cur) => (cur === cellKey ? null : cur));
+                                    }
+                                  }}
+                                  onDrop={(e) =>
+                                    handleDropOnSwimlaneStatusBucket(e, bucket, lane.key, lane.seedPatch, lane.readOnly)
+                                  }
+                                  className={`flex min-w-0 flex-col rounded-xl border bg-muted/35 p-2.5 transition-colors max-md:w-[82vw] max-md:max-w-[310px] max-md:shrink-0 max-md:snap-start md:w-72 md:shrink-0 ${
+                                    isOver ? 'border-primary/60 bg-primary/5 ring-2 ring-primary/30' : 'border-border'
+                                  }`}
+                                >
+                                  <header className="mb-2 flex items-center justify-between gap-1.5 px-1">
+                                    <div className="flex min-w-0 items-center gap-2">
+                                      <span className={`size-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
+                                      <h3 className="truncate text-xs font-semibold text-foreground">{title}</h3>
+                                    </div>
+                                    <Badge variant="outline" className="h-5 shrink-0 px-1.5 text-xs tabular-nums">
+                                      {items.length}
+                                    </Badge>
+                                  </header>
+                                  <ul className="space-y-2" aria-label={title}>
+                                    {items.length === 0 ? (
+                                      <li className="rounded-lg border border-dashed border-border/70 px-3 py-4 text-center text-xs text-muted-foreground">
+                                        {t('board.emptyColumn')}
+                                      </li>
+                                    ) : (
+                                      items.map((task) => (
+                                        <TaskBoardCard
+                                          key={task.id}
+                                          slug={slug}
+                                          projectId={projectId}
+                                          task={task}
+                                          seats={seats}
+                                          milestones={milestones}
+                                          customColumns={customColumns}
+                                          customFields={activeCustomFields}
+                                          displayPrefs={displayPrefs}
+                                          canEdit={canEdit}
+                                          pointsEnabled={pointsEnabled}
+                                          cyclesEnabled={cyclesEnabled}
+                                          githubEnabled={githubEnabled}
+                                          cycleName={task.cycleId ? cycleNamesById?.get(task.cycleId) : undefined}
+                                          parentTitle={task.parentTaskId ? taskTitleById.get(task.parentTaskId) : undefined}
+                                          dragging={draggingId === task.id}
+                                          dropEdge={null}
+                                          selected={selectedSet.has(task.id)}
+                                          kbdActive={activeTaskId === task.id}
+                                          onToggleSelect={
+                                            onToggleTaskSelect
+                                              ? (shiftKey) =>
+                                                  onToggleTaskSelect(task.id, { shiftKey, orderedIds: orderedBoardIds })
+                                              : undefined
+                                          }
+                                          canMoveUp={false}
+                                          canMoveDown={false}
+                                          isSecondInColumn={false}
+                                          isSecondToLastInColumn={false}
+                                          customSortActive={customSortActive}
+                                          showReorder={false}
+                                          onDragStart={() => setDraggingId(task.id)}
+                                          onDragEnd={clearDrag}
+                                          onDragOverCard={() => undefined}
+                                          onDropOnCard={() => undefined}
+                                          onMoveUp={() => undefined}
+                                          onMoveDown={() => undefined}
+                                          onMoveStatus={(taskId, nextStatus) => requestMoveStatus(taskId, nextStatus)}
+                                          onMoveColumn={onMoveColumn ? (taskId, col) => requestMoveColumn(taskId, col) : undefined}
+                                          onSetTaskPoints={onSetTaskPoints}
+                                          onQuickVy={onQuickVyTask}
+                                          onEdit={onEditTask}
+                                          onRemove={setConfirmRemove}
+                                        />
+                                      ))
+                                    )}
+                                  </ul>
+                                  {canEdit && quickAddStatus && !lane.readOnly && (
+                                    <div className="mt-2 pt-1">
+                                      <QuickAddTask
+                                        slug={slug}
+                                        projectId={projectId}
+                                        status={quickAddStatus}
+                                        columnId={quickAddColumnId}
+                                        seedPatch={{ ...lane.seedPatch, status: quickAddStatus }}
+                                        quickAddTestId={`quick-add-${lane.key}-${bucket.key}`}
+                                        seats={seats}
+                                        labels={labels}
+                                        milestones={milestones}
+                                        issueTemplates={issueTemplates}
+                                        busy={creatingTask}
+                                        onCreate={onCreateTask}
+                                      />
+                                    </div>
+                                  )}
+                                </section>
+                              );
+                            })
+                          : laneDynamicBuckets.map((colBucket) =>
+                              renderDynamicBoardColumn(colBucket, {
+                                laneKey: lane.key,
+                                lanePatch: lane.seedPatch,
+                                laneReadOnly: lane.readOnly,
+                                compactWidth: true,
+                              }),
+                            )}
+                      </div>
+                    )}
+                  </section>
+                );
+              })}
+            </div>
+          )
+        ) : effectiveBoardGroupBy !== 'status' ? (
+          dynamicBoardBuckets.length === 0 ? (
+            <div
+              data-testid="project-board-all-columns-empty"
+              className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border bg-muted/20 px-4 py-10 text-center"
+            >
+              <div className="space-y-1">
+                <p className="text-sm font-medium text-foreground">{t('board.allColumnsEmptyTitle')}</p>
+                <p className="text-xs text-muted-foreground">{t('board.allColumnsEmptyHint')}</p>
+              </div>
+              {onShowEmptyCols && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={onShowEmptyCols}
+                  data-testid="board-show-empty-cols-btn"
+                  className="min-h-11 md:min-h-8"
+                >
+                  {t('board.showEmptyColsBtn')}
+                </Button>
+              )}
+            </div>
+          ) : (
+            <div className="min-w-0 space-y-2">
+              <nav
+                data-testid="board-mobile-column-pills"
+                aria-label={t('board.mobileColumnJumpLabel')}
+                className="flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-1 md:hidden"
+              >
+                {mobileNavColumns.map((col) => {
+                  const isActive = effectiveMobileColKey === col.key;
+                  return (
+                    <button
+                      key={col.key}
+                      type="button"
+                      data-testid={`board-mobile-column-pill-${col.key}`}
+                      aria-pressed={isActive}
+                      onClick={() => scrollToMobileColumn(col.key)}
+                      className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
+                        isActive
+                          ? 'border-primary/40 bg-primary/10 text-primary'
+                          : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground'
+                      }`}
+                    >
+                      <span className={`size-2 shrink-0 rounded-full ${col.dotClass}`} aria-hidden="true" />
+                      <span>{col.title}</span>
+                      <Badge variant="secondary" className="h-5 px-1.5 text-xs tabular-nums">
+                        {String(col.count)}
+                      </Badge>
+                    </button>
+                  );
+                })}
+              </nav>
+              <div
+                ref={boardScrollRef}
+                onScroll={handleBoardScroll}
+                data-testid="project-board"
+                className="max-md:flex max-md:flex-nowrap max-md:snap-x max-md:snap-mandatory max-md:overflow-x-auto max-md:gap-3 max-md:pb-2 md:flex md:flex-row md:gap-3 md:overflow-x-auto md:pb-2"
+              >
+                {dynamicBoardBuckets.map((colBucket) => renderDynamicBoardColumn(colBucket))}
+              </div>
+            </div>
+          )
+        ) : buckets.length === 0 ? (
           <div
             data-testid="project-board-all-columns-empty"
             className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border bg-muted/20 px-4 py-10 text-center"
@@ -1933,8 +3120,10 @@ export function ProjectBoardView({
                         <TaskBoardCard
                           key={task.id}
                           slug={slug}
+                          projectId={projectId}
                           task={task}
                           seats={seats}
+                          milestones={milestones}
                           customColumns={customColumns}
                           customFields={activeCustomFields}
                           displayPrefs={displayPrefs}
@@ -1947,6 +3136,7 @@ export function ProjectBoardView({
                           dragging={draggingId === task.id}
                           dropEdge={dropTarget?.anchorId === task.id ? dropTarget.place : null}
                           selected={selectedSet.has(task.id)}
+                          kbdActive={activeTaskId === task.id}
                           onToggleSelect={
                             onToggleTaskSelect
                               ? (shiftKey) =>
@@ -1976,6 +3166,7 @@ export function ProjectBoardView({
                           onMoveStatus={(taskId, nextStatus) => requestMoveStatus(taskId, nextStatus)}
                           onMoveColumn={onMoveColumn ? (taskId, col) => requestMoveColumn(taskId, col) : undefined}
                           onSetTaskPoints={onSetTaskPoints}
+                          onQuickVy={onQuickVyTask}
                           onEdit={onEditTask}
                           onRemove={setConfirmRemove}
                         />
@@ -2026,7 +3217,7 @@ export function ProjectBoardView({
             </div>
           )}
 
-          {canEdit && (
+          {canEdit && (displayPrefs.groupBy === 'none' || displayListRows.length === 0) && (
             <div className="rounded-xl border border-border bg-muted/35 p-2">
               <QuickAddTask
                 slug={slug}
@@ -2044,9 +3235,9 @@ export function ProjectBoardView({
 
           {displayListRows.length === 0 ? (
             <Empty title={t('detail.emptyBoard')} hint={t('detail.emptyBoardHint')} />
-          ) : (
+          ) : displayPrefs.groupBy === 'none' ? (
             <div className="overflow-hidden rounded-xl border border-border bg-card">
-              {activeCustomFields.length > 0 && (
+              {displayPrefs.properties.customFields && activeCustomFields.length > 0 && (
                 <div
                   className="hidden flex-wrap items-center gap-3 border-b border-border bg-muted/30 px-3.5 py-2 text-xs font-medium text-muted-foreground sm:flex"
                   data-testid="list-custom-fields-header"
@@ -2059,347 +3250,99 @@ export function ProjectBoardView({
                 </div>
               )}
               <ul className="divide-y divide-border">
-              {displayListRows.map(({ task, isChildRow }, idx) => {
-                const seat = seatDisplay(task.assigneePositionId, seats, rootAssignee, tt('unknownPosition'));
-                const overdue = isTaskOverdue(task);
-                const peer = listReorderPeers[idx];
-                const prev = peer?.prev;
-                const next = peer?.next;
-                const isSecondInGroup = peer?.isSecondInGroup ?? false;
-                const isSecondToLastInGroup = peer?.isSecondToLastInGroup ?? false;
-                const parentTitle = task.parentTaskId ? taskTitleById.get(task.parentTaskId) : undefined;
-                const indentedChild = isChildRow && subIssueListMode === 'grouped';
-                const rowSelected = selectedSet.has(task.id);
-                return (
-                  <li
-                    key={task.id}
-                    data-testid={indentedChild ? 'list-sub-issue-row' : 'project-list-row'}
-                    data-task-id={task.id}
-                    className={`flex flex-col gap-2.5 p-3.5 transition-colors hover:bg-muted/30 sm:flex-row sm:items-center sm:justify-between sm:gap-4 ${
-                      indentedChild ? 'border-l-2 border-l-primary/40 bg-muted/10 pl-8' : ''
-                    } ${rowSelected ? 'bg-primary/5 ring-1 ring-inset ring-primary/50' : ''}`}
-                  >
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        {canEdit && onToggleTaskSelect && (
-                          <button
-                            type="button"
-                            role="checkbox"
-                            aria-checked={rowSelected}
-                            aria-label={t('softwareMeta.bulk.selectTaskAria', { title: taskTitleText(task) })}
-                            data-testid="task-bulk-select"
-                            data-task-id={task.id}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onToggleTaskSelect(task.id, {
-                                shiftKey: e.shiftKey,
-                                orderedIds: orderedListIds,
-                              });
-                            }}
-                            className="grid size-11 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6"
-                          >
-                            <span
-                              aria-hidden="true"
-                              className={`grid size-4 place-items-center rounded-[4px] border transition-colors ${
-                                rowSelected
-                                  ? 'border-primary bg-primary text-primary-foreground'
-                                  : 'border-input bg-background'
-                              }`}
-                            >
-                              {rowSelected && <span className="text-xs leading-none font-bold">✓</span>}
-                            </span>
-                          </button>
-                        )}
-                        {indentedChild && (
-                          <ProjectIcon name="cornerDownRight" className="size-3.5 shrink-0 text-muted-foreground" />
-                        )}
-                        {(() => {
-                          const listDotColId = hasCustomColumns ? resolveBoardColumnId(customColumns, task) : null;
-                          const listDotCol = listDotColId ? customColumns.find((c) => c.id === listDotColId) : undefined;
-                          const dot = listDotCol ? COLUMN_COLOR_DOT_CLASS[listDotCol.color] : COLUMN_DOT_CLASS[task.status];
-                          return <span className={`size-2 shrink-0 rounded-full ${dot}`} aria-hidden="true" />;
-                        })()}
-                        <Link
-                          to="/o/$slug/tasks/$id"
-                          params={{ slug, id: task.id }}
-                          className="min-w-0 break-words rounded text-sm font-medium text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                        >
-                          {taskTitleText(task)}
-                        </Link>
-                        {displayPrefs.properties.id && githubEnabled && task.taskKey && (
-                          <Badge variant="outline" className="h-5 px-1.5 font-mono text-xs" data-testid="task-github-key">
-                            {task.taskKey}
-                          </Badge>
-                        )}
-                        {task.tainted && (
-                          <Tooltip>
-                            <TooltipTrigger render={<Badge variant="warning" className="h-5 px-1.5 text-xs" />}>
-                              {t('task.tainted')}
-                            </TooltipTrigger>
-                            <TooltipContent>{t('task.taintedHint')}</TooltipContent>
-                          </Tooltip>
-                        )}
-                        {task.checkedOut && (
-                          <Tooltip>
-                            <TooltipTrigger render={<Badge variant="brand" className="h-5 gap-1 px-1.5 text-xs" />}>
-                              <ProjectIcon name="bot" className="size-3" />
-                              <span>{t('task.checkedOut')}</span>
-                            </TooltipTrigger>
-                            <TooltipContent>{t('task.checkedOutLocked')}</TooltipContent>
-                          </Tooltip>
-                        )}
-                        {task.recurrence && (
-                          <Badge variant="outline" className="h-5 gap-1 px-1.5 text-xs" data-testid="task-recurrence-badge">
-                            <ProjectIcon name="repeat" className="size-3" />
-                            <span>{formatRecurrenceBadgeLabel(task.recurrence, t)}</span>
-                          </Badge>
-                        )}
-                        {(task.openBlockerCount ?? 0) > 0 && (
-                          <Badge variant="warning" className="h-5 gap-1 px-1.5 text-xs tabular-nums" data-testid="task-blocked-by-badge">
-                            <ProjectIcon name="link" className="size-3" />
-                            <span>{t('dependencies.cardBlockedByBadge', { count: task.openBlockerCount ?? 0 })}</span>
-                          </Badge>
-                        )}
-                        {(task.blockingCount ?? 0) > 0 && (
-                          <Badge variant="outline" className="h-5 gap-1 px-1.5 text-xs tabular-nums" data-testid="task-blocking-badge">
-                            <ProjectIcon name="arrowUp" className="size-3" />
-                            <span>{t('dependencies.cardBlockingBadge', { count: task.blockingCount ?? 0 })}</span>
-                          </Badge>
-                        )}
-                        {displayPrefs.properties.milestone && cyclesEnabled && task.cycleId && cycleNamesById?.get(task.cycleId) && (
-                          <Badge variant="outline" className="h-5 px-1.5 text-xs" data-testid="task-cycle-badge">
-                            {cycleNamesById.get(task.cycleId)}
-                          </Badge>
-                        )}
-                        <TaskSoftwareMetaBadges task={task} parentTitle={parentTitle} displayPrefs={displayPrefs} />
-                        <StoryPointsChip
-                          task={task}
-                          pointsEnabled={pointsEnabled}
-                          canEdit={canEdit}
-                          onSetTaskPoints={onSetTaskPoints}
-                        />
-                      </div>
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                        {displayPrefs.properties.assignee && (
-                          <span className="inline-flex items-center gap-1" data-testid="task-assignee-chip">
-                            {seat.isAgent ? <ProjectIcon name="bot" className="size-3.5 text-primary" /> : <ProjectIcon name="user" className="size-3.5" />}
-                            <span>{seat.label}</span>
-                          </span>
-                        )}
-                        {displayPrefs.properties.dueDate && task.due && (
-                          <span
-                            data-testid="task-due-badge"
-                            className={`inline-flex items-center gap-1 tabular-nums ${overdue ? 'font-medium text-destructive' : ''}`}
-                          >
-                            <ProjectIcon name="calendar" className="size-3.5" />
-                            <span>{overdue ? `${t('task.overdue')} · ${f.date(task.due)}` : f.date(task.due)}</span>
-                          </span>
-                        )}
-                        {displayPrefs.showSubIssues && (
-                          <TaskChecklistBadge steps={task.checklist ?? []} className="inline-flex items-center gap-1 tabular-nums" />
-                        )}
-                        {task.commentCount > 0 && (
-                          <span className="inline-flex items-center gap-1 tabular-nums">
-                            <NavIcon name="comments" className="size-3.5" />
-                            <span>{t('task.commentsCount', { count: String(task.commentCount) })}</span>
-                          </span>
-                        )}
-                        {githubEnabled && (task.githubLinkCount ?? 0) > 0 && (
-                          <Badge
-                            variant="outline"
-                            className="h-5 gap-1 px-1.5 text-xs tabular-nums"
-                            data-testid="task-github-link-count"
-                          >
-                            <ProjectIcon name="link" className="size-3" />
-                            <span>
-                              {task.githubProvider
-                                ? t('github.cardLinksProviderBadge', {
-                                    provider: gitProviderDisplayName(task.githubProvider),
-                                    count: task.githubLinkCount ?? 0,
-                                  })
-                                : t('github.cardLinksBadge', { count: task.githubLinkCount ?? 0 })}
-                            </span>
-                          </Badge>
-                        )}
-                        {githubEnabled && shortCommitSha(task.githubLatestCommitSha) && (
-                          (() => {
-                            const sha = shortCommitSha(task.githubLatestCommitSha) ?? '';
-                            const commitLabel = task.githubLatestCommitMessage ? `${sha} ${task.githubLatestCommitMessage}` : sha;
-                            return (
-                              <Tooltip>
-                                <TooltipTrigger
-                                  render={
-                                    <Badge
-                                      variant="outline"
-                                      className="h-5 px-1.5 font-mono text-xs"
-                                      data-testid="task-git-commit-badge"
-                                    />
-                                  }
-                                >
-                                  {sha}
-                                </TooltipTrigger>
-                                <TooltipContent>{commitLabel}</TooltipContent>
-                              </Tooltip>
-                            );
-                          })()
-                        )}
-                      </div>
-                      {activeCustomFields.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5 text-xs">
-                          {activeCustomFields.map((cf) => {
-                            const val = (task.customFields ?? []).find((item) => item.fieldId === cf.id);
-                            return (
-                              <ProjectListInlineCustomFieldCell
-                                key={cf.id}
-                                slug={slug}
-                                projectId={projectId}
-                                taskId={task.id}
-                                taskTitle={taskTitleText(task)}
-                                field={cf}
-                                value={val}
-                                canEdit={canEdit}
-                                checkedOut={task.checkedOut}
-                                formatDate={(iso) => f.date(iso)}
-                              />
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
+                {displayListRows.map(({ task, isChildRow }, idx) =>
+                  renderListRow(task, isChildRow, listReorderPeers[idx]),
+                )}
+              </ul>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {displayPrefs.properties.customFields && activeCustomFields.length > 0 && (
+                <div
+                  className="hidden flex-wrap items-center gap-3 rounded-xl border border-border bg-muted/30 px-3.5 py-2 text-xs font-medium text-muted-foreground sm:flex"
+                  data-testid="list-custom-fields-header"
+                >
+                  {activeCustomFields.map((cf) => (
+                    <span key={cf.id} className="truncate" data-testid={`list-custom-field-col-${cf.id}`}>
+                      {cf.name}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {listGroups.map((group) => {
+                const isGroupCollapsed = collapsedListGroupKeys.includes(group.key);
+                const groupRows = arrangeListTasksByHierarchy(group.tasks, effectiveSubIssueListMode);
+                const groupPeers = computeListReorderPeers(groupRows, effectiveSubIssueListMode);
+                const canQuickAddGroup =
+                  canEdit && !group.readOnly && !(displayPrefs.groupBy === 'status' && group.key === 'cancelled');
 
-                    <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
-                      {(() => {
-                        const listColId = hasCustomColumns ? resolveBoardColumnId(customColumns, task) : null;
-                        const listCol = listColId ? customColumns.find((c) => c.id === listColId) : undefined;
-                        if (canEdit) {
-                          if (hasCustomColumns && onMoveColumn) {
-                            return (
-                              <NativeSelect
-                                aria-label={t('task.changeColumnOf', { title: taskTitleText(task) })}
-                                disabled={task.checkedOut}
-                                value={task.status === 'cancelled' ? '__cancelled__' : (listColId ?? `__unmapped__:${task.status}`)}
-                                onChange={(e) => {
-                                  const next = e.target.value;
-                                  if (next === '__cancelled__') {
-                                    requestMoveStatus(task.id, 'cancelled');
-                                    return;
-                                  }
-                                  const target = customColumns.find((col) => col.id === next);
-                                  if (target) requestMoveColumn(task.id, target);
-                                }}
-                                className="min-w-36 [&_select]:min-h-11 [&_select]:text-xs"
-                              >
-                                {listColId === null && task.status !== 'cancelled' && (
-                                  <NativeSelectOption value={`__unmapped__:${task.status}`} disabled>
-                                    {tt(`status.${task.status}`)}
-                                  </NativeSelectOption>
-                                )}
-                                {customColumns.map((col) => (
-                                  <NativeSelectOption key={col.id} value={col.id}>
-                                    {col.name}
-                                  </NativeSelectOption>
-                                ))}
-                                <NativeSelectOption value="__cancelled__">{tt('status.cancelled')}</NativeSelectOption>
-                              </NativeSelect>
-                            );
-                          }
-                          return (
-                            <NativeSelect
-                              aria-label={t('task.changeStatusOf', { title: taskTitleText(task) })}
-                              disabled={task.checkedOut}
-                              value={task.status}
-                              onChange={(e) => requestMoveStatus(task.id, e.target.value as TaskStatus)}
-                              className="h-10 min-w-32 text-xs sm:h-8"
-                            >
-                              {TASK_STATUSES.map((st) => (
-                                <NativeSelectOption key={st} value={st}>
-                                  {tt(`status.${st}`)}
-                                </NativeSelectOption>
-                              ))}
-                            </NativeSelect>
-                          );
-                        }
-                        return <Badge variant={taskStatusVariant(task.status)}>{listCol ? listCol.name : tt(`status.${task.status}`)}</Badge>;
-                      })()}
-                      {canEdit && (
-                        <div className="flex items-center gap-1">
-                          {showReorder && (
-                            <>
-                              <Tooltip>
-                                <TooltipTrigger
-                                  render={
-                                    <Button
-                                      type="button"
-                                      size="sm"
-                                      variant="ghost"
-                                      disabled={customSortActive || prev === undefined}
-                                      aria-label={t('task.moveUpOf', { title: taskTitleText(task) })}
-                                      data-testid="move-task-up"
-                                      onClick={(e) => {
-                                        if (!customSortActive && onReorderTask && prev) {
-                                          if (isSecondInGroup) focusSiblingAfterBoundaryMove(e.currentTarget, 'up');
-                                          onReorderTask(task.id, { place: 'before', anchorId: prev.id });
-                                        }
-                                      }}
-                                    />
-                                  }
-                                >
-                                  <ProjectIcon name="arrowUp" />
-                                </TooltipTrigger>
-                                <TooltipContent>{customSortActive ? t('task.reorderDisabledBySort') : t('task.moveUp')}</TooltipContent>
-                              </Tooltip>
-                              <Tooltip>
-                                <TooltipTrigger
-                                  render={
-                                    <Button
-                                      type="button"
-                                      size="sm"
-                                      variant="ghost"
-                                      disabled={customSortActive || next === undefined}
-                                      aria-label={t('task.moveDownOf', { title: taskTitleText(task) })}
-                                      data-testid="move-task-down"
-                                      onClick={(e) => {
-                                        if (!customSortActive && onReorderTask && next) {
-                                          if (isSecondToLastInGroup) focusSiblingAfterBoundaryMove(e.currentTarget, 'down');
-                                          onReorderTask(task.id, { place: 'after', anchorId: next.id });
-                                        }
-                                      }}
-                                    />
-                                  }
-                                >
-                                  <ProjectIcon name="arrowDown" />
-                                </TooltipTrigger>
-                                <TooltipContent>{customSortActive ? t('task.reorderDisabledBySort') : t('task.moveDown')}</TooltipContent>
-                              </Tooltip>
-                            </>
-                          )}
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            aria-label={t('task.editTaskOf', { title: taskTitleText(task) })}
-                            onClick={() => onEditTask(task)}
-                          >
-                            <ProjectIcon name="edit" />
-                            <span className="sr-only sm:not-sr-only">{t('task.editAction')}</span>
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            aria-label={t('task.removeFromProjectOf', { title: taskTitleText(task) })}
-                            onClick={() => setConfirmRemove(task)}
-                          >
-                            <ProjectIcon name="unlink" />
-                            <span className="sr-only sm:not-sr-only">{t('task.removeAction')}</span>
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  </li>
+                return (
+                  <section
+                    key={group.key}
+                    data-testid={`list-group-${group.key}`}
+                    data-collapsed={isGroupCollapsed ? 'true' : 'false'}
+                    aria-label={group.label}
+                    className="overflow-hidden rounded-xl border border-border bg-card"
+                  >
+                    <header className="flex items-center justify-between gap-2 border-b border-border bg-muted/30 px-3 py-1.5">
+                      <button
+                        type="button"
+                        aria-expanded={!isGroupCollapsed}
+                        data-testid={`list-group-toggle-${group.key}`}
+                        onClick={() => toggleListGroupCollapsed(group.key)}
+                        className="inline-flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md px-1 text-left text-xs font-semibold text-foreground transition-colors hover:bg-background/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8"
+                      >
+                        <svg
+                          viewBox="0 0 16 16"
+                          className={`size-3.5 shrink-0 text-muted-foreground transition-transform ${isGroupCollapsed ? '' : 'rotate-90'}`}
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.75"
+                          aria-hidden="true"
+                        >
+                          <path d="M6 3.5L10.5 8L6 12.5" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                        {group.dotClass && (
+                          <span className={`size-2 shrink-0 rounded-full ${group.dotClass}`} aria-hidden="true" />
+                        )}
+                        <span className="truncate">{group.label}</span>
+                        <Badge variant="outline" className="h-5 shrink-0 px-1.5 text-xs tabular-nums">
+                          {String(group.tasks.length)}
+                        </Badge>
+                      </button>
+                    </header>
+
+                    {!isGroupCollapsed && (
+                      <>
+                        {groupRows.length > 0 && (
+                          <ul className="divide-y divide-border" aria-label={group.label}>
+                            {groupRows.map(({ task, isChildRow }, idx) =>
+                              renderListRow(task, isChildRow, groupPeers[idx]),
+                            )}
+                          </ul>
+                        )}
+                        {canQuickAddGroup && (
+                          <div className="border-t border-border/60 bg-muted/20 p-2">
+                            <QuickAddTask
+                              slug={slug}
+                              projectId={projectId}
+                              status={group.seedPatch.status ?? 'todo'}
+                              seedPatch={group.seedPatch}
+                              quickAddTestId={`list-group-quick-add-${group.key}`}
+                              seats={seats}
+                              labels={labels}
+                              milestones={milestones}
+                              issueTemplates={issueTemplates}
+                              busy={creatingTask}
+                              onCreate={onCreateTask}
+                            />
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </section>
                 );
               })}
-              </ul>
             </div>
           )}
         </div>

@@ -11,6 +11,7 @@ import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -436,7 +437,12 @@ export function StockCounts({
     <section className="mt-10" aria-label={t('title')} data-testid="stock-counts">
       <div className="mb-2 flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 className="text-base font-medium text-foreground">{t('title')}</h2>
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-base font-medium text-foreground">{t('title')}</h2>
+            <InfoPopover label={t('title')} side="bottom" align="start">
+              {t('hintInfo')}
+            </InfoPopover>
+          </div>
           <p className="max-w-3xl text-sm text-subtle-foreground">{t('hint')}</p>
         </div>
         {canWrite && !making && (

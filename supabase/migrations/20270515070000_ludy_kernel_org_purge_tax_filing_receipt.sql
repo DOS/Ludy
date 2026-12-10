@@ -1,10 +1,9 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Finance Wave 64b (#7930, shared-core; Refs #7891):
--- Restate ludy_kernel.org_purge verbatim from 20270514180000_ludy_hr_stage18_smart_shifts.sql,
+-- Restate ludy_kernel.org_purge verbatim from 20270515070000_ludy_kernel_org_purge_expense_budgets.sql,
 -- pinning ludy_finance.tax_filing_receipt.file_id in v_keep_file because archived tax filing receipts
 -- are append-only accounting evidence kept with the books (Law on Accounting 88/2015/QH13 Art. 41).
 SET LOCAL lock_timeout = '2s';
-
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -340,6 +339,16 @@ BEGIN
     SELECT r.file_id FROM ludy_finance.tax_filing_receipt r WHERE r.org_id = v_org AND r.file_id IS NOT NULL);
   v_keep_file := v_keep_file || v_keep_signed_file;
 
+  DELETE FROM ludy_finance.recurring_expense_generation WHERE org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.recurring_expense_generation', v_n);
+  DELETE FROM ludy_finance.recurring_expense_template WHERE org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.recurring_expense_template', v_n);
+  DELETE FROM ludy_finance.expense_budget WHERE org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.expense_budget', v_n);
+
   DELETE FROM ludy_kernel.proposal r WHERE r.org_id = v_org AND r.id <> ALL (v_keep_proposal);
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_kernel.proposal', v_n);
@@ -483,6 +492,7 @@ BEGIN
     SELECT rolname FROM pg_catalog.pg_roles
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
+    -- migration-lint: cross-module restated org_purge EXECUTE matrix: revoke from non-owner roles (#7864).
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM %I', v_role);
   END LOOP;
 END $$;

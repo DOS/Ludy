@@ -12,6 +12,7 @@ import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -137,7 +138,12 @@ export function CitProposeForm({ year, amount, pending, error, onSubmit }: { yea
         onSubmit();
       }}
     >
-      <h3 className="text-sm font-semibold">{t('title', { year })}</h3>
+      <div className="flex items-center gap-1.5">
+        <h3 className="text-sm font-semibold">{t('title', { year })}</h3>
+        <InfoPopover label={t('title', { year })} side="top" align="start">
+          {t('introInfo', { year, amount: f.money(amount) })}
+        </InfoPopover>
+      </div>
       <p className="text-xs text-subtle-foreground">{t('intro', { year, amount: f.money(amount) })}</p>
       {error !== null && <ErrorText>{error}</ErrorText>}
       <Button loading={pending} type="submit" disabled={pending}>
@@ -355,7 +361,12 @@ export function CitTrueUpForm({
         onSubmit();
       }}
     >
-      <h3 className="text-sm font-semibold">{t('title')}</h3>
+      <div className="flex items-center gap-1.5">
+        <h3 className="text-sm font-semibold">{t('title')}</h3>
+        <InfoPopover label={t('title')} side="top" align="start">
+          {t('introInfo')}
+        </InfoPopover>
+      </div>
       <p className="text-xs text-subtle-foreground">{t('intro')}</p>
       <div className="flex flex-wrap items-end gap-3">
         <div className="space-y-1">
@@ -483,9 +494,14 @@ export function CitEstimateCard({ slug, legalEntityId, ready }: { slug: string; 
     <section aria-labelledby="overview-cit" className="mt-8" data-testid="cit-estimate">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 id="overview-cit" className="text-sm font-semibold">
-            {t('title')}
-          </h2>
+          <div className="flex items-center gap-1.5">
+            <h2 id="overview-cit" className="text-sm font-semibold">
+              {t('title')}
+            </h2>
+            <InfoPopover label={t('title')} side="bottom" align="start">
+              {t('subtitleInfo')}
+            </InfoPopover>
+          </div>
           <p className="mt-1 text-xs text-subtle-foreground">{t('subtitle')}</p>
         </div>
         <label className="flex items-center gap-2 text-xs text-subtle-foreground">
@@ -510,7 +526,12 @@ export function CitEstimateCard({ slug, legalEntityId, ready }: { slug: string; 
           <>
             <CitEstimateTable data={data} note={note} />
             <DisclosureCard title={t('inputs.title')} className="mt-4" data-testid="cit-inputs">
-              <p className="text-xs text-subtle-foreground">{t('inputs.intro')}</p>
+              <div className="flex items-center gap-1.5">
+                <p className="text-xs text-subtle-foreground">{t('inputs.intro')}</p>
+                <InfoPopover label={t('inputs.title')} side="top" align="start">
+                  {t('inputs.introInfo')}
+                </InfoPopover>
+              </div>
               <div className="mt-3 grid gap-3 md:grid-cols-2">
                 <CitYearInputPanel key={`this:${legalEntityId ?? ''}:${data.year}`} kind="thisYear" year={data.year} legalEntityId={legalEntityId} view={data.inputs.thisYear} />
                 <CitYearInputPanel key={`prior:${legalEntityId ?? ''}:${data.year}`} kind="priorYear" year={data.year - 1} legalEntityId={legalEntityId} view={data.inputs.priorYear} />
