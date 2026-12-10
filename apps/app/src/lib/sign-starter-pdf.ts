@@ -120,6 +120,9 @@ const HEADINGS: Record<SignStarterTemplateKind, string> = {
   acceptance_minutes: 'BIEN BAN NGHIEM THU / ACCEPTANCE MINUTES',
   liquidation_minutes: 'BIEN BAN THANH LY HOP DONG / LIQUIDATION MINUTES',
   freelancer_contract: 'HOP DONG CONG TAC VIEN / FREELANCER CONTRACT',
+  goods_purchase: 'HOP DONG MUA BAN HANG HOA / GOODS PURCHASE AGREEMENT',
+  business_cooperation: 'HOP DONG HOP TAC KINH DOANH / BUSINESS COOPERATION AGREEMENT',
+  combined_acceptance_liquidation: 'BIEN BAN NGHIEM THU VA THANH LY GOP / COMBINED ACCEPTANCE & LIQUIDATION',
 };
 
 interface TextDraw {

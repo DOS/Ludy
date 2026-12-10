@@ -32814,7 +32814,7 @@ export const en = {
     createdToast: 'Created new signing envelope.',
     emptyTitle: 'No signing envelopes yet',
     emptyHint: 'Drop a PDF or Word file above to start signing, or pick a starter template.',
-    emptyTemplatesLink: 'Browse 6 starter templates',
+    emptyTemplatesLink: 'Browse 9 starter templates',
     toolsMenu: {
       button: 'Tools',
     },
@@ -34042,6 +34042,9 @@ export const en = {
         acceptance_minutes: 'Acceptance Minutes',
         liquidation_minutes: 'Liquidation Minutes',
         freelancer_contract: 'Freelancer Contract',
+        goods_purchase: 'Goods Purchase Agreement',
+        business_cooperation: 'Business Cooperation / Agency Agreement',
+        combined_acceptance_liquidation: 'Combined Acceptance & Liquidation Minutes',
       },
       contractNumberLabel: 'Contract number (optional)',
       partyAHeading: 'Party A details',
