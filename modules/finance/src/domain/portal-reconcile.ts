@@ -26,11 +26,45 @@
 // the VAT working declares it: in its own period the item is flagged declaredInLaterPeriod (with the posting date on
 // the Ludy side), and in the period it was posted in it is reported as declared_late, so both periods agree with the
 // VAT working instead of one of them silently disagreeing.
-import { PORTAL_INVOICE_STATUSES, RECONCILE_DIFFERENCES, RECONCILE_OUTCOMES, type PortalInvoiceStatus, type ReconcileDifference, type ReconcileOutcome } from '@ludy/kernel-contract';
+import {
+  PORTAL_INVOICE_STATUSES,
+  RECONCILE_DIFFERENCES,
+  RECONCILE_OUTCOMES,
+  THREE_WAY_BANK_MATCH_REASONS,
+  THREE_WAY_OUTCOMES,
+  THREE_WAY_SETTLEMENT_STATUSES,
+  type PortalInvoiceStatus,
+  type PortalListDirection,
+  type ReconcileDifference,
+  type ReconcileOutcome,
+  type ThreeWayBankMatch,
+  type ThreeWayBankMatchReason,
+  type ThreeWayOutcome,
+  type ThreeWayReconcileItem,
+  type ThreeWayReconcileSummary,
+  type ThreeWaySettlementStatus,
+} from '@ludy/kernel-contract';
 import { Decimal, approxEqual, normalizeNumber, normalizeSeries, type Money } from '@ludy/l10n-vn';
 import { CURRENCY_MINOR_UNITS } from './money.ts';
+import { foldVietnamese } from './portal-status.ts';
 
-export { PORTAL_INVOICE_STATUSES, RECONCILE_DIFFERENCES, RECONCILE_OUTCOMES, type PortalInvoiceStatus, type ReconcileDifference, type ReconcileOutcome };
+export {
+  PORTAL_INVOICE_STATUSES,
+  RECONCILE_DIFFERENCES,
+  RECONCILE_OUTCOMES,
+  THREE_WAY_BANK_MATCH_REASONS,
+  THREE_WAY_OUTCOMES,
+  THREE_WAY_SETTLEMENT_STATUSES,
+  type PortalInvoiceStatus,
+  type ReconcileDifference,
+  type ReconcileOutcome,
+  type ThreeWayBankMatch,
+  type ThreeWayBankMatchReason,
+  type ThreeWayOutcome,
+  type ThreeWayReconcileItem,
+  type ThreeWayReconcileSummary,
+  type ThreeWaySettlementStatus,
+};
 
 // Statuses after which the invoice no longer counts for the period.
 const VOID_STATUSES: ReadonlySet<PortalInvoiceStatus> = new Set(['replaced', 'cancelled']);
@@ -380,6 +414,343 @@ export function reconcilePortalList(rows: readonly PortalRow[], ludy: readonly L
       notOnPortal: count('not_on_portal'),
       declaredLate: count('declared_late'),
       duplicateRows: invoices.reduce((sum, p) => sum + p.duplicates, 0),
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Deterministic 3-way reconciliation: GDT CQT portal <-> Ludy books <-> Bank statement lines (Wave 66d, #7956)
+// ---------------------------------------------------------------------------------------------------------------------
+
+export interface ThreeWayBankLine {
+  id: string;
+  bankAccount: string;
+  valueDate: string;
+  description: string;
+  // Signed decimal string as stored in ludy_finance.bank_line: negative for money out (purchase), positive for money in (sale).
+  amount: Money;
+  reference: string | null;
+  linkedVoucherId: string | null;
+  linkedPartyTaxCode: string | null;
+}
+
+export interface ThreeWayReconcileOptions {
+  direction?: PortalListDirection;
+  graceDays?: number;
+}
+
+export interface ThreeWayReconciliation {
+  items: ThreeWayReconcileItem[];
+  summary: ThreeWayReconcileSummary;
+}
+
+const THREE_WAY_RANK: Record<ThreeWayOutcome, number> = {
+  amount_mismatch: 0,
+  missing_in_books: 1,
+  missing_in_cqt: 2,
+  unpaid_or_unmatched_bank: 3,
+  matched_3way: 4,
+};
+
+const COMPANY_STOP_WORDS = new Set([
+  'cong',
+  'ty',
+  'tnhh',
+  'co',
+  'phan',
+  'mtv',
+  'tm',
+  'dv',
+  'thuong',
+  'mai',
+  'dich',
+  'vu',
+  'sx',
+  'xnk',
+  'viet',
+  'nam',
+  'chi',
+  'nhanh',
+  'doanh',
+  'nghiep',
+  'tu',
+  'nhan',
+]);
+
+function isAsciiAlnum(ch: string | undefined): boolean {
+  if (!ch) return false;
+  const code = ch.charCodeAt(0);
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+// Standalone token search without compiling dynamic regular expressions from untrusted text.
+function containsStandaloneToken(haystackUpper: string, tokenUpper: string): boolean {
+  if (!tokenUpper) return false;
+  let from = 0;
+  while (from <= haystackUpper.length - tokenUpper.length) {
+    const idx = haystackUpper.indexOf(tokenUpper, from);
+    if (idx === -1) return false;
+    const before = idx > 0 ? haystackUpper[idx - 1] : undefined;
+    const after = idx + tokenUpper.length < haystackUpper.length ? haystackUpper[idx + tokenUpper.length] : undefined;
+    if (!isAsciiAlnum(before) && !isAsciiAlnum(after)) return true;
+    from = idx + 1;
+  }
+  return false;
+}
+
+function containsInvoiceReference(memoUpper: string, series: string, rawNumber: string): boolean {
+  const s = normalizeSeries(series);
+  const raw = rawNumber.trim().toUpperCase();
+  const norm = normalizeNumber(rawNumber).toUpperCase();
+  if (s && raw) {
+    if (memoUpper.includes(`${s}${raw}`) || memoUpper.includes(`${s}-${raw}`) || memoUpper.includes(`${s} ${raw}`)) return true;
+  }
+  if (s && norm && norm !== raw) {
+    if (memoUpper.includes(`${s}${norm}`) || memoUpper.includes(`${s}-${norm}`) || memoUpper.includes(`${s} ${norm}`)) return true;
+  }
+  if (raw.length >= 3 && containsStandaloneToken(memoUpper, raw)) return true;
+  if (norm.length >= 3 && norm !== raw && containsStandaloneToken(memoUpper, norm)) return true;
+  return false;
+}
+
+function distinctiveNameWords(name: string | null): string[] {
+  if (!name) return [];
+  const folded = foldVietnamese(name);
+  const words = folded
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 4 && !COMPANY_STOP_WORDS.has(w));
+  return [...new Set(words)];
+}
+
+function itemCounterparty(item: ReconcileItem, direction: PortalListDirection): { taxCode: string | null; name: string | null } {
+  if (direction === 'sale') {
+    return {
+      taxCode: item.portal?.buyerTaxCode ?? item.ludy?.buyerTaxCode ?? null,
+      name: item.portal?.buyerName ?? item.ludy?.buyerName ?? null,
+    };
+  }
+  return {
+    taxCode: item.portal?.sellerTaxCode ?? item.ludy?.sellerTaxCode ?? null,
+    name: item.portal?.sellerName ?? item.ludy?.sellerName ?? null,
+  };
+}
+
+function itemInvoiceRef(item: ReconcileItem): { series: string; number: string; issueDate: string } {
+  if (item.portal) {
+    return { series: item.portal.series, number: item.portal.number, issueDate: item.portal.issueDate };
+  }
+  return {
+    series: item.ludy?.series ?? '',
+    number: item.ludy?.number ?? '',
+    issueDate: item.ludy?.issueDate ?? '',
+  };
+}
+
+export function reconcilePortalThreeWay(
+  rows: readonly PortalRow[],
+  ludy: readonly LudyInvoice[],
+  bankLines: readonly ThreeWayBankLine[],
+  period: { from: string; to: string },
+  options: ThreeWayReconcileOptions = {},
+): ThreeWayReconciliation {
+  const direction: PortalListDirection = options.direction ?? 'purchase';
+  const graceDays = options.graceDays ?? 15;
+  const twoWay = reconcilePortalList(rows, ludy, period);
+  const windowFrom = shiftCalendarDate(period.from, -graceDays);
+  const windowTo = shiftCalendarDate(period.to, graceDays);
+
+  // Filter bank lines to the settlement window and matching cash-flow direction:
+  // purchases are paid by outgoing bank lines (amount < 0); sales are collected by incoming bank lines (amount > 0).
+  const eligibleBank = bankLines
+    .flatMap((line) => {
+      if (line.valueDate < windowFrom || line.valueDate > windowTo) return [];
+      const amt = new Decimal(line.amount);
+      if (direction === 'purchase' && !amt.lt(0)) return [];
+      if (direction === 'sale' && !amt.gt(0)) return [];
+      const absAmount = amt.abs();
+      const memoText = `${line.description} ${line.reference ?? ''}`;
+      return [
+        {
+          line,
+          absAmount,
+          absAmountStr: absAmount.toFixed(),
+          memoUpper: foldVietnamese(memoText).toUpperCase(),
+        },
+      ];
+    })
+    .sort((a, b) => (a.line.valueDate < b.line.valueDate ? -1 : a.line.valueDate > b.line.valueDate ? 1 : a.line.id < b.line.id ? -1 : a.line.id > b.line.id ? 1 : 0));
+
+  const consumedBank = new Set<string>();
+  const matchesByItem = new Map<ReconcileItem, ThreeWayBankMatch[]>();
+  const addMatch = (item: ReconcileItem, entry: (typeof eligibleBank)[number], reason: ThreeWayBankMatchReason) => {
+    consumedBank.add(entry.line.id);
+    const list = matchesByItem.get(item) ?? [];
+    list.push({
+      bankLineId: entry.line.id,
+      bankAccount: entry.line.bankAccount,
+      valueDate: entry.line.valueDate,
+      amount: entry.absAmountStr,
+      description: entry.line.description,
+      reference: entry.line.reference,
+      linkedVoucherId: entry.line.linkedVoucherId,
+      reason,
+    });
+    matchesByItem.set(item, list);
+  };
+
+  // Pass 1: Explicit invoice number reference in bank memo or reference (supports 1-to-many partial settlements).
+  for (const item of twoWay.items) {
+    const ref = itemInvoiceRef(item);
+    const party = itemCounterparty(item, direction);
+    for (const entry of eligibleBank) {
+      if (consumedBank.has(entry.line.id)) continue;
+      if (party.taxCode && entry.line.linkedPartyTaxCode && entry.line.linkedPartyTaxCode !== party.taxCode) continue;
+      if (containsInvoiceReference(entry.memoUpper, ref.series, ref.number)) {
+        addMatch(item, entry, 'invoice_number');
+      }
+    }
+  }
+
+  // Pass 2: Exact amount + counterparty tax code (via linked cash voucher party or tax code in bank memo).
+  for (const item of twoWay.items) {
+    if ((matchesByItem.get(item)?.length ?? 0) > 0) continue;
+    const expected = item.ludy?.total ?? item.portal?.total ?? null;
+    if (expected === null) continue;
+    const party = itemCounterparty(item, direction);
+    if (!party.taxCode) continue;
+    const currency = item.ludy?.currency ?? item.portal?.currency ?? 'VND';
+    const tolerance = currencyTolerance(currency);
+    const taxUpper = party.taxCode.toUpperCase();
+    for (const entry of eligibleBank) {
+      if (consumedBank.has(entry.line.id)) continue;
+      if (!approxEqual(entry.absAmount, expected, tolerance)) continue;
+      const taxMatch = entry.line.linkedPartyTaxCode === party.taxCode || containsStandaloneToken(entry.memoUpper, taxUpper);
+      if (taxMatch) {
+        addMatch(item, entry, 'tax_code_amount');
+        break;
+      }
+    }
+  }
+
+  // Pass 3: Exact amount + distinctive counterparty name token in bank memo.
+  for (const item of twoWay.items) {
+    if ((matchesByItem.get(item)?.length ?? 0) > 0) continue;
+    const expected = item.ludy?.total ?? item.portal?.total ?? null;
+    if (expected === null) continue;
+    const party = itemCounterparty(item, direction);
+    const words = distinctiveNameWords(party.name);
+    if (words.length === 0) continue;
+    const currency = item.ludy?.currency ?? item.portal?.currency ?? 'VND';
+    const tolerance = currencyTolerance(currency);
+    for (const entry of eligibleBank) {
+      if (consumedBank.has(entry.line.id)) continue;
+      if (!approxEqual(entry.absAmount, expected, tolerance)) continue;
+      if (words.some((w) => containsStandaloneToken(entry.memoUpper, w.toUpperCase()))) {
+        addMatch(item, entry, 'counterparty_amount');
+        break;
+      }
+    }
+  }
+
+  const outItems: ThreeWayReconcileItem[] = [];
+  let totalCqt = new Decimal(0);
+  let totalBooks = new Decimal(0);
+  let totalBankMatched = new Decimal(0);
+
+  for (const item of twoWay.items) {
+    const bankMatches = matchesByItem.get(item) ?? [];
+    // A voided CQT invoice that is neither in Ludy nor paid on bank is clean and omitted from active exceptions.
+    if (item.outcome === 'void' && bankMatches.length === 0) continue;
+
+    const currency = item.ludy?.currency ?? item.portal?.currency ?? 'VND';
+    const tolerance = currencyTolerance(currency);
+    const cqtAmount = item.portal?.total ?? null;
+    const booksAmount = item.ludy?.total ?? null;
+    const expectedAmount = booksAmount ?? cqtAmount;
+
+    let bankSum = new Decimal(0);
+    for (const m of bankMatches) bankSum = bankSum.plus(new Decimal(m.amount));
+
+    const bankRemaining = expectedAmount === null ? null : new Decimal(expectedAmount).minus(bankSum).toFixed();
+    const expectedDec = expectedAmount === null ? null : new Decimal(expectedAmount);
+    const tolDec = new Decimal(tolerance);
+
+    let settlementStatus: ThreeWaySettlementStatus;
+    let bankOverpaid = false;
+    if (bankMatches.length === 0) {
+      settlementStatus = 'unpaid';
+    } else if (expectedDec === null) {
+      settlementStatus = 'paid';
+    } else if (approxEqual(bankSum, expectedDec, tolerance)) {
+      settlementStatus = 'paid';
+    } else if (bankSum.gt(expectedDec.plus(tolDec))) {
+      settlementStatus = 'paid';
+      bankOverpaid = true;
+    } else {
+      settlementStatus = 'partial';
+    }
+
+    let outcome: ThreeWayOutcome;
+    if (item.outcome === 'void') {
+      // Voided on CQT yet paid on bank statement: flag as amount_mismatch for immediate review.
+      outcome = 'amount_mismatch';
+    } else if (item.outcome === 'missing') {
+      outcome = 'missing_in_books';
+    } else if (item.outcome === 'not_on_portal' || item.outcome === 'declared_late') {
+      outcome = 'missing_in_cqt';
+    } else if (item.outcome === 'amount_mismatch' || item.outcome === 'void_in_ludy' || bankOverpaid) {
+      outcome = 'amount_mismatch';
+    } else if (item.outcome === 'matched' && settlementStatus === 'paid') {
+      outcome = 'matched_3way';
+    } else {
+      outcome = 'unpaid_or_unmatched_bank';
+    }
+
+    if (cqtAmount !== null) totalCqt = totalCqt.plus(new Decimal(cqtAmount));
+    if (booksAmount !== null) totalBooks = totalBooks.plus(new Decimal(booksAmount));
+    totalBankMatched = totalBankMatched.plus(bankSum);
+
+    outItems.push({
+      outcome,
+      twoWayOutcome: item.outcome,
+      settlementStatus,
+      portal: item.portal,
+      ludy: item.ludy,
+      bankMatches,
+      currency,
+      cqtAmount,
+      booksAmount,
+      bankAmount: bankSum.toFixed(),
+      bankRemainingAmount: bankRemaining,
+      differences: item.differences,
+    });
+  }
+
+  outItems.sort((a, b) => {
+    const rank = THREE_WAY_RANK[a.outcome] - THREE_WAY_RANK[b.outcome];
+    if (rank !== 0) return rank;
+    const da = a.portal?.issueDate ?? a.ludy?.issueDate ?? '';
+    const db = b.portal?.issueDate ?? b.ludy?.issueDate ?? '';
+    if (da !== db) return da < db ? -1 : 1;
+    const na = a.portal?.number ?? a.ludy?.number ?? '';
+    const nb = b.portal?.number ?? b.ludy?.number ?? '';
+    return na < nb ? -1 : na > nb ? 1 : 0;
+  });
+
+  const count = (o: ThreeWayOutcome) => outItems.filter((i) => i.outcome === o).length;
+  return {
+    items: outItems,
+    summary: {
+      totalItems: outItems.length,
+      matched3way: count('matched_3way'),
+      missingInBooks: count('missing_in_books'),
+      missingInCqt: count('missing_in_cqt'),
+      amountMismatch: count('amount_mismatch'),
+      unpaidOrUnmatchedBank: count('unpaid_or_unmatched_bank'),
+      unmatchedBankLines: eligibleBank.length - consumedBank.size,
+      totalCqtAmount: totalCqt.toFixed(),
+      totalBooksAmount: totalBooks.toFixed(),
+      totalBankMatchedAmount: totalBankMatched.toFixed(),
     },
   };
 }

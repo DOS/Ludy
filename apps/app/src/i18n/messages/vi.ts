@@ -30119,6 +30119,9 @@ export const vi = {
         remove: 'Xóa danh sách hóa đơn từ cổng thuế',
         source: 'Đọc danh sách hóa đơn chờ xử lý',
       },
+      portal_reconcile: {
+        three_way: 'Đối chiếu 3 chiều cổng thuế, sổ sách và ngân hàng',
+      },
       portal_sync: {
         call: 'Ghi một lần gọi cổng thuế',
         call_end: 'Ghi kết quả một lần gọi cổng thuế',
