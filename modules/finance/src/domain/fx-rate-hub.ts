@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Pure domain types, zero-eval parsers, and bounded in-memory TTL cache for the Multi-Bank & SBV FX Rate Lookup Hub (#7912).
-// Every parsed rate is validated through checkRate() / decimal.js (@ludy/l10n-vn) and stored as a canonical positive decimal string.
+// Pure domain types, strict JSON-only parsers, and bounded in-memory TTL cache for the Multi-Bank & SBV FX Rate Lookup Hub (#7912).
+// Honors T12 (zero XML/HTML parsing in the kernel): every feed is parsed strictly as JSON via parseJsonKeepingNumbers and
+// every parsed rate is validated through checkRate() / decimal.js (@ludy/l10n-vn) as a canonical positive decimal string.
 import { Decimal, money } from '@ludy/l10n-vn';
 import { BOOK_CURRENCY, checkRate } from './foreign-currency.ts';
 import { MoneyError, canonical } from './money.ts';
+import { parseJsonKeepingNumbers } from './portal-api.ts';
 
 export const FX_RATE_SOURCES = ['vietcombank', 'bidv', 'sbv'] as const;
 export type FxRateSource = (typeof FX_RATE_SOURCES)[number];
@@ -120,52 +122,72 @@ export function parseEffectiveDate(raw: unknown, order: 'mdy' | 'dmy'): string |
   return null;
 }
 
-function parseXmlAttributes(rawAttrs: string): Record<string, string> {
-  const attrs = Object.create(null) as Record<string, string>;
-  const attrPattern = /\b([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-  let match: RegExpExecArray | null = attrPattern.exec(rawAttrs);
-  while (match !== null) {
-    const key = match[1]!.toLowerCase();
-    const val = match[2] ?? match[3] ?? '';
-    attrs[key] = val;
-    match = attrPattern.exec(rawAttrs);
-  }
-  return attrs;
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
-// Pure, zero-eval XML parser for Vietcombank's public daily rate feed (<ExrateList>).
-export function parseVietcombankXml(xml: string): FxRateFeedResult {
-  if (typeof xml !== 'string' || !xml.includes('<ExrateList')) {
-    throw new FxRateParseError('MALFORMED_PAYLOAD', 'Vietcombank payload missing <ExrateList> root');
+function parseJsonObject(raw: string, label: string): Record<string, unknown> {
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    throw new FxRateParseError('MALFORMED_PAYLOAD', `${label} payload is empty`);
   }
-  const dateMatch = /<DateTime>([^<]{1,64})<\/DateTime>/i.exec(xml);
-  const effectiveDate = dateMatch ? parseEffectiveDate(dateMatch[1], 'mdy') : null;
+  let parsed: unknown;
+  try {
+    parsed = parseJsonKeepingNumbers(raw);
+  } catch {
+    throw new FxRateParseError('MALFORMED_PAYLOAD', `${label} payload is not valid JSON`);
+  }
+  const root = asRecord(parsed);
+  if (root === null) {
+    throw new FxRateParseError('MALFORMED_PAYLOAD', `${label} JSON root must be an object`);
+  }
+  return root;
+}
+
+// Strict JSON-only parser for Vietcombank's public daily FX rate API (https://www.vietcombank.com.vn/api/exchangerates).
+export function parseVietcombankJson(raw: string): FxRateFeedResult {
+  const root = parseJsonObject(raw, 'Vietcombank');
+  const effectiveDate =
+    parseEffectiveDate(root.Date, 'mdy') ??
+    parseEffectiveDate(root.UpdatedDate, 'mdy') ??
+    parseEffectiveDate(root.effectiveDate, 'dmy') ??
+    parseEffectiveDate(root.date, 'dmy');
+
+  const rows = Array.isArray(root.Data)
+    ? root.Data
+    : Array.isArray(root.data)
+      ? root.data
+      : Array.isArray(root.rates)
+        ? root.rates
+        : null;
+  if (rows === null) {
+    throw new FxRateParseError('MALFORMED_PAYLOAD', 'Vietcombank payload missing Data/data/rates array');
+  }
 
   const seen = new Set<string>();
   const rates: FxRateQuote[] = [];
-  const exratePattern = /<Exrate\b([^>]{1,1024})\/?>/gi;
-  let match: RegExpExecArray | null = exratePattern.exec(xml);
-  while (match !== null) {
-    const attrs = parseXmlAttributes(match[1]!);
-    const currency = normalizeCurrencyCode(attrs.currencycode);
-    if (currency !== null && !seen.has(currency)) {
-      const buyCash = parseRateValue(attrs.buy, `vietcombank:${currency}:buy`);
-      const buyTransfer = parseRateValue(attrs.transfer, `vietcombank:${currency}:transfer`);
-      const sell = parseRateValue(attrs.sell, `vietcombank:${currency}:sell`);
-      if (buyCash !== null || buyTransfer !== null || sell !== null) {
-        seen.add(currency);
-        rates.push({
-          currency,
-          buyCash,
-          buyTransfer,
-          sell,
-          mid: computeMidRate(buyCash, buyTransfer, sell),
-          source: 'vietcombank',
-          effectiveDate,
-        });
-      }
+  for (const item of rows) {
+    const row = asRecord(item);
+    if (row === null) {
+      throw new FxRateParseError('MALFORMED_PAYLOAD', 'Vietcombank rate row must be an object');
     }
-    match = exratePattern.exec(xml);
+    const currency = normalizeCurrencyCode(row.currencyCode ?? row.CurrencyCode ?? row.currency ?? row.code);
+    if (currency === null || seen.has(currency)) continue;
+
+    const buyCash = parseRateValue(row.cash ?? row.Cash ?? row.buyCash ?? row.buy, `vietcombank:${currency}:buyCash`);
+    const buyTransfer = parseRateValue(row.transfer ?? row.Transfer ?? row.buyTransfer, `vietcombank:${currency}:buyTransfer`);
+    const sell = parseRateValue(row.sell ?? row.Sell, `vietcombank:${currency}:sell`);
+    if (buyCash === null && buyTransfer === null && sell === null) continue;
+
+    seen.add(currency);
+    rates.push({
+      currency,
+      buyCash,
+      buyTransfer,
+      sell,
+      mid: computeMidRate(buyCash, buyTransfer, sell),
+      source: 'vietcombank',
+      effectiveDate,
+    });
   }
 
   if (rates.length === 0) {
@@ -174,27 +196,9 @@ export function parseVietcombankXml(xml: string): FxRateFeedResult {
   return { source: 'vietcombank', effectiveDate, rates };
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-}
-
-// Pure, zero-eval JSON parser for BIDV's public daily FX rate payload.
+// Strict JSON-only parser for BIDV's public daily FX rate payload.
 export function parseBidvPayload(raw: string): FxRateFeedResult {
-  if (typeof raw !== 'string' || raw.trim() === '') {
-    throw new FxRateParseError('MALFORMED_PAYLOAD', 'BIDV payload is empty');
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new FxRateParseError('MALFORMED_PAYLOAD', 'BIDV payload is not valid JSON');
-  }
-
-  const root = asRecord(parsed);
-  if (root === null) {
-    throw new FxRateParseError('MALFORMED_PAYLOAD', 'BIDV JSON root must be an object');
-  }
-
+  const root = parseJsonObject(raw, 'BIDV');
   const effectiveDate =
     parseEffectiveDate(root.effectiveDate, 'dmy') ??
     parseEffectiveDate(root.date, 'dmy') ??
@@ -238,7 +242,9 @@ export function parseBidvPayload(raw: string): FxRateFeedResult {
   return { source: 'bidv', effectiveDate, rates };
 }
 
-function parseSbvJson(root: Record<string, unknown>): FxRateFeedResult {
+// Strict JSON-only parser for SBV central rate JSON payloads. Non-JSON responses (HTML/XML) are rejected fail-closed.
+export function parseSbvPayload(raw: string): FxRateFeedResult {
+  const root = parseJsonObject(raw, 'SBV');
   const effectiveDate =
     parseEffectiveDate(root.effectiveDate, 'dmy') ??
     parseEffectiveDate(root.date, 'dmy') ??
@@ -287,84 +293,6 @@ function parseSbvJson(root: Record<string, unknown>): FxRateFeedResult {
 
   if (rates.length === 0) {
     throw new FxRateParseError('EMPTY_FEED', 'SBV JSON payload contained no valid FX quotes');
-  }
-  return { source: 'sbv', effectiveDate, rates };
-}
-
-// Pure, zero-eval parser for SBV central rate JSON, XML, or HTML table payloads.
-export function parseSbvPayload(raw: string): FxRateFeedResult {
-  if (typeof raw !== 'string' || raw.trim() === '') {
-    throw new FxRateParseError('MALFORMED_PAYLOAD', 'SBV payload is empty');
-  }
-  const trimmed = raw.trim();
-  if (trimmed.startsWith('{')) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      throw new FxRateParseError('MALFORMED_PAYLOAD', 'SBV payload is not valid JSON');
-    }
-    const root = asRecord(parsed);
-    if (root === null) {
-      throw new FxRateParseError('MALFORMED_PAYLOAD', 'SBV JSON root must be an object');
-    }
-    return parseSbvJson(root);
-  }
-
-  const dateMatch =
-    /(\d{4}-\d{2}-\d{2})/.exec(trimmed) ??
-    /(\d{1,2}\/\d{1,2}\/\d{4})/.exec(trimmed);
-  const effectiveDate = dateMatch ? parseEffectiveDate(dateMatch[1], 'dmy') : null;
-
-  const seen = new Set<string>();
-  const rates: FxRateQuote[] = [];
-
-  // Support XML tags like <Rate CurrencyCode="USD" CentralRate="24,256" />
-  const xmlPattern = /<Rate\b([^>]{1,512})\/?>/gi;
-  let xmlMatch: RegExpExecArray | null = xmlPattern.exec(trimmed);
-  while (xmlMatch !== null) {
-    const attrs = parseXmlAttributes(xmlMatch[1]!);
-    const currency = normalizeCurrencyCode(attrs.currencycode ?? attrs.currency);
-    if (currency !== null && !seen.has(currency)) {
-      const mid = parseRateValue(attrs.centralrate ?? attrs.mid ?? attrs.rate, `sbv:${currency}:mid`);
-      if (mid !== null) {
-        seen.add(currency);
-        rates.push({
-          currency,
-          buyCash: null,
-          buyTransfer: null,
-          sell: null,
-          mid,
-          source: 'sbv',
-          effectiveDate,
-        });
-      }
-    }
-    xmlMatch = xmlPattern.exec(trimmed);
-  }
-
-  // Support HTML/text central rate pattern (e.g., "Tỷ giá trung tâm ... 24,256 VND/USD" or "Central rate: 24256").
-  if (rates.length === 0) {
-    const centralMatch = /(?:tỷ\s+giá\s+trung\s+tâm|central\s+rate)[^0-9-]{0,80}(-?[0-9][0-9,.]*)/i.exec(trimmed);
-    if (centralMatch) {
-      const mid = parseRateValue(centralMatch[1], 'sbv:USD:mid');
-      if (mid !== null) {
-        seen.add('USD');
-        rates.push({
-          currency: 'USD',
-          buyCash: null,
-          buyTransfer: null,
-          sell: null,
-          mid,
-          source: 'sbv',
-          effectiveDate,
-        });
-      }
-    }
-  }
-
-  if (rates.length === 0) {
-    throw new FxRateParseError('EMPTY_FEED', 'SBV payload contained no valid central rate');
   }
   return { source: 'sbv', effectiveDate, rates };
 }

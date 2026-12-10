@@ -13,7 +13,7 @@ import {
   normalizeCurrencyCode,
   parseBidvPayload,
   parseSbvPayload,
-  parseVietcombankXml,
+  parseVietcombankJson,
   type FxRateFeedResult,
   type FxRateQuote,
   type FxRateSource,
@@ -30,12 +30,12 @@ export interface FxRateEndpoint {
   readonly accept: string;
 }
 
-// Compiled, immutable allowlist of official Vietnamese FX rate feeds. Tenant input never supplies or modifies URLs.
+// Compiled, immutable allowlist of official Vietnamese JSON FX rate feeds. Tenant input never supplies or modifies URLs.
 export const FX_RATE_ENDPOINTS: Readonly<Record<FxRateSource, FxRateEndpoint>> = {
   vietcombank: {
-    url: 'https://portal.vietcombank.com.vn/Usercontrols/TVPortal.TyGia/pXML.aspx',
-    host: 'portal.vietcombank.com.vn',
-    accept: 'application/xml, text/xml',
+    url: 'https://www.vietcombank.com.vn/api/exchangerates',
+    host: 'www.vietcombank.com.vn',
+    accept: 'application/json',
   },
   bidv: {
     url: 'https://bidv.com.vn/ServicesBIDV/ExchangeDetailServlet',
@@ -45,7 +45,7 @@ export const FX_RATE_ENDPOINTS: Readonly<Record<FxRateSource, FxRateEndpoint>> =
   sbv: {
     url: 'https://www.sbv.gov.vn/webcenter/portal/vi/menu/rm/tg',
     host: 'www.sbv.gov.vn',
-    accept: 'application/json, text/html, application/xml',
+    accept: 'application/json',
   },
 };
 
@@ -112,7 +112,7 @@ function inFlightMapFor(cache: FxRateMemoryCache): Map<FxRateSource, Promise<FxR
 function parseSourcePayload(source: FxRateSource, bodyText: string): FxRateFeedResult {
   switch (source) {
     case 'vietcombank':
-      return parseVietcombankXml(bodyText);
+      return parseVietcombankJson(bodyText);
     case 'bidv':
       return parseBidvPayload(bodyText);
     case 'sbv':

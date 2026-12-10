@@ -13,7 +13,7 @@ import {
   parseBidvPayload,
   parseRateValue,
   parseSbvPayload,
-  parseVietcombankXml,
+  parseVietcombankJson,
 } from '../src/domain/fx-rate-hub.ts';
 import {
   FX_RATE_ENDPOINTS,
@@ -26,15 +26,16 @@ import {
   type FxRateFetcher,
 } from '../src/fx-rate-hub.ts';
 
-const SAMPLE_VCB_XML = `<?xml version="1.0" encoding="utf-8"?>
-<ExrateList>
-  <DateTime>12/10/2026 9:30:00 AM</DateTime>
-  <Exrate CurrencyCode="usd" CurrencyName="US DOLLAR" Buy="25,180.00" Transfer="25,210.00" Sell="25,540.00" />
-  <Exrate CurrencyCode="EUR" CurrencyName="EURO" Buy="26,400.50" Transfer="26,667.17" Sell="27,848.61" />
-  <Exrate CurrencyCode="JPY" CurrencyName="YEN" Buy="162.50" Transfer="164.14" Sell="172.81" />
-  <Exrate CurrencyCode="KRW" CurrencyName="SOUTH KOREAN WON" Buy="-" Transfer="17.85" Sell="19.12" />
-  <Exrate CurrencyCode="VND" CurrencyName="VIETNAM DONG" Buy="1" Transfer="1" Sell="1" />
-</ExrateList>`;
+const SAMPLE_VCB_JSON = JSON.stringify({
+  Date: '12/10/2026 9:30:00 AM',
+  Data: [
+    { currencyCode: 'usd', currencyName: 'US DOLLAR', cash: '25,180.00', transfer: '25,210.00', sell: '25,540.00' },
+    { currencyCode: 'EUR', currencyName: 'EURO', cash: '26,400.50', transfer: '26,667.17', sell: '27,848.61' },
+    { currencyCode: 'JPY', currencyName: 'YEN', cash: '162.50', transfer: '164.14', sell: '172.81' },
+    { currencyCode: 'KRW', currencyName: 'SOUTH KOREAN WON', cash: '-', transfer: '17.85', sell: '19.12' },
+    { currencyCode: 'VND', currencyName: 'VIETNAM DONG', cash: '1', transfer: '1', sell: '1' },
+  ],
+});
 
 const SAMPLE_BIDV_JSON = JSON.stringify({
   hour: '10/12/2026 09:00',
@@ -55,7 +56,7 @@ const SAMPLE_SBV_JSON = JSON.stringify({
   ],
 });
 
-function okResponse(url: string, body: string, contentType = 'text/plain'): EgressResponse {
+function okResponse(url: string, body: string, contentType = 'application/json'): EgressResponse {
   return {
     url,
     status: 200,
@@ -65,9 +66,9 @@ function okResponse(url: string, body: string, contentType = 'text/plain'): Egre
   };
 }
 
-describe('FX Rate Hub domain parsers', () => {
-  it('parses Vietcombank XML feed, normalizes currencies, handles absent cash leg, and computes mid via Decimal', () => {
-    const result = parseVietcombankXml(SAMPLE_VCB_XML);
+describe('FX Rate Hub JSON domain parsers', () => {
+  it('parses Vietcombank JSON feed, normalizes currencies, handles absent cash leg, and computes mid via Decimal', () => {
+    const result = parseVietcombankJson(SAMPLE_VCB_JSON);
     expect(result.source).toBe('vietcombank');
     expect(result.effectiveDate).toBe('2026-12-10');
     expect(result.rates).toHaveLength(4);
@@ -97,14 +98,6 @@ describe('FX Rate Hub domain parsers', () => {
     expect(result.rates.find((r) => r.currency === 'VND')).toBeUndefined();
   });
 
-  it('safely ignores prototype-key XML attributes via null-prototype attribute map', () => {
-    const xml = '<ExrateList><Exrate __proto__="polluted" CurrencyCode="USD" Buy="25,100" Transfer="25,200" Sell="25,500" /></ExrateList>';
-    const result = parseVietcombankXml(xml);
-    expect(result.rates).toHaveLength(1);
-    expect(result.rates[0]?.currency).toBe('USD');
-    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
-  });
-
   it('parses BIDV JSON payload and skips non-ISO sub-denominations', () => {
     const result = parseBidvPayload(SAMPLE_BIDV_JSON);
     expect(result.source).toBe('bidv');
@@ -132,7 +125,7 @@ describe('FX Rate Hub domain parsers', () => {
     });
   });
 
-  it('parses SBV JSON, XML, and HTML central rate payloads', () => {
+  it('parses SBV JSON central rate payload and keeps exact decimal precision via parseJsonKeepingNumbers', () => {
     const fromJson = parseSbvPayload(SAMPLE_SBV_JSON);
     expect(fromJson.source).toBe('sbv');
     expect(fromJson.effectiveDate).toBe('2026-12-10');
@@ -142,16 +135,20 @@ describe('FX Rate Hub domain parsers', () => {
       { currency: 'CNY', buyCash: null, buyTransfer: null, sell: null, mid: '3345.1', source: 'sbv', effectiveDate: '2026-12-10' },
     ]);
 
-    const fromXml = parseSbvPayload('<SbvRates date="2026-12-10"><Rate CurrencyCode="USD" CentralRate="24,260" /></SbvRates>');
-    expect(fromXml.rates).toEqual([
-      { currency: 'USD', buyCash: null, buyTransfer: null, sell: null, mid: '24260', source: 'sbv', effectiveDate: '2026-12-10' },
-    ]);
+    const numericJson = parseSbvPayload('{"effectiveDate":"2026-12-10","centralRate":24256.125}');
+    expect(numericJson.rates[0]?.mid).toBe('24256.125');
+  });
 
-    const fromHtml = parseSbvPayload('<div>Ngày 10/12/2026: Tỷ giá trung tâm: <strong>24,258</strong> VND/USD</div>');
-    expect(fromHtml.effectiveDate).toBe('2026-12-10');
-    expect(fromHtml.rates).toEqual([
-      { currency: 'USD', buyCash: null, buyTransfer: null, sell: null, mid: '24258', source: 'sbv', effectiveDate: '2026-12-10' },
-    ]);
+  it('rejects non-JSON (XML/HTML) responses fail-closed across all three sources (T12)', () => {
+    const xmlSample = '<ExrateList><Exrate CurrencyCode="USD" Buy="25,180" Transfer="25,210" Sell="25,540" /></ExrateList>';
+    const htmlSample = '<div>Ngày 10/12/2026: Tỷ giá trung tâm: <strong>24,258</strong> VND/USD</div>';
+
+    expect(() => parseVietcombankJson(xmlSample)).toThrow(FxRateParseError);
+    expect(() => parseVietcombankJson(htmlSample)).toThrow(FxRateParseError);
+    expect(() => parseBidvPayload(xmlSample)).toThrow(FxRateParseError);
+    expect(() => parseBidvPayload(htmlSample)).toThrow(FxRateParseError);
+    expect(() => parseSbvPayload(xmlSample)).toThrow(FxRateParseError);
+    expect(() => parseSbvPayload(htmlSample)).toThrow(FxRateParseError);
   });
 
   it('rejects malformed, negative, zero, NaN, and over-scale rates fail-closed', () => {
@@ -166,7 +163,7 @@ describe('FX Rate Hub domain parsers', () => {
     expect(() => parseRateValue('abc', 'test')).toThrow(FxRateParseError);
 
     expect(() =>
-      parseVietcombankXml('<ExrateList><Exrate CurrencyCode="USD" Buy="-25000" Transfer="25000" Sell="25500" /></ExrateList>'),
+      parseVietcombankJson(JSON.stringify({ Data: [{ currencyCode: 'USD', cash: '-25000', transfer: '25000', sell: '25500' }] })),
     ).toThrow(FxRateParseError);
     expect(() =>
       parseBidvPayload(JSON.stringify({ data: [{ currency: 'USD', muaTm: '0', muaCk: '25200', ban: '25500' }] })),
@@ -174,7 +171,6 @@ describe('FX Rate Hub domain parsers', () => {
     expect(() =>
       parseSbvPayload(JSON.stringify({ centralRate: 'NaN' })),
     ).toThrow(FxRateParseError);
-    expect(() => parseVietcombankXml('<html>not xml</html>')).toThrow(FxRateParseError);
     expect(() => parseBidvPayload('{not json')).toThrow(FxRateParseError);
   });
 
@@ -223,11 +219,12 @@ describe('FxRateMemoryCache', () => {
 });
 
 describe('lookupFxRates', () => {
-  it('enforces hardcoded HTTPS allowlist, timeout, and 512 KB cap on EgressOptions', () => {
+  it('enforces hardcoded HTTPS JSON allowlist, timeout, and 512 KB cap on EgressOptions', () => {
     for (const source of ['vietcombank', 'bidv', 'sbv'] as const) {
       const opts = buildFxRateEgressOptions(source);
       const endpoint = FX_RATE_ENDPOINTS[source];
       expect(endpoint.url.startsWith('https://')).toBe(true);
+      expect(endpoint.accept).toBe('application/json');
       expect(opts.timeoutMs).toBe(FX_RATE_FETCH_TIMEOUT_MS);
       expect(opts.maxBytes).toBe(FX_RATE_MAX_RESPONSE_BYTES);
       expect(opts.overLimit).toBe('fail');
@@ -242,7 +239,7 @@ describe('lookupFxRates', () => {
     const cache = new FxRateMemoryCache();
     let nowMs = Date.UTC(2026, 11, 10, 9, 0, 0);
     const mockFetch = vi.fn<FxRateFetcher>(async (url: string, _req: GuardedRequest, _opts: EgressOptions) =>
-      okResponse(url, SAMPLE_VCB_XML, 'application/xml'),
+      okResponse(url, SAMPLE_VCB_JSON),
     );
 
     const first = await lookupFxRates(
@@ -314,7 +311,7 @@ describe('lookupFxRates', () => {
     const p3 = lookupFxRates({ source: 'vietcombank' }, { cache, fetcher: mockFetch, enabled: true });
 
     expect(mockFetch).toHaveBeenCalledTimes(1);
-    release(okResponse(FX_RATE_ENDPOINTS.vietcombank.url, SAMPLE_VCB_XML, 'application/xml'));
+    release(okResponse(FX_RATE_ENDPOINTS.vietcombank.url, SAMPLE_VCB_JSON));
 
     const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
     expect(r1.rates.map((r) => r.currency)).toEqual(['USD']);
@@ -327,7 +324,7 @@ describe('lookupFxRates', () => {
     expect(FX_RATE_FORCE_REFRESH_ROLES).toEqual(['owner', 'admin']);
     const cache = new FxRateMemoryCache();
     let nowMs = Date.UTC(2026, 11, 10, 9, 0, 0);
-    const mockFetch = vi.fn<FxRateFetcher>(async (url) => okResponse(url, SAMPLE_BIDV_JSON, 'application/json'));
+    const mockFetch = vi.fn<FxRateFetcher>(async (url) => okResponse(url, SAMPLE_BIDV_JSON));
 
     await lookupFxRates({ source: 'bidv' }, { cache, fetcher: mockFetch, now: () => nowMs, enabled: true });
     expect(mockFetch).toHaveBeenCalledTimes(1);
@@ -361,7 +358,7 @@ describe('lookupFxRates', () => {
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
-  it('returns empty unavailable response on cold-start failure or oversized body without throwing', async () => {
+  it('returns empty unavailable response on cold-start failure, HTML error page, or oversized body without throwing', async () => {
     const cache = new FxRateMemoryCache();
     const oversizedFetcher: FxRateFetcher = async (url) => ({
       url,
@@ -384,15 +381,29 @@ describe('lookupFxRates', () => {
       rates: [],
     });
 
+    const htmlFetcher: FxRateFetcher = async (url) => okResponse(url, '<html><body>Maintenance</body></html>', 'text/html');
+    const htmlRejected = await lookupFxRates(
+      { source: 'sbv' },
+      { cache, fetcher: htmlFetcher, enabled: true },
+    );
+    expect(htmlRejected).toEqual({
+      source: 'sbv',
+      effectiveDate: null,
+      fetchedAt: null,
+      stale: true,
+      unavailableReason: 'upstream_unavailable',
+      rates: [],
+    });
+
     const offlineFetcher: FxRateFetcher = async () => {
       throw new EgressError('network', 'offline');
     };
     const offline = await lookupFxRates(
-      { source: 'sbv' },
+      { source: 'vietcombank' },
       { cache, fetcher: offlineFetcher, enabled: true },
     );
     expect(offline).toEqual({
-      source: 'sbv',
+      source: 'vietcombank',
       effectiveDate: null,
       fetchedAt: null,
       stale: true,
@@ -404,7 +415,7 @@ describe('lookupFxRates', () => {
   it('checks disabled kill switch before returning fresh cache hit and skips network calls', async () => {
     const cache = new FxRateMemoryCache();
     const nowMs = Date.UTC(2026, 11, 10, 9, 0, 0);
-    const fetcher = vi.fn<FxRateFetcher>(async (url) => okResponse(url, SAMPLE_BIDV_JSON, 'application/json'));
+    const fetcher = vi.fn<FxRateFetcher>(async (url) => okResponse(url, SAMPLE_BIDV_JSON));
 
     // Cold cache + disabled -> empty disabled response, zero fetches.
     const coldDisabled = await lookupFxRates({ source: 'vietcombank' }, { cache, fetcher, now: () => nowMs, enabled: false });
