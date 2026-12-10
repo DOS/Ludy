@@ -242,7 +242,10 @@ describe('the menu: a collapsed "Thêm" group at the foot, open on one of its sc
 
 // Tài chính (lean nav F2, #4792): the menu names the money jobs, with the old screens as tabs and in Ctrl K.
 describe('the Tài chính menu: Tổng quan, Chứng từ, Bán hàng, Mua hàng, Ngân hàng, Thuế, and "Thêm" (Hàng hóa, Sổ sách)', () => {
-  const menuNames = (html: string) => [...html.matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]);
+  const menuNames = (html: string) =>
+    [...html.matchAll(/<section\b[\s\S]*?<\/section>/g)].flatMap((s) =>
+      [...s[0].matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]),
+    );
 
   it('draws one group of the jobs by name with 5 collapsible Finance trees collapsed by default (#7886), then "Thêm" with stock and books, and no group heading', () => {
     const html = shell('/o/acme/accounting');
@@ -314,7 +317,10 @@ describe('the Tài chính menu: Tổng quan, Chứng từ, Bán hàng, Mua hàng
 
 // Cộng tác (lean nav F4, #4794): one Việc item, with Cả nhóm and Của tôi as tabs.
 describe('the Cộng tác menu: Việc, Dự án, Ghi chú, Cuộc họp', () => {
-  const menuNames = (html: string) => [...html.matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]);
+  const menuNames = (html: string) =>
+    [...html.matchAll(/<section\b[\s\S]*?<\/section>/g)].flatMap((s) =>
+      [...s[0].matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]),
+    );
   const finds = (messages: Record<string, string>, query: string) =>
     filterPalette(
       ALL_NAV.map((item) => ({ id: `go:${item.to}`, group: 'go' as const, label: paletteName(item.label, (key) => messages[key] ?? key), ...(NAV_KEYWORDS[item.label] ? { keywords: NAV_KEYWORDS[item.label] } : {}) })),
@@ -344,7 +350,10 @@ describe('the Cộng tác menu: Việc, Dự án, Ghi chú, Cuộc họp', () =>
 
 // Engage (Audit Wave 1C, #7772): four grouped sections (Hộp thư, CRM, Marketing, Báo cáo) with no "Thêm" fold; Liên hệ and Bài đăng carry their tabs and collapsible trees.
 describe('the Engage menu: Hộp thư, CRM, Marketing, and Báo cáo groups', () => {
-  const menuNames = (html: string) => [...html.matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]);
+  const menuNames = (html: string) =>
+    [...html.matchAll(/<section\b[\s\S]*?<\/section>/g)].flatMap((s) =>
+      [...s[0].matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]),
+    );
   const finds = (query: string) =>
     filterPalette(
       ALL_NAV.map((item) => ({ id: `go:${item.to}`, group: 'go' as const, label: paletteName(item.label, (key) => (viMessages.nav as unknown as Record<string, string>)[key] ?? key), ...(NAV_KEYWORDS[item.label] ? { keywords: NAV_KEYWORDS[item.label] } : {}) })),
@@ -365,11 +374,14 @@ describe('the Engage menu: Hộp thư, CRM, Marketing, and Báo cáo groups', ()
       'Lịch hẹn',
       'Bài đăng',
       'Lịch đăng',
+      'Thông báo bài đăng',
       'Kênh đã kết nối',
       'Ý tưởng',
       'Trang bio',
       'Nguồn tin',
       'Quảng cáo',
+      'Số liệu QC',
+      'Chiến dịch QC',
       'Báo cáo',
     ]);
     expect(menuNames(shell('/o/acme/social/inbox', 'en'))).not.toContain('Engage');
@@ -378,7 +390,8 @@ describe('the Engage menu: Hộp thư, CRM, Marketing, and Báo cáo groups', ()
     }
     expect(moreButton(html)).toBe('');
     expect(html).toContain('href="/o/acme/companies"');
-    expect(html).not.toContain('href="/o/acme/social/notifications"');
+    expect(html).toContain('href="/o/acme/social/notifications"');
+    expect(html).toContain('href="/o/acme/ads/campaigns"');
     expect(Object.keys(viMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more', 'reports']);
   });
 
@@ -393,10 +406,10 @@ describe('the Engage menu: Hộp thư, CRM, Marketing, and Báo cáo groups', ()
     expect(appOfPath('/o/acme/social/notifications')).toBe('engage');
   });
 
-  it('keeps the dot on the Engage rail icon for unread post updates, which now sit on a tab', () => {
-    const dot = (html: string) => html.split('absolute top-1.5 right-2.5 size-2 rounded-full bg-primary').length - 1;
-    expect(dot(shell('/o/acme/tasks'))).toBe(0);
-    expect(dot(shell('/o/acme/tasks', 'vi', 'sidebar', apps, {}, { engage: true }))).toBe(1);
+  it('keeps the dot on Engage in the app list for unread post updates (#7972)', () => {
+    const dot = (html: string) => html.split('size-2 shrink-0 rounded-full bg-primary').length - 1;
+    expect(dot(shell('/o/acme/overview'))).toBe(0);
+    expect(dot(shell('/o/acme/overview', 'vi', 'sidebar', apps, {}, { engage: true }))).toBe(1);
   });
 
   it('finds every moved screen in Ctrl K by its old name', () => {
@@ -413,7 +426,10 @@ describe('the Engage menu: Hộp thư, CRM, Marketing, and Báo cáo groups', ()
 
 // Nhân sự (lean nav F6, #4796): Bảng kê khai báo is a tab of Bảng lương, and Tuyển dụng is in "Thêm"; Cổng nhân viên stays the one item a member sees.
 describe('the Nhân sự menu: Nhân viên, Chấm công, Bảng lương, Cổng nhân viên, and "Thêm" (Tuyển dụng)', () => {
-  const menuNames = (html: string) => [...html.matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]);
+  const menuNames = (html: string) =>
+    [...html.matchAll(/<section\b[\s\S]*?<\/section>/g)].flatMap((s) =>
+      [...s[0].matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]),
+    );
   const member = { manager: false, hrMember: true, showAiConnections: false };
 
   it('draws four items and Tuyển dụng under "Thêm" for a manager, and Cổng nhân viên alone for a member', () => {
@@ -446,7 +462,10 @@ describe('the Nhân sự menu: Nhân viên, Chấm công, Bảng lương, Cổng
 
 // Ludy AI (#7771): 3 direct sidebar links (Đồng nghiệp AI, Ngân sách for managers, Kết nối AI when MCP is enabled).
 describe('the Ludy AI menu: 3 direct sidebar links (#7771)', () => {
-  const menuNames = (html: string) => [...html.matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]);
+  const menuNames = (html: string) =>
+    [...html.matchAll(/<section\b[\s\S]*?<\/section>/g)].flatMap((s) =>
+      [...s[0].matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]),
+    );
   const manager = { manager: true, hrMember: true, showAiConnections: true };
   const member = { manager: false, hrMember: true, showAiConnections: false };
   const labelsFor = (visibility: { manager: boolean; hrMember: boolean; showAiConnections: boolean }) => ALL_NAV.filter((item) => !isShellItemHidden(item, visibility)).map((item) => item.label as string);

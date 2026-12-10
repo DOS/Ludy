@@ -11,7 +11,7 @@ const streamUp = (page: Page) => page.waitForResponse((r) => /\/api\/stream(\?|$
 test('an owner switches Social off and on again from Settings', async ({ page }) => {
   await signUp(page, newEmail('org-apps'));
   const slug = await createOrg(page, 'Công ty chọn ứng dụng');
-  await page.getByRole('banner').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+  await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
   await openSettingsTab(page, 'apps');
 
   const social = page.getByTestId('org-app-social');
@@ -77,8 +77,8 @@ test('an owner switches Social off and on again from Settings', async ({ page })
   await expect(page.getByTestId('org-app-social').getByRole('switch')).toBeChecked();
   await page.goto(`/o/${slug}/social`);
   await expect(page).toHaveURL(new RegExp(`/o/${slug}/social`));
-  // The screen is there, not a loading or an error state: Engage is back in the menu and the Social page shows its own subtitle.
-  await expect(page.getByRole('complementary').getByRole('list', { name: 'Ứng dụng' }).getByRole('link', { name: 'Engage' })).toBeVisible();
+  // The screen is there, not a loading or an error state: Engage is active in the App Switcher and the Social page shows its own subtitle.
+  await expect(page.getByRole('complementary').getByTestId('app-switcher-trigger')).toContainText('Engage');
   await expect(page.getByRole('main').getByText('Soạn một lần, chỉnh theo từng kênh')).toBeVisible();
 });
 

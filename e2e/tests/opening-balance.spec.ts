@@ -10,6 +10,7 @@ import { sql } from '../lib/db.ts';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { nextTotp } from '../lib/totp.ts';
 import { openMoreItem } from '../lib/finance-nav.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 test('import opening balances from the Excel template', async ({ page }) => {
   const email = newEmail('opening');
@@ -19,7 +20,7 @@ test('import opening balances from the Excel template', async ({ page }) => {
   const dir = mkdtempSync(join(tmpdir(), 'ludy-opening-'));
 
   const template = await test.step('open the screen from the journal and download the template', async () => {
-    await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openMoreItem(page, 'Sổ sách');
     await page.getByRole('main').getByRole('button', { name: 'Thêm', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Nhập số dư đầu kỳ' }).click();

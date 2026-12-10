@@ -41,6 +41,7 @@ import { toast } from '../../lib/toast.ts';
 import { AiActionButton } from '../ai-action-button.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { ErrorText } from '../ui.tsx';
+import { formatVndGrouping } from './sign-approval-threshold-card.tsx';
 import { memberOptionLabel, type ApprovalOrgMemberOption } from './template-approvers-card.tsx';
 
 export interface EnvelopeApprovalCardProps {
@@ -169,6 +170,10 @@ export function EnvelopeApprovalCard({
   );
   const rounds = useMemo(() => approvalState?.rounds ?? [], [approvalState?.rounds]);
   const contentChangedSinceApproval = Boolean(approvalState?.contentChangedSinceApproval);
+  const thresholdRequired = Boolean(approvalState?.thresholdRequired);
+  const thresholdVnd = approvalState?.thresholdVnd ?? null;
+  const contractValueVnd = approvalState?.contractValueVnd ?? null;
+  const ownerAdminApproved = Boolean(approvalState?.ownerAdminApproved);
 
   const isDraft = envelopeStatus === 'draft';
   const canManage = canManageEnvelopeApproval({
@@ -191,7 +196,11 @@ export function EnvelopeApprovalCard({
 
   const canDecide = Boolean(myPendingStep);
   const hasApprovalActivity =
-    configuredApprovers.length > 0 || approvalStatus !== 'none' || rounds.length > 0 || canDecide;
+    configuredApprovers.length > 0 ||
+    approvalStatus !== 'none' ||
+    rounds.length > 0 ||
+    canDecide ||
+    thresholdRequired;
 
   const [toggleByEnvelope, setToggleByEnvelope] = useState<{ envelopeId: string; expanded: boolean } | null>(null);
   const expanded = resolveApprovalCardExpanded(toggleByEnvelope, envelopeId, hasApprovalActivity);
@@ -545,6 +554,35 @@ export function EnvelopeApprovalCard({
           <Alert variant="destructive" role="alert" data-testid="sign-approval-stale-alert">
             <AlertTitle>{t('staleAlertTitle')}</AlertTitle>
             <AlertDescription>{t('staleAlertBody')}</AlertDescription>
+          </Alert>
+        ) : null}
+
+        {thresholdRequired && thresholdVnd && contractValueVnd ? (
+          <Alert
+            variant={ownerAdminApproved && !contentChangedSinceApproval ? 'default' : 'destructive'}
+            role={ownerAdminApproved && !contentChangedSinceApproval ? 'status' : 'alert'}
+            data-testid={
+              ownerAdminApproved && !contentChangedSinceApproval
+                ? 'sign-approval-threshold-satisfied-alert'
+                : 'sign-approval-threshold-required-alert'
+            }
+          >
+            <AlertTitle>
+              {ownerAdminApproved && !contentChangedSinceApproval
+                ? t('threshold.satisfiedTitle')
+                : t('threshold.requiredTitle')}
+            </AlertTitle>
+            <AlertDescription className="text-xs">
+              {ownerAdminApproved && !contentChangedSinceApproval
+                ? t('threshold.satisfiedBody', {
+                    contractValue: formatVndGrouping(contractValueVnd, locale),
+                    threshold: formatVndGrouping(thresholdVnd, locale),
+                  })
+                : t('threshold.requiredBody', {
+                    contractValue: formatVndGrouping(contractValueVnd, locale),
+                    threshold: formatVndGrouping(thresholdVnd, locale),
+                  })}
+            </AlertDescription>
           </Alert>
         ) : null}
 

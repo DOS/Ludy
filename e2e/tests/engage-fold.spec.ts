@@ -7,6 +7,7 @@ import { expect, test } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { openCompanies } from '../lib/engage-nav.ts';
 import { openMoreItem, openTab } from '../lib/finance-nav.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 test('the Engage app holds the CRM screens in its groups, an old CRM link opens them and the reports have a tab for each area', async ({ page }) => {
   await page.goto('/');
@@ -16,20 +17,19 @@ test('the Engage app holds the CRM screens in its groups, an old CRM link opens 
 
   await test.step('the rail has the one Engage app and no CRM app, with grouped collapsible Engage sections', async () => {
     await expect(nav.getByRole('link', { name: 'CRM', exact: true })).toHaveCount(0);
-    await nav.getByRole('link', { name: 'Engage', exact: true }).click();
+    await openApp(page, 'Engage');
     for (const name of ['Hộp thư', 'CRM', 'Marketing', 'Báo cáo']) {
       await expect(nav.getByRole('region', { name, exact: true }), name).toBeVisible();
     }
     for (const name of ['Hội thoại', 'Liên hệ', 'Cơ hội', 'Lịch hẹn', 'Bài đăng', 'Quảng cáo', 'Báo cáo']) {
       await expect(nav.getByRole('link', { name, exact: true }), name).toBeVisible();
     }
-    // Nested collapsible tree items under Hội thoại, Liên hệ, and Bài đăng (#7366, #7772).
-    for (const name of ['Mới', 'Đang chờ', 'Đã xong', 'Người liên hệ', 'Công ty', 'Lịch đăng', 'Kênh đã kết nối', 'Ý tưởng', 'Trang bio', 'Nguồn tin']) {
+    // Nested collapsible tree items under Hội thoại, Liên hệ, Bài đăng, and Quảng cáo (#7366, #7772, #7972).
+    for (const name of ['Mới', 'Đang chờ', 'Đã xong', 'Người liên hệ', 'Công ty', 'Lịch đăng', 'Thông báo bài đăng', 'Kênh đã kết nối', 'Ý tưởng', 'Trang bio', 'Nguồn tin', 'Số liệu QC', 'Chiến dịch QC']) {
       await expect(nav.getByRole('link', { name, exact: true }), name).toBeVisible();
     }
-    // No "Thêm" fold on Engage; post notifications stays on its tab, not in the menu.
+    // No "Thêm" fold on Engage; post notifications and ads sub-pages live in their 2-level submenus (#7972).
     await expect(nav.getByRole('button', { name: 'Thêm', exact: true })).toHaveCount(0);
-    await expect(nav.getByRole('link', { name: 'Cập nhật bài đăng', exact: true })).toHaveCount(0);
   });
 
   await test.step('each item opens its screens, the tabs open the rest, and the Engage menu stays on', async () => {

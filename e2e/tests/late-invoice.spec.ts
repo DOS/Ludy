@@ -12,6 +12,7 @@ import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { confirmUnverifiedSignature } from '../lib/inbox.ts';
 import { nextTotp } from '../lib/totp.ts';
 import { openLedger } from '../lib/finance-nav.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 const FIXTURE = readFileSync(fileURLToPath(new URL('../../apps/extract/test/fixtures/einvoice-basic.xml', import.meta.url)), 'utf8');
 const SELLER = 'CÔNG TY TNHH DỊCH VỤ MẪU';
@@ -40,7 +41,7 @@ test('post an invoice of a locked month in the first open month, keeping its inv
   const nav = page.getByRole('navigation');
 
   await test.step('lock the month before last', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openLedger(page);
     await page.getByRole('tab', { name: 'Kết thúc kỳ' }).click();
     await page.getByLabel('Tháng khóa sổ').fill(LOCKED);
@@ -49,7 +50,7 @@ test('post an invoice of a locked month in the first open month, keeping its inv
   });
 
   await test.step('the Inbox says the invoice month is locked and offers the first open day', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await nav.getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
     await page.locator('input[type=file]').setInputFiles(INVOICE);
     await expect(page.getByRole('link', { name: SELLER })).toBeVisible({ timeout: 60_000 });

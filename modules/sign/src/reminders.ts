@@ -5,6 +5,7 @@
 // on draft, sent, or in_progress envelopes via sign.envelope.reminder_schedule_set.
 import { sql, type Transaction } from 'kysely';
 import { z } from 'zod';
+import { Decimal } from '@ludy/l10n-vn';
 import type { Database, MemberRole } from '@ludy/db';
 import {
   SIGN_REMINDER_FIRST_DAYS_MAX,
@@ -28,12 +29,14 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { appendSigningEvent } from './events.ts';
+import { trimDepositDecimalString } from './deposit.ts';
 import { assertCanAccessEnvelopeRow } from './hr-visibility.ts';
 import { signManifest } from './manifest.ts';
 import { assertCanActOnMeetingMinutesEnvelope } from './meeting-visibility.ts';
 import { SIGNING_EVENT_WRITE, SIGN_READERS, SIGN_WRITERS, assertValidEnvelopeExpiry } from './shared.ts';
 
 const REMINDER_ADMIN_ROLES: readonly MemberRole[] = ['owner', 'admin'];
+const MAX_APPROVAL_THRESHOLD_VND = new Decimal('999999999999999999');
 const DEFAULT_FIRST_REMINDER_DAYS = 3;
 const DEFAULT_REPEAT_EVERY_DAYS = 3;
 const DEFAULT_MAX_REMINDERS = 3;
@@ -48,6 +51,8 @@ export const DEFAULT_SIGN_REMINDER_SETTINGS: SignReminderSettings = {
   defaultExpiryDays: null,
   autoRemindBeforeExpiryDefault: true,
   zaloRemindEnabled: true,
+  approvalThresholdEnabled: false,
+  approvalThresholdVnd: null,
   version: 0,
   updatedAt: null,
 };
@@ -115,6 +120,8 @@ const SIGN_REMINDER_SETTINGS_WRITE = tableWrite(signManifest.tables, 'ludy_sign'
   'default_expiry_days',
   'auto_remind_before_expiry_default',
   'zalo_remind_enabled',
+  'approval_threshold_enabled',
+  'approval_threshold_vnd',
   'version',
   'updated_by',
   'created_at',
@@ -183,6 +190,20 @@ export function normalizeSignReminderText(raw: string | null | undefined, max: n
   return cleaned;
 }
 
+function parseApprovalThresholdVnd(raw: string | null | undefined): string | null {
+  if (raw === null || raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  if (!/^\d+$/.test(trimmed)) {
+    throw new DomainError('VALIDATION', 422, 'Approval threshold must be a positive integer VND amount');
+  }
+  const dec = new Decimal(trimmed);
+  if (!dec.isFinite() || !dec.isInteger() || dec.lte(0) || dec.gt(MAX_APPROVAL_THRESHOLD_VND)) {
+    throw new DomainError('VALIDATION', 422, 'Approval threshold must be a positive integer VND amount');
+  }
+  return dec.toFixed(0);
+}
+
 function toReminderSettings(row: {
   auto_remind_enabled: boolean;
   first_reminder_days: number;
@@ -192,6 +213,8 @@ function toReminderSettings(row: {
   default_expiry_days: number | null;
   auto_remind_before_expiry_default: boolean;
   zalo_remind_enabled: boolean;
+  approval_threshold_enabled: boolean;
+  approval_threshold_vnd: string | null;
   version: number;
   updated_at: Date | string;
 }): SignReminderSettings {
@@ -204,6 +227,11 @@ function toReminderSettings(row: {
     defaultExpiryDays: row.default_expiry_days,
     autoRemindBeforeExpiryDefault: row.auto_remind_before_expiry_default,
     zaloRemindEnabled: row.zalo_remind_enabled,
+    approvalThresholdEnabled: row.approval_threshold_enabled,
+    approvalThresholdVnd:
+      row.approval_threshold_vnd !== null
+        ? trimDepositDecimalString(new Decimal(row.approval_threshold_vnd).toFixed())
+        : null,
     version: row.version,
     updatedAt: (row.updated_at instanceof Date ? row.updated_at : new Date(row.updated_at)).toISOString(),
   };
@@ -271,6 +299,8 @@ export const signReminderSettingsGet = defineQuery({
         'default_expiry_days',
         'auto_remind_before_expiry_default',
         'zalo_remind_enabled',
+        'approval_threshold_enabled',
+        'approval_threshold_vnd',
         'version',
         'updated_at',
       ])
@@ -312,6 +342,8 @@ export const signReminderSettingsSave = defineCommand({
         'default_expiry_days',
         'auto_remind_before_expiry_default',
         'zalo_remind_enabled',
+        'approval_threshold_enabled',
+        'approval_threshold_vnd',
       ])
       .where('org_id', '=', ctx.orgId)
       .forUpdate()
@@ -329,6 +361,23 @@ export const signReminderSettingsSave = defineCommand({
       input.zaloRemindEnabled !== undefined
         ? input.zaloRemindEnabled
         : (existing?.zalo_remind_enabled ?? true);
+    const approvalThresholdEnabled =
+      input.approvalThresholdEnabled !== undefined
+        ? input.approvalThresholdEnabled
+        : (existing?.approval_threshold_enabled ?? false);
+    const approvalThresholdVnd =
+      input.approvalThresholdVnd !== undefined
+        ? parseApprovalThresholdVnd(input.approvalThresholdVnd)
+        : existing?.approval_threshold_vnd != null
+          ? trimDepositDecimalString(new Decimal(existing.approval_threshold_vnd).toFixed())
+          : null;
+    if (approvalThresholdEnabled && approvalThresholdVnd === null) {
+      throw new DomainError(
+        'VALIDATION',
+        422,
+        'Approval threshold VND amount is required when monetary threshold approval is enabled',
+      );
+    }
 
     const nextVersion = existing ? existing.version + 1 : 1;
     const saved = existing
@@ -343,6 +392,8 @@ export const signReminderSettingsSave = defineCommand({
             default_expiry_days: defaultExpiryDays,
             auto_remind_before_expiry_default: autoRemindBeforeExpiryDefault,
             zalo_remind_enabled: zaloRemindEnabled,
+            approval_threshold_enabled: approvalThresholdEnabled,
+            approval_threshold_vnd: approvalThresholdVnd,
             version: nextVersion,
             updated_by: userId,
             updated_at: ctx.now,
@@ -358,6 +409,8 @@ export const signReminderSettingsSave = defineCommand({
             'default_expiry_days',
             'auto_remind_before_expiry_default',
             'zalo_remind_enabled',
+            'approval_threshold_enabled',
+            'approval_threshold_vnd',
             'version',
             'updated_at',
           ])
@@ -374,6 +427,8 @@ export const signReminderSettingsSave = defineCommand({
             default_expiry_days: defaultExpiryDays,
             auto_remind_before_expiry_default: autoRemindBeforeExpiryDefault,
             zalo_remind_enabled: zaloRemindEnabled,
+            approval_threshold_enabled: approvalThresholdEnabled,
+            approval_threshold_vnd: approvalThresholdVnd,
             version: 1,
             updated_by: userId,
             created_at: ctx.now,
@@ -388,6 +443,8 @@ export const signReminderSettingsSave = defineCommand({
             'default_expiry_days',
             'auto_remind_before_expiry_default',
             'zalo_remind_enabled',
+            'approval_threshold_enabled',
+            'approval_threshold_vnd',
             'version',
             'updated_at',
           ])
@@ -403,6 +460,11 @@ export const signReminderSettingsSave = defineCommand({
       defaultExpiryDays: saved.default_expiry_days,
       autoRemindBeforeExpiryDefault: saved.auto_remind_before_expiry_default,
       zaloRemindEnabled: saved.zalo_remind_enabled,
+      approvalThresholdEnabled: saved.approval_threshold_enabled,
+      approvalThresholdVnd:
+        saved.approval_threshold_vnd !== null
+          ? trimDepositDecimalString(new Decimal(saved.approval_threshold_vnd).toFixed())
+          : null,
       version: saved.version,
     });
 

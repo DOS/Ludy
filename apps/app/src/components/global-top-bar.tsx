@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Persistent 48px HubSpot-style Global Top Bar for desktop (>= md) across every org screen (#4923 Phase 2, #4926):
+// Persistent 48px HubSpot-style Global Top Bar for desktop (>= md) across every org screen (#4923 Phase 2, #4926, #7958):
 // left Logo (Overview home link) + optional `[` collapse toggle, center Cmd+K search trigger, and fixed right utility
-// cluster (Vy quick drawer, universal `+` quick-create menu, Notifications bell, Settings gear, compact AI meter, AccountPopover).
+// cluster (Vy quick drawer, universal `+` quick-create menu, Notifications bell, compact AI meter, AccountPopover).
 import type { Ref } from 'react';
-import { Link, useNavigate } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import type { AiMeter } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
-import { isSettingsPath } from '../lib/apps.ts';
 import type { QuickCreateItem } from '../lib/quick-create.ts';
 import { showTopBarAiPill } from '../lib/vy.ts';
 import { AccountPopover } from './app-nav.tsx';
@@ -20,7 +19,7 @@ import { Logo } from './ui.tsx';
 export interface GlobalTopBarProps {
   slug: string;
   pathname: string;
-  hasSecondary: boolean;
+  hasSecondary?: boolean | undefined;
   secondaryCollapsed: boolean;
   onToggleSecondary?: (() => void) | undefined;
   onOpenPalette: () => void;
@@ -60,7 +59,7 @@ function isNotificationsPath(pathname: string): boolean {
 export function GlobalTopBar({
   slug,
   pathname,
-  hasSecondary,
+  hasSecondary = true,
   secondaryCollapsed,
   onToggleSecondary,
   onOpenPalette,
@@ -81,8 +80,6 @@ export function GlobalTopBar({
 }: GlobalTopBarProps) {
   const t = useTranslations('nav');
   const tp = useTranslations('palette');
-  const navigate = useNavigate();
-  const settingsSelected = isSettingsPath(pathname);
   const notificationsSelected = isNotificationsPath(pathname);
   const aiState = aiMeter?.aiOn ? aiMeter.state : 'off';
   const showAiPill = showTopBarAiPill(aiMeter);
@@ -177,7 +174,7 @@ export function GlobalTopBar({
         </Tooltip>
       </div>
 
-      {/* Right fixed utility cluster: Vy -> + -> Bell -> Settings -> AI budget pill -> AccountPopover */}
+      {/* Right fixed utility cluster: Vy -> + -> Bell -> AI budget pill -> AccountPopover */}
       <div className="flex shrink-0 items-center gap-1" data-testid="topbar-utility-cluster">
         <Tooltip>
           <TooltipTrigger
@@ -242,29 +239,6 @@ export function GlobalTopBar({
             )}
           </TooltipTrigger>
           <TooltipContent>{unreadNotices ? `${t('bell')} (${unreadNotices})` : t('bell')}</TooltipContent>
-        </Tooltip>
-
-        {/* Plain anchor with router navigate preserves aria-current="true" on /settings and /settings/* (#4499). */}
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <a
-                href={`/o/${encodeURIComponent(slug)}/settings`}
-                aria-label={t('settings')}
-                aria-current={settingsSelected ? 'true' : undefined}
-                data-testid="topbar-settings-link"
-                onClick={(event) => {
-                  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return;
-                  event.preventDefault();
-                  void navigate({ to: '/o/$slug/settings', params: { slug } });
-                }}
-                className={iconLinkClass(settingsSelected)}
-              />
-            }
-          >
-            <NavIcon name="settings" className="size-4" />
-          </TooltipTrigger>
-          <TooltipContent>{t('settings')}</TooltipContent>
         </Tooltip>
 
         {showAiPill &&

@@ -8,6 +8,7 @@ import { confirmUnverifiedSignature } from '../lib/inbox.ts';
 import { nextTotp } from '../lib/totp.ts';
 import { openSettingsTab } from '../lib/settings.ts';
 import { openMenu } from '../lib/finance-nav.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 // Synthetic tax codes with a valid check digit (the draft's checks read the buyer's).
 const SELLER_TAX_CODE = '0100109106';
@@ -22,7 +23,7 @@ test('asks to issue a draft, sees it issued by the worker with its original stor
   const nav = page.getByRole('navigation');
 
   await test.step('the org sets its tax code and connects the offline provider, whose series are read', async () => {
-    await page.getByRole('banner').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
     await page.getByRole('button', { name: 'Nhập', exact: true }).click();
     const form = page.getByRole('form', { name: 'Mã số thuế' });
     await form.getByLabel('Mã số thuế').fill(SELLER_TAX_CODE);
@@ -37,7 +38,7 @@ test('asks to issue a draft, sees it issued by the worker with its original stor
   });
 
   await test.step('a draft for a business buyer is saved', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openMenu(page, 'Bán hàng');
     await page.getByTestId('invoice-new').click();
     const form = page.getByTestId('invoice-form');
@@ -73,7 +74,7 @@ test('asks to issue a draft, sees it issued by the worker with its original stor
   });
 
   await test.step('the signed XML is read into a sale of the org in the Inbox', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await nav.getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
     const proposal = page.getByRole('row').filter({ has: page.getByRole('link', { name: BUYER }) });
     await expect(proposal).toBeVisible({ timeout: 120_000 });
@@ -86,7 +87,7 @@ test('asks to issue a draft, sees it issued by the worker with its original stor
     await confirmUnverifiedSignature(page);
     await page.getByRole('button', { name: 'Duyệt và ghi sổ' }).click();
     await expect(page.getByText('Không có đề xuất nào chờ duyệt')).toBeVisible();
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await nav.getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
     await page.getByRole('link', { name: 'Tất cả chứng từ' }).click();
     const document = page.getByRole('row').filter({ hasText: BUYER });

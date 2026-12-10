@@ -2,6 +2,7 @@
 
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 /**
  * Playwright E2E coverage for eSign Slice 7b-1 (DOS/Ludy #5676):
@@ -266,7 +267,7 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
     slug = await createOrg(page, 'E2E eSign S7b1');
 
     const nav = page.getByRole('navigation');
-    await nav.getByRole('link', { name: 'eSign', exact: true }).click();
+    await openApp(page, 'eSign');
     await nav.getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes$`));
 

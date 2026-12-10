@@ -6,6 +6,7 @@ import fs from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 import { MAILPIT_URL } from '../lib/mail.ts';
 import { createOrg, newEmail, signInNewUser, storedSession } from '../lib/session.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 interface MailpitMessage {
   ID: string;
@@ -70,7 +71,7 @@ test('eSign workflow: upload, manual field placement, mobile 375px sequential si
 
   const envelopeDetailUrl = await test.step('open eSign app and upload PDF draft', async () => {
     const nav = page.getByRole('navigation');
-    await nav.getByRole('link', { name: 'eSign', exact: true }).click();
+    await openApp(page, 'eSign');
     await nav.getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes$`));
 

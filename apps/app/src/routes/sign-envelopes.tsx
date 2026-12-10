@@ -60,6 +60,11 @@ import {
   type CounterpartyCompareEnvelopeOption,
 } from '../components/sign/sign-counterparty-lineage-panel.tsx';
 import { SignConversionPulseStrip } from '../components/sign/conversion-pulse-strip.tsx';
+import {
+  SignSignerProgressPanel,
+  WaitingViewToggle,
+  type WaitingSubView,
+} from '../components/sign-signer-progress-panel.tsx';
 import { AiActionButton } from '../components/ai-action-button.tsx';
 import { FormDialog } from '../components/form-dialog.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
@@ -730,14 +735,15 @@ const VALID_TABS: ReadonlySet<string> = new Set([
   'closed',
 ]);
 
-function readInitialWorkspaceFilters(): {
+export function readInitialWorkspaceFilters(): {
   tab: EnvelopeFilterTab;
   folderId: string | null;
   starredOnly: boolean;
   stuckOnly: boolean;
+  waitingView: WaitingSubView;
 } {
   if (typeof window === 'undefined') {
-    return { tab: 'all', folderId: null, starredOnly: false, stuckOnly: false };
+    return { tab: 'all', folderId: null, starredOnly: false, stuckOnly: false, waitingView: 'envelopes' };
   }
   const params = new URLSearchParams(window.location.search);
   const rawTab = params.get('tab');
@@ -746,14 +752,16 @@ function readInitialWorkspaceFilters(): {
   const folderId = rawFolder.length > 0 ? rawFolder : null;
   const starredOnly = params.get('starred') === '1' || params.get('starred') === 'true';
   const stuckOnly = params.get('stuck48h') === '1' || params.get('stuck48h') === 'true';
-  return { tab, folderId, starredOnly, stuckOnly };
+  const waitingView: WaitingSubView = params.get('view') === 'signers' ? 'signers' : 'envelopes';
+  return { tab, folderId, starredOnly, stuckOnly, waitingView };
 }
 
-function syncWorkspaceFiltersToUrl(filters: {
+export function syncWorkspaceFiltersToUrl(filters: {
   tab: EnvelopeFilterTab;
   folderId: string | null;
   starredOnly: boolean;
   stuckOnly: boolean;
+  waitingView?: WaitingSubView | undefined;
 }): void {
   if (typeof window === 'undefined' || typeof window.history?.replaceState !== 'function') return;
   const url = new URL(window.location.href);
@@ -765,6 +773,11 @@ function syncWorkspaceFiltersToUrl(filters: {
   else url.searchParams.delete('starred');
   if (filters.stuckOnly) url.searchParams.set('stuck48h', '1');
   else url.searchParams.delete('stuck48h');
+  if (filters.tab === 'waiting' && filters.waitingView === 'signers') {
+    url.searchParams.set('view', 'signers');
+  } else {
+    url.searchParams.delete('view');
+  }
   const next = `${url.pathname}${url.search}${url.hash}`;
   const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
   if (next !== current) {
@@ -2048,6 +2061,7 @@ export function SignEnvelopesPage() {
 
   const initialFilters = readInitialWorkspaceFilters();
   const [tab, setTab] = useState<EnvelopeFilterTab>(initialFilters.tab);
+  const [waitingView, setWaitingView] = useState<WaitingSubView>(initialFilters.waitingView);
   const [activeFolderId, setActiveFolderId] = useState<string | null>(initialFilters.folderId);
   const [starredOnly, setStarredOnly] = useState<boolean>(initialFilters.starredOnly);
   const [stuckOnly, setStuckOnly] = useState<boolean>(initialFilters.stuckOnly);
@@ -2338,11 +2352,12 @@ export function SignEnvelopesPage() {
   const isRenewalsTab = tab === 'renewals';
   const isCounterpartiesTab = tab === 'counterparties';
   const isReceivablesTab = tab === 'receivables';
+  const isWaitingTab = tab === 'waiting';
 
   useEffect(() => {
-    syncWorkspaceFiltersToUrl({ tab, folderId: activeFolderId, starredOnly, stuckOnly });
+    syncWorkspaceFiltersToUrl({ tab, folderId: activeFolderId, starredOnly, stuckOnly, waitingView });
     setSelectedEnvelopeIds(new Set());
-  }, [tab, activeFolderId, starredOnly, stuckOnly]);
+  }, [tab, activeFolderId, starredOnly, stuckOnly, waitingView]);
 
   const pulseSupported = typeof signApi.getEnvelopePulse === 'function';
   const pulseQuery = useQuery({
@@ -3522,6 +3537,13 @@ export function SignEnvelopesPage() {
           <SignReceivablesPanel slug={slug} canWriteSign={canWriteSign} />
         ) : (
         <>
+          {isWaitingTab ? (
+            <WaitingViewToggle value={waitingView} onChange={setWaitingView} />
+          ) : null}
+          {isWaitingTab && waitingView === 'signers' ? (
+            <SignSignerProgressPanel slug={slug} canWriteSign={canWriteSign} />
+          ) : (
+          <>
           {envelopesQuery.isLoading ? <TableSkeleton columns={5} rows={4} /> : null}
           {envelopesQuery.isError ? <ErrorText>{errorMessage(envelopesQuery.error)}</ErrorText> : null}
 
@@ -3834,10 +3856,12 @@ export function SignEnvelopesPage() {
               </DataTable>
             </div>
           ) : null}
+          </>
+          )}
         </>
       )}
       </div>
-      {!isRenewalsTab && !isCounterpartiesTab && selectedEnvelopes.length > 0 ? (
+      {!isRenewalsTab && !isCounterpartiesTab && !(isWaitingTab && waitingView === 'signers') && selectedEnvelopes.length > 0 ? (
         <StickyActionBar
           placement="sticky"
           data-testid="sign-envelopes-bulk-bar"

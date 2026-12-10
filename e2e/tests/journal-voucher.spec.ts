@@ -6,6 +6,7 @@ import { sql } from '../lib/db.ts';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { nextTotp } from '../lib/totp.ts';
 import { openMoreItem } from '../lib/finance-nav.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 test('enter a general journal voucher, approve it and find it numbered in the journal', async ({ page }) => {
   const email = newEmail('nvk');
@@ -14,7 +15,7 @@ test('enter a general journal voucher, approve it and find it numbered in the jo
   const slug = await createOrg(page, 'Công ty Bút Toán');
 
   await test.step('enter the voucher on the journal screen', async () => {
-    await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openMoreItem(page, 'Sổ sách');
     await page.getByRole('button', { name: 'Lập phiếu kế toán' }).click();
     const form = page.getByRole('form', { name: 'Phiếu kế toán khác' });
@@ -43,7 +44,7 @@ test('enter a general journal voucher, approve it and find it numbered in the jo
   });
 
   await test.step('the entry is in the journal as NVK00001', async () => {
-    await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openMoreItem(page, 'Sổ sách');
     await expect(page.getByText('NVK00001 Trích trước lương tháng 10')).toBeVisible();
   });

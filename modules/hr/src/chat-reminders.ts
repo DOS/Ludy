@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Stage 15B (S15-2, #7127): Deterministic VN (+07:00) missing-punch attendance reminders and
-// L1/HR pending approval digests over the Stage 15 unified HR chat notification queue (0 AI tokens).
+// Stage 15B (S15-2, #7127; #7267 cron sweep): Deterministic VN (+07:00) missing-punch attendance
+// reminders and L1/HR pending approval digests over the Stage 15 unified HR chat notification queue (0 AI tokens).
+import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
   buildHrDeepLinkPath,
@@ -36,6 +37,7 @@ const DEFAULT_CHECKIN_REMINDER_MINUTE_VN = 9 * 60;
 const DEFAULT_CHECKOUT_REMINDER_MINUTE_VN = 17 * 60 + 30;
 const EMPLOYEE_BATCH_LIMIT = 2000;
 const APPROVAL_SOURCE_LIMIT = 500;
+const ENQUEUE_BATCH_SIZE = 500;
 
 interface VnClockSnapshot {
   evaluatedAtIso: string;
@@ -61,6 +63,98 @@ interface ActiveEmployeeRow {
   display_name: string;
   status: string;
   ended_on: string | Date | null;
+}
+
+interface HrRemindersSnapshot {
+  tenantSlug: string | null;
+  soleOwner: boolean;
+  members: ReadonlyArray<{ user_id: string; role: MemberRole; le_scope: readonly string[] }>;
+  channels: ReadonlyArray<{
+    id: string;
+    kind: string;
+    enabled: boolean;
+    saved_by: string;
+    created_at: Date | string;
+  }>;
+  links: ReadonlyArray<{
+    id: string;
+    user_id: string;
+    channel_id: string;
+    consent_given_at: Date | string | null;
+    revoked_at: Date | string | null;
+    created_at: Date | string;
+  }>;
+  employees: ReadonlyArray<ActiveEmployeeRow>;
+  holidays: ReadonlyArray<{
+    id: string;
+    legal_entity_id: string;
+    override_date: string | Date;
+    kind: string;
+  }>;
+  shiftAssignments: ReadonlyArray<{
+    employee_id: string;
+    start_minute: number;
+    end_minute: number;
+    grace_late_minutes: number;
+    grace_early_minutes: number;
+    crosses_midnight: boolean;
+  }>;
+  attendanceLogs: ReadonlyArray<{
+    employee_id: string;
+    checked_in_at: Date | string | null;
+    checked_out_at: Date | string | null;
+    status: string;
+  }>;
+  approvedLeaves: ReadonlyArray<{ employee_id: string }>;
+  departments: ReadonlyArray<{ id: string; legal_entity_id: string; manager_user_id: string | null }>;
+  delegations: ReadonlyArray<{ legal_entity_id: string; delegator_user_id: string; delegate_user_id: string }>;
+  leavePending: ReadonlyArray<{
+    id: string;
+    legal_entity_id: string;
+    employee_id: string;
+    department_id: string | null;
+    status: string;
+  }>;
+  otPending: ReadonlyArray<{
+    id: string;
+    legal_entity_id: string;
+    employee_id: string;
+    department_id: string | null;
+    status: string;
+  }>;
+  corrPending: ReadonlyArray<{
+    id: string;
+    legal_entity_id: string;
+    employee_id: string;
+    department_id: string | null;
+    status: string;
+  }>;
+  swapPending: ReadonlyArray<{
+    id: string;
+    legal_entity_id: string;
+    requester_employee_id: string;
+    target_employee_id: string;
+    department_id: string | null;
+    status: string;
+  }>;
+  tripPending: ReadonlyArray<{
+    id: string;
+    legal_entity_id: string;
+    employee_id: string;
+    department_id: string | null;
+    status: string;
+  }>;
+  profilePending: ReadonlyArray<{ id: string; legal_entity_id: string; employee_id: string }>;
+  letterPending: ReadonlyArray<{ id: string; legal_entity_id: string; employee_id: string }>;
+}
+
+interface RemindersPlan {
+  clock: VnClockSnapshot;
+  workday: boolean;
+  planned: PlannedDelivery[];
+  attendanceCandidates: number;
+  approvalDigestCandidates: number;
+  skippedNoChannel: number;
 }
 
 function resolveVnClock(now: Date): VnClockSnapshot {
@@ -120,77 +214,29 @@ function buildSafeApprovalDigestMeta(args: {
     : { event: 'approval_digest', count: boundedCount, date: args.dateVn, title };
 }
 
-async function evaluateRemindersPlan(
-  trx: Trx,
-  orgId: string,
-  input: HrChatRemindersTrigger,
-  fallbackNow: Date,
-): Promise<{
-  clock: VnClockSnapshot;
-  workday: boolean;
-  planned: PlannedDelivery[];
-  attendanceCandidates: number;
-  approvalDigestCandidates: number;
-  skippedNoChannel: number;
-}> {
-  const evaluatedAt = input.atIso ? new Date(input.atIso) : fallbackNow;
-  const clock = resolveVnClock(evaluatedAt);
-  const workweek: Workweek = input.workweek ?? 'mon_sat';
-
-  const [tenantRow, memberRows, channelRows, linkRows, employeeRows, holidayRows] = await Promise.all([
-    trx
-      .selectFrom('ludy_kernel.tenant')
-      .select('slug')
-      .where('org_id', '=', orgId)
-      .executeTakeFirst(),
-    trx
-      .selectFrom('ludy_kernel.tenant_member')
-      .select(['user_id', 'role'])
-      .where('org_id', '=', orgId)
-      .execute(),
-    trx
-      .selectFrom('ludy_hr.chat_channel')
-      .select(['id', 'kind', 'enabled', 'saved_by', 'created_at'])
-      .where('org_id', '=', orgId)
-      .where('enabled', '=', true)
-      .orderBy('created_at', 'asc')
-      .orderBy('id', 'asc')
-      .execute(),
-    trx
-      .selectFrom('ludy_hr.member_chat_link')
-      .select(['id', 'user_id', 'channel_id', 'consent_given_at', 'revoked_at', 'created_at'])
-      .where('org_id', '=', orgId)
-      .where('kind', 'in', ['telegram', 'zalo_oa'])
-      .where('revoked_at', 'is', null)
-      .orderBy('created_at', 'desc')
-      .orderBy('id', 'desc')
-      .execute(),
-    trx
-      .selectFrom('ludy_hr.payroll_employee')
-      .select(['id', 'legal_entity_id', 'department_id', 'user_id', 'display_name', 'status', 'ended_on'])
-      .where('org_id', '=', orgId)
-      .where('erased_at', 'is', null)
-      .limit(EMPLOYEE_BATCH_LIMIT)
-      .execute(),
-    trx
-      .selectFrom('ludy_hr.org_holiday_override')
-      .select(['id', 'legal_entity_id', 'override_date', 'kind', 'label', 'note'])
-      .where('org_id', '=', orgId)
-      .where('override_date', '=', clock.dateVn)
-      .execute(),
-  ]);
-
+function computeRemindersPlanFromSnapshot(
+  snapshot: HrRemindersSnapshot,
+  clock: VnClockSnapshot,
+  workweek: Workweek,
+): RemindersPlan {
   const roleByUserId = new Map<string, MemberRole>();
+  const leScopeByUserId = new Map<string, readonly string[]>();
   const adminUserIds: string[] = [];
-  for (const m of memberRows) {
+  for (const m of snapshot.members) {
     roleByUserId.set(m.user_id, m.role);
+    leScopeByUserId.set(m.user_id, m.le_scope);
     if (m.role === 'owner' || m.role === 'admin') {
       adminUserIds.push(m.user_id);
     }
   }
-  const soleOwner = adminUserIds.length === 1 && roleByUserId.get(adminUserIds[0]!) === 'owner';
+  const soleOwner = snapshot.soleOwner;
+  const inLeScope = (userId: string, legalEntityId: string): boolean => {
+    const scope = leScopeByUserId.get(userId);
+    if (!scope || scope.length === 0) return false;
+    return scope.includes('*') || scope.includes(legalEntityId);
+  };
 
-  const standingChannels = channelRows.filter((c) => {
+  const standingChannels = snapshot.channels.filter((c) => {
     const saverRole = roleByUserId.get(c.saved_by);
     return saverRole === 'owner' || saverRole === 'admin';
   });
@@ -203,7 +249,7 @@ async function evaluateRemindersPlan(
     null;
 
   const personalTelegramByUser = new Map<string, string>();
-  for (const link of linkRows) {
+  for (const link of snapshot.links) {
     if (!link.consent_given_at || link.revoked_at !== null) continue;
     if (!standingPersonalIds.has(link.channel_id)) continue;
     if (!personalTelegramByUser.has(link.user_id)) {
@@ -212,14 +258,14 @@ async function evaluateRemindersPlan(
   }
 
   const holidayByLe = new Map<string, OrgHolidayOverrideEntry[]>();
-  for (const h of holidayRows) {
+  for (const h of snapshot.holidays) {
     const arr = holidayByLe.get(h.legal_entity_id) ?? [];
     arr.push({
       id: h.id,
       overrideDate: isoDate(h.override_date),
       kind: h.kind as 'holiday' | 'compensatory_workday',
-      label: h.label,
-      note: h.note,
+      label: '',
+      note: null,
     });
     holidayByLe.set(h.legal_entity_id, arr);
   }
@@ -227,55 +273,23 @@ async function evaluateRemindersPlan(
   const nonErasedEmpIds = new Set<string>();
   const empByUserId = new Map<string, ActiveEmployeeRow>();
   const activeLinkedEmployees: ActiveEmployeeRow[] = [];
-  for (const emp of employeeRows) {
+  for (const emp of snapshot.employees) {
     nonErasedEmpIds.add(emp.id);
     if (emp.user_id) {
       empByUserId.set(emp.user_id, emp);
     }
     const endedOn = emp.ended_on ? isoDate(emp.ended_on) : null;
+    const empRole = emp.user_id ? roleByUserId.get(emp.user_id) : undefined;
     if (
       emp.status === 'active' &&
       (!endedOn || endedOn >= clock.dateVn) &&
       emp.user_id &&
-      roleByUserId.has(emp.user_id)
+      (empRole === 'owner' || empRole === 'admin' || empRole === 'member') &&
+      inLeScope(emp.user_id, emp.legal_entity_id)
     ) {
       activeLinkedEmployees.push(emp);
     }
   }
-
-  const [shiftAssignments, attendanceLogs, approvedLeaves] = await Promise.all([
-    trx
-      .selectFrom('ludy_hr.shift_assignment as sa')
-      .innerJoin('ludy_hr.shift_template as st', (j) =>
-        j.onRef('st.org_id', '=', 'sa.org_id').onRef('st.id', '=', 'sa.shift_template_id'),
-      )
-      .select([
-        'sa.employee_id',
-        'st.start_minute',
-        'st.end_minute',
-        'st.grace_late_minutes',
-        'st.grace_early_minutes',
-        'st.crosses_midnight',
-      ])
-      .where('sa.org_id', '=', orgId)
-      .where('sa.work_date', '=', clock.dateVn)
-      .where('st.archived_at', 'is', null)
-      .execute(),
-    trx
-      .selectFrom('ludy_hr.attendance_log')
-      .select(['employee_id', 'checked_in_at', 'checked_out_at', 'status'])
-      .where('org_id', '=', orgId)
-      .where('work_date', '=', clock.dateVn)
-      .execute(),
-    trx
-      .selectFrom('ludy_hr.leave_request')
-      .select(['employee_id'])
-      .where('org_id', '=', orgId)
-      .where('status', '=', 'approved')
-      .where('start_on', '<=', clock.dateVn)
-      .where('end_on', '>=', clock.dateVn)
-      .execute(),
-  ]);
 
   const shiftByEmployee = new Map<
     string,
@@ -287,7 +301,7 @@ async function evaluateRemindersPlan(
       crossesMidnight: boolean;
     }
   >();
-  for (const s of shiftAssignments) {
+  for (const s of snapshot.shiftAssignments) {
     if (!shiftByEmployee.has(s.employee_id)) {
       shiftByEmployee.set(s.employee_id, {
         startMinute: s.start_minute,
@@ -301,16 +315,16 @@ async function evaluateRemindersPlan(
 
   const attendanceByEmployee = new Map<
     string,
-    { checkedInAt: Date | null; checkedOutAt: Date | null; status: string }
+    { checkedInAt: Date | string | null; checkedOutAt: Date | string | null; status: string }
   >();
-  for (const a of attendanceLogs) {
+  for (const a of snapshot.attendanceLogs) {
     attendanceByEmployee.set(a.employee_id, {
       checkedInAt: a.checked_in_at,
       checkedOutAt: a.checked_out_at,
       status: a.status,
     });
   }
-  const onApprovedLeave = new Set(approvedLeaves.map((l) => l.employee_id));
+  const onApprovedLeave = new Set(snapshot.approvedLeaves.map((l) => l.employee_id));
 
   let anyWorkday = isEffectiveWorkday(clock.dateVn, undefined, workweek);
   if (activeLinkedEmployees.length > 0) {
@@ -319,7 +333,7 @@ async function evaluateRemindersPlan(
       if (isEffectiveHoliday(clock.dateVn, overrides)) return false;
       return shiftByEmployee.has(emp.id) || isEffectiveWorkday(clock.dateVn, overrides, workweek);
     });
-  } else if (holidayRows.length > 0) {
+  } else if (snapshot.holidays.length > 0) {
     const firstLeOverrides = holidayByLe.values().next().value;
     anyWorkday = isEffectiveWorkday(clock.dateVn, firstLeOverrides, workweek);
   }
@@ -335,7 +349,7 @@ async function evaluateRemindersPlan(
     };
   }
 
-  const orgSlug = tenantRow?.slug ?? null;
+  const orgSlug = snapshot.tenantSlug ?? null;
   const attDeepLink = buildHrDeepLinkPath(orgSlug, '/hr/my?tab=checkin');
   const apprDeepLink = buildHrDeepLinkPath(orgSlug, '/hr/attendance?tab=approvals');
   if (!attDeepLink || !apprDeepLink) {
@@ -403,112 +417,44 @@ async function evaluateRemindersPlan(
   }
 
   // 2. L1 / Delegated / HR Admin pending operational approval digest.
-  const [
-    departments,
-    delegations,
-    leavePending,
-    otPending,
-    corrPending,
-    swapPending,
-    tripPending,
-    profilePending,
-    letterPending,
-  ] = await Promise.all([
-    trx
-      .selectFrom('ludy_hr.department')
-      .select(['id', 'manager_user_id'])
-      .where('org_id', '=', orgId)
-      .where('archived_at', 'is', null)
-      .execute(),
-    trx
-      .selectFrom('ludy_hr.approval_delegation')
-      .select(['delegator_user_id', 'delegate_user_id'])
-      .where('org_id', '=', orgId)
-      .where('status', '=', 'active')
-      .where('scope', '=', 'hr_operational')
-      .where('starts_on', '<=', clock.dateVn)
-      .where('ends_on', '>=', clock.dateVn)
-      .execute(),
-    trx
-      .selectFrom('ludy_hr.leave_request')
-      .select(['id', 'employee_id', 'department_id', 'status'])
-      .where('org_id', '=', orgId)
-      .where('status', 'in', ['pending_l1', 'pending_final'])
-      .limit(APPROVAL_SOURCE_LIMIT)
-      .execute(),
-    trx
-      .selectFrom('ludy_hr.overtime_request')
-      .select(['id', 'employee_id', 'department_id', 'status'])
-      .where('org_id', '=', orgId)
-      .where('status', 'in', ['pending_l1', 'pending_final'])
-      .limit(APPROVAL_SOURCE_LIMIT)
-      .execute(),
-    trx
-      .selectFrom('ludy_hr.attendance_correction_request')
-      .select(['id', 'employee_id', 'department_id', 'status'])
-      .where('org_id', '=', orgId)
-      .where('status', 'in', ['pending', 'pending_l1', 'pending_final'])
-      .limit(APPROVAL_SOURCE_LIMIT)
-      .execute(),
-    trx
-      .selectFrom('ludy_hr.shift_swap_request')
-      .select(['id', 'requester_employee_id', 'target_employee_id', 'department_id', 'status'])
-      .where('org_id', '=', orgId)
-      .where('status', '=', 'pending')
-      .limit(APPROVAL_SOURCE_LIMIT)
-      .execute(),
-    trx
-      .selectFrom('ludy_hr.business_trip_request')
-      .select(['id', 'employee_id', 'department_id', 'status'])
-      .where('org_id', '=', orgId)
-      .where('status', 'in', ['pending_l1', 'pending_final'])
-      .limit(APPROVAL_SOURCE_LIMIT)
-      .execute(),
-    trx
-      .selectFrom('ludy_hr.employee_profile_change_request')
-      .select(['id', 'employee_id'])
-      .where('org_id', '=', orgId)
-      .where('status', '=', 'pending')
-      .limit(APPROVAL_SOURCE_LIMIT)
-      .execute(),
-    trx
-      .selectFrom('ludy_hr.employment_letter_request')
-      .select(['id', 'employee_id'])
-      .where('org_id', '=', orgId)
-      .where('status', '=', 'pending')
-      .limit(APPROVAL_SOURCE_LIMIT)
-      .execute(),
-  ]);
-
-  const delegatesByDelegator = new Map<string, Set<string>>();
-  for (const d of delegations) {
-    if (!roleByUserId.has(d.delegate_user_id) || roleByUserId.get(d.delegate_user_id) === 'viewer') {
+  const delegatesByDelegator = new Map<string, Array<{ delegateUserId: string; legalEntityId: string }>>();
+  for (const d of snapshot.delegations) {
+    const delRole = roleByUserId.get(d.delegate_user_id);
+    if (delRole !== 'owner' && delRole !== 'admin' && delRole !== 'member') {
       continue;
     }
-    const set = delegatesByDelegator.get(d.delegator_user_id) ?? new Set<string>();
-    set.add(d.delegate_user_id);
-    delegatesByDelegator.set(d.delegator_user_id, set);
+    const list = delegatesByDelegator.get(d.delegator_user_id) ?? [];
+    list.push({ delegateUserId: d.delegate_user_id, legalEntityId: d.legal_entity_id });
+    delegatesByDelegator.set(d.delegator_user_id, list);
   }
 
   const l1UsersByDept = new Map<string, Set<string>>();
-  for (const dept of departments) {
+  for (const dept of snapshot.departments) {
     if (!dept.manager_user_id) continue;
-    const users = new Set<string>();
     const mgrRole = roleByUserId.get(dept.manager_user_id);
-    if (mgrRole && mgrRole !== 'viewer') {
-      users.add(dept.manager_user_id);
+    if (
+      (mgrRole !== 'owner' && mgrRole !== 'admin' && mgrRole !== 'member') ||
+      !inLeScope(dept.manager_user_id, dept.legal_entity_id)
+    ) {
+      continue;
     }
-    for (const delId of delegatesByDelegator.get(dept.manager_user_id) ?? []) {
-      users.add(delId);
+    const users = new Set<string>([dept.manager_user_id]);
+    for (const del of delegatesByDelegator.get(dept.manager_user_id) ?? []) {
+      if (del.legalEntityId !== dept.legal_entity_id) continue;
+      const delRole = roleByUserId.get(del.delegateUserId);
+      if (
+        (delRole === 'owner' || delRole === 'admin' || delRole === 'member') &&
+        inLeScope(del.delegateUserId, dept.legal_entity_id)
+      ) {
+        users.add(del.delegateUserId);
+      }
     }
-    if (users.size > 0) {
-      l1UsersByDept.set(dept.id, users);
-    }
+    l1UsersByDept.set(dept.id, users);
   }
 
   const pendingItemsByApprover = new Map<string, Set<string>>();
   const recordPendingFor = (approverUserId: string, itemKey: string, blockedEmpIds: readonly string[]) => {
-    if (!soleOwner) {
+    if (!(soleOwner && roleByUserId.get(approverUserId) === 'owner')) {
       const approverEmp = empByUserId.get(approverUserId);
       if (approverEmp && blockedEmpIds.includes(approverEmp.id)) return;
     }
@@ -533,7 +479,7 @@ async function evaluateRemindersPlan(
     }
   };
 
-  for (const r of leavePending) {
+  for (const r of snapshot.leavePending) {
     if (!nonErasedEmpIds.has(r.employee_id)) continue;
     distributeItem({
       key: `leave:${r.id}`,
@@ -542,7 +488,7 @@ async function evaluateRemindersPlan(
       isL1: r.status === 'pending_l1',
     });
   }
-  for (const r of otPending) {
+  for (const r of snapshot.otPending) {
     if (!nonErasedEmpIds.has(r.employee_id)) continue;
     distributeItem({
       key: `ot:${r.id}`,
@@ -551,7 +497,7 @@ async function evaluateRemindersPlan(
       isL1: r.status === 'pending_l1',
     });
   }
-  for (const r of corrPending) {
+  for (const r of snapshot.corrPending) {
     if (!nonErasedEmpIds.has(r.employee_id)) continue;
     distributeItem({
       key: `corr:${r.id}`,
@@ -560,7 +506,7 @@ async function evaluateRemindersPlan(
       isL1: r.status === 'pending' || r.status === 'pending_l1',
     });
   }
-  for (const r of swapPending) {
+  for (const r of snapshot.swapPending) {
     if (!nonErasedEmpIds.has(r.requester_employee_id) || !nonErasedEmpIds.has(r.target_employee_id)) continue;
     distributeItem({
       key: `swap:${r.id}`,
@@ -569,7 +515,7 @@ async function evaluateRemindersPlan(
       isL1: true,
     });
   }
-  for (const r of tripPending) {
+  for (const r of snapshot.tripPending) {
     if (!nonErasedEmpIds.has(r.employee_id)) continue;
     distributeItem({
       key: `trip:${r.id}`,
@@ -578,7 +524,7 @@ async function evaluateRemindersPlan(
       isL1: r.status === 'pending_l1',
     });
   }
-  for (const r of profilePending) {
+  for (const r of snapshot.profilePending) {
     if (!nonErasedEmpIds.has(r.employee_id)) continue;
     distributeItem({
       key: `profile:${r.id}`,
@@ -587,7 +533,7 @@ async function evaluateRemindersPlan(
       isL1: false,
     });
   }
-  for (const r of letterPending) {
+  for (const r of snapshot.letterPending) {
     if (!nonErasedEmpIds.has(r.employee_id)) continue;
     distributeItem({
       key: `letter:${r.id}`,
@@ -645,6 +591,239 @@ async function evaluateRemindersPlan(
     approvalDigestCandidates,
     skippedNoChannel,
   };
+}
+
+async function evaluateRemindersPlan(
+  trx: Trx,
+  orgId: string,
+  input: HrChatRemindersTrigger,
+  fallbackNow: Date,
+): Promise<RemindersPlan> {
+  const evaluatedAt = input.atIso ? new Date(input.atIso) : fallbackNow;
+  const clock = resolveVnClock(evaluatedAt);
+  const workweek: Workweek = input.workweek ?? 'mon_sat';
+
+  const [
+    tenantRow,
+    memberRows,
+    roleAssignmentRows,
+    channelRows,
+    linkRows,
+    employeeRows,
+    holidayRows,
+    shiftAssignments,
+    attendanceLogs,
+    approvedLeaves,
+    departments,
+    delegations,
+    leavePending,
+    otPending,
+    corrPending,
+    swapPending,
+    tripPending,
+    profilePending,
+    letterPending,
+  ] = await Promise.all([
+    trx
+      .selectFrom('ludy_kernel.tenant')
+      .select('slug')
+      .where('org_id', '=', orgId)
+      .executeTakeFirst(),
+    trx
+      .selectFrom('ludy_kernel.tenant_member')
+      .select(['user_id', 'role'])
+      .where('org_id', '=', orgId)
+      .execute(),
+    trx
+      .selectFrom('ludy_kernel.role_assignment')
+      .select(['user_id', 'legal_entity_id'])
+      .where('org_id', '=', orgId)
+      .execute(),
+    trx
+      .selectFrom('ludy_hr.chat_channel')
+      .select(['id', 'kind', 'enabled', 'saved_by', 'created_at'])
+      .where('org_id', '=', orgId)
+      .where('enabled', '=', true)
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
+      .execute(),
+    trx
+      .selectFrom('ludy_hr.member_chat_link')
+      .select(['id', 'user_id', 'channel_id', 'consent_given_at', 'revoked_at', 'created_at'])
+      .where('org_id', '=', orgId)
+      .where('kind', 'in', ['telegram', 'zalo_oa'])
+      .where('revoked_at', 'is', null)
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .execute(),
+    trx
+      .selectFrom('ludy_hr.payroll_employee')
+      .select(['id', 'legal_entity_id', 'department_id', 'user_id', 'display_name', 'status', 'ended_on'])
+      .where('org_id', '=', orgId)
+      .where('erased_at', 'is', null)
+      .limit(EMPLOYEE_BATCH_LIMIT)
+      .execute(),
+    trx
+      .selectFrom('ludy_hr.org_holiday_override')
+      .select(['id', 'legal_entity_id', 'override_date', 'kind'])
+      .where('org_id', '=', orgId)
+      .where('override_date', '=', clock.dateVn)
+      .execute(),
+    trx
+      .selectFrom('ludy_hr.shift_assignment as sa')
+      .innerJoin('ludy_hr.shift_template as st', (j) =>
+        j.onRef('st.org_id', '=', 'sa.org_id').onRef('st.id', '=', 'sa.shift_template_id'),
+      )
+      .select([
+        'sa.employee_id',
+        'st.start_minute',
+        'st.end_minute',
+        'st.grace_late_minutes',
+        'st.grace_early_minutes',
+        'st.crosses_midnight',
+      ])
+      .where('sa.org_id', '=', orgId)
+      .where('sa.work_date', '=', clock.dateVn)
+      .where('sa.publish_status', '=', 'published')
+      .where('st.archived_at', 'is', null)
+      .execute(),
+    trx
+      .selectFrom('ludy_hr.attendance_log')
+      .select(['employee_id', 'checked_in_at', 'checked_out_at', 'status'])
+      .where('org_id', '=', orgId)
+      .where('work_date', '=', clock.dateVn)
+      .execute(),
+    trx
+      .selectFrom('ludy_hr.leave_request')
+      .select(['employee_id'])
+      .where('org_id', '=', orgId)
+      .where('status', '=', 'approved')
+      .where('start_on', '<=', clock.dateVn)
+      .where('end_on', '>=', clock.dateVn)
+      .execute(),
+    trx
+      .selectFrom('ludy_hr.department')
+      .select(['id', 'legal_entity_id', 'manager_user_id'])
+      .where('org_id', '=', orgId)
+      .where('archived_at', 'is', null)
+      .execute(),
+    trx
+      .selectFrom('ludy_hr.approval_delegation')
+      .select(['legal_entity_id', 'delegator_user_id', 'delegate_user_id'])
+      .where('org_id', '=', orgId)
+      .where('status', '=', 'active')
+      .where('scope', '=', 'hr_operational')
+      .where('starts_on', '<=', clock.dateVn)
+      .where('ends_on', '>=', clock.dateVn)
+      .execute(),
+    trx
+      .selectFrom('ludy_hr.leave_request')
+      .select(['id', 'legal_entity_id', 'employee_id', 'department_id', 'status'])
+      .where('org_id', '=', orgId)
+      .where('status', 'in', ['pending_l1', 'pending_final'])
+      .limit(APPROVAL_SOURCE_LIMIT)
+      .execute(),
+    trx
+      .selectFrom('ludy_hr.overtime_request')
+      .select(['id', 'legal_entity_id', 'employee_id', 'department_id', 'status'])
+      .where('org_id', '=', orgId)
+      .where('status', 'in', ['pending_l1', 'pending_final'])
+      .limit(APPROVAL_SOURCE_LIMIT)
+      .execute(),
+    trx
+      .selectFrom('ludy_hr.attendance_correction_request')
+      .select(['id', 'legal_entity_id', 'employee_id', 'department_id', 'status'])
+      .where('org_id', '=', orgId)
+      .where('status', 'in', ['pending', 'pending_l1', 'pending_final'])
+      .limit(APPROVAL_SOURCE_LIMIT)
+      .execute(),
+    trx
+      .selectFrom('ludy_hr.shift_swap_request')
+      .select(['id', 'legal_entity_id', 'requester_employee_id', 'target_employee_id', 'department_id', 'status'])
+      .where('org_id', '=', orgId)
+      .where('status', '=', 'pending')
+      .limit(APPROVAL_SOURCE_LIMIT)
+      .execute(),
+    trx
+      .selectFrom('ludy_hr.business_trip_request')
+      .select(['id', 'legal_entity_id', 'employee_id', 'department_id', 'status'])
+      .where('org_id', '=', orgId)
+      .where('status', 'in', ['pending_l1', 'pending_final'])
+      .limit(APPROVAL_SOURCE_LIMIT)
+      .execute(),
+    trx
+      .selectFrom('ludy_hr.employee_profile_change_request')
+      .select(['id', 'legal_entity_id', 'employee_id'])
+      .where('org_id', '=', orgId)
+      .where('status', '=', 'pending')
+      .limit(APPROVAL_SOURCE_LIMIT)
+      .execute(),
+    trx
+      .selectFrom('ludy_hr.employment_letter_request')
+      .select(['id', 'legal_entity_id', 'employee_id'])
+      .where('org_id', '=', orgId)
+      .where('status', '=', 'pending')
+      .limit(APPROVAL_SOURCE_LIMIT)
+      .execute(),
+  ]);
+
+  const assignmentsByUser = new Map<string, Array<string | null>>();
+  for (const ra of roleAssignmentRows) {
+    const list = assignmentsByUser.get(ra.user_id) ?? [];
+    list.push(ra.legal_entity_id);
+    assignmentsByUser.set(ra.user_id, list);
+  }
+
+  let ownerCount = 0;
+  let adminCount = 0;
+  const membersWithScope = memberRows.map((m) => {
+    if (m.role === 'owner') ownerCount += 1;
+    else if (m.role === 'admin') adminCount += 1;
+    const raList = assignmentsByUser.get(m.user_id);
+    let leScope: string[];
+    if (
+      m.role === 'owner' ||
+      m.role === 'admin' ||
+      !raList ||
+      raList.length === 0 ||
+      raList.some((id) => id === null)
+    ) {
+      leScope = ['*'];
+    } else {
+      leScope = [...new Set(raList.filter((id): id is string => id !== null))].sort();
+    }
+    return {
+      user_id: m.user_id,
+      role: m.role,
+      le_scope: leScope,
+    };
+  });
+
+  return computeRemindersPlanFromSnapshot(
+    {
+      tenantSlug: tenantRow?.slug ?? null,
+      soleOwner: ownerCount === 1 && adminCount === 0,
+      members: membersWithScope,
+      channels: channelRows,
+      links: linkRows,
+      employees: employeeRows,
+      holidays: holidayRows,
+      shiftAssignments,
+      attendanceLogs,
+      approvedLeaves,
+      departments,
+      delegations,
+      leavePending,
+      otPending,
+      corrPending,
+      swapPending,
+      tripPending,
+      profilePending,
+      letterPending,
+    },
+    clock,
+    workweek,
+  );
 }
 
 const hrChatRemindersPreview = defineQuery({
@@ -760,5 +939,124 @@ const hrChatRemindersRun = defineCommand({
   },
 });
 
+const hrChatRemindersSweep = defineCommand({
+  name: 'hr.chat.reminders_sweep',
+  input: zHrChatRemindersTrigger,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'system',
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'chat_delivery', [
+      'org_id',
+      'channel_id',
+      'recipient_user_id',
+      'kind',
+      'dedupe_key',
+      'deep_link_path',
+      'summary_meta',
+      'status',
+    ]),
+  ],
+  handler: async (ctx: CommandContext, input: HrChatRemindersTrigger): Promise<HrChatRemindersResult> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Only a system actor may run HR chat reminders sweep');
+    }
+
+    const evaluatedAt = input.atIso ? new Date(input.atIso) : ctx.now;
+    const clock = resolveVnClock(evaluatedAt);
+    const workweek: Workweek = input.workweek ?? 'mon_sat';
+    if (clock.quietHours) {
+      return zHrChatRemindersResult.parse({
+        dryRun: false,
+        evaluatedAt: clock.evaluatedAtIso,
+        dateVn: clock.dateVn,
+        quietHours: true,
+        workday: false,
+        attendanceCandidates: 0,
+        attendanceQueued: 0,
+        approvalDigestCandidates: 0,
+        approvalDigestQueued: 0,
+        deduplicated: 0,
+        skippedNoChannel: 0,
+      });
+    }
+
+    const { rows: snapRows } = await sql<{ snap: HrRemindersSnapshot | null }>`
+      SELECT ludy_hr.chat_reminders_snapshot(${clock.dateVn}::date) AS snap
+    `.execute(ctx.trx);
+    const snap = snapRows[0]?.snap ?? null;
+    if (!snap) {
+      return zHrChatRemindersResult.parse({
+        dryRun: false,
+        evaluatedAt: clock.evaluatedAtIso,
+        dateVn: clock.dateVn,
+        quietHours: false,
+        workday: false,
+        attendanceCandidates: 0,
+        attendanceQueued: 0,
+        approvalDigestCandidates: 0,
+        approvalDigestQueued: 0,
+        deduplicated: 0,
+        skippedNoChannel: 0,
+      });
+    }
+
+    const plan = computeRemindersPlanFromSnapshot(snap, clock, workweek);
+    let attendanceQueued = 0;
+    let approvalDigestQueued = 0;
+    let deduplicated = 0;
+
+    for (let i = 0; i < plan.planned.length; i += ENQUEUE_BATCH_SIZE) {
+      const chunk = plan.planned.slice(i, i + ENQUEUE_BATCH_SIZE);
+      const payload = chunk.map((item) => ({
+        channel_id: item.channelId,
+        recipient_user_id: item.recipientUserId,
+        kind: item.kind,
+        dedupe_key: item.dedupeKey,
+        deep_link_path: item.deepLinkPath,
+        summary_meta: item.summaryMeta,
+      }));
+      const { rows: batchRows } = await sql<{
+        attendance_queued: number;
+        approval_digest_queued: number;
+        deduplicated: number;
+      }>`
+        SELECT attendance_queued, approval_digest_queued, deduplicated
+        FROM ludy_hr.chat_delivery_enqueue_batch(${JSON.stringify(payload)}::jsonb)
+      `.execute(ctx.trx);
+      const batch = batchRows[0];
+      if (batch) {
+        attendanceQueued += batch.attendance_queued;
+        approvalDigestQueued += batch.approval_digest_queued;
+        deduplicated += batch.deduplicated;
+      }
+    }
+
+    ctx.audit({
+      dateVn: plan.clock.dateVn,
+      quietHours: plan.clock.quietHours,
+      workday: plan.workday,
+      attendanceQueued,
+      approvalDigestQueued,
+      deduplicated,
+      source: 'worker_sweep',
+    });
+
+    return zHrChatRemindersResult.parse({
+      dryRun: false,
+      evaluatedAt: plan.clock.evaluatedAtIso,
+      dateVn: plan.clock.dateVn,
+      quietHours: plan.clock.quietHours,
+      workday: plan.workday,
+      attendanceCandidates: plan.attendanceCandidates,
+      attendanceQueued,
+      approvalDigestCandidates: plan.approvalDigestCandidates,
+      approvalDigestQueued,
+      deduplicated,
+      skippedNoChannel: plan.skippedNoChannel,
+    });
+  },
+});
+
 export const hrChatReminderQueries = [hrChatRemindersPreview];
-export const hrChatReminderCommands = [hrChatRemindersRun];
+export const hrChatReminderCommands = [hrChatRemindersRun, hrChatRemindersSweep];

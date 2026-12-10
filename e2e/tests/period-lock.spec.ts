@@ -8,6 +8,7 @@ import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { confirmUnverifiedSignature } from '../lib/inbox.ts';
 import { nextTotp } from '../lib/totp.ts';
 import { openLedger } from '../lib/finance-nav.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 const INVOICE = fileURLToPath(new URL('../../apps/extract/test/fixtures/einvoice-basic.xml', import.meta.url));
 const SELLER = 'CÔNG TY TNHH DỊCH VỤ MẪU';
@@ -20,7 +21,7 @@ test('lock a month, see a posting into it refused, then unlock it with a reason'
   const nav = page.getByRole('navigation');
 
   await test.step('lock September 2026 on the ledger screen', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openLedger(page);
     await page.getByRole('tab', { name: 'Kết thúc kỳ' }).click();
     await expect(page.getByText('Chưa khóa sổ tháng nào.', { exact: false })).toBeVisible();
@@ -33,7 +34,7 @@ test('lock a month, see a posting into it refused, then unlock it with a reason'
   });
 
   await test.step('the approval of a September invoice is refused and says why', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await nav.getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
     await page.locator('input[type=file]').setInputFiles(INVOICE);
     await expect(page.getByRole('link', { name: SELLER })).toBeVisible({ timeout: 60_000 });
@@ -49,7 +50,7 @@ test('lock a month, see a posting into it refused, then unlock it with a reason'
   });
 
   await test.step('the owner unlocks September with a reason, then the approval goes through', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openLedger(page);
     await page.getByRole('tab', { name: 'Kết thúc kỳ' }).click();
     await page.getByRole('button', { name: 'Mở khóa tháng 09/2026' }).click();
@@ -60,7 +61,7 @@ test('lock a month, see a posting into it refused, then unlock it with a reason'
     await confirm.click();
     await expect(page.getByText('Chưa khóa sổ tháng nào.', { exact: false })).toBeVisible();
 
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await nav.getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
     await page.getByRole('link', { name: SELLER }).click();
     await confirmUnverifiedSignature(page);

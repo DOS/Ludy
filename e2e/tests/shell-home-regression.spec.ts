@@ -141,21 +141,20 @@ async function assertMinTargetSize(locator: Locator, label: string, minPx = 44):
   expect(box?.width ?? 0, `${label} width`).toBeGreaterThanOrEqual(minPx);
 }
 
-async function measurePrimaryRailY(page: Page): Promise<Record<string, { linkY: number; iconY: number }>> {
-  const apps = page.getByRole('complementary').getByRole('list', { name: 'Ứng dụng' });
-  const result: Record<string, { linkY: number; iconY: number }> = {};
-  for (const name of ['Tổng quan', 'Tài chính', 'Cộng tác']) {
-    const link = apps.getByRole('link', { name, exact: true });
-    await expect(link).toBeVisible();
-    const linkBox = await link.boundingBox();
-    const iconBox = await link.locator('svg').first().boundingBox();
-    result[name] = {
-      linkY: Math.round(linkBox?.y ?? -1),
-      iconY: Math.round(iconBox?.y ?? -1),
-    };
-    expect(result[name].linkY, `${name} rail link y`).toBeGreaterThanOrEqual(0);
-    expect(result[name].iconY, `${name} rail icon y`).toBeGreaterThanOrEqual(0);
-  }
+async function measureSidebarChromeY(page: Page): Promise<{ switcherY: number; settingsY: number }> {
+  const sidebar = page.getByTestId('desktop-sidebar');
+  const switcher = sidebar.getByTestId('app-switcher-trigger');
+  const settings = sidebar.getByTestId('rail-settings-link');
+  await expect(switcher).toBeVisible();
+  await expect(settings).toBeVisible();
+  const switcherBox = await switcher.boundingBox();
+  const settingsBox = await settings.boundingBox();
+  const result = {
+    switcherY: Math.round(switcherBox?.y ?? -1),
+    settingsY: Math.round(settingsBox?.y ?? -1),
+  };
+  expect(result.switcherY, 'app-switcher-trigger y').toBeGreaterThanOrEqual(0);
+  expect(result.settingsY, 'rail-settings-link y').toBeGreaterThanOrEqual(0);
   return result;
 }
 
@@ -173,12 +172,13 @@ async function assertDesktopTopBarStability(
   const vyBtn = topBar.getByTestId('topbar-vy-btn');
   const quickCreateBtn = topBar.getByTestId('shell-quick-capture-btn');
   const bellLink = topBar.getByTestId('topbar-notifications-link');
-  const settingsLink = topBar.getByTestId('topbar-settings-link');
   const accountBtn = topBar.getByTestId('account-menu-trigger');
+  const railSettingsLink = page.getByTestId('desktop-sidebar').getByTestId('rail-settings-link');
 
-  for (const control of [homeLogo, searchBtn, vyBtn, quickCreateBtn, bellLink, settingsLink, accountBtn]) {
-    await expect(control, `${label} top bar control`).toBeVisible();
-    await expect(control, `${label} top bar control in viewport`).toBeInViewport();
+  await expect(topBar.getByTestId('topbar-settings-link'), `${label} settings gear absent from top bar`).toHaveCount(0);
+  for (const control of [homeLogo, searchBtn, vyBtn, quickCreateBtn, bellLink, accountBtn, railSettingsLink]) {
+    await expect(control, `${label} shell control`).toBeVisible();
+    await expect(control, `${label} shell control in viewport`).toBeInViewport();
   }
 
   const bannerBox = await topBar.boundingBox();
@@ -309,7 +309,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
   await test.step('1 & 2. four viewports zero overflow, phone >=44px targets, Top Bar persistence, and 0px rail icon shift', async () => {
     for (const viewport of VIEWPORTS) {
       await page.setViewportSize(viewport);
-      let baselineRailY: Record<string, { linkY: number; iconY: number }> | null = null;
+      let baselineChromeY: { switcherY: number; settingsY: number } | null = null;
       let baselineAccountPos: { accountRightGap: number; accountY: number } | null = null;
 
       for (const route of routes) {
@@ -359,9 +359,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
           }
           const desktopSidebar = page.getByTestId('desktop-sidebar');
           const sidebarBox = await desktopSidebar.boundingBox();
-          expect(Math.round(sidebarBox?.width ?? 0), `${viewport.width}x${viewport.height} ${route.name} sidebar width`).toBe(
-            route.hasSecondaryNav ? 288 : 64,
-          );
+          expect(Math.round(sidebarBox?.width ?? 0), `${viewport.width}x${viewport.height} ${route.name} sidebar width`).toBe(240);
 
           if (viewport.width === 768 && route.name === 'notifications') {
             // Shell switches to desktop top bar at md (768px), while Notifications stays single-column until lg (1024px).
@@ -369,23 +367,23 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
             await expect(page.getByTestId('notifications-master-detail')).toHaveCount(0);
           }
 
-          const railY = await measurePrimaryRailY(page);
-          if (baselineRailY === null) {
-            baselineRailY = railY;
+          const chromeY = await measureSidebarChromeY(page);
+          if (baselineChromeY === null) {
+            baselineChromeY = chromeY;
           } else {
-            expect(railY, `${viewport.width}x${viewport.height} ${route.name} rail 0px shift`).toEqual(baselineRailY);
+            expect(chromeY, `${viewport.width}x${viewport.height} ${route.name} sidebar chrome 0px shift`).toEqual(baselineChromeY);
           }
 
           if (viewport.width === 1280 && route.name === 'ledger') {
             await page.keyboard.press('[');
             await expect
               .poll(() => desktopSidebar.boundingBox().then((b) => Math.round(b?.width ?? 0)))
-              .toBe(64);
-            expect(await measurePrimaryRailY(page), '1280x800 ledger collapsed rail 0px shift').toEqual(baselineRailY);
+              .toBe(0);
             await page.keyboard.press('[');
             await expect
               .poll(() => desktopSidebar.boundingBox().then((b) => Math.round(b?.width ?? 0)))
-              .toBe(288);
+              .toBe(240);
+            expect(await measureSidebarChromeY(page), '1280x800 ledger re-expanded sidebar 0px shift').toEqual(baselineChromeY);
           }
         }
       }
@@ -607,7 +605,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
 
   await test.step('5b. invited member excludes finance_approvals and produces zero >=400 RPCs on /overview', async () => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.getByRole('banner').getByTestId('topbar-settings-link').click();
+    await page.getByTestId('desktop-sidebar').getByTestId('rail-settings-link').click();
     await openSettingsTab(page, 'security');
     await page.getByRole('button', { name: 'Bật xác thực hai lớp' }).click();
     const secret = (await page.getByLabel('Khóa thiết lập').textContent())?.trim() ?? '';

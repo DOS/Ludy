@@ -7524,6 +7524,8 @@ export interface SignReminderSettingsTable {
   default_expiry_days: number | null;
   auto_remind_before_expiry_default: Generated<boolean>;
   zalo_remind_enabled: Generated<boolean>;
+  approval_threshold_enabled: Generated<boolean>;
+  approval_threshold_vnd: string | null;
 }
 
 /** ludy_sign.signer */

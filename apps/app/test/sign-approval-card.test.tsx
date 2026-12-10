@@ -183,6 +183,10 @@ describe('eSign Slice 9b Pre-send Internal Approval UI (#6347)', () => {
       approvalRequestedBy: OWNER_ID,
       approvalDecidedAt: null,
       contentChangedSinceApproval: false,
+      thresholdRequired: false,
+      thresholdVnd: null,
+      contractValueVnd: null,
+      ownerAdminApproved: false,
       configuredApprovers: [
         {
           id: '01900000-0000-7000-8000-000000000101',
@@ -454,6 +458,10 @@ describe('eSign Slice 9b Pre-send Internal Approval UI (#6347)', () => {
       approvalRequestedAt: '2026-12-04T02:00:00.000Z',
       approvalDecidedAt: null,
       contentChangedSinceApproval: false,
+      thresholdRequired: false,
+      thresholdVnd: null,
+      contractValueVnd: null,
+      ownerAdminApproved: false,
       configuredApprovers: [
         {
           id: '01900000-0000-7000-8000-000000000099',
