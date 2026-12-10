@@ -65,6 +65,7 @@ import { financeHomeMoneyQuery } from './home-money.ts';
 import { financeMonthCloseQuery } from './month-close.ts';
 import { financeYearEndQuery } from './year-end.ts';
 import { financeFxRevaluationQuery } from './fx-revaluation.ts';
+import { financeFxRatesReferenceQuery } from './fx-rate-hub.ts';
 import { financeExpenseVarianceQuery } from './expense-variance.ts';
 import { financeUnusualEntriesQuery, unusualEntriesReview } from './unusual-entries.ts';
 import { financeQuarterSummaryQuery } from './quarter-summary.ts';
@@ -377,6 +378,24 @@ export * from './domain/opening-balance.ts';
 export * from './domain/stock-opening.ts';
 export * from './domain/cash-voucher.ts';
 export * from './domain/foreign-currency.ts';
+export * from './domain/fx-rate-hub.ts';
+export {
+  FX_RATE_ENDPOINTS,
+  FX_RATE_FETCH_TIMEOUT_MS,
+  FX_RATE_MAX_RESPONSE_BYTES,
+  buildFxRateEgressOptions,
+  createFxRatesReferenceQuery,
+  financeFxRatesReferenceQuery,
+  lookupFxRates,
+  zFxRatesReferenceInput,
+  type FxRateEndpoint,
+  type FxRateFetcher,
+  type FxRateHubDeps,
+  type FxRateLookupParams,
+  type FxRateUnavailableReason,
+  type FxRatesReferenceInput,
+  type FxRatesReferenceResult,
+} from './fx-rate-hub.ts';
 export * from './domain/bank-statement.ts';
 export * from './domain/bank-match.ts';
 export { type OrgChartAccount } from './accounts.ts';
@@ -456,6 +475,7 @@ export const financeQueries = [
   financeMonthCloseQuery,
   financeYearEndQuery,
   financeFxRevaluationQuery,
+  financeFxRatesReferenceQuery,
   financeExpenseVarianceQuery,
   financeUnusualEntriesQuery,
   financeQuarterSummaryQuery,
