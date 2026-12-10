@@ -15491,6 +15491,7 @@ export const en = {
         google: { name: 'Google Ads', tagline: 'Search and YouTube' },
         tiktok: { name: 'TikTok Ads', tagline: 'TikTok campaigns' },
         linkedin: { name: 'LinkedIn Ads', tagline: 'B2B campaigns on LinkedIn' },
+        x: { name: 'X Ads', tagline: 'Promoted posts and campaigns on X' },
         sandbox: { name: 'Test account', tagline: 'Sample figures to try it out' },
       },
     },
@@ -15540,6 +15541,15 @@ export const en = {
       note: '{brand} only asks for permission to read ad reports; it creates or changes no campaign on TikTok Ads.',
       expiry: 'You can disconnect at any time; your synced figures stay stored.',
       reconnect: 'Reconnect with TikTok Ads',
+    },
+    // X Ads accounts, connected through the deployment's own X developer OAuth 2.0 PKCE client, read only (#7925).
+    connectX: {
+      title: 'X Ads',
+      action: 'Connect an X Ads account',
+      another: 'Connect another X Ads account',
+      note: '{brand} only asks for read-only permission to read X Ads reports; it never creates, edits, or changes campaign budgets.',
+      expiry: '{brand} refreshes access automatically during sync; if you revoke access on X, reconnect here.',
+      reconnect: 'Reconnect with X Ads',
     },
     // Running ads from Ludy (ADR-0043, #2294, W0a): the switches and the spend caps. What opens the way to spend is a request
     // that someone approves in the Inbox; nothing here spends yet.
@@ -16286,7 +16296,17 @@ export const en = {
     notFinal: 'not final',
     notFinalHint: 'The figures of recent days can still change because the ad platform revises them later. A day marked "not final" is not the last figure.',
     reachHint: 'Reach cannot be added across days (one person may see ads on several days), so it shows by day only.',
-    resultKinds: { purchase: 'Purchases', lead: 'Leads', conversion: 'Conversions', complete_payment: 'Completed payments', leads: 'Leads', conversions: 'Conversions', clicks: 'Clicks' },
+    resultKinds: {
+      purchase: 'Purchases',
+      lead: 'Leads',
+      conversion: 'Conversions',
+      complete_payment: 'Completed payments',
+      leads: 'Leads',
+      conversions: 'Conversions',
+      clicks: 'Clicks',
+      engagements: 'Engagements',
+      conversion_purchases: 'Purchases',
+    },
     settings: {
       title: 'Ad account settings',
       resultKind: 'Result type counted',

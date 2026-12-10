@@ -314,6 +314,7 @@ const ALLOWED_READ_SCOPES: Readonly<Record<string, ReadonlySet<string>>> = {
   google_ads: new Set(['https://www.googleapis.com/auth/adwords']),
   linkedin_ads: new Set(['r_ads', 'r_ads_reporting']),
   tiktok_ads: new Set(['reporting']),
+  x_ads: new Set(['tweet.read', 'users.read', 'offline.access', 'ads.read']),
 };
 const DEFAULT_ALLOWED_READ_SCOPES: ReadonlySet<string> = new Set(['ads_read', 'public_profile', 'https://www.googleapis.com/auth/adwords', 'r_ads', 'r_ads_reporting', 'reporting']);
 
@@ -357,7 +358,8 @@ export const adsAccountList = defineQuery({
       connectionExpiresAt: r.status === 'active' ? stamp(r.expires_at) : null,
       // What the sealed token can do beyond reading ad reports (a Meta token holds every permission the person granted the
       // app): the screen says so. Standard read-only scopes per provider (Meta ads_read/public_profile, Google adwords,
-      // LinkedIn r_ads/r_ads_reporting, TikTok reporting) are excluded; anything else is reported here.
+      // LinkedIn r_ads/r_ads_reporting, TikTok reporting, X tweet.read/users.read/offline.access/ads.read) are excluded;
+      // anything else is reported here.
       extraScopes: extraScopesForAdAccount(r.provider, r.scopes),
       provider: r.provider,
       name: r.name,

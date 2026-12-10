@@ -55,7 +55,7 @@ vi.mock('../src/lib/api.ts', async () => {
 const { AdsBankLines } = await import('../src/components/ads-bank-lines.tsx');
 const { AdsBooksStrip } = await import('../src/components/ads-books-strip.tsx');
 const { AdsCommittedStrip } = await import('../src/components/ads-committed.tsx');
-const { AccountHeader, AdsEmpty, AdsSettingsCard, Breakdowns, ConnectGoogle, ConnectLinkedIn, ConnectMeta, ConnectSandboxForm, ConnectTikTok, Totals } = await import('../src/routes/ads.tsx');
+const { AccountHeader, AdsEmpty, AdsSettingsCard, Breakdowns, ConnectGoogle, ConnectLinkedIn, ConnectMeta, ConnectSandboxForm, ConnectTikTok, ConnectX, Totals } = await import('../src/routes/ads.tsx');
 const { AdsWeeklyNoteCard } = await import('../src/components/ads-weekly-note.tsx');
 const { AdsWriteCard, CapForm, capAmountOf, isCapAmount } = await import('../src/components/ads-write.tsx');
 const { AdsProposalCard } = await import('../src/components/ads-proposal-card.tsx');
@@ -1781,6 +1781,26 @@ describe('Google Ads connection, short refresh-token warning, and 7-day comparis
     expect(active).toContain(filled(en.ads.readOnly));
 
     expect(Object.keys(viMessages.ads.connectTikTok).sort()).toEqual(Object.keys(en.ads.connectTikTok).sort());
+    expect(Object.keys(viMessages.ads.connectDialog.platforms).sort()).toEqual(Object.keys(en.ads.connectDialog.platforms).sort());
+  });
+
+  it('offers X Ads on the empty screen when configured, renders ConnectX with read-only copy, and keeps VI/EN locale keys in sync (#7925)', () => {
+    const withX = render(<AdsEmpty canManage sandbox={false} x={{ slug: 'acme' }} entities={one} onConnected={() => undefined} />);
+    expect(withX).toContain(en.ads.connectDialog.openButton);
+    expect(withX).not.toContain(en.ads.noPlatform);
+
+    const xCard = render(<ConnectX slug="acme" />);
+    expect(xCard).toContain(en.ads.connectX.title);
+    expect(xCard).toContain(en.ads.connectX.action);
+    expect(xCard).toContain('read-only permission');
+    expect(xCard).not.toMatch(/ads-api\.x\.com|oauth2|ads\.read/);
+
+    const xReconnect = render(<ConnectX slug="acme" another reconnect />, 'vi');
+    expect(xReconnect).toContain(viMessages.ads.connectX.reconnect);
+
+    const xHeader = render(<AccountHeader account={account({ provider: 'x_ads' })} canRefresh onRequested={() => undefined} />);
+    expect(xHeader).toContain('X Ads');
+    expect(Object.keys(viMessages.ads.connectX).sort()).toEqual(Object.keys(en.ads.connectX).sort());
     expect(Object.keys(viMessages.ads.connectDialog.platforms).sort()).toEqual(Object.keys(en.ads.connectDialog.platforms).sort());
   });
 
