@@ -7,6 +7,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import { exec } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 test.use({ timezoneId: 'Asia/Ho_Chi_Minh' });
 
@@ -22,7 +23,7 @@ test('a deal becomes a quote, is sent by link, opens on the public page, is acce
   const dealCard = () => page.getByTestId('deal-card').filter({ hasText: 'Gói kế toán năm' });
 
   await test.step('a deal for the customer', async () => {
-    await nav.getByRole('link', { name: 'Engage', exact: true }).click();
+    await openApp(page, 'Engage');
     await nav.getByRole('link', { name: 'Cơ hội' }).click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/deals$`));
     await page.getByRole('button', { name: 'Thêm cơ hội' }).click();

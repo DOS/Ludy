@@ -8,6 +8,7 @@ import { useTranslations } from 'use-intl';
 import type { MisaAmisPreview, MisaAmisPushConfirm, MisaAmisPushConfirmed, MisaAmisPushRow } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { canSettle, checkIsYoung, confirmedAnything, openRows, previewSendable, type PushOffer } from '../lib/misa-amis-push.ts';
@@ -168,12 +169,14 @@ export function MisaAmisPushList({ connectionId, canManage }: { connectionId: st
   // Read once per render of the list: a row crossing the 24 hours while the screen is open shows its buttons at the next refetch, and the server checks the age again anyway.
   const now = Date.now();
   return (
-    <details className="mt-3 rounded-md border border-border p-3 text-sm" data-testid="misa-amis-pushes">
-      <summary className="cursor-pointer font-medium text-foreground">
-        {t('listTitle')}
-        {openRows(list) > 0 && <span className="ml-2 text-xs font-normal text-muted-foreground">{t('listOpen', { count: String(openRows(list)) })}</span>}
-      </summary>
-      <p className="mt-2 text-muted-foreground">{t('listHint')}</p>
+    <DisclosureCard
+      title={t('listTitle')}
+      badge={openRows(list) > 0 ? <span className="text-xs font-normal text-muted-foreground">{t('listOpen', { count: String(openRows(list)) })}</span> : undefined}
+      keepMounted
+      className="mt-3"
+      data-testid="misa-amis-pushes"
+    >
+      <p className="text-muted-foreground">{t('listHint')}</p>
       {rows.error ? (
         <ErrorText>{errorMessage(rows.error)}</ErrorText>
       ) : list.length === 0 ? (
@@ -187,6 +190,6 @@ export function MisaAmisPushList({ connectionId, canManage }: { connectionId: st
           ))}
         </ul>
       )}
-    </details>
+    </DisclosureCard>
   );
 }

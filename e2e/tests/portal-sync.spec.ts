@@ -6,6 +6,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import { FAKE_CAPTCHA_ANSWER, FAKE_PORTAL_PASSWORD } from '../fake-tax-portal/server.ts';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
+import { openApp } from '../lib/app-nav.ts';
+import { openTab } from '../lib/finance-nav.ts';
 
 // The fixture's synthetic buyer (checksum-invalid on purpose, #157); the fake portal names the logged-in tax code as the
 // buyer of every invoice.
@@ -43,9 +45,9 @@ test('fetch the period purchase list and invoice XML from the tax portal', async
   // The org's own field (a <dd>): the legal entities card shows the default entity's code too (#1278).
   await expect(page.getByRole('definition').getByText(BUYER_TAX_CODE, { exact: true })).toBeVisible();
 
-  await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+  await openApp(page, 'Tài chính');
   await nav.getByRole('link', { name: 'Thuế', exact: true }).click();
-  await page.getByRole('link', { name: 'Đối chiếu cổng thuế' }).click();
+  await openTab(page, 'Hóa đơn Cổng thuế');
   await choosePeriod(page);
   await page.getByRole('button', { name: 'Lấy danh sách từ cổng thuế' }).click();
   const panel = page.getByRole('region', { name: 'Lấy danh sách từ cổng thuế' });
@@ -79,16 +81,16 @@ test('fetch the period purchase list and invoice XML from the tax portal', async
   });
 
   await test.step('the downloaded invoices wait in the Inbox', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await nav.getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
     await expect(page.getByRole('row').filter({ has: page.getByRole('link', { name: SELLER }) })).toHaveCount(2, { timeout: 120_000 });
     await expect(page.getByRole('row').filter({ hasText: 'CÔNG TY CỔ PHẦN VẬT TƯ MẪU' })).toHaveCount(1, { timeout: 60_000 });
   });
 
   await test.step('the reconciliation counts them as waiting in the Inbox', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await nav.getByRole('link', { name: 'Thuế', exact: true }).click();
-    await page.getByRole('link', { name: 'Đối chiếu cổng thuế' }).click();
+    await openTab(page, 'Hóa đơn Cổng thuế');
     // A fresh read: the screen's cached comparison is from before the proposals existed.
     await page.reload();
     await choosePeriod(page);

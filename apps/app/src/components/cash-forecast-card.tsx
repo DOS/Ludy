@@ -11,9 +11,9 @@ import { Card } from '@ludy/ui/components/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { CashForecastItems } from './cash-forecast-items.tsx';
 import { CashForecastLine } from './cash-forecast-line.tsx';
-import { ErrorText } from './ui.tsx';
+import { LoadError } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, orpc } from '../lib/api.ts';
+import { orpc } from '../lib/api.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 
 const isNegative = (amount: string): boolean => amount.startsWith('-') && !/^-0(\.0+)?$/.test(amount);
@@ -180,7 +180,6 @@ export function CashForecastView({
 
 // The card of the Tổng quan: the forecast of the chosen legal entity, read again with the screen.
 export function CashForecastCard({ legalEntityId, ready }: { legalEntityId: string | undefined; ready: boolean }) {
-  const t = useTranslations('financeCashForecast');
   const live = useStreamLive();
   const [includeTaxEstimates, setIncludeTaxEstimates] = useState(true);
   const input = legalEntityId ? { legalEntityId, includeTaxEstimates } : { includeTaxEstimates };
@@ -188,12 +187,7 @@ export function CashForecastCard({ legalEntityId, ready }: { legalEntityId: stri
   if (query.isError) {
     return (
       <section className="mt-8">
-        <ErrorText>
-          {errorMessage(query.error)}{' '}
-          <button type="button" className="min-h-11 underline" onClick={() => void query.refetch()}>
-            {t('retry')}
-          </button>
-        </ErrorText>
+        <LoadError error={query.error} refetch={query.refetch} isFetching={query.isFetching} />
       </section>
     );
   }

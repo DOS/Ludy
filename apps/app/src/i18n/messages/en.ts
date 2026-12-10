@@ -160,6 +160,8 @@ export const en = {
     },
     myWorkSidebar: {
       toggleList: 'Expand or collapse task buckets',
+      teamTasks: 'Team tasks',
+      myWork: 'My work',
       inbox: 'Inbox',
       today: 'Today',
       upcoming: 'Upcoming',
@@ -176,16 +178,26 @@ export const en = {
       toggleInbox: 'Expand or collapse conversations',
       toggleContacts: 'Expand or collapse contacts',
       toggleSocial: 'Expand or collapse posts',
+      toggleAds: 'Expand or collapse ads',
       inboxNew: 'New',
       inboxPending: 'Pending',
       inboxResolved: 'Resolved',
       contactsPeople: 'Contacts',
       contactsCompanies: 'Companies',
       socialCalendar: 'Schedule',
+      socialNotifications: 'Post updates',
       socialChannels: 'Connected channels',
       socialIdeas: 'Ideas',
       socialBio: 'Bio page',
       socialFeeds: 'Feeds',
+      adsFigures: 'Ad figures',
+      adsCampaigns: 'Ad campaigns',
+    },
+    hrSidebar: {
+      togglePayroll: 'Expand or collapse payroll',
+      payrollRuns: 'Payroll',
+      payrollDeclarations: 'SI/PIT declarations',
+      payrollBankTemplates: 'Bank templates',
     },
     financeSidebar: {
       toggleDocuments: 'Expand or collapse documents',
@@ -312,6 +324,7 @@ export const en = {
       ai: '{brand} AI',
     },
     appsLabel: 'Apps',
+    appSwitcherLabel: 'Switch app',
     // The headings of a menu's groups: the three areas of work of the Engage app (#2435) and the foot group. Tài chính has one group, its headings are retired (lean nav F2, #4792).
     groups: {
       inbox: 'Inbox',

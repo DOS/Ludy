@@ -77,8 +77,8 @@ test('an owner switches Social off and on again from Settings', async ({ page })
   await expect(page.getByTestId('org-app-social').getByRole('switch')).toBeChecked();
   await page.goto(`/o/${slug}/social`);
   await expect(page).toHaveURL(new RegExp(`/o/${slug}/social`));
-  // The screen is there, not a loading or an error state: Engage is back in the menu and the Social page shows its own subtitle.
-  await expect(page.getByRole('complementary').getByRole('list', { name: 'Ứng dụng' }).getByRole('link', { name: 'Engage' })).toBeVisible();
+  // The screen is there, not a loading or an error state: Engage is active in the App Switcher and the Social page shows its own subtitle.
+  await expect(page.getByRole('complementary').getByTestId('app-switcher-trigger')).toContainText('Engage');
   await expect(page.getByRole('main').getByText('Soạn một lần, chỉnh theo từng kênh')).toBeVisible();
 });
 

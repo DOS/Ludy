@@ -10,6 +10,7 @@ import { tabTo } from '../lib/inbox.ts';
 import { nextTotp } from '../lib/totp.ts';
 import { openSettingsTab } from '../lib/settings.ts';
 import { openLedger, openMenu, openMoreItem } from '../lib/finance-nav.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 const INVOICE = fileURLToPath(new URL('../../apps/extract/test/fixtures/einvoice-basic.xml', import.meta.url));
 const SELLER = 'CÔNG TY TNHH DỊCH VỤ MẪU';
@@ -120,7 +121,7 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
   await test.step('vendor, document and entry lists', async () => {
     const nav = page.getByRole('navigation');
 
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openMenu(page, 'Mua hàng');
     const vendor = page.getByRole('row').filter({ hasText: SELLER });
     await expect(vendor).toHaveCount(1);
@@ -139,14 +140,14 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
     await expect(form).toHaveCount(0);
     await expect(vendor.getByRole('cell').first()).toHaveText(`${SELLER}024 3826 0000 · hoadon@example.com`);
 
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await nav.getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
     await page.getByRole('link', { name: 'Tất cả chứng từ' }).click();
     const document = page.getByRole('row').filter({ hasText: 'C26TAB-1234' });
     await expect(document).toHaveCount(1);
     await expect(document.getByRole('cell')).toHaveText(['15/09/2026', 'C26TAB-1234', 'Mua vào', SELLER, /^1\.800\.000/, /^180\.000/, /^1\.980\.000/, 'Đã ghi sổ', 'Xem nhanhGhi chú']);
 
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openMoreItem(page, 'Sổ sách');
     await expect(page.getByText(MEMO)).toBeVisible();
     const line = (account: string) => page.getByRole('row').filter({ has: page.getByRole('cell', { name: new RegExp(`^${account} `) }) });
@@ -187,7 +188,7 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
   });
 
   await test.step('VAT working for September 2026 and its Excel export (#316)', async () => {
-    await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await page.getByRole('navigation').getByRole('link', { name: 'Thuế', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Tờ khai thuế GTGT' })).toBeVisible();
     await page.getByLabel('Kỳ khai', { exact: true }).selectOption('month');
@@ -216,7 +217,7 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
   });
 
   await test.step('ledger reports for September 2026 and their Excel export (#321)', async () => {
-    await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openLedger(page);
     await expect(page.getByRole('heading', { name: 'Sổ sách', exact: true })).toBeVisible();
     await page.getByLabel('Kỳ báo cáo', { exact: true }).selectOption('month');
@@ -269,7 +270,7 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
     await add.getByRole('button', { name: 'Thêm', exact: true }).click();
     await expect(page.getByText('6422.VP', { exact: true })).toBeVisible();
 
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openMenu(page, 'Mua hàng');
     const picker = page.getByRole('combobox', { name: `Tài khoản mặc định của ${SELLER}` });
     await picker.selectOption('6422.VP');

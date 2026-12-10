@@ -20,7 +20,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { citQuarterParts, citQuarters } from '../lib/cit-estimate.ts';
 import { DateInput } from '../components/date-input.tsx';
-import { ErrorText } from '../components/ui.tsx';
+import { ErrorText, LoadError } from '../components/ui.tsx';
 
 function Figure({ label, value, hint }: { label: string; value: string; hint?: string | undefined }) {
   return (
@@ -501,12 +501,7 @@ export function CitEstimateCard({ slug, legalEntityId, ready }: { slug: string; 
       </div>
       <Card className="mt-3 p-4">
         {read.isError ? (
-          <ErrorText>
-            {errorMessage(read.error)}{' '}
-            <button type="button" className="min-h-11 underline md:min-h-8" onClick={() => void read.refetch()}>
-              {t('retry')}
-            </button>
-          </ErrorText>
+          <LoadError error={read.error} refetch={read.refetch} isFetching={read.isFetching} />
         ) : !data ? (
           <p className="text-sm text-muted-foreground" aria-busy="true">
             {t('loading')}

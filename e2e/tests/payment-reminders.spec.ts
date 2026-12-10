@@ -9,6 +9,7 @@ import { MAILPIT_URL } from '../lib/mail.ts';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
 import { nextTotp } from '../lib/totp.ts';
 import { openCustomers } from '../lib/finance-nav.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 const INVOICE = fileURLToPath(new URL('../../apps/extract/test/fixtures/einvoice-basic.xml', import.meta.url));
 // The fixture's synthetic tax codes: checksum-invalid on purpose (#157). The org is the fixture's seller here.
@@ -55,7 +56,7 @@ test('lists an overdue customer, drafts the reminder, sends it on a click with t
   });
 
   await test.step('nothing is overdue before a sale is booked', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openCustomers(page);
     await page.getByRole('link', { name: 'Nhắc thu nợ' }).click();
     await expect(page.getByRole('heading', { name: 'Nhắc thu nợ' })).toBeVisible();
@@ -63,7 +64,7 @@ test('lists an overdue customer, drafts the reminder, sends it on a click with t
   });
 
   await test.step('book the sale (dated 15/09/2026) with a second factor', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await nav.getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
     await page.locator('input[type=file]').setInputFiles(INVOICE);
     const proposal = page.getByRole('row').filter({ has: page.getByRole('link', { name: BUYER }) });
@@ -79,7 +80,7 @@ test('lists an overdue customer, drafts the reminder, sends it on a click with t
   });
 
   await test.step('the customer has no email yet: the reminder cannot be sent', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openCustomers(page);
     await page.getByRole('link', { name: 'Nhắc thu nợ' }).click();
     const row = page.getByTestId('reminder-row').filter({ hasText: BUYER });

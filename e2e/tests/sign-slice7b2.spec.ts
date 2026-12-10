@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser, storedSession } from '../lib/session.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 /**
  * Playwright E2E coverage for eSign Slice 7b-2 (DOS/Ludy #5695, #5733):
@@ -152,7 +153,7 @@ test('Slice 7b-2: conditional fields, server-side decimal.js VAT formula, hidden
     slug = await createOrg(page, 'E2E eSign S7b2');
 
     const nav = page.getByRole('navigation');
-    await nav.getByRole('link', { name: 'eSign', exact: true }).click();
+    await openApp(page, 'eSign');
     await nav.getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes$`));
 

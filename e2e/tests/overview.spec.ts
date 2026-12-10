@@ -3,6 +3,7 @@
 import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 const INVOICE = fileURLToPath(new URL('../../apps/extract/test/fixtures/einvoice-basic.xml', import.meta.url));
 const SELLER = 'CÔNG TY TNHH DỊCH VỤ MẪU';
@@ -11,11 +12,10 @@ test('the overview counts what waits and opens the screen that clears it', async
   await page.goto('/');
   await signInNewUser(page, newEmail('overview'));
   await createOrg(page, 'Công ty Tổng Quan');
-  const overview = page.getByRole('navigation').getByRole('link', { name: 'Tổng quan', exact: true });
 
   await test.step('a new org has nothing waiting, and the tax box offers the choice as a button', async () => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await overview.click();
+    await openApp(page, 'Tổng quan');
     await expect(page.getByRole('heading', { name: 'Tổng quan', exact: true })).toBeVisible();
     await expect(page.getByText('Hôm nay chưa có việc nào cần bạn')).toBeVisible();
     await expect(page.getByText('Chưa chọn kỳ khai thuế')).toBeVisible();
@@ -30,16 +30,16 @@ test('the overview counts what waits and opens the screen that clears it', async
     await apps.getByRole('link', { name: 'Ludy Tài chính', exact: true }).click();
     await expect(page).toHaveURL(/\/accounting$/);
     // The overview is the first entry of the switcher.
-    await overview.click();
+    await openApp(page, 'Tổng quan');
     await expect(page).toHaveURL(/\/overview$/);
   });
 
   await test.step('an invoice in the Inbox shows as one proposal to approve', async () => {
-    await page.getByRole('navigation').getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await page.getByRole('navigation').getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
     await page.locator('input[type=file]').setInputFiles(INVOICE);
     await expect(page.getByRole('link', { name: SELLER })).toBeVisible({ timeout: 60_000 });
-    await overview.click();
+    await openApp(page, 'Tổng quan');
     // One invoice is one row of "Hôm nay cần bạn", counted once (#3591), and the row opens the proposal.
     const proposals = page.getByRole('link', { name: /^1 hóa đơn .* chờ bạn duyệt/ });
     await expect(proposals).toBeVisible();

@@ -5,6 +5,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { openLedger } from '../lib/finance-nav.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 const accountButton = (scope: Locator | Page) => scope.getByRole('button', { name: /^Tài khoản:/ });
 const orgButton = (scope: Locator | Page) => scope.getByRole('button', { name: /^Tổ chức:/ });
@@ -17,7 +18,6 @@ test('the bottom account popover switches orgs, theme, and language by mouse and
   const second = await createOrg(page, 'Công ty Hướng Dương');
   await expect(page).toHaveURL(new RegExp(`/o/${second}/overview$`));
   const topBar = page.getByRole('banner');
-  const sidebar = page.getByRole('complementary');
   const trigger = accountButton(topBar);
 
   await test.step('active org context sits on the top-right account trigger, not an inline org dropdown', async () => {
@@ -94,7 +94,7 @@ test('the bottom account popover switches orgs, theme, and language by mouse and
   });
 
   await test.step('on an App screen, the top-bar trigger visibly displays the active org name', async () => {
-    await sidebar.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await expect(page).toHaveURL(new RegExp(`/o/${first}/accounting$`));
     await expect(trigger).toContainText('Công ty Hoa Sen');
   });

@@ -7,6 +7,7 @@ import { expect, test } from '@playwright/test';
 import { exec } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { openCompanies, openContacts } from '../lib/engage-nav.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 test('a member links a person to a company from either side and sees it on both lists', async ({ page }) => {
   await page.goto('/');
@@ -15,8 +16,7 @@ test('a member links a person to a company from either side and sees it on both 
   for (const [name, kind] of [['Lan Trần', 'person'], ['Công ty Acme', 'organization']] as const) {
     exec(`INSERT INTO ludy_kernel.party (org_id, name, kind) SELECT org_id, :'name', :'kind' FROM ludy_kernel.tenant WHERE slug = :'slug'`, { slug, name, kind });
   }
-  const nav = page.getByRole('navigation');
-  await nav.getByRole('link', { name: 'Engage', exact: true }).click();
+  await openApp(page, 'Engage');
 
   await test.step('the people list holds the person and the companies list the company, apart', async () => {
     await openContacts(page);
@@ -75,8 +75,7 @@ test('a person who writes from a known company’s domain is offered that compan
   exec(`INSERT INTO ludy_kernel.party (org_id, name, kind, email) SELECT org_id, 'Nam Trần', 'person', 'nam@acme.test' FROM ludy_kernel.tenant WHERE slug = :'slug'`, { slug });
   exec(`INSERT INTO ludy_kernel.party (org_id, name, kind, email) SELECT org_id, 'Công ty Acme Group', 'organization', 'lienhe@acme.test' FROM ludy_kernel.tenant WHERE slug = :'slug'`, { slug });
   exec(`INSERT INTO ludy_kernel.party (org_id, name, kind) SELECT org_id, 'Công ty Khác Hẳn', 'organization' FROM ludy_kernel.tenant WHERE slug = :'slug'`, { slug });
-  const nav = page.getByRole('navigation');
-  await nav.getByRole('link', { name: 'Engage', exact: true }).click();
+  await openApp(page, 'Engage');
   await openContacts(page);
   await page.getByRole('button', { name: 'Mở Nam Trần' }).click();
 

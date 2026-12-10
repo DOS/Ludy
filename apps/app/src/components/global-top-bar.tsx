@@ -19,7 +19,7 @@ import { Logo } from './ui.tsx';
 export interface GlobalTopBarProps {
   slug: string;
   pathname: string;
-  hasSecondary: boolean;
+  hasSecondary?: boolean | undefined;
   secondaryCollapsed: boolean;
   onToggleSecondary?: (() => void) | undefined;
   onOpenPalette: () => void;
@@ -59,7 +59,7 @@ function isNotificationsPath(pathname: string): boolean {
 export function GlobalTopBar({
   slug,
   pathname,
-  hasSecondary,
+  hasSecondary = true,
   secondaryCollapsed,
   onToggleSecondary,
   onOpenPalette,

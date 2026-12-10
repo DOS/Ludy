@@ -5,6 +5,7 @@ import { expect, test } from '@playwright/test';
 import { exec } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { connectSandboxChannel } from '../lib/social-channels.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 test('an agency sees each client’s Social figures on the overview and opens the list behind one', async ({ page }) => {
   await page.goto('/');
@@ -12,7 +13,7 @@ test('an agency sees each client’s Social figures on the overview and opens th
   const first = await createOrg(page, 'Công ty An Bình');
 
   await test.step('the first company has a post waiting for review on its sandbox channel', async () => {
-    await page.getByRole('navigation').getByRole('link', { name: 'Engage' }).click();
+    await openApp(page, 'Engage');
     await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
     await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
     await connectSandboxChannel(page, 'Fanpage An Bình');

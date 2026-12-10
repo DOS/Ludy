@@ -12,9 +12,9 @@ import { Card } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Stepper, type StepperStep } from '@ludy/ui/components/stepper';
 import { cn } from '@ludy/ui/lib/utils';
-import { CardSkeleton, ErrorText } from './ui.tsx';
+import { CardSkeleton, LoadError } from './ui.tsx';
 import { useChosenEntity } from './entity-switcher.tsx';
-import { errorMessage, orpc } from '../lib/api.ts';
+import { orpc } from '../lib/api.ts';
 import { formatMoney } from '../lib/format.ts';
 import { COUNTED_ITEMS, closeMonths, defaultCloseMonth, orderItems } from '../lib/month-close.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
@@ -146,14 +146,7 @@ export function MonthCloseCard({ slug, today = new Date() }: { slug: string; tod
             </NativeSelect>
           </label>
         </div>
-        {checklist.isError && (
-          <ErrorText>
-            {errorMessage(checklist.error)}{' '}
-            <button type="button" className="inline-flex min-h-11 items-center underline" onClick={() => void checklist.refetch()}>
-              {t('retry')}
-            </button>
-          </ErrorText>
-        )}
+        {checklist.isError && <LoadError error={checklist.error} refetch={checklist.refetch} isFetching={checklist.isFetching} />}
         {!data && !checklist.isError && (
           <div aria-busy="true" className="mt-3">
             <CardSkeleton />

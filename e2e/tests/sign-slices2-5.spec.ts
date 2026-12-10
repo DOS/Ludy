@@ -2,6 +2,7 @@
 
 import { expect, test, type Page } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser, storedSession } from '../lib/session.js';
+import { openApp } from '../lib/app-nav.ts';
 
 /**
  * Playwright E2E coverage for eSign Slices 2 through 5 (DOS/Ludy #4606).
@@ -85,7 +86,7 @@ test.describe('eSign Slices 2-5 E2E', () => {
     const slug = await createOrg(page, 'E2E eSign S24');
 
     const nav = page.getByRole('navigation');
-    await nav.getByRole('link', { name: 'eSign', exact: true }).click();
+    await openApp(page, 'eSign');
     await nav.getByRole('link', { name: 'Mẫu tài liệu', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/templates`));
 

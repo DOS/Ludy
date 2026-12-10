@@ -9,6 +9,7 @@ import { confirmUnverifiedSignature } from '../lib/inbox.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { nextTotp } from '../lib/totp.ts';
 import { openMoreItem } from '../lib/finance-nav.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 const INVOICE = fileURLToPath(new URL('../../apps/extract/test/fixtures/einvoice-basic.xml', import.meta.url));
 const SELLER = 'CÔNG TY TNHH DỊCH VỤ MẪU';
@@ -34,7 +35,7 @@ test('an invoice uploaded in an entity stays there and posts in its books', asyn
   });
 
   await test.step('upload it in the branch, chosen beside the upload button', async () => {
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await nav.getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
     // The sidebar's choice carries over; the Inbox shows it where documents are uploaded.
     await expect(page.getByRole('main').getByLabel('Ghi sổ vào').locator('option:checked')).toHaveText(BRANCH);
@@ -71,7 +72,7 @@ test('an invoice uploaded in an entity stays there and posts in its books', asyn
       { slug },
     );
     expect(rows).toEqual([{ entity: BRANCH }]);
-    await nav.getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await openApp(page, 'Tài chính');
     await openMoreItem(page, 'Sổ sách');
     await expect(switcher.locator('option:checked')).toHaveText(BRANCH);
     await expect(page.getByText(SELLER).first()).toBeVisible();

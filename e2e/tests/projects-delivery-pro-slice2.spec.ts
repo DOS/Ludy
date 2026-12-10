@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { openApp } from '../lib/app-nav.ts';
 
 const STRUCTURE_RULES = ['landmark-one-main', 'region', 'landmark-unique', 'page-has-heading-one', 'heading-order'];
 
@@ -47,7 +48,7 @@ test('Delivery Analytics tab renders metrics, formula-safe CSV export, AI-off fa
   const sidebar = page.getByRole('complementary');
   const projectsNav = sidebar.getByRole('link', { name: 'Dự án', exact: true });
   if ((await projectsNav.count()) === 0) {
-    await sidebar.getByRole('list', { name: 'Ứng dụng' }).getByRole('link', { name: 'Cộng tác', exact: true }).click();
+    await openApp(page, 'Cộng tác');
   }
   await projectsNav.click();
   await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects$`));
