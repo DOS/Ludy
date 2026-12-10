@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Per-user Finance secondary sidebar expand/collapse preferences, active sub-item helpers, and URL tab deep-link helpers (#7886).
-import { useCallback, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 
 export type FinanceSidebarGroup = 'documents' | 'sales' | 'tax' | 'stock' | 'books';
 export type FinanceDocumentsSubItem = 'inbox' | 'documents' | 'vouchers';
@@ -144,13 +144,19 @@ export function resolveTabFromUrl<T extends string>(
   return fallback;
 }
 
-export function syncTabToUrl(tab: string, fallback: string, paramName = 'tab'): void {
+export function syncTabToUrl(
+  tab: string,
+  fallback: string,
+  allowed: readonly string[] = [],
+  paramName = 'tab',
+): void {
   if (typeof window === 'undefined' || typeof window.history?.replaceState !== 'function') return;
   try {
     const url = new URL(window.location.href);
     if (tab === fallback) url.searchParams.delete(paramName);
     else url.searchParams.set(paramName, tab);
-    if (url.hash && url.hash.replace(/^#/, '') !== tab) url.hash = '';
+    const cleanHash = url.hash.replace(/^#/, '');
+    if (cleanHash && allowed.includes(cleanHash) && cleanHash !== tab) url.hash = '';
     const next = `${url.pathname}${url.search}${url.hash}`;
     if (next !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
       window.history.replaceState(window.history.state, '', next);
@@ -166,11 +172,23 @@ export function useUrlTab<T extends string>(
   paramName = 'tab',
 ): readonly [T, (next: T) => void] {
   const [tab, setTabState] = useState<T>(() => resolveTabFromUrl(allowed, fallback, undefined, undefined, paramName));
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const syncFromLocation = () => {
+      setTabState(resolveTabFromUrl(allowed, fallback, window.location.search, window.location.hash, paramName));
+    };
+    window.addEventListener('popstate', syncFromLocation);
+    window.addEventListener('hashchange', syncFromLocation);
+    return () => {
+      window.removeEventListener('popstate', syncFromLocation);
+      window.removeEventListener('hashchange', syncFromLocation);
+    };
+  }, [allowed, fallback, paramName]);
   const setTab = useCallback(
     (next: T) => {
       if (!(allowed as readonly string[]).includes(next)) return;
       setTabState(next);
-      syncTabToUrl(next, fallback, paramName);
+      syncTabToUrl(next, fallback, allowed, paramName);
     },
     [allowed, fallback, paramName],
   );

@@ -473,6 +473,7 @@ export function ShellNav({
                     entry.active ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
                   )}
                   activeOptions={{ exact: true }}
+                  activeProps={{ 'aria-current': 'location' as const }}
                   {...(entry.active ? { 'aria-current': 'location' as const } : {})}
                 >
                   <NavIcon name={entry.icon} className="size-3.5 shrink-0" />

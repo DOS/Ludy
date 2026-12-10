@@ -160,9 +160,21 @@ describe('URL tab deep-link helpers', () => {
     expect(resolveTabFromUrl(allowed, 'return', '', '')).toBe('return');
   });
 
-  it('syncs tab selection into URL while preserving existing query parameters', () => {
-    const { replaceState } = stubBrowserStorage();
-    syncTabToUrl('rules', 'return');
+  it('syncs tab selection into URL while preserving existing query parameters and unrelated hashes', () => {
+    const allowed = ['return', 'invoices', 'rules'] as const;
+    const { win, replaceState } = stubBrowserStorage();
+    win.location.href = 'https://app.ludy.vn/o/acme/vat?period=2026-09#S2b';
+    win.location.hash = '#S2b';
+    syncTabToUrl('rules', 'return', allowed);
+    expect(replaceState).toHaveBeenCalledWith(null, '', '/o/acme/vat?period=2026-09&tab=rules#S2b');
+  });
+
+  it('clears a stale tab hash when it belongs to allowed tabs and differs from the active tab', () => {
+    const allowed = ['return', 'invoices', 'rules'] as const;
+    const { win, replaceState } = stubBrowserStorage();
+    win.location.href = 'https://app.ludy.vn/o/acme/vat?period=2026-09#invoices';
+    win.location.hash = '#invoices';
+    syncTabToUrl('rules', 'return', allowed);
     expect(replaceState).toHaveBeenCalledWith(null, '', '/o/acme/vat?period=2026-09&tab=rules');
   });
 });

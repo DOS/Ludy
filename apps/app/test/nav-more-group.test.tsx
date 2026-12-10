@@ -17,7 +17,7 @@ vi.mock('../src/lib/auth.ts', () => ({
 vi.mock('../src/lib/api-base.ts', () => ({ serverOrigin: () => 'https://app.ludy.vn' }));
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ to, params, children, ...rest }: { to: string; params?: Record<string, string>; children: React.ReactNode } & Record<string, unknown>) => {
-    const { activeOptions: _a, search: _s, ...anchor } = rest;
+    const { activeOptions: _a, activeProps: _ap, search: _s, ...anchor } = rest;
     return (
       <a href={to.replace('$slug', params?.slug ?? '')} {...anchor}>
         {children}
