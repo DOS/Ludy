@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure helpers and sequential execution runners for bulk legacy paper-signed PDF archive (Wave 5 Package P, #7854).
-import type { SignInspectStatus } from '@ludy/kernel-contract';
+import type { SignInspectStatus } from './sign-fields.ts';
 
 export const BULK_ARCHIVE_MAX_FILES = 20;
 export const BULK_ARCHIVE_MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -68,6 +68,10 @@ interface BulkObligationExtractResponse {
   obligation: {
     expiryDate: string | null;
     obligations: ReadonlyArray<unknown>;
+    proposal?: {
+      expiryDate: string | null;
+      obligations: ReadonlyArray<unknown>;
+    } | null;
   } | null;
 }
 
@@ -369,8 +373,9 @@ export async function runBulkObligationExtraction(params: {
       }
 
       if (res.status === 'proposed' || res.status === 'confirmed') {
-        const count = res.obligation?.obligations.length ?? 0;
-        const expiryDate = res.obligation?.expiryDate ?? null;
+        const source = res.obligation?.proposal ?? res.obligation;
+        const count = source?.obligations.length ?? 0;
+        const expiryDate = source?.expiryDate ?? null;
         const hasAny = count > 0 || expiryDate !== null;
         onUpdate(item.id, {
           extractStatus: hasAny ? 'extracted' : 'no_obligations',

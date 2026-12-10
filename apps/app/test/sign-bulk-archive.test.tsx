@@ -274,8 +274,12 @@ describe('sign-bulk-archive bounded inspect poll and Vy batch extraction', () =>
         ai: 'ok',
         status: 'proposed',
         obligation: {
-          expiryDate: '2027-01-10',
-          obligations: [{ title: 'Pay rent monthly' }, { title: 'Renew 30 days prior' }],
+          expiryDate: null,
+          obligations: [],
+          proposal: {
+            expiryDate: '2027-01-10',
+            obligations: [{ title: 'Pay rent monthly' }, { title: 'Renew 30 days prior' }],
+          },
         },
       })
       .mockResolvedValueOnce({
