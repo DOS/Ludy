@@ -616,11 +616,15 @@ describe('SH-8: Persistent 48px Global Top Bar, fixed-padding 80px rail, and con
     );
     expect(overviewEn).toContain('<span class="whitespace-nowrap">Teamwork</span>');
 
-    // Mobile drawer includes Bell and Settings with single-line labels and >= 44px targets (min-h-14).
+    // Desktop sidebar and mobile drawer include Settings with single-line labels and >= 44px targets (min-h-14); drawer also includes Bell.
+    const settingsDesktopEn = shell('/o/acme/settings', 'en', undefined, undefined, { mode: 'sidebar' });
+    expect(settingsDesktopEn).toMatch(
+      /<a href="\/o\/acme\/settings" data-testid="rail-settings-link" aria-current="true" class="[^"]*min-h-14 w-14[^"]*bg-primary\/15 font-medium text-primary hover:text-primary">(?:<svg[^>]*>.*?<\/svg>)?<span class="whitespace-nowrap">Settings<\/span>/s,
+    );
     const settingsDrawerEn = shell('/o/acme/settings', 'en', undefined, undefined, { mode: 'drawer' });
     expect(settingsDrawerEn).toContain('<span class="whitespace-nowrap">Alerts</span>');
     expect(settingsDrawerEn).toMatch(
-      /<a href="\/o\/acme\/settings" aria-current="true" class="[^"]*min-h-14 w-14[^"]*bg-primary\/15 font-medium text-primary hover:text-primary">(?:<svg[^>]*>.*?<\/svg>)?<span class="whitespace-nowrap">Settings<\/span>/s,
+      /<a href="\/o\/acme\/settings" data-testid="rail-settings-link" aria-current="true" class="[^"]*min-h-14 w-14[^"]*bg-primary\/15 font-medium text-primary hover:text-primary">(?:<svg[^>]*>.*?<\/svg>)?<span class="whitespace-nowrap">Settings<\/span>/s,
     );
 
     // Collapsed desktop sidebar width in org-layout matches the 64px rail (DESIGN.md §3.4).
