@@ -522,7 +522,7 @@ test('Wave 15I GitLab & Bitbucket parity: settings tabs, MR/PR badges, Vy AI-off
       problems.push(...(await runAxeAudit(page, `${viewportLabel} ${theme} board`, true)));
 
       // 2) Task Detail dialog with GitLab MR badges & Vy AI-off summary
-      await page.locator('[data-testid="project-task-card"] button[aria-label^="Sửa "]').first().click();
+      await page.getByRole('button', { name: 'Sửa Đồng bộ GitLab MR' }).click();
       const editDialog = page.getByTestId('edit-project-task-dialog');
       await expect(editDialog).toBeVisible();
       const linksSection = editDialog.getByTestId('project-task-github-links');
