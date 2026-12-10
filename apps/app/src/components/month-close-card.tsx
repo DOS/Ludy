@@ -10,6 +10,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import type { MonthCloseItem, MonthCloseKey } from '@ludy/kernel-contract';
 import { Card } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Stepper, type StepperStep } from '@ludy/ui/components/stepper';
 import { cn } from '@ludy/ui/lib/utils';
 import { CardSkeleton, ErrorText } from './ui.tsx';
 import { useChosenEntity } from './entity-switcher.tsx';
@@ -102,6 +103,30 @@ export function MonthCloseCard({ slug, today = new Date() }: { slug: string; tod
   const note = useNote(input, entity.ready && data !== undefined, data ? data.items.filter((item) => item.count > 0).map((item) => item.key).join(',') : '');
   const items = data ? orderItems(data.items, note?.order ?? []) : [];
   const openCount = items.filter((item) => item.count > 0).length;
+  const stepperSteps: StepperStep[] = (() => {
+    if (!data) return [];
+    const byKey = new Map(data.items.map((item) => [item.key, item]));
+    const phaseOpen = (keys: readonly MonthCloseKey[]) =>
+      keys.some((k) => {
+        const it = byKey.get(k);
+        return it ? it.count > 0 || (k === 'bank' && Boolean(it.bankBalanceMismatch)) : false;
+      });
+    const phases: ReadonlyArray<{ id: string; label: string; done: boolean }> = [
+      { id: 'documents', label: t('stepper.documents'), done: !phaseOpen(['proposals', 'invoices']) },
+      { id: 'bankCash', label: t('stepper.bankCash'), done: !phaseOpen(['bank', 'cash', 'advances', 'marketplace']) },
+      { id: 'taxAssets', label: t('stepper.taxAssets'), done: !phaseOpen(['stock', 'vat', 'depreciation', 'opening_depreciation']) },
+      { id: 'lock', label: t('stepper.lock'), done: !phaseOpen(['lock']) },
+    ];
+    let foundCurrent = false;
+    return phases.map((phase) => {
+      if (phase.done) return { id: phase.id, label: phase.label, status: 'completed' as const };
+      if (!foundCurrent) {
+        foundCurrent = true;
+        return { id: phase.id, label: phase.label, status: 'current' as const };
+      }
+      return { id: phase.id, label: phase.label, status: 'upcoming' as const };
+    });
+  })();
   return (
     <section className="mt-6" aria-labelledby="month-close-title" data-testid="month-close">
       <Card className="p-4">
@@ -145,6 +170,15 @@ export function MonthCloseCard({ slug, today = new Date() }: { slug: string; tod
         <p className="mt-3 text-xs text-subtle-foreground" role="status">
           {data ? (openCount === 0 ? t('allDone') : t('summary', { open: String(openCount), total: String(items.length) })) : ''}
         </p>
+        {data && stepperSteps.length > 0 && (
+          <Stepper
+            className="mt-3"
+            steps={stepperSteps}
+            ariaLabel={t('stepper.label')}
+            completedLabel={t('stepper.completed')}
+            data-testid="month-close-stepper"
+          />
+        )}
         {data && (
           <ul className="mt-1">
             {items.map((item) => (

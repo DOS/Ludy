@@ -6,8 +6,11 @@ import { JOURNAL_VOUCHER_KIND } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { CollapsibleAlertBar } from '@ludy/ui/components/collapsible-alert-bar';
+import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Label } from '@ludy/ui/components/label';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
@@ -50,6 +53,7 @@ import {
   type InboxTab,
 } from '../lib/review.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
+import { useScrollRoom } from '../lib/scroll-room.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 
 // What the upload takes, and what a photo of a receipt is taken as.
@@ -83,6 +87,8 @@ export function InboxPage() {
   const setTab = (next: InboxTab) => void navigate({ to: '/o/$slug/inbox', params: { slug }, search: next === 'pending' ? {} : { status: next } });
   const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const bulkBarRef = useRef<HTMLDivElement>(null);
+  useScrollRoom(bulkBarRef, 'bottom');
   // Where focus goes once the two-factor offer is gone (#3599).
   const uploadRef = useRef<HTMLButtonElement>(null);
   // The upload button, unless an upload or a photo is being prepared and it is disabled; then the page's main area, which the shell makes focusable.
@@ -495,66 +501,59 @@ export function InboxPage() {
             </Card>
           )}
           {groups.length > 0 && !bulk && <ProposalGroups groups={groups} rules={groupRules.data ?? []} slug={slug} sending={sending} onApprove={startBulk} />}
-          {bulkEnabled && selectable.length > 0 && (
-            <div className="mb-3 flex flex-wrap items-center gap-3">
-              <Label className="font-normal text-muted-foreground">
-                <Checkbox
-                  checked={chosen.length === selectable.length}
-                  indeterminate={chosen.length > 0 && chosen.length < selectable.length}
-                  disabled={sending}
-                  onCheckedChange={(checked) => setSelected(checked ? new Set(selectable.map((item) => item.id)) : new Set())}
-                />
-                {t('bulk.selectAll', { count: selectable.length })}
-              </Label>
-              {chosen.length > 0 && <span className="text-sm text-subtle-foreground">{t('bulk.selected', { count: chosen.length })}</span>}
-              {/* The button keeps its label and width while it works, so the batch it is on is said beside it. */}
-              {sending && bulk && (
-                <span role="status" className="text-sm text-muted-foreground">
-                  {t('bulk.sending', { done: Math.min(bulk.progress.next + 1, bulk.batches.length), total: bulk.batches.length })}
-                </span>
-              )}
-              <div className="ml-auto flex gap-2">
-                {chosen.length > 0 && !sending && (
-                  <Button variant="ghost" size="lg" onClick={() => setSelected(new Set())}>
-                    {t('bulk.clear')}
-                  </Button>
-                )}
-                <Button loading={sending} size="lg" disabled={chosen.length === 0 || sending || !confirmUnverified} onClick={() => startBulk()}>
-                  {t('bulk.approve', { count: chosen.length })}
-                </Button>
-              </div>
-              {unverifiedChosen > 0 && (
-                <Label className="w-full font-normal text-warning">
-                  <Checkbox checked={confirmUnverified} disabled={sending} onCheckedChange={(checked) => setConfirmedUnverified(checked === true ? new Set(unverifiedItems.map(confirmKey)) : new Set())} />
-                  {t('bulk.confirmUnverified', { count: unverifiedChosen })}
-                </Label>
-              )}
-              <p className="w-full text-xs text-subtle-foreground">{t('bulk.hint')}</p>
+          {allUnverified && (
+            <CollapsibleAlertBar
+              tone="warning"
+              count={listed.length}
+              title={t('signatureAll', { count: listed.length })}
+              role="status"
+              className="mb-3"
+            />
+          )}
+          {((bulkEnabled && selectable.length > 0) || (tab === 'pending' && installedModules().includes('finance'))) && (
+            <div className="mb-3 overflow-hidden rounded-xl border border-border bg-card">
+              <FilterBar
+                variant="embedded"
+                className="border-b-0"
+                filters={
+                  <>
+                    {bulkEnabled && selectable.length > 0 && (
+                      <Label className="font-normal text-muted-foreground">
+                        <Checkbox
+                          checked={chosen.length === selectable.length}
+                          indeterminate={chosen.length > 0 && chosen.length < selectable.length}
+                          disabled={sending}
+                          onCheckedChange={(checked) => setSelected(checked ? new Set(selectable.map((item) => item.id)) : new Set())}
+                        />
+                        {t('bulk.selectAll', { count: selectable.length })}
+                      </Label>
+                    )}
+                    {tab === 'pending' && installedModules().includes('finance') && (
+                      <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('filter.label')}>
+                        <Button variant={unclassifiedOnly ? 'outline' : 'secondary'} size="sm" aria-pressed={!unclassifiedOnly} onClick={() => setUnclassifiedOnly(false)}>
+                          {t('filter.all', { count: items.data?.length ?? 0 })}
+                        </Button>
+                        <Button
+                          variant={unclassifiedOnly ? 'secondary' : 'outline'}
+                          size="sm"
+                          aria-pressed={unclassifiedOnly}
+                          data-testid="filter-unclassified"
+                          onClick={() => setUnclassifiedOnly(true)}
+                        >
+                          {t('filter.unclassified', { count: unclassifiedCount })}
+                        </Button>
+                        {unclassifiedOnly && <span className="text-xs text-subtle-foreground">{t('filter.unclassifiedHint')}</span>}
+                      </div>
+                    )}
+                  </>
+                }
+                hasActiveFilters={unclassifiedOnly}
+                onClearAll={() => setUnclassifiedOnly(false)}
+                clearLabel={t('clearFilter')}
+              />
             </div>
           )}
           {excludedCount > 0 && <p className="mb-3 text-xs text-subtle-foreground">{t('bulk.excludedSummary', { count: excludedCount })}</p>}
-          {allUnverified && (
-            <p role="status" className="mb-3 text-sm text-warning">
-              {t('signatureAll', { count: listed.length })}
-            </p>
-          )}
-          {tab === 'pending' && installedModules().includes('finance') && (
-            <div className="mb-3 flex flex-wrap items-center gap-2" role="group" aria-label={t('filter.label')}>
-              <Button variant={unclassifiedOnly ? 'outline' : 'secondary'} size="sm" aria-pressed={!unclassifiedOnly} onClick={() => setUnclassifiedOnly(false)}>
-                {t('filter.all', { count: items.data?.length ?? 0 })}
-              </Button>
-              <Button
-                variant={unclassifiedOnly ? 'secondary' : 'outline'}
-                size="sm"
-                aria-pressed={unclassifiedOnly}
-                data-testid="filter-unclassified"
-                onClick={() => setUnclassifiedOnly(true)}
-              >
-                {t('filter.unclassified', { count: unclassifiedCount })}
-              </Button>
-              {unclassifiedOnly && <span className="text-xs text-subtle-foreground">{t('filter.unclassifiedHint')}</span>}
-            </div>
-          )}
           {items.isLoading ? (
             <TableSkeleton columns={split ? 2 : 5} />
           ) : items.error && listed.length === 0 ? (
@@ -744,6 +743,44 @@ export function InboxPage() {
             </ul>
           )}
           {listed.length > 0 && <p className="mt-3 text-xs text-subtle-foreground">{t('listShortcuts')}</p>}
+          {bulkEnabled && selectable.length > 0 && (
+            <StickyActionBar
+              ref={bulkBarRef}
+              placement="sticky"
+              className="mt-4 rounded-xl border"
+              data-testid="inbox-bulk-action-bar"
+              status={
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span>{chosen.length > 0 ? t('bulk.selected', { count: chosen.length }) : t('bulk.hint')}</span>
+                    {sending && bulk && (
+                      <span role="status" className="text-foreground">
+                        {t('bulk.sending', { done: Math.min(bulk.progress.next + 1, bulk.batches.length), total: bulk.batches.length })}
+                      </span>
+                    )}
+                  </div>
+                  {unverifiedChosen > 0 && (
+                    <Label className="font-normal text-warning">
+                      <Checkbox checked={confirmUnverified} disabled={sending} onCheckedChange={(checked) => setConfirmedUnverified(checked === true ? new Set(unverifiedItems.map(confirmKey)) : new Set())} />
+                      {t('bulk.confirmUnverified', { count: unverifiedChosen })}
+                    </Label>
+                  )}
+                </div>
+              }
+              actions={
+                <>
+                  {chosen.length > 0 && !sending && (
+                    <Button variant="ghost" size="lg" onClick={() => setSelected(new Set())}>
+                      {t('bulk.clear')}
+                    </Button>
+                  )}
+                  <Button loading={sending} size="lg" disabled={chosen.length === 0 || sending || !confirmUnverified} onClick={() => startBulk()}>
+                    {t('bulk.approve', { count: chosen.length })}
+                  </Button>
+                </>
+              }
+            />
+          )}
         </TabsContent>
       </Tabs>
     </>

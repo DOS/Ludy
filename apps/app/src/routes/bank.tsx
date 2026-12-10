@@ -22,8 +22,12 @@ import type {
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
-import { Card } from '@ludy/ui/components/card';
+import { Card, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { CollapsibleAlertBar } from '@ludy/ui/components/collapsible-alert-bar';
+import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Stepper, type StepperStep } from '@ludy/ui/components/stepper';
+import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import { BankInternalTransferLine } from '../components/bank-internal-transfer-line.tsx';
@@ -39,6 +43,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { canApproveProposals } from '../lib/review.ts';
+import { useScrollRoom } from '../lib/scroll-room.ts';
 import { VoucherFormPanel } from './vouchers.tsx';
 import {
   MAX_STATEMENT_BYTES,
@@ -86,6 +91,8 @@ export function StatementImportPreview({
 }) {
   const t = useTranslations('bank');
   const f = useFormat();
+  const importBarRef = useRef<HTMLDivElement>(null);
+  useScrollRoom(importBarRef, 'bottom');
   const toStore = data.counts.new + data.counts.ambiguous + data.counts.conflict;
   const feedSkipped = data.feed?.leftOut ?? 0;
   // Every conflict row is listed (#2191), whatever the cap: an import stores them all, so none may go unseen. The other
@@ -102,21 +109,30 @@ export function StatementImportPreview({
       </p>
       {data.counts.ambiguous > 0 && <Notice>{t('ambiguousNote')}</Notice>}
       {data.counts.conflict > 0 && (
-        <Alert className="border-warning/30 bg-warning/10 text-warning" role="note" data-testid="bank-conflict-note">
-          <AlertDescription className="text-warning">{t('conflictNote', { count: data.counts.conflict })}</AlertDescription>
-        </Alert>
+        <CollapsibleAlertBar
+          tone="warning"
+          count={data.counts.conflict}
+          title={t('conflictNote', { count: data.counts.conflict })}
+          role="note"
+          data-testid="bank-conflict-note"
+        />
       )}
       {data.feed && data.feed.leftOut > 0 && (
-        <Alert className="border-warning/30 bg-warning/10 text-warning" role="note" data-testid="bank-feed-skipped">
-          <AlertDescription className="text-warning">{t('feedSkipped', { count: data.feed.leftOut, from: f.date(data.feed.from) })}</AlertDescription>
-        </Alert>
+        <CollapsibleAlertBar
+          tone="warning"
+          count={data.feed.leftOut}
+          title={t('feedSkipped', { count: data.feed.leftOut, from: f.date(data.feed.from) })}
+          role="note"
+          data-testid="bank-feed-skipped"
+        />
       )}
       {data.breaks.length > 0 && (
-        <Alert className="border-warning/30 bg-warning/10 text-warning" role="note">
-          <AlertDescription className="text-warning">
-            {t('breaks', { count: data.breaks.length, date: f.date(data.breaks[0]?.date ?? ''), expected: f.money(data.breaks[0]?.expected ?? '0'), balance: f.money(data.breaks[0]?.balance ?? '0') })}
-          </AlertDescription>
-        </Alert>
+        <CollapsibleAlertBar
+          tone="warning"
+          count={data.breaks.length}
+          title={t('breaks', { count: data.breaks.length, date: f.date(data.breaks[0]?.date ?? ''), expected: f.money(data.breaks[0]?.expected ?? '0'), balance: f.money(data.breaks[0]?.balance ?? '0') })}
+          role="note"
+        />
       )}
       <SkippedStatementRowsAlert rows={skippedRows} count={skippedRowCount} testId="bank-skipped-rows" />
       {/* Left as a table on a phone: the preview lists up to PREVIEW_ROWS rows, which as cards would be a very long scroll before the Import button (#6192). */}
@@ -147,10 +163,18 @@ export function StatementImportPreview({
         })}
       </DataTable>
       {data.rows.length > shownRows.length && <p className="text-xs text-subtle-foreground">{t('moreRows', { count: data.rows.length - shownRows.length })}</p>}
-      <Button loading={importing} size="lg" disabled={!data.ok || toStore === 0 || importing} onClick={onImport}>
-        {t('import', { count: toStore })}
-      </Button>
-      {!data.ok && <p className="text-sm text-destructive">{t('fixRows')}</p>}
+      <StickyActionBar
+        ref={importBarRef}
+        placement="sticky"
+        className="rounded-xl border"
+        data-testid="bank-import-action-bar"
+        status={!data.ok ? <span className="text-destructive">{t('fixRows')}</span> : t('importReady', { count: toStore })}
+        actions={
+          <Button loading={importing} size="lg" disabled={!data.ok || toStore === 0 || importing} onClick={onImport}>
+            {t('import', { count: toStore })}
+          </Button>
+        }
+      />
     </div>
   );
 }
@@ -415,20 +439,20 @@ function BalanceCheckCard({ check }: { check: BankAccountBalanceCheck }) {
       <dl className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div>
           <dt className="text-xs text-subtle-foreground">{t('balanceCheck.statementBalance')}</dt>
-          <dd className="mt-0.5 font-mono text-sm font-medium tabular-nums text-foreground" data-testid="bank-balance-statement">
+          <dd className="mt-0.5 font-sans text-sm font-medium tabular-nums whitespace-nowrap text-foreground" data-testid="bank-balance-statement">
             {f.money(check.statementBalance)}
           </dd>
         </div>
         <div>
           <dt className="text-xs text-subtle-foreground">{t('balanceCheck.ledgerBalance', { account: check.bankAccount })}</dt>
-          <dd className="mt-0.5 font-mono text-sm font-medium tabular-nums text-foreground" data-testid="bank-balance-ledger">
+          <dd className="mt-0.5 font-sans text-sm font-medium tabular-nums whitespace-nowrap text-foreground" data-testid="bank-balance-ledger">
             {f.money(check.ledgerBalance)}
           </dd>
         </div>
         <div>
           <dt className="text-xs text-subtle-foreground">{t('balanceCheck.difference')}</dt>
           <dd
-            className={cn('mt-0.5 font-mono text-sm font-medium tabular-nums', check.matched ? 'text-success' : 'text-warning')}
+            className={cn('mt-0.5 font-sans text-sm font-medium tabular-nums whitespace-nowrap', check.matched ? 'text-success' : 'text-warning')}
             data-testid="bank-balance-difference"
           >
             {f.money(check.difference)}
@@ -436,9 +460,13 @@ function BalanceCheckCard({ check }: { check: BankAccountBalanceCheck }) {
         </div>
       </dl>
       {causeHint && (
-        <Alert className="mt-3 border-warning/30 bg-warning/10 text-warning" role="note" data-testid="bank-balance-cause">
-          <AlertDescription className="text-warning">{causeHint}</AlertDescription>
-        </Alert>
+        <CollapsibleAlertBar
+          tone="warning"
+          title={causeHint}
+          role="note"
+          className="mt-3"
+          data-testid="bank-balance-cause"
+        />
       )}
     </Card>
   );
@@ -529,6 +557,21 @@ export function BankPage() {
     fromLine: BankLineVoucher;
     counterBankLine?: { id: string; bankAccount: string; date: string };
   } | null>(null);
+  const [lineStatusFilter, setLineStatusFilter] = useState<'all' | 'open' | 'matched'>('all');
+  const allBankLines = lines.data?.lines ?? [];
+  const visibleBankLines = useMemo(() => {
+    if (lineStatusFilter === 'all') return allBankLines;
+    if (lineStatusFilter === 'open') return allBankLines.filter((l) => l.state.status !== 'matched');
+    return allBankLines.filter((l) => l.state.status === 'matched');
+  }, [allBankLines, lineStatusFilter]);
+  const hasLines = allBankLines.length > 0;
+  const allLinesMatched = hasLines && allBankLines.every((l) => l.state.status === 'matched');
+  const balanceMatched = Boolean(accountBalanceCheck?.matched);
+  const bankSteps: StepperStep[] = [
+    { id: 'import', label: t('stepper.importStatement'), status: hasLines ? 'completed' : 'current' },
+    { id: 'match', label: t('stepper.matchVouchers'), status: allLinesMatched ? 'completed' : hasLines ? 'current' : 'upcoming' },
+    { id: 'balance', label: t('stepper.checkBalance'), status: balanceMatched && allLinesMatched ? 'completed' : allLinesMatched ? 'current' : 'upcoming' },
+  ];
 
   return (
     <PageCanvas>
@@ -568,22 +611,13 @@ export function BankPage() {
         />
       ) : (
         <>
-          <div className="mb-4 flex flex-wrap items-end gap-3">
-            <label className="text-xs">
-              <span className="text-subtle-foreground">{t('account')}</span>
-              <NativeSelect aria-label={t('account')} className="mt-1 w-80 max-w-full" value={account} onChange={(e) => setPicked(e.target.value)}>
-                {bankAccounts.map((a) => (
-                  <NativeSelectOption key={a.code} value={a.code}>
-                    {`${a.code} ${a.name}${a.active ? '' : ` (${t('inactive')})`}`}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </label>
-            <label className="text-xs">
-              <span className="text-subtle-foreground">{t('month')}</span>
-              <DateInput kind="month" aria-label={t('month')} className="mt-1 w-44" value={month} onChange={setMonth} />
-            </label>
-          </div>
+          <Stepper
+            className="mb-4"
+            steps={bankSteps}
+            ariaLabel={t('stepper.label')}
+            completedLabel={t('stepper.completed')}
+            data-testid="bank-reconciliation-stepper"
+          />
           {canImport && current?.active && (
             <StatementImport key={`${account}:${entity.legalEntityId ?? ''}`} bankAccount={account} onImported={(_result, to) => to && setMonth(to.slice(0, 7))} />
           )}
@@ -602,30 +636,78 @@ export function BankPage() {
               {...(enteringTransfer.counterBankLine ? { initialCounterBankLine: enteringTransfer.counterBankLine } : {})}
             />
           )}
-          {lines.isLoading ? (
-            <TableSkeleton columns={5} />
-          ) : lines.error ? (
-            <LoadError error={lines.error} refetch={lines.refetch} isFetching={lines.isFetching} />
-          ) : lines.data && lines.data.lines.length === 0 ? (
-            <Empty title={t('empty')} hint={canImport ? t('emptyHint') : undefined} />
-          ) : lines.data ? (
-            <DataTable
-              stacked
-              numeric={[3, 4, 5]}
-              head={[t('columns.date'), t('columns.reference'), t('columns.description'), t('columns.moneyIn'), t('columns.moneyOut'), t('columns.balance'), t('voucherColumn')]}
-              foot={
-                <TableRow>
-                  <TableCell className="text-foreground" colSpan={3}>
-                    {t('total')}
-                  </TableCell>
-                  <TableCell data-label={t('columns.moneyIn')} className={NUM}>{f.money(lines.data.moneyIn)}</TableCell>
-                  <TableCell data-label={t('columns.moneyOut')} className={NUM}>{f.money(lines.data.moneyOut)}</TableCell>
-                  <TableCell />
-                  <TableCell />
-                </TableRow>
+          <Card className="overflow-hidden gap-0 py-0">
+            <CardHeader className="border-b py-3">
+              <CardTitle className="text-sm font-medium">{t('filterTitle')}</CardTitle>
+            </CardHeader>
+            <FilterBar
+              variant="embedded"
+              filters={
+                <div className="flex flex-wrap items-end gap-3">
+                  <label className="text-xs">
+                    <span className="text-subtle-foreground">{t('account')}</span>
+                    <NativeSelect aria-label={t('account')} className="mt-1 w-80 max-w-full" value={account} onChange={(e) => setPicked(e.target.value)}>
+                      {bankAccounts.map((a) => (
+                        <NativeSelectOption key={a.code} value={a.code}>
+                          {`${a.code} ${a.name}${a.active ? '' : ` (${t('inactive')})`}`}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </label>
+                  <label className="text-xs">
+                    <span className="text-subtle-foreground">{t('month')}</span>
+                    <DateInput kind="month" aria-label={t('month')} className="mt-1 w-44" value={month} onChange={setMonth} />
+                  </label>
+                  <label className="text-xs">
+                    <span className="text-subtle-foreground">{t('filterStatus')}</span>
+                    <NativeSelect
+                      aria-label={t('filterStatus')}
+                      className="mt-1 w-40"
+                      value={lineStatusFilter}
+                      onChange={(e) => setLineStatusFilter(e.target.value as 'all' | 'open' | 'matched')}
+                    >
+                      <NativeSelectOption value="all">{t('filterStatusAll')}</NativeSelectOption>
+                      <NativeSelectOption value="open">{t('filterStatusOpen')}</NativeSelectOption>
+                      <NativeSelectOption value="matched">{t('filterStatusMatched')}</NativeSelectOption>
+                    </NativeSelect>
+                  </label>
+                </div>
               }
-            >
-              {lines.data.lines.map((line) => (
+              hasActiveFilters={lineStatusFilter !== 'all'}
+              onClearAll={() => setLineStatusFilter('all')}
+              clearLabel={t('clearFilter')}
+            />
+            {lines.isLoading ? (
+              <div className="p-4">
+                <TableSkeleton columns={5} />
+              </div>
+            ) : lines.error ? (
+              <div className="p-4">
+                <LoadError error={lines.error} refetch={lines.refetch} isFetching={lines.isFetching} />
+              </div>
+            ) : lines.data && lines.data.lines.length === 0 ? (
+              <div className="p-4">
+                <Empty title={t('empty')} hint={canImport ? t('emptyHint') : undefined} compact />
+              </div>
+            ) : lines.data ? (
+              <div className="[&>div]:rounded-none [&>div]:border-0">
+                <DataTable
+                  stacked
+                  numeric={[3, 4, 5]}
+                  head={[t('columns.date'), t('columns.reference'), t('columns.description'), t('columns.moneyIn'), t('columns.moneyOut'), t('columns.balance'), t('voucherColumn')]}
+                  foot={
+                    <TableRow>
+                      <TableCell className="text-foreground" colSpan={3}>
+                        {t('total')}
+                      </TableCell>
+                      <TableCell data-label={t('columns.moneyIn')} className={NUM}>{f.money(lines.data.moneyIn)}</TableCell>
+                      <TableCell data-label={t('columns.moneyOut')} className={NUM}>{f.money(lines.data.moneyOut)}</TableCell>
+                      <TableCell />
+                      <TableCell />
+                    </TableRow>
+                  }
+                >
+                  {visibleBankLines.map((line) => (
                 <TableRow key={line.id}>
                   <TableCell data-label={t('columns.date')} className="text-muted-foreground tabular-nums">{f.date(line.date)}</TableCell>
                   <TableCell data-label={t('columns.reference')} className="font-mono text-xs">{line.reference ?? ''}</TableCell>
@@ -733,8 +815,10 @@ export function BankPage() {
                   </TableCell>
                 </TableRow>
               ))}
-            </DataTable>
-          ) : null}
+                </DataTable>
+              </div>
+            ) : null}
+          </Card>
         </>
       )}
     </PageCanvas>

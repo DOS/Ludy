@@ -84,7 +84,7 @@ function LineRow({ line, note }: { line: ExpenseVarianceLine; note: string | und
             </DisclosureCard>
           )}
         </TableHead>
-        <TableCell className="py-3 text-right font-mono text-sm tabular-nums">{f.money(line.amount)}</TableCell>
+        <TableCell className="py-3 text-right font-sans text-sm tabular-nums whitespace-nowrap">{f.money(line.amount)}</TableCell>
         <TableCell className="py-3 text-right text-sm tabular-nums">
           {line.previous.basis === null ? (
             <span className="text-xs text-subtle-foreground">{t('change.none')}</span>

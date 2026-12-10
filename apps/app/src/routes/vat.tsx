@@ -7,8 +7,9 @@ import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
-import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
+import { CollapsibleAlertBar } from '@ludy/ui/components/collapsible-alert-bar';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Stepper, type StepperStep } from '@ludy/ui/components/stepper';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { AmountInput } from '../components/amount-input.tsx';
@@ -890,8 +891,8 @@ export function VatPage() {
           </Button>
         }
       />
-      {org.data && !taxCode && <p className="mb-4 text-sm text-muted-foreground">{t('exportXmlNeedsTaxCode')}</p>}
-      {org.data && taxCode && wrongKind && <p className="mb-4 text-sm text-muted-foreground">{wrongKindText}</p>}
+      {org.data && !taxCode && <CollapsibleAlertBar tone="info" title={t('exportXmlNeedsTaxCode')} className="mb-4" />}
+      {org.data && taxCode && wrongKind && <CollapsibleAlertBar tone="info" title={wrongKindText} className="mb-4" />}
       <div className="mb-4 flex flex-wrap items-end gap-3">
         <label className="text-xs">
           <span className="text-subtle-foreground">{t('kind')}</span>
@@ -936,6 +937,37 @@ export function VatPage() {
         <LoadError error={report.error} refetch={report.refetch} isFetching={report.isFetching} />
       ) : data ? (
         <div className="space-y-6">
+          <Stepper
+            steps={((): StepperStep[] => {
+              const checksDone = data.paymentChecks.unchecked === 0;
+              const isFiled = Boolean(data.filed);
+              return [
+                {
+                  id: 'invoices',
+                  label: t('stepper.checkInvoices'),
+                  status: isFiled || checksDone ? 'completed' : activeTab === 'invoices' ? 'current' : 'upcoming',
+                },
+                {
+                  id: 'return',
+                  label: t('stepper.reviewReturn'),
+                  status: isFiled ? 'completed' : activeTab === 'return' || checksDone ? 'current' : 'upcoming',
+                },
+                {
+                  id: 'rules',
+                  label: t('stepper.exportAndFile'),
+                  status: isFiled ? 'completed' : activeTab === 'rules' ? 'current' : 'upcoming',
+                },
+              ];
+            })()}
+            onStepClick={(_idx, step) => {
+              if (step.id === 'invoices' || step.id === 'return' || step.id === 'rules') {
+                setActiveTab(step.id);
+              }
+            }}
+            ariaLabel={t('stepper.label')}
+            completedLabel={t('stepper.completed')}
+            data-testid="vat-filing-stepper"
+          />
           <ResultStrip
             data={data}
             carried={carried}
@@ -1063,10 +1095,10 @@ export function VatPage() {
                   <p className="mt-1.5 text-xs text-warning">{t('xmlDeductUnchecked', { count: data.paymentChecks.unchecked })}</p>
                 )}
               </Card>
-              <DisclosureCard title={t('rules.title')} defaultOpen data-testid="vat-rules">
+              <CollapsibleAlertBar tone="info" title={t('rules.title')} defaultOpen data-testid="vat-rules">
                 <p className="text-xs text-subtle-foreground">{t('indicatorsNote')}</p>
                 <p className="mt-1 text-xs text-subtle-foreground">{t('xmlNote')}</p>
-              </DisclosureCard>
+              </CollapsibleAlertBar>
             </TabsContent>
           </Tabs>
         </div>
