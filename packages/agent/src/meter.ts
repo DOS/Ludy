@@ -75,6 +75,8 @@ export const AI_FEATURES = {
   // The accounting coworker's reading of a question about the books on the Kế toán screen (#5181): it chooses one entry of a closed catalogue of existing reads and a period kind (never a date or a figure), and may add one short sentence that holds no
   // number, date, name, advice or promise. Code validates the choice, resolves the period and runs the read as the asking member; a person reads the card.
   'finance.ask_books': 'finance',
+  // The finance coworker's interactive operations drawer multi-step read-only tool loop (#7934, Wave 67b): PII-masked via request-scoped PiiShield, max 4 read-only tool steps per turn, zero autonomous writes, human approves every Confirmation Action Card.
+  'finance.ly_ops_turn': 'finance',
   // The finance coworker's sentence naming the late sales invoices of a VAT working and their original periods (#3540): written from invoice numbers and periods only, dropped when it names one that is not in the lists.
   'finance.vat_late_explain': 'finance',
   // The finance coworker's plain-words note beside the VAT return worksheet 01/GTGT (#5422): told closed facts only (flags and enums derived by code, no amount, count, date or name); refused on any figure, date, link, verdict, advice, promise, urgency or claim the facts do not hold.

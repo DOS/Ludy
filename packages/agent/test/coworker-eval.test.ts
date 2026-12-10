@@ -1056,6 +1056,11 @@ function createStubRuntime() {
       output: { entry: 'profit_loss', period: 'named', lead: 'Day la bao cao ket qua kinh doanh cua ky duoc chon.' },
       usage: zeroUsage,
     })),
+    lyOpsDecider: async () => ({
+      kind: 'final',
+      answer: 'Theo sổ sách hiện có, tổng quan tài chính 30 ngày qua ổn định.',
+      actionIntents: [],
+    }),
     payroll: new PayrollCoworker(STUB_CONFIG, {
       prepare: async ({ prompt }) => ({ output: { items: [{ id: firstId(prompt, 'S1'), field: 'allowances', note: 'E1 ket thuc thu viec trong thang, can kiem tra phu cap.' }] }, usage: zeroUsage }),
       flag: async ({ prompt }) => ({ output: { items: [{ id: firstId(prompt, 'A1'), sentence: 'Luong thap hon muc toi thieu vung can kiem tra.' }] }, usage: zeroUsage }),
