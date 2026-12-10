@@ -13,6 +13,19 @@ export type HrShiftOpenSlotStatus = (typeof HR_SHIFT_OPEN_SLOT_STATUSES)[number]
 export const HR_SHIFT_OPEN_CLAIM_STATUSES = ['pending', 'approved', 'rejected', 'cancelled'] as const;
 export type HrShiftOpenClaimStatus = (typeof HR_SHIFT_OPEN_CLAIM_STATUSES)[number];
 
+export const HR_SHIFT_OPEN_INELIGIBLE_REASONS = [
+  'already_assigned',
+  'approved_leave',
+  'approved_trip',
+  'public_holiday',
+  'short_rest',
+  'already_claimed',
+  'slot_unavailable',
+] as const;
+export type HrShiftOpenIneligibleReason = (typeof HR_SHIFT_OPEN_INELIGIBLE_REASONS)[number];
+
+export const HR_SHIFT_OPEN_NOTE_MAX = 500;
+
 export const zHrShiftRosterCopyWeek = z
   .strictObject({
     legalEntityId: zId.optional(),
@@ -67,3 +80,189 @@ export const zHrShiftRosterPublishResult = z.object({
   skippedNoOptInCount: z.number().int().min(0),
 });
 export type HrShiftRosterPublishResult = z.infer<typeof zHrShiftRosterPublishResult>;
+
+// ---------------------------------------------------------------------------
+// S18-2 (#7865): Open Shifts & Self-Pickup Bidding
+// ---------------------------------------------------------------------------
+
+export const zHrShiftOpenSlotView = z.object({
+  id: zId,
+  legalEntityId: zId,
+  departmentId: zId.nullable(),
+  departmentName: z.string().nullable(),
+  shiftTemplateId: zId,
+  shiftCode: z.string(),
+  shiftName: z.string(),
+  startMinute: z.number().int().min(0).max(1439),
+  endMinute: z.number().int().min(0).max(1439),
+  breakMinutes: z.number().int().min(0).max(480),
+  crossesMidnight: z.boolean(),
+  workDate: zLocalDate,
+  slotsNeeded: z.number().int().min(1).max(50),
+  approvedCount: z.number().int().min(0),
+  pendingCount: z.number().int().min(0),
+  remainingSlots: z.number().int().min(0),
+  status: z.enum(HR_SHIFT_OPEN_SLOT_STATUSES),
+  note: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type HrShiftOpenSlotView = z.infer<typeof zHrShiftOpenSlotView>;
+
+export const zHrShiftOpenSlotList = z.strictObject({
+  legalEntityId: zId.optional(),
+  weekStart: zLocalDate.optional(),
+  departmentId: zId.optional(),
+  status: z.enum(HR_SHIFT_OPEN_SLOT_STATUSES).optional(),
+});
+export type HrShiftOpenSlotList = z.input<typeof zHrShiftOpenSlotList>;
+
+export const zHrShiftOpenSlotListResult = z.object({
+  legalEntityId: zId,
+  slots: z.array(zHrShiftOpenSlotView),
+});
+export type HrShiftOpenSlotListResult = z.infer<typeof zHrShiftOpenSlotListResult>;
+
+export const zHrShiftOpenSlotCreate = z.strictObject({
+  legalEntityId: zId.optional(),
+  shiftTemplateId: zId,
+  workDate: zLocalDate,
+  departmentId: zId.nullable().optional(),
+  slotsNeeded: z.number().int().min(1).max(50).default(1),
+  note: z.string().trim().max(HR_SHIFT_OPEN_NOTE_MAX).nullable().optional(),
+});
+export type HrShiftOpenSlotCreate = z.input<typeof zHrShiftOpenSlotCreate>;
+
+export const zHrShiftOpenSlotClose = z.strictObject({
+  id: zId,
+});
+export type HrShiftOpenSlotClose = z.input<typeof zHrShiftOpenSlotClose>;
+
+export const zHrShiftOpenClaimView = z.object({
+  id: zId,
+  legalEntityId: zId,
+  openSlotId: zId,
+  workDate: zLocalDate,
+  departmentId: zId.nullable(),
+  departmentName: z.string().nullable(),
+  shiftTemplateId: zId,
+  shiftCode: z.string(),
+  shiftName: z.string(),
+  startMinute: z.number().int().min(0).max(1439),
+  endMinute: z.number().int().min(0).max(1439),
+  crossesMidnight: z.boolean(),
+  slotStatus: z.enum(HR_SHIFT_OPEN_SLOT_STATUSES),
+  slotsNeeded: z.number().int().min(1).max(50),
+  employeeId: zId,
+  employeeName: z.string(),
+  employeeDepartmentId: zId.nullable(),
+  employeeDepartmentName: z.string().nullable(),
+  status: z.enum(HR_SHIFT_OPEN_CLAIM_STATUSES),
+  note: z.string().nullable(),
+  reviewedBy: zId.nullable(),
+  reviewedAt: z.string().nullable(),
+  reviewNote: z.string().nullable(),
+  hasRestConflict: z.boolean(),
+  hasLeaveConflict: z.boolean(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type HrShiftOpenClaimView = z.infer<typeof zHrShiftOpenClaimView>;
+
+export const zHrShiftOpenClaimList = z.strictObject({
+  legalEntityId: zId.optional(),
+  openSlotId: zId.optional(),
+  weekStart: zLocalDate.optional(),
+  departmentId: zId.optional(),
+  status: z.enum(HR_SHIFT_OPEN_CLAIM_STATUSES).optional(),
+});
+export type HrShiftOpenClaimList = z.input<typeof zHrShiftOpenClaimList>;
+
+export const zHrShiftOpenClaimListResult = z.object({
+  legalEntityId: zId,
+  claims: z.array(zHrShiftOpenClaimView),
+});
+export type HrShiftOpenClaimListResult = z.infer<typeof zHrShiftOpenClaimListResult>;
+
+export const zHrShiftOpenClaimDecide = z.strictObject({
+  claimId: zId,
+  reviewNote: z.string().trim().max(HR_SHIFT_OPEN_NOTE_MAX).nullable().optional(),
+  notifyChat: z.boolean().default(false),
+});
+export type HrShiftOpenClaimDecide = z.input<typeof zHrShiftOpenClaimDecide>;
+
+export const zHrShiftOpenClaimDecisionResult = z.object({
+  claim: zHrShiftOpenClaimView,
+  slot: zHrShiftOpenSlotView,
+  assignmentId: zId.nullable(),
+  autoRejectedCount: z.number().int().min(0),
+  queuedChatCount: z.number().int().min(0),
+  deduplicatedChatCount: z.number().int().min(0),
+});
+export type HrShiftOpenClaimDecisionResult = z.infer<typeof zHrShiftOpenClaimDecisionResult>;
+
+export const zHrSelfShiftOpenSlotView = z.object({
+  id: zId,
+  legalEntityId: zId,
+  departmentId: zId.nullable(),
+  departmentName: z.string().nullable(),
+  shiftTemplateId: zId,
+  shiftCode: z.string(),
+  shiftName: z.string(),
+  startMinute: z.number().int().min(0).max(1439),
+  endMinute: z.number().int().min(0).max(1439),
+  breakMinutes: z.number().int().min(0).max(480),
+  crossesMidnight: z.boolean(),
+  workDate: zLocalDate,
+  slotsNeeded: z.number().int().min(1).max(50),
+  remainingSlots: z.number().int().min(0),
+  status: z.enum(HR_SHIFT_OPEN_SLOT_STATUSES),
+  note: z.string().nullable(),
+  claimId: zId.nullable(),
+  claimStatus: z.enum(HR_SHIFT_OPEN_CLAIM_STATUSES).nullable(),
+  claimNote: z.string().nullable(),
+  eligible: z.boolean(),
+  ineligibleReason: z.enum(HR_SHIFT_OPEN_INELIGIBLE_REASONS).nullable(),
+});
+export type HrSelfShiftOpenSlotView = z.infer<typeof zHrSelfShiftOpenSlotView>;
+
+export const zHrSelfShiftOpenSlotList = z.strictObject({
+  weekStart: zLocalDate.optional(),
+});
+export type HrSelfShiftOpenSlotList = z.input<typeof zHrSelfShiftOpenSlotList>;
+
+export const zHrSelfShiftOpenSlotListResult = z.object({
+  employeeId: zId,
+  legalEntityId: zId,
+  departmentId: zId.nullable(),
+  weekStart: zLocalDate,
+  weekEnd: zLocalDate,
+  slots: z.array(zHrSelfShiftOpenSlotView),
+});
+export type HrSelfShiftOpenSlotListResult = z.infer<typeof zHrSelfShiftOpenSlotListResult>;
+
+export const zHrSelfShiftOpenClaimSubmit = z.strictObject({
+  openSlotId: zId,
+  note: z.string().trim().max(HR_SHIFT_OPEN_NOTE_MAX).nullable().optional(),
+});
+export type HrSelfShiftOpenClaimSubmit = z.input<typeof zHrSelfShiftOpenClaimSubmit>;
+
+export const zHrSelfShiftOpenClaimCancel = z.strictObject({
+  claimId: zId,
+});
+export type HrSelfShiftOpenClaimCancel = z.input<typeof zHrSelfShiftOpenClaimCancel>;
+
+export const zHrSelfShiftOpenClaimResult = z.object({
+  id: zId,
+  legalEntityId: zId,
+  openSlotId: zId,
+  employeeId: zId,
+  status: z.enum(HR_SHIFT_OPEN_CLAIM_STATUSES),
+  note: z.string().nullable(),
+  reviewedBy: zId.nullable(),
+  reviewedAt: z.string().nullable(),
+  reviewNote: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type HrSelfShiftOpenClaimResult = z.infer<typeof zHrSelfShiftOpenClaimResult>;

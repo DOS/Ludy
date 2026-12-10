@@ -37,6 +37,12 @@ export function HrSelfShiftsCard({ enabled = true }: { enabled?: boolean }) {
     staleTime: 15_000,
   });
 
+  const openSlotsQ = useQuery({
+    ...orpc.hr.self.shifts.openSlots.list.queryOptions({ input: { weekStart } }),
+    enabled,
+    staleTime: 15_000,
+  });
+
   const refreshSelfShifts = async () => {
     await queryClient.invalidateQueries({ queryKey: orpc.hr.self.shifts.key() });
     await queryClient.invalidateQueries({ queryKey: orpc.hr.shifts.key() });
@@ -57,12 +63,23 @@ export function HrSelfShiftsCard({ enabled = true }: { enabled?: boolean }) {
     onSuccess: refreshSelfShifts,
   });
 
+  const submitOpenClaimMut = useMutation({
+    ...orpc.hr.self.shifts.openClaims.submit.mutationOptions(),
+    onSuccess: refreshSelfShifts,
+  });
+
+  const cancelOpenClaimMut = useMutation({
+    ...orpc.hr.self.shifts.openClaims.cancel.mutationOptions(),
+    onSuccess: refreshSelfShifts,
+  });
+
   if (!enabled) return null;
 
   const data = shiftsQ.data;
   const assignments = data?.assignments ?? [];
   const peers = data?.peerCandidates ?? [];
   const swaps = data?.swaps ?? [];
+  const openSlots = openSlotsQ.data?.slots ?? [];
 
   const handleSubmitSwap = (e: FormEvent) => {
     e.preventDefault();
@@ -219,6 +236,81 @@ export function HrSelfShiftsCard({ enabled = true }: { enabled?: boolean }) {
           </Button>
         </form>
       )}
+
+      <div className="space-y-2 pt-2" data-testid="hr-my-open-slots-list">
+        <h3 className="text-sm font-medium text-foreground">{t('openSlotsTitle')}</h3>
+        {(openSlotsQ.error || submitOpenClaimMut.error || cancelOpenClaimMut.error) && (
+          <ErrorText>
+            {errorMessage(openSlotsQ.error ?? submitOpenClaimMut.error ?? cancelOpenClaimMut.error)}
+          </ErrorText>
+        )}
+        {!openSlotsQ.isLoading && openSlots.length === 0 ? (
+          <Empty title={t('openSlotsEmptyTitle')} hint={t('openSlotsEmptyBody')} />
+        ) : (
+          <div className="space-y-2">
+            {openSlots.map((slot) => (
+              <div
+                key={slot.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-3 text-sm"
+                data-testid={`hr-my-open-slot-row-${slot.id}`}
+              >
+                <div>
+                  <div className="font-medium text-foreground">
+                    {slot.workDate} · {slot.shiftCode} ({slot.shiftName})
+                  </div>
+                  <div className="text-xs text-muted-foreground tabular-nums">
+                    {formatMinuteClock(slot.startMinute)} - {formatMinuteClock(slot.endMinute)} ·{' '}
+                    {slot.departmentName ?? t('openSlotAllDepts')} ·{' '}
+                    {t('openSlotRemaining', {
+                      remaining: String(slot.remainingSlots),
+                      total: String(slot.slotsNeeded),
+                    })}
+                    {slot.note ? ` · ${slot.note}` : ''}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {slot.claimStatus && (
+                    <Badge variant={SWAP_BADGE[slot.claimStatus]} data-testid={`hr-my-open-slot-status-${slot.id}`}>
+                      {t(`swapStatuses.${slot.claimStatus}`)}
+                    </Badge>
+                  )}
+                  {!slot.claimStatus && !slot.eligible && slot.ineligibleReason && (
+                    <Badge variant="secondary" data-testid={`hr-my-open-slot-ineligible-${slot.id}`}>
+                      {t(`openIneligible.${slot.ineligibleReason}`)}
+                    </Badge>
+                  )}
+                  {slot.eligible &&
+                    (!slot.claimStatus || slot.claimStatus === 'rejected' || slot.claimStatus === 'cancelled') && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        className={PHONE_TARGET}
+                        disabled={submitOpenClaimMut.isPending}
+                        onClick={() => submitOpenClaimMut.mutate({ openSlotId: slot.id })}
+                        data-testid={`hr-my-open-slot-claim-${slot.id}`}
+                      >
+                        {t('claimOpenSlotBtn')}
+                      </Button>
+                    )}
+                  {slot.claimStatus === 'pending' && slot.claimId && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className={PHONE_TARGET}
+                      disabled={cancelOpenClaimMut.isPending}
+                      onClick={() => cancelOpenClaimMut.mutate({ claimId: slot.claimId! })}
+                      data-testid={`hr-my-open-slot-cancel-${slot.claimId}`}
+                    >
+                      {t('cancelOpenClaimBtn')}
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       {swaps.length > 0 && (
         <div className="space-y-2 pt-2" data-testid="hr-my-swaps-list">

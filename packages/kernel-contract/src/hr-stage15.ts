@@ -123,13 +123,24 @@ export function formatHrChatNotificationText(input: {
               ? input.lang === 'vi'
                 ? 'Ludy HR: Lich phan ca tuan moi da duoc phat hanh'
                 : 'Ludy HR: Weekly shift roster published'
-              : input.lang === 'vi'
-                ? 'Ludy HR: Ban co mot cap nhat moi can xem'
-                : 'Ludy HR: You have a new HR update';
-  const note =
+              : input.kind === 'open_shift_decision'
+                ? input.summaryMeta.status === 'approved'
+                  ? input.lang === 'vi'
+                    ? 'Ludy HR: Dang ky nhan ca trong da duoc duyet'
+                    : 'Ludy HR: Open shift claim approved'
+                  : input.lang === 'vi'
+                    ? 'Ludy HR: Dang ky nhan ca trong khong duoc duyet'
+                    : 'Ludy HR: Open shift claim rejected'
+                : input.lang === 'vi'
+                  ? 'Ludy HR: Ban co mot cap nhat moi can xem'
+                  : 'Ludy HR: You have a new HR update';
+  const periodOrDate =
     typeof input.summaryMeta.period === 'string' && input.summaryMeta.period.trim().length > 0
-      ? ` (${input.summaryMeta.period.trim()})`
-      : '';
+      ? input.summaryMeta.period.trim()
+      : typeof input.summaryMeta.date === 'string' && input.summaryMeta.date.trim().length > 0
+        ? input.summaryMeta.date.trim()
+        : '';
+  const note = periodOrDate ? ` (${periodOrDate})` : '';
   const suffix = input.deepLinkUrl ? `\n${input.deepLinkUrl}` : '';
   return `${title}${note}${suffix}`;
 }
