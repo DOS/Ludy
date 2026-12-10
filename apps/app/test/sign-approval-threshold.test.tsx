@@ -2,6 +2,7 @@
 // SSR/UI tests for eSign Slice 42 (#7965, Refs #3318, #3319):
 //   - SignApprovalThresholdView role gating, paired labels, VND formatting, and validation helpers
 //   - EnvelopeApprovalCard threshold required/satisfied banners and auto-expansion
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
@@ -24,12 +25,28 @@ vi.mock('../src/lib/api-base.ts', () => ({
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
-  const { QueryClient } = await import('@tanstack/react-query');
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (options?: { input?: unknown }) => ({
+            queryKey: options?.input === undefined ? path : [...path, options.input],
+            queryFn: () => Promise.reject(new Error('not fetched')),
+          });
+        }
+        if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve({}) });
+        if (prop === 'key') return () => path;
+        return node([...path, prop]);
+      },
+    });
   return {
-    orpc: {},
-    queryClient: new QueryClient(),
+    orpc: node([]),
+    queryClient: new QC(),
     client: {},
+    getCurrentOrg: () => 'acme',
     errorMessage: (e: unknown) => String(e),
+    isStepUpRequired: () => false,
   };
 });
 
@@ -157,35 +174,37 @@ describe('eSign Slice 42 monetary threshold approval UI (#7965)', () => {
 
   it('renders threshold required banner and auto-expands EnvelopeApprovalCard when threshold is met without owner/admin approval', () => {
     const htmlRequired = renderToStaticMarkup(
-      <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
-        <EnvelopeApprovalCard
-          envelopeId={ENVELOPE_ID}
-          envelopeTitle="Hop dong dich vu"
-          envelopeStatus="draft"
-          sourceKind="standalone"
-          createdBy={MEMBER_ID}
-          currentUserId={MEMBER_ID}
-          currentUserRole="member"
-          inspectStatus="passed"
-          documentCount={1}
-          signerCount={1}
-          fieldCount={1}
-          hasAllSignerSignatures
-          expiresAt={null}
-          deposit={null}
-          readinessIssue={null}
-          members={[
-            { userId: OWNER_ID, displayName: 'Giam doc A', email: 'owner@example.test', role: 'owner' },
-            { userId: MEMBER_ID, displayName: 'Nhan vien B', email: 'member@example.test', role: 'member' },
-          ]}
-          approvalState={makeApprovalState({
-            thresholdRequired: true,
-            thresholdVnd: '50000000',
-            contractValueVnd: '75000000',
-            ownerAdminApproved: false,
-          })}
-        />
-      </IntlProvider>,
+      <QueryClientProvider client={new QueryClient()}>
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <EnvelopeApprovalCard
+            envelopeId={ENVELOPE_ID}
+            envelopeTitle="Hop dong dich vu"
+            envelopeStatus="draft"
+            sourceKind="standalone"
+            createdBy={MEMBER_ID}
+            currentUserId={MEMBER_ID}
+            currentUserRole="member"
+            inspectStatus="passed"
+            documentCount={1}
+            signerCount={1}
+            fieldCount={1}
+            hasAllSignerSignatures
+            expiresAt={null}
+            deposit={null}
+            readinessIssue={null}
+            members={[
+              { userId: OWNER_ID, displayName: 'Giam doc A', email: 'owner@example.test', role: 'owner' },
+              { userId: MEMBER_ID, displayName: 'Nhan vien B', email: 'member@example.test', role: 'member' },
+            ]}
+            approvalState={makeApprovalState({
+              thresholdRequired: true,
+              thresholdVnd: '50000000',
+              contractValueVnd: '75000000',
+              ownerAdminApproved: false,
+            })}
+          />
+        </IntlProvider>
+      </QueryClientProvider>,
     );
 
     expect(htmlRequired).toContain('data-testid="sign-approval-card"');
@@ -197,38 +216,40 @@ describe('eSign Slice 42 monetary threshold approval UI (#7965)', () => {
 
   it('renders threshold satisfied banner once owner/admin approves and content hash is clean', () => {
     const htmlSatisfied = renderToStaticMarkup(
-      <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
-        <EnvelopeApprovalCard
-          envelopeId={ENVELOPE_ID}
-          envelopeTitle="Service Agreement"
-          envelopeStatus="draft"
-          sourceKind="standalone"
-          createdBy={MEMBER_ID}
-          currentUserId={MEMBER_ID}
-          currentUserRole="member"
-          inspectStatus="passed"
-          documentCount={1}
-          signerCount={1}
-          fieldCount={1}
-          hasAllSignerSignatures
-          expiresAt={null}
-          deposit={null}
-          readinessIssue={null}
-          members={[
-            { userId: OWNER_ID, displayName: 'Director A', email: 'owner@example.test', role: 'owner' },
-          ]}
-          approvalState={makeApprovalState({
-            approvalStatus: 'approved',
-            approvalRound: 1,
-            approvalContentHash: 'a'.repeat(64),
-            contentChangedSinceApproval: false,
-            thresholdRequired: true,
-            thresholdVnd: '50000000',
-            contractValueVnd: '75000000',
-            ownerAdminApproved: true,
-          })}
-        />
-      </IntlProvider>,
+      <QueryClientProvider client={new QueryClient()}>
+        <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+          <EnvelopeApprovalCard
+            envelopeId={ENVELOPE_ID}
+            envelopeTitle="Service Agreement"
+            envelopeStatus="draft"
+            sourceKind="standalone"
+            createdBy={MEMBER_ID}
+            currentUserId={MEMBER_ID}
+            currentUserRole="member"
+            inspectStatus="passed"
+            documentCount={1}
+            signerCount={1}
+            fieldCount={1}
+            hasAllSignerSignatures
+            expiresAt={null}
+            deposit={null}
+            readinessIssue={null}
+            members={[
+              { userId: OWNER_ID, displayName: 'Director A', email: 'owner@example.test', role: 'owner' },
+            ]}
+            approvalState={makeApprovalState({
+              approvalStatus: 'approved',
+              approvalRound: 1,
+              approvalContentHash: 'a'.repeat(64),
+              contentChangedSinceApproval: false,
+              thresholdRequired: true,
+              thresholdVnd: '50000000',
+              contractValueVnd: '75000000',
+              ownerAdminApproved: true,
+            })}
+          />
+        </IntlProvider>
+      </QueryClientProvider>,
     );
 
     expect(htmlSatisfied).toContain('data-testid="sign-approval-threshold-satisfied-alert"');
