@@ -3,7 +3,7 @@
 //   1) Slice 1: Slash command palette (`/hop` meeting brief) and Write / Split / Preview switcher
 //   2) Slice 2: Selection Bar -> deterministic @Vy AI-off polish & action-items preview -> apply & 1-click Undo
 //   3) Slice 3: Single-note .md download (slug filename + live content) & clean Print / Save PDF dialog
-//   4) Slice 3: Share Excerpt from a private note to Project Comms with mandatory ADR-0037 guard
+//   4) Slice 3: Share ONLY selected excerpt from a private note to Project Comms with mandatory ADR-0037 guard
 //   5) Axe WCAG 2.2 AA (0 serious/critical violations) & 360px mobile overflow checks in light and dark themes
 import { readFileSync } from 'node:fs';
 import AxeBuilder from '@axe-core/playwright';
@@ -30,14 +30,22 @@ async function createProjectViaUi(page: Page, slug: string, name: string): Promi
   return { path, id };
 }
 
-async function selectAllInTextarea(body: Locator): Promise<void> {
+async function selectRangeInTextarea(body: Locator, start: number, end: number): Promise<void> {
   await body.focus();
-  await body.evaluate((el) => {
-    const textarea = el as HTMLTextAreaElement;
-    textarea.setSelectionRange(0, textarea.value.length);
-  });
+  await body.evaluate(
+    (el, range) => {
+      const textarea = el as HTMLTextAreaElement;
+      textarea.setSelectionRange(range.start, range.end);
+    },
+    { start, end },
+  );
   await body.dispatchEvent('select');
   await body.dispatchEvent('mouseup');
+}
+
+async function selectAllInTextarea(body: Locator): Promise<void> {
+  const len = await body.evaluate((el) => (el as HTMLTextAreaElement).value.length);
+  await selectRangeInTextarea(body, 0, len);
 }
 
 async function checkHorizontalOverflow(page: Page, label: string, containerTestId?: string): Promise<string[]> {
@@ -112,13 +120,13 @@ test('Wave 16A full flow: slash commands, split preview, @Vy selection AI-off, .
     await page.waitForLoadState('networkidle');
     await expect(page.getByRole('heading', { name: 'Ghi chú', level: 1 })).toBeVisible();
 
-    await page.getByRole('button', { name: 'Ghi chú mới' }).click();
-    const titleInput = page.getByRole('textbox', { name: 'Tiêu đề' });
+    await page.getByRole('button', { name: 'Ghi chú mới' }).first().click();
+    const titleInput = page.getByLabel('Tiêu đề');
     await expect(titleInput).toBeVisible();
     await expect(page.getByRole('article').getByText('Riêng tư')).toBeVisible();
 
     await titleInput.fill(noteTitle);
-    const body = page.getByRole('textbox', { name: 'Nội dung' });
+    const body = page.getByLabel('Nội dung');
     await body.click();
     await body.type('/hop');
     await expect(page.getByRole('listbox')).toBeVisible();
@@ -143,7 +151,7 @@ test('Wave 16A full flow: slash commands, split preview, @Vy selection AI-off, .
   });
 
   await test.step('Step 2: Selection Bar -> deterministic @Vy AI-off polish & action-items preview -> apply & 1-click Undo', async () => {
-    const body = page.getByRole('textbox', { name: 'Nội dung' });
+    const body = page.getByLabel('Nội dung');
     const rawDraft = '##Tieu de hop\n*  Can gui bao gia cho khach hang\n*  Can goi lai anh Minh';
     await body.fill(rawDraft);
     await expect(page.getByRole('status').filter({ hasText: 'Đã lưu' })).toBeVisible({ timeout: 10_000 });
@@ -198,9 +206,16 @@ test('Wave 16A full flow: slash commands, split preview, @Vy selection AI-off, .
     await expect(printDialog).toBeHidden();
   });
 
-  await test.step('Step 4: Share excerpt from private note to Project Comms with ADR-0037 guard', async () => {
-    const body = page.getByRole('textbox', { name: 'Nội dung' });
-    await selectAllInTextarea(body);
+  await test.step('Step 4: Share ONLY selected excerpt from private note to Project Comms with ADR-0037 guard', async () => {
+    const body = page.getByLabel('Nội dung');
+    const privateSecret = 'Ghi chú nội bộ riêng: không chia sẻ dòng này';
+    const approvedExcerpt = 'Quyết định: chốt lịch phát hành thứ 6';
+    const fullBody = `${privateSecret}\n${approvedExcerpt}`;
+    await body.fill(fullBody);
+    await expect(page.getByRole('status').filter({ hasText: 'Đã lưu' })).toBeVisible({ timeout: 10_000 });
+
+    const excerptStart = fullBody.indexOf(approvedExcerpt);
+    await selectRangeInTextarea(body, excerptStart, excerptStart + approvedExcerpt.length);
     await expect(page.getByTestId('note-selection-share-comms')).toBeVisible();
     await page.getByTestId('note-selection-share-comms').click();
 
@@ -212,9 +227,9 @@ test('Wave 16A full flow: slash commands, split preview, @Vy selection AI-off, .
     const submitBtn = shareDialog.getByTestId('note-share-comms-submit');
     await expect(submitBtn).toBeDisabled();
 
-    // Ensure project & channel are loaded before toggling confirmation.
+    // Ensure project loaded and excerpt textarea contains ONLY the selected excerpt (not the unselected private secret).
     await expect(shareDialog.getByTestId('note-share-comms-project')).toBeVisible();
-    await expect(shareDialog.getByTestId('note-share-comms-channel')).toBeVisible();
+    await expect(shareDialog.getByTestId('note-share-comms-body')).toHaveValue(approvedExcerpt);
 
     const threadTitle = 'Quyết định họp Đợt 3';
     await shareDialog.getByTestId('note-share-comms-title').fill(threadTitle);
@@ -227,7 +242,7 @@ test('Wave 16A full flow: slash commands, split preview, @Vy selection AI-off, .
     await expect(openCommsLink).toBeVisible();
 
     // Verify in DB that the original note remained strictly private (never flipped to org).
-    const rows = sql<{ visibility: string }>(
+    const noteRows = sql<{ visibility: string }>(
       `SELECT n.visibility
          FROM ludy_notes.note n
          JOIN ludy_kernel.tenant t ON t.org_id = n.org_id
@@ -235,7 +250,19 @@ test('Wave 16A full flow: slash commands, split preview, @Vy selection AI-off, .
           AND n.title = :'title'`,
       { slug, title: noteTitle },
     );
-    expect(rows).toEqual([{ visibility: 'private' }]);
+    expect(noteRows).toEqual([{ visibility: 'private' }]);
+
+    // Verify in DB that the posted Comms message body equals ONLY the approved excerpt and does not leak the unselected line.
+    const msgRows = sql<{ body: string }>(
+      `SELECT m.body
+         FROM ludy_projects.project_comms_message m
+         JOIN ludy_projects.project_comms_thread th ON th.org_id = m.org_id AND th.id = m.thread_id
+         JOIN ludy_kernel.tenant t ON t.org_id = m.org_id
+        WHERE t.slug = :'slug'
+          AND th.title = :'threadTitle'`,
+      { slug, threadTitle },
+    );
+    expect(msgRows).toEqual([{ body: approvedExcerpt }]);
 
     // Navigate to Project Comms via the confirmation link and verify the posted thread appears.
     await openCommsLink.click();

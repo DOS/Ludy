@@ -12,6 +12,39 @@ import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 import { noteSlugFilename, singleNoteMarkdown } from '../src/lib/notes-export.ts';
 
+vi.mock('../src/lib/api.ts', () => {
+  const queryOptions = (opts: Record<string, unknown>) => ({
+    queryKey: ['mock', opts],
+    queryFn: async () => ({ projects: [], channels: [], threads: [] }),
+  });
+  return {
+    clientForOrg: () => ({
+      projects: {
+        comms: {
+          threads: { create: vi.fn() },
+          messages: { create: vi.fn() },
+        },
+      },
+    }),
+    errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    orpc: {
+      projects: {
+        list: { queryOptions },
+        comms: {
+          key: () => ['projects', 'comms'],
+          channels: { list: { queryOptions } },
+          threads: { list: { queryOptions } },
+        },
+      },
+    },
+    queryClient: { invalidateQueries: vi.fn() },
+  };
+});
+
+vi.mock('../src/lib/projects.ts', () => ({
+  projectsInstalled: () => true,
+}));
+
 vi.mock('@ludy/ui/components/dialog', () => ({
   Dialog: ({ open, children }: { open?: boolean; children?: ReactNode }) => (open ? <>{children}</> : null),
   DialogContent: ({
@@ -39,6 +72,8 @@ const {
   clampCommsBody,
   clampCommsTitle,
 } = await import('../src/components/note-share-comms-dialog.tsx');
+
+const DISABLED_ATTR_RE = /\sdisabled(?:=""|\s|>)/;
 
 function renderWithProviders(locale: 'vi' | 'en', node: ReactNode): string {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -161,7 +196,16 @@ describe('NotePrintDialog (#7874)', () => {
 });
 
 describe('NoteShareCommsDialog & ADR-0037 privacy guard (#7874)', () => {
-  const sampleProjects = [{ id: '11111111-1111-4111-8111-111111111111', name: 'Ludy Pilot' }];
+  const privateProject = {
+    id: '11111111-1111-4111-8111-111111111111',
+    name: 'Ludy Private Pilot',
+    visibility: 'private' as const,
+  };
+  const orgProject = {
+    id: '44444444-4444-4444-8444-444444444444',
+    name: 'Ludy Org Workspace',
+    visibility: 'org' as const,
+  };
   const sampleChannels = [
     {
       id: '22222222-2222-4222-8222-222222222222',
@@ -179,7 +223,7 @@ describe('NoteShareCommsDialog & ADR-0037 privacy guard (#7874)', () => {
     },
   ];
 
-  it('renders ADR-0037 private warning banner and disables submit button by default for private notes', () => {
+  it('renders ADR-0037 private warning banner and disables submit attribute by default for private notes', () => {
     const html = renderWithProviders(
       'vi',
       <NoteShareCommsDialog
@@ -190,7 +234,7 @@ describe('NoteShareCommsDialog & ADR-0037 privacy guard (#7874)', () => {
         initialTitle="Ghi chú mật"
         initialExcerpt="Đoạn trích cần chia sẻ"
         fromSelection
-        projectsOverride={sampleProjects}
+        projectsOverride={[privateProject]}
         channelsOverride={sampleChannels}
         threadsOverride={sampleThreads}
       />,
@@ -198,14 +242,31 @@ describe('NoteShareCommsDialog & ADR-0037 privacy guard (#7874)', () => {
     expect(html).toContain('data-testid="note-share-comms-dialog"');
     expect(html).toContain('data-testid="note-share-comms-private-warning"');
     expect(html).toContain('data-testid="note-share-comms-private-checkbox"');
-    expect(html).toContain('Ghi chú này đang ở chế độ riêng tư');
-    // Submit button must be disabled until checkbox is checked.
+    expect(html).toContain('thành viên dự án');
     const submitMatch = html.match(/<button[^>]*data-testid="note-share-comms-submit"[^>]*>/);
     expect(submitMatch).not.toBeNull();
-    expect(submitMatch?.[0]).toContain('disabled');
+    expect(DISABLED_ATTR_RE.test(submitMatch![0])).toBe(true);
   });
 
-  it('omits private warning and enables submit when note is already org-shared', () => {
+  it('warns about organization-wide audience when selected project has org visibility', () => {
+    const html = renderWithProviders(
+      'vi',
+      <NoteShareCommsDialog
+        open
+        onOpenChange={vi.fn()}
+        slug="demo"
+        noteVisibility="private"
+        initialTitle="Ghi chú mật"
+        initialExcerpt="Đoạn trích cần chia sẻ"
+        projectsOverride={[orgProject]}
+        channelsOverride={[]}
+      />,
+    );
+    expect(html).toContain('toàn tổ chức');
+    expect(html).toContain('data-testid="note-share-comms-default-channel"');
+  });
+
+  it('omits private warning and enables submit attribute when note is already org-shared', () => {
     const html = renderWithProviders(
       'vi',
       <NoteShareCommsDialog
@@ -215,7 +276,7 @@ describe('NoteShareCommsDialog & ADR-0037 privacy guard (#7874)', () => {
         noteVisibility="org"
         initialTitle="Ghi chú chung"
         initialExcerpt="Nội dung dùng chung"
-        projectsOverride={sampleProjects}
+        projectsOverride={[privateProject]}
         channelsOverride={sampleChannels}
         threadsOverride={sampleThreads}
       />,
@@ -224,16 +285,17 @@ describe('NoteShareCommsDialog & ADR-0037 privacy guard (#7874)', () => {
     expect(html).not.toContain('data-testid="note-share-comms-private-checkbox"');
     const submitMatch = html.match(/<button[^>]*data-testid="note-share-comms-submit"[^>]*>/);
     expect(submitMatch).not.toBeNull();
-    expect(submitMatch?.[0]).not.toContain('disabled');
+    expect(DISABLED_ATTR_RE.test(submitMatch![0])).toBe(false);
   });
 
-  it('enforces ADR-0037 confirmation, mode requirements, and length bounds in canSubmitNoteShareComms', () => {
+  it('enforces ADR-0037 confirmation, default-channel creation, mode requirements, and length bounds', () => {
     const base = {
       isPrivate: true,
       privateConfirmed: false,
-      projectId: sampleProjects[0]!.id,
+      projectId: privateProject.id,
       mode: 'new_thread' as const,
       channelId: sampleChannels[0]!.id,
+      channelsReady: true,
       threadId: sampleThreads[0]!.id,
       title: 'Thread title',
       body: 'Excerpt body',
@@ -244,12 +306,15 @@ describe('NoteShareCommsDialog & ADR-0037 privacy guard (#7874)', () => {
     expect(canSubmitNoteShareComms(base)).toBe(false);
     // Private with confirmation is allowed.
     expect(canSubmitNoteShareComms({ ...base, privateConfirmed: true })).toBe(true);
-    // New thread requires title <= 200 chars and channelId.
+    // New project with 0 channels yet (channelId === '') is allowed once channelsReady is true (server auto-creates #chung).
+    expect(canSubmitNoteShareComms({ ...base, privateConfirmed: true, channelId: '', channelsReady: true })).toBe(true);
+    // While channels are still loading or errored (channelsReady === false), new_thread submit is disabled.
+    expect(canSubmitNoteShareComms({ ...base, privateConfirmed: true, channelId: '', channelsReady: false })).toBe(false);
+    // New thread requires title <= 200 chars.
     expect(canSubmitNoteShareComms({ ...base, privateConfirmed: true, title: '' })).toBe(false);
     expect(
       canSubmitNoteShareComms({ ...base, privateConfirmed: true, title: 'x'.repeat(NOTE_COMMS_TITLE_MAX + 1) }),
     ).toBe(false);
-    expect(canSubmitNoteShareComms({ ...base, privateConfirmed: true, channelId: '' })).toBe(false);
     // Body must be non-empty and <= 10,000 chars.
     expect(canSubmitNoteShareComms({ ...base, privateConfirmed: true, body: '   ' })).toBe(false);
     expect(
@@ -277,7 +342,6 @@ describe('NoteShareCommsDialog & ADR-0037 privacy guard (#7874)', () => {
     const longBody = `  ${'B'.repeat(10500)}  `;
     expect(clampCommsTitle(longTitle).length).toBe(NOTE_COMMS_TITLE_MAX);
     expect(clampCommsBody(longBody).length).toBe(NOTE_COMMS_BODY_MAX);
-    // Dialog props do not accept noteId so no raw private note URL/ID can be embedded.
     const body = clampCommsBody('Quyết định: dùng quy trình mới');
     expect(body).not.toContain('?note=');
   });

@@ -2,13 +2,14 @@
 // 1-click Share Excerpt to Project Comms dialog with mandatory ADR-0037 private-note guard (Wave 16A Slice 3, #7874).
 // Intentionally takes no noteId so it can never mutate note visibility or embed a raw private note link in Comms.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   PROJECT_COMMS_MESSAGE_BODY_MAX,
   PROJECT_COMMS_THREAD_TITLE_MAX,
   type ProjectCommsChannelItem,
   type ProjectCommsThreadItem,
+  type ProjectVisibility,
 } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -47,6 +48,7 @@ export interface CanSubmitNoteShareCommsInput {
   projectId: string;
   mode: ShareCommsMode;
   channelId: string;
+  channelsReady: boolean;
   threadId: string;
   title: string;
   body: string;
@@ -60,8 +62,9 @@ export function canSubmitNoteShareComms(input: CanSubmitNoteShareCommsInput): bo
   const trimmedBody = input.body.trim();
   if (trimmedBody.length === 0 || trimmedBody.length > NOTE_COMMS_BODY_MAX) return false;
   if (input.mode === 'new_thread') {
+    if (!input.channelsReady) return false;
     const trimmedTitle = input.title.trim();
-    return Boolean(input.channelId) && trimmedTitle.length > 0 && trimmedTitle.length <= NOTE_COMMS_TITLE_MAX;
+    return trimmedTitle.length > 0 && trimmedTitle.length <= NOTE_COMMS_TITLE_MAX;
   }
   return Boolean(input.threadId);
 }
@@ -69,6 +72,7 @@ export function canSubmitNoteShareComms(input: CanSubmitNoteShareCommsInput): bo
 export interface NoteShareCommsProjectOption {
   id: string;
   name: string;
+  visibility: ProjectVisibility;
 }
 
 export interface NoteShareCommsSubmitResult {
@@ -89,8 +93,19 @@ export interface NoteShareCommsDialogProps {
   projectsOverride?: readonly NoteShareCommsProjectOption[] | undefined;
   channelsOverride?: readonly Pick<ProjectCommsChannelItem, 'id' | 'name' | 'slug' | 'isDefault' | 'archivedAt'>[] | undefined;
   threadsOverride?: readonly Pick<ProjectCommsThreadItem, 'id' | 'title' | 'channelId'>[] | undefined;
-  onCreateThreadOverride?: (input: { projectId: string; channelId: string; title: string; body: string }) => Promise<NoteShareCommsSubmitResult>;
-  onReplyThreadOverride?: (input: { projectId: string; threadId: string; body: string }) => Promise<NoteShareCommsSubmitResult>;
+  onCreateThreadOverride?: (input: {
+    projectId: string;
+    channelId?: string | undefined;
+    title: string;
+    body: string;
+    idempotencyKey: string;
+  }) => Promise<NoteShareCommsSubmitResult>;
+  onReplyThreadOverride?: (input: {
+    projectId: string;
+    threadId: string;
+    body: string;
+    idempotencyKey: string;
+  }) => Promise<NoteShareCommsSubmitResult>;
 }
 
 export function NoteShareCommsDialog({
@@ -120,6 +135,7 @@ export function NoteShareCommsDialog({
   const [body, setBody] = useState(() => clampCommsBody(initialExcerpt));
   const [privateConfirmed, setPrivateConfirmed] = useState(false);
   const [posted, setPosted] = useState<NoteShareCommsSubmitResult | null>(null);
+  const openSessionRef = useRef(0);
 
   const api = useMemo(() => clientForOrg(slug), [slug]);
 
@@ -132,12 +148,15 @@ export function NoteShareCommsDialog({
     if (projectsOverride !== undefined) return projectsOverride;
     return (projectsQuery.data?.projects ?? [])
       .filter((p) => p.status !== 'archived')
-      .map((p) => ({ id: p.id, name: p.name }));
+      .map((p) => ({ id: p.id, name: p.name, visibility: p.visibility }));
   }, [projectsOverride, projectsQuery.data]);
 
-  const effectiveProjectId = projects.some((p) => p.id === projectId)
-    ? projectId
-    : (projects[0]?.id ?? '');
+  const selectedProject = useMemo(
+    () => projects.find((p) => p.id === projectId) ?? projects[0] ?? null,
+    [projects, projectId],
+  );
+  const effectiveProjectId = selectedProject?.id ?? '';
+  const isOrgVisibleProject = (selectedProject?.visibility ?? 'org') === 'org';
 
   const channelsQuery = useQuery({
     ...orpc.projects.comms.channels.list.queryOptions({
@@ -150,6 +169,9 @@ export function NoteShareCommsDialog({
     const raw = channelsOverride ?? channelsQuery.data?.channels ?? [];
     return raw.filter((ch) => ch.archivedAt === null);
   }, [channelsOverride, channelsQuery.data]);
+
+  const channelsReady =
+    channelsOverride !== undefined || (!channelsQuery.isLoading && !channelsQuery.isError && Boolean(effectiveProjectId));
 
   const effectiveChannelId = channels.some((ch) => ch.id === channelId)
     ? channelId
@@ -182,58 +204,73 @@ export function NoteShareCommsDialog({
     : (threads[0]?.id ?? '');
 
   const submitMutation = useMutation({
-    mutationFn: async (): Promise<NoteShareCommsSubmitResult> => {
+    mutationFn: async (sessionToken: number): Promise<{ sessionToken: number; result: NoteShareCommsSubmitResult }> => {
       const cleanBody = clampCommsBody(body);
+      const idempotencyKey = crypto.randomUUID();
       if (mode === 'new_thread') {
         const cleanTitle = clampCommsTitle(title);
         if (onCreateThreadOverride) {
-          return onCreateThreadOverride({
+          const result = await onCreateThreadOverride({
             projectId: effectiveProjectId,
-            channelId: effectiveChannelId,
+            ...(effectiveChannelId ? { channelId: effectiveChannelId } : {}),
             title: cleanTitle,
             body: cleanBody,
+            idempotencyKey,
           });
+          return { sessionToken, result };
         }
         const res = await api.projects.comms.threads.create({
           projectId: effectiveProjectId,
-          channelId: effectiveChannelId,
+          ...(effectiveChannelId ? { channelId: effectiveChannelId } : {}),
           title: cleanTitle,
           body: cleanBody,
+          idempotencyKey,
         });
         return {
-          projectId: effectiveProjectId,
-          channelId: res.thread.channelId,
-          threadId: res.thread.id,
+          sessionToken,
+          result: {
+            projectId: effectiveProjectId,
+            channelId: res.thread.channelId,
+            threadId: res.thread.id,
+          },
         };
       }
       if (onReplyThreadOverride) {
-        return onReplyThreadOverride({
+        const result = await onReplyThreadOverride({
           projectId: effectiveProjectId,
           threadId: effectiveThreadId,
           body: cleanBody,
+          idempotencyKey,
         });
+        return { sessionToken, result };
       }
       const res = await api.projects.comms.messages.create({
         projectId: effectiveProjectId,
         threadId: effectiveThreadId,
         body: cleanBody,
+        idempotencyKey,
       });
       return {
-        projectId: effectiveProjectId,
-        channelId: res.thread.channelId,
-        threadId: res.thread.id,
+        sessionToken,
+        result: {
+          projectId: effectiveProjectId,
+          channelId: res.thread.channelId,
+          threadId: res.thread.id,
+        },
       };
     },
-    onSuccess: async (result) => {
-      setPosted(result);
+    onSuccess: async ({ sessionToken, result }) => {
       await queryClient.invalidateQueries({ queryKey: orpc.projects.comms.key() });
+      if (sessionToken !== openSessionRef.current) return;
+      setPosted(result);
       toast(t('shareComms.successToast'), 'success');
     },
   });
 
-  // Always reset private confirmation and form fields when the dialog opens or closes (ADR-0037).
+  // Always reset private confirmation, session token, and form fields when the dialog opens or closes (ADR-0037).
   const resetMutation = submitMutation.reset;
   useEffect(() => {
+    openSessionRef.current += 1;
     setPrivateConfirmed(false);
     setPosted(null);
     resetMutation();
@@ -244,12 +281,18 @@ export function NoteShareCommsDialog({
     }
   }, [open, initialTitle, initialExcerpt, resetMutation]);
 
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen && submitMutation.isPending) return;
+    onOpenChange(nextOpen);
+  };
+
   const canSubmit = canSubmitNoteShareComms({
     isPrivate,
     privateConfirmed,
     projectId: effectiveProjectId,
     mode,
     channelId: effectiveChannelId,
+    channelsReady,
     threadId: effectiveThreadId,
     title,
     body,
@@ -264,7 +307,7 @@ export function NoteShareCommsDialog({
     : null;
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
         closeLabel={tCommon('close')}
         className="max-h-[90dvh] max-w-2xl overflow-y-auto"
@@ -292,7 +335,7 @@ export function NoteShareCommsDialog({
               <div className="pt-1">
                 <a
                   href={postedHref}
-                  onClick={() => onOpenChange(false)}
+                  onClick={() => handleOpenChange(false)}
                   className="inline-flex min-h-11 items-center font-medium text-link underline"
                   data-testid="note-share-comms-open-link"
                 >
@@ -305,7 +348,7 @@ export function NoteShareCommsDialog({
                 type="button"
                 variant="outline"
                 className="min-h-11"
-                onClick={() => onOpenChange(false)}
+                onClick={() => handleOpenChange(false)}
                 data-testid="note-share-comms-done"
               >
                 {tCommon('close')}
@@ -318,7 +361,7 @@ export function NoteShareCommsDialog({
             onSubmit={(e) => {
               e.preventDefault();
               if (!canSubmit) return;
-              submitMutation.mutate();
+              submitMutation.mutate(openSessionRef.current);
             }}
           >
             {isPrivate && (
@@ -328,7 +371,9 @@ export function NoteShareCommsDialog({
                 className="space-y-3 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-foreground"
               >
                 <p className="font-semibold">{t('shareComms.privateWarningTitle')}</p>
-                <p className="text-xs text-foreground">{t('shareComms.privateWarningBody')}</p>
+                <p className="text-xs text-foreground" data-testid="note-share-comms-private-scope">
+                  {isOrgVisibleProject ? t('shareComms.orgPrivateWarningBody') : t('shareComms.privateWarningBody')}
+                </p>
                 <label
                   htmlFor="note-share-comms-private-confirm"
                   className="flex min-h-11 cursor-pointer items-start gap-2.5 pt-1 text-xs font-medium text-foreground"
@@ -340,7 +385,11 @@ export function NoteShareCommsDialog({
                     className="mt-0.5"
                     data-testid="note-share-comms-private-checkbox"
                   />
-                  <span>{t('shareComms.privateConfirmLabel')}</span>
+                  <span>
+                    {isOrgVisibleProject
+                      ? t('shareComms.privateConfirmLabelOrg')
+                      : t('shareComms.privateConfirmLabel')}
+                  </span>
                 </label>
               </div>
             )}
@@ -354,6 +403,13 @@ export function NoteShareCommsDialog({
                   <div className="flex min-h-11 items-center gap-2 text-xs text-subtle-foreground">
                     <Spinner />
                     <span>{t('shareComms.loadingProjects')}</span>
+                  </div>
+                ) : projectsQuery.isError ? (
+                  <div className="space-y-1.5" data-testid="note-share-comms-projects-error">
+                    <ErrorText>{errorMessage(projectsQuery.error)}</ErrorText>
+                    <Button type="button" size="sm" variant="outline" onClick={() => void projectsQuery.refetch()}>
+                      {t('shareComms.retryLoad')}
+                    </Button>
                   </div>
                 ) : projects.length === 0 ? (
                   <p className="text-xs text-subtle-foreground" data-testid="note-share-comms-no-projects">
@@ -369,6 +425,7 @@ export function NoteShareCommsDialog({
                       setProjectId(e.target.value);
                       setChannelId('');
                       setThreadId('');
+                      setPrivateConfirmed(false);
                     }}
                     data-testid="note-share-comms-project"
                   >
@@ -390,9 +447,19 @@ export function NoteShareCommsDialog({
                     <Spinner />
                     <span>{t('shareComms.loadingChannels')}</span>
                   </div>
+                ) : channelsQuery.isError ? (
+                  <div className="space-y-1.5" data-testid="note-share-comms-channels-error">
+                    <ErrorText>{errorMessage(channelsQuery.error)}</ErrorText>
+                    <Button type="button" size="sm" variant="outline" onClick={() => void channelsQuery.refetch()}>
+                      {t('shareComms.retryLoad')}
+                    </Button>
+                  </div>
                 ) : channels.length === 0 ? (
-                  <p className="text-xs text-subtle-foreground" data-testid="note-share-comms-no-channels">
-                    {t('shareComms.noChannels')}
+                  <p
+                    className="flex min-h-11 items-center rounded-md border border-border bg-muted/30 px-3 text-xs text-subtle-foreground"
+                    data-testid="note-share-comms-default-channel"
+                  >
+                    {t('shareComms.defaultChannelNotice')}
                   </p>
                 ) : (
                   <NativeSelect
@@ -466,6 +533,13 @@ export function NoteShareCommsDialog({
                     <Spinner />
                     <span>{t('shareComms.loadingThreads')}</span>
                   </div>
+                ) : threadsQuery.isError ? (
+                  <div className="space-y-1.5" data-testid="note-share-comms-threads-error">
+                    <ErrorText>{errorMessage(threadsQuery.error)}</ErrorText>
+                    <Button type="button" size="sm" variant="outline" onClick={() => void threadsQuery.refetch()}>
+                      {t('shareComms.retryLoad')}
+                    </Button>
+                  </div>
                 ) : threads.length === 0 ? (
                   <p className="text-xs text-subtle-foreground" data-testid="note-share-comms-no-threads">
                     {t('shareComms.noThreads')}
@@ -521,7 +595,7 @@ export function NoteShareCommsDialog({
                 variant="outline"
                 className="min-h-11"
                 disabled={submitMutation.isPending}
-                onClick={() => onOpenChange(false)}
+                onClick={() => handleOpenChange(false)}
                 data-testid="note-share-comms-cancel"
               >
                 {t('cancel')}
