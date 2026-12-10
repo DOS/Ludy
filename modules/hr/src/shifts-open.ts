@@ -604,10 +604,19 @@ export const shiftOpenSlotCreate = defineCommand({
       await assertCanManageOpenSlotDepartment(ctx.trx, ctx.orgId, isAdmin, dept.id);
       effectiveDeptId = dept.id;
     } else if (!isAdmin) {
-      if (managedDeptIds.size === 1) {
+      if (parsed.departmentId === undefined && managedDeptIds.size === 1) {
         const singleDeptId = [...managedDeptIds][0]!;
-        await assertCanManageOpenSlotDepartment(ctx.trx, ctx.orgId, false, singleDeptId);
-        effectiveDeptId = singleDeptId;
+        const dept = await ctx.trx
+          .selectFrom('ludy_hr.department')
+          .select(['id', 'legal_entity_id', 'archived_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', singleDeptId)
+          .executeTakeFirst();
+        if (!dept || dept.legal_entity_id !== legalEntityId || dept.archived_at !== null) {
+          throw forbiddenRosterError();
+        }
+        await assertCanManageOpenSlotDepartment(ctx.trx, ctx.orgId, false, dept.id);
+        effectiveDeptId = dept.id;
       } else {
         throw forbiddenRosterError();
       }

@@ -505,9 +505,8 @@ suite('HR Stage 18 S18-2 Open Shifts & Bidding (#7865)', () => {
         broker: vault,
         publicUrl: 'https://app.ludy.vn',
         telegramFetch: tgFetch,
-        now: () => new Date('2027-04-18T10:00:00+07:00'),
       },
-      { orgId: o.orgId, deliveryId: delivery.id },
+      { orgId: o.orgId, id: delivery.id },
     );
     expect(jobOutcome).toBe('sent');
     expect(sentTexts[0]).toContain('Ludy HR: Dang ky nhan ca trong da duoc duyet (2027-04-23)');
