@@ -2299,6 +2299,12 @@ export type HrPitFinalizationItemTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_SHIFT_PUBLISH_STATUSES = ['draft', 'published'] as const;
+export type HrShiftPublishStatus = (typeof HR_SHIFT_PUBLISH_STATUSES)[number];
+export const HR_SHIFT_OPEN_SLOT_STATUSES = ['open', 'filled', 'closed', 'cancelled'] as const;
+export type HrShiftOpenSlotStatus = (typeof HR_SHIFT_OPEN_SLOT_STATUSES)[number];
+export const HR_SHIFT_OPEN_CLAIM_STATUSES = ['pending', 'approved', 'rejected', 'cancelled'] as const;
+export type HrShiftOpenClaimStatus = (typeof HR_SHIFT_OPEN_CLAIM_STATUSES)[number];
 export const HR_SHIFT_SWAP_STATUSES = ['pending', 'approved', 'rejected', 'cancelled'] as const;
 export type HrShiftSwapStatus = (typeof HR_SHIFT_SWAP_STATUSES)[number];
 export type HrShiftTemplateTable = Refine<
@@ -2311,6 +2317,23 @@ export type HrShiftTemplateTable = Refine<
 export type HrShiftAssignmentTable = Refine<
   G.HrShiftAssignmentTable,
   {
+    publish_status: Generated<HrShiftPublishStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type HrShiftOpenSlotTable = Refine<
+  G.HrShiftOpenSlotTable,
+  {
+    status: Generated<HrShiftOpenSlotStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type HrShiftOpenClaimTable = Refine<
+  G.HrShiftOpenClaimTable,
+  {
+    status: Generated<HrShiftOpenClaimStatus>;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
@@ -3255,6 +3278,8 @@ type Refined = Tables<{
   'ludy_hr.salary_advance_installment': HrSalaryAdvanceInstallmentTable;
   'ludy_hr.salary_advance_request': HrSalaryAdvanceRequestTable;
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
+  'ludy_hr.shift_open_claim': HrShiftOpenClaimTable;
+  'ludy_hr.shift_open_slot': HrShiftOpenSlotTable;
   'ludy_hr.shift_swap_request': HrShiftSwapRequestTable;
   'ludy_hr.shift_template': HrShiftTemplateTable;
   'ludy_hr.workplace_geofence': HrWorkplaceGeofenceTable;

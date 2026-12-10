@@ -222,6 +222,8 @@ export interface LudyHrSchema {
   'ludy_hr.salary_advance_installment': HrSalaryAdvanceInstallmentTable;
   'ludy_hr.salary_advance_request': HrSalaryAdvanceRequestTable;
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
+  'ludy_hr.shift_open_claim': HrShiftOpenClaimTable;
+  'ludy_hr.shift_open_slot': HrShiftOpenSlotTable;
   'ludy_hr.shift_swap_request': HrShiftSwapRequestTable;
   'ludy_hr.shift_template': HrShiftTemplateTable;
   'ludy_hr.workplace_geofence': HrWorkplaceGeofenceTable;
@@ -4250,6 +4252,41 @@ export interface HrShiftAssignmentTable {
   department_id: string | null;
   shift_template_id: string;
   work_date: ColumnType<string, string, NotGranted>;
+  note: string | null;
+  publish_status: Generated<string>;
+  published_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.shift_open_claim */
+export interface HrShiftOpenClaimTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  open_slot_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  status: Generated<string>;
+  note: string | null;
+  reviewed_by: string | null;
+  reviewed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  review_note: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.shift_open_slot */
+export interface HrShiftOpenSlotTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  department_id: string | null;
+  shift_template_id: string;
+  work_date: string;
+  slots_needed: Generated<number>;
+  status: Generated<string>;
   note: string | null;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;

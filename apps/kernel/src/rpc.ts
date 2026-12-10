@@ -2399,6 +2399,8 @@ export function createRpcHandler(
         },
         roster: {
           get: os.hr.shifts.roster.get.handler(hrQuery('hr.shift.roster.get')),
+          copyWeek: os.hr.shifts.roster.copyWeek.handler(hrCommand('hr.shift.roster.copy_week')),
+          publish: os.hr.shifts.roster.publish.handler(hrCommand('hr.shift.roster.publish')),
         },
         assignments: {
           upsert: os.hr.shifts.assignments.upsert.handler(hrCommand('hr.shift.assignment.upsert')),

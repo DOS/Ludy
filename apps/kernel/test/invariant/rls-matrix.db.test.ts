@@ -167,9 +167,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_finance.stock_period_layer',
   // #7041 (Inter-warehouse transfers, Build 14c; Refs #2525): ludy_finance.stock_transfer and ludy_finance.stock_transfer_line graduated to active RLS checks in Step 1.
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
-  // Stage 18 HR (#7863, #7864, Step 0): smart shift open-slot postings and employee self-pickup claims.
-  'ludy_hr.shift_open_claim',
-  'ludy_hr.shift_open_slot',
+  // Stage 18 HR (#7863, #7864): shift_open_claim and shift_open_slot graduated to active RLS checks in S18-1.
   // Stage 17 HR (#7793, #7795): preboarding_invite graduated to active RLS checks in S17-2.
   // Stage 16 HR (#7405, #7406): contractor, contractor_commitment, and contractor_payout are graduated to active RLS checks.
   // Stage 15 HR (#7123, #7126): chat_channel, chat_channel_target, chat_delivery, and member_chat_link are graduated to active RLS checks.
@@ -4886,7 +4884,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #7863 / #7864 (Stage 18, Step 0): employee self-pickup claim on an open shift slot (owner/admin/L1 and linked self-employee in a user context; closed to system and agent contexts). Lands in PENDING_TABLES before its migration.
+  // #7863 / #7864 (Stage 18, S18-1): employee self-pickup claim on an open shift slot (owner/admin/L1 and linked self-employee in a user context; closed to system and agent contexts).
   'ludy_hr.shift_open_claim': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
@@ -4927,7 +4925,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #7863 / #7864 (Stage 18, Step 0): open shift slot posted by owner/admin/L1 manager (linked active employee read in a user context; closed to system and agent contexts). Lands in PENDING_TABLES before its migration.
+  // #7863 / #7864 (Stage 18, S18-1): open shift slot posted by owner/admin/L1 manager (linked active employee read in a user context; closed to system and agent contexts).
   'ludy_hr.shift_open_slot': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
