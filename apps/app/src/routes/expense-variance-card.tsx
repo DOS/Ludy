@@ -12,9 +12,9 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, orpc } from '../lib/api.ts';
+import { orpc } from '../lib/api.ts';
 import { changeKind, defaultMonth, monthText, pickerMonths, sizeOf, startsAfterBasis } from '../lib/expense-variance.ts';
-import { ErrorText } from '../components/ui.tsx';
+import { LoadError } from '../components/ui.tsx';
 
 const ARROW = { up: '▲', down: '▼', flat: '■' } as const;
 
@@ -207,12 +207,7 @@ export function ExpenseVarianceCard({ legalEntityId, ready }: { legalEntityId?: 
       </div>
       <Card className="mt-3 p-4">
         {read.isError ? (
-          <ErrorText>
-            {errorMessage(read.error)}{' '}
-            <button type="button" className="min-h-11 underline md:min-h-8" onClick={() => void read.refetch()}>
-              {t('retry')}
-            </button>
-          </ErrorText>
+          <LoadError error={read.error} refetch={read.refetch} isFetching={read.isFetching} />
         ) : !data ? (
           <p className="text-sm text-muted-foreground" aria-busy="true">
             {t('loading')}

@@ -14,7 +14,14 @@ interface CopyFieldProps {
   mono?: boolean
   copyLabel?: string
   copiedLabel?: string
+  copyAriaLabel?: string
+  inputAriaLabel?: string
+  inputTestId?: string
+  inputRef?: React.Ref<HTMLInputElement>
+  inputClassName?: string
+  buttonClassName?: string
   onCopied?: (value: string) => void
+  onCopyError?: () => void
   className?: string
 }
 
@@ -25,7 +32,14 @@ function CopyField({
   mono = true,
   copyLabel = "Copy",
   copiedLabel = "Copied",
+  copyAriaLabel,
+  inputAriaLabel,
+  inputTestId,
+  inputRef,
+  inputClassName,
+  buttonClassName,
   onCopied,
+  onCopyError,
   className,
 }: CopyFieldProps) {
   const inputId = React.useId()
@@ -43,6 +57,7 @@ function CopyField({
       if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(value)
       } else {
+        onCopyError?.()
         return
       }
       setCopied(true)
@@ -54,6 +69,7 @@ function CopyField({
       }, 2000)
     } catch {
       // Clipboard write may be denied in insecure contexts; leave state unchanged.
+      onCopyError?.()
     }
   }
 
@@ -72,24 +88,29 @@ function CopyField({
       ) : null}
       <div className="flex items-center gap-2">
         <Input
+          ref={inputRef}
           id={inputId}
           type={masked ? "password" : "text"}
           value={value}
           readOnly
+          aria-label={inputAriaLabel}
+          data-testid={inputTestId}
           onFocus={masked ? undefined : (event) => event.currentTarget.select()}
           className={cn(
             "flex-1 bg-muted/40",
-            mono && "font-mono text-xs"
+            mono && "font-mono text-xs",
+            inputClassName
           )}
         />
         <Button
           type="button"
           variant="outline"
           size="default"
+          className={buttonClassName}
           onClick={() => {
             void handleCopy()
           }}
-          aria-label={copied ? copiedLabel : copyLabel}
+          aria-label={copyAriaLabel ?? (copied ? copiedLabel : copyLabel)}
         >
           {copied ? (
             <Check
@@ -102,7 +123,7 @@ function CopyField({
           )}
           <span>{copied ? copiedLabel : copyLabel}</span>
         </Button>
-        <span role="status" aria-live="polite" className="sr-only">
+        <span role={copied ? "status" : undefined} aria-live="polite" className="sr-only">
           {copied ? copiedLabel : ""}
         </span>
       </div>

@@ -9,6 +9,7 @@ import { Card, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { Menu, MenuChevron, MenuContent, MenuItem, MenuTrigger } from '@ludy/ui/components/menu';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
@@ -363,35 +364,37 @@ export function JournalPage() {
                   )}
                 </p>
               )}
-              {/* The lines (#3601): the account on its own line and the Nợ and Có amounts under it on a phone, all three in a row from md up, under a Nợ / Có header. */}
-              <div className="mt-2" role="table" aria-label={t('linesOf', { name: entry.description })}>
-                <div role="row" className="grid grid-cols-2 gap-x-4 border-b border-border pb-1 text-xs text-subtle-foreground md:grid-cols-[1fr_9rem_9rem]">
-                  <span role="columnheader" className="sr-only md:not-sr-only">
-                    {t('account')}
-                  </span>
-                  <span role="columnheader" className="text-right">
-                    {t('debit')}
-                  </span>
-                  <span role="columnheader" className="text-right">
-                    {t('credit')}
-                  </span>
-                </div>
-                {entry.lines.map((l) => (
-                  <div key={l.lineNo} role="row" className="py-0.5 md:grid md:grid-cols-[1fr_9rem_9rem] md:items-baseline md:gap-x-4">
-                    <p role="cell" className="text-sm text-muted-foreground">
-                      <span className="font-mono text-foreground">{l.accountCode}</span> {l.accountName}
-                    </p>
-                    <div className="grid grid-cols-2 gap-x-4 md:contents">
-                      <span role="cell" className="text-right text-sm text-foreground tabular-nums">
+              {/* The lines (#3601, #7887): semantic @ludy/ui Table with account, Debit, and Credit columns. */}
+              <Table container={{ className: 'mt-2' }} className="[&_td]:whitespace-normal" aria-label={t('linesOf', { name: entry.description })}>
+                <TableHeader>
+                  <TableRow className="text-xs text-subtle-foreground hover:bg-transparent">
+                    <TableHead scope="col" className="h-auto pb-1 pr-3 pl-0 font-medium text-subtle-foreground">
+                      {t('account')}
+                    </TableHead>
+                    <TableHead scope="col" className="h-auto w-36 pb-1 px-2 text-right font-medium text-subtle-foreground">
+                      {t('debit')}
+                    </TableHead>
+                    <TableHead scope="col" className="h-auto w-36 pb-1 pr-0 pl-2 text-right font-medium text-subtle-foreground">
+                      {t('credit')}
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {entry.lines.map((l) => (
+                    <TableRow key={l.lineNo}>
+                      <TableCell className="py-1 pr-3 pl-0 text-sm text-muted-foreground">
+                        <span className="font-mono text-foreground">{l.accountCode}</span> {l.accountName}
+                      </TableCell>
+                      <TableCell className="w-36 py-1 px-2 text-right text-sm text-foreground tabular-nums">
                         {isZeroAmount(l.debit) ? '' : f.money(l.debit)}
-                      </span>
-                      <span role="cell" className="text-right text-sm text-foreground tabular-nums">
+                      </TableCell>
+                      <TableCell className="w-36 py-1 pr-0 pl-2 text-right text-sm text-foreground tabular-nums">
                         {isZeroAmount(l.credit) ? '' : f.money(l.credit)}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
               {/* The open form stays until it is closed, so its confirmation (with the proposal link) is still shown once
                   the entry reports the request as pending. */}
               {reversing === entry.id ? (

@@ -10,6 +10,7 @@ interface DisclosureCardProps extends Omit<React.ComponentProps<"div">, "title">
   defaultOpen?: boolean
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  keepMounted?: boolean
   children: React.ReactNode
 }
 
@@ -20,6 +21,7 @@ function DisclosureCard({
   defaultOpen = false,
   open: controlledOpen,
   onOpenChange,
+  keepMounted = false,
   className,
   children,
   ...props
@@ -72,13 +74,14 @@ function DisclosureCard({
         </span>
         {badge ? <span className="shrink-0">{badge}</span> : null}
       </button>
-      {isOpen ? (
+      {isOpen || keepMounted ? (
         <div
           id={contentId}
           role="region"
           aria-labelledby={triggerId}
           data-slot="disclosure-card-content"
-          className="border-t border-border px-4 py-3 text-sm"
+          hidden={!isOpen}
+          className={cn("border-t border-border px-4 py-3 text-sm", !isOpen && "hidden")}
         >
           {children}
         </div>

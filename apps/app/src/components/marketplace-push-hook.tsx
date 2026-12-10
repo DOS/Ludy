@@ -7,7 +7,7 @@ import { useEffect, useReducer, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { MarketplaceConnection } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
-import { Input } from '@ludy/ui/components/input';
+import { CopyField } from '@ludy/ui/components/copy-field';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -31,25 +31,34 @@ export function PushHookAddressBox({
   replaced,
   inputRef,
   onCopy,
+  onCopyError,
   onHide,
 }: {
   address: string;
   replaced: boolean;
   inputRef?: React.Ref<HTMLInputElement>;
   onCopy: () => void;
+  onCopyError?: () => void;
   onHide: () => void;
 }) {
   const t = useTranslations('marketplaceConnections.pushHook');
   return (
     <div className="space-y-2 rounded-md bg-muted p-2">
       {replaced && <p className="text-xs text-warning">{t('replacedExisting')}</p>}
-      <Input ref={inputRef} className="min-h-11 font-mono text-xs" readOnly aria-label={t('addressLabel')} value={address} onFocus={(e) => e.currentTarget.select()} />
+      <CopyField
+        value={address}
+        inputRef={inputRef}
+        inputAriaLabel={t('addressLabel')}
+        inputClassName="min-h-11 bg-background"
+        buttonClassName="min-h-11"
+        copyLabel={t('copy')}
+        copiedLabel={t('copied')}
+        onCopied={() => onCopy()}
+        onCopyError={onCopyError}
+      />
       <p className="text-xs text-subtle-foreground">{t('noteExact')}</p>
       <p className="text-xs text-subtle-foreground">{t('noteShared')}</p>
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" variant="outline" className="min-h-11" onClick={onCopy}>
-          {t('copy')}
-        </Button>
         <Button type="button" variant="ghost" className="min-h-11" onClick={onHide}>
           {t('close')}
         </Button>
@@ -81,17 +90,6 @@ export function MarketplacePushHook({ connection }: { connection: MarketplaceCon
       triggerRef.current?.focus();
     }
   }, [view]);
-  const copy = async () => {
-    if (view.address === null) return;
-    // Cleared first so a second copy changes the status text again and is announced again.
-    setCopied(null);
-    try {
-      await navigator.clipboard.writeText(view.address);
-      setCopied('yes');
-    } catch {
-      setCopied('failed');
-    }
-  };
   const run = () => {
     dispatch({ type: 'start' });
     setCopied(null);
@@ -146,7 +144,16 @@ export function MarketplacePushHook({ connection }: { connection: MarketplaceCon
       <p className="text-xs text-foreground" role="status">
         {view.address !== null ? t('shownOnce') : ''}
       </p>
-      {view.address !== null && <PushHookAddressBox address={view.address} replaced={view.replaced} inputRef={inputRef} onCopy={() => void copy()} onHide={hide} />}
+      {view.address !== null && (
+        <PushHookAddressBox
+          address={view.address}
+          replaced={view.replaced}
+          inputRef={inputRef}
+          onCopy={() => setCopied('yes')}
+          onCopyError={() => setCopied('failed')}
+          onHide={hide}
+        />
+      )}
       <p className="text-xs text-subtle-foreground" role="status">
         {copied === 'yes' ? t('copied') : copied === 'failed' ? t('copyFailed') : ''}
       </p>

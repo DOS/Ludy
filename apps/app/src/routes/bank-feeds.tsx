@@ -11,6 +11,7 @@ import type { BankFeedAccountView, LegalEntity } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { CopyField } from '@ludy/ui/components/copy-field';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -501,17 +502,6 @@ function HookBlock({ connection, mapped }: { connection: Connection; mapped: rea
       triggerRef.current?.focus();
     }
   }, [view]);
-  const copy = async () => {
-    if (view.address === null) return;
-    // Cleared first so a second copy changes the status text again and is announced again.
-    setCopied(null);
-    try {
-      await navigator.clipboard.writeText(view.address);
-      setCopied('yes');
-    } catch {
-      setCopied('failed');
-    }
-  };
   const run = () => {
     dispatch({ type: 'start' });
     setCopied(null);
@@ -573,11 +563,18 @@ function HookBlock({ connection, mapped }: { connection: Connection; mapped: rea
       {view.address !== null && (
         <div className="space-y-2 rounded-md bg-muted p-2">
           {view.replaced && <p className="text-xs text-warning">{t('replacedExisting', { provider })}</p>}
-          <Input ref={inputRef} className="min-h-11 font-mono text-xs" readOnly aria-label={t('addressLabel')} value={view.address} onFocus={(e) => e.currentTarget.select()} />
+          <CopyField
+            value={view.address}
+            inputRef={inputRef}
+            inputAriaLabel={t('addressLabel')}
+            inputClassName="min-h-11 bg-background"
+            buttonClassName="min-h-11"
+            copyLabel={t('copy')}
+            copiedLabel={t('copied')}
+            onCopied={() => setCopied('yes')}
+            onCopyError={() => setCopied('failed')}
+          />
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" variant="outline" className="min-h-11" onClick={() => void copy()}>
-              {t('copy')}
-            </Button>
             <Button type="button" variant="ghost" className="min-h-11" onClick={hide}>
               {t('close')}
             </Button>

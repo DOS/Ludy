@@ -10,12 +10,13 @@ import { useLocale, useTranslations } from 'use-intl';
 import { UNUSUAL_NEW_ACCOUNT_MONTHS, vietnamToday, type FinanceUnusualEntries, type UnusualEntryHit } from '@ludy/kernel-contract';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { useFormat } from '../i18n/provider.tsx';
-import { client, errorMessage, orpc } from '../lib/api.ts';
+import { client, orpc } from '../lib/api.ts';
 import { defaultMonth, pickerMonths } from '../lib/expense-variance.ts';
 import { accountText, canReviewEntries, detailKind, noteFor } from '../lib/unusual-entries.ts';
-import { ErrorText } from '../components/ui.tsx';
+import { ErrorText, LoadError } from '../components/ui.tsx';
 
 function HitRow({ hit, note, slug, canMark, legalEntityId }: { hit: UnusualEntryHit; note: string | undefined; slug: string; canMark: boolean; legalEntityId: string }) {
   const t = useTranslations('financeOverview.unusual');
@@ -114,9 +115,8 @@ export function UnusualEntriesList({
       {data.moreHits > 0 && <p className="mt-2 text-xs text-subtle-foreground">{t('more', { count: data.moreHits })}</p>}
       {data.reviewed > 0 && <p className="mt-2 text-xs text-subtle-foreground">{t('reviewed', { count: data.reviewed })}</p>}
       {data.reviewedHits.length > 0 && (
-        <details className="mt-1" data-testid="unusual-reviewed">
-          <summary className="flex min-h-11 cursor-pointer items-center text-xs text-link md:min-h-8">{t('reviewedList.title')}</summary>
-          <ul className="space-y-2 pb-2">
+        <DisclosureCard title={t('reviewedList.title')} keepMounted className="mt-2" data-testid="unusual-reviewed">
+          <ul className="space-y-2">
             {data.reviewedHits.map(({ hit, reviewedByName, reviewedAt }) => (
               <li key={`${hit.rule}:${hit.entryId}`} className="text-xs" data-testid={`unusual-reviewed-${hit.rule}-${hit.entryId}`}>
                 <span className="text-foreground">{t(`rules.${hit.rule}`)}</span>
@@ -129,7 +129,7 @@ export function UnusualEntriesList({
               </li>
             ))}
           </ul>
-        </details>
+        </DisclosureCard>
       )}
       <p className="mt-3 text-xs text-subtle-foreground">
         {t('threshold', {
@@ -185,12 +185,7 @@ export function UnusualEntriesCard({ slug, legalEntityId, ready }: { slug: strin
       </div>
       <Card className="mt-3 p-4">
         {read.isError ? (
-          <ErrorText>
-            {errorMessage(read.error)}{' '}
-            <button type="button" className="min-h-11 underline md:min-h-8" onClick={() => void read.refetch()}>
-              {t('retry')}
-            </button>
-          </ErrorText>
+          <LoadError error={read.error} refetch={read.refetch} isFetching={read.isFetching} />
         ) : !data ? (
           <p className="text-sm text-muted-foreground" aria-busy="true">
             {t('loading')}
