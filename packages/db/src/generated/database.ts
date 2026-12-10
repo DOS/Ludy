@@ -7520,6 +7520,11 @@ export interface SignSignerTable {
   user_id: string | null;
   auto_reminder_count: Generated<number>;
   last_auto_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  passcode_hash: string | null;
+  passcode_hint: string | null;
+  passcode_verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  passcode_attempts: Generated<number>;
+  passcode_locked_until: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_sign.signing_event */

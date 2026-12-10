@@ -68,7 +68,7 @@ import {
   upsertEnvelopeDocumentPageTexts,
 } from './page-text.ts';
 import { signPublicCommands } from './public-commands.ts';
-import { generateRawSigningToken, hashSigningToken, maskEmail } from './sealing.ts';
+import { generateRawSigningToken, hashSignPasscode, hashSigningToken, maskEmail } from './sealing.ts';
 import {
   SIGN_CORRECT_INVITE_MAIL_SOURCE,
   SIGN_INVITE_MAIL_TEMPLATE,
@@ -1241,6 +1241,22 @@ const zSignerAdd = z.strictObject({
   phone: z.string().trim().min(6).max(32).nullable().optional(),
   deliveryMode: z.enum(SIGN_DELIVERY_MODES).default('link'),
   requireEmailOtp: z.boolean().default(false),
+  passcode: z
+    .string()
+    .trim()
+    .min(4, 'Passcode must be 4 to 12 characters')
+    .max(12, 'Passcode must be 4 to 12 characters')
+    .refine((v) => !v.includes('\u0000'), 'NUL characters are not permitted')
+    .nullable()
+    .optional(),
+  passcodeHint: z
+    .string()
+    .trim()
+    .min(1)
+    .max(120)
+    .refine((v) => !v.includes('\u0000'), 'NUL characters are not permitted')
+    .nullable()
+    .optional(),
 });
 
 export const signerAdd = defineCommand({
@@ -1262,6 +1278,8 @@ export const signerAdd = defineCommand({
       'phone',
       'delivery_mode',
       'require_email_otp',
+      'passcode_hash',
+      'passcode_hint',
       'status',
       'created_at',
       'updated_at',
@@ -1281,6 +1299,12 @@ export const signerAdd = defineCommand({
     if (input.signerRole === 'cc' && input.requireEmailOtp) {
       throw new DomainError('SIGN_INVALID_SIGNER', 422, 'CC recipients cannot require email OTP');
     }
+    const rawPasscode = input.passcode ?? null;
+    const passcodeHint = rawPasscode ? (input.passcodeHint ?? null) : null;
+    if (input.signerRole === 'cc' && rawPasscode) {
+      throw new DomainError('SIGN_INVALID_SIGNER', 422, 'CC recipients cannot require a passcode');
+    }
+    const passcodeHash = rawPasscode ? await hashSignPasscode(rawPasscode) : null;
     const existing = await ctx.trx
       .selectFrom('ludy_sign.signer')
       .select(['id', 'routing_order'])
@@ -1312,6 +1336,8 @@ export const signerAdd = defineCommand({
         phone: input.phone ?? null,
         delivery_mode: input.deliveryMode,
         require_email_otp: input.requireEmailOtp,
+        passcode_hash: passcodeHash,
+        passcode_hint: passcodeHint,
         status: 'waiting',
         created_at: ctx.now,
         updated_at: ctx.now,
@@ -1340,6 +1366,7 @@ export const signerAdd = defineCommand({
         signerRole: signer.signer_role,
         deliveryMode: input.deliveryMode,
         requireEmailOtp: input.requireEmailOtp,
+        hasPasscode: passcodeHash !== null,
       },
       occurredAt: ctx.now,
     });
@@ -2088,6 +2115,8 @@ export const signerCorrectRecipient = defineCommand({
       'phone',
       'delivery_mode',
       'require_email_otp',
+      'passcode_hash',
+      'passcode_hint',
       'status',
       'viewed_at',
       'otp_verified_at',

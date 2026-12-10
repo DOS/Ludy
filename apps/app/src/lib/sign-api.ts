@@ -427,6 +427,8 @@ export interface SignSignerRecord {
   phone: string | null;
   deliveryMode: SignDeliveryMode;
   requireEmailOtp: boolean;
+  hasPasscode?: boolean | undefined;
+  passcodeHint?: string | null | undefined;
   status: SignSignerStatus;
   tokenLastRemindedAt: string | null;
   preExpiryRemindedAt?: string | null | undefined;
@@ -699,6 +701,16 @@ export type PublicSignViewState =
       title: string;
       delegateName: string;
       maskedDelegateEmail: string | null;
+    }
+  | {
+      state: 'passcode_required';
+      passcodeRequired: true;
+      orgName: string;
+      branding?: SignPublicBranding | null | undefined;
+      title: string;
+      passcodeHint: string | null;
+      passcodeLockedUntil: string | null;
+      inPerson?: boolean;
     }
   | {
       state: 'otp_required';
@@ -1230,6 +1242,8 @@ export const signApi = {
     phone?: string;
     deliveryMode: SignDeliveryMode;
     requireEmailOtp: boolean;
+    passcode?: string | null;
+    passcodeHint?: string | null;
   }) => client.sign.signer.add({ ...input, idempotencyKey: crypto.randomUUID() }),
   removeSigner: (envelopeId: string, signerId: string) =>
     client.sign.signer.remove({ envelopeId, signerId, idempotencyKey: crypto.randomUUID() }),
@@ -2687,6 +2701,30 @@ export const publicSignApi = {
       code: otpCode,
     }),
 
+  verifyPasscode: async (
+    token: string,
+    passcode: string,
+  ): Promise<{ verified: boolean; locked: boolean; lockedUntil: string | null; remainingAttempts: number }> => {
+    const response = await postPublicResponse('/api/sign/passcode-verify', { token, passcode });
+    const data = (await response.json().catch(() => ({}))) as {
+      verified?: boolean;
+      locked?: boolean;
+      lockedUntil?: string | null;
+      remainingAttempts?: number;
+      code?: string;
+      message?: string;
+    };
+    if (response.status === 200 || response.status === 401 || response.status === 423) {
+      return {
+        verified: Boolean(data.verified),
+        locked: Boolean(data.locked),
+        lockedUntil: typeof data.lockedUntil === 'string' ? data.lockedUntil : null,
+        remainingAttempts: typeof data.remainingAttempts === 'number' ? data.remainingAttempts : 0,
+      };
+    }
+    throw new PublicSignError(response.status, data.code ?? 'SIGN_PASSCODE_ERROR', data.message);
+  },
+
   submit: (input: {
     token: string;
     consentAccepted: true;
@@ -2820,6 +2858,16 @@ export const publicSignApi = {
 };
 
 export type PublicDirectSignViewState =
+  | {
+      state: 'passcode_required';
+      passcodeRequired: true;
+      orgName: string;
+      branding?: SignPublicBranding | null | undefined;
+      title: string;
+      passcodeHint: string | null;
+      passcodeLockedUntil: string | null;
+      inPerson?: boolean;
+    }
   | {
       state: 'otp_required';
       orgName: string;

@@ -2890,6 +2890,8 @@ export const SIGN_EVENT_TYPES = [
   'signer_delegated',
   'signer_viewed',
   'signer_otp_verified',
+  'signer_passcode_verified',
+  'signer_passcode_failed',
   'attachment_uploaded',
   'comment_added',
   'comment_replied',

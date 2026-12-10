@@ -3491,7 +3491,9 @@ export async function draftSignInviteMessage(params: {
 
   const source = await runtime.query<SignInviteDraftSource>(
     'sign.ai.invite_draft_source',
-    input.envelopeId ? { envelopeId: input.envelopeId } : {},
+    input.envelopeId
+      ? { envelopeId: input.envelopeId, ...(input.signerId ? { signerId: input.signerId } : {}) }
+      : {},
     { actor, orgId },
   );
 
@@ -3503,6 +3505,9 @@ export async function draftSignInviteMessage(params: {
   }
   const recipientRoleLabel =
     input.recipientRoleLabel ?? source.defaultRoleLabel ?? (language === 'en' ? 'Signer' : 'Người ký');
+  const hasPasscode = input.hasPasscode ?? Boolean(source.hasPasscode);
+  const passcodeHint = hasPasscode ? (input.passcodeHint ?? source.passcodeHint ?? null) : null;
+  // Security invariant (#7839): raw passcode/PIN is NEVER accepted or passed to the LLM prompt.
   const request = {
     orgName: source.orgName,
     docTitle,
@@ -3514,6 +3519,36 @@ export async function draftSignInviteMessage(params: {
   };
   const fallback = buildDeterministicSignInviteDraft(request);
 
+  const buildPasscodeBubble = (): string | null => {
+    if (!hasPasscode) return null;
+    const cleanHint = passcodeHint?.trim() || null;
+    if (language === 'en') {
+      return cleanHint
+        ? `Access PIN for "${docTitle}": [PIN CODE]\nHint: ${cleanHint}\nPlease send this PIN in a separate message from the signing link.`
+        : `Access PIN for "${docTitle}": [PIN CODE]\nPlease send this PIN in a separate message from the signing link.`;
+    }
+    return cleanHint
+      ? `Mã PIN mở tài liệu "${docTitle}": [MÃ PIN]\nGợi ý: ${cleanHint}\nVui lòng gửi mã PIN này ở một tin nhắn riêng (hoặc SMS/gọi điện) tách biệt với đường link ký.`
+      : `Mã PIN mở tài liệu "${docTitle}": [MÃ PIN]\nVui lòng gửi mã PIN này ở một tin nhắn riêng (hoặc SMS/gọi điện) tách biệt với đường link ký.`;
+  };
+
+  const formatBubble1Message = (baseMessage: string): string => {
+    if (!hasPasscode) return baseMessage;
+    const cleanHint = passcodeHint?.trim() || null;
+    if (language === 'en') {
+      const note = cleanHint
+        ? `Note: This link is protected by an access PIN (hint: ${cleanHint}). I will send the PIN in a separate message.`
+        : 'Note: This link is protected by an access PIN. I will send the PIN in a separate message.';
+      return `${baseMessage}\n\n${note}`;
+    }
+    const note = cleanHint
+      ? `Lưu ý: Tài liệu có mã PIN bảo vệ (gợi ý: ${cleanHint}). Em/mình sẽ gửi mã PIN ở tin nhắn riêng ngay sau đây.`
+      : 'Lưu ý: Tài liệu có mã PIN bảo vệ. Em/mình sẽ gửi mã PIN ở tin nhắn riêng ngay sau đây.';
+    return `${baseMessage}\n\n${note}`;
+  };
+
+  const passcodeBubble = buildPasscodeBubble();
+
   const buildResult = (
     aiStatus: SignInviteDraftResult['ai'],
     subject = fallback.subject,
@@ -3522,7 +3557,8 @@ export async function draftSignInviteMessage(params: {
     ai: aiStatus,
     tainted: true,
     subject,
-    message,
+    message: formatBubble1Message(message),
+    ...(passcodeBubble !== null ? { passcodeBubble } : {}),
     tone,
     language,
   });

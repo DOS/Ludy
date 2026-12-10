@@ -226,6 +226,8 @@ export {
   buildSignVerifyUrl,
   generateCertificateCode,
   generateRawSigningToken,
+  deriveSignPasscodeKey,
+  hashSignPasscode,
   hashSigningToken,
   maskEmail,
   type CanonicalCertificateArtifactInput,
