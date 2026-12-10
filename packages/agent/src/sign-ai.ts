@@ -6956,6 +6956,7 @@ export class SignAiReader {
         suggestedEffectiveDate: null,
         suggestedExpiryDate: null,
         clauses: [],
+        changeSummary: [],
         droppedCount: 0,
       };
     }

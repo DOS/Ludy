@@ -222,7 +222,7 @@ export function FollowupEnvelopeDialog({
   const [docxStatus, setDocxStatus] = useState<DocxConversionStatus>('idle');
   const [docxResult, setDocxResult] = useState<SignDocxConvertCompletedResult | null>(null);
   const [copySigners, setCopySigners] = useState(true);
-  const [carryoverInstallments, setCarryoverInstallments] = useState(true);
+  const [carryoverInstallments, setCarryoverInstallments] = useState(defaultRelationshipKind !== 'termination');
   const [formError, setFormError] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const pickTokenRef = useRef(0);
@@ -289,7 +289,8 @@ export function FollowupEnvelopeDialog({
         proposedContractValue: contractValue.trim() || defaultContractValue,
         proposedCurrency: currency,
         installmentCount: parentInstallments.length,
-        carryoverInstallments: carryoverInstallments && parentInstallments.length > 0,
+        carryoverInstallments:
+          relationshipKind !== 'termination' && carryoverInstallments && parentInstallments.length > 0,
       }),
     [
       uiLocale,
@@ -312,6 +313,8 @@ export function FollowupEnvelopeDialog({
 
   const handleKindChange = (nextKind: SignFollowupRelationshipKind) => {
     setRelationshipKind(nextKind);
+    setAiChangeSummary(null);
+    setCarryoverInstallments(nextKind !== 'termination');
     setDirty(true);
     const nextSmart = computeSmartRenewalDates({
       parentExpiryDate: defaultExpiryDate,
@@ -342,6 +345,7 @@ export function FollowupEnvelopeDialog({
     setEffectiveDate(baseEff);
     setNewExpiryDate(computedExpiry);
     setActiveDurationMonths(months);
+    setAiChangeSummary(null);
     setDirty(true);
     if (!clausesEdited) {
       setClauses([buildDefaultClauseForKind(relationshipKind, parentTitle, baseEff, computedExpiry)]);
@@ -534,7 +538,7 @@ export function FollowupEnvelopeDialog({
       });
 
       let installmentCarryoverFailed = false;
-      if (carryoverInstallments && shiftedInstallments.length > 0) {
+      if (relationshipKind !== 'termination' && carryoverInstallments && shiftedInstallments.length > 0) {
         try {
           await signApi.replaceInstallments({
             envelopeId: created.envelopeId,
@@ -737,6 +741,7 @@ export function FollowupEnvelopeDialog({
                 onChange={(e) => {
                   const nextEff = e.target.value;
                   setEffectiveDate(nextEff);
+                  setAiChangeSummary(null);
                   if (relationshipKind !== 'termination' && activeDurationMonths !== null && isIsoDateString(nextEff)) {
                     const nextExp = addMonthsIso(nextEff, activeDurationMonths);
                     setNewExpiryDate(nextExp);
@@ -760,6 +765,7 @@ export function FollowupEnvelopeDialog({
                   onChange={(e) => {
                     setNewExpiryDate(e.target.value);
                     setActiveDurationMonths(null);
+                    setAiChangeSummary(null);
                     setDirty(true);
                   }}
                   data-testid="followup-new-expiry-input"
@@ -800,6 +806,7 @@ export function FollowupEnvelopeDialog({
                 className="max-md:min-h-11"
                 onChange={(e) => {
                   setContractValue(e.target.value);
+                  setAiChangeSummary(null);
                   setDirty(true);
                 }}
                 data-testid="followup-value-input"
@@ -813,6 +820,7 @@ export function FollowupEnvelopeDialog({
                 className="w-full max-md:min-h-11"
                 onChange={(e) => {
                   setCurrency(e.target.value as SignContractCurrency);
+                  setAiChangeSummary(null);
                   setDirty(true);
                 }}
               >
@@ -1046,7 +1054,7 @@ export function FollowupEnvelopeDialog({
         </div>
       )}
 
-      {parentInstallments.length > 0 ? (
+      {relationshipKind !== 'termination' && parentInstallments.length > 0 ? (
         <div
           className="space-y-2 rounded-md border border-border bg-muted/20 p-2.5 text-xs"
           data-testid="followup-installments-preview"
