@@ -3,7 +3,7 @@
 // Groups visible envelopes by normalized external counterparty (email or display name),
 // builds cycle-safe master -> addendum/renewal/amendment/termination trees, and computes
 // latest effective terms per chain. Strictly org-scoped and HR/meeting visibility filtered.
-import type { MemberRole } from '@ludy/db';
+import type { MemberRole, SignEnvelopeStatus, SignSourceKind } from '@ludy/db';
 import {
   SIGN_COUNTERPARTY_LINEAGE_LIMIT_DEFAULT,
   vietnamToday,
@@ -13,9 +13,7 @@ import {
   type SignCounterpartyLatestTerms,
   type SignCounterpartyLineageNode,
   type SignCounterpartyLineageResult,
-  type SignEnvelopeStatus,
   type SignRelationshipKind,
-  type SignSourceKind,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { applyEnvelopeVisibilityFilter, canAccessEnvelopeRow } from './hr-visibility.ts';

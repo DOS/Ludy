@@ -9,7 +9,6 @@ import type {
   SignCounterpartyChain,
   SignCounterpartyGroup,
   SignCounterpartyLineageNode,
-  SignEnvelopeStatus,
   SignFollowupRelationshipKind,
   SignRelationshipKind,
 } from '@ludy/kernel-contract';
@@ -50,7 +49,7 @@ export interface SignCounterpartyLineagePanelProps {
 }
 
 const STATUS_BADGE_VARIANT: Record<
-  SignEnvelopeStatus,
+  SignCounterpartyLineageNode['status'],
   'secondary' | 'warning' | 'success' | 'destructive' | 'outline'
 > = {
   draft: 'secondary',
