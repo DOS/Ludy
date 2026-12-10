@@ -308,23 +308,25 @@ describe('what an account says about its figures', () => {
 
   it('knows the ad platforms connected through an OAuth dialog, reading and running ads apart, and names them', () => {
     // Both kinds are ad providers: the Social channels screen leaves every one of them out (it filters with isAdOAuthProvider).
-    expect(AD_OAUTH_PROVIDERS).toEqual(['meta_ads', 'google_ads', 'linkedin_ads', 'tiktok_ads', 'metawrite_ads']);
+    expect(AD_OAUTH_PROVIDERS).toEqual(['meta_ads', 'google_ads', 'linkedin_ads', 'tiktok_ads', 'x_ads', 'metawrite_ads']);
     expect(isAdOAuthProvider('meta_ads')).toBe(true);
     expect(isAdOAuthProvider('google_ads')).toBe(true);
     expect(isAdOAuthProvider('linkedin_ads')).toBe(true);
     expect(isAdOAuthProvider('tiktok_ads')).toBe(true);
+    expect(isAdOAuthProvider('x_ads')).toBe(true);
     expect(isAdOAuthProvider('metawrite_ads')).toBe(true);
     expect(isAdOAuthProvider('sandbox_ads')).toBe(false);
     expect(isAdOAuthProvider('facebook_page')).toBe(false);
-    expect(['facebook_page', 'meta_ads', 'google_ads', 'linkedin_ads', 'tiktok_ads', 'metawrite_ads', 'instagram'].filter((p) => !isAdOAuthProvider(p))).toEqual(['facebook_page', 'instagram']);
-    // Connecting an account for reading offers Meta, Google, LinkedIn and TikTok's read providers; the one that runs ads is a separate offer.
-    expect(AD_READ_OAUTH_PROVIDERS).toEqual(['meta_ads', 'google_ads', 'linkedin_ads', 'tiktok_ads']);
+    expect(['facebook_page', 'meta_ads', 'google_ads', 'linkedin_ads', 'tiktok_ads', 'x_ads', 'metawrite_ads', 'instagram'].filter((p) => !isAdOAuthProvider(p))).toEqual(['facebook_page', 'instagram']);
+    // Connecting an account for reading offers Meta, Google, LinkedIn, TikTok and X's read providers; the one that runs ads is a separate offer.
+    expect(AD_READ_OAUTH_PROVIDERS).toEqual(['meta_ads', 'google_ads', 'linkedin_ads', 'tiktok_ads', 'x_ads']);
     expect(AD_WRITE_OAUTH_PROVIDERS).toEqual(['metawrite_ads']);
     expect(isAdWriteOAuthProvider('metawrite_ads')).toBe(true);
     expect(isAdWriteOAuthProvider('meta_ads')).toBe(false);
     expect(isAdWriteOAuthProvider('google_ads')).toBe(false);
     expect(isAdWriteOAuthProvider('linkedin_ads')).toBe(false);
     expect(isAdWriteOAuthProvider('tiktok_ads')).toBe(false);
+    expect(isAdWriteOAuthProvider('x_ads')).toBe(false);
     expect(isAdWriteOAuthProvider('sandboxwrite_ads')).toBe(false);
     // Named platforms to the reader.
     expect(adProviderName('meta_ads')).toBe('Meta');
@@ -332,6 +334,7 @@ describe('what an account says about its figures', () => {
     expect(adProviderName('google_ads')).toBe('Google Ads');
     expect(adProviderName('linkedin_ads')).toBe('LinkedIn Ads');
     expect(adProviderName('tiktok_ads')).toBe('TikTok Ads');
+    expect(adProviderName('x_ads')).toBe('X Ads');
     // An unknown platform is shown by its id.
     expect(adProviderName('unknown_ads')).toBe('unknown_ads');
   });
@@ -613,6 +616,7 @@ describe('the platform documents beside the books (slice D1)', () => {
     expect(AD_PLATFORM_SELLER_NAMES.meta_ads).toEqual(['Meta Platforms', 'Facebook']);
     expect(AD_PLATFORM_SELLER_NAMES.google_ads).toEqual(['Google']);
     expect(AD_PLATFORM_SELLER_NAMES.linkedin_ads).toEqual(['LinkedIn']);
+    expect(AD_PLATFORM_SELLER_NAMES.x_ads).toEqual(['X Corp', 'Twitter']);
     expect(AD_PLATFORM_SELLER_NAMES.tiktok_ads).toEqual(['TikTok']);
     expect(AD_PLATFORM_SELLER_NAMES.metawrite_ads).toEqual(AD_PLATFORM_SELLER_NAMES.meta_ads);
   });
@@ -630,6 +634,8 @@ describe('the platform documents beside the books (slice D1)', () => {
     expect(sellerIsPlatform('google_ads', 'Google Asia Pacific Pte. Ltd.')).toBe(true);
     expect(sellerIsPlatform('linkedin_ads', 'LinkedIn Ireland Unlimited Company')).toBe(true);
     expect(sellerIsPlatform('linkedin_ads', 'LinkedIn')).toBe(true);
+    expect(sellerIsPlatform('x_ads', 'X Corp.')).toBe(true);
+    expect(sellerIsPlatform('x_ads', 'Twitter International Unlimited Company')).toBe(true);
     expect(sellerIsPlatform('tiktok_ads', 'TikTok Pte. Ltd.')).toBe(true);
     expect(sellerIsPlatform('google_ads', 'Googlers Cafe')).toBe(false);
     expect(sellerIsPlatform('meta_ads', 'Metallica Platforms')).toBe(false);
@@ -737,6 +743,7 @@ describe('the warning before a connection ends (#3476)', () => {
       expect(connectionEndsSoon(acc({ connectionStatus: connectionStatus as AdAccountView['connectionStatus'] }), NOW)).toBe(false);
     }
     expect(connectionEndsSoon(acc({ provider: 'google_ads' }), NOW)).toBe(false);
+    expect(connectionEndsSoon(acc({ provider: 'x_ads' }), NOW)).toBe(false);
   });
 
   it('has the warning in both languages with the date in it', () => {

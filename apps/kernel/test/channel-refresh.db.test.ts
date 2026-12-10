@@ -747,4 +747,49 @@ suite('channel token refresh on PostgreSQL (S6.4)', () => {
       errorSpy.mockRestore();
     }
   });
+
+  it('deduplicates in-sweep refreshes for sibling x_ads connections sharing one rotating refresh token without crossing orgs (#7925)', async () => {
+    const o1 = await org();
+    const o2 = await org();
+    const sharedSecret = JSON.stringify({ accessToken: 'x-access-old', refreshToken: 'x-refresh-shared' });
+    const sib1 = await connect(o1, 10 * 60_000, sharedSecret, 'x_ads');
+    const sib2 = await connect(o1, 10 * 60_000, sharedSecret, 'x_ads');
+    // A separate org holding an identical token string must never reuse o1's cached refresh.
+    const otherOrgConn = await connect(o2, 10 * 60_000, sharedSecret, 'x_ads');
+
+    const calls: string[] = [];
+    const rotatedExpiry = new Date(Date.now() + 2 * HOUR);
+    const xAdsRefresher: Refresher = {
+      provider: 'x_ads',
+      horizonSeconds: 30 * 60,
+      refresh: async (secret) => {
+        calls.push(secret);
+        const n = calls.length;
+        return {
+          secret: JSON.stringify({ accessToken: `x-access-rot-${n}`, refreshToken: `x-refresh-rot-${n}` }),
+          expiresAt: rotatedExpiry,
+        };
+      },
+    };
+
+    const outcome = await refreshChannels({
+      runtime: worker,
+      broker: vault,
+      workerDb,
+      refreshers: { x_ads: xAdsRefresher },
+    });
+    expect(outcome).toMatchObject({ refreshed: 3, expired: 0, failed: 0, skipped: false });
+    // Called ONCE for o1's two siblings and ONCE for o2 (never 3 times, never shared across orgs).
+    expect(calls).toHaveLength(2);
+
+    const s1 = await secretOf(o1.orgId, sib1);
+    const s2 = await secretOf(o1.orgId, sib2);
+    const sOther = await secretOf(o2.orgId, otherOrgConn);
+    expect(s1).toBe(s2);
+    expect(JSON.parse(s1)).toEqual({ accessToken: expect.stringMatching(/^x-access-rot-[12]$/), refreshToken: expect.stringMatching(/^x-refresh-rot-[12]$/) });
+    expect(sOther).not.toBe(s1);
+    expect((await row(sib1))?.status).toBe('active');
+    expect((await row(sib2))?.status).toBe('active');
+    expect((await row(otherOrgConn))?.status).toBe('active');
+  });
 });

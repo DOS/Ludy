@@ -15327,6 +15327,7 @@ export const vi = {
         google: { name: 'Google Ads', tagline: 'Tìm kiếm và YouTube' },
         tiktok: { name: 'TikTok Ads', tagline: 'Quảng cáo TikTok' },
         linkedin: { name: 'LinkedIn Ads', tagline: 'Quảng cáo B2B trên LinkedIn' },
+        x: { name: 'X Ads', tagline: 'Quảng cáo trên X' },
         sandbox: { name: 'Tài khoản thử', tagline: 'Số liệu mẫu để dùng thử' },
       },
     },
@@ -15376,6 +15377,15 @@ export const vi = {
       note: '{brand} chỉ xin quyền đọc báo cáo quảng cáo; không tạo hay sửa chiến dịch trên TikTok Ads.',
       expiry: 'Bạn có thể ngắt kết nối bất cứ lúc nào; số liệu đã đồng bộ vẫn được giữ lại.',
       reconnect: 'Kết nối lại với TikTok Ads',
+    },
+    // X Ads accounts, connected through the deployment's own X developer OAuth 2.0 PKCE client, read only (#7925).
+    connectX: {
+      title: 'Quảng cáo X',
+      action: 'Kết nối tài khoản X Ads',
+      another: 'Kết nối thêm tài khoản X Ads',
+      note: '{brand} chỉ xin quyền đọc báo cáo quảng cáo trên X; không tạo, chỉnh sửa hay thay đổi ngân sách chiến dịch.',
+      expiry: '{brand} tự làm mới phiên truy cập khi đồng bộ; nếu bạn thu hồi quyền trên X, hãy kết nối lại tại đây.',
+      reconnect: 'Kết nối lại với X Ads',
     },
     // Running ads from Ludy (ADR-0043, #2294, W0a): the switches and the spend caps. What opens the way to spend is a request
     // that someone approves in the Inbox; nothing here spends yet.
@@ -16120,7 +16130,17 @@ export const vi = {
     notFinal: 'chưa chốt',
     notFinalHint: 'Số liệu những ngày gần đây có thể còn đổi vì nền tảng quảng cáo điều chỉnh sau. Ngày ghi "chưa chốt" chưa phải số cuối.',
     reachHint: 'Số người tiếp cận không cộng được qua nhiều ngày (một người có thể xem nhiều ngày), nên chỉ hiện theo từng ngày.',
-    resultKinds: { purchase: 'Mua hàng', lead: 'Khách để lại thông tin', conversion: 'Chuyển đổi', complete_payment: 'Hoàn tất thanh toán', leads: 'Khách để lại thông tin', conversions: 'Chuyển đổi', clicks: 'Lượt nhấp' },
+    resultKinds: {
+      purchase: 'Mua hàng',
+      lead: 'Khách để lại thông tin',
+      conversion: 'Chuyển đổi',
+      complete_payment: 'Hoàn tất thanh toán',
+      leads: 'Khách để lại thông tin',
+      conversions: 'Chuyển đổi',
+      clicks: 'Lượt nhấp',
+      engagements: 'Lượt tương tác',
+      conversion_purchases: 'Lượt mua hàng',
+    },
     settings: {
       title: 'Cài đặt tài khoản quảng cáo',
       resultKind: 'Loại kết quả được tính',

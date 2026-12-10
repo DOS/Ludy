@@ -655,6 +655,11 @@ const schema = z.object({
   // TikTok Ads account" on the Ads screen; neither hides it. The callback URI is APP_URL/channels/oauth/tiktok_ads/callback.
   CHANNEL_TIKTOK_ADS_APP_ID: optional,
   CHANNEL_TIKTOK_ADS_APP_SECRET: optional,
+  // The X developer app OAuth 2.0 client for X Ads v12, read only (ADR-0040, #7925): set both to offer "Connect an X Ads
+  // account" on the Ads screen; neither hides it. Separate from CHANNEL_X_* (Social posting) so ad-read scopes stay isolated,
+  // and the callback URI is APP_URL/channels/oauth/x_ads/callback.
+  CHANNEL_X_ADS_CLIENT_ID: optional,
+  CHANNEL_X_ADS_CLIENT_SECRET: optional,
   // The deployment's Zalo app, linked to the OAs it posts for (Social plan S6.4). Set both to offer Zalo OA. The app's
   // callback URL is APP_URL/channels/oauth/zalo_oa/callback.
   CHANNEL_ZALO_APP_ID: optional,
@@ -1487,6 +1492,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (config.CHANNEL_LINKEDIN_ADS_CLIENT_ID && !/^[A-Za-z0-9_-]{6,64}$/.test(config.CHANNEL_LINKEDIN_ADS_CLIENT_ID)) throw new Error('CHANNEL_LINKEDIN_ADS_CLIENT_ID is the client id of the LinkedIn Ads app');
   if (Boolean(config.CHANNEL_TIKTOK_ADS_APP_ID) !== Boolean(config.CHANNEL_TIKTOK_ADS_APP_SECRET)) throw new Error('set both CHANNEL_TIKTOK_ADS_APP_ID and CHANNEL_TIKTOK_ADS_APP_SECRET, or neither');
   if (config.CHANNEL_TIKTOK_ADS_APP_ID && !/^[0-9A-Za-z_-]{4,64}$/.test(config.CHANNEL_TIKTOK_ADS_APP_ID)) throw new Error('CHANNEL_TIKTOK_ADS_APP_ID is the app id of the TikTok for Business app');
+  if (Boolean(config.CHANNEL_X_ADS_CLIENT_ID) !== Boolean(config.CHANNEL_X_ADS_CLIENT_SECRET)) throw new Error('set both CHANNEL_X_ADS_CLIENT_ID and CHANNEL_X_ADS_CLIENT_SECRET, or neither');
+  if (config.CHANNEL_X_ADS_CLIENT_ID && !/^[A-Za-z0-9_-]{16,64}$/.test(config.CHANNEL_X_ADS_CLIENT_ID)) throw new Error('CHANNEL_X_ADS_CLIENT_ID is the OAuth 2.0 client id of an X developer app');
   if (Boolean(config.CALENDAR_GOOGLE_CLIENT_ID) !== Boolean(config.CALENDAR_GOOGLE_CLIENT_SECRET)) throw new Error('set both CALENDAR_GOOGLE_CLIENT_ID and CALENDAR_GOOGLE_CLIENT_SECRET, or neither');
   if (config.CALENDAR_GOOGLE_CLIENT_ID && !/^[0-9]{6,32}-[A-Za-z0-9_-]{8,64}\.apps\.googleusercontent\.com$/.test(config.CALENDAR_GOOGLE_CLIENT_ID)) throw new Error('CALENDAR_GOOGLE_CLIENT_ID is the client id of a Google OAuth web client');
   if (Boolean(config.CALENDAR_MICROSOFT_CLIENT_ID) !== Boolean(config.CALENDAR_MICROSOFT_CLIENT_SECRET)) throw new Error('set both CALENDAR_MICROSOFT_CLIENT_ID and CALENDAR_MICROSOFT_CLIENT_SECRET, or neither');
@@ -1752,7 +1759,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     }
     // A provider sends the authorization code to APP_URL (else PUBLIC_URL)/channels/oauth/<provider>/callback (#375, and /channels/oauth/github_app/callback for GitHub App setup/OAuth #5158), a
     // page of the web app.
-    const oauthApps = [config.CHANNEL_META_APP_ID, config.CHANNEL_INSTAGRAM_APP_ID, config.CHANNEL_META_ADS_APP_ID, config.CHANNEL_META_ADS_WRITE_APP_ID, config.CHANNEL_GOOGLE_ADS_CLIENT_ID, config.CHANNEL_LINKEDIN_ADS_CLIENT_ID, config.CHANNEL_TIKTOK_ADS_APP_ID, config.CHANNEL_ZALO_APP_ID, config.CHANNEL_THREADS_APP_ID, config.CHANNEL_LINKEDIN_CLIENT_ID, config.CHANNEL_LINKEDIN_PAGE_CLIENT_ID, config.CHANNEL_GOOGLE_CLIENT_ID, config.CHANNEL_TIKTOK_CLIENT_KEY, config.CHANNEL_X_CLIENT_ID, config.CHANNEL_PINTEREST_APP_ID, config.CALENDAR_GOOGLE_CLIENT_ID, config.CALENDAR_MICROSOFT_CLIENT_ID, config.GITHUB_APP_CLIENT_ID];
+    const oauthApps = [config.CHANNEL_META_APP_ID, config.CHANNEL_INSTAGRAM_APP_ID, config.CHANNEL_META_ADS_APP_ID, config.CHANNEL_META_ADS_WRITE_APP_ID, config.CHANNEL_GOOGLE_ADS_CLIENT_ID, config.CHANNEL_LINKEDIN_ADS_CLIENT_ID, config.CHANNEL_TIKTOK_ADS_APP_ID, config.CHANNEL_X_ADS_CLIENT_ID, config.CHANNEL_ZALO_APP_ID, config.CHANNEL_THREADS_APP_ID, config.CHANNEL_LINKEDIN_CLIENT_ID, config.CHANNEL_LINKEDIN_PAGE_CLIENT_ID, config.CHANNEL_GOOGLE_CLIENT_ID, config.CHANNEL_TIKTOK_CLIENT_KEY, config.CHANNEL_X_CLIENT_ID, config.CHANNEL_PINTEREST_APP_ID, config.CALENDAR_GOOGLE_CLIENT_ID, config.CALENDAR_MICROSOFT_CLIENT_ID, config.GITHUB_APP_CLIENT_ID];
     if (oauthApps.some(Boolean) && !appUrl(config).startsWith('https://')) {
       throw new Error('channel OAuth sends authorization codes back to the web app (APP_URL, else PUBLIC_URL); on a public deployment it must be https when a CHANNEL_*, CALENDAR_*, or GITHUB_APP_CLIENT_ID app is set');
     }

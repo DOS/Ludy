@@ -128,7 +128,7 @@ import {
   signManifest,
   signQueries,
 } from '@ludy/mod-sign';
-import { GoogleAdsConnector, LinkedInAdsConnector, MetaAdsConnector, MetaWriteConnector, TikTokAdsConnector, adActivators, adLaunchWriters, adManagers, adPausers, adPlatforms, adRevokers, adStateReaders, type AdActivator, type AdManager, type AdPauser, type AdPlatform, type AdRevoker, type AdStateReader, type LaunchWriter } from '@ludy/ad-platform';
+import { GoogleAdsConnector, LinkedInAdsConnector, MetaAdsConnector, MetaWriteConnector, TikTokAdsConnector, XAdsConnector, XAdsRefresher, adActivators, adLaunchWriters, adManagers, adPausers, adPlatforms, adRevokers, adStateReaders, type AdActivator, type AdManager, type AdPauser, type AdPlatform, type AdRevoker, type AdStateReader, type LaunchWriter } from '@ludy/ad-platform';
 import { createMisaEInvoiceProvider, createSandboxEInvoiceProvider, misaBlockers, type EInvoiceProvider } from '@ludy/einvoice';
 import { misaTransport } from './einvoice-transport.ts';
 import { createAmisClient, type AmisCallbackKey, type AmisClient, type AmisTransport } from '@ludy/misa-amis';
@@ -568,7 +568,7 @@ export function serverRuntime(
 // OAuth connectors of the providers this deployment has app credentials for (Social plan S6); a provider without
 // them is not offered.
 type ChannelConfig = Pick<Config, 'CHANNEL_SANDBOX' | 'CHANNEL_BLUESKY' | 'CHANNEL_TELEGRAM' | 'CHANNEL_MASTODON' | 'CHANNEL_DISCORD' | 'CHANNEL_WORDPRESS' | 'CHANNEL_THREADS_APP_ID' | 'CHANNEL_THREADS_APP_SECRET' | 'CHANNEL_LINKEDIN_CLIENT_ID' | 'CHANNEL_LINKEDIN_CLIENT_SECRET' | 'CHANNEL_GOOGLE_CLIENT_ID' | 'CHANNEL_GOOGLE_CLIENT_SECRET' | 'CHANNEL_GOOGLE_BUSINESS' | 'CHANNEL_TIKTOK_CLIENT_KEY' | 'CHANNEL_TIKTOK_CLIENT_SECRET' | 'CHANNEL_TIKTOK_VIDEO_LIST' | 'CHANNEL_TIKTOK_INBOX' | 'CHANNEL_X_CLIENT_ID' | 'CHANNEL_X_CLIENT_SECRET' | 'CHANNEL_PINTEREST_APP_ID' | 'CHANNEL_PINTEREST_APP_SECRET' | 'CHANNEL_META_APP_ID' | 'CHANNEL_META_APP_SECRET' | 'CHANNEL_META_ADS_APP_ID' | 'CHANNEL_META_ADS_APP_SECRET' | 'CHANNEL_META_ADS_WRITE_APP_ID' | 'CHANNEL_META_ADS_WRITE_APP_SECRET' | 'CHANNEL_META_GRAPH_VERSION' | 'CHANNEL_ZALO_APP_ID' | 'CHANNEL_ZALO_APP_SECRET' | 'MARKETPLACE_PROVIDERS'> &
-  Partial<Pick<Config, 'MARKETPLACE_INCOME_PROVIDERS' | 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET' | 'MARKETPLACE_TIKTOK_APP_KEY' | 'MARKETPLACE_TIKTOK_APP_SECRET' | 'MARKETPLACE_TIKTOK_SERVICE_ID' | 'MARKETPLACE_SHOPEE_PARTNER_ID' | 'MARKETPLACE_SHOPEE_PARTNER_KEY' | 'CHANNEL_INSTAGRAM_APP_ID' | 'CHANNEL_INSTAGRAM_APP_SECRET' | 'CHANNEL_GOOGLE_ADS_CLIENT_ID' | 'CHANNEL_GOOGLE_ADS_CLIENT_SECRET' | 'CHANNEL_LINKEDIN_ADS_CLIENT_ID' | 'CHANNEL_LINKEDIN_ADS_CLIENT_SECRET' | 'CHANNEL_TIKTOK_ADS_APP_ID' | 'CHANNEL_TIKTOK_ADS_APP_SECRET' | 'CHANNEL_X_METRICS' | 'CHANNEL_LINKEDIN_ANALYTICS' | 'CHANNEL_LINKEDIN_ORGANIZATIONS' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_ID' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET' | 'BRAND_NAME'>>;
+  Partial<Pick<Config, 'MARKETPLACE_INCOME_PROVIDERS' | 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET' | 'MARKETPLACE_TIKTOK_APP_KEY' | 'MARKETPLACE_TIKTOK_APP_SECRET' | 'MARKETPLACE_TIKTOK_SERVICE_ID' | 'MARKETPLACE_SHOPEE_PARTNER_ID' | 'MARKETPLACE_SHOPEE_PARTNER_KEY' | 'CHANNEL_INSTAGRAM_APP_ID' | 'CHANNEL_INSTAGRAM_APP_SECRET' | 'CHANNEL_GOOGLE_ADS_CLIENT_ID' | 'CHANNEL_GOOGLE_ADS_CLIENT_SECRET' | 'CHANNEL_LINKEDIN_ADS_CLIENT_ID' | 'CHANNEL_LINKEDIN_ADS_CLIENT_SECRET' | 'CHANNEL_TIKTOK_ADS_APP_ID' | 'CHANNEL_TIKTOK_ADS_APP_SECRET' | 'CHANNEL_X_ADS_CLIENT_ID' | 'CHANNEL_X_ADS_CLIENT_SECRET' | 'CHANNEL_X_METRICS' | 'CHANNEL_LINKEDIN_ANALYTICS' | 'CHANNEL_LINKEDIN_ORGANIZATIONS' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_ID' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET' | 'BRAND_NAME'>>;
 // The LinkedIn app, for Company Pages too once it has the Community Management API (#1077).
 // The Company Pages app: its own when set (LinkedIn grants the Community Management API only to an app with no other
 // product), the member app otherwise.
@@ -861,7 +861,7 @@ export function marketplaceStockWritersOf(
 
 export function adPlatformsOf(
   config: Pick<Config, 'ADS_SANDBOX' | 'CHANNEL_META_ADS_APP_ID' | 'CHANNEL_META_ADS_APP_SECRET' | 'CHANNEL_META_GRAPH_VERSION'> &
-    Partial<Pick<Config, 'CHANNEL_GOOGLE_ADS_CLIENT_ID' | 'CHANNEL_GOOGLE_ADS_CLIENT_SECRET' | 'CHANNEL_LINKEDIN_ADS_CLIENT_ID' | 'CHANNEL_LINKEDIN_ADS_CLIENT_SECRET' | 'CHANNEL_TIKTOK_ADS_APP_ID' | 'CHANNEL_TIKTOK_ADS_APP_SECRET'>>,
+    Partial<Pick<Config, 'CHANNEL_GOOGLE_ADS_CLIENT_ID' | 'CHANNEL_GOOGLE_ADS_CLIENT_SECRET' | 'CHANNEL_LINKEDIN_ADS_CLIENT_ID' | 'CHANNEL_LINKEDIN_ADS_CLIENT_SECRET' | 'CHANNEL_TIKTOK_ADS_APP_ID' | 'CHANNEL_TIKTOK_ADS_APP_SECRET' | 'CHANNEL_X_ADS_CLIENT_ID' | 'CHANNEL_X_ADS_CLIENT_SECRET'>>,
 ): Readonly<Record<string, AdPlatform>> {
   return adPlatforms({
     sandbox: config.ADS_SANDBOX === 'true',
@@ -869,6 +869,7 @@ export function adPlatformsOf(
     ...(config.CHANNEL_GOOGLE_ADS_CLIENT_ID && config.CHANNEL_GOOGLE_ADS_CLIENT_SECRET ? { google: { clientId: config.CHANNEL_GOOGLE_ADS_CLIENT_ID, clientSecret: config.CHANNEL_GOOGLE_ADS_CLIENT_SECRET } } : {}),
     ...(config.CHANNEL_LINKEDIN_ADS_CLIENT_ID && config.CHANNEL_LINKEDIN_ADS_CLIENT_SECRET ? { linkedin: { clientId: config.CHANNEL_LINKEDIN_ADS_CLIENT_ID, clientSecret: config.CHANNEL_LINKEDIN_ADS_CLIENT_SECRET } } : {}),
     ...(config.CHANNEL_TIKTOK_ADS_APP_ID && config.CHANNEL_TIKTOK_ADS_APP_SECRET ? { tiktok: { appId: config.CHANNEL_TIKTOK_ADS_APP_ID, appSecret: config.CHANNEL_TIKTOK_ADS_APP_SECRET } } : {}),
+    ...(config.CHANNEL_X_ADS_CLIENT_ID && config.CHANNEL_X_ADS_CLIENT_SECRET ? { x: { clientId: config.CHANNEL_X_ADS_CLIENT_ID, clientSecret: config.CHANNEL_X_ADS_CLIENT_SECRET } } : {}),
   });
 }
 
@@ -969,6 +970,10 @@ export function channelConnectors(config: Omit<ChannelConfig, 'CHANNEL_SANDBOX'>
   if (config.CHANNEL_TIKTOK_ADS_APP_ID && config.CHANNEL_TIKTOK_ADS_APP_SECRET) {
     connectors.tiktok_ads = new TikTokAdsConnector({ appId: config.CHANNEL_TIKTOK_ADS_APP_ID, appSecret: config.CHANNEL_TIKTOK_ADS_APP_SECRET });
   }
+  // X Ads accounts, read only (ADR-0040, #7925): OAuth 2.0 PKCE client in the deployment's X developer app.
+  if (config.CHANNEL_X_ADS_CLIENT_ID && config.CHANNEL_X_ADS_CLIENT_SECRET) {
+    connectors.x_ads = new XAdsConnector({ clientId: config.CHANNEL_X_ADS_CLIENT_ID, clientSecret: config.CHANNEL_X_ADS_CLIENT_SECRET });
+  }
   // Meta ad accounts, the connection that can run ads (ADR-0043, #2294, W0b): its own app credentials, which may be the same app as the
   // read one or the Pages one. It only logs in and lists accounts; no job or queue reaches it, and the readers' registry
   // (adPlatformsOf) never sees its provider.
@@ -1039,6 +1044,9 @@ export function channelRefreshers(config: ChannelConfig): Record<string, Refresh
   if (config.CHANNEL_GOOGLE_BUSINESS === 'true' && config.CHANNEL_GOOGLE_CLIENT_ID && config.CHANNEL_GOOGLE_CLIENT_SECRET) refreshers.google_business = new GoogleBusinessRefresher({ clientId: config.CHANNEL_GOOGLE_CLIENT_ID, clientSecret: config.CHANNEL_GOOGLE_CLIENT_SECRET });
   const x = xApp(config);
   if (x) refreshers.x = new XRefresher(x);
+  if (config.CHANNEL_X_ADS_CLIENT_ID && config.CHANNEL_X_ADS_CLIENT_SECRET) {
+    refreshers.x_ads = new XAdsRefresher({ clientId: config.CHANNEL_X_ADS_CLIENT_ID, clientSecret: config.CHANNEL_X_ADS_CLIENT_SECRET });
+  }
   const pinterest = pinterestApp(config);
   if (pinterest) refreshers.pinterest = new PinterestRefresher(pinterest);
   // A Lazada connection's tokens (#2524, S3a): the refresher acts only on `marketplace_lazada` connections, which exist only where MARKETPLACE_PROVIDERS names the adapter. It holds no app
