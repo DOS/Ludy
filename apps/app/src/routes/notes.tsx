@@ -186,7 +186,11 @@ function Editor({
   const [selection, setSelection] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
   const [vyResult, setVyResult] = useState<NoteSelectionTransformResult | null>(null);
   const [vyRange, setVyRange] = useState<{ start: number; end: number } | null>(null);
+  const [vySourceBody, setVySourceBody] = useState<string | null>(null);
   const [vyUndoBody, setVyUndoBody] = useState<string | null>(null);
+  const vyRequestIdRef = useRef(0);
+  const latestBodyRef = useRef(values.body);
+  latestBodyRef.current = values.body;
   const [wikiDismissedAt, setWikiDismissedAt] = useState<number | null>(null);
   const [wikiIndex, setWikiIndex] = useState(0);
   const [slashDismissedAt, setSlashDismissedAt] = useState<number | null>(null);
@@ -255,8 +259,18 @@ function Editor({
     };
   }, [saver]);
 
+  const invalidateSelectionVy = () => {
+    vyRequestIdRef.current += 1;
+    setVyResult(null);
+    setVyRange(null);
+    setVySourceBody(null);
+  };
+
   const edit = (patch: Partial<NoteValues>) => {
     if (locked) return;
+    if (patch.body !== undefined) {
+      invalidateSelectionVy();
+    }
     const next = { ...values, ...patch };
     setValues(next);
     saver.edit(next);
@@ -290,6 +304,8 @@ function Editor({
     saver.reset(fresh.revision);
     setValues(valuesOf(fresh));
     setSummarySyncError(false);
+    invalidateSelectionVy();
+    setVyUndoBody(null);
   };
 
   const act = useMutation({
@@ -482,6 +498,8 @@ function Editor({
     const nextBody = toggleMarkdownTaskLine(values.body, lineIndex, nextChecked);
     if (nextBody === null) return;
     const next = { ...values, body: nextBody };
+    invalidateSelectionVy();
+    setVyUndoBody(null);
     setValues(next);
     saver.edit(next);
     void saver.flush();
@@ -700,6 +718,8 @@ function Editor({
       mode: NoteSelectionTransformMode;
       text: string;
       range: { start: number; end: number };
+      sourceBody: string;
+      requestId: number;
     }) => {
       const lang: 'vi' | 'en' = locale.startsWith('en') ? 'en' : 'vi';
       const clipped = vars.text.slice(0, NOTE_SELECTION_MAX_CHARS);
@@ -722,8 +742,10 @@ function Editor({
       }
     },
     onSuccess: (res, vars) => {
+      if (vars.requestId !== vyRequestIdRef.current || latestBodyRef.current !== vars.sourceBody) return;
       setVyResult(res);
       setVyRange(vars.range);
+      setVySourceBody(vars.sourceBody);
     },
   });
 
@@ -754,31 +776,41 @@ function Editor({
 
   const runSelectionVy = (mode: NoteSelectionTransformMode) => {
     if (locked || !selectedText.trim()) return;
-    vyTransform.mutate({ mode, text: selectedText, range: { ...selection } });
+    const requestId = vyRequestIdRef.current + 1;
+    vyRequestIdRef.current = requestId;
+    vyTransform.mutate({
+      mode,
+      text: selectedText,
+      range: { ...selection },
+      sourceBody: values.body,
+      requestId,
+    });
   };
 
   const applyVyReplace = () => {
-    if (locked || !vyResult || !vyRange) return;
+    if (locked || !vyResult || !vyRange || vySourceBody !== values.body) {
+      invalidateSelectionVy();
+      return;
+    }
     const next = replaceSelectionRange(values.body, vyRange, vyResult.outputText);
     if (!next) return;
     setVyUndoBody(values.body);
     edit({ body: next.value });
     setCursorPos(next.end);
     setSelection({ start: next.start, end: next.end });
-    setVyResult(null);
-    setVyRange(null);
   };
 
   const applyVyInsert = () => {
-    if (locked || !vyResult || !vyRange) return;
+    if (locked || !vyResult || !vyRange || vySourceBody !== values.body) {
+      invalidateSelectionVy();
+      return;
+    }
     const next = insertAfterSelectionRange(values.body, vyRange, vyResult.outputText);
     if (!next) return;
     setVyUndoBody(values.body);
     edit({ body: next.value });
     setCursorPos(next.end);
     setSelection({ start: next.start, end: next.end });
-    setVyResult(null);
-    setVyRange(null);
   };
 
   const undoVyApply = () => {
@@ -1059,10 +1091,7 @@ function Editor({
                           ? () => vyCreateTodos.mutate(vyResult.actionItems)
                           : undefined
                       }
-                      onDismiss={() => {
-                        setVyResult(null);
-                        setVyRange(null);
-                      }}
+                      onDismiss={invalidateSelectionVy}
                     />
                     <NoteSelectionVyUndoBar
                       visible={vyUndoBody !== null}

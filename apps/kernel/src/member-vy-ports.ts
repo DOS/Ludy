@@ -4286,7 +4286,11 @@ export async function runNotesTransformSelection(
         console.error(`[notes-selection-vy] failed result not stored: ${notesAiCodeOf(storeError)}`);
       }
       console.error(`[notes-selection-vy] run failed: ${errorCode}`);
-      if (error instanceof AiBudgetExhaustedError || errorCode === 'AI_BUDGET_EXHAUSTED') {
+      if (
+        error instanceof AiBudgetExhaustedError ||
+        errorCode === 'AI_BUDGET_EXHAUSTED' ||
+        errorCode === 'AI_BUDGET_EXCEEDED'
+      ) {
         return fallback('budget');
       }
       return fallback('unavailable');

@@ -236,14 +236,13 @@ suite('Wave 16A Slice 2 inline selection Vy PG17 integration (#7873)', () => {
       itemCount: 0,
     });
 
-    // 6. Budget exhausted gate falls back cleanly to deterministic output with ai='budget' and tainted=false.
-    const exhaustedMeter: AiMeter = {
-      admit: async () => {
-        throw new AiBudgetExhaustedError('notes', 'org');
-      },
-      record: async () => {},
-    };
-    const budgetRes = await runNotesTransformSelection(makeDeps(model, exhaustedMeter), orgId, asUser(alice.userId), {
+    // 6a. Real DB module budget exhaustion gate falls back cleanly to deterministic output with ai='budget' and tainted=false.
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.budget_policy (org_id, scope, target, monthly_limit, hard_stop, updated_by)
+       VALUES ($1, 'module', 'notes', ludy_kernel.ai_budget_spent($1::uuid, 'module', 'notes'), true, $2)`,
+      [orgId, owner.userId],
+    );
+    const budgetRes = await runNotesTransformSelection(deps, orgId, asUser(alice.userId), {
       noteId: aliceNoteId,
       selection: '- [ ] Gui hop dong cho khach',
       mode: 'action_items',
@@ -252,6 +251,23 @@ suite('Wave 16A Slice 2 inline selection Vy PG17 integration (#7873)', () => {
     expect(budgetRes.ai).toBe('budget');
     expect(budgetRes.tainted).toBe(false);
     expect(budgetRes.actionItems).toEqual(['Gui hop dong cho khach']);
+    await sqlAdmin(`DELETE FROM ludy_kernel.budget_policy WHERE org_id = $1`, [orgId]);
+
+    // 6b. Mid-run AiBudgetExhaustedError from meter also maps cleanly to ai='budget' fallback.
+    const exhaustedModel: ModelPort = {
+      generate: vi.fn(async () => {
+        throw new AiBudgetExhaustedError('module', null);
+      }),
+    };
+    const midRunBudgetRes = await runNotesTransformSelection(makeDeps(exhaustedModel), orgId, asUser(alice.userId), {
+      noteId: aliceNoteId,
+      selection: '- [ ] Gui hop dong cho khach',
+      mode: 'action_items',
+      language: 'vi',
+    });
+    expect(midRunBudgetRes.ai).toBe('budget');
+    expect(midRunBudgetRes.tainted).toBe(false);
+    expect(midRunBudgetRes.actionItems).toEqual(['Gui hop dong cho khach']);
 
     // 7. Extension token refusal: notes.transformSelection is NEVER allowlisted on EXTENSION_ROUTES.
     expect(EXTENSION_ROUTES.some((r) => r.path.includes('transformSelection'))).toBe(false);

@@ -22,7 +22,15 @@ const MAX_ACTION_ITEMS = 12;
 const MAX_ACTION_ITEM_CHARS = 200;
 
 const ACTION_PREFIX_RE =
-  /^(?:todo|action|next step|follow\s*up|send|call|check|review|prepare|update|finish|schedule|confirm|contact|cần|phải|nhớ|gửi|gọi|kiểm\s+tra|hoàn\s+thành|chuẩn\s+bị|cập\s+nhật|liên\s+hệ|xác\s+nhận|đặt\s+lịch|làm)\b/i;
+  /^(?:todo|action|next step|follow\s*up|send|call|check|review|prepare|update|finish|schedule|confirm|contact|can|phai|nho|gui|goi|kiem\s+tra|hoan\s+thanh|chuan\s+bi|cap\s+nhat|lien\s+he|xac\s+nhan|dat\s+lich|lam)(?:[\s:]|$)/;
+
+function foldActionPrefix(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase();
+}
 
 const CHECKBOX_LINE_RE = /^\s*[-*+]\s*\[\s*\]\s+(.+)$/;
 const BULLET_LINE_RE = /^\s*(?:[-*+•]|\d+[.)])\s+(.+)$/;
@@ -175,7 +183,7 @@ export function transformSelectionDeterministic(
       continue;
     }
     const stripped = stripListPrefix(trimmed);
-    if (ACTION_PREFIX_RE.test(stripped)) {
+    if (ACTION_PREFIX_RE.test(foldActionPrefix(stripped))) {
       pushItem(stripped);
     }
   }
