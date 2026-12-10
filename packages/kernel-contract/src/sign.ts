@@ -5406,6 +5406,11 @@ export const zSignEnvelopeInstallmentRecord = z.strictObject({
   paidAt: z.string().nullable(),
   paidBy: zId.nullable(),
   paidNote: z.string().nullable(),
+  autoRemindEnabled: z.boolean(),
+  preDueRemindedAt: z.string().nullable(),
+  overdueRemindedAt: z.string().nullable(),
+  lastRemindedAt: z.string().nullable(),
+  reminderCount: z.number().int().min(0),
   emvcoPayload: z.string().nullable(),
   createdBy: zId.nullable(),
   updatedBy: zId.nullable(),
@@ -5437,6 +5442,7 @@ export const zSignInstallmentDraftItemInput = z.strictObject({
   dueDate: zSignInstallmentDateString.nullable().optional(),
   dueTrigger: z.string().trim().min(1).max(SIGN_INSTALLMENT_DUE_TRIGGER_MAX).nullable().optional(),
   paymentCode: z.string().trim().regex(SIGN_DEPOSIT_MEMO_TOKEN_PATTERN).optional(),
+  autoRemindEnabled: z.boolean().optional(),
 });
 export type SignInstallmentDraftItemInput = z.infer<typeof zSignInstallmentDraftItemInput>;
 
@@ -5522,3 +5528,73 @@ export const zSignInstallmentExtractResult = z.strictObject({
   language: z.enum(['vi', 'en']),
 });
 export type SignInstallmentExtractResult = z.infer<typeof zSignInstallmentExtractResult>;
+
+export const SIGN_INSTALLMENT_REMINDER_CHANNELS = ['email', 'zalo_oa'] as const;
+export type SignInstallmentReminderChannel = (typeof SIGN_INSTALLMENT_REMINDER_CHANNELS)[number];
+export const zSignInstallmentReminderChannel = z.enum(SIGN_INSTALLMENT_REMINDER_CHANNELS);
+
+export const zSignInstallmentSetAutoRemindInput = z.strictObject({
+  envelopeId: zId,
+  installmentId: zId,
+  autoRemindEnabled: z.boolean(),
+  idempotencyKey: zId.optional(),
+});
+export type SignInstallmentSetAutoRemindInput = z.infer<typeof zSignInstallmentSetAutoRemindInput>;
+
+export const zSignInstallmentSendReminderInput = z.strictObject({
+  envelopeId: zId,
+  installmentId: zId,
+  channel: zSignInstallmentReminderChannel,
+  recipientEmail: z.string().trim().email().max(254).nullable().optional(),
+  recipientName: z.string().trim().max(200).nullable().optional(),
+  subject: z.string().trim().max(200).nullable().optional(),
+  message: z.string().trim().max(1500).nullable().optional(),
+  language: z.enum(['vi', 'en']).optional(),
+  idempotencyKey: zId.optional(),
+});
+export type SignInstallmentSendReminderInput = z.infer<typeof zSignInstallmentSendReminderInput>;
+
+export const zSignInstallmentSendReminderResult = z.strictObject({
+  installment: zSignEnvelopeInstallmentRecord,
+  channel: zSignInstallmentReminderChannel,
+  mailId: zId.nullable(),
+  mailStatus: z.enum(['sending', 'queued', 'suppressed']).nullable(),
+  recipientEmail: z.string().nullable(),
+});
+export type SignInstallmentSendReminderResult = z.infer<typeof zSignInstallmentSendReminderResult>;
+
+export const zSignInstallmentRemindSweepInput = z.strictObject({
+  now: z.iso.datetime({ offset: true }).optional(),
+});
+export type SignInstallmentRemindSweepInput = z.infer<typeof zSignInstallmentRemindSweepInput>;
+
+export const zSignInstallmentRemindSweepResult = z.strictObject({
+  installmentsReminded: z.number().int().min(0),
+  preDueSent: z.number().int().min(0),
+  overdueSent: z.number().int().min(0),
+  queuedEmails: z.number().int().min(0),
+  suppressedEmails: z.number().int().min(0),
+});
+export type SignInstallmentRemindSweepResult = z.infer<typeof zSignInstallmentRemindSweepResult>;
+
+export const zSignInstallmentReminderDraftInput = z.strictObject({
+  envelopeId: zId,
+  installmentId: zId,
+  channel: zSignInstallmentReminderChannel.optional(),
+  language: z.enum(['vi', 'en']).optional(),
+  includeAi: z.boolean().optional(),
+});
+export type SignInstallmentReminderDraftInput = z.infer<typeof zSignInstallmentReminderDraftInput>;
+
+export const zSignInstallmentReminderDraftResult = z.strictObject({
+  envelopeId: zId,
+  installmentId: zId,
+  ai: zSignAiOutcomeState,
+  source: z.enum(['ai', 'deterministic']),
+  tainted: z.literal(true),
+  proposedByAi: z.boolean(),
+  subject: z.string(),
+  body: z.string(),
+  language: z.enum(['vi', 'en']),
+});
+export type SignInstallmentReminderDraftResult = z.infer<typeof zSignInstallmentReminderDraftResult>;

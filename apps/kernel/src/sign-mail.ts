@@ -8,17 +8,20 @@ import {
   SIGN_COMPLETED_MAIL_TEMPLATE,
   SIGN_DELEGATED_MAIL_TEMPLATE,
   SIGN_DIRECT_OTP_MAIL_TEMPLATE,
+  SIGN_INSTALLMENT_REMIND_MAIL_TEMPLATE,
   SIGN_INVITE_MAIL_TEMPLATE,
   SIGN_OTP_MAIL_TEMPLATE,
   SIGN_REMIND_MAIL_TEMPLATE,
   renderSignCompletedMail,
   renderSignDelegatedMail,
   renderSignDirectOtpMail,
+  renderSignInstallmentRemindMail,
   renderSignInviteMail,
   renderSignOtpMail,
   zSignCompletedMailPayload,
   zSignDelegatedMailPayload,
   zSignDirectOtpMailPayload,
+  zSignInstallmentRemindMailPayload,
   zSignInviteMailPayload,
   zSignOtpMailPayload,
   type SignMailBranding,
@@ -266,6 +269,18 @@ const signDelegatedTemplate: MailTemplate = {
   },
 };
 
+const signInstallmentRemindTemplate: MailTemplate = {
+  async render(input) {
+    if (!input.subject) return null;
+    const parsed = zSignInstallmentRemindMailPayload.parse(input.payload);
+    const rendered = renderSignInstallmentRemindMail(parsed, {
+      brand: input.brand,
+    });
+    const senderName = cleanFromName(parsed.orgName);
+    return { subject: input.subject, ...(senderName ? { fromName: senderName } : {}), ...rendered };
+  },
+};
+
 export const signMailTemplates: MailTemplates = {
   [SIGN_INVITE_MAIL_TEMPLATE]: signInviteTemplate(false),
   [SIGN_REMIND_MAIL_TEMPLATE]: signInviteTemplate(true),
@@ -273,4 +288,5 @@ export const signMailTemplates: MailTemplates = {
   [SIGN_DIRECT_OTP_MAIL_TEMPLATE]: signDirectOtpTemplate,
   [SIGN_COMPLETED_MAIL_TEMPLATE]: signCompletedTemplate,
   [SIGN_DELEGATED_MAIL_TEMPLATE]: signDelegatedTemplate,
+  [SIGN_INSTALLMENT_REMIND_MAIL_TEMPLATE]: signInstallmentRemindTemplate,
 };

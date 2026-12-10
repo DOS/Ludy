@@ -26,6 +26,7 @@ import {
   evaluateDeterministicBulkList,
   evaluateDeterministicSignatureKit,
   extractSignInstallmentsDeterministic,
+  buildSignInstallmentReminderDraftDeterministic,
   withAiScope,
   type AiMeter,
   type SignAiPageInput,
@@ -65,6 +66,8 @@ import {
   type SignAuditReadinessAiResult,
   type SignInstallmentExtractInput,
   type SignInstallmentExtractResult,
+  type SignInstallmentReminderDraftInput,
+  type SignInstallmentReminderDraftResult,
   type SignBulkCheckListInput,
   type SignBulkCheckListResult,
   type SignCommentDraftReplyInput,
@@ -158,6 +161,7 @@ import {
   type SignPlaybookSource,
   type SignPostSealSource,
   type SignInstallmentExtractSource,
+  type SignInstallmentReminderDraftSource,
   type SignTemplateAiSource,
 } from '@ludy/mod-sign';
 import type { DraftBudget } from './ai-draft-limit.ts';
@@ -192,6 +196,7 @@ export type SignAiReaderPort = Pick<SignAiReader, 'proposeFields' | 'summarizeRi
       | 'checkSignatureKit'
       | 'summarizePipelinePulseBrief'
       | 'extractInstallments'
+      | 'draftInstallmentReminder'
     >
   >;
 
@@ -4488,6 +4493,120 @@ export async function extractSignInstallments(params: {
       throw error;
     }
     console.error('[sign-ai] installment extract failed', error instanceof Error ? error.name : typeof error);
+    return buildResult('failed');
+  } finally {
+    ticket.release();
+  }
+}
+
+export async function draftSignInstallmentReminder(params: {
+  ai: SignAi;
+  runtime: Pick<Runtime, 'query'>;
+  orgId: string;
+  actor: Actor;
+  input: SignInstallmentReminderDraftInput;
+  meter: 'runtime' | AiMeter;
+  meterOptions?: Parameters<typeof memberMeter>[2];
+}): Promise<SignInstallmentReminderDraftResult> {
+  const { ai, runtime, orgId, actor, input } = params;
+  if (actor.type !== 'user') {
+    throw new DomainError('FORBIDDEN', 403, 'Workspace user context required');
+  }
+
+  const language = input.language ?? 'vi';
+  const channel = input.channel ?? 'email';
+  const source = await runtime.query<SignInstallmentReminderDraftSource>(
+    'sign.installment.reminder_draft_source',
+    { envelopeId: input.envelopeId, installmentId: input.installmentId },
+    { actor, orgId },
+  );
+
+  const request = {
+    orgName: source.orgName,
+    envelopeTitle: source.title,
+    recipientName: source.recipientName,
+    installmentSeq: source.seq,
+    installmentLabel: source.label,
+    amount: source.amount,
+    dueDate: source.dueDate,
+    paymentCode: source.paymentCode,
+    bankName: source.bank?.bankName ?? null,
+    accountNumber: source.bank?.accountNumber ?? null,
+    accountHolder: source.bank?.accountHolder ?? null,
+    channel,
+    language,
+  };
+  const fallback = buildSignInstallmentReminderDraftDeterministic(request);
+
+  const buildResult = (
+    aiStatus: SignInstallmentReminderDraftResult['ai'],
+    data: { subject: string; body: string } = fallback,
+    proposedByAi = false,
+  ): SignInstallmentReminderDraftResult => ({
+    envelopeId: source.envelopeId,
+    installmentId: source.installmentId,
+    ai: aiStatus,
+    source: proposedByAi ? 'ai' : 'deterministic',
+    tainted: true,
+    proposedByAi,
+    subject: data.subject,
+    body: data.body,
+    language,
+  });
+
+  if (input.includeAi === false || !ai.reader?.draftInstallmentReminder || source.aiStopped) {
+    return buildResult('off');
+  }
+
+  const ticket = ai.budget.take(orgId, actorRateKey(actor));
+  if (!ticket.allowed) {
+    return buildResult('busy');
+  }
+
+  const isAiStopped = async (): Promise<boolean> => {
+    const latest = await runtime.query<SignInstallmentReminderDraftSource>(
+      'sign.installment.reminder_draft_source',
+      { envelopeId: input.envelopeId, installmentId: input.installmentId },
+      { actor, orgId },
+    );
+    return latest.aiStopped;
+  };
+
+  const baseMeter =
+    params.meter === 'runtime'
+      ? memberMeter(runtime as Runtime, actor, params.meterOptions ?? {})
+      : params.meter;
+  const guardedMeter = guardAiMeter(baseMeter, {
+    isStopped: isAiStopped,
+    stoppedError: () => new SignAiStoppedError(),
+  });
+
+  try {
+    const runDraft = ai.reader.draftInstallmentReminder.bind(ai.reader);
+    const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () => runDraft(request));
+
+    if (await isAiStopped()) {
+      return buildResult('off');
+    }
+    if (aiRes.kind === 'none' || !aiRes.subject || !aiRes.body) {
+      return buildResult('failed');
+    }
+    return buildResult(
+      'used',
+      {
+        subject: aiRes.subject,
+        body: aiRes.body,
+      },
+      true,
+    );
+  } catch (error: unknown) {
+    if (error instanceof SignAiStoppedError) {
+      return buildResult('off');
+    }
+    if (error instanceof AiBudgetExhaustedError) {
+      return buildResult('budget');
+    }
+    console.error('[sign-ai] installment reminder draft failed', error instanceof Error ? error.name : typeof error);
     return buildResult('failed');
   } finally {
     ticket.release();

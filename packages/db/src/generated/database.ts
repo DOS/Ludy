@@ -7214,6 +7214,11 @@ export interface SignEnvelopeInstallmentTable {
   paid_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   paid_by: string | null;
   paid_note: string | null;
+  auto_remind_enabled: Generated<boolean>;
+  pre_due_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  overdue_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  last_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  reminder_count: Generated<number>;
   created_by: string | null;
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
