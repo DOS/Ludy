@@ -5,12 +5,12 @@ import { ChevronRight } from "lucide-react"
 
 interface DisclosureCardProps extends Omit<React.ComponentProps<"div">, "title"> {
   title: React.ReactNode
-  summary?: React.ReactNode
-  badge?: React.ReactNode
-  defaultOpen?: boolean
-  open?: boolean
-  onOpenChange?: (open: boolean) => void
-  keepMounted?: boolean
+  summary?: React.ReactNode | undefined
+  badge?: React.ReactNode | undefined
+  defaultOpen?: boolean | undefined
+  open?: boolean | undefined
+  onOpenChange?: ((open: boolean) => void) | undefined
+  keepMounted?: boolean | undefined
   children: React.ReactNode
 }
 

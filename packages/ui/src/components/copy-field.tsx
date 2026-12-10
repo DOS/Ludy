@@ -9,20 +9,20 @@ import { Input } from "./input.tsx"
 
 interface CopyFieldProps {
   value: string
-  label?: string
-  masked?: boolean
-  mono?: boolean
-  copyLabel?: string
-  copiedLabel?: string
-  copyAriaLabel?: string
-  inputAriaLabel?: string
-  inputTestId?: string
-  inputRef?: React.Ref<HTMLInputElement>
-  inputClassName?: string
-  buttonClassName?: string
-  onCopied?: (value: string) => void
-  onCopyError?: () => void
-  className?: string
+  label?: string | undefined
+  masked?: boolean | undefined
+  mono?: boolean | undefined
+  copyLabel?: string | undefined
+  copiedLabel?: string | undefined
+  copyAriaLabel?: string | undefined
+  inputAriaLabel?: string | undefined
+  inputTestId?: string | undefined
+  inputRef?: React.Ref<HTMLInputElement> | undefined
+  inputClassName?: string | undefined
+  buttonClassName?: string | undefined
+  onCopied?: ((value: string) => void) | undefined
+  onCopyError?: (() => void) | undefined
+  className?: string | undefined
 }
 
 function CopyField({
