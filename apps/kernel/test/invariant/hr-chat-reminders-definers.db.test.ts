@@ -120,7 +120,7 @@ describe.skipIf(!ADMIN)(
       await root.end();
     });
 
-    it('pins SECURITY DEFINER and search_path = pg_catalog, pg_temp on all 3 functions', async () => {
+    it('pins SECURITY DEFINER and search_path = pg_catalog, pg_temp on all 4 functions', async () => {
       for (const signature of DEFINERS) {
         const { rows } = await adminClient.query<{ secdef: boolean; config: string[] | null }>(
           `SELECT p.prosecdef AS secdef, p.proconfig AS config
@@ -217,6 +217,77 @@ describe.skipIf(!ADMIN)(
         await wc.query('ROLLBACK').catch(() => undefined);
         wc.release();
         await adminClient.query('DELETE FROM ludy_hr.chat_channel WHERE org_id = $1', [orgId]);
+      }
+    });
+
+    it('marks recipient_consented = false in chat_delivery_context when user_account.disabled_at IS NOT NULL (#7267)', async () => {
+      const leRes = await adminClient.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`,
+        [orgId],
+      );
+      const leId = leRes.rows[0]!.id;
+      const empRes = await adminClient.query<{ id: string }>(
+        `INSERT INTO ludy_hr.payroll_employee (org_id, legal_entity_id, user_id, display_name, status)
+         VALUES ($1, $2, $3, 'Inv Active Member', 'active')
+         RETURNING id`,
+        [orgId, leId, users.member],
+      );
+      const empId = empRes.rows[0]!.id;
+      const chRes = await adminClient.query<{ id: string }>(
+        `INSERT INTO ludy_hr.chat_channel (org_id, kind, label, enabled, saved_by)
+         VALUES ($1, 'telegram', 'Inv Context Check', true, $2)
+         RETURNING id`,
+        [orgId, users.owner],
+      );
+      const channelId = chRes.rows[0]!.id;
+      await adminClient.query(
+        `INSERT INTO ludy_hr.member_chat_link
+           (org_id, user_id, channel_id, kind, external_chat_id, consent_given_at)
+         VALUES ($1, $2, $3, 'telegram', '999000111', now())`,
+        [orgId, users.member, channelId],
+      );
+      const delRes = await adminClient.query<{ id: string }>(
+        `INSERT INTO ludy_hr.chat_delivery
+           (org_id, channel_id, recipient_user_id, kind, dedupe_key, deep_link_path, summary_meta, status)
+         VALUES ($1, $2, $3, 'attendance_reminder', 'att:inv:disabled-check', '/hr/my?tab=checkin',
+                 '{"event":"attendance_reminder","date":"2026-12-07","kind":"in","title":"Test"}'::jsonb, 'queued')
+         RETURNING id`,
+        [orgId, channelId, users.member],
+      );
+      const deliveryId = delRes.rows[0]!.id;
+
+      const readCtx = async () => {
+        const wc = await workerPool.connect();
+        try {
+          await wc.query('BEGIN');
+          await wc.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
+          const res = await wc.query<{ recipient_consented: boolean }>(
+            'SELECT recipient_consented FROM ludy_hr.chat_delivery_context($1::uuid)',
+            [deliveryId],
+          );
+          await wc.query('COMMIT');
+          return res.rows[0]?.recipient_consented;
+        } finally {
+          await wc.query('ROLLBACK').catch(() => undefined);
+          wc.release();
+        }
+      };
+
+      try {
+        expect(await readCtx()).toBe(true);
+        await adminClient.query(`UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1`, [
+          users.member,
+        ]);
+        expect(await readCtx()).toBe(false);
+      } finally {
+        await adminClient.query(`UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1`, [
+          users.member,
+        ]);
+        await adminClient.query('DELETE FROM ludy_hr.chat_channel WHERE org_id = $1', [orgId]);
+        await adminClient.query('DELETE FROM ludy_hr.payroll_employee WHERE org_id = $1 AND id = $2', [
+          orgId,
+          empId,
+        ]);
       }
     });
 

@@ -90,8 +90,6 @@ interface HrRemindersSnapshot {
     legal_entity_id: string;
     override_date: string | Date;
     kind: string;
-    label: string;
-    note: string | null;
   }>;
   shiftAssignments: ReadonlyArray<{
     employee_id: string;
@@ -266,8 +264,8 @@ function computeRemindersPlanFromSnapshot(
       id: h.id,
       overrideDate: isoDate(h.override_date),
       kind: h.kind as 'holiday' | 'compensatory_workday',
-      label: h.label,
-      note: h.note,
+      label: '',
+      note: null,
     });
     holidayByLe.set(h.legal_entity_id, arr);
   }
@@ -417,44 +415,44 @@ function computeRemindersPlanFromSnapshot(
   }
 
   // 2. L1 / Delegated / HR Admin pending operational approval digest.
-  const delegatesByDelegator = new Map<string, Set<string>>();
+  const delegatesByDelegator = new Map<string, Array<{ delegateUserId: string; legalEntityId: string }>>();
   for (const d of snapshot.delegations) {
-    if (!roleByUserId.has(d.delegate_user_id) || roleByUserId.get(d.delegate_user_id) === 'viewer') {
+    const delRole = roleByUserId.get(d.delegate_user_id);
+    if (delRole !== 'owner' && delRole !== 'admin' && delRole !== 'member') {
       continue;
     }
-    const set = delegatesByDelegator.get(d.delegator_user_id) ?? new Set<string>();
-    set.add(d.delegate_user_id);
-    delegatesByDelegator.set(d.delegator_user_id, set);
+    const list = delegatesByDelegator.get(d.delegator_user_id) ?? [];
+    list.push({ delegateUserId: d.delegate_user_id, legalEntityId: d.legal_entity_id });
+    delegatesByDelegator.set(d.delegator_user_id, list);
   }
 
   const l1UsersByDept = new Map<string, Set<string>>();
   for (const dept of snapshot.departments) {
     if (!dept.manager_user_id) continue;
-    const users = new Set<string>();
     const mgrRole = roleByUserId.get(dept.manager_user_id);
     if (
-      (mgrRole === 'owner' || mgrRole === 'admin' || mgrRole === 'member') &&
-      inLeScope(dept.manager_user_id, dept.legal_entity_id)
+      (mgrRole !== 'owner' && mgrRole !== 'admin' && mgrRole !== 'member') ||
+      !inLeScope(dept.manager_user_id, dept.legal_entity_id)
     ) {
-      users.add(dept.manager_user_id);
+      continue;
     }
-    for (const delId of delegatesByDelegator.get(dept.manager_user_id) ?? []) {
-      const delRole = roleByUserId.get(delId);
+    const users = new Set<string>([dept.manager_user_id]);
+    for (const del of delegatesByDelegator.get(dept.manager_user_id) ?? []) {
+      if (del.legalEntityId !== dept.legal_entity_id) continue;
+      const delRole = roleByUserId.get(del.delegateUserId);
       if (
         (delRole === 'owner' || delRole === 'admin' || delRole === 'member') &&
-        inLeScope(delId, dept.legal_entity_id)
+        inLeScope(del.delegateUserId, dept.legal_entity_id)
       ) {
-        users.add(delId);
+        users.add(del.delegateUserId);
       }
     }
-    if (users.size > 0) {
-      l1UsersByDept.set(dept.id, users);
-    }
+    l1UsersByDept.set(dept.id, users);
   }
 
   const pendingItemsByApprover = new Map<string, Set<string>>();
   const recordPendingFor = (approverUserId: string, itemKey: string, blockedEmpIds: readonly string[]) => {
-    if (!soleOwner) {
+    if (!(soleOwner && roleByUserId.get(approverUserId) === 'owner')) {
       const approverEmp = empByUserId.get(approverUserId);
       if (approverEmp && blockedEmpIds.includes(approverEmp.id)) return;
     }
@@ -665,7 +663,7 @@ async function evaluateRemindersPlan(
       .execute(),
     trx
       .selectFrom('ludy_hr.org_holiday_override')
-      .select(['id', 'legal_entity_id', 'override_date', 'kind', 'label', 'note'])
+      .select(['id', 'legal_entity_id', 'override_date', 'kind'])
       .where('org_id', '=', orgId)
       .where('override_date', '=', clock.dateVn)
       .execute(),

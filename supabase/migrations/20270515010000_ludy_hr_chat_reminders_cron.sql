@@ -256,9 +256,7 @@ BEGIN
             'id', h.id,
             'legal_entity_id', h.legal_entity_id,
             'override_date', h.override_date,
-            'kind', h.kind,
-            'label', h.label,
-            'note', h.note
+            'kind', h.kind
           )
           ORDER BY h.id ASC
         ),

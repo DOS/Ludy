@@ -911,6 +911,8 @@ suite('HR Stage 15B deterministic attendance & approval digest reminders (#7127)
       [orgId, legalEntityId, employees.l1, employees.delegate],
     );
 
+    let deptBId: string | null = null;
+    let empBId: string | null = null;
     try {
       const sweepRes = await runHrChatRemindersSweep({
         runtime: worker,
@@ -925,7 +927,54 @@ suite('HR Stage 15B deterministic attendance & approval digest reminders (#7127)
       );
       expect(deliveries.rows).toHaveLength(1);
       expect(deliveries.rows[0]!.recipient_user_id).toBeNull();
+
+      // Now clear LE restrictions so l1 and delegate both cover leB, while delegation stays scoped to legalEntityId (LE A).
+      // A pending leave in leB/deptB must notify l1 and owner, NOT the LE A-only delegate.
+      await sqlAdmin('DELETE FROM ludy_kernel.role_assignment WHERE org_id = $1', [orgId]);
+      await sqlAdmin('DELETE FROM ludy_hr.chat_delivery WHERE org_id = $1', [orgId]);
+      await sqlAdmin('DELETE FROM ludy_hr.leave_request WHERE org_id = $1', [orgId]);
+
+      const deptBRow = await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_hr.department (org_id, legal_entity_id, name, manager_user_id)
+         VALUES ($1, $2, 'Kho van B', $3)
+         RETURNING id`,
+        [orgId, leB, users.l1],
+      );
+      deptBId = deptBRow.rows[0]!.id;
+      const empBRow = await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_hr.payroll_employee
+           (org_id, legal_entity_id, department_id, user_id, display_name, status)
+         VALUES ($1, $2, $3, $4, 'Nhan vien B', 'active')
+         RETURNING id`,
+        [orgId, leB, deptBId, users.empNoOptIn],
+      );
+      empBId = empBRow.rows[0]!.id;
+      await sqlAdmin(
+        `INSERT INTO ludy_hr.leave_request
+           (org_id, legal_entity_id, employee_id, department_id, month, start_on, end_on, kind, days, status)
+         VALUES ($1, $2, $3, $4, '2026-12', '2026-12-15', '2026-12-15', 'annual_leave', 1, 'pending_l1')`,
+        [orgId, leB, empBId, deptBId],
+      );
+
+      const mismatchRes = await runHrChatRemindersSweep({
+        runtime: worker,
+        workerDb,
+        now: new Date('2026-12-07T09:30:00+07:00'),
+      });
+      expect(mismatchRes.approvalDigestQueued).toBe(2);
+      const leBDeliveries = await sqlAdmin<{ recipient_user_id: string | null }>(
+        `SELECT recipient_user_id FROM ludy_hr.chat_delivery WHERE org_id = $1 AND kind = 'approval_digest'`,
+        [orgId],
+      );
+      expect(leBDeliveries.rows.map((r) => r.recipient_user_id).sort()).toEqual([users.l1, null].sort());
     } finally {
+      await sqlAdmin('DELETE FROM ludy_hr.leave_request WHERE org_id = $1', [orgId]);
+      if (empBId) {
+        await sqlAdmin('DELETE FROM ludy_hr.payroll_employee WHERE org_id = $1 AND id = $2', [orgId, empBId]);
+      }
+      if (deptBId) {
+        await sqlAdmin('DELETE FROM ludy_hr.department WHERE org_id = $1 AND id = $2', [orgId, deptBId]);
+      }
       await sqlAdmin('DELETE FROM ludy_kernel.role_assignment WHERE org_id = $1', [orgId]);
       await sqlAdmin('DELETE FROM ludy_kernel.legal_entity WHERE org_id = $1 AND id = $2', [orgId, leB]);
     }
