@@ -10,7 +10,7 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { ITEMS_PER_MEETING_MAX, type MeetingResults, type VoiceCueDrafted } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import { Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
@@ -204,5 +204,59 @@ suite('Spoken cues to Vy (#4807)', () => {
     const text = audit.rows.map((r) => r.row).join('\n');
     for (const secret of ['rất riêng', 'anh Nam', 'Họp để kiểm toán']) expect(text, secret).not.toContain(secret);
     expect(text).toContain('created');
+  });
+
+  it('keeps a confirmed and published asked_aloud item out of MCP company reads while returning unflagged items (#7414)', async () => {
+    const id = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+       VALUES ($1, $2, 'Họp công khai kiểm tra MCP', 'vi', now() - interval '1 hour', now() - interval '30 minutes', 1800, $3, 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 365)`,
+      [orgId, id, users.rec],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage)
+       VALUES ($1, $2, 'Tóm tắt họp kiểm tra MCP', '[]'::jsonb, 'manual', 'published')`,
+      [orgId, id],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, meeting_id, title, who_drafted, when_drafted, stage, status, flags, tainted, transcript_seconds)
+       VALUES
+         ($1, $2, 'Gửi hợp đồng chuẩn', 'An', '', 'published', 'accepted', '[]'::jsonb, false, 10),
+         ($1, $2, 'Gửi báo giá lệnh nói độc nhất', 'An', '', 'published', 'accepted', '["asked_aloud"]'::jsonb, false, 20),
+         ($1, $2, 'Nhắc việc mở chuẩn', 'An', '', 'published', 'suggested', '[]'::jsonb, false, 30),
+         ($1, $2, 'Nhắc việc mở lệnh nói', 'An', '', 'published', 'suggested', '["asked_aloud"]'::jsonb, false, 40)`,
+      [orgId, id],
+    );
+
+    const view = await runtime.query<MeetingResults>('meetings.result.get', { meetingId: id }, { actor: asUser('rec'), orgId });
+    expect(view.items.map((item) => item.title)).toEqual(
+      expect.arrayContaining(['Gửi hợp đồng chuẩn', 'Gửi báo giá lệnh nói độc nhất', 'Nhắc việc mở chuẩn', 'Nhắc việc mở lệnh nói']),
+    );
+
+    const grantId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+       VALUES ($1, $2, $3, $5, 'Test client', 'client.example.com', ARRAY['ludy.read'], $4, clock_timestamp(), now() + interval '30 days', $3, 'company', NULL)`,
+      [orgId, grantId, users.owner, `oauth-${grantId}`, `client-${grantId}`],
+    );
+    const companyActor: UserActor = {
+      type: 'user',
+      userId: users.owner as string,
+      aal: 'aal1',
+      mcp: { grantId, clientId: `client-${grantId}`, clientName: 'Test client', scopes: ['ludy.read'], kind: 'company' },
+    };
+    const companyCtx = { actor: companyActor, orgId };
+
+    const minutes = await runtime.query<{ actions: Array<{ title: string }> }>('meetings.mcp.minutes', { meetingId: id }, companyCtx);
+    expect(minutes.actions.map((item) => item.title)).toEqual(['Gửi hợp đồng chuẩn', 'Nhắc việc mở chuẩn']);
+
+    const open = await runtime.query<{ items: Array<{ title: string }> }>('meetings.mcp.open_actions', { limit: 50 }, companyCtx);
+    expect(open.items.map((item) => item.title)).toContain('Nhắc việc mở chuẩn');
+    expect(open.items.map((item) => item.title)).not.toContain('Nhắc việc mở lệnh nói');
+
+    const cueHit = await runtime.query<{ items: Array<{ meetingId: string }> }>('meetings.mcp.search', { q: 'lệnh nói độc nhất', limit: 10 }, companyCtx);
+    expect(cueHit.items).toEqual([]);
+    const cleanHit = await runtime.query<{ items: Array<{ meetingId: string }> }>('meetings.mcp.search', { q: 'hợp đồng chuẩn', limit: 10 }, companyCtx);
+    expect(cleanHit.items.map((item) => item.meetingId)).toContain(id);
   });
 });
