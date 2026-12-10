@@ -197,7 +197,7 @@ export function SignEnvelopeCadenceCard({
           >
             <div className="min-w-0 space-y-0.5">
               <p className="font-medium text-foreground [overflow-wrap:anywhere]">{t('extendExpiry.cardLabel')}</p>
-              <p className="text-[11px] text-muted-foreground [overflow-wrap:anywhere]" data-testid="env-cadence-expiry-value">
+              <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]" data-testid="env-cadence-expiry-value">
                 {expiresAt ? f.dateTime(expiresAt) : t('extendExpiry.noCurrentDeadline')}
               </p>
             </div>
@@ -262,7 +262,7 @@ export function SignEnvelopeCadenceCard({
           />
           <span className="min-w-0 space-y-0.5">
             <span className="block font-medium [overflow-wrap:anywhere]">{t('envelope.toggleLabel')}</span>
-            <span className="block text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
+            <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">
               {t('envelope.toggleHint')}
             </span>
           </span>
@@ -350,7 +350,7 @@ export function SignEnvelopeCadenceCard({
             }}
             data-testid="env-cadence-note-input"
           />
-          <p className="text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
+          <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
             {t('envelope.customNoteHint', { max: String(SIGN_REMINDER_NOTE_MAX) })}
           </p>
         </div>

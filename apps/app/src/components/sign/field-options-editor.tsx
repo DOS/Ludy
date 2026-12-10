@@ -96,7 +96,7 @@ export function FieldOptionsAndAttachmentEditor({
             );
           })}
         </div>
-        <p className="text-[11px] text-muted-foreground">{t('optionsHint')}</p>
+        <p className="text-xs text-muted-foreground">{t('optionsHint')}</p>
       </div>
     );
   }
@@ -124,7 +124,7 @@ export function FieldOptionsAndAttachmentEditor({
             );
           })}
         </div>
-        <p className="text-[11px] text-muted-foreground">{t('attachmentHint')}</p>
+        <p className="text-xs text-muted-foreground">{t('attachmentHint')}</p>
       </div>
     );
   }

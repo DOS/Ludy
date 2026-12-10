@@ -611,8 +611,9 @@ export const memberVyResultStore = defineCommand({
     ) {
       throw new DomainError('VALIDATION', 422, 'Kết quả của lượt chạy hệ thống chỉ được lưu số đếm');
     }
-    // A kill switch or a spent budget since the run started: the text is discarded, not stored.
-    const off = (await stopped(ctx, run.module, run.agent_id)) || (await budgetSpent(ctx, run.module, run.agent_id));
+    // #7160: an active kill switch still discards late text (AI_STOPPED), whereas an already-admitted call whose own settled spend
+    // pushed the org's budget to its limit keeps its paid result (run.start and the AI meter still enforce budgetSpent and refuse the next call with AI_BUDGET_EXHAUSTED).
+    const off = await stopped(ctx, run.module, run.agent_id);
     const outcome = off ? ({ status: 'failed', errorCode: 'AI_STOPPED' } as const) : input.outcome;
     // The flag is the kernel's, never the caller's, and it only ever goes up: a result is inserted private (the member's own text from a
     // subject that is private or whose visibility is unknown) and stays so; a module that can show a subject is org-visible would lower the

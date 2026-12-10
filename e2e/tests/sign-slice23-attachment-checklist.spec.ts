@@ -150,6 +150,7 @@ test('eSign Slice 23: 1-click checklist pack, mobile 375px grouped capture card 
     expect((await sendPromise).status()).toBe(200);
 
     // Verify sender checklist card & deterministic check before signer uploads.
+    await page.getByTestId('sign-detail-tab-actions').click();
     await expect(page.getByTestId('sign-attachment-checklist-card')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('sign-attachment-checklist-progress')).toContainText('0/3');
     await page.getByTestId('sign-attachment-checklist-deterministic-btn').click();
@@ -158,7 +159,7 @@ test('eSign Slice 23: 1-click checklist pack, mobile 375px grouped capture card 
     await expect(page.getByTestId('sign-attachment-checklist-copy-btn')).toBeVisible();
 
     // Read signing link for the signer.
-    const linkInput = page.locator('[data-testid^="zalo-link-input-"]').first();
+    const linkInput = page.getByTestId('minted-zalo-links-card').locator('[data-slot="copy-field"] input').first();
     await expect(linkInput).toBeVisible({ timeout: 20_000 });
     signingUrl = await linkInput.inputValue();
     expect(signingUrl).toContain('/-/sign#');
@@ -217,6 +218,7 @@ test('eSign Slice 23: 1-click checklist pack, mobile 375px grouped capture card 
 
   await test.step('sender reloads and sees 3/3 uploaded plus deterministic duplicate SHA-256 warning', async () => {
     await page.reload();
+    await page.getByTestId('sign-detail-tab-actions').click();
     await expect(page.getByTestId('sign-attachment-checklist-progress')).toContainText('3/3', { timeout: 15_000 });
     await page.getByTestId('sign-attachment-checklist-deterministic-btn').click();
     await expect(page.getByTestId('sign-attachment-checklist-finding-DUPLICATE_SHA256').first()).toBeVisible({

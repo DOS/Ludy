@@ -388,11 +388,11 @@ export function SignCounterQrDialog({
                   >
                     <div className="min-w-0 flex-1">
                       <p className="truncate font-medium text-foreground">{att.filename}</p>
-                      <p className="truncate font-mono text-[11px] text-muted-foreground">
+                      <p className="truncate font-mono text-xs text-muted-foreground">
                         SHA-256: {att.sha256.slice(0, 12)}...
                       </p>
                     </div>
-                    <Badge variant={kycStatusVariant(att.kycStatus)} className="shrink-0 text-[10px]">
+                    <Badge variant={kycStatusVariant(att.kycStatus)} className="shrink-0 text-xs">
                       {tKyc(`status.${att.kycStatus ?? 'unverified'}`)}
                     </Badge>
                   </li>

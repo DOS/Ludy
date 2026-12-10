@@ -527,7 +527,7 @@ function SignZaloHandoffInner({
                 className="text-xs"
                 data-testid="sign-zalo-preview"
               />
-              <p className={previewDraft.fits ? 'text-[11px] text-muted-foreground' : 'text-[11px] text-destructive'}>
+              <p className={previewDraft.fits ? 'text-xs text-muted-foreground' : 'text-xs text-destructive'}>
                 {t('count', { count: String(previewDraft.length), max: String(SIGN_ZALO_DRAFT_MAX) })}
               </p>
               {!previewDraft.fits ? <ErrorText>{t('tooLong')}</ErrorText> : null}
@@ -548,7 +548,7 @@ function SignZaloHandoffInner({
             {storageFailed ? <ErrorText>{t('storageFailed')}</ErrorText> : null}
             {actionError ? <ErrorText>{actionError}</ErrorText> : null}
 
-            <p className="text-[11px] text-muted-foreground [overflow-wrap:anywhere]">{t('sendNote')}</p>
+            <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{t('sendNote')}</p>
 
             <Button
               type="button"

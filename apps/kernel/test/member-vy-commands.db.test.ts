@@ -407,4 +407,41 @@ suite('member Vy commands (ADR-0049 stage A slice 3)', () => {
     // Same-org member reservation ownership boundaries, positive controls, and IDOR checks live in test/invariant/ai-budget-reservation.db.test.ts.
     await sqlAdmin(`DELETE FROM ludy_kernel.budget_policy WHERE org_id = $1`, [orgId]);
   });
+
+  // #7160: an already-admitted run whose own settled spend reaches the org's hard-stop budget keeps its paid result, while the next run is refused with AI_BUDGET_EXHAUSTED and a kill switch mid-run still discards with AI_STOPPED.
+  it('keeps the paid result when the run itself exhausts the hard-stop budget, refuses the next run, and still discards on a kill switch (#7160)', async () => {
+    let switchId: string | null = null;
+    try {
+      await resetRuns();
+      await sqlAdmin(`DELETE FROM ludy_kernel.org_usage WHERE org_id = $1 AND metric = 'ai_cost'`, [orgId]);
+      await sqlAdmin(`DELETE FROM ludy_kernel.budget_policy WHERE org_id = $1`, [orgId]);
+      await runtime.execute('kernel.agent.budget.set', { scope: 'org', target: '*', monthlyLimit: '0.005000' }, { actor: asMfa(users.owner), orgId });
+
+      const paidRun = await start(users.alice);
+      // Simulate the run's own settled spend reaching the org's monthly hard-stop limit before result.store.
+      expect(await exec(users.alice, 'kernel.member_vy.meter.record', { feature: 'notes.todo_plan', inputTokens: 1000, outputTokens: 200, cost: '0.005000' })).toEqual({ recorded: true });
+      expect(await store(users.alice, paidRun.runId, { status: 'ready', body: SECRET })).toEqual({ stored: true, status: 'ready' });
+      expect(await runStatus(paidRun.runId)).toBe('succeeded');
+      expect(await query(users.alice, 'kernel.member_vy.result.get', { runId: paidRun.runId })).toMatchObject({ status: 'ready', body: SECRET, errorCode: null });
+      // The next run is refused because the budget is now exhausted.
+      await expect(start(users.alice)).rejects.toMatchObject({ code: 'AI_BUDGET_EXHAUSTED' });
+
+      // Clear the budget so a fresh run can start, then verify an active kill switch mid-run still discards late text with AI_STOPPED.
+      await sqlAdmin(`DELETE FROM ludy_kernel.budget_policy WHERE org_id = $1`, [orgId]);
+      await resetRuns();
+      const switchedRun = await start(users.alice);
+      const engaged = await exec<{ killSwitchId: string; stoppedRuns: number }>(users.owner, 'kernel.agent.kill_switch.engage', { scope: 'module', target: 'notes' });
+      switchId = engaged.killSwitchId;
+      await sqlAdmin(`UPDATE ludy_kernel.ai_run SET status = 'running', finished_at = NULL, error = NULL WHERE org_id = $1 AND id = $2`, [orgId, switchedRun.runId]);
+      await sqlAdmin(`UPDATE ludy_kernel.member_vy_result SET status = 'running', error_code = NULL WHERE org_id = $1 AND run_id = $2`, [orgId, switchedRun.runId]);
+      expect(await store(users.alice, switchedRun.runId, { status: 'ready', body: SECRET })).toEqual({ stored: false, status: 'failed' });
+      expect(await query(users.alice, 'kernel.member_vy.result.get', { runId: switchedRun.runId })).toMatchObject({ status: 'failed', errorCode: 'AI_STOPPED', body: null });
+    } finally {
+      if (switchId !== null) {
+        await runtime.execute('kernel.agent.kill_switch.release', { id: switchId }, { actor: asMfa(users.owner), orgId }).catch(() => {});
+      }
+      await sqlAdmin(`DELETE FROM ludy_kernel.budget_policy WHERE org_id = $1`, [orgId]);
+      await sqlAdmin(`DELETE FROM ludy_kernel.org_usage WHERE org_id = $1 AND metric = 'ai_cost'`, [orgId]);
+    }
+  });
 });

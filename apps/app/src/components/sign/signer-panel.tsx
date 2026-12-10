@@ -280,7 +280,7 @@ export function SignerPanel({
                         ) : null}
                         {signer.delegatedFromName ? (
                           <span
-                            className="mt-0.5 block truncate text-[11px] text-muted-foreground"
+                            className="mt-0.5 block truncate text-xs text-muted-foreground"
                             data-testid={`signer-delegated-${signer.id}`}
                           >
                             {signer.delegatedFromEmail
@@ -295,7 +295,7 @@ export function SignerPanel({
                     </Badge>
                   </div>
 
-                  <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                     <Badge variant="secondary">{t(`signer.roles.${signer.signerRole}`)}</Badge>
                     <Badge variant="outline">{t(`signer.deliveries.${signer.deliveryMode}`)}</Badge>
                     {routingMode === 'sequential' ? (
@@ -346,7 +346,7 @@ export function SignerPanel({
                   </div>
                   {!isDraft && signer.signerRole !== 'cc' && signer.viewedAt ? (
                     <p
-                      className="mt-1 text-[11px] text-primary [overflow-wrap:anywhere]"
+                      className="mt-1 text-xs text-primary [overflow-wrap:anywhere]"
                       data-testid={`signer-viewed-at-${signer.id}`}
                     >
                       {t('signer.viewedAtLabel', { date: f.dateTime(signer.viewedAt) })}
@@ -356,7 +356,7 @@ export function SignerPanel({
                     (signer.status === 'waiting' || signer.status === 'pending') &&
                     !signer.viewedAt ? (
                     <p
-                      className="mt-1 text-[11px] text-muted-foreground"
+                      className="mt-1 text-xs text-muted-foreground"
                       data-testid={`signer-not-opened-${signer.id}`}
                     >
                       {t('signer.notOpenedLabel')}
@@ -364,7 +364,7 @@ export function SignerPanel({
                   ) : null}
                   {!isDraft && signer.lastAutoRemindedAt ? (
                     <p
-                      className="mt-1 text-[11px] text-muted-foreground [overflow-wrap:anywhere]"
+                      className="mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]"
                       data-testid={`signer-last-auto-reminded-${signer.id}`}
                     >
                       {t('signer.lastAutoRemindedAt', { date: f.dateTime(signer.lastAutoRemindedAt) })}
@@ -613,12 +613,12 @@ export function SignerPanel({
                           <span className="min-w-0 flex-1">
                             <span className="block truncate font-medium text-foreground">{option.name}</span>
                             {option.email || option.phone ? (
-                              <span className="block truncate text-[11px] text-muted-foreground">
+                              <span className="block truncate text-xs text-muted-foreground">
                                 {[option.email, option.phone].filter(Boolean).join(' · ')}
                               </span>
                             ) : null}
                           </span>
-                          <Badge variant="outline" className="shrink-0 text-[10px]">
+                          <Badge variant="outline" className="shrink-0 text-xs">
                             {option.source === 'crm' ? t('signer.directorySourceCrm') : t('signer.directorySourcePast')}
                           </Badge>
                         </button>

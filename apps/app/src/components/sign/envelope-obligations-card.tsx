@@ -493,7 +493,7 @@ export function EnvelopeObligationsCard({
                         {t('jumpToPage', { page: String(item.pageNumber) })}
                       </Button>
                     </div>
-                    {item.dueDate ? <p className="text-[11px] text-muted-foreground">{f.date(item.dueDate)}</p> : null}
+                    {item.dueDate ? <p className="text-xs text-muted-foreground">{f.date(item.dueDate)}</p> : null}
                     <p className="mt-0.5 italic text-muted-foreground">&ldquo;{item.quoteExcerpt}&rdquo;</p>
                   </li>
                 ))}
@@ -833,7 +833,7 @@ export function EnvelopeObligationsCard({
                       <li key={item.id} className="flex items-center justify-between gap-2 rounded border bg-card px-2 py-1.5">
                         <div className="min-w-0">
                           <p className="truncate font-medium text-foreground">{item.title}</p>
-                          {item.dueDate ? <p className="text-[11px] text-muted-foreground">{f.date(item.dueDate)}</p> : null}
+                          {item.dueDate ? <p className="text-xs text-muted-foreground">{f.date(item.dueDate)}</p> : null}
                         </div>
                         <Badge variant={item.status === 'completed' ? 'success' : 'secondary'}>
                           {item.status === 'completed' ? t('itemCompletedBadge') : t('itemPendingBadge')}
@@ -846,7 +846,7 @@ export function EnvelopeObligationsCard({
             ) : (
               <p className="text-muted-foreground">{t('emptyViewer')}</p>
             )}
-            <p className="text-[11px] text-muted-foreground">{t('viewerReadOnly')}</p>
+            <p className="text-xs text-muted-foreground">{t('viewerReadOnly')}</p>
           </div>
         )}
       </CardContent>

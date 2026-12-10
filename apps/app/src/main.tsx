@@ -6,11 +6,13 @@ import { RouterProvider } from '@tanstack/react-router';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { useTranslations } from 'use-intl';
+import { BootFailed } from './components/boot-failed.tsx';
 import { brandName, setBrandName } from './i18n/brand.ts';
 import { I18nProvider } from './i18n/provider.tsx';
 import { startLocaleSync } from './i18n/runtime.ts';
 import { startThemeSync } from './lib/theme-runtime.ts';
 import { queryClient } from './lib/api.ts';
+import { bootApp } from './lib/app-boot.ts';
 import { captureHostedCallback, discardHostedLogin, loadConfig } from './lib/auth.ts';
 import { bootWorkspaceAuthSession } from './lib/ceremony-boot.ts';
 import './styles.css';
@@ -27,40 +29,51 @@ function ServerUnreachable() {
 }
 
 async function start() {
-  try {
-    // The product name (issue #1040) fills every message from the first render on; index.html says "Ludy" until then.
-    setBrandName((await loadConfig()).brandName);
-    document.title = brandName();
-  } catch {
-    discardHostedLogin();
-    root.render(
-      <IconDefaults>
-        <I18nProvider>
-          <ServerUnreachable />
-        </I18nProvider>
-      </IconDefaults>,
-    );
-    return;
-  }
-  let routerModule: typeof import('./router.tsx') | null = null;
-  await bootWorkspaceAuthSession({
-    prepareNavigation: async () => {
-      routerModule = await import('./router.tsx');
-      return () => void routerModule!.router.navigate({ to: '/login' });
+  await bootApp({
+    loadConfig,
+    setBrandName,
+    onBrandReady: () => {
+      // The product name (issue #1040) fills every message from the first render on; index.html says "Ludy" until then.
+      document.title = brandName();
+    },
+    discardHostedLogin,
+    renderServerUnreachable: () => {
+      root.render(
+        <IconDefaults>
+          <I18nProvider>
+            <ServerUnreachable />
+          </I18nProvider>
+        </IconDefaults>,
+      );
+    },
+    bootWorkspaceAuthSession,
+    importRouter: () => import('./router.tsx'),
+    navigateToLogin: (router) => {
+      void router.navigate({ to: '/login' });
+    },
+    renderRouter: (router) => {
+      root.render(
+        <StrictMode>
+          <IconDefaults>
+            <I18nProvider>
+              <QueryClientProvider client={queryClient}>
+                <RouterProvider router={router} />
+              </QueryClientProvider>
+            </I18nProvider>
+          </IconDefaults>
+        </StrictMode>,
+      );
+    },
+    renderBootFailed: () => {
+      root.render(
+        <IconDefaults>
+          <I18nProvider>
+            <BootFailed />
+          </I18nProvider>
+        </IconDefaults>,
+      );
     },
   });
-  const { router } = routerModule ?? (await import('./router.tsx'));
-  root.render(
-    <StrictMode>
-      <IconDefaults>
-        <I18nProvider>
-          <QueryClientProvider client={queryClient}>
-            <RouterProvider router={router} />
-          </QueryClientProvider>
-        </I18nProvider>
-      </IconDefaults>
-    </StrictMode>,
-  );
 }
 
 void start();

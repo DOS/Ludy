@@ -85,7 +85,7 @@ export function EnvelopeLineageCard({
         {node.title}
       </Link>
       {node.certificateCode ? (
-        <p className="break-all font-mono text-[11px] text-muted-foreground">{node.certificateCode}</p>
+        <p className="break-all font-mono text-xs text-muted-foreground">{node.certificateCode}</p>
       ) : null}
     </li>
   );

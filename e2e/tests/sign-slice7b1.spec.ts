@@ -119,7 +119,7 @@ async function sendMintSignAndSeal(
   await expect(page.getByText('Đã gửi', { exact: true }).first()).toBeVisible({ timeout: 20_000 });
 
   const linkCard = page.getByTestId('minted-zalo-links-card');
-  const urlInput = linkCard.locator('[data-testid^="zalo-link-input-"]').first();
+  const urlInput = linkCard.locator('[data-slot="copy-field"] input').first();
   const prevUrl = (await urlInput.count()) > 0 ? await urlInput.inputValue() : '';
   const mintRespPromise = page.waitForResponse(
     (res) => res.url().includes('/api/rpc/sign/signer/create_link') && res.request().method() === 'POST',
@@ -216,6 +216,7 @@ async function createParentAndConfirmExpiringObligation(input: {
 
   await sendMintSignAndSeal(page, browser, slug, signerName);
 
+  await page.getByTestId('sign-detail-tab-obligations').click();
   const oblCard = page.getByTestId('sign-obligations-card');
   await expect(oblCard).toBeVisible();
   await oblCard.locator('#sign-obl-counterparty').fill(counterparty);
@@ -341,6 +342,7 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
     await expect(page.getByText('PDF đạt chuẩn', { exact: true })).toBeVisible({ timeout: 60_000 });
     await waitForPdfViewerReady(page);
 
+    await page.getByTestId('sign-detail-tab-obligations').click();
     const lineageCard = page.getByTestId('sign-lineage-card');
     await expect(lineageCard).toBeVisible();
     const ancestors = lineageCard.getByTestId('sign-lineage-ancestors');
@@ -348,6 +350,7 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
     await expect(ancestors).toContainText('Hợp đồng gốc');
     await expect(ancestors.getByTestId(`sign-lineage-link-${parent1Id}`)).toContainText(parent1Title);
 
+    await page.getByTestId('sign-detail-tab-documents').click();
     await expect(page.getByTestId('signer-list')).toContainText(signerName);
 
     await expect(page.getByTestId('sign-detected-tags-banner')).toBeVisible({ timeout: 15_000 });
@@ -361,9 +364,11 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
   });
 
   await test.step('return to parent contract 1, verify superseded banner + link, and verify removal from renewals tab', async () => {
+    await page.getByTestId('sign-detail-tab-obligations').click();
     await page.getByTestId('sign-lineage-card').getByTestId(`sign-lineage-link-${parent1Id}`).click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/${parent1Id}$`), { timeout: 20_000 });
 
+    await page.getByTestId('sign-detail-tab-obligations').click();
     const oblCard = page.getByTestId('sign-obligations-card');
     const supersededBanner = oblCard.getByTestId('sign-obligation-superseded-banner');
     await expect(supersededBanner).toBeVisible({ timeout: 20_000 });
@@ -425,10 +430,12 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
 
     await expect(page.getByText('PDF đạt chuẩn', { exact: true })).toBeVisible({ timeout: 60_000 });
     await waitForPdfViewerReady(page);
+    await page.getByTestId('sign-detail-tab-obligations').click();
     await expect(page.getByTestId('sign-lineage-ancestors').getByTestId(`sign-lineage-link-${parent2Id}`)).toContainText(
       parent2Title,
     );
 
+    await page.getByTestId('sign-detail-tab-documents').click();
     await expect(page.getByTestId('sign-detected-tags-banner')).toBeVisible({ timeout: 15_000 });
     await page.getByTestId('sign-apply-detected-tags-btn').click();
     await expect(page.locator('[data-testid^="placed-field-"]')).toHaveCount(2);
@@ -438,9 +445,11 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
     await sendMintSignAndSeal(page, browser, slug, signerName);
 
     // Return to parent contract 2: non-superseding addendum must NOT supersede the renewal alert.
+    await page.getByTestId('sign-detail-tab-obligations').click();
     await page.getByTestId('sign-lineage-card').getByTestId(`sign-lineage-link-${parent2Id}`).click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/${parent2Id}$`), { timeout: 20_000 });
 
+    await page.getByTestId('sign-detail-tab-obligations').click();
     await expect(page.getByTestId('sign-obligations-card').getByTestId('sign-obligation-superseded-banner')).toHaveCount(
       0,
     );

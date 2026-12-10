@@ -237,7 +237,7 @@ export function SignExtendExpiryDialog({
               }}
               data-testid="extend-expiry-custom-input"
             />
-            <p className="text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
+            <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
               {t('customDateHint', { max: String(SIGN_DEFAULT_EXPIRY_DAYS_MAX) })}
             </p>
           </div>
@@ -259,7 +259,7 @@ export function SignExtendExpiryDialog({
             />
             <span className="min-w-0 space-y-0.5">
               <span className="block font-medium [overflow-wrap:anywhere]">{t('preExpiryLabel')}</span>
-              <span className="block text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
+              <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">
                 {t('preExpiryHint')}
               </span>
             </span>
