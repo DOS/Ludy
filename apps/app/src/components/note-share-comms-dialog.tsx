@@ -407,7 +407,8 @@ export function NoteShareCommsDialog({
                   {t('shareComms.projectLabel')}
                 </label>
                 {projectsQuery.isLoading ? (
-                  <div className="space-y-1" aria-label={t('shareComms.loadingProjects')}>
+                  <div className="space-y-1" aria-busy="true">
+                    <span className="sr-only">{t('shareComms.loadingProjects')}</span>
                     <Skeleton className="h-9 w-full" />
                   </div>
                 ) : projectsQuery.isError ? (
@@ -455,7 +456,8 @@ export function NoteShareCommsDialog({
                   {t('shareComms.channelLabel')}
                 </label>
                 {channelsQuery.isLoading ? (
-                  <div className="space-y-1" aria-label={t('shareComms.loadingChannels')}>
+                  <div className="space-y-1" aria-busy="true">
+                    <span className="sr-only">{t('shareComms.loadingChannels')}</span>
                     <Skeleton className="h-9 w-full" />
                   </div>
                 ) : channelsQuery.isError ? (
@@ -546,7 +548,8 @@ export function NoteShareCommsDialog({
                   {t('shareComms.threadSelectLabel')}
                 </label>
                 {threadsQuery.isLoading ? (
-                  <div className="space-y-1" aria-label={t('shareComms.loadingThreads')}>
+                  <div className="space-y-1" aria-busy="true">
+                    <span className="sr-only">{t('shareComms.loadingThreads')}</span>
                     <Skeleton className="h-9 w-full" />
                   </div>
                 ) : threadsQuery.isError ? (

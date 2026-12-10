@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Playwright E2E + Axe WCAG 2.2 AA suite for Wave 16A (#7874, Epic #7871):
-//   1) Slice 1: Slash command palette (`/hop` meeting brief) and Write / Split / Preview switcher
+//   1) Slice 1: Slash command palette (`/meeting` meeting brief) and Write / Split / Preview switcher
 //   2) Slice 2: Selection Bar -> deterministic @Vy AI-off polish & action-items preview -> apply & 1-click Undo
 //   3) Slice 3: Single-note .md download (slug filename + live content) & clean Print / Save PDF dialog
 //   4) Slice 3: Share ONLY selected excerpt from a private note to Project Comms with mandatory ADR-0037 guard
@@ -128,8 +128,9 @@ test('Wave 16A full flow: slash commands, split preview, @Vy selection AI-off, .
     await titleInput.fill(noteTitle);
     const body = page.getByLabel('Nội dung', { exact: true });
     await body.click();
-    await body.type('/hop');
+    await body.type('/meeting');
     await expect(page.getByRole('listbox')).toBeVisible();
+    await expect(page.getByTestId('note-slash-option-meetingBrief')).toBeVisible();
     await body.press('Enter');
     await expect(body).toHaveValue(/Biên bản họp nhanh/);
 
@@ -176,8 +177,11 @@ test('Wave 16A full flow: slash commands, split preview, @Vy selection AI-off, .
 
     // Run deterministic Action items preview and verify create-todos CTA appears.
     await selectAllInTextarea(body);
-    await page.getByTestId('note-selection-vy-trigger').click();
-    await page.getByTestId('note-selection-vy-mode-action_items').click();
+    const actionItemsBtn = page.getByTestId('note-selection-vy-mode-action_items');
+    if (!(await actionItemsBtn.isVisible())) {
+      await page.getByTestId('note-selection-vy-trigger').click();
+    }
+    await actionItemsBtn.click();
     await expect(vyPanel).toBeVisible();
     await expect(page.getByTestId('note-selection-vy-create-todos')).toBeVisible();
     await page.getByTestId('note-selection-vy-dismiss').click();
@@ -295,6 +299,7 @@ test('Wave 16A full flow: slash commands, split preview, @Vy selection AI-off, .
       const shareDialog = page.getByTestId('note-share-comms-dialog');
       await expect(shareDialog).toBeVisible();
       await expect(shareDialog.getByTestId('note-share-comms-private-warning')).toBeVisible();
+      await expect(shareDialog.getByTestId('note-share-comms-project')).toBeVisible();
       problems.push(...(await checkHorizontalOverflow(page, `${viewportLabel} ${theme} share-comms-dialog`, 'note-share-comms-dialog')));
       problems.push(...(await runAxeAudit(page, `${viewportLabel} ${theme} share-comms-dialog`, false)));
       await page.keyboard.press('Escape');
