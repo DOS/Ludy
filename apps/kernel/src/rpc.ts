@@ -315,6 +315,7 @@ import {
   checkSignAttachmentChecklist,
   getSignPipelinePulseBrief,
   extractSignInstallments,
+  draftSignInstallmentReminder,
   getSignRenewalBrief,
   suggestSignTemplateFields,
   checkSignSignatureKit,
@@ -9728,6 +9729,19 @@ export function createRpcHandler(
             }),
           ),
         ),
+        installment_reminder_draft: os.sign.ai.installment_reminder_draft.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            draftSignInstallmentReminder({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
       },
       installment: {
         list: os.sign.installment.list.handler(({ context, input }) =>
@@ -9754,6 +9768,24 @@ export function createRpcHandler(
         waive: os.sign.installment.waive.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             runtime.execute('sign.installment.waive', input, {
+              actor,
+              orgId,
+              ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+            }),
+          ),
+        ),
+        set_auto_remind: os.sign.installment.set_auto_remind.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            runtime.execute('sign.installment.set_auto_remind', input, {
+              actor,
+              orgId,
+              ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+            }),
+          ),
+        ),
+        send_reminder: os.sign.installment.send_reminder.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            runtime.execute('sign.installment.send_reminder', input, {
               actor,
               orgId,
               ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),

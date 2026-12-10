@@ -3,20 +3,28 @@
 // Multi-installment payment schedules per envelope with per-milestone EMVCo NAPAS 247 VietQR
 // codes (CK-<code>), decimal.js arithmetic, and human-approved mark-paid / waive flows.
 import { randomInt } from 'node:crypto';
+import { sql } from 'kysely';
+import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import {
   SIGN_DEPOSIT_MEMO_TOKEN_PATTERN,
   SIGN_INSTALLMENT_MAX_ITEMS,
   tableWrite,
+  zId,
   zSignInstallmentListInput,
   zSignInstallmentMarkPaidInput,
+  zSignInstallmentRemindSweepInput,
   zSignInstallmentReplaceInput,
+  zSignInstallmentSendReminderInput,
+  zSignInstallmentSetAutoRemindInput,
   zSignInstallmentWaiveInput,
   type SignEnvelopeInstallmentRecordContract,
   type SignInstallmentBankSummaryContract,
   type SignInstallmentDraftItemInput,
   type SignInstallmentListResult,
   type SignInstallmentPreset,
+  type SignInstallmentRemindSweepResult,
+  type SignInstallmentSendReminderResult,
 } from '@ludy/kernel-contract';
 import {
   DomainError,
@@ -35,6 +43,12 @@ import { isSignAiStoppedOnTrx } from './ai.ts';
 import { canAccessEnvelopeRow } from './hr-visibility.ts';
 import { signManifest } from './manifest.ts';
 import { canAccessMeetingMinutesEnvelopeRow } from './meeting-visibility.ts';
+import { MAIL_MESSAGE_WRITE, assertSystemCommand } from './shared.ts';
+import {
+  SIGN_INSTALLMENT_REMIND_SWEEP_MAIL_SOURCE,
+  SIGN_INSTALLMENT_SEND_REMINDER_MAIL_SOURCE,
+  queueSignInstallmentRemindEmail,
+} from './sign-mail.ts';
 
 const MEMBER_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -66,6 +80,11 @@ const INSTALLMENT_WRITE = tableWrite(signManifest.tables, 'ludy_sign', 'envelope
   'paid_at',
   'paid_by',
   'paid_note',
+  'auto_remind_enabled',
+  'pre_due_reminded_at',
+  'overdue_reminded_at',
+  'last_reminded_at',
+  'reminder_count',
   'created_by',
   'updated_by',
   'created_at',
@@ -88,6 +107,11 @@ interface InstallmentRow {
   paid_at: Date | string | null;
   paid_by: string | null;
   paid_note: string | null;
+  auto_remind_enabled: boolean;
+  pre_due_reminded_at: Date | string | null;
+  overdue_reminded_at: Date | string | null;
+  last_reminded_at: Date | string | null;
+  reminder_count: number;
   created_by: string | null;
   updated_by: string | null;
   created_at: Date | string;
@@ -213,6 +237,11 @@ export function formatInstallmentRow(
     paidAt: isoOrNull(row.paid_at),
     paidBy: row.paid_by,
     paidNote: row.paid_note,
+    autoRemindEnabled: Boolean(row.auto_remind_enabled),
+    preDueRemindedAt: isoOrNull(row.pre_due_reminded_at),
+    overdueRemindedAt: isoOrNull(row.overdue_reminded_at),
+    lastRemindedAt: isoOrNull(row.last_reminded_at),
+    reminderCount: Number(row.reminder_count ?? 0),
     emvcoPayload: computeEmvcoForInstallment(bank, amount, row.memo_token, row.status),
     createdBy: row.created_by,
     updatedBy: row.updated_by,
@@ -575,6 +604,7 @@ export const signInstallmentReplace = defineCommand({
           due_trigger: dueTrigger,
           memo_token: memoToken,
           status: 'pending',
+          auto_remind_enabled: Boolean(item.autoRemindEnabled),
           created_by: userId,
           updated_by: userId,
           created_at: ctx.now,
@@ -870,10 +900,591 @@ export const signInstallmentExtractSource = defineQuery({
   },
 });
 
+const VN_TZ_OFFSET_MS = 7 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const INSTALLMENT_PRE_DUE_DAYS = 3;
+const INSTALLMENT_SWEEP_BATCH = 100;
+
+function vnTodayYmd(date: Date): string {
+  return new Date(date.getTime() + VN_TZ_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+function addDaysYmd(ymd: string, days: number): string {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const dt = new Date(Date.UTC(y!, m! - 1, d!) + days * DAY_MS);
+  return dt.toISOString().slice(0, 10);
+}
+
+async function loadPrimaryCounterpartySigner(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  envelopeId: string,
+): Promise<{ name: string | null; email: string | null } | null> {
+  const signers = await ctx.trx
+    .selectFrom('ludy_sign.signer')
+    .select(['name', 'email', 'signer_role', 'routing_order', 'created_at'])
+    .where('org_id', '=', ctx.orgId)
+    .where('envelope_id', '=', envelopeId)
+    .where('signer_role', '<>', 'cc')
+    .orderBy('routing_order', 'asc')
+    .orderBy('created_at', 'asc')
+    .execute();
+  const withEmail = signers.find((s) => typeof s.email === 'string' && s.email.trim().length > 0);
+  if (withEmail) {
+    return { name: withEmail.name?.trim() || null, email: withEmail.email!.trim() };
+  }
+  const first = signers[0];
+  return first ? { name: first.name?.trim() || null, email: null } : null;
+}
+
+async function loadOrgName(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<string> {
+  const tenant = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['name'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  return tenant?.name?.trim() || 'Ludy';
+}
+
+export const signInstallmentSetAutoRemind = defineCommand({
+  name: 'sign.installment.set_auto_remind',
+  input: zSignInstallmentSetAutoRemindInput,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: MEMBER_ROLES,
+  writes: [INSTALLMENT_WRITE],
+  handler: async (ctx, input): Promise<SignEnvelopeInstallmentRecordContract> => {
+    const env = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select([
+        'id',
+        'status',
+        'source_kind',
+        'source_id',
+        'created_by',
+        'retained_org_visible',
+        'retained_reader_ids',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!env || !canAccessEnvelopeRow(ctx, env)) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    if (!(await canAccessMeetingMinutesEnvelopeRow(ctx, env))) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    if (env.source_kind === 'hr_contract' || env.source_kind === 'meeting_minutes') {
+      throw new DomainError(
+        'SIGN_CONFIDENTIAL_INSTALLMENT_FORBIDDEN',
+        403,
+        'Installment schedules are not permitted on HR contract or meeting minutes envelopes',
+      );
+    }
+    if (env.status === 'voided' || env.status === 'declined' || env.status === 'expired') {
+      throw new DomainError(
+        'SIGN_INSTALLMENT_ENVELOPE_CLOSED',
+        409,
+        'Installment reminders cannot be changed on a voided, declined, or expired envelope',
+      );
+    }
+
+    const row = await ctx.trx
+      .selectFrom('ludy_sign.envelope_installment')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', env.id)
+      .where('id', '=', input.installmentId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!row) {
+      throw new DomainError('SIGN_INSTALLMENT_NOT_FOUND', 404, 'Installment not found');
+    }
+    if (row.status !== 'pending') {
+      throw new DomainError(
+        'SIGN_INSTALLMENT_ALREADY_SETTLED',
+        409,
+        'Installment is already paid or waived',
+      );
+    }
+
+    const userId = actorUserId(ctx);
+    const updated = await ctx.trx
+      .updateTable('ludy_sign.envelope_installment')
+      .set({
+        auto_remind_enabled: input.autoRemindEnabled,
+        updated_by: userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({
+      envelope_id: env.id,
+      installment_id: updated.id,
+      seq: updated.seq,
+      auto_remind_enabled: updated.auto_remind_enabled,
+    });
+
+    await ctx.activity(
+      'sign.envelope',
+      env.id,
+      'sign.installment.auto_remind_updated',
+      `${updated.auto_remind_enabled ? 'Enabled' : 'Disabled'} automated payment reminders for installment #${updated.seq}`,
+    );
+
+    const bank = await loadDefaultBankProfile(ctx);
+    return formatInstallmentRow(updated as InstallmentRow, bank);
+  },
+});
+
+export const signInstallmentSendReminder = defineCommand({
+  name: 'sign.installment.send_reminder',
+  input: zSignInstallmentSendReminderInput,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: MEMBER_ROLES,
+  writes: [INSTALLMENT_WRITE, MAIL_MESSAGE_WRITE],
+  handler: async (ctx, input): Promise<SignInstallmentSendReminderResult> => {
+    const env = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select([
+        'id',
+        'title',
+        'status',
+        'source_kind',
+        'source_id',
+        'created_by',
+        'retained_org_visible',
+        'retained_reader_ids',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!env || !canAccessEnvelopeRow(ctx, env)) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    if (!(await canAccessMeetingMinutesEnvelopeRow(ctx, env))) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    if (env.source_kind === 'hr_contract' || env.source_kind === 'meeting_minutes') {
+      throw new DomainError(
+        'SIGN_CONFIDENTIAL_INSTALLMENT_FORBIDDEN',
+        403,
+        'Installment reminders are not permitted on HR contract or meeting minutes envelopes',
+      );
+    }
+    if (env.status === 'voided' || env.status === 'declined' || env.status === 'expired') {
+      throw new DomainError(
+        'SIGN_INSTALLMENT_ENVELOPE_CLOSED',
+        409,
+        'Installment reminders cannot be sent on a voided, declined, or expired envelope',
+      );
+    }
+
+    const row = await ctx.trx
+      .selectFrom('ludy_sign.envelope_installment')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', env.id)
+      .where('id', '=', input.installmentId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!row) {
+      throw new DomainError('SIGN_INSTALLMENT_NOT_FOUND', 404, 'Installment not found');
+    }
+    if (row.status !== 'pending') {
+      throw new DomainError(
+        'SIGN_INSTALLMENT_ALREADY_SETTLED',
+        409,
+        'Installment is already paid or waived',
+      );
+    }
+
+    const [bank, primarySigner] = await Promise.all([
+      loadDefaultBankProfile(ctx),
+      loadPrimaryCounterpartySigner(ctx, env.id),
+    ]);
+
+    const resolvedRecipientEmail =
+      input.recipientEmail?.trim() || primarySigner?.email || null;
+    const resolvedRecipientName =
+      input.recipientName?.trim() || primarySigner?.name || null;
+
+    let mailId: string | null = null;
+    let mailStatus: 'sending' | 'queued' | 'suppressed' | null = null;
+
+    if (input.channel === 'email') {
+      if (!resolvedRecipientEmail) {
+        throw new DomainError(
+          'SIGN_INSTALLMENT_NO_RECIPIENT_EMAIL',
+          422,
+          'Recipient email is required to send an installment payment reminder email',
+        );
+      }
+      const orgName = await loadOrgName(ctx);
+      const dueDate = dateYmdOrNull(row.due_date);
+      const todayYmd = vnTodayYmd(ctx.now);
+      const mailKind = dueDate && dueDate < todayYmd ? 'overdue' : 'manual';
+      const queued = await queueSignInstallmentRemindEmail(ctx, {
+        source: SIGN_INSTALLMENT_SEND_REMINDER_MAIL_SOURCE,
+        lang: input.language ?? 'vi',
+        orgName,
+        envelopeId: env.id,
+        installmentId: row.id,
+        to: resolvedRecipientEmail,
+        docTitle: env.title,
+        installmentSeq: row.seq,
+        installmentLabel: row.label,
+        amount: row.amount,
+        dueDate,
+        kind: mailKind,
+        paymentCode: row.memo_token,
+        recipientName: resolvedRecipientName,
+        subject: input.subject ?? null,
+        customMessage: input.message ?? null,
+        bankName: bank?.bank_name ?? null,
+        bankCode: bank?.bank_code ?? null,
+        accountNumber: bank?.account_number ?? null,
+        accountHolder: bank?.account_holder ?? null,
+      });
+      mailId = queued.id;
+      mailStatus = queued.status;
+    }
+
+    const userId = actorUserId(ctx);
+    const updated = await ctx.trx
+      .updateTable('ludy_sign.envelope_installment')
+      .set({
+        last_reminded_at: ctx.now,
+        reminder_count: Number(row.reminder_count ?? 0) + 1,
+        updated_by: userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({
+      envelope_id: env.id,
+      installment_id: updated.id,
+      seq: updated.seq,
+      channel: input.channel,
+      mail_id: mailId,
+      mail_status: mailStatus,
+      reminder_count: updated.reminder_count,
+    });
+
+    await ctx.activity(
+      'sign.envelope',
+      env.id,
+      'sign.installment.reminder_sent',
+      `Sent installment #${updated.seq} payment reminder (${input.channel})`,
+    );
+
+    return {
+      installment: formatInstallmentRow(updated as InstallmentRow, bank),
+      channel: input.channel,
+      mailId,
+      mailStatus,
+      recipientEmail: input.channel === 'email' ? resolvedRecipientEmail : null,
+    };
+  },
+});
+
+// Zero-AI automated cron sweep: sends at most one 3-day pre-due email and one overdue email
+// per opted-in pending installment with a due date and a valid counterparty email.
+export const signInstallmentRemindSweep = defineCommand({
+  name: 'sign.installment.remind_sweep',
+  input: zSignInstallmentRemindSweepInput,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'system',
+  writes: [INSTALLMENT_WRITE, MAIL_MESSAGE_WRITE],
+  handler: async (ctx, input): Promise<SignInstallmentRemindSweepResult> => {
+    assertSystemCommand(ctx);
+    const sweepNow = input.now ? new Date(input.now) : ctx.now;
+    const todayYmd = vnTodayYmd(sweepNow);
+    const preDueCutoffYmd = addDaysYmd(todayYmd, INSTALLMENT_PRE_DUE_DAYS);
+
+    const candidates = await ctx.trx
+      .selectFrom('ludy_sign.envelope_installment as ei')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'ei.org_id').onRef('e.id', '=', 'ei.envelope_id'),
+      )
+      .select([
+        'ei.id',
+        'ei.envelope_id',
+        'ei.seq',
+        'ei.label',
+        'ei.amount',
+        'ei.due_date',
+        'ei.memo_token',
+        'ei.pre_due_reminded_at',
+        'ei.overdue_reminded_at',
+        'ei.reminder_count',
+        'e.title as envelope_title',
+      ])
+      .where('ei.org_id', '=', ctx.orgId)
+      .where('ei.auto_remind_enabled', '=', true)
+      .where('ei.status', '=', 'pending')
+      .where('ei.due_date', 'is not', null)
+      .where('e.status', 'in', ['sent', 'in_progress', 'completed'])
+      .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
+      .where(
+        sql<boolean>`(
+          (ei.due_date >= ${todayYmd}::date AND ei.due_date <= ${preDueCutoffYmd}::date AND ei.pre_due_reminded_at IS NULL)
+          OR (ei.due_date < ${todayYmd}::date AND ei.overdue_reminded_at IS NULL)
+        )`,
+      )
+      .orderBy('ei.due_date', 'asc')
+      .orderBy('ei.seq', 'asc')
+      .limit(INSTALLMENT_SWEEP_BATCH)
+      .execute();
+
+    if (candidates.length === 0) {
+      return {
+        installmentsReminded: 0,
+        preDueSent: 0,
+        overdueSent: 0,
+        queuedEmails: 0,
+        suppressedEmails: 0,
+      };
+    }
+
+    const [orgName, bank] = await Promise.all([loadOrgName(ctx), loadDefaultBankProfile(ctx)]);
+    const signerCache = new Map<string, { name: string | null; email: string | null } | null>();
+
+    let installmentsReminded = 0;
+    let preDueSent = 0;
+    let overdueSent = 0;
+    let queuedEmails = 0;
+    let suppressedEmails = 0;
+
+    for (const candidate of candidates) {
+      const locked = await ctx.trx
+        .selectFrom('ludy_sign.envelope_installment')
+        .select([
+          'id',
+          'envelope_id',
+          'seq',
+          'label',
+          'amount',
+          'due_date',
+          'memo_token',
+          'status',
+          'auto_remind_enabled',
+          'pre_due_reminded_at',
+          'overdue_reminded_at',
+          'reminder_count',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', candidate.id)
+        .forUpdate()
+        .executeTakeFirst();
+
+      if (!locked || locked.status !== 'pending' || !locked.auto_remind_enabled) {
+        continue;
+      }
+
+      const dueDate = dateYmdOrNull(locked.due_date);
+      if (!dueDate) continue;
+
+      const isOverdue = dueDate < todayYmd;
+      const isPreDue = !isOverdue && dueDate <= preDueCutoffYmd;
+
+      if (isOverdue && locked.overdue_reminded_at !== null) continue;
+      if (isPreDue && locked.pre_due_reminded_at !== null) continue;
+      if (!isOverdue && !isPreDue) continue;
+
+      let primarySigner = signerCache.get(locked.envelope_id);
+      if (primarySigner === undefined) {
+        primarySigner = await loadPrimaryCounterpartySigner(ctx, locked.envelope_id);
+        signerCache.set(locked.envelope_id, primarySigner);
+      }
+      if (!primarySigner?.email) continue;
+
+      const kind = isOverdue ? 'overdue' : 'pre_due';
+      const queued = await queueSignInstallmentRemindEmail(ctx, {
+        source: SIGN_INSTALLMENT_REMIND_SWEEP_MAIL_SOURCE,
+        lang: 'vi',
+        orgName,
+        envelopeId: locked.envelope_id,
+        installmentId: locked.id,
+        to: primarySigner.email,
+        docTitle: candidate.envelope_title,
+        installmentSeq: locked.seq,
+        installmentLabel: locked.label,
+        amount: locked.amount,
+        dueDate,
+        kind,
+        paymentCode: locked.memo_token,
+        recipientName: primarySigner.name,
+        bankName: bank?.bank_name ?? null,
+        bankCode: bank?.bank_code ?? null,
+        accountNumber: bank?.account_number ?? null,
+        accountHolder: bank?.account_holder ?? null,
+      });
+
+      await ctx.trx
+        .updateTable('ludy_sign.envelope_installment')
+        .set({
+          ...(kind === 'overdue' ? { overdue_reminded_at: sweepNow } : { pre_due_reminded_at: sweepNow }),
+          last_reminded_at: sweepNow,
+          reminder_count: Number(locked.reminder_count ?? 0) + 1,
+          updated_at: sweepNow,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', locked.id)
+        .execute();
+
+      await ctx.activity(
+        'sign.envelope',
+        locked.envelope_id,
+        'sign.installment.auto_reminded',
+        `Queued automated ${kind === 'overdue' ? 'overdue' : 'pre-due'} payment reminder for installment #${locked.seq}`,
+      );
+
+      installmentsReminded += 1;
+      if (kind === 'overdue') overdueSent += 1;
+      else preDueSent += 1;
+      if (queued.status === 'suppressed') suppressedEmails += 1;
+      else queuedEmails += 1;
+    }
+
+    if (installmentsReminded > 0) {
+      ctx.audit({
+        installments_reminded: installmentsReminded,
+        pre_due_sent: preDueSent,
+        overdue_sent: overdueSent,
+        queued_emails: queuedEmails,
+        suppressed_emails: suppressedEmails,
+      });
+    }
+
+    return {
+      installmentsReminded,
+      preDueSent,
+      overdueSent,
+      queuedEmails,
+      suppressedEmails,
+    };
+  },
+});
+
+export interface SignInstallmentReminderDraftSource {
+  envelopeId: string;
+  installmentId: string;
+  orgName: string;
+  title: string;
+  recipientName: string | null;
+  recipientEmail: string | null;
+  seq: number;
+  label: string;
+  amount: string;
+  dueDate: string | null;
+  dueTrigger: string | null;
+  paymentCode: string;
+  status: 'pending' | 'paid' | 'waived';
+  bank: SignInstallmentBankSummaryContract | null;
+  aiStopped: boolean;
+}
+
+export const signInstallmentReminderDraftSource = defineQuery({
+  name: 'sign.installment.reminder_draft_source',
+  input: z.strictObject({
+    envelopeId: zId,
+    installmentId: zId,
+  }),
+  access: MEMBER_ROLES,
+  handler: async (ctx, input): Promise<SignInstallmentReminderDraftSource> => {
+    const env = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select([
+        'id',
+        'title',
+        'source_kind',
+        'source_id',
+        'created_by',
+        'status',
+        'retained_org_visible',
+        'retained_reader_ids',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .executeTakeFirst();
+
+    if (!env || !canAccessEnvelopeRow(ctx, env)) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    if (!(await canAccessMeetingMinutesEnvelopeRow(ctx, env))) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    if (env.source_kind === 'hr_contract' || env.source_kind === 'meeting_minutes') {
+      throw new DomainError(
+        'SIGN_CONFIDENTIAL_INSTALLMENT_FORBIDDEN',
+        403,
+        'Installment reminders are not permitted on HR contract or meeting minutes envelopes',
+      );
+    }
+
+    const [row, bank, primarySigner, orgName, aiStopped] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_sign.envelope_installment')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', env.id)
+        .where('id', '=', input.installmentId)
+        .executeTakeFirst(),
+      loadDefaultBankProfile(ctx),
+      loadPrimaryCounterpartySigner(ctx, env.id),
+      loadOrgName(ctx),
+      isSignAiStoppedOnTrx(ctx.trx, ctx.orgId),
+    ]);
+
+    if (!row) {
+      throw new DomainError('SIGN_INSTALLMENT_NOT_FOUND', 404, 'Installment not found');
+    }
+
+    return {
+      envelopeId: env.id,
+      installmentId: row.id,
+      orgName,
+      title: env.title,
+      recipientName: primarySigner?.name ?? null,
+      recipientEmail: primarySigner?.email ?? null,
+      seq: row.seq,
+      label: row.label,
+      amount: trimDepositDecimalString(row.amount),
+      dueDate: dateYmdOrNull(row.due_date),
+      dueTrigger: row.due_trigger,
+      paymentCode: row.memo_token,
+      status: row.status as 'pending' | 'paid' | 'waived',
+      bank: toBankSummary(bank),
+      aiStopped,
+    };
+  },
+});
+
 export const signInstallmentCommands = [
   signInstallmentReplace,
   signInstallmentMarkPaid,
   signInstallmentWaive,
+  signInstallmentSetAutoRemind,
+  signInstallmentSendReminder,
+  signInstallmentRemindSweep,
 ];
 
-export const signInstallmentQueries = [signInstallmentList, signInstallmentExtractSource];
+export const signInstallmentQueries = [
+  signInstallmentList,
+  signInstallmentExtractSource,
+  signInstallmentReminderDraftSource,
+];

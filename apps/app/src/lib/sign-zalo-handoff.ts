@@ -336,13 +336,15 @@ export interface SignZaloCompletedDraftInput {
   envelopeTitle: string;
   signerName?: string | null | undefined;
   sealedAtText?: string | null | undefined;
+  certificateCode?: string | null | undefined;
+  verifyUrl?: string | null | undefined;
   locale?: 'vi' | 'en' | undefined;
   max?: number | undefined;
 }
 
 /**
  * Builds a deterministic Zalo OA completion notice for a sealed envelope.
- * Never includes any private PDF download link or raw storage token.
+ * Never includes any private PDF download link or raw storage token; may include the public zero-login verification URL.
  */
 export function buildSignZaloCompletedDraft(input: SignZaloCompletedDraftInput): SignZaloDraftResult {
   const max = input.max ?? SIGN_ZALO_DRAFT_MAX;
@@ -350,6 +352,24 @@ export function buildSignZaloCompletedDraft(input: SignZaloCompletedDraftInput):
   const cleanTitle = sanitizeOneLine(input.envelopeTitle) || (locale === 'en' ? 'Signing document' : 'Tài liệu ký kết');
   const cleanSigner = input.signerName ? sanitizeOneLine(input.signerName) : '';
   const cleanSealedAt = input.sealedAtText ? sanitizeOneLine(input.sealedAtText) : '';
+  const cleanCertificateCode = input.certificateCode ? sanitizeOneLine(input.certificateCode).toUpperCase() : '';
+  const cleanVerifyUrl = input.verifyUrl ? sanitizeSigningUrl(input.verifyUrl) : '';
+
+  const verifyLines: string[] = [];
+  if (cleanCertificateCode) {
+    verifyLines.push(
+      locale === 'en'
+        ? `Seal certificate code: ${cleanCertificateCode}`
+        : `Mã chứng chỉ niêm phong: ${cleanCertificateCode}`,
+    );
+  }
+  if (cleanVerifyUrl) {
+    verifyLines.push(
+      locale === 'en'
+        ? `Verify original integrity at: ${cleanVerifyUrl}`
+        : `Tra cứu xác thực bản gốc tại: ${cleanVerifyUrl}`,
+    );
+  }
 
   const blocks: string[] =
     locale === 'en'
@@ -357,12 +377,14 @@ export function buildSignZaloCompletedDraft(input: SignZaloCompletedDraftInput):
           cleanSigner ? `Dear ${cleanSigner},` : 'Hello,',
           `We are pleased to confirm that "${cleanTitle}" has been completed and sealed by all parties.`,
           ...(cleanSealedAt ? [`Completed and sealed on: ${cleanSealedAt}.`] : []),
+          ...(verifyLines.length > 0 ? [verifyLines.join('\n')] : []),
           'Thank you for your cooperation. The sealed copy has been archived safely and sent via your registered email if applicable.',
         ]
       : [
           cleanSigner ? `Kính gửi ${cleanSigner},` : 'Kính chào Quý khách,',
           `Xin thông báo hồ sơ "${cleanTitle}" đã được các bên hoàn tất ký kết và niêm phong hợp lệ.`,
           ...(cleanSealedAt ? [`Thời điểm hoàn tất và niêm phong: ${cleanSealedAt}.`] : []),
+          ...(verifyLines.length > 0 ? [verifyLines.join('\n')] : []),
           'Cảm ơn Anh/Chị đã phối hợp. Bản hoàn tất đã được lưu trữ an toàn và gửi qua email đã đăng ký (nếu có).',
         ];
 
@@ -376,4 +398,58 @@ export function buildSignZaloCompletedDraft(input: SignZaloCompletedDraftInput):
     max,
     fits: text.length > 0 && text.length <= max,
   };
+}
+
+const VERIFY_QR_PNG_DEFAULT_SIZE = 512;
+
+/** Converts an inline QR SVG path to a crisp high-contrast PNG and triggers a browser download (zero external requests). */
+export async function downloadQrSvgAsPng(input: {
+  viewBox: string;
+  pathD: string;
+  filename: string;
+  size?: number;
+}): Promise<boolean> {
+  if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof Image === 'undefined') {
+    return false;
+  }
+  const size = input.size ?? VERIFY_QR_PNG_DEFAULT_SIZE;
+  const svgMarkup = [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${input.viewBox}" width="${size}" height="${size}" shape-rendering="crispEdges">`,
+    `<path d="${input.pathD}" />`,
+    '</svg>',
+  ].join('');
+
+  const svgBlob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
+  const objectUrl = URL.createObjectURL(svgBlob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('QR_SVG_LOAD_FAILED'));
+      el.src = objectUrl;
+    });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return false;
+    ctx.fillStyle = 'white';
+    ctx.fillRect(0, 0, size, size);
+    ctx.drawImage(img, 0, 0, size, size);
+
+    const pngUrl = canvas.toDataURL('image/png');
+    const anchor = document.createElement('a');
+    anchor.href = pngUrl;
+    anchor.download = input.filename;
+    anchor.rel = 'noopener';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }

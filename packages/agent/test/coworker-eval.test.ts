@@ -1325,6 +1325,13 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      installmentReminderDraft: async () => ({
+        output: {
+          subject: 'Nhac thanh toan Dot 1 - Hop dong thiet ke website',
+          body: 'Chao anh/chi Nguyen Van An, xin phep nhac thanh toan Dot 1 theo hop dong thiet ke website voi ma chuyen khoan CK-AB12CD34. Xin cam on!',
+        },
+        usage: zeroUsage,
+      }),
     }),
     signAcceptance: new SignAcceptanceReader(STUB_CONFIG, async () => ({
       output: { bullets: [{ text: 'Ban giao ma nguon trang chu cho Du an Website.', taskIds: ['task-1'] }] },

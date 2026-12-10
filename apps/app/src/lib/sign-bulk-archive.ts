@@ -1,0 +1,418 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Pure helpers and sequential execution runners for bulk legacy paper-signed PDF archive (Wave 5 Package P, #7854).
+import type { SignInspectStatus } from './sign-fields.ts';
+
+export const BULK_ARCHIVE_MAX_FILES = 20;
+export const BULK_ARCHIVE_MAX_FILE_BYTES = 10 * 1024 * 1024;
+const BULK_ARCHIVE_INSPECT_MAX_ATTEMPTS = 6;
+const BULK_ARCHIVE_INSPECT_INTERVAL_MS = 1000;
+const BULK_ARCHIVE_INSPECT_TIMEOUT_MS = 8000;
+
+export type BulkArchiveFileStatus = 'queued' | 'uploading' | 'archived' | 'error';
+
+export type BulkExtractStatus =
+  | 'idle'
+  | 'inspecting'
+  | 'extracting'
+  | 'extracted'
+  | 'no_obligations'
+  | 'ai_blocked'
+  | 'error';
+
+type BulkArchiveRejectionReason = 'not_pdf' | 'too_large' | 'batch_limit';
+
+export interface BulkArchiveRejectedFile {
+  fileName: string;
+  reason: BulkArchiveRejectionReason;
+}
+
+export interface BulkArchiveQueueItem {
+  id: string;
+  file: File;
+  fileName: string;
+  sizeBytes: number;
+  title: string;
+  signedDate: string;
+  status: BulkArchiveFileStatus;
+  errorMessage: string | null;
+  envelopeId: string | null;
+  inspectStatus: SignInspectStatus | null;
+  extractStatus: BulkExtractStatus;
+  extractCount: number;
+  extractedExpiryDate: string | null;
+  extractNote: string | null;
+}
+
+export interface BulkArchiveBatchDefaults {
+  signedDate: string;
+  folderId: string;
+  notes: string;
+}
+
+interface BulkArchiveExternalPayload {
+  title: string;
+  sourceFileId: string;
+  signedAt: string | null;
+  folderId: string | null;
+  notes: string | null;
+}
+
+interface BulkArchiveExternalResponse {
+  envelopeId: string;
+  inspectStatus: SignInspectStatus;
+}
+
+interface BulkObligationExtractResponse {
+  ai: string;
+  status: string;
+  obligation: {
+    expiryDate: string | null;
+    obligations: ReadonlyArray<unknown>;
+    proposal?: {
+      expiryDate: string | null;
+      obligations: ReadonlyArray<unknown>;
+    } | null;
+  } | null;
+}
+
+export function getTodayIsoDate(now: Date = new Date()): string {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function deriveContractTitleFromFilename(filename: string): string {
+  const stripped = filename.replace(/\.pdf$/i, '').trim();
+  return stripped || 'Untitled contract';
+}
+
+export function formatFileSizeKbMb(sizeBytes: number): string {
+  if (sizeBytes < 1024) return `${sizeBytes} B`;
+  if (sizeBytes < 1024 * 1024) return `${Math.max(1, Math.round(sizeBytes / 1024))} KB`;
+  return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function isPdfCandidate(file: Pick<File, 'name' | 'type'>): boolean {
+  return file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+}
+
+function toSignedAtIso(signedDate: string): string | null {
+  const trimmed = signedDate.trim();
+  if (!trimmed) return null;
+  const parsed = new Date(`${trimmed}T00:00:00.000Z`);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toISOString();
+}
+
+export function validateAndEnqueueBulkArchiveFiles(
+  existing: readonly BulkArchiveQueueItem[],
+  incoming: readonly File[],
+  defaultSignedDate: string,
+  createId: () => string = () => crypto.randomUUID(),
+): {
+  nextItems: BulkArchiveQueueItem[];
+  rejected: BulkArchiveRejectedFile[];
+} {
+  const nextItems: BulkArchiveQueueItem[] = [...existing];
+  const rejected: BulkArchiveRejectedFile[] = [];
+
+  for (const file of incoming) {
+    if (!isPdfCandidate(file)) {
+      rejected.push({ fileName: file.name, reason: 'not_pdf' });
+      continue;
+    }
+    if (file.size > BULK_ARCHIVE_MAX_FILE_BYTES) {
+      rejected.push({ fileName: file.name, reason: 'too_large' });
+      continue;
+    }
+    if (nextItems.length >= BULK_ARCHIVE_MAX_FILES) {
+      rejected.push({ fileName: file.name, reason: 'batch_limit' });
+      continue;
+    }
+    nextItems.push({
+      id: createId(),
+      file,
+      fileName: file.name,
+      sizeBytes: file.size,
+      title: deriveContractTitleFromFilename(file.name),
+      signedDate: defaultSignedDate,
+      status: 'queued',
+      errorMessage: null,
+      envelopeId: null,
+      inspectStatus: null,
+      extractStatus: 'idle',
+      extractCount: 0,
+      extractedExpiryDate: null,
+      extractNote: null,
+    });
+  }
+
+  return { nextItems, rejected };
+}
+
+export function applyBatchDefaultsToQueue(
+  items: readonly BulkArchiveQueueItem[],
+  defaultSignedDate: string,
+): BulkArchiveQueueItem[] {
+  return items.map((item) =>
+    item.status === 'archived'
+      ? item
+      : {
+          ...item,
+          signedDate: defaultSignedDate,
+        },
+  );
+}
+
+export async function archiveSingleBulkItem(params: {
+  item: BulkArchiveQueueItem;
+  defaults: BulkArchiveBatchDefaults;
+  uploadPdf: (file: File) => Promise<{ fileId: string }>;
+  archiveExternal: (payload: BulkArchiveExternalPayload) => Promise<BulkArchiveExternalResponse>;
+  formatError: (err: unknown) => string;
+  onUpdate: (id: string, patch: Partial<BulkArchiveQueueItem>) => void;
+}): Promise<{ ok: boolean; envelopeId: string | null }> {
+  const { item, defaults, uploadPdf, archiveExternal, formatError, onUpdate } = params;
+  onUpdate(item.id, { status: 'uploading', errorMessage: null });
+
+  const resolvedTitle = item.title.trim() || deriveContractTitleFromFilename(item.fileName);
+  try {
+    const uploaded = await uploadPdf(item.file);
+    const archived = await archiveExternal({
+      title: resolvedTitle,
+      sourceFileId: uploaded.fileId,
+      signedAt: toSignedAtIso(item.signedDate),
+      folderId: defaults.folderId || null,
+      notes: defaults.notes.trim() || null,
+    });
+    onUpdate(item.id, {
+      title: resolvedTitle,
+      status: 'archived',
+      errorMessage: null,
+      envelopeId: archived.envelopeId,
+      inspectStatus: archived.inspectStatus,
+    });
+    return { ok: true, envelopeId: archived.envelopeId };
+  } catch (err) {
+    onUpdate(item.id, {
+      status: 'error',
+      errorMessage: formatError(err),
+    });
+    return { ok: false, envelopeId: null };
+  }
+}
+
+export async function runBulkArchiveQueue(params: {
+  items: readonly BulkArchiveQueueItem[];
+  defaults: BulkArchiveBatchDefaults;
+  uploadPdf: (file: File) => Promise<{ fileId: string }>;
+  archiveExternal: (payload: BulkArchiveExternalPayload) => Promise<BulkArchiveExternalResponse>;
+  formatError: (err: unknown) => string;
+  onUpdate: (id: string, patch: Partial<BulkArchiveQueueItem>) => void;
+  isCancelled?: () => boolean;
+}): Promise<{ archivedCount: number; failedCount: number }> {
+  const { items, defaults, uploadPdf, archiveExternal, formatError, onUpdate, isCancelled } = params;
+  let archivedCount = 0;
+  let failedCount = 0;
+
+  for (const item of items) {
+    if (isCancelled?.()) break;
+    if (item.status === 'archived') continue;
+    const outcome = await archiveSingleBulkItem({
+      item,
+      defaults,
+      uploadPdf,
+      archiveExternal,
+      formatError,
+      onUpdate,
+    });
+    if (outcome.ok) archivedCount += 1;
+    else failedCount += 1;
+  }
+
+  return { archivedCount, failedCount };
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+export async function pollInspectReadiness(params: {
+  envelopeId: string;
+  initialInspectStatus: SignInspectStatus | null;
+  getEnvelope: (envelopeId: string) => Promise<{ inspectStatus: SignInspectStatus }>;
+  maxAttempts?: number;
+  intervalMs?: number;
+  timeoutMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+  isCancelled?: () => boolean;
+}): Promise<SignInspectStatus> {
+  const {
+    envelopeId,
+    initialInspectStatus,
+    getEnvelope,
+    maxAttempts = BULK_ARCHIVE_INSPECT_MAX_ATTEMPTS,
+    intervalMs = BULK_ARCHIVE_INSPECT_INTERVAL_MS,
+    timeoutMs = BULK_ARCHIVE_INSPECT_TIMEOUT_MS,
+    sleep = defaultSleep,
+    now = () => Date.now(),
+    isCancelled,
+  } = params;
+
+  if (initialInspectStatus === 'passed' || initialInspectStatus === 'failed') {
+    return initialInspectStatus;
+  }
+
+  const startedAt = now();
+  let lastStatus: SignInspectStatus = initialInspectStatus ?? 'pending';
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    if (isCancelled?.()) break;
+    if (attempt > 0) {
+      if (now() - startedAt >= timeoutMs) break;
+      await sleep(intervalMs);
+      if (isCancelled?.()) break;
+    }
+    if (now() - startedAt >= timeoutMs && attempt > 0) break;
+    try {
+      const detail = await getEnvelope(envelopeId);
+      lastStatus = detail.inspectStatus;
+      if (lastStatus === 'passed' || lastStatus === 'failed') {
+        return lastStatus;
+      }
+    } catch {
+      // Transient poll failure stays bounded by maxAttempts/timeoutMs.
+    }
+  }
+
+  return lastStatus;
+}
+
+export async function runBulkObligationExtraction(params: {
+  items: readonly BulkArchiveQueueItem[];
+  getEnvelope: (envelopeId: string) => Promise<{ inspectStatus: SignInspectStatus }>;
+  extractPdfText: (file: File) => Promise<Array<{ page: number; text: string }> | undefined>;
+  extractObligations: (
+    envelopeId: string,
+    pages?: ReadonlyArray<{ page: number; text: string }>,
+  ) => Promise<BulkObligationExtractResponse>;
+  formatError: (err: unknown) => string;
+  onUpdate: (id: string, patch: Partial<BulkArchiveQueueItem>) => void;
+  isCancelled?: () => boolean;
+  pollOptions?: {
+    maxAttempts?: number;
+    intervalMs?: number;
+    timeoutMs?: number;
+    sleep?: (ms: number) => Promise<void>;
+    now?: () => number;
+  };
+}): Promise<{
+  extractedFiles: number;
+  totalObligations: number;
+  failedFiles: number;
+  blockedReason: 'off' | 'budget' | null;
+}> {
+  const {
+    items,
+    getEnvelope,
+    extractPdfText,
+    extractObligations,
+    formatError,
+    onUpdate,
+    isCancelled,
+    pollOptions,
+  } = params;
+
+  let extractedFiles = 0;
+  let totalObligations = 0;
+  let failedFiles = 0;
+  let blockedReason: 'off' | 'budget' | null = null;
+
+  for (const item of items) {
+    if (isCancelled?.()) break;
+    if (item.status !== 'archived' || !item.envelopeId) continue;
+    if (item.extractStatus === 'extracted') {
+      extractedFiles += 1;
+      totalObligations += item.extractCount;
+      continue;
+    }
+
+    onUpdate(item.id, { extractStatus: 'inspecting', extractNote: null });
+    const finalInspect = await pollInspectReadiness({
+      envelopeId: item.envelopeId,
+      initialInspectStatus: item.inspectStatus,
+      getEnvelope,
+      ...pollOptions,
+      ...(isCancelled ? { isCancelled } : {}),
+    });
+    if (isCancelled?.()) break;
+
+    onUpdate(item.id, { inspectStatus: finalInspect, extractStatus: 'extracting' });
+
+    let pages: Array<{ page: number; text: string }> | undefined;
+    try {
+      const parsed = await extractPdfText(item.file);
+      if (parsed && parsed.length > 0) pages = parsed;
+    } catch {
+      // Client-side PDF text extraction is best-effort; server handles fallback cleanly.
+    }
+
+    try {
+      const res = await extractObligations(item.envelopeId, pages);
+      if (res.ai === 'off' || res.ai === 'budget') {
+        blockedReason = res.ai;
+        onUpdate(item.id, {
+          extractStatus: 'ai_blocked',
+          extractNote: res.ai,
+        });
+        break;
+      }
+
+      if (res.status === 'proposed' || res.status === 'confirmed') {
+        const source = res.obligation?.proposal ?? res.obligation;
+        const count = source?.obligations.length ?? 0;
+        const expiryDate = source?.expiryDate ?? null;
+        const hasAny = count > 0 || expiryDate !== null;
+        onUpdate(item.id, {
+          extractStatus: hasAny ? 'extracted' : 'no_obligations',
+          extractCount: count,
+          extractedExpiryDate: expiryDate,
+          extractNote: hasAny ? null : 'empty',
+        });
+        if (hasAny) {
+          extractedFiles += 1;
+          totalObligations += count;
+        }
+        continue;
+      }
+
+      if (res.ai === 'empty' || res.ai === 'no_text') {
+        onUpdate(item.id, {
+          extractStatus: 'no_obligations',
+          extractCount: 0,
+          extractedExpiryDate: null,
+          extractNote: res.ai,
+        });
+        continue;
+      }
+
+      failedFiles += 1;
+      onUpdate(item.id, {
+        extractStatus: 'error',
+        extractNote: res.ai || res.status || 'failed',
+      });
+    } catch (err) {
+      failedFiles += 1;
+      onUpdate(item.id, {
+        extractStatus: 'error',
+        extractNote: formatError(err),
+      });
+    }
+  }
+
+  return { extractedFiles, totalObligations, failedFiles, blockedReason };
+}

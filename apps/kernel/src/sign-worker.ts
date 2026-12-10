@@ -25,7 +25,10 @@ import {
   type CredentialBroker,
   type Runtime,
 } from '@ludy/kernel-runtime';
-import { SIGN_ATTACHMENT_MAX_BYTES } from '@ludy/kernel-contract';
+import {
+  SIGN_ATTACHMENT_MAX_BYTES,
+  type SignInstallmentRemindSweepResult,
+} from '@ludy/kernel-contract';
 import {
   DEFAULT_OTP_RETENTION_HOURS,
   DEFAULT_RETENTION_DAYS,
@@ -793,6 +796,57 @@ export async function sweepSignPreExpiryReminders(deps: SignSweepDeps): Promise<
       totals.suppressedEmails += res.suppressedEmails;
     } catch (error) {
       log.error(`[sign-pre-expiry-remind] org ${row.org_id.slice(0, 8)} failed`, sweepErrorLabel(error));
+    }
+  }
+  return totals;
+}
+
+export interface SignInstallmentRemindSweepTotals {
+  orgs: number;
+  installmentsReminded: number;
+  preDueSent: number;
+  overdueSent: number;
+  queuedEmails: number;
+  suppressedEmails: number;
+}
+
+// ADR-0053 'work': zero-AI cron sweep sending at most one 3-day pre-due email and one overdue email
+// per opted-in pending installment when org_app_on(org_id, 'sign') is true.
+export async function sweepSignInstallmentReminders(
+  deps: SignSweepDeps,
+): Promise<SignInstallmentRemindSweepTotals> {
+  const log = deps.log ?? console;
+  const { rows: orgs } = await sql<{ org_id: string }>`
+    SELECT org_id
+    FROM ludy_sign.installment_remind_due_orgs(${deps.now ?? null}::timestamptz)
+    ORDER BY org_id ASC
+  `.execute(deps.workerDb);
+  const totals: SignInstallmentRemindSweepTotals = {
+    orgs: 0,
+    installmentsReminded: 0,
+    preDueSent: 0,
+    overdueSent: 0,
+    queuedEmails: 0,
+    suppressedEmails: 0,
+  };
+  for (const row of orgs) {
+    try {
+      if (!(await deps.runtime.appOn(row.org_id, 'sign', { fresh: true }))) {
+        continue;
+      }
+      const res = await deps.runtime.execute<SignInstallmentRemindSweepResult>(
+        'sign.installment.remind_sweep',
+        deps.now ? { now: deps.now.toISOString() } : {},
+        { actor: SIGN_ACTOR, orgId: row.org_id },
+      );
+      totals.orgs += 1;
+      totals.installmentsReminded += res.installmentsReminded;
+      totals.preDueSent += res.preDueSent;
+      totals.overdueSent += res.overdueSent;
+      totals.queuedEmails += res.queuedEmails;
+      totals.suppressedEmails += res.suppressedEmails;
+    } catch (error) {
+      log.error(`[sign-installment-remind] org ${row.org_id.slice(0, 8)} failed`, sweepErrorLabel(error));
     }
   }
   return totals;

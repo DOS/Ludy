@@ -1670,6 +1670,31 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'not_personal',
     reason: 'Internal org member user_account UUID who last updated an installment milestone (#7840)',
   },
+  'ludy_sign.envelope_installment.auto_remind_enabled': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Boolean opt-in flag enabling automated installment payment reminder emails (#7852); contains no personal data',
+  },
+  'ludy_sign.envelope_installment.pre_due_reminded_at': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Timestamp when the 3-day pre-due installment reminder email was queued (#7852); contains no personal data',
+  },
+  'ludy_sign.envelope_installment.overdue_reminded_at': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Timestamp when the overdue installment reminder email was queued (#7852); contains no personal data',
+  },
+  'ludy_sign.envelope_installment.last_reminded_at': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Timestamp of the most recent installment payment reminder (automated or manual) (#7852); contains no personal data',
+  },
+  'ludy_sign.envelope_installment.reminder_count': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Integer count of payment reminders sent or recorded for an installment milestone (#7852); contains no personal data',
+  },
   'ludy_email.campaign.recipient_snapshot_done': {
     kind: 'other',
     handling: 'not_personal',
