@@ -353,8 +353,9 @@ suite('eSign Slice 39 zero-login customer status portal on PostgreSQL 17 (#7962)
         {
           title: `Confidential ${sourceKind}`,
           sourceFileId: pdf.fileId,
-          sourceKind,
-          sourceId: randomUUID(),
+          ...(sourceKind === 'hr_contract'
+            ? { sourceKind: 'hr_contract', sourceId: randomUUID() }
+            : { sourceKind: 'standalone' }),
           routingMode: 'parallel',
         },
         { actor: asUser(ownerA), orgId: orgA },
@@ -401,6 +402,12 @@ suite('eSign Slice 39 zero-login customer status portal on PostgreSQL 17 (#7962)
       const hash = hashSigningToken(tok);
       await signWithToken(tok);
       await sealEnvelope(created.envelopeId, `conf-${sourceKind}`);
+      if (sourceKind === 'meeting_minutes') {
+        await adminPool!.query(
+          `UPDATE ludy_sign.envelope SET source_kind = 'meeting_minutes', source_id = $2::uuid WHERE id = $1::uuid`,
+          [created.envelopeId, randomUUID()],
+        );
+      }
 
       const res = await runtime.orgless(async (db) => {
         const v = await sql<{ v: unknown }>`SELECT ludy_sign.public_record_view(${hash}, NULL, 'S39/1.0') AS v`.execute(db);
