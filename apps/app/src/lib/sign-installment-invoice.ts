@@ -7,8 +7,6 @@ import { vietnamToday, type EInvoiceDraftSave } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 import type { SignInstallmentPreset } from './sign-api.ts';
 
-export const SIGN_INSTALLMENT_PRESETS = ['50_50', '30_40_30', '30_70'] as const satisfies readonly SignInstallmentPreset[];
-
 const POSITIVE_WHOLE_VND_RE = /^[1-9][0-9]*$/;
 const EINVOICE_DECIMAL_RE = /^\d{1,12}(\.\d{1,6})?$/;
 
