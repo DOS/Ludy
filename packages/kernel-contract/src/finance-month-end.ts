@@ -25,6 +25,7 @@ export const zTaxFilingReceiptContentType = z.enum(TAX_FILING_RECEIPT_CONTENT_TY
 
 export const TAX_FILING_LIFECYCLE_VALUES = ['not_filed', 'filed', 'receipt_stored'] as const;
 export const zTaxFilingLifecycleState = z.enum(TAX_FILING_LIFECYCLE_VALUES);
+export type TaxFilingLifecycleState = z.infer<typeof zTaxFilingLifecycleState>;
 
 const zTaxFilingPeriodContract = z.string().regex(/^(20[0-9]{2}|2100)(-(0[1-9]|1[0-2]|Q[1-4]))?$/);
 const zSha256HexContract = z.string().regex(/^[0-9a-fA-F]{64}$/);
@@ -251,6 +252,7 @@ export const zManagerialPnlChannelRow = z.object({
   contributionAfterFees: z.string(),
   revenueSharePct: z.string().nullable(),
 });
+export type ManagerialPnlChannelRow = z.infer<typeof zManagerialPnlChannelRow>;
 
 export const zManagerialPnlSkuRow = z.object({
   itemId: z.string().nullable(),
@@ -263,6 +265,7 @@ export const zManagerialPnlSkuRow = z.object({
   grossMarginPct: z.string().nullable(),
   revenueSharePct: z.string().nullable(),
 });
+export type ManagerialPnlSkuRow = z.infer<typeof zManagerialPnlSkuRow>;
 
 export const zManagerialPnlCustomerRow = z.object({
   partyId: z.string().nullable(),
@@ -274,6 +277,7 @@ export const zManagerialPnlCustomerRow = z.object({
   grossMarginPct: z.string().nullable(),
   revenueSharePct: z.string().nullable(),
 });
+export type ManagerialPnlCustomerRow = z.infer<typeof zManagerialPnlCustomerRow>;
 
 export const zManagerialPnlOut = z.object({
   month: zMonth,

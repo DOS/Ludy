@@ -113,12 +113,14 @@ function ActionFixLink({
   slug,
   children,
   testId,
+  onSelectTab,
 }: {
   actionKey: MonthEndActionKey;
   month: string;
   slug: string;
   children: ReactNode;
   testId?: string | undefined;
+  onSelectTab?: ((tab: MonthEndHubTab) => void) | undefined;
 }) {
   const params = { slug };
   switch (actionKey) {
@@ -160,6 +162,18 @@ function ActionFixLink({
         </Link>
       );
     case 'upload_filing_receipt':
+      if (onSelectTab) {
+        return (
+          <button
+            type="button"
+            onClick={() => onSelectTab('receipts')}
+            className={LINK_CLASS}
+            data-testid={testId}
+          >
+            {children}
+          </button>
+        );
+      }
       return (
         <Link to="/o/$slug/accounting/month-end" params={params} search={{ tab: 'receipts' }} className={LINK_CLASS} data-testid={testId}>
           {children}
@@ -315,6 +329,7 @@ function LySummaryCard({
   aiStatus,
   month,
   slug,
+  onSelectTab,
 }: {
   audit: TaxRiskAuditOut | undefined;
   filingStatus: TaxFilingLifecycleState | null;
@@ -322,6 +337,7 @@ function LySummaryCard({
   aiStatus: 'unknown' | 'ready' | 'off' | 'budgetStop';
   month: string;
   slug: string;
+  onSelectTab: (tab: MonthEndHubTab) => void;
 }) {
   const t = useTranslations('financeMonthEndHub.ly');
   const aiUsed = summaryData?.ai === 'used' && !summaryData.fallback;
@@ -394,7 +410,7 @@ function LySummaryCard({
                 </span>
                 {action.reason}
               </span>
-              <ActionFixLink actionKey={action.actionKey} month={month} slug={slug}>
+              <ActionFixLink actionKey={action.actionKey} month={month} slug={slug} onSelectTab={onSelectTab}>
                 {t('actionLink')}
               </ActionFixLink>
             </li>
@@ -587,7 +603,7 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
 
   return (
     <div className="space-y-4" data-testid="month-end-managerial-pnl-panel">
-      {pnl.stockClosePending && <Notice tone="warning">{t('stockClosePendingNotice')}</Notice>}
+      {pnl.stockClosePending && <Notice>{t('stockClosePendingNotice')}</Notice>}
 
       <Card className="p-4">
         <div className="mb-3">
@@ -979,7 +995,7 @@ function TaxFilingReceiptsPanel({
           </p>
         ) : (
           <form onSubmit={handleSubmit} className="mt-3 space-y-3" data-testid="receipt-upload-form">
-            {uploadNotice && <Notice tone="success">{uploadNotice}</Notice>}
+            {uploadNotice && <Notice>{uploadNotice}</Notice>}
             {fileError && <ErrorText>{fileError}</ErrorText>}
             {recordMutation.isError && <ErrorText>{errorMessage(recordMutation.error)}</ErrorText>}
 
@@ -1073,7 +1089,11 @@ function TaxFilingReceiptsPanel({
           <Badge variant="secondary">{t('immutableBadge')}</Badge>
         </div>
 
-        {downloadErr && <ErrorText className="mb-3">{downloadErr}</ErrorText>}
+        {downloadErr && (
+          <div className="mb-3">
+            <ErrorText>{downloadErr}</ErrorText>
+          </div>
+        )}
 
         {receiptsData.receipts.length === 0 ? (
           <Empty title={t('empty')} />
@@ -1273,14 +1293,14 @@ export function MonthEndHubView({
           label={t('stats.riskScore')}
           value={
             audit ? (
-              <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex flex-wrap items-center gap-2">
                 <span className="font-mono tabular-nums" data-testid="stat-risk-score">
                   {t('stats.riskScoreValue', { score: String(audit.score) })}
                 </span>
                 <Badge variant={riskBandVariant(audit.riskBand)} data-testid="stat-risk-band">
                   {t(`riskBand.${audit.riskBand}`)}
                 </Badge>
-              </div>
+              </span>
             ) : (
               '...'
             )
@@ -1330,14 +1350,14 @@ export function MonthEndHubView({
           label={t('stats.filedReceipts')}
           value={
             receipts ? (
-              <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex flex-wrap items-center gap-2">
                 <span className="font-mono tabular-nums" data-testid="stat-receipt-count">
                   {t('stats.receiptCount', { count: String(receipts.receipts.length) })}
                 </span>
                 {filingStatus && (
                   <Badge variant={filingStatusVariant(filingStatus)}>{t(`filingStatus.${filingStatus}`)}</Badge>
                 )}
-              </div>
+              </span>
             ) : (
               '...'
             )
@@ -1369,6 +1389,7 @@ export function MonthEndHubView({
         aiStatus={ai.status}
         month={month}
         slug={slug}
+        onSelectTab={setActiveTab}
       />
 
       <div
