@@ -4,11 +4,9 @@
 // enforces 5s timeout and 512 KB response limit, coalesces concurrent upstream fetches per source, enforces a 60s cooldown and
 // role guard on forceRefresh, and falls back gracefully to cached stale rates or an empty unavailable response offline.
 // Callers invoke lookupFxRates strictly outside any PostgreSQL transaction (see apps/kernel/src/rpc.ts financeFxRates.reference).
-import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import { guardedRequest, type EgressOptions, type EgressResponse, type GuardedRequest } from '@ludy/kernel-runtime';
 import {
-  FX_RATE_SOURCES,
   FxRateMemoryCache,
   normalizeCurrencyCode,
   parseBidvPayload,
@@ -80,14 +78,6 @@ export interface FxRateHubDeps {
   readonly enabled?: boolean;
   readonly forceRefreshCooldownMs?: number;
 }
-
-export const zFxRatesReferenceInput = z.object({
-  source: z.enum(FX_RATE_SOURCES).default('vietcombank'),
-  currencies: z.array(z.string().trim().min(3).max(3)).max(32).optional(),
-  forceRefresh: z.boolean().optional(),
-});
-
-export type FxRatesReferenceInput = z.infer<typeof zFxRatesReferenceInput>;
 
 interface FxRateFetchOutcome {
   readonly effectiveDate: string | null;
