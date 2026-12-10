@@ -48,10 +48,10 @@ BEGIN
     RETURN;
   END IF;
 
-  IF NOT (
+  IF (
     '*' = ANY (COALESCE(v_le_scope, ARRAY[]::text[]))
     OR p_legal_entity_id::text = ANY (COALESCE(v_le_scope, ARRAY[]::text[]))
-  ) THEN
+  ) IS NOT TRUE THEN
     RETURN;
   END IF;
 

@@ -411,10 +411,18 @@ suite('invariant: ludy_hr.count_approved_open_slot_claims fail-closed boundaries
       ),
     ).toEqual([]);
 
-    // Wrong le_scope fails closed
+    // Wrong or NULL-element le_scope fails closed
     expect(
       await queryCountHelper(
         { v: 1, org: o.orgId, actor: 'user', user: o.owner, role: 'owner', le_scope: [otherEntityId], flags: [] },
+        o.orgId,
+        defaultEntityId,
+        allSlots,
+      ),
+    ).toEqual([]);
+    expect(
+      await queryCountHelper(
+        { v: 1, org: o.orgId, actor: 'user', user: o.owner, role: 'owner', le_scope: [null], flags: [] },
         o.orgId,
         defaultEntityId,
         allSlots,
