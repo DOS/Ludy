@@ -46,7 +46,12 @@ export function isXmlInvoiceFile(fileMeta: { filename: string; contentType: stri
 
 export function parseEInvoiceXmlPreview(xml: string): EInvoiceXmlPreview | null {
   if (!xml.trim() || typeof DOMParser === 'undefined') return null;
-  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  let doc: Document;
+  try {
+    doc = new DOMParser().parseFromString(xml, 'application/xml');
+  } catch {
+    return null;
+  }
   if (doc.getElementsByTagName('parsererror').length > 0) return null;
 
   const ttChung = doc.getElementsByTagName('TTChung')[0] ?? null;

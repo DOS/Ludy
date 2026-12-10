@@ -570,12 +570,14 @@ export function BankPage() {
     counterBankLine?: { id: string; bankAccount: string; date: string };
   } | null>(null);
   const [lineStatusFilter, setLineStatusFilter] = useState<'all' | 'open' | 'matched'>('all');
-  const allBankLines = lines.data?.lines ?? [];
+  const rawBankLines = lines.data?.lines;
   const visibleBankLines = useMemo(() => {
-    if (lineStatusFilter === 'all') return allBankLines;
-    if (lineStatusFilter === 'open') return allBankLines.filter((l) => l.state.status !== 'matched');
-    return allBankLines.filter((l) => l.state.status === 'matched');
-  }, [allBankLines, lineStatusFilter]);
+    const list = rawBankLines ?? [];
+    if (lineStatusFilter === 'all') return list;
+    if (lineStatusFilter === 'open') return list.filter((l) => l.state.status !== 'matched');
+    return list.filter((l) => l.state.status === 'matched');
+  }, [rawBankLines, lineStatusFilter]);
+  const allBankLines = rawBankLines ?? [];
   const hasLines = allBankLines.length > 0;
   const allLinesMatched = hasLines && allBankLines.every((l) => l.state.status === 'matched');
   const balanceMatched = Boolean(accountBalanceCheck?.matched);

@@ -129,7 +129,7 @@ function InboxBulkActionBar({
               {t('bulk.clear')}
             </Button>
           )}
-          <Button loading={sending} size="lg" disabled={chosenCount === 0 || sending || !confirmUnverified} onClick={onApprove}>
+          <Button loading={sending} size="lg" disabled={chosenCount === 0 || sending || (unverifiedChosen > 0 && !confirmUnverified)} onClick={onApprove}>
             {t('bulk.approve', { count: chosenCount })}
           </Button>
         </>
