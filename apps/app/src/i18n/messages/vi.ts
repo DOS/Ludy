@@ -29824,6 +29824,13 @@ export const vi = {
       cash_forecast_items: 'Xem các khoản dự kiến đã nhập vào dự báo dòng tiền',
       cash_forecast_item_set: 'Nhập hoặc sửa một khoản dự kiến trong dự báo dòng tiền',
       cash_forecast_item_remove: 'Xóa một khoản dự kiến khỏi dự báo dòng tiền',
+      expense_budgets: {
+        get: 'Xem ngân sách chi phí tháng so với thực chi từ sổ kế toán',
+      },
+      expense_budget: {
+        set: 'Đặt hoặc sửa hạn mức ngân sách chi phí tháng cho một nhóm chi phí',
+        reset_defaults: 'Đặt lại hạn mức ngân sách chi phí tháng về mức trung bình 3 tháng gần nhất',
+      },
       aging: 'Xem công nợ phải thu hoặc phải trả theo số ngày quá hạn',
       party_ranking: 'Xem các khách hàng bán nhiều nhất hoặc nhà cung cấp mua nhiều nhất của một kỳ',
       home_money: 'Xem số tiền chưa thu, chưa trả và tiền ngân hàng trên Tổng quan',

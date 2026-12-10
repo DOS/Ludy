@@ -204,6 +204,10 @@ export const EXPORT_TABLES = {
   'finance.marketplace_vat_rate': { from: 'ludy_finance.marketplace_vat_rate', omit: [] },
   // The items an owner entered into the 90-day cash forecast (#5326): planning input, the label in the owner's own words.
   'finance.cash_forecast_item': { from: 'ludy_finance.cash_forecast_item', omit: [] },
+  // Monthly operating expense budgets and recurring fixed-expense voucher templates + generation log (#7929, Wave 65a; Refs #7892).
+  'finance.expense_budget': { from: 'ludy_finance.expense_budget', omit: [] },
+  'finance.recurring_expense_template': { from: 'ludy_finance.recurring_expense_template', omit: [] },
+  'finance.recurring_expense_generation': { from: 'ludy_finance.recurring_expense_generation', omit: [] },
   // What a person told Ludy about an entity and tax year for the CIT estimate (#6774): the founding date, the revenue of a filed return, an expected revenue and a related-company flag. Planning input, no names.
   'finance.cit_year_input': { from: 'ludy_finance.cit_year_input', omit: [] },
   // Per-line human confirm/override decisions on flagged non-deductible expenses in 02/CNKD-TNCN-QTT (#6782).

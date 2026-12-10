@@ -15,6 +15,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { migrate } from '../src/migrate.ts';
 import {
   ACTOR_ORIGINS,
+  EXPENSE_BUDGET_CATEGORIES,
+  RECURRING_EXPENSE_VOUCHER_TYPES,
   CASH_FORECAST_ITEM_CATEGORIES,
   CASH_FORECAST_ITEM_DIRECTIONS,
   CASH_FORECAST_ITEM_RECURRENCES,
@@ -922,6 +924,9 @@ const UNIONS = unions({
   'ludy_finance.cash_forecast_item.category': CASH_FORECAST_ITEM_CATEGORIES,
   'ludy_finance.cash_forecast_item.direction': CASH_FORECAST_ITEM_DIRECTIONS,
   'ludy_finance.cash_forecast_item.recurrence': CASH_FORECAST_ITEM_RECURRENCES,
+  'ludy_finance.expense_budget.category': EXPENSE_BUDGET_CATEGORIES,
+  'ludy_finance.recurring_expense_template.category': EXPENSE_BUDGET_CATEGORIES,
+  'ludy_finance.recurring_expense_template.voucher_type': RECURRING_EXPENSE_VOUCHER_TYPES,
   'ludy_finance.channel_order_line.stage': CHANNEL_STAGES,
   'ludy_finance.channel_settlement.platform': CHANNEL_PLATFORMS,
   'ludy_finance.household_expense_group_map.expense_group': HOUSEHOLD_EXPENSE_GROUPS,

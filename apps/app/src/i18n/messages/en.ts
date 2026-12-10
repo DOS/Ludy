@@ -29820,6 +29820,13 @@ export const en = {
       cash_forecast_items: 'View the expected items entered into the cash forecast',
       cash_forecast_item_set: 'Enter or edit an expected item in the cash forecast',
       cash_forecast_item_remove: 'Remove an expected item from the cash forecast',
+      expense_budgets: {
+        get: 'View monthly operating expense budgets against live ledger actuals',
+      },
+      expense_budget: {
+        set: 'Set or update a monthly expense budget cap for one category',
+        reset_defaults: 'Reset monthly expense budget caps back to trailing 3-month defaults',
+      },
       aging: 'View receivables or payables by days past due',
       party_ranking: 'View the customers who bought the most or the suppliers bought from the most in a period',
       home_money: 'See what customers owe, what you owe and the bank balance on Home',
