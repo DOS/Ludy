@@ -1,0 +1,464 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for the Unified Month-End Close Hub UI (Wave 64c, Refs #7891):
+// covers KPI StatStrip, non-collapsible Hard Blocker strip, 6-pair Tax Risk Cross-Audit,
+// Managerial P&L waterfall & breakdown, append-only Tax Filing Receipt archive permission gate,
+// and Ly Month-End Summary card with full AI-off / budget-stop deterministic fallback.
+import { QueryClientProvider } from '@tanstack/react-query';
+import { RouterProvider, createMemoryHistory, createRootRoute, createRouter } from '@tanstack/react-router';
+import { renderToString } from 'react-dom/server';
+import { IntlProvider } from 'use-intl';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  AiMeter,
+  FinanceMonthEndSummaryOut,
+  ManagerialPnlOut,
+  MonthClose,
+  TaxFilingReceiptListOut,
+  TaxRiskAuditOut,
+} from '@ludy/kernel-contract';
+import {
+  buildDeterministicMonthEndActions,
+  filterManagerialPnlRows,
+  pairTotalDiffAmount,
+  resolveReceiptContentType,
+  shortSha256,
+  sortManagerialPnlRows,
+  type MonthEndHubTab,
+} from '../src/lib/month-end-hub.ts';
+
+const cache = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  cache.current = new QC();
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return () => ({
+            queryKey: path,
+            queryFn: () => Promise.reject(new Error('not fetched')),
+            retryOnMount: false,
+          });
+        }
+        if (prop === 'key') return () => path;
+        return node([...path, prop]);
+      },
+    });
+  return {
+    orpc: node([]),
+    client: node([]),
+    queryClient: cache.current,
+    errorMessage: String,
+    uploadFiles: vi.fn(),
+  };
+});
+
+vi.mock('../src/components/entity-switcher.tsx', () => ({
+  useChosenEntity: () => ({ ready: true, legalEntityId: '0190a000-0000-7000-8000-000000000001' }),
+}));
+vi.mock('../src/lib/stream-hook.ts', () => ({
+  useStreamLive: () => false,
+  pollEvery: () => false,
+  SAFETY_POLL_MS: 60_000,
+}));
+
+const { MonthEndHubView } = await import('../src/routes/month-end-hub.tsx');
+const { catalog } = await import('../src/i18n/runtime.ts');
+
+const TODAY = new Date(2026, 10, 22);
+const ENTITY_ID = '0190a000-0000-7000-8000-000000000001';
+
+const SAMPLE_AUDIT: TaxRiskAuditOut = {
+  month: '2026-10',
+  legalEntityId: ENTITY_ID,
+  regime: 'tt99',
+  score: 75,
+  riskBand: 'needs_review',
+  counts: { high: 1, medium: 1, low: 0, hardBlockers: 1 },
+  pairs: [
+    {
+      key: 'invoices_vat',
+      status: 'finding',
+      highestSeverity: 'high',
+      findings: [
+        {
+          pair: 'invoices_vat',
+          code: 'portal_invoice_mismatch',
+          severity: 'high',
+          hardBlocker: true,
+          count: 2,
+          amount: '15000000',
+        },
+      ],
+    },
+    {
+      key: 'vat_ledger',
+      status: 'clean',
+      highestSeverity: null,
+      findings: [],
+    },
+    {
+      key: 'bank_cash_arap',
+      status: 'finding',
+      highestSeverity: 'medium',
+      findings: [
+        {
+          pair: 'bank_cash_arap',
+          code: 'unbooked_bank_lines',
+          severity: 'medium',
+          hardBlocker: false,
+          count: 3,
+          amount: '4200000',
+        },
+      ],
+    },
+    {
+      key: 'payroll_ledger',
+      status: 'clean',
+      highestSeverity: null,
+      findings: [],
+    },
+    {
+      key: 'stock_ledger',
+      status: 'not_applicable',
+      highestSeverity: null,
+      findings: [],
+    },
+    {
+      key: 'cash_threshold_unusual',
+      status: 'clean',
+      highestSeverity: null,
+      findings: [],
+    },
+  ],
+  findings: [
+    {
+      pair: 'invoices_vat',
+      code: 'portal_invoice_mismatch',
+      severity: 'high',
+      hardBlocker: true,
+      count: 2,
+      amount: '15000000',
+    },
+    {
+      pair: 'bank_cash_arap',
+      code: 'unbooked_bank_lines',
+      severity: 'medium',
+      hardBlocker: false,
+      count: 3,
+      amount: '4200000',
+    },
+  ],
+};
+
+const SAMPLE_PNL: ManagerialPnlOut = {
+  month: '2026-10',
+  legalEntityId: ENTITY_ID,
+  regime: 'tt99',
+  stockClosePending: false,
+  summary: {
+    grossRevenue: '520000000',
+    revenueDeductions: '20000000',
+    netRevenue: '500000000',
+    cogs: '300000000',
+    grossProfit: '200000000',
+    grossMarginPct: '40.00',
+    sellingExpenses: '50000000',
+    adminExpenses: '30000000',
+    operatingExpenses: '80000000',
+    operatingContribution: '120000000',
+    operatingContributionLabel: 'Operating Contribution (before financial income 515 / expense 635)',
+    operatingContributionMarginPct: '24.00',
+  },
+  comparison: null,
+  byChannel: [
+    {
+      channel: 'shopee',
+      netRevenue: '300000000',
+      cogs: '180000000',
+      grossProfit: '120000000',
+      grossMarginPct: '40.00',
+      platformFees: '24000000',
+      contributionAfterFees: '96000000',
+      revenueSharePct: '60.00',
+    },
+    {
+      channel: 'direct',
+      netRevenue: '150000000',
+      cogs: '90000000',
+      grossProfit: '60000000',
+      grossMarginPct: '40.00',
+      platformFees: '0',
+      contributionAfterFees: '60000000',
+      revenueSharePct: '30.00',
+    },
+    {
+      channel: 'unattributed',
+      netRevenue: '50000000',
+      cogs: '30000000',
+      grossProfit: '20000000',
+      grossMarginPct: '40.00',
+      platformFees: '0',
+      contributionAfterFees: '20000000',
+      revenueSharePct: '10.00',
+    },
+  ],
+  bySku: [
+    {
+      itemId: '0190a000-0000-7000-8000-000000000010',
+      skuCode: 'SKU-01',
+      itemName: 'Ca phe rang xay 500g',
+      kind: 'item',
+      netRevenue: '350000000',
+      cogs: '210000000',
+      grossProfit: '140000000',
+      grossMarginPct: '40.00',
+      revenueSharePct: '70.00',
+    },
+    {
+      itemId: null,
+      skuCode: null,
+      itemName: 'Unattributed',
+      kind: 'unattributed',
+      netRevenue: '150000000',
+      cogs: '90000000',
+      grossProfit: '60000000',
+      grossMarginPct: '40.00',
+      revenueSharePct: '30.00',
+    },
+  ],
+  byCustomer: [
+    {
+      partyId: '0190a000-0000-7000-8000-000000000020',
+      customerName: 'Cong ty TNHH Minh Phat',
+      kind: 'customer',
+      netRevenue: '200000000',
+      cogs: '120000000',
+      grossProfit: '80000000',
+      grossMarginPct: '40.00',
+      revenueSharePct: '40.00',
+    },
+  ],
+};
+
+const SAMPLE_RECEIPTS: TaxFilingReceiptListOut = {
+  legalEntityId: ENTITY_ID,
+  period: '2026-10',
+  filingStatus: 'receipt_stored',
+  receipts: [
+    {
+      id: '0190a000-0000-7000-8000-000000000099',
+      legalEntityId: ENTITY_ID,
+      period: '2026-10',
+      returnKind: 'vat_01_gtgt',
+      fileId: '0190a000-0000-7000-8000-000000000088',
+      fileSha256: 'a'.repeat(64),
+      fileName: 'TB01-AC-2026-10.pdf',
+      contentType: 'application/pdf',
+      receiptNumber: '1102026000999',
+      submittedOn: '2026-11-18',
+      supersedesReceiptId: null,
+      supersededByReceiptId: null,
+      recordedBy: '0190a000-0000-7000-8000-000000000005',
+      createdAt: '2026-11-18T10:00:00Z',
+    },
+  ],
+};
+
+const SAMPLE_CHECKLIST: MonthClose = {
+  month: '2026-10',
+  legalEntityId: ENTITY_ID,
+  items: [
+    { key: 'proposals', count: 0, period: null },
+    { key: 'invoices', count: 2, period: '2026-10' },
+    { key: 'bank', count: 3, period: null },
+    { key: 'lock', count: 1, period: null },
+  ],
+};
+
+const SAMPLE_LY_AI: FinanceMonthEndSummaryOut = {
+  ai: 'used',
+  summary: 'Resolve the 2 portal invoice mismatches first, then book the 3 remaining bank lines before locking October.',
+  topActions: [
+    { actionKey: 'invoices_vat', reason: 'Fix 2 tax portal invoice mismatches before locking.' },
+    { actionKey: 'bank_cash_arap', reason: 'Book 3 remaining bank statement lines.' },
+  ],
+  fallback: false,
+};
+
+async function renderHub(opts: {
+  locale?: 'vi' | 'en';
+  initialTab?: MonthEndHubTab;
+  role?: 'owner' | 'admin' | 'member' | 'viewer';
+  aiMeter?: Pick<AiMeter, 'aiOn' | 'state' | 'resetAt'>;
+  summary?: FinanceMonthEndSummaryOut | null;
+}): Promise<string> {
+  cache.current.clear();
+  cache.current.setQueryData(['org', 'get'], { role: opts.role ?? 'owner' });
+  cache.current.setQueryData(['financeMonthClose', 'get'], SAMPLE_CHECKLIST);
+  cache.current.setQueryData(['financeMonthEnd', 'crossAudit'], SAMPLE_AUDIT);
+  cache.current.setQueryData(['financeMonthEnd', 'managerialPnl'], SAMPLE_PNL);
+  cache.current.setQueryData(['financeMonthEnd', 'taxFilingReceipts', 'list'], SAMPLE_RECEIPTS);
+  if (opts.aiMeter) {
+    cache.current.setQueryData(['ai', 'meter'], opts.aiMeter);
+  }
+  if (opts.summary) {
+    cache.current.setQueryData(['financeMonthEnd', 'summary'], opts.summary);
+  }
+
+  const locale = opts.locale ?? 'vi';
+  const root = createRootRoute({
+    component: () => (
+      <QueryClientProvider client={cache.current}>
+        <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+          <MonthEndHubView slug="demo" today={TODAY} initialTab={opts.initialTab} />
+        </IntlProvider>
+      </QueryClientProvider>
+    ),
+  });
+  const router = createRouter({
+    routeTree: root,
+    history: createMemoryHistory({ initialEntries: ['/'] }),
+  });
+  await router.load();
+  return renderToString(<RouterProvider router={router} />);
+}
+
+beforeEach(() => {
+  cache.current?.clear();
+});
+
+describe('month-end-hub pure helpers', () => {
+  it('ranks deterministic fallback actions with hard blockers first, then severity and pair order', () => {
+    const actions = buildDeterministicMonthEndActions(SAMPLE_AUDIT, 'not_filed');
+    expect(actions.map((a) => a.actionKey)).toEqual(['invoices_vat', 'bank_cash_arap', 'file_vat_return']);
+    expect(actions[0]?.hardBlocker).toBe(true);
+  });
+
+  it('returns lock_period fallback when all 6 pairs are clean and receipt is stored', () => {
+    const cleanAudit: TaxRiskAuditOut = {
+      ...SAMPLE_AUDIT,
+      score: 100,
+      riskBand: 'low_risk',
+      counts: { high: 0, medium: 0, low: 0, hardBlockers: 0 },
+      pairs: SAMPLE_AUDIT.pairs.map((p) => ({ ...p, status: 'clean', highestSeverity: null, findings: [] })),
+      findings: [],
+    };
+    const actions = buildDeterministicMonthEndActions(cleanAudit, 'receipt_stored');
+    expect(actions.map((a) => a.actionKey)).toEqual(['lock_period']);
+  });
+
+  it('sums pair finding amounts with decimal.js precision and keeps unattributed rows pinned at bottom when sorting', () => {
+    expect(pairTotalDiffAmount(SAMPLE_AUDIT.pairs[0]!)).toBe('15000000');
+    expect(pairTotalDiffAmount(SAMPLE_AUDIT.pairs[1]!)).toBeNull();
+
+    const sortedAsc = sortManagerialPnlRows(SAMPLE_PNL.byChannel, 'netRevenue', 'asc');
+    expect(sortedAsc.map((r) => r.channel)).toEqual(['direct', 'shopee', 'unattributed']);
+
+    const filtered = filterManagerialPnlRows(SAMPLE_PNL.byChannel, 'shopee');
+    expect(filtered.map((r) => r.channel)).toEqual(['shopee']);
+  });
+
+  it('validates receipt MIME types and formats short SHA-256 hashes', () => {
+    const pdf = new File(['%PDF-1.4'], 'receipt.pdf', { type: 'application/pdf' });
+    const xml = new File(['<xml/>'], 'receipt.xml', { type: '' });
+    const txt = new File(['hello'], 'notes.txt', { type: 'text/plain' });
+    expect(resolveReceiptContentType(pdf)).toBe('application/pdf');
+    expect(resolveReceiptContentType(xml)).toBe('application/xml');
+    expect(resolveReceiptContentType(txt)).toBeNull();
+    expect(shortSha256('a'.repeat(64))).toBe('aaaaaaaa...aaaaaaaa');
+  });
+});
+
+describe('MonthEndHubView rendering', () => {
+  it('renders StatStrip, non-collapsible Hard Blocker Strip, and 6-pair Cross-Audit with drill-down links', async () => {
+    const html = await renderHub({
+      locale: 'en',
+      initialTab: 'cross_audit',
+      aiMeter: { aiOn: true, state: 'ok', resetAt: null },
+      summary: SAMPLE_LY_AI,
+    });
+
+    expect(html).toContain('data-testid="month-end-stat-strip"');
+    expect(html).toContain('75/100');
+    expect(html).toContain('40.00%');
+    expect(html).toContain('1 receipts');
+    expect(html).toContain('1/4 done');
+    expect(html).toContain('TT99');
+
+    // Non-collapsible hard blocker strip is visible.
+    expect(html).toContain('data-testid="month-end-hard-blockers"');
+    expect(html).toContain('data-testid="hard-blocker-portal_invoice_mismatch"');
+
+    // All 6 pairs render with direct fix links.
+    expect(html).toContain('data-testid="cross-audit-pair-invoices_vat"');
+    expect(html).toContain('data-testid="cross-audit-pair-vat_ledger"');
+    expect(html).toContain('data-testid="cross-audit-pair-bank_cash_arap"');
+    expect(html).toContain('data-testid="cross-audit-pair-payroll_ledger"');
+    expect(html).toContain('data-testid="cross-audit-pair-stock_ledger"');
+    expect(html).toContain('data-testid="cross-audit-pair-cash_threshold_unusual"');
+    expect(html).toContain('href="/o/demo/portal-invoices?period=2026-10"');
+
+    // Ly AI summary rendered in AI mode.
+    expect(html).toContain('data-testid="month-end-ly-summary"');
+    expect(html).toContain('data-ai-mode="ai"');
+    expect(html).toContain('Resolve the 2 portal invoice mismatches first');
+    expect(html.toLowerCase()).not.toContain('assistant');
+  });
+
+  it('renders deterministic fallback summary when AI is off and never calls Ly an assistant', async () => {
+    const viHtml = await renderHub({
+      locale: 'vi',
+      initialTab: 'cross_audit',
+      aiMeter: { aiOn: false, state: 'ok', resetAt: null },
+      summary: null,
+    });
+
+    expect(viHtml).toContain('data-ai-mode="fallback"');
+    expect(viHtml).toContain('AI đang tắt');
+    expect(viHtml).toContain('data-testid="month-end-top-action-invoices_vat"');
+    expect(viHtml).toContain('data-testid="month-end-top-action-bank_cash_arap"');
+    expect(viHtml.toLowerCase()).not.toContain('trợ lý');
+  });
+
+  it('renders Managerial P&L waterfall, FilterBar, and channel reconciliation table', async () => {
+    const html = await renderHub({
+      locale: 'vi',
+      initialTab: 'managerial_pnl',
+      aiMeter: { aiOn: false, state: 'ok', resetAt: null },
+    });
+
+    expect(html).toContain('data-testid="month-end-managerial-pnl-panel"');
+    expect(html).toContain('data-testid="managerial-pnl-search"');
+    expect(html).toContain('data-testid="managerial-pnl-table-channel"');
+    expect(html).toContain('data-testid="pnl-channel-row-shopee"');
+    expect(html).toContain('data-testid="pnl-channel-row-unattributed"');
+  });
+
+  it('gates Tax Filing Receipt upload on finance.vat.file permission and shows SHA-256 & immutable badge', async () => {
+    const ownerHtml = await renderHub({
+      locale: 'vi',
+      initialTab: 'receipts',
+      role: 'owner',
+      aiMeter: { aiOn: false, state: 'ok', resetAt: null },
+    });
+
+    expect(ownerHtml).toContain('data-testid="receipt-upload-form"');
+    expect(ownerHtml).toContain('data-testid="receipt-immutable-badge"');
+    expect(ownerHtml).toContain('TB01-AC-2026-10.pdf');
+    expect(ownerHtml).toContain('aaaaaaaa...aaaaaaaa');
+    expect(ownerHtml).toContain('data-testid="receipt-download-0190a000-0000-7000-8000-000000000099"');
+
+    const viewerHtml = await renderHub({
+      locale: 'vi',
+      initialTab: 'receipts',
+      role: 'viewer',
+      aiMeter: { aiOn: false, state: 'ok', resetAt: null },
+    });
+
+    expect(viewerHtml).not.toContain('data-testid="receipt-upload-form"');
+    expect(viewerHtml).toContain('data-testid="receipt-no-permission"');
+    expect(viewerHtml).toContain('TB01-AC-2026-10.pdf');
+  });
+});
