@@ -292,6 +292,16 @@ function normalizeProviderKey(raw: string): string {
   return cleaned.length > 0 ? cleaned : 'unknown';
 }
 
+function providerKeyOf(input: IntegrationProbeInput): string {
+  if (input.family === 'einvoice') {
+    return normalizeProviderKey(input.provider === 'einvoice_sandbox' ? 'einvoice_sandbox' : input.provider);
+  }
+  if (input.family === 'bank_feed') {
+    return normalizeProviderKey(input.provider);
+  }
+  return input.product === 'asp' ? 'misa_asp' : 'misa_amis';
+}
+
 export async function runIntegrationProbe(
   deps: IntegrationProbeDeps,
   actor: Actor,
@@ -299,20 +309,35 @@ export async function runIntegrationProbe(
   input: IntegrationProbeInput,
 ): Promise<IntegrationProbeResult> {
   const family: IntegrationProbeFamily = input.family;
-  let outcome: { providerKey: string; result: IntegrationProbeResult };
+  const provider = providerKeyOf(input);
 
-  if (input.family === 'einvoice') {
-    outcome = await probeEInvoice(deps, actor, orgId, input);
-  } else if (input.family === 'bank_feed') {
-    outcome = await probeBankFeed(deps, input);
-  } else {
-    outcome = await probeMisaAmis(deps, actor, orgId, input);
+  // Reserve a rate-limit slot (30/hr per org) BEFORE any outbound HTTP call or provider I/O.
+  const reserved = await deps.runtime.execute<{ key: string }>(
+    'finance.integration_probe.record',
+    { phase: 'begin', providerFamily: family, provider },
+    { actor, orgId },
+  );
+
+  // Run the stateless outbound probe outside any DB transaction; candidate credentials stay in memory only.
+  let outcome: { providerKey: string; result: IntegrationProbeResult };
+  try {
+    if (input.family === 'einvoice') {
+      outcome = await probeEInvoice(deps, actor, orgId, input);
+    } else if (input.family === 'bank_feed') {
+      outcome = await probeBankFeed(deps, input);
+    } else {
+      outcome = await probeMisaAmis(deps, actor, orgId, input);
+    }
+  } catch {
+    outcome = { providerKey: provider, result: { status: 'BAD_RESPONSE' } };
   }
 
-  // Record audit & rate limit through Runtime.execute() with zero credentials and zero upstream bodies.
+  // Finalize the reserved external_call row with ONLY the closed outcome (zero credentials or bodies).
   await deps.runtime.execute(
     'finance.integration_probe.record',
     {
+      phase: 'finish',
+      key: reserved.key,
       providerFamily: family,
       provider: normalizeProviderKey(outcome.providerKey),
       outcome: outcome.result.status,

@@ -3,14 +3,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SepayError } from '@ludy/bank-feed';
 import { AmisError } from '@ludy/misa-amis';
-import { EgressError, type Actor, type Runtime } from '@ludy/kernel-runtime';
+import { DomainError, EgressError, type Actor, type Runtime } from '@ludy/kernel-runtime';
 import { probeAmisTransport, runIntegrationProbe } from '../src/integration-probe.ts';
 
 const OWNER_ACTOR: Actor = { type: 'user', userId: '00000000-0000-7000-8000-000000000001' };
 const ORG_ID = '00000000-0000-7000-8000-000000000010';
 
-function makeFakeRuntime(entityTaxCode: string | null = '0312345678') {
+function makeFakeRuntime(entityTaxCode: string | null = '0312345678', options?: { rateLimited?: boolean }) {
   const executed: Array<{ command: string; input: unknown }> = [];
+  let seq = 0;
   const runtime = {
     query: vi.fn(async (name: string) => {
       if (name === 'finance.legal_entities.list') {
@@ -18,8 +19,15 @@ function makeFakeRuntime(entityTaxCode: string | null = '0312345678') {
       }
       return [];
     }),
-    execute: vi.fn(async (command: string, input: unknown) => {
+    execute: vi.fn(async (command: string, input: Record<string, unknown>) => {
       executed.push({ command, input });
+      if (command === 'finance.integration_probe.record' && input.phase === 'begin') {
+        if (options?.rateLimited) {
+          throw new DomainError('RATE_LIMITED', 429, 'Đã kiểm tra kết nối quá nhiều lần trong một giờ qua; hãy đợi một lát rồi thử lại');
+        }
+        seq += 1;
+        return { key: `finance.integration_probe:${String(input.providerFamily)}:${String(input.provider)}:test-${seq}` };
+      }
       return { recorded: true };
     }),
   } as unknown as Runtime;
@@ -46,13 +54,104 @@ describe('stateless Test-Before-Save integration probes (Wave 66c)', () => {
     expect(executed).toEqual([
       {
         command: 'finance.integration_probe.record',
-        input: { providerFamily: 'einvoice', provider: 'einvoice_sandbox', outcome: 'OK' },
+        input: { phase: 'begin', providerFamily: 'einvoice', provider: 'einvoice_sandbox' },
       },
       {
         command: 'finance.integration_probe.record',
-        input: { providerFamily: 'bank_feed', provider: 'bank_sandbox', outcome: 'OK' },
+        input: {
+          phase: 'finish',
+          key: 'finance.integration_probe:einvoice:einvoice_sandbox:test-1',
+          providerFamily: 'einvoice',
+          provider: 'einvoice_sandbox',
+          outcome: 'OK',
+        },
+      },
+      {
+        command: 'finance.integration_probe.record',
+        input: { phase: 'begin', providerFamily: 'bank_feed', provider: 'bank_sandbox' },
+      },
+      {
+        command: 'finance.integration_probe.record',
+        input: {
+          phase: 'finish',
+          key: 'finance.integration_probe:bank_feed:bank_sandbox:test-2',
+          providerFamily: 'bank_feed',
+          provider: 'bank_sandbox',
+          outcome: 'OK',
+        },
       },
     ]);
+  });
+
+  it('rejects with 429 RATE_LIMITED before invoking any outbound provider probe call', async () => {
+    const { runtime, executed } = makeFakeRuntime('0312345678', { rateLimited: true });
+    const bankAccounts = vi.fn(async () => []);
+    const einvoiceTest = vi.fn(async () => 'works' as const);
+    const amisCompanyInfo = vi.fn(async () => ({}));
+
+    await expect(
+      runIntegrationProbe(
+        {
+          runtime,
+          bankFeedHosted: {
+            bank_sepay: {
+              id: 'bank_sepay',
+              hosts: ['my.sepay.vn'],
+              accounts: bankAccounts,
+              pull: vi.fn(),
+            },
+          },
+        },
+        OWNER_ACTOR,
+        ORG_ID,
+        { family: 'bank_feed', provider: 'bank_sepay', apiToken: 'token-123' },
+      ),
+    ).rejects.toMatchObject({ code: 'RATE_LIMITED', status: 429 });
+
+    await expect(
+      runIntegrationProbe(
+        {
+          runtime,
+          einvoiceProviders: {
+            misa: {
+              id: 'misa',
+              hosts: ['api.meinvoice.vn'],
+              connectFields: ['username', 'password'],
+              capabilities: { signing: 'provider_hsm' },
+              testConnection: einvoiceTest,
+              listTemplates: vi.fn(async () => []),
+            } as never,
+          },
+        },
+        OWNER_ACTOR,
+        ORG_ID,
+        { family: 'einvoice', provider: 'misa', fields: { username: 'u', password: 'p' } },
+      ),
+    ).rejects.toMatchObject({ code: 'RATE_LIMITED', status: 429 });
+
+    await expect(
+      runIntegrationProbe(
+        {
+          runtime,
+          misaAmisProbeClient: {
+            companyInfo: amisCompanyInfo,
+            dictionary: vi.fn(),
+            saveDictionary: vi.fn(),
+            save: vi.fn(),
+            remove: vi.fn(),
+            callbackResults: vi.fn(),
+          },
+        },
+        OWNER_ACTOR,
+        ORG_ID,
+        { family: 'misa_amis', product: 'amis', accessCode: 'code-123' },
+      ),
+    ).rejects.toMatchObject({ code: 'RATE_LIMITED', status: 429 });
+
+    expect(bankAccounts).not.toHaveBeenCalled();
+    expect(einvoiceTest).not.toHaveBeenCalled();
+    expect(amisCompanyInfo).not.toHaveBeenCalled();
+    expect(executed).toHaveLength(3);
   });
 
   it('detects TAX_CODE_MISMATCH and never logs credentials in audit command', async () => {
@@ -84,7 +183,8 @@ describe('stateless Test-Before-Save integration probes (Wave 66c)', () => {
     const serialized = JSON.stringify(executed);
     expect(serialized).not.toContain('super-secret-password');
     expect(serialized).not.toContain('secret-user');
-    expect(executed[0]?.input).toEqual({
+    expect(executed[1]?.input).toMatchObject({
+      phase: 'finish',
       providerFamily: 'einvoice',
       provider: 'misa',
       outcome: 'TAX_CODE_MISMATCH',
