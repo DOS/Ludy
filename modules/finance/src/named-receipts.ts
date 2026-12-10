@@ -116,6 +116,12 @@ export async function namedReceiptsByDocument(ctx: QueryContext, documentIds: re
        AND cv.voucher_type = 'bank_credit'
        AND cv.fx_settlements IS NULL
        AND cv.bank_line_id IS NOT NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM ludy_kernel.proposal q
+          WHERE q.org_id = cv.org_id
+            AND q.id = cv.proposal_id
+            AND q.payload #>> '{matchedBy,invoice,number}' IS NOT NULL
+       )
        AND cv.party_id IN (
          SELECT pg.id FROM ludy_kernel.party pg
           WHERE pg.org_id = d.org_id AND (pg.id = coalesce(pd.duplicate_of, pd.id) OR pg.duplicate_of = coalesce(pd.duplicate_of, pd.id))

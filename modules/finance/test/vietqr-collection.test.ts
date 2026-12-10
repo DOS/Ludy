@@ -229,5 +229,41 @@ describe('LDY and legacy LN tag matching in named-receipts and bank-match', () =
       partyId: P2,
       reason: 'reminder',
     });
+
+    // Ambiguous duplicate series+number across two parties: skip LDY invoice match completely.
+    const duplicateSeriesInvoices: MatchInvoice[] = [
+      { partyId: P1, series: 'C26TAA', number: '0000123', total: '10000000' },
+      { partyId: P2, series: 'C26TAA', number: '0000123', total: '8000000' },
+    ];
+    const ambiguousLdy = matchLine({ description: 'CT DEN:LDY C26TAA-0000123 FT4', amount: '8000000' }, parties, duplicateSeriesInvoices, []);
+    expect(ambiguousLdy.suggested).toBeNull();
+    expect(ambiguousLdy.candidates.filter((c) => c.reason === 'invoice')).toEqual([]);
+
+    // Conflicting known counterpartyAccount party (P2) vs LDY invoice party (P1): do not emit LDY invoice match for P1.
+    const conflictingAccount = matchLine(
+      { description: 'CT DEN:LDY C26TAA-0000123 FT5', amount: '10000000' },
+      parties,
+      invoices,
+      [],
+      [],
+      [P2],
+    );
+    expect(conflictingAccount.candidates.filter((c) => c.reason === 'invoice')).toEqual([]);
+    expect(conflictingAccount.suggested).toEqual({ partyId: P2, reason: 'account' });
+
+    // Matching known counterpartyAccount party (P1) with LDY invoice party (P1): emits LDY invoice match cleanly.
+    const alignedAccount = matchLine(
+      { description: 'CT DEN:LDY C26TAA-0000123 FT6', amount: '10000000' },
+      parties,
+      invoices,
+      [],
+      [],
+      [P1],
+    );
+    expect(alignedAccount.suggested).toEqual({
+      partyId: P1,
+      reason: 'invoice',
+      invoice: { series: 'C26TAA', number: '0000123' },
+    });
   });
 });
