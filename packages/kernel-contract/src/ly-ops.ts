@@ -2,7 +2,7 @@
 // Shared contract for Wave 67b: Interactive Finance Coworker (Ly) Operations Drawer,
 // SSE Tool-Trace Chips, and Human-Approved Confirmation Action Cards (#7934).
 import { z } from 'zod';
-import { zId } from './common.ts';
+import { zId } from './schemas.ts';
 
 export const LY_OPS_MAX_TOOL_STEPS = 4;
 export const LY_OPS_TURN_TIMEOUT_MS = 45_000;
