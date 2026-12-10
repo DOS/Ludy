@@ -761,6 +761,8 @@ import {
   zHrShiftRosterCopyWeekResult,
   zHrShiftRosterPublish,
   zHrShiftRosterPublishResult,
+  zHrShiftScheduleAiAsk,
+  zHrShiftScheduleAiResult,
 } from './hr-stage18.ts';
 import {
   zHrPayslipDisputeResolve,
@@ -1245,6 +1247,7 @@ export const hrContract = {
       approve: oc.input(zHrShiftOpenClaimDecide).output(zHrShiftOpenClaimDecisionResult),
       reject: oc.input(zHrShiftOpenClaimDecide).output(zHrShiftOpenClaimDecisionResult),
     },
+    aiScheduleCheck: oc.input(zHrShiftScheduleAiAsk).output(zHrShiftScheduleAiResult),
   },
   team: {
     directory: oc.input(zHrTeamDirectoryAsk).output(zHrTeamDirectoryResult),

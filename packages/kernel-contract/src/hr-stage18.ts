@@ -266,3 +266,99 @@ export const zHrSelfShiftOpenClaimResult = z.object({
   updatedAt: z.string(),
 });
 export type HrSelfShiftOpenClaimResult = z.infer<typeof zHrSelfShiftOpenClaimResult>;
+
+// ---------------------------------------------------------------------------
+// S18-3 (#7866): Pseudonymized Ly Weekly Shift Schedule Check (`hr.shift.schedule_ai`)
+// ---------------------------------------------------------------------------
+
+export const HR_SHIFT_SCHEDULE_AI_STATES = ['used', 'off', 'budget', 'busy', 'failed', 'no_data'] as const;
+export type HrShiftScheduleAiState = (typeof HR_SHIFT_SCHEDULE_AI_STATES)[number];
+
+export const zHrShiftScheduleAiAsk = z.strictObject({
+  legalEntityId: zId.optional(),
+  weekStart: zLocalDate.optional(),
+  departmentId: zId.optional(),
+  language: z.enum(['vi', 'en']).default('vi'),
+  withAi: z.boolean().default(true),
+});
+export type HrShiftScheduleAiAsk = z.input<typeof zHrShiftScheduleAiAsk>;
+
+export const zHrShiftScheduleAiCounts = z.strictObject({
+  weekStart: zLocalDate,
+  weekEnd: zLocalDate,
+  totalEmployees: z.number().int().min(0),
+  totalMatchingEmployees: z.number().int().min(0),
+  truncated: z.boolean().optional(),
+  totalAssignments: z.number().int().min(0),
+  draftCount: z.number().int().min(0),
+  publishedCount: z.number().int().min(0),
+  openSlotsCount: z.number().int().min(0),
+  unfilledSlotsCount: z.number().int().min(0),
+  pendingOpenClaimsCount: z.number().int().min(0),
+  restConflictCount: z.number().int().min(0),
+  nightShiftCount: z.number().int().min(0),
+  nightImbalanceCount: z.number().int().min(0),
+  nearOtCapCount: z.number().int().min(0),
+  exceedsOtCapCount: z.number().int().min(0),
+});
+export type HrShiftScheduleAiCounts = z.infer<typeof zHrShiftScheduleAiCounts>;
+
+export const zHrShiftScheduleAiEmployeeItem = z.strictObject({
+  alias: z.string().regex(/^E\d+$/),
+  employeeId: zId,
+  displayName: z.string().nullable(),
+  departmentName: z.string().nullable(),
+  shiftCount: z.number().int().min(0),
+  draftCount: z.number().int().min(0),
+  nightShiftCount: z.number().int().min(0),
+  restConflictCount: z.number().int().min(0),
+  annualOtHoursUsed: z.number().min(0),
+  annualOtLimitHours: z.number().int().min(1),
+  otCapPercent: z.number().min(0),
+  nearOtCap: z.boolean(),
+  exceedsOtCap: z.boolean(),
+  shiftCodes: z.array(z.string()),
+  dates: z.array(zLocalDate),
+});
+export type HrShiftScheduleAiEmployeeItem = z.infer<typeof zHrShiftScheduleAiEmployeeItem>;
+
+export const zHrShiftScheduleAiOpenSlotItem = z.strictObject({
+  workDate: zLocalDate,
+  shiftCode: z.string(),
+  slotsNeeded: z.number().int().min(1),
+  remainingSlots: z.number().int().min(0),
+  pendingClaimsCount: z.number().int().min(0),
+});
+export type HrShiftScheduleAiOpenSlotItem = z.infer<typeof zHrShiftScheduleAiOpenSlotItem>;
+
+export const zHrShiftScheduleAiResult = z.strictObject({
+  status: z.enum(HR_SHIFT_SCHEDULE_AI_STATES),
+  usedAi: z.boolean(),
+  tainted: z.literal(true),
+  legalEntityId: zId,
+  weekStart: zLocalDate,
+  weekEnd: zLocalDate,
+  summary: z.string(),
+  highlights: z.array(z.string()),
+  nextActions: z.array(z.string()),
+  deterministicSummary: z.string(),
+  counts: zHrShiftScheduleAiCounts,
+  employees: z.array(zHrShiftScheduleAiEmployeeItem),
+  openSlots: z.array(zHrShiftScheduleAiOpenSlotItem),
+  totalCount: z.number().int().min(0),
+  truncated: z.boolean().optional(),
+  promptTruncated: z.boolean().optional(),
+});
+export type HrShiftScheduleAiResult = z.infer<typeof zHrShiftScheduleAiResult>;
+
+export const zHrShiftScheduleAiAudit = z.strictObject({
+  aiStatus: z.enum(HR_SHIFT_SCHEDULE_AI_STATES),
+  totalAssignments: z.number().int().min(0),
+  draftCount: z.number().int().min(0),
+  unfilledSlotsCount: z.number().int().min(0),
+  pendingOpenClaimsCount: z.number().int().min(0),
+  restConflictCount: z.number().int().min(0),
+  nightImbalanceCount: z.number().int().min(0),
+  nearOtCapCount: z.number().int().min(0),
+});
+export type HrShiftScheduleAiAudit = z.infer<typeof zHrShiftScheduleAiAudit>;
