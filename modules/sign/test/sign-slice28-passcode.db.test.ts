@@ -76,12 +76,12 @@ suite('eSign Slice 28 signer passcode / access PIN on PostgreSQL 17 (#7839)', ()
       { actor: asUser(ownerA), orgId: orgA },
     );
     await workerRuntime.execute(
-      'sign.envelope.mark_inspected',
+      'sign.envelope.inspect_complete',
       {
         envelopeId: created.envelopeId,
-        inspectStatus: 'passed',
+        outcome: 'passed',
         pageCount: 1,
-        pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842 }],
+        pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
       },
       { actor: asSystem('sign-worker'), orgId: orgA },
     );
@@ -97,6 +97,27 @@ suite('eSign Slice 28 signer passcode / access PIN on PostgreSQL 17 (#7839)', ()
         requireEmailOtp: false,
         passcode,
         passcodeHint,
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await runtime.execute(
+      'sign.field.set',
+      {
+        envelopeId: created.envelopeId,
+        fields: [
+          {
+            signerId: added.signerId,
+            fieldType: 'signature',
+            pageNumber: 1,
+            xNorm: 0.15,
+            yNorm: 0.72,
+            wNorm: 0.25,
+            hNorm: 0.08,
+            label: 'Chu ky Ben B',
+            required: true,
+            proposedByAi: false,
+          },
+        ],
       },
       { actor: asUser(ownerA), orgId: orgA },
     );
