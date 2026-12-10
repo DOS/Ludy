@@ -284,7 +284,8 @@ function computeRemindersPlanFromSnapshot(
       emp.status === 'active' &&
       (!endedOn || endedOn >= clock.dateVn) &&
       emp.user_id &&
-      (empRole === 'owner' || empRole === 'admin' || empRole === 'member')
+      (empRole === 'owner' || empRole === 'admin' || empRole === 'member') &&
+      inLeScope(emp.user_id, emp.legal_entity_id)
     ) {
       activeLinkedEmployees.push(emp);
     }

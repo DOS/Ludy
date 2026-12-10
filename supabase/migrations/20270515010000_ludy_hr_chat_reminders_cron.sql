@@ -653,6 +653,33 @@ BEGIN
             AND tm.user_id = v_recipient_user_id
             AND tm.role IN ('owner', 'admin', 'member')
             AND ua.disabled_at IS NULL
+            AND (
+              v_kind <> 'attendance_reminder'
+              OR EXISTS (
+                SELECT 1
+                FROM ludy_hr.payroll_employee pe
+                WHERE pe.org_id = tm.org_id
+                  AND pe.user_id = tm.user_id
+                  AND pe.erased_at IS NULL
+                  AND pe.status = 'active'
+                  AND (
+                    tm.role IN ('owner', 'admin')
+                    OR EXISTS (
+                      SELECT 1
+                      FROM ludy_kernel.role_assignment ra
+                      WHERE ra.org_id = tm.org_id
+                        AND ra.user_id = tm.user_id
+                        AND (ra.legal_entity_id IS NULL OR ra.legal_entity_id = pe.legal_entity_id)
+                    )
+                    OR NOT EXISTS (
+                      SELECT 1
+                      FROM ludy_kernel.role_assignment ra
+                      WHERE ra.org_id = tm.org_id
+                        AND ra.user_id = tm.user_id
+                    )
+                  )
+              )
+            )
         )
       ) THEN
         RAISE EXCEPTION 'HR_CHAT_DELIVERY_INVALID' USING ERRCODE = '22023';
@@ -749,20 +776,35 @@ BEGIN
     l.external_chat_id,
     (l.id IS NOT NULL AND l.revoked_at IS NULL AND l.consent_given_at IS NOT NULL
      AND EXISTS (
-       SELECT 1 FROM ludy_hr.payroll_employee pe
-       WHERE pe.org_id = d.org_id
-         AND pe.user_id = d.recipient_user_id
-         AND pe.erased_at IS NULL
-         AND pe.status = 'active'
-     )
-     AND EXISTS (
        SELECT 1
        FROM ludy_kernel.tenant_member tm
        JOIN ludy_kernel.user_account ua ON ua.id = tm.user_id
+       JOIN ludy_hr.payroll_employee pe
+         ON pe.org_id = tm.org_id
+        AND pe.user_id = tm.user_id
+        AND pe.erased_at IS NULL
+        AND pe.status = 'active'
        WHERE tm.org_id = d.org_id
          AND tm.user_id = d.recipient_user_id
          AND tm.role IN ('owner', 'admin', 'member')
          AND ua.disabled_at IS NULL
+         AND (
+           d.kind <> 'attendance_reminder'
+           OR tm.role IN ('owner', 'admin')
+           OR EXISTS (
+             SELECT 1
+             FROM ludy_kernel.role_assignment ra
+             WHERE ra.org_id = tm.org_id
+               AND ra.user_id = tm.user_id
+               AND (ra.legal_entity_id IS NULL OR ra.legal_entity_id = pe.legal_entity_id)
+           )
+           OR NOT EXISTS (
+             SELECT 1
+             FROM ludy_kernel.role_assignment ra
+             WHERE ra.org_id = tm.org_id
+               AND ra.user_id = tm.user_id
+           )
+         )
      )),
     d.kind,
     d.deep_link_path,

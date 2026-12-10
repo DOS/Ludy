@@ -220,7 +220,7 @@ describe.skipIf(!ADMIN)(
       }
     });
 
-    it('marks recipient_consented = false in chat_delivery_context when demoted to viewer or user_account.disabled_at IS NOT NULL (#7267)', async () => {
+    it('marks recipient_consented = false in chat_delivery_context when demoted to viewer, out of le_scope, or user_account.disabled_at IS NOT NULL (#7267)', async () => {
       const leRes = await adminClient.query<{ id: string }>(
         `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`,
         [orgId],
@@ -273,6 +273,7 @@ describe.skipIf(!ADMIN)(
         }
       };
 
+      let leBId: string | null = null;
       try {
         expect(await readCtx()).toBe(true);
         await adminClient.query(
@@ -285,11 +286,35 @@ describe.skipIf(!ADMIN)(
           [orgId, users.member],
         );
         expect(await readCtx()).toBe(true);
+
+        const leBRes = await adminClient.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.legal_entity (org_id, name, created_by)
+           VALUES ($1, 'Inv LE B', $2)
+           RETURNING id`,
+          [orgId, users.owner],
+        );
+        leBId = leBRes.rows[0]!.id;
+        await adminClient.query(
+          `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+           VALUES ($1, $2, 'external_accountant', $3, $4)`,
+          [orgId, users.member, leBId, users.owner],
+        );
+        expect(await readCtx()).toBe(false);
+        await adminClient.query('DELETE FROM ludy_kernel.role_assignment WHERE org_id = $1', [orgId]);
+        expect(await readCtx()).toBe(true);
+
         await adminClient.query(`UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1`, [
           users.member,
         ]);
         expect(await readCtx()).toBe(false);
       } finally {
+        await adminClient.query('DELETE FROM ludy_kernel.role_assignment WHERE org_id = $1', [orgId]);
+        if (leBId) {
+          await adminClient.query('DELETE FROM ludy_kernel.legal_entity WHERE org_id = $1 AND id = $2', [
+            orgId,
+            leBId,
+          ]);
+        }
         await adminClient.query(
           `UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`,
           [orgId, users.member],
