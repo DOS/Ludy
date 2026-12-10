@@ -141,6 +141,83 @@ export const zPortalReconciliation = z.object({
 });
 export type PortalReconciliation = z.infer<typeof zPortalReconciliation>;
 
+// Deterministic 3-way reconciliation across GDT CQT portal rows, Ludy books, and bank statement lines (Wave 66d, #7956).
+export const THREE_WAY_OUTCOMES = [
+  'matched_3way',
+  'missing_in_books',
+  'missing_in_cqt',
+  'amount_mismatch',
+  'unpaid_or_unmatched_bank',
+] as const;
+export type ThreeWayOutcome = (typeof THREE_WAY_OUTCOMES)[number];
+
+export const THREE_WAY_SETTLEMENT_STATUSES = ['paid', 'partial', 'unpaid'] as const;
+export type ThreeWaySettlementStatus = (typeof THREE_WAY_SETTLEMENT_STATUSES)[number];
+
+export const THREE_WAY_BANK_MATCH_REASONS = ['invoice_number', 'tax_code_amount', 'counterparty_amount'] as const;
+export type ThreeWayBankMatchReason = (typeof THREE_WAY_BANK_MATCH_REASONS)[number];
+
+export const zThreeWayBankMatch = z.object({
+  bankLineId: zId,
+  bankAccount: z.string(),
+  valueDate: zLocalDate,
+  amount: zMoney,
+  description: z.string(),
+  reference: z.string().nullable(),
+  linkedVoucherId: zId.nullable(),
+  reason: z.enum(THREE_WAY_BANK_MATCH_REASONS),
+});
+export type ThreeWayBankMatch = z.infer<typeof zThreeWayBankMatch>;
+
+export const zThreeWayReconcileItem = z.object({
+  outcome: z.enum(THREE_WAY_OUTCOMES),
+  twoWayOutcome: z.enum(RECONCILE_OUTCOMES),
+  settlementStatus: z.enum(THREE_WAY_SETTLEMENT_STATUSES),
+  portal: zPortalRow.nullable(),
+  ludy: zLudyInvoice.nullable(),
+  bankMatches: z.array(zThreeWayBankMatch),
+  currency: z.string(),
+  cqtAmount: zMoney.nullable(),
+  booksAmount: zMoney.nullable(),
+  bankAmount: zMoney,
+  bankRemainingAmount: zMoney.nullable(),
+  differences: z.array(z.enum(RECONCILE_DIFFERENCES)),
+});
+export type ThreeWayReconcileItem = z.infer<typeof zThreeWayReconcileItem>;
+
+export const zThreeWayReconcileSummary = z.object({
+  totalItems: z.number().int().nonnegative(),
+  matched3way: z.number().int().nonnegative(),
+  missingInBooks: z.number().int().nonnegative(),
+  missingInCqt: z.number().int().nonnegative(),
+  amountMismatch: z.number().int().nonnegative(),
+  unpaidOrUnmatchedBank: z.number().int().nonnegative(),
+  unmatchedBankLines: z.number().int().nonnegative(),
+  totalCqtAmount: zMoney,
+  totalBooksAmount: zMoney,
+  totalBankMatchedAmount: zMoney,
+});
+export type ThreeWayReconcileSummary = z.infer<typeof zThreeWayReconcileSummary>;
+
+export const zPortalThreeWayInput = z.object({
+  period: zVatPeriod,
+  legalEntityId: zId.optional(),
+  direction: z.enum(PORTAL_LIST_DIRECTIONS).optional(),
+  graceDays: z.number().int().min(0).max(90).optional(),
+});
+export type PortalThreeWayInput = z.infer<typeof zPortalThreeWayInput>;
+
+export const zPortalThreeWayReconciliation = z.object({
+  direction: z.enum(PORTAL_LIST_DIRECTIONS),
+  period: z.object({ period: zVatPeriod, kind: z.enum(['month', 'quarter']), from: zLocalDate, to: zLocalDate }),
+  graceDays: z.number().int().min(0).max(90),
+  lists: z.array(zPortalList),
+  summary: zThreeWayReconcileSummary,
+  items: z.array(zThreeWayReconcileItem),
+  truncated: z.boolean(),
+});
+export type PortalThreeWayReconciliation = z.infer<typeof zPortalThreeWayReconciliation>;
+
 // Asking the client company for its missing purchase invoices by email (issue #669). The mail goes to the org's contact
 // email (Settings); reminderDay is the day of the month (1 to 28) of the monthly reminder, null when it is off.
 export const MISSING_INVOICE_REMINDER_DAY_MAX = 28;

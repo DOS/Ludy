@@ -7154,6 +7154,9 @@ export function createRpcHandler(
       reconcile: os.portalList.reconcile.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.portal_list.reconcile', input, { actor, orgId })),
       ),
+      reconcileThreeWay: os.portalList.reconcileThreeWay.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.portal_reconcile.three_way', input, { actor, orgId })),
+      ),
       import: os.portalList.import.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.portal_list.import', input, { actor, orgId })),
       ),

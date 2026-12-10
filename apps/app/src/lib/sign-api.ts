@@ -679,6 +679,15 @@ export interface PublicSignField {
 
 export type { SignPublicBranding };
 
+export interface SignPublicSignerProgress {
+  name: string;
+  roleLabel: string;
+  signerRole: 'signer' | 'approver';
+  routingOrder: number;
+  status: string;
+  signedAt: string | null;
+}
+
 export type PublicSignViewState =
   | {
       state: 'ready';
@@ -745,11 +754,16 @@ export type PublicSignViewState =
     }
   | {
       state: 'already_completed';
+      orgName?: string;
       branding?: SignPublicBranding | null | undefined;
       title: string;
       status: string;
       signerRole?: SignSignerRole;
       inPerson?: boolean;
+      completedAt?: string | null;
+      hasSealedPdf?: boolean;
+      hasCertificate?: boolean;
+      signers?: readonly SignPublicSignerProgress[];
       deposit?: SignPublicDepositSummary | null;
       installments?: readonly SignPublicInstallmentItem[];
       installmentBank?: SignPublicInstallmentBank | null;
@@ -2726,13 +2740,33 @@ export const publicSignApi = {
     }
     if (raw.state === 'already_completed') {
       const branding = raw.branding !== undefined ? sanitizeSignPublicBranding(raw.branding) : undefined;
+      const rawSigners = Array.isArray(raw.signers)
+        ? (raw.signers as Record<string, unknown>[])
+            .filter(
+              (entry): entry is Record<string, unknown> =>
+                Boolean(entry && typeof entry === 'object' && typeof entry.name === 'string' && typeof entry.status === 'string'),
+            )
+            .map((entry): SignPublicSignerProgress => ({
+              name: String(entry.name),
+              roleLabel: typeof entry.roleLabel === 'string' ? entry.roleLabel : '',
+              signerRole: entry.signerRole === 'approver' ? 'approver' : 'signer',
+              routingOrder: typeof entry.routingOrder === 'number' ? entry.routingOrder : 1,
+              status: String(entry.status),
+              signedAt: typeof entry.signedAt === 'string' ? entry.signedAt : null,
+            }))
+        : undefined;
       return {
         state: 'already_completed',
+        ...(typeof raw.orgName === 'string' ? { orgName: raw.orgName } : {}),
         ...(branding !== undefined ? { branding } : {}),
         title: String(raw.title ?? ''),
         status: String(raw.status ?? 'completed'),
         ...(raw.signerRole === 'approver' || raw.signerRole === 'signer' ? { signerRole: raw.signerRole } : {}),
         ...(raw.inPerson === true ? { inPerson: true } : {}),
+        completedAt: typeof raw.completedAt === 'string' ? raw.completedAt : null,
+        hasSealedPdf: raw.hasSealedPdf === true,
+        hasCertificate: raw.hasCertificate === true,
+        ...(rawSigners && rawSigners.length > 0 ? { signers: rawSigners } : {}),
         deposit: normalizePublicDepositSummary(raw.deposit),
         ...(Array.isArray(raw.installments)
           ? { installments: raw.installments as SignPublicInstallmentItem[] }
@@ -2755,6 +2789,19 @@ export const publicSignApi = {
     const response = await postPublicResponse('/api/sign/pdf', {
       token,
       ...(documentId ? { documentId } : {}),
+    });
+    if (!response.ok) {
+      const data = (await response.json().catch(() => ({}))) as { code?: string; message?: string };
+      throw new PublicSignError(response.status, data.code ?? 'SIGN_PDF_UNAVAILABLE', data.message);
+    }
+    const buffer = await response.arrayBuffer();
+    return new Uint8Array(buffer);
+  },
+
+  downloadArtifact: async (token: string, artifact: 'sealed' | 'certificate'): Promise<Uint8Array> => {
+    const response = await postPublicResponse('/api/sign/pdf', {
+      token,
+      artifact,
     });
     if (!response.ok) {
       const data = (await response.json().catch(() => ({}))) as { code?: string; message?: string };

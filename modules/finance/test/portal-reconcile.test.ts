@@ -4,7 +4,20 @@
 import { describe, expect, it } from 'vitest';
 import { PORTAL_LIST_SKIP_REASONS as EXTRACT_SKIP_REASONS, type ExtractedPortalList } from '@ludy/extract-contract';
 import { PORTAL_LIST_SKIP_REASONS } from '@ludy/kernel-contract';
-import { checkPortalList, firstPerOutcome, invoiceSymbol, portalLookupWindows, portalStatus, reconcilePortalList, shiftCalendarDate, type LudyInvoice, type OwnTaxCodes, type PortalRow } from '../src/index.ts';
+import {
+  checkPortalList,
+  firstPerOutcome,
+  invoiceSymbol,
+  portalLookupWindows,
+  portalStatus,
+  reconcilePortalList,
+  reconcilePortalThreeWay,
+  shiftCalendarDate,
+  type LudyInvoice,
+  type OwnTaxCodes,
+  type PortalRow,
+  type ThreeWayBankLine,
+} from '../src/index.ts';
 
 const LIST = '00000000-0000-7000-8000-000000000001';
 const SELLER = '0100109107';
@@ -775,5 +788,152 @@ describe('checkPortalList for a sales list', () => {
       PERIOD,
     );
     expect(missingForeign.items[0]).toMatchObject({ outcome: 'amount_mismatch', differences: ['currency'] });
+  });
+});
+
+describe('reconcilePortalThreeWay', () => {
+  let bankId = 0;
+  const bankLine = (extra: Partial<ThreeWayBankLine> = {}): ThreeWayBankLine => ({
+    id: `00000000-0000-7000-8000-${String(++bankId + 5000).padStart(12, '0')}`,
+    bankAccount: '1121',
+    valueDate: '2026-09-12',
+    description: 'Thanh toan hoa don',
+    amount: '-1100000',
+    reference: null,
+    linkedVoucherId: null,
+    linkedPartyTaxCode: null,
+    ...extra,
+  });
+
+  it('classifies all 5 deterministic outcomes with exact decimal.js amounts and summary counters', () => {
+    const result = reconcilePortalThreeWay(
+      [
+        // 1) Matched across CQT, books, and bank
+        portal('1001', { total: '1100000' }),
+        // 2) Missing in books, paid on bank
+        portal('1002', { total: '2200000' }),
+        // 3) Amount mismatch between CQT and books
+        portal('1003', { total: '3300000' }),
+        // 4) Matched CQT & books, unpaid on bank
+        portal('1004', { total: '4400000' }),
+      ],
+      [
+        ludy('1001', { total: '1100000' }),
+        ludy('1003', { total: '3500000' }),
+        ludy('1004', { total: '4400000' }),
+        // 5) Missing in CQT, present in books and paid on bank
+        ludy('1005', { total: '5500000' }),
+      ],
+      [
+        bankLine({ description: 'TT HD C26TAA 1001', amount: '-1100000' }),
+        bankLine({ description: 'Thanh toan HD 1002', amount: '-2200000' }),
+        bankLine({ description: 'TT hoa don 1005', amount: '-5500000' }),
+        // Unrelated bank line stays counted in unmatchedBankLines
+        bankLine({ description: 'Phi dich vu ngan hang', amount: '-55000' }),
+      ],
+      PERIOD,
+    );
+
+    expect(result.items.map((i) => [i.portal?.number ?? i.ludy?.number, i.outcome, i.settlementStatus])).toEqual([
+      ['1003', 'amount_mismatch', 'unpaid'],
+      ['1002', 'missing_in_books', 'paid'],
+      ['1005', 'missing_in_cqt', 'paid'],
+      ['1004', 'unpaid_or_unmatched_bank', 'unpaid'],
+      ['1001', 'matched_3way', 'paid'],
+    ]);
+
+    expect(result.summary).toEqual({
+      totalItems: 5,
+      matched3way: 1,
+      missingInBooks: 1,
+      missingInCqt: 1,
+      amountMismatch: 1,
+      unpaidOrUnmatchedBank: 1,
+      unmatchedBankLines: 1,
+      totalCqtAmount: '11000000',
+      totalBooksAmount: '14500000',
+      totalBankMatchedAmount: '8800000',
+    });
+  });
+
+  it('tracks partial settlements and sums split transfers cleanly with decimal.js', () => {
+    const partial = reconcilePortalThreeWay(
+      [portal('2001', { total: '1000000.50', vatAmount: '100000.05', currency: 'USD' })],
+      [ludy('2001', { total: '1000000.50', vatAmount: '100000.05', currency: 'USD' })],
+      [bankLine({ description: 'Pay inv 2001 part 1', amount: '-400000.20' })],
+      PERIOD,
+    );
+    expect(partial.items[0]).toMatchObject({
+      outcome: 'unpaid_or_unmatched_bank',
+      settlementStatus: 'partial',
+      bankAmount: '400000.2',
+      bankRemainingAmount: '600000.3',
+    });
+
+    const settledInTwo = reconcilePortalThreeWay(
+      [portal('2002', { total: '1000000.50', vatAmount: '100000.05', currency: 'USD' })],
+      [ludy('2002', { total: '1000000.50', vatAmount: '100000.05', currency: 'USD' })],
+      [
+        bankLine({ description: 'Pay inv 2002 part 1', amount: '-400000.20' }),
+        bankLine({ description: 'Pay inv 2002 part 2', amount: '-600000.30' }),
+      ],
+      PERIOD,
+    );
+    expect(settledInTwo.items[0]).toMatchObject({
+      outcome: 'matched_3way',
+      settlementStatus: 'paid',
+      bankAmount: '1000000.5',
+      bankRemainingAmount: '0',
+    });
+    expect(settledInTwo.items[0]?.bankMatches).toHaveLength(2);
+  });
+
+  it('matches sale invoices against incoming bank lines and respects graceDays', () => {
+    const buyer = '0302712572';
+    const result = reconcilePortalThreeWay(
+      [
+        portal('3001', { sellerTaxCode: SELLER, buyerTaxCode: buyer, buyerName: 'Khach Hang Alpha', total: '2500000' }),
+        portal('3002', { sellerTaxCode: SELLER, buyerTaxCode: buyer, buyerName: 'Khach Hang Alpha', total: '1800000' }),
+      ],
+      [
+        ludy('3001', { sellerTaxCode: null, sellerName: '', buyerTaxCode: buyer, buyerName: 'Khach Hang Alpha', total: '2500000' }),
+        ludy('3002', { sellerTaxCode: null, sellerName: '', buyerTaxCode: buyer, buyerName: 'Khach Hang Alpha', total: '1800000' }),
+      ],
+      [
+        // Incoming receipt within +10 days grace window matches by tax code + exact amount
+        bankLine({ valueDate: '2026-10-10', description: `Thu tien ${buyer}`, amount: '2500000', linkedPartyTaxCode: buyer }),
+        // Outgoing line is ignored on sale direction
+        bankLine({ valueDate: '2026-09-15', description: 'Chi tien 3002', amount: '-1800000' }),
+        // Incoming receipt outside 15-day grace window is ignored
+        bankLine({ valueDate: '2026-10-20', description: 'Thu tien HD 3002', amount: '1800000' }),
+      ],
+      PERIOD,
+      { direction: 'sale', graceDays: 15 },
+    );
+
+    expect(result.items.map((i) => [i.portal?.number, i.outcome, i.settlementStatus])).toEqual([
+      ['3002', 'unpaid_or_unmatched_bank', 'unpaid'],
+      ['3001', 'matched_3way', 'paid'],
+    ]);
+    expect(result.items[1]?.bankMatches[0]?.reason).toBe('tax_code_amount');
+  });
+
+  it('flags a voided CQT invoice that was still paid on bank, and omits unpaid void rows', () => {
+    const result = reconcilePortalThreeWay(
+      [
+        portal('4001', { status: 'cancelled', statusLabel: 'Hóa đơn đã bị hủy', total: '1500000' }),
+        portal('4002', { status: 'cancelled', statusLabel: 'Hóa đơn đã bị hủy', total: '900000' }),
+      ],
+      [],
+      [bankLine({ description: 'Thanh toan HD 4001', amount: '-1500000' })],
+      PERIOD,
+    );
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0]).toMatchObject({
+      outcome: 'amount_mismatch',
+      twoWayOutcome: 'void',
+      settlementStatus: 'paid',
+      bankAmount: '1500000',
+    });
   });
 });

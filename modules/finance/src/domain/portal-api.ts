@@ -34,14 +34,19 @@ export function parseJsonKeepingNumbers(text: string): unknown {
 }
 
 // What a list query of the portal returned, by which query: the processing state filter it ran with (ttxly 5: has a
-// tax authority code, 6: received without a code, 8: from a cash register) or the cash register endpoint.
-export const PORTAL_QUERIES = ['purchase_5', 'purchase_6', 'purchase_8', 'sco'] as const;
+// tax authority code, 6: received without a code, 8: from a cash register) or the cash register endpoint, for both
+// purchase ("mua vào") and sold ("bán ra") endpoints.
+export const PORTAL_QUERIES = ['purchase_5', 'purchase_6', 'purchase_8', 'sco', 'sold_5', 'sold_6', 'sold_8', 'sco_sold'] as const;
 export type PortalQuery = (typeof PORTAL_QUERIES)[number];
 const CHECK_RESULT: Record<PortalQuery, string> = {
   purchase_5: 'Đã cấp mã hóa đơn',
   purchase_6: 'Cục Thuế đã nhận không mã',
   purchase_8: 'Cục Thuế đã nhận hóa đơn có mã khởi tạo từ máy tính tiền',
   sco: 'Cục Thuế đã nhận hóa đơn có mã khởi tạo từ máy tính tiền',
+  sold_5: 'Đã cấp mã hóa đơn',
+  sold_6: 'Cục Thuế đã nhận không mã',
+  sold_8: 'Cục Thuế đã nhận hóa đơn có mã khởi tạo từ máy tính tiền',
+  sco_sold: 'Cục Thuế đã nhận hóa đơn có mã khởi tạo từ máy tính tiền',
 };
 // The portal has the signed XML only for invoices with a tax authority code (ttxly 5); for the others it answers an
 // error, and the seller sends the XML.
@@ -210,7 +215,7 @@ export function normalizePortalInvoices(answers: readonly PortalAnswer[], period
         statusLabel: status === null ? null : (STATUS_LABELS[status] ?? status.slice(0, 200)),
         checkResult: CHECK_RESULT[answer.query],
       });
-      if (answer.query === 'purchase_5') withXml.add(rowNo);
+      if (answer.query === 'purchase_5' || answer.query === 'sold_5') withXml.add(rowNo);
     }
   }
   return {
@@ -223,6 +228,7 @@ export function normalizePortalInvoices(answers: readonly PortalAnswer[], period
 // list, or why it cannot be used.
 const zEvidence = z.object({
   period: z.string().max(10),
+  direction: z.enum(['purchase', 'sale']).optional(),
   from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   answers: z.array(z.object({ query: z.enum(PORTAL_QUERIES), rows: z.array(z.unknown()).max(EXTRACT_LIMITS.maxPortalListRows) })).max(PORTAL_QUERIES.length * 3),

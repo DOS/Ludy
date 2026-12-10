@@ -389,6 +389,8 @@ import {
   PORTAL_LIST_DIRECTIONS,
   zMissingInvoiceStatus,
   zPortalReconciliation,
+  zPortalThreeWayInput,
+  zPortalThreeWayReconciliation,
 } from './portal-list.ts';
 import {
   zPortalCaptcha,
@@ -1060,6 +1062,7 @@ export const financeContractParts = {
   // pending). remove (owners, admins, members; R1): takes a list out of its period; it is kept.
   portalList: {
     reconcile: oc.input(z.object({ period: zVatPeriod, legalEntityId: zId.optional(), direction: z.enum(PORTAL_LIST_DIRECTIONS).optional() })).output(zPortalReconciliation),
+    reconcileThreeWay: oc.input(zPortalThreeWayInput).output(zPortalThreeWayReconciliation),
     import: oc.input(z.object({ period: zVatPeriod, fileId: zId, legalEntityId: zId.optional(), direction: z.enum(PORTAL_LIST_DIRECTIONS).optional() })).output(z.object({ listId: zId })),
     remove: oc.input(z.object({ listId: zId })).output(z.object({ listId: zId })),
   },
@@ -1069,7 +1072,7 @@ export const financeContractParts = {
   portalSync: {
     captcha: oc.input(z.object({ period: zVatPeriod })).output(zPortalCaptcha),
     login: oc.input(zPortalLoginInput).output(zPortalSession),
-    fetchList: oc.input(z.object({ period: zVatPeriod, session: zPortalSession.shape.session })).output(zPortalListResult),
+    fetchList: oc.input(z.object({ period: zVatPeriod, session: zPortalSession.shape.session, direction: z.enum(PORTAL_LIST_DIRECTIONS).optional() })).output(zPortalListResult),
     fetchXml: oc.input(z.object({ period: zVatPeriod, session: zPortalSession.shape.session, listId: zId })).output(zPortalXmlResult),
   },
   // Asking the client company for the purchase invoices the portal lists and Ludy lacks (issue #669). status: every
