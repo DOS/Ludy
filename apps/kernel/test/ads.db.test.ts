@@ -1536,7 +1536,13 @@ suite('ads on PostgreSQL (#2217)', () => {
             );
           });
           expect(await save(owner, account, plan({ mediaFileId: uploadFileId }))).toMatchObject({ status: 422, body: { code: 'ADS_DRAFT_REFERENCE' } });
-          expect(await save(owner, account, plan({ mediaFileId: socialFileId }))).toMatchObject({ status: 200, body: { plan: { mediaFileId: socialFileId }, issues: [] } });
+          const socialDraft = await save(owner, account, plan({ mediaFileId: socialFileId }));
+          expect(socialDraft).toMatchObject({ status: 200, body: { plan: { mediaFileId: socialFileId }, issues: [] } });
+          // A partial edit on a legacy draft retaining a non-'social' mediaFileId is refused too, while passing mediaFileId: null clears it cleanly.
+          const socialDraftId = (socialDraft.body as { id: string }).id;
+          await admin((c) => c.query(`UPDATE ludy_ads.ad_campaign_draft SET media_file_id = $1 WHERE org_id = $2 AND id = $3`, [uploadFileId, orgId, socialDraftId]));
+          expect(await save(owner, account, { name: 'Sửa tên giữ tệp cũ', objective: 'traffic' }, socialDraftId)).toMatchObject({ status: 422, body: { code: 'ADS_DRAFT_REFERENCE' } });
+          expect(await save(owner, account, { name: 'Gỡ tệp cũ', objective: 'traffic', mediaFileId: null }, socialDraftId)).toMatchObject({ status: 200, body: { plan: { mediaFileId: null } } });
           // The caps are the owners' and admins' to read: a member is told a cap is exceeded, not its amount.
           const overAsMember = await saved(member, account, plan({ dailyBudget: '300000' }));
           expect(overAsMember.issues.find((i) => i.code === 'daily_cap_exceeded')).toEqual({ code: 'daily_cap_exceeded', severity: 'error', field: 'dailyBudget', params: { scope: 'org', budget: '300000' } });
