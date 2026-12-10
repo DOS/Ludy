@@ -794,6 +794,8 @@ import {
   zSignInstallmentReminderDraftResult,
   zSignInstallmentListInput,
   zSignInstallmentListResult,
+  zSignInstallmentPortfolioListInput,
+  zSignInstallmentPortfolioListResult,
   zSignInstallmentMarkPaidInput,
   zSignInstallmentReplaceInput,
   zSignInstallmentSetAutoRemindInput,
@@ -1553,6 +1555,7 @@ export const signContract = {
   },
   installment: {
     list: oc.input(zSignInstallmentListInput).output(zSignInstallmentListResult),
+    portfolio_list: oc.input(zSignInstallmentPortfolioListInput).output(zSignInstallmentPortfolioListResult),
     replace: oc.input(zSignInstallmentReplaceInput).output(zSignInstallmentListResult),
     mark_paid: oc.input(zSignInstallmentMarkPaidInput).output(zSignEnvelopeInstallmentRecord),
     waive: oc.input(zSignInstallmentWaiveInput).output(zSignEnvelopeInstallmentRecord),

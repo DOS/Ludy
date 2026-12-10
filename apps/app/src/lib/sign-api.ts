@@ -122,6 +122,8 @@ import {
   type SignInstallmentExtractInput,
   type SignInstallmentExtractResult,
   type SignInstallmentListResult,
+  type SignInstallmentPortfolioListInput,
+  type SignInstallmentPortfolioListResult,
   type SignInstallmentPreset,
   type SignInstallmentReminderChannel,
   type SignInstallmentReminderDraftInput,
@@ -1810,6 +1812,14 @@ export const signApi = {
     }),
   listInstallments: (envelopeId: string): Promise<SignInstallmentListResult> =>
     client.sign.installment.list({ envelopeId }),
+  listPortfolioInstallments: (
+    input: SignInstallmentPortfolioListInput = {},
+  ): Promise<SignInstallmentPortfolioListResult> =>
+    client.sign.installment.portfolio_list({
+      ...(input.bucket !== undefined ? { bucket: input.bucket } : {}),
+      ...(input.search !== undefined ? { search: input.search } : {}),
+      ...(input.limit !== undefined ? { limit: input.limit } : {}),
+    }),
   replaceInstallments: (input: {
     envelopeId: string;
     preset?: SignInstallmentPreset;

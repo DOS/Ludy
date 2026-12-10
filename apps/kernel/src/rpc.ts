@@ -9819,6 +9819,9 @@ export function createRpcHandler(
         list: os.sign.installment.list.handler(({ context, input }) =>
           inSign(context, (orgId, actor) => runtime.query('sign.installment.list', input, { actor, orgId })),
         ),
+        portfolio_list: os.sign.installment.portfolio_list.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) => runtime.query('sign.installment.portfolio_list', input, { actor, orgId })),
+        ),
         replace: os.sign.installment.replace.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             runtime.execute('sign.installment.replace', input, {

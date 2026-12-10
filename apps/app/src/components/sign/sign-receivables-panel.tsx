@@ -1,0 +1,687 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// eSign Wave 6 Package S / Slice 36 (#7881): Standalone Portfolio VietQR Receivables Panel.
+// Shows cross-contract installment KPIs (Decimal VND), bucket filters, search,
+// 1-click formula-safe accountant CSV export, and human-approved batch payment reminders (max 20/click).
+import { useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
+import { useMemo, useState, type FormEvent } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
+import type {
+  SignInstallmentPortfolioBucketFilter,
+  SignInstallmentPortfolioItem,
+  SignInstallmentPortfolioListResult,
+  SignInstallmentReminderChannel,
+  SignInstallmentRowBucket,
+} from '@ludy/kernel-contract';
+import { Decimal } from '@ludy/l10n-vn';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
+import { Input } from '@ludy/ui/components/input';
+import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { FormDialog } from '../form-dialog.tsx';
+import { DataTable, Empty, ErrorText, TableSkeleton } from '../ui.tsx';
+import { errorMessage, queryClient } from '../../lib/api.ts';
+import { signApi } from '../../lib/sign-api.ts';
+import {
+  buildSignReceivablesCsv,
+  downloadSignReceivablesCsv,
+  signReceivablesCsvFilename,
+} from '../../lib/sign-receivables-csv.ts';
+import { toast } from '../../lib/toast.ts';
+
+export const SIGN_RECEIVABLES_BATCH_REMIND_MAX = 20;
+
+export type ReceivablesFilterPill = 'all' | 'overdue' | 'due_soon' | 'pending' | 'paid';
+
+export interface BatchRemindOutcomeItem {
+  id: string;
+  envelopeTitle: string;
+  label: string;
+  ok: boolean;
+  error?: string | undefined;
+}
+
+export function formatReceivableVnd(rawAmount: string, locale: string): string {
+  try {
+    const d = new Decimal(rawAmount).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+    const fixed = d.toFixed(0);
+    const sep = locale === 'en' ? ',' : '.';
+    const grouped = fixed.replace(/\B(?=(\d{3})+(?!\d))/g, sep);
+    return `${grouped} VND`;
+  } catch {
+    return `${rawAmount} VND`;
+  }
+}
+
+export function capBatchReminderIds(ids: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of ids) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length >= SIGN_RECEIVABLES_BATCH_REMIND_MAX) break;
+  }
+  return out;
+}
+
+function bucketBadgeVariant(
+  bucket: SignInstallmentRowBucket,
+): 'destructive' | 'warning' | 'secondary' | 'success' | 'outline' {
+  switch (bucket) {
+    case 'overdue':
+      return 'destructive';
+    case 'due_soon':
+      return 'warning';
+    case 'pending':
+      return 'secondary';
+    case 'paid':
+      return 'success';
+    case 'waived':
+      return 'outline';
+  }
+}
+
+export interface SignReceivablesPanelViewProps {
+  slug?: string | undefined;
+  canWriteSign?: boolean | undefined;
+  data?: SignInstallmentPortfolioListResult | undefined;
+  isLoading: boolean;
+  isError: boolean;
+  errorText?: string | undefined;
+  bucketFilter: ReceivablesFilterPill;
+  onBucketFilterChange: (next: ReceivablesFilterPill) => void;
+  search: string;
+  onSearchChange: (next: string) => void;
+  selectedIds: readonly string[];
+  onToggleRow: (id: string, checked: boolean) => void;
+  onToggleSelectAllVisible: (checked: boolean) => void;
+  onExportCsv: () => void;
+  onOpenBatchRemind: () => void;
+  batchDialogOpen: boolean;
+  batchChannel: SignInstallmentReminderChannel;
+  onBatchChannelChange: (next: SignInstallmentReminderChannel) => void;
+  batchSending: boolean;
+  batchOutcomes: readonly BatchRemindOutcomeItem[] | null;
+  onCloseBatchDialog: () => void;
+  onSubmitBatchRemind: (event: FormEvent<HTMLFormElement>) => void;
+}
+
+export function SignReceivablesPanelView({
+  slug,
+  canWriteSign = true,
+  data,
+  isLoading,
+  isError,
+  errorText,
+  bucketFilter,
+  onBucketFilterChange,
+  search,
+  onSearchChange,
+  selectedIds,
+  onToggleRow,
+  onToggleSelectAllVisible,
+  onExportCsv,
+  onOpenBatchRemind,
+  batchDialogOpen,
+  batchChannel,
+  onBatchChannelChange,
+  batchSending,
+  batchOutcomes,
+  onCloseBatchDialog,
+  onSubmitBatchRemind,
+}: SignReceivablesPanelViewProps) {
+  const t = useTranslations('sign.receivables');
+  const locale = useLocale();
+
+  const items = data?.items ?? [];
+  const summary = data?.summary;
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const unpaidVisible = useMemo(() => items.filter((item) => item.status === 'pending'), [items]);
+  const selectedItems = useMemo(
+    () => items.filter((item) => item.status === 'pending' && selectedSet.has(item.id)),
+    [items, selectedSet],
+  );
+  const selectableCap = Math.min(unpaidVisible.length, SIGN_RECEIVABLES_BATCH_REMIND_MAX);
+  const allVisibleSelected =
+    selectableCap > 0 && selectedItems.length >= selectableCap;
+
+  const filterPills: ReadonlyArray<{ key: ReceivablesFilterPill; label: string }> = [
+    { key: 'all', label: t('filterAll') },
+    { key: 'overdue', label: t('filterOverdue') },
+    { key: 'due_soon', label: t('filterDueSoon') },
+    { key: 'pending', label: t('filterPending') },
+    { key: 'paid', label: t('filterPaid') },
+  ];
+
+  const bucketLabels: Record<SignInstallmentRowBucket, string> = {
+    overdue: t('bucketOverdue'),
+    due_soon: t('bucketDueSoon'),
+    pending: t('bucketPending'),
+    paid: t('bucketPaid'),
+    waived: t('bucketWaived'),
+  };
+
+  const batchTotalAmount = useMemo(() => {
+    let acc = new Decimal(0);
+    for (const item of selectedItems) {
+      acc = acc.plus(new Decimal(item.amount));
+    }
+    return acc.toFixed(0);
+  }, [selectedItems]);
+
+  const missingEmailCount = useMemo(
+    () => selectedItems.filter((item) => !item.signerEmail).length,
+    [selectedItems],
+  );
+
+  return (
+    <div data-testid="sign-receivables-panel" className="min-w-0 space-y-4">
+      <div
+        data-testid="sign-receivables-kpi-strip"
+        className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4"
+      >
+        <div
+          data-testid="sign-receivables-kpi-overdue"
+          className="min-w-0 rounded-lg border border-border bg-card p-3.5"
+        >
+          <p className="text-xs font-medium text-muted-foreground">{t('kpiOverdue')}</p>
+          <p className="mt-1 truncate font-mono text-base font-semibold tabular-nums text-destructive">
+            {formatReceivableVnd(summary?.overdueTotal ?? '0', locale)}
+          </p>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {t('kpiCount', { count: String(summary?.overdueCount ?? 0) })}
+          </p>
+        </div>
+
+        <div
+          data-testid="sign-receivables-kpi-due-soon"
+          className="min-w-0 rounded-lg border border-border bg-card p-3.5"
+        >
+          <p className="text-xs font-medium text-muted-foreground">{t('kpiDueSoon')}</p>
+          <p className="mt-1 truncate font-mono text-base font-semibold tabular-nums text-foreground">
+            {formatReceivableVnd(summary?.dueSoonTotal ?? '0', locale)}
+          </p>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {t('kpiCount', { count: String(summary?.dueSoonCount ?? 0) })}
+          </p>
+        </div>
+
+        <div
+          data-testid="sign-receivables-kpi-pending"
+          className="min-w-0 rounded-lg border border-border bg-card p-3.5"
+        >
+          <p className="text-xs font-medium text-muted-foreground">{t('kpiPending')}</p>
+          <p className="mt-1 truncate font-mono text-base font-semibold tabular-nums text-foreground">
+            {formatReceivableVnd(summary?.pendingTotal ?? '0', locale)}
+          </p>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {t('kpiCount', { count: String(summary?.pendingCount ?? 0) })}
+          </p>
+        </div>
+
+        <div
+          data-testid="sign-receivables-kpi-paid"
+          className="min-w-0 rounded-lg border border-border bg-card p-3.5"
+        >
+          <p className="text-xs font-medium text-muted-foreground">{t('kpiPaid')}</p>
+          <p className="mt-1 truncate font-mono text-base font-semibold tabular-nums text-foreground">
+            {formatReceivableVnd(summary?.paidTotal ?? '0', locale)}
+          </p>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {t('kpiCount', { count: String(summary?.paidCount ?? 0) })}
+          </p>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+        <div data-testid="sign-receivables-filters" className="flex flex-wrap items-center gap-1.5">
+          {filterPills.map((pill) => (
+            <Button
+              key={pill.key}
+              type="button"
+              size="sm"
+              variant={bucketFilter === pill.key ? 'secondary' : 'ghost'}
+              className="min-h-11 px-3 text-xs"
+              data-testid={`sign-receivables-filter-${pill.key}`}
+              aria-pressed={bucketFilter === pill.key}
+              onClick={() => onBucketFilterChange(pill.key)}
+            >
+              {pill.label}
+            </Button>
+          ))}
+        </div>
+
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Input
+            type="search"
+            value={search}
+            onChange={(event) => onSearchChange(event.target.value)}
+            placeholder={t('searchPlaceholder')}
+            aria-label={t('searchPlaceholder')}
+            data-testid="sign-receivables-search-input"
+            className="min-h-11 w-full min-w-0 sm:w-56"
+          />
+
+          {canWriteSign ? (
+            <Button
+              type="button"
+              variant="secondary"
+              className="min-h-11 text-xs"
+              data-testid="sign-receivables-batch-remind-btn"
+              disabled={selectedItems.length === 0}
+              onClick={onOpenBatchRemind}
+            >
+              {t('batchRemindButton', { count: String(selectedItems.length) })}
+            </Button>
+          ) : null}
+
+          <Button
+            type="button"
+            variant="outline"
+            className="min-h-11 text-xs"
+            data-testid="sign-receivables-export-csv-btn"
+            disabled={isLoading || items.length === 0}
+            onClick={onExportCsv}
+          >
+            {t('exportCsvButton')}
+          </Button>
+        </div>
+      </div>
+
+      {selectedItems.length >= SIGN_RECEIVABLES_BATCH_REMIND_MAX ? (
+        <Alert data-testid="sign-receivables-batch-cap-notice">
+          <AlertDescription className="text-xs">
+            {t('batchCapNotice', { max: String(SIGN_RECEIVABLES_BATCH_REMIND_MAX) })}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      {batchOutcomes && batchOutcomes.length > 0 ? (
+        <Alert data-testid="sign-receivables-batch-summary">
+          <AlertDescription className="space-y-1.5 text-xs">
+            <p className="font-medium text-foreground">
+              {t('batchSummaryHeading', {
+                succeeded: String(batchOutcomes.filter((o) => o.ok).length),
+                failed: String(batchOutcomes.filter((o) => !o.ok).length),
+              })}
+            </p>
+            <ul className="space-y-0.5 text-muted-foreground">
+              {batchOutcomes.map((outcome) => (
+                <li key={outcome.id} className="break-words">
+                  {outcome.ok
+                    ? t('batchSummaryRowOk', { title: outcome.envelopeTitle, label: outcome.label })
+                    : t('batchSummaryRowFail', {
+                        title: outcome.envelopeTitle,
+                        label: outcome.label,
+                        reason: outcome.error ?? t('batchSummaryUnknownError'),
+                      })}
+                </li>
+              ))}
+            </ul>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      {isLoading ? (
+        <TableSkeleton columns={6} rows={4} />
+      ) : isError ? (
+        <ErrorText>{errorText ?? t('loadError')}</ErrorText>
+      ) : items.length === 0 ? (
+        <Empty
+          title={bucketFilter === 'all' && !search.trim() ? t('emptyTitle') : t('emptyFilteredTitle')}
+          hint={bucketFilter === 'all' && !search.trim() ? t('emptyHint') : t('emptyFilteredHint')}
+        />
+      ) : (
+        <div className="min-w-0 overflow-x-auto">
+          <DataTable
+            columns={[
+              canWriteSign ? (
+                <div className="flex min-h-11 items-center justify-center">
+                  <Checkbox
+                    checked={allVisibleSelected}
+                    disabled={unpaidVisible.length === 0}
+                    aria-label={t('selectAllLabel')}
+                    data-testid="sign-receivables-select-all"
+                    onCheckedChange={(checked) => onToggleSelectAllVisible(Boolean(checked))}
+                  />
+                </div>
+              ) : (
+                ''
+              ),
+              t('colContract'),
+              t('colInstallment'),
+              t('colAmount'),
+              t('colDueAndStatus'),
+              t('colReminders'),
+            ]}
+          >
+            {items.map((item) => {
+              const isUnpaid = item.status === 'pending';
+              const isChecked = selectedSet.has(item.id);
+              const atCap = !isChecked && selectedIds.length >= SIGN_RECEIVABLES_BATCH_REMIND_MAX;
+              return (
+                <TableRow key={item.id} data-testid={`sign-receivables-row-${item.id}`}>
+                  <TableCell data-label={t('colSelect')}>
+                    {canWriteSign && isUnpaid ? (
+                      <div className="flex min-h-11 items-center justify-center">
+                        <Checkbox
+                          checked={isChecked}
+                          disabled={atCap}
+                          aria-label={t('selectRowLabel', {
+                            title: item.envelopeTitle,
+                            label: item.label,
+                          })}
+                          data-testid={`sign-receivables-checkbox-${item.id}`}
+                          onCheckedChange={(checked) => onToggleRow(item.id, Boolean(checked))}
+                        />
+                      </div>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">-</span>
+                    )}
+                  </TableCell>
+                  <TableCell data-label={t('colContract')} className="min-w-0">
+                    <div className="min-w-0 space-y-0.5">
+                      {slug ? (
+                        <Link
+                          to="/o/$slug/sign/envelopes/$envelopeId"
+                          params={{ slug, envelopeId: item.envelopeId }}
+                          className="inline-flex min-h-11 items-center break-words text-sm font-medium text-foreground underline-offset-4 hover:underline"
+                        >
+                          {item.envelopeTitle}
+                        </Link>
+                      ) : (
+                        <p className="break-words text-sm font-medium text-foreground">{item.envelopeTitle}</p>
+                      )}
+                      {item.signerName ? (
+                        <p className="break-words text-xs text-muted-foreground">
+                          {item.signerName}
+                          {item.signerEmail ? ` (${item.signerEmail})` : ''}
+                        </p>
+                      ) : null}
+                    </div>
+                  </TableCell>
+                  <TableCell data-label={t('colInstallment')} className="min-w-0">
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="break-words text-sm text-foreground">
+                        #{String(item.seq)} - {item.label}
+                      </p>
+                      <p className="font-mono text-xs text-muted-foreground">{item.paymentCode}</p>
+                    </div>
+                  </TableCell>
+                  <TableCell
+                    data-label={t('colAmount')}
+                    className="whitespace-nowrap font-mono text-sm font-medium tabular-nums text-foreground"
+                  >
+                    {formatReceivableVnd(item.amount, locale)}
+                  </TableCell>
+                  <TableCell data-label={t('colDueAndStatus')}>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant={bucketBadgeVariant(item.bucket)}>{bucketLabels[item.bucket]}</Badge>
+                      <span className="text-xs tabular-nums text-muted-foreground">
+                        {item.dueDate ?? t('noDueDate')}
+                      </span>
+                    </div>
+                  </TableCell>
+                  <TableCell data-label={t('colReminders')} className="text-xs tabular-nums text-muted-foreground">
+                    {t('reminderCountLabel', { count: String(item.reminderCount) })}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </DataTable>
+        </div>
+      )}
+
+      {batchDialogOpen ? (
+        <FormDialog
+          title={t('batchDialogTitle', { count: String(selectedItems.length) })}
+          description={t('batchDialogDescription', {
+            count: String(selectedItems.length),
+            total: formatReceivableVnd(batchTotalAmount, locale),
+          })}
+          testId="sign-receivables-batch-remind-dialog"
+          submitTestId="sign-receivables-batch-remind-submit"
+          busy={batchSending}
+          submitLabel={batchSending ? t('batchDialogSending') : t('batchDialogSubmit')}
+          submitDisabled={selectedItems.length === 0 || batchSending}
+          onClose={onCloseBatchDialog}
+          onSubmit={onSubmitBatchRemind}
+        >
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <p className="text-xs font-medium text-foreground">{t('batchChannelLabel')}</p>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={batchChannel === 'email' ? 'secondary' : 'outline'}
+                  className="min-h-11 px-3 text-xs"
+                  data-testid="sign-receivables-channel-email"
+                  aria-pressed={batchChannel === 'email'}
+                  onClick={() => onBatchChannelChange('email')}
+                >
+                  {t('channelEmail')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={batchChannel === 'zalo_oa' ? 'secondary' : 'outline'}
+                  className="min-h-11 px-3 text-xs"
+                  data-testid="sign-receivables-channel-zalo"
+                  aria-pressed={batchChannel === 'zalo_oa'}
+                  onClick={() => onBatchChannelChange('zalo_oa')}
+                >
+                  {t('channelZaloOa')}
+                </Button>
+              </div>
+            </div>
+
+            {batchChannel === 'email' && missingEmailCount > 0 ? (
+              <Alert>
+                <AlertDescription className="text-xs">
+                  {t('batchMissingEmailWarning', { count: String(missingEmailCount) })}
+                </AlertDescription>
+              </Alert>
+            ) : null}
+
+            <div className="max-h-56 space-y-1.5 overflow-y-auto rounded-md border border-border bg-muted/30 p-2.5">
+              {selectedItems.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-1.5 text-xs last:border-b-0 last:pb-0"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-medium text-foreground">{item.envelopeTitle}</p>
+                    <p className="truncate text-muted-foreground">
+                      #{String(item.seq)} - {item.label}
+                      {item.signerName ? ` (${item.signerName})` : ''}
+                    </p>
+                  </div>
+                  <span className="shrink-0 font-mono font-medium tabular-nums text-foreground">
+                    {formatReceivableVnd(item.amount, locale)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </FormDialog>
+      ) : null}
+    </div>
+  );
+}
+
+export interface SignReceivablesPanelProps {
+  slug?: string | undefined;
+  canWriteSign?: boolean | undefined;
+}
+
+export function SignReceivablesPanel({ slug, canWriteSign = true }: SignReceivablesPanelProps) {
+  const t = useTranslations('sign.receivables');
+  const locale = useLocale();
+  const [bucketFilter, setBucketFilter] = useState<ReceivablesFilterPill>('all');
+  const [search, setSearch] = useState('');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [batchDialogOpen, setBatchDialogOpen] = useState(false);
+  const [batchChannel, setBatchChannel] = useState<SignInstallmentReminderChannel>('email');
+  const [batchSending, setBatchSending] = useState(false);
+  const [batchOutcomes, setBatchOutcomes] = useState<BatchRemindOutcomeItem[] | null>(null);
+
+  const trimmedSearch = search.trim();
+  const queryBucket: SignInstallmentPortfolioBucketFilter = bucketFilter;
+
+  const portfolioQuery = useQuery({
+    queryKey: ['sign', 'receivables', slug ?? '', queryBucket, trimmedSearch],
+    queryFn: () =>
+      signApi.listPortfolioInstallments({
+        bucket: queryBucket,
+        ...(trimmedSearch.length > 0 ? { search: trimmedSearch } : {}),
+        limit: 100,
+      }),
+  });
+
+  const items: readonly SignInstallmentPortfolioItem[] = portfolioQuery.data?.items ?? [];
+
+  const handleToggleRow = (id: string, checked: boolean) => {
+    setSelectedIds((prev) => {
+      if (checked) {
+        if (prev.includes(id)) return prev;
+        if (prev.length >= SIGN_RECEIVABLES_BATCH_REMIND_MAX) return prev;
+        return [...prev, id];
+      }
+      return prev.filter((item) => item !== id);
+    });
+  };
+
+  const handleToggleSelectAllVisible = (checked: boolean) => {
+    if (!checked) {
+      setSelectedIds([]);
+      return;
+    }
+    const unpaidIds = items.filter((item) => item.status === 'pending').map((item) => item.id);
+    setSelectedIds(capBatchReminderIds(unpaidIds));
+  };
+
+  const handleExportCsv = () => {
+    if (items.length === 0) return;
+    const csv = buildSignReceivablesCsv(items, {
+      headers: {
+        contractTitle: t('csvColContract'),
+        counterparty: t('csvColCounterparty'),
+        installment: t('csvColInstallment'),
+        amountVnd: t('csvColAmount'),
+        dueDate: t('csvColDueDate'),
+        statusBucket: t('csvColStatus'),
+        paymentCode: t('csvColPaymentCode'),
+        paidAt: t('csvColPaidAt'),
+        reminderCount: t('csvColReminderCount'),
+      },
+      bucketLabels: {
+        overdue: t('bucketOverdue'),
+        due_soon: t('bucketDueSoon'),
+        pending: t('bucketPending'),
+        paid: t('bucketPaid'),
+        waived: t('bucketWaived'),
+      },
+    });
+    const filename = signReceivablesCsvFilename(portfolioQuery.data?.todayYmd);
+    downloadSignReceivablesCsv(filename, csv);
+    toast(t('exportCsvSuccess', { count: String(items.length) }), 'success');
+  };
+
+  const handleSubmitBatchRemind = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (batchSending) return;
+    const targetItems = items
+      .filter((item) => item.status === 'pending' && selectedIds.includes(item.id))
+      .slice(0, SIGN_RECEIVABLES_BATCH_REMIND_MAX);
+    if (targetItems.length === 0) return;
+
+    setBatchSending(true);
+    const outcomes: BatchRemindOutcomeItem[] = [];
+    const activeLang: 'vi' | 'en' = locale === 'en' ? 'en' : 'vi';
+
+    try {
+      for (const item of targetItems) {
+        try {
+          await signApi.sendInstallmentReminder({
+            envelopeId: item.envelopeId,
+            installmentId: item.id,
+            channel: batchChannel,
+            language: activeLang,
+          });
+          outcomes.push({
+            id: item.id,
+            envelopeTitle: item.envelopeTitle,
+            label: item.label,
+            ok: true,
+          });
+        } catch (err) {
+          outcomes.push({
+            id: item.id,
+            envelopeTitle: item.envelopeTitle,
+            label: item.label,
+            ok: false,
+            error: errorMessage(err),
+          });
+        }
+      }
+
+      setBatchOutcomes(outcomes);
+      setBatchDialogOpen(false);
+      setSelectedIds([]);
+      await queryClient.invalidateQueries({ queryKey: ['sign', 'receivables'] });
+
+      const succeeded = outcomes.filter((o) => o.ok).length;
+      const failed = outcomes.length - succeeded;
+      if (succeeded > 0) {
+        toast(
+          t('batchToastResult', {
+            succeeded: String(succeeded),
+            failed: String(failed),
+          }),
+          'success',
+        );
+      }
+    } finally {
+      setBatchSending(false);
+    }
+  };
+
+  return (
+    <SignReceivablesPanelView
+      slug={slug}
+      canWriteSign={canWriteSign}
+      data={portfolioQuery.data}
+      isLoading={portfolioQuery.isLoading}
+      isError={portfolioQuery.isError}
+      errorText={portfolioQuery.isError ? errorMessage(portfolioQuery.error) : undefined}
+      bucketFilter={bucketFilter}
+      onBucketFilterChange={(next) => {
+        setBucketFilter(next);
+        setSelectedIds([]);
+      }}
+      search={search}
+      onSearchChange={(next) => {
+        setSearch(next);
+        setSelectedIds([]);
+      }}
+      selectedIds={selectedIds}
+      onToggleRow={handleToggleRow}
+      onToggleSelectAllVisible={handleToggleSelectAllVisible}
+      onExportCsv={handleExportCsv}
+      onOpenBatchRemind={() => setBatchDialogOpen(true)}
+      batchDialogOpen={batchDialogOpen}
+      batchChannel={batchChannel}
+      onBatchChannelChange={setBatchChannel}
+      batchSending={batchSending}
+      batchOutcomes={batchOutcomes}
+      onCloseBatchDialog={() => {
+        if (!batchSending) setBatchDialogOpen(false);
+      }}
+      onSubmitBatchRemind={(event) => void handleSubmitBatchRemind(event)}
+    />
+  );
+}
