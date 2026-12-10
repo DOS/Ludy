@@ -136,34 +136,33 @@ suite('finance dynamic VietQR collection and LDY/LN auto-match parity (#7910)', 
   }
 
   beforeAll(async () => {
-    const url = new URL(ADMIN as string);
-    const baseUrl = new URL(url.toString());
-    const baseClient = new pg.Client({ connectionString: baseUrl.toString() });
-    await baseClient.connect();
-    await baseClient.query(`CREATE DATABASE ${dbName}`);
-    await baseClient.end();
-    url.pathname = `/${dbName}`;
-    adminUrl = url.toString();
-    await migrate(adminUrl, MIGRATIONS);
-    await setRolePasswords(adminUrl, { app: 'app_pw', worker: 'worker_pw' });
-    const appUrl = new URL(adminUrl);
-    appUrl.username = 'ludy_app';
-    appUrl.password = 'app_pw';
-    pool = createPool(appUrl.toString());
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+    const app = new URL(adminUrl);
+    app.username = 'ludy_app';
+    app.password = 'test-app-pw';
+    pool = createPool({ connectionString: app.toString(), max: 4 });
     db = createDb(pool);
-    rt = new Runtime(db, { manifests: TEST_MANIFESTS });
-    for (const c of [...kernelCommands, ...financeCommands]) rt.register(c);
-    for (const q of [...kernelQueries, ...financeQueries]) rt.registerQuery(q);
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
   });
 
   afterAll(async () => {
     await pool?.end();
     if (!ADMIN) return;
-    const baseClient = new pg.Client({ connectionString: ADMIN });
-    await baseClient.connect();
-    await baseClient.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1`, [dbName]);
-    await baseClient.query(`DROP DATABASE IF EXISTS ${dbName}`);
-    await baseClient.end();
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
   });
 
   it('returns dynamic VietQR payload with exact remaining amountDue and auto-matches partial LDY wire tag receipts', async () => {
