@@ -75,6 +75,8 @@ import {
   zNoteSetVisibility,
   zNoteOrganizeInput,
   zNoteOrganizeResult,
+  zNoteSelectionTransformInput,
+  zNoteSelectionTransformResult,
   zNoteSuggestTodosInput,
   zNoteSuggestTodosResult,
   zNoteSummarizeInput,
@@ -485,6 +487,8 @@ export const notesContract = {
   // Notes v2 (T4b & E5b, #3563, ADR-0049): member-scoped Vy daily focus planner and unfiled inbox organizer.
   todoPlan: oc.input(zTodoPlanInput).output(zTodoPlanResult),
   organize: oc.input(zNoteOrganizeInput).output(zNoteOrganizeResult),
+  // Wave 16A Slice 2 (#7873, ADR-0049): inline selection Vy transform with deterministic AI-off fallback.
+  transformSelection: oc.input(zNoteSelectionTransformInput).output(zNoteSelectionTransformResult),
   vyResults: oc.input(zNoteRef).output(zNoteVyResults),
   acceptSummary: oc.input(zNoteAcceptSummary).output(zNoteWritten),
   // The caller's own to-dos (#1673), which nobody else reads: not another member, an owner or an admin.
