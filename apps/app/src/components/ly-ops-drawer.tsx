@@ -202,7 +202,7 @@ function DeterministicQuickLookup({
           ) : remindersQuery.data ? (
             <>
               <p className="font-medium text-foreground">
-                {t('lookupMetric.overdueCustomers', { count: remindersQuery.data.customers.length })}
+                {t('lookupMetric.overdueCustomers', { count: String(remindersQuery.data.customers.length) })}
               </p>
               <Link to="/o/$slug/payment-reminders" params={{ slug }} onClick={onNavigate} className={linkClass}>
                 {t('lookupOpenScreen')}
@@ -221,7 +221,7 @@ function DeterministicQuickLookup({
           ) : payablesQuery.data ? (
             <>
               <p className="font-medium text-foreground">
-                {t('lookupMetric.openSupplierInvoices', { count: payablesQuery.data.items.length })}
+                {t('lookupMetric.openSupplierInvoices', { count: String(payablesQuery.data.items.length) })}
               </p>
               <Link to="/o/$slug/vendors" params={{ slug }} onClick={onNavigate} className={linkClass}>
                 {t('lookupOpenScreen')}
@@ -281,7 +281,7 @@ function DeterministicQuickLookup({
               <p className="font-medium text-foreground">
                 {t('lookupMetric.monthCloseItems', {
                   month: currentMonth,
-                  count: monthCloseQuery.data.items.filter((i) => i.count > 0).length,
+                  count: String(monthCloseQuery.data.items.filter((i) => i.count > 0).length),
                 })}
               </p>
               <Link to="/o/$slug/accounting" params={{ slug }} onClick={onNavigate} className={linkClass}>

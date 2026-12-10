@@ -97,7 +97,7 @@ export function LyActionCard({
         )}
         {card.overdueCount !== undefined && card.overdueCount > 0 && (
           <Badge variant="outline" className="text-xs tabular-nums">
-            {t('actionOverdueCount', { count: card.overdueCount })}
+            {t('actionOverdueCount', { count: String(card.overdueCount) })}
           </Badge>
         )}
         {card.month && (
