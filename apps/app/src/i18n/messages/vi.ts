@@ -1090,7 +1090,9 @@ export const vi = {
     against: { days: 'so với 30 ngày trước đó', month: 'so với tháng trước', quarter: 'so với quý trước', year: 'so với cùng kỳ năm trước' },
     was: { days: '30 ngày trước đó', month: 'tháng trước', quarter: 'quý trước', year: 'cùng kỳ năm trước' },
     wasCap: { days: '30 ngày trước đó', month: 'Tháng trước', quarter: 'Quý trước', year: 'Cùng kỳ năm trước' },
+    unmappedTitle: 'Tài khoản chưa phân bổ',
     unmapped: '{count, plural, other {# số dư}} của kỳ chưa nằm trong dòng nào của báo cáo kết quả, nên lợi nhuận có thể chưa đủ. Xem ở Sổ sách, Báo cáo tài chính.',
+    mixedChartsTitle: 'Chuyển đổi hệ thống tài khoản',
     mixedCharts: 'Kỳ này, kỳ so sánh hoặc 6 tháng gần nhất có phần ghi sổ theo hệ thống tài khoản khác; mọi số liệu đang đọc theo hệ thống của ngày cuối kỳ nên có thể lệch.',
     range: {
       label: 'Kỳ xem',
@@ -16644,6 +16646,7 @@ export const vi = {
     kindMonth: 'tháng',
     kindQuarter: 'quý',
     exportXmlNeedsTaxCode: 'Muốn xuất tờ khai XML cho HTKK, hãy nhập mã số thuế của tổ chức trong Cài đặt.',
+    xmlNoticeTitle: 'Lưu ý khi xuất XML cho HTKK',
     kind: 'Kỳ khai',
     month: 'Tháng',
     quarter: 'Quý',
@@ -17223,6 +17226,9 @@ export const vi = {
     openSettings: 'Mở Cài đặt',
     empty: 'Chưa có dòng sao kê nào trong tháng này.',
     emptyHint: 'Nhập tệp sao kê Excel hoặc CSV của tháng này ở trên; dòng đã nhập trước đó không bị nhập lại.',
+    emptyFiltered: 'Không có dòng sao kê nào khớp trạng thái đã chọn.',
+    breaksTitle: 'Chênh lệch số dư liên tiếp',
+    feedSkippedTitle: 'Dòng đã bỏ qua do có nguồn tự động',
     total: 'Tổng phát sinh trong kỳ',
     importTitle: 'Nhập sao kê',
     importHint: 'Chọn file Excel (.xlsx) hoặc CSV tải từ ngân hàng. {brand} tự tìm các cột theo tiêu đề; nếu sai, hãy chọn lại cột bên dưới.',
@@ -18124,6 +18130,7 @@ export const vi = {
   inbox: {
     listShortcuts: 'Phím tắt: J hoặc N sang đề xuất tiếp theo · K hoặc P về đề xuất trước · Enter mở đề xuất đang chọn',
     clearFilter: 'Xóa bộ lọc',
+    signatureAllTitle: 'Chữ ký số chưa được xác minh',
     addressCopied: 'Đã chép địa chỉ',
     copyRefused: 'Trình duyệt không cho chép. Hãy chọn địa chỉ trên màn hình rồi chép bằng tay.',
     // Mails with no invoice attached whose text held the seller's lookup link or code (#2286).

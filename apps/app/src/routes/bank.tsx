@@ -112,27 +112,36 @@ export function StatementImportPreview({
         <CollapsibleAlertBar
           tone="warning"
           count={data.counts.conflict}
-          title={t('conflictNote', { count: data.counts.conflict })}
+          title={t('status.conflict')}
+          defaultOpen
           role="note"
           data-testid="bank-conflict-note"
-        />
+        >
+          <p>{t('conflictNote', { count: data.counts.conflict })}</p>
+        </CollapsibleAlertBar>
       )}
       {data.feed && data.feed.leftOut > 0 && (
         <CollapsibleAlertBar
           tone="warning"
           count={data.feed.leftOut}
-          title={t('feedSkipped', { count: data.feed.leftOut, from: f.date(data.feed.from) })}
+          title={t('feedSkippedTitle')}
+          defaultOpen
           role="note"
           data-testid="bank-feed-skipped"
-        />
+        >
+          <p>{t('feedSkipped', { count: data.feed.leftOut, from: f.date(data.feed.from) })}</p>
+        </CollapsibleAlertBar>
       )}
       {data.breaks.length > 0 && (
         <CollapsibleAlertBar
           tone="warning"
           count={data.breaks.length}
-          title={t('breaks', { count: data.breaks.length, date: f.date(data.breaks[0]?.date ?? ''), expected: f.money(data.breaks[0]?.expected ?? '0'), balance: f.money(data.breaks[0]?.balance ?? '0') })}
+          title={t('breaksTitle')}
+          defaultOpen
           role="note"
-        />
+        >
+          <p>{t('breaks', { count: data.breaks.length, date: f.date(data.breaks[0]?.date ?? ''), expected: f.money(data.breaks[0]?.expected ?? '0'), balance: f.money(data.breaks[0]?.balance ?? '0') })}</p>
+        </CollapsibleAlertBar>
       )}
       <SkippedStatementRowsAlert rows={skippedRows} count={skippedRowCount} testId="bank-skipped-rows" />
       {/* Left as a table on a phone: the preview lists up to PREVIEW_ROWS rows, which as cards would be a very long scroll before the Import button (#6192). */}
@@ -462,11 +471,14 @@ function BalanceCheckCard({ check }: { check: BankAccountBalanceCheck }) {
       {causeHint && (
         <CollapsibleAlertBar
           tone="warning"
-          title={causeHint}
+          title={t('balanceCheck.mismatched')}
+          defaultOpen
           role="note"
           className="mt-3"
           data-testid="bank-balance-cause"
-        />
+        >
+          <p>{causeHint}</p>
+        </CollapsibleAlertBar>
       )}
     </Card>
   );
@@ -688,6 +700,10 @@ export function BankPage() {
             ) : lines.data && lines.data.lines.length === 0 ? (
               <div className="p-4">
                 <Empty title={t('empty')} hint={canImport ? t('emptyHint') : undefined} compact />
+              </div>
+            ) : lines.data && visibleBankLines.length === 0 ? (
+              <div className="p-4">
+                <Empty title={t('emptyFiltered')} compact />
               </div>
             ) : lines.data ? (
               <div className="[&>div]:rounded-none [&>div]:border-0">

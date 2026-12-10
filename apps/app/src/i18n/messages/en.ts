@@ -1088,7 +1088,9 @@ export const en = {
     against: { days: 'on the 30 days before', month: 'on last month', quarter: 'on last quarter', year: 'on the same period last year' },
     was: { days: 'the 30 days before', month: 'last month', quarter: 'last quarter', year: 'the same period last year' },
     wasCap: { days: 'The 30 days before', month: 'Last month', quarter: 'Last quarter', year: 'Same period last year' },
+    unmappedTitle: 'Unmapped accounts',
     unmapped: '{count, plural, one {# balance} other {# balances}} of the period sit in no line of the income statement, so the profit may be incomplete. See Ledger, Financial statements.',
+    mixedChartsTitle: 'Mixed chart of accounts',
     mixedCharts: 'This period, the comparison period or the last 6 months were partly booked under the other chart of accounts; everything is read under the chart of the last day, so figures may be off.',
     range: {
       label: 'Period',
@@ -16645,6 +16647,7 @@ export const en = {
     kindMonth: 'month',
     kindQuarter: 'quarter',
     exportXmlNeedsTaxCode: 'To export the return as XML for HTKK, set the tax code of your organization in Settings.',
+    xmlNoticeTitle: 'HTKK XML export note',
     kind: 'Period',
     month: 'Month',
     quarter: 'Quarter',
@@ -17223,6 +17226,9 @@ export const en = {
     openSettings: 'Open Settings',
     empty: 'No statement lines in this month yet.',
     emptyHint: "Import this month's Excel or CSV statement above; lines imported before are not imported again.",
+    emptyFiltered: 'No statement lines match the selected status.',
+    breaksTitle: 'Statement balance gaps',
+    feedSkippedTitle: 'Lines skipped by bank feed',
     total: 'Total for the period',
     importTitle: 'Import a statement',
     importHint: 'Pick the Excel (.xlsx) or CSV file downloaded from your bank. {brand} finds the columns by their headers; if one is wrong, choose it below.',
@@ -18124,6 +18130,7 @@ export const en = {
   inbox: {
     listShortcuts: 'Shortcuts: J or N next proposal · K or P previous one · Enter opens the selected one',
     clearFilter: 'Clear filter',
+    signatureAllTitle: 'Unverified digital signatures',
     addressCopied: 'Address copied',
     copyRefused: 'The browser refused to copy. Select the address on screen and copy it by hand.',
     // Mails with no invoice attached whose text held the seller's lookup link or code (#2286).

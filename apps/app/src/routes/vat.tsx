@@ -891,8 +891,16 @@ export function VatPage() {
           </Button>
         }
       />
-      {org.data && !taxCode && <CollapsibleAlertBar tone="info" title={t('exportXmlNeedsTaxCode')} className="mb-4" />}
-      {org.data && taxCode && wrongKind && <CollapsibleAlertBar tone="info" title={wrongKindText} className="mb-4" />}
+      {org.data && !taxCode && (
+        <CollapsibleAlertBar tone="info" title={t('xmlNoticeTitle')} defaultOpen className="mb-4">
+          <p>{t('exportXmlNeedsTaxCode')}</p>
+        </CollapsibleAlertBar>
+      )}
+      {org.data && taxCode && wrongKind && (
+        <CollapsibleAlertBar tone="info" title={t('xmlNoticeTitle')} defaultOpen className="mb-4">
+          <p>{wrongKindText}</p>
+        </CollapsibleAlertBar>
+      )}
       <div className="mb-4 flex flex-wrap items-end gap-3">
         <label className="text-xs">
           <span className="text-subtle-foreground">{t('kind')}</span>
@@ -945,12 +953,12 @@ export function VatPage() {
                 {
                   id: 'invoices',
                   label: t('stepper.checkInvoices'),
-                  status: isFiled || checksDone ? 'completed' : activeTab === 'invoices' ? 'current' : 'upcoming',
+                  status: isFiled || (checksDone && activeTab !== 'invoices') ? 'completed' : activeTab === 'invoices' ? 'current' : 'upcoming',
                 },
                 {
                   id: 'return',
                   label: t('stepper.reviewReturn'),
-                  status: isFiled ? 'completed' : activeTab === 'return' || checksDone ? 'current' : 'upcoming',
+                  status: isFiled ? 'completed' : activeTab === 'return' ? 'current' : 'upcoming',
                 },
                 {
                   id: 'rules',

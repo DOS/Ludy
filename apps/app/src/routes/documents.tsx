@@ -171,6 +171,14 @@ function DocumentPeekContent({
             <p className="text-xs text-subtle-foreground">{t('peek.xmlLoading')}</p>
           ) : xmlPreview ? (
             <div className="space-y-3 rounded-lg border border-border bg-card p-3 text-xs">
+              {(xmlPreview.series || xmlPreview.number) ? (
+                <p className="text-subtle-foreground">
+                  {t('peek.xmlSeriesNumber')}:{' '}
+                  <CodeText className="text-foreground">
+                    {[xmlPreview.series, xmlPreview.number].filter(Boolean).join('-')}
+                  </CodeText>
+                </p>
+              ) : null}
               <div className="grid gap-3 sm:grid-cols-2">
                 {xmlPreview.seller.name ? (
                   <div>
@@ -209,8 +217,8 @@ function DocumentPeekContent({
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {xmlPreview.lines.map((line) => (
-                        <TableRow key={`${line.lineNo}-${line.description}`}>
+                      {xmlPreview.lines.map((line, idx) => (
+                        <TableRow key={`${line.lineNo}-${idx}`}>
                           <TableCell className="whitespace-normal text-foreground">{line.description}</TableCell>
                           <TableCell className="text-muted-foreground">{line.unit}</TableCell>
                           <TableCell className="text-right tabular-nums text-muted-foreground">{line.quantity}</TableCell>
@@ -446,7 +454,7 @@ export function DocumentsPage() {
   const fileMeta = fileQuery.data?.[0] ?? null;
   const isXml = isXmlInvoiceFile(fileMeta);
   const xmlPreviewQuery = useQuery({
-    queryKey: ['documents', 'xml-preview', activeDoc?.sourceFileId ?? ''],
+    queryKey: ['documents', 'xml-preview', slug, activeDoc?.sourceFileId ?? ''],
     queryFn: async () => {
       if (!activeDoc?.sourceFileId) return null;
       const blob = await fetchFile(activeDoc.sourceFileId);

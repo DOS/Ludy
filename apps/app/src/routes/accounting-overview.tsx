@@ -241,18 +241,24 @@ export function OverviewCards({ data, slug }: { data: FinanceOverview; slug: str
         <CollapsibleAlertBar
           tone="warning"
           count={data.unmapped}
-          title={t('unmapped', { count: data.unmapped })}
+          title={t('unmappedTitle')}
+          defaultOpen
           className="mt-3"
-        />
+        >
+          <p>{t('unmapped', { count: data.unmapped })}</p>
+        </CollapsibleAlertBar>
       )}
       {data.mixedCharts === true && (
         <CollapsibleAlertBar
           tone="warning"
-          title={t('mixedCharts')}
+          title={t('mixedChartsTitle')}
+          defaultOpen
           role="status"
           className="mt-3"
           data-testid="overview-mixed-charts"
-        />
+        >
+          <p>{t('mixedCharts')}</p>
+        </CollapsibleAlertBar>
       )}
     </>
   );

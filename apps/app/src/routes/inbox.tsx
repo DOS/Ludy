@@ -76,6 +76,68 @@ interface BulkRun {
 // One proposal as the Inbox lists it.
 type InboxItem = Awaited<ReturnType<typeof client.inbox.list>>[number];
 
+function InboxBulkActionBar({
+  chosenCount,
+  sending,
+  bulk,
+  unverifiedChosen,
+  confirmUnverified,
+  onConfirmUnverifiedChange,
+  onClear,
+  onApprove,
+}: {
+  chosenCount: number;
+  sending: boolean;
+  bulk: BulkRun | null;
+  unverifiedChosen: number;
+  confirmUnverified: boolean;
+  onConfirmUnverifiedChange: (checked: boolean) => void;
+  onClear: () => void;
+  onApprove: () => void;
+}) {
+  const t = useTranslations('inbox');
+  const barRef = useRef<HTMLDivElement>(null);
+  useScrollRoom(barRef, 'bottom');
+  return (
+    <StickyActionBar
+      ref={barRef}
+      placement="sticky"
+      className="mt-4 rounded-xl border"
+      data-testid="inbox-bulk-action-bar"
+      status={
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span>{chosenCount > 0 ? t('bulk.selected', { count: chosenCount }) : t('bulk.hint')}</span>
+            {sending && bulk && (
+              <span role="status" className="text-foreground">
+                {t('bulk.sending', { done: Math.min(bulk.progress.next + 1, bulk.batches.length), total: bulk.batches.length })}
+              </span>
+            )}
+          </div>
+          {unverifiedChosen > 0 && (
+            <Label className="font-normal text-warning">
+              <Checkbox checked={confirmUnverified} disabled={sending} onCheckedChange={(checked) => onConfirmUnverifiedChange(checked === true)} />
+              {t('bulk.confirmUnverified', { count: unverifiedChosen })}
+            </Label>
+          )}
+        </div>
+      }
+      actions={
+        <>
+          {chosenCount > 0 && !sending && (
+            <Button variant="ghost" size="lg" onClick={onClear}>
+              {t('bulk.clear')}
+            </Button>
+          )}
+          <Button loading={sending} size="lg" disabled={chosenCount === 0 || sending || !confirmUnverified} onClick={onApprove}>
+            {t('bulk.approve', { count: chosenCount })}
+          </Button>
+        </>
+      }
+    />
+  );
+}
+
 export function InboxPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const t = useTranslations('inbox');
@@ -87,8 +149,6 @@ export function InboxPage() {
   const setTab = (next: InboxTab) => void navigate({ to: '/o/$slug/inbox', params: { slug }, search: next === 'pending' ? {} : { status: next } });
   const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
-  const bulkBarRef = useRef<HTMLDivElement>(null);
-  useScrollRoom(bulkBarRef, 'bottom');
   // Where focus goes once the two-factor offer is gone (#3599).
   const uploadRef = useRef<HTMLButtonElement>(null);
   // The upload button, unless an upload or a photo is being prepared and it is disabled; then the page's main area, which the shell makes focusable.
@@ -505,10 +565,13 @@ export function InboxPage() {
             <CollapsibleAlertBar
               tone="warning"
               count={listed.length}
-              title={t('signatureAll', { count: listed.length })}
+              title={t('signatureAllTitle')}
+              defaultOpen
               role="status"
               className="mb-3"
-            />
+            >
+              <p>{t('signatureAll', { count: listed.length })}</p>
+            </CollapsibleAlertBar>
           )}
           {((bulkEnabled && selectable.length > 0) || (tab === 'pending' && installedModules().includes('finance'))) && (
             <div className="mb-3 overflow-hidden rounded-xl border border-border bg-card">
@@ -744,41 +807,15 @@ export function InboxPage() {
           )}
           {listed.length > 0 && <p className="mt-3 text-xs text-subtle-foreground">{t('listShortcuts')}</p>}
           {bulkEnabled && selectable.length > 0 && (
-            <StickyActionBar
-              ref={bulkBarRef}
-              placement="sticky"
-              className="mt-4 rounded-xl border"
-              data-testid="inbox-bulk-action-bar"
-              status={
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span>{chosen.length > 0 ? t('bulk.selected', { count: chosen.length }) : t('bulk.hint')}</span>
-                    {sending && bulk && (
-                      <span role="status" className="text-foreground">
-                        {t('bulk.sending', { done: Math.min(bulk.progress.next + 1, bulk.batches.length), total: bulk.batches.length })}
-                      </span>
-                    )}
-                  </div>
-                  {unverifiedChosen > 0 && (
-                    <Label className="font-normal text-warning">
-                      <Checkbox checked={confirmUnverified} disabled={sending} onCheckedChange={(checked) => setConfirmedUnverified(checked === true ? new Set(unverifiedItems.map(confirmKey)) : new Set())} />
-                      {t('bulk.confirmUnverified', { count: unverifiedChosen })}
-                    </Label>
-                  )}
-                </div>
-              }
-              actions={
-                <>
-                  {chosen.length > 0 && !sending && (
-                    <Button variant="ghost" size="lg" onClick={() => setSelected(new Set())}>
-                      {t('bulk.clear')}
-                    </Button>
-                  )}
-                  <Button loading={sending} size="lg" disabled={chosen.length === 0 || sending || !confirmUnverified} onClick={() => startBulk()}>
-                    {t('bulk.approve', { count: chosen.length })}
-                  </Button>
-                </>
-              }
+            <InboxBulkActionBar
+              chosenCount={chosen.length}
+              sending={sending}
+              bulk={bulk}
+              unverifiedChosen={unverifiedChosen}
+              confirmUnverified={confirmUnverified}
+              onConfirmUnverifiedChange={(checked) => setConfirmedUnverified(checked ? new Set(unverifiedItems.map(confirmKey)) : new Set())}
+              onClear={() => setSelected(new Set())}
+              onApprove={() => startBulk()}
             />
           )}
         </TabsContent>

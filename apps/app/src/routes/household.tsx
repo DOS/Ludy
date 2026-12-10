@@ -299,7 +299,9 @@ function S2aBook({ entityId, variant = 'S2a' }: { entityId: string; variant?: 'S
       {download.error && <ErrorText>{errorMessage(download.error)}</ErrorText>}
       {data && (
         <>
-          <CollapsibleAlertBar tone="info" title={t('s2aNotice')} className="mb-3" data-testid={`household-${p}-notice`} />
+          <CollapsibleAlertBar tone="info" title={t('s2aTitle')} defaultOpen className="mb-3" data-testid={`household-${p}-notice`}>
+            <p>{t('s2aNotice')}</p>
+          </CollapsibleAlertBar>
           {data.commentary && (
             <Alert className="mb-3" data-testid={`household-${p}-draft`}>
               <AlertDescription>
@@ -485,7 +487,9 @@ function S2cBook({ entityId }: { entityId: string }) {
       {download.error && <ErrorText>{errorMessage(download.error)}</ErrorText>}
       {data && (
         <>
-          <CollapsibleAlertBar tone="info" title={t('s2cNotice')} className="mb-3" data-testid="household-s2c-notice" />
+          <CollapsibleAlertBar tone="info" title={t('s2cTitle')} defaultOpen className="mb-3" data-testid="household-s2c-notice">
+            <p>{t('s2cNotice')}</p>
+          </CollapsibleAlertBar>
           {data.commentary && (
             <Alert className="mb-3" data-testid="household-s2c-draft">
               <AlertDescription>
@@ -661,7 +665,9 @@ function S2eBook({ entityId }: { entityId: string }) {
       {download.error && <ErrorText>{errorMessage(download.error)}</ErrorText>}
       {data && (
         <>
-          <CollapsibleAlertBar tone="info" title={t('s2eNotice')} className="mb-3" data-testid="household-s2e-notice" />
+          <CollapsibleAlertBar tone="info" title={t('s2eTitle')} defaultOpen className="mb-3" data-testid="household-s2e-notice">
+            <p>{t('s2eNotice')}</p>
+          </CollapsibleAlertBar>
           {data.commentary && (
             <Alert className="mb-3" data-testid="household-s2e-draft">
               <AlertDescription>
@@ -794,7 +800,9 @@ function S2dBook({ entityId }: { entityId: string }) {
       {download.error && <ErrorText>{errorMessage(download.error)}</ErrorText>}
       {data && (
         <>
-          <CollapsibleAlertBar tone="info" title={t('s2dNotice')} className="mb-3" data-testid="household-s2d-notice" />
+          <CollapsibleAlertBar tone="info" title={t('s2dTitle')} defaultOpen className="mb-3" data-testid="household-s2d-notice">
+            <p>{t('s2dNotice')}</p>
+          </CollapsibleAlertBar>
           {!data.monthClosed && (
             <Alert className="mb-3" data-testid="household-s2d-open">
               <AlertDescription>{t('s2dOpen')}</AlertDescription>
@@ -1021,7 +1029,9 @@ function QttReturn({ entityId, canEdit }: { entityId: string; canEdit: boolean }
       {sheet.error && !bad && <ErrorText>{errorMessage(sheet.error)}</ErrorText>}
       {data && (
         <>
-          <CollapsibleAlertBar tone="info" title={t('cnkdNotice')} className="mb-3" data-testid="household-qtt-notice" />
+          <CollapsibleAlertBar tone="info" title={t('qttTitle')} defaultOpen className="mb-3" data-testid="household-qtt-notice">
+            <p>{t('cnkdNotice')}</p>
+          </CollapsibleAlertBar>
           {data.commentary && (
             <Alert className="mb-3" data-testid="household-qtt-draft">
               <AlertDescription>
@@ -1468,7 +1478,9 @@ export function CnkdReturn({ entityId, trades, income = false, initialCadence = 
               <AlertDescription>{t(isMonthlySheet ? 'cnkdMonthOpen' : 'cnkdQuarterOpen', { date: f.date(cnkdAvailableFrom(data.period.to)) })}</AlertDescription>
             </Alert>
           )}
-          <CollapsibleAlertBar tone="info" title={t('cnkdNotice')} className="mb-3" data-testid="household-cnkd-notice" />
+          <CollapsibleAlertBar tone="info" title={t('cnkdTitle')} defaultOpen className="mb-3" data-testid="household-cnkd-notice">
+            <p>{t('cnkdNotice')}</p>
+          </CollapsibleAlertBar>
           {data.commentary && (
             <Alert className="mb-3" data-testid="household-cnkd-draft">
               <AlertDescription>
@@ -1952,7 +1964,9 @@ function ProfileCard({ entityId, canEdit }: { entityId: string; canEdit: boolean
         </div>
       )}
       {view.data?.commentary && (
-        <CollapsibleAlertBar tone="info" title={t('commentary')} className="mt-3" data-testid="household-commentary" />
+        <CollapsibleAlertBar tone="info" title={t('profileTitle')} defaultOpen className="mt-3" data-testid="household-commentary">
+          <p>{t('commentary')}</p>
+        </CollapsibleAlertBar>
       )}
       {editing && <ProfileForm entityId={entityId} onDone={() => setEditing(false)} />}
     </Card>
