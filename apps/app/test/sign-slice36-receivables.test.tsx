@@ -47,6 +47,31 @@ vitest.mock('@ludy/ui/components/dialog', async () => {
   };
 });
 
+vitest.mock('../src/lib/api-base.ts', () => ({
+  serverOrigin: () => 'http://localhost:8080',
+  apiUrl: (path: string) => path,
+  apiFetch: vitest.fn(),
+  apiErrorFromResponse: vitest.fn(),
+  retryWhileBusy: vitest.fn(),
+  getCurrentOrg: () => 'demo',
+}));
+
+vitest.mock('../src/lib/api.ts', async () => {
+  const { QueryClient } = await import('@tanstack/react-query');
+  return {
+    queryClient: new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+    errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    getCurrentOrg: () => 'demo',
+  };
+});
+
+vitest.mock('../src/lib/sign-api.ts', () => ({
+  signApi: {
+    listPortfolioInstallments: vitest.fn(),
+    sendInstallmentReminder: vitest.fn(),
+  },
+}));
+
 import {
   SIGN_RECEIVABLES_BATCH_REMIND_MAX,
   SignReceivablesPanelView,

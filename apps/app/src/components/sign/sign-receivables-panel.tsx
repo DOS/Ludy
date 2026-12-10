@@ -400,8 +400,8 @@ export function SignReceivablesPanelView({
                       <div className="min-w-0 space-y-0.5">
                         {slug ? (
                           <Link
-                            to="/o/$slug/sign/envelopes/$envelopeId"
-                            params={{ slug, envelopeId: item.envelopeId }}
+                            to="/o/$slug/sign/envelopes/$id"
+                            params={{ slug, id: item.envelopeId }}
                             className="inline-flex min-h-11 items-center break-words text-sm font-medium text-foreground underline-offset-4 hover:underline"
                           >
                             {item.envelopeTitle}
