@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// DB tests for Wave 63b (#7985): 3-stage smart payment reminders (pre_due_3d, due, overdue),
+// collection_setting stage defaults, cross-channel payment_reminder_log, 3-day repeat guard,
+// STALE_REMINDER protection, RLS tenant isolation, and Zalo OA delivery via mock fetchImpl.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, createPool, type Db } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type { PaymentReminderDraft, PaymentReminderList, PaymentReminderSent } from '@ludy/kernel-contract';
+import { Runtime } from '@ludy/kernel-runtime';
+import { addDays, financeCommands, financeQueries } from '@ludy/mod-finance';
+import { createCredentialBroker } from '../src/credentials.ts';
+import { deliverZaloPaymentReminder, formatZaloReminderText } from '../src/payment-reminder-zalo.ts';
+import { TEST_MANIFESTS } from './manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+const TODAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date());
+// Invoice date whose 30-day due date is `daysOverdue` days in the past (negative = days remaining).
+const dated = (daysOverdue: number) => addDays(TODAY, -(30 + daysOverdue));
+
+suite('Wave 63b smart payment reminders (#7985)', () => {
+  const dbName = `ludy_test_smart_reminders_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let pool: pg.Pool;
+  let db: Db;
+  let rt: Runtime;
+  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, mfaAt: Math.floor(Date.now() / 1000) });
+
+  async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
+    const client = new pg.Client({ connectionString: adminUrl });
+    await client.connect();
+    try {
+      return await fn(client);
+    } finally {
+      await client.end();
+    }
+  }
+
+  const identity = (name: string) =>
+    upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `${name}-${randomUUID().slice(0, 8)}@company.test`, name: null });
+
+  type Org = { orgId: string; entity: string; owner: string; member: string };
+
+  async function org(): Promise<Org> {
+    const owner = await identity('owner');
+    const { orgId } = await createOrg(rt, asUser(owner), `Công ty Nhắc Nợ ${randomUUID().slice(0, 6)}`);
+    const member = await identity('member');
+    await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [orgId, member]));
+    const entity = await admin(async (c) => (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]!.id);
+    return { orgId, entity, owner, member };
+  }
+
+  const execute = <T>(o: Org, name: string, input: unknown, user = o.owner) =>
+    rt.execute<T>(name, input, { actor: asUser(user), orgId: o.orgId, idempotencyKey: randomUUID() });
+  const query = <T>(o: Org, name: string, input: unknown, user = o.owner) =>
+    rt.query<T>(name, input, { actor: asUser(user), orgId: o.orgId });
+
+  async function customer(o: Org, name: string, email: string | null): Promise<string> {
+    const { partyId } = await execute<{ partyId: string }>(o, 'kernel.party.create', { kind: 'organization', name, ...(email ? { email } : {}) });
+    return partyId;
+  }
+
+  async function sale(o: Org, partyId: string, number: string, date: string, total: string): Promise<void> {
+    const { proposalId } = await execute<{ proposalId: string }>(o, 'finance.sale.propose', {
+      partyId,
+      invoiceSeries: '1C26TAA',
+      invoiceNumber: number,
+      invoiceDate: date,
+      currency: 'VND',
+      lines: [{ description: 'Dịch vụ', amount: total, vatRate: '0', creditAccount: '5111' }],
+    });
+    await execute(o, 'kernel.proposal.approve', { proposalId });
+  }
+
+  async function receipt(o: Org, partyId: string, date: string, amount: string): Promise<void> {
+    const { proposalId } = await execute<{ proposalId: string }>(o, 'finance.cash_voucher.propose', {
+      voucherType: 'receipt',
+      voucherDate: date,
+      cashAccount: '1121',
+      partyId,
+      description: 'Khách thanh toán',
+      lines: [{ accountCode: '131', amount }],
+    });
+    await execute(o, 'kernel.proposal.approve', { proposalId });
+  }
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+    const app = new URL(adminUrl);
+    app.username = 'ludy_app';
+    app.password = 'test-app-pw';
+    pool = createPool({ connectionString: app.toString(), max: 4 });
+    db = createDb(pool);
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
+  });
+
+  afterAll(async () => {
+    await pool?.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('surfaces pre_due_3d, due, and overdue customers, supports stage filtering, and persists collection_setting defaults', async () => {
+    const o = await org();
+    const cPre = await customer(o, 'Công ty Sắp Hạn', 'pre@example.test');
+    const cDue = await customer(o, 'Công ty Hôm Nay', 'due@example.test');
+    const cOver = await customer(o, 'Công ty Quá Hạn', 'over@example.test');
+    const cFar = await customer(o, 'Công ty Còn Xa', 'far@example.test');
+
+    await sale(o, cPre, '101', dated(-2), '1200000'); // due in 2 days -> pre_due_3d
+    await sale(o, cDue, '102', dated(0), '2500000'); // due today -> due
+    await sale(o, cOver, '103', dated(5), '3100000'); // 5 days overdue -> overdue
+    await sale(o, cFar, '104', dated(-10), '500000'); // due in 10 days -> excluded
+
+    const listed = await query<PaymentReminderList>(o, 'finance.payment_reminders.list', {});
+    expect(listed.preDueDays).toBe(3);
+    expect(listed.enablePreDue).toBe(true);
+    expect(listed.enableDueDay).toBe(true);
+    expect(listed.defaultChannel).toBe('email');
+    expect(listed.stageCounts).toEqual({ pre_due_3d: 1, due: 1, overdue: 1 });
+    expect(listed.customers.map((c) => [c.name, c.stage, c.noticeLevel, c.zaloAvailable])).toEqual([
+      ['Công ty Quá Hạn', 'overdue', 1, false],
+      ['Công ty Hôm Nay', 'due', null, false],
+      ['Công ty Sắp Hạn', 'pre_due_3d', null, false],
+    ]);
+
+    const onlyPre = await query<PaymentReminderList>(o, 'finance.payment_reminders.list', { stage: 'pre_due_3d' });
+    expect(onlyPre.customers.map((c) => c.partyId)).toEqual([cPre]);
+
+    // Disable pre_due_3d and switch defaultChannel to zalo_oa.
+    await execute(o, 'finance.collection_setting.set', {
+      termsDays: 30,
+      weeklyItem: false,
+      preDueDays: 5,
+      enablePreDue: false,
+      enableDueDay: true,
+      defaultChannel: 'zalo_oa',
+    });
+    const afterToggle = await query<PaymentReminderList>(o, 'finance.payment_reminders.list', {});
+    expect(afterToggle.preDueDays).toBe(5);
+    expect(afterToggle.enablePreDue).toBe(false);
+    expect(afterToggle.defaultChannel).toBe('zalo_oa');
+    expect(afterToggle.customers.map((c) => c.partyId)).toEqual([cOver, cDue]);
+  });
+
+  it('sends pre_due_3d email, records payment_reminder_log, enforces 3-day repeat guard and STALE_REMINDER', async () => {
+    const o = await org();
+    const p = await customer(o, 'Công ty Minh Anh', 'ketoan@minhanh.test');
+    await sale(o, p, '201', dated(-2), '1800000');
+
+    const d = await query<PaymentReminderDraft>(o, 'finance.payment_reminder.draft', { partyId: p });
+    expect(d.stage).toBe('pre_due_3d');
+    expect(d.noticeLevel).toBeNull();
+    expect(d.zaloAvailable).toBe(false);
+
+    const sent = await execute<PaymentReminderSent>(o, 'finance.payment_reminder.send', {
+      partyId: p,
+      stage: 'pre_due_3d',
+      channel: 'email',
+      level: d.level,
+      total: d.total,
+      invoiceKey: d.invoiceKey,
+      subject: d.words.subject,
+      greeting: d.words.greeting,
+      lead: d.words.lead,
+      closing: d.words.closing,
+      payToId: null,
+    });
+    expect(sent.status).toBe('queued');
+    expect(sent.stage).toBe('pre_due_3d');
+    expect(sent.channel).toBe('email');
+    expect(sent.logId).toBeTruthy();
+
+    // Verify log row persisted in ludy_finance.payment_reminder_log.
+    const logRows = await admin(async (c) =>
+      (await c.query<{ stage: string; channel: string; status: string; notice_level: number | null }>(
+        'SELECT stage, channel, status, notice_level FROM ludy_finance.payment_reminder_log WHERE org_id = $1 AND party_id = $2',
+        [o.orgId, p],
+      )).rows,
+    );
+    expect(logRows).toEqual([{ stage: 'pre_due_3d', channel: 'email', status: 'queued', notice_level: null }]);
+
+    // Repeat within 3 days without confirm -> ALREADY_REMINDED.
+    await expect(
+      execute(o, 'finance.payment_reminder.send', {
+        partyId: p,
+        stage: 'pre_due_3d',
+        channel: 'email',
+        level: d.level,
+        total: d.total,
+        invoiceKey: d.invoiceKey,
+        subject: d.words.subject,
+        greeting: d.words.greeting,
+        lead: d.words.lead,
+        closing: d.words.closing,
+        payToId: null,
+      }),
+    ).rejects.toMatchObject({ code: 'ALREADY_REMINDED', status: 409 });
+
+    // Partial payment makes the original draft stale -> STALE_REMINDER.
+    await receipt(o, p, TODAY, '500000');
+    await expect(
+      execute(o, 'finance.payment_reminder.send', {
+        partyId: p,
+        stage: 'pre_due_3d',
+        channel: 'email',
+        level: d.level,
+        total: d.total,
+        invoiceKey: d.invoiceKey,
+        subject: d.words.subject,
+        greeting: d.words.greeting,
+        lead: d.words.lead,
+        closing: d.words.closing,
+        payToId: null,
+        confirm: true,
+      }),
+    ).rejects.toMatchObject({ code: 'STALE_REMINDER', status: 409 });
+  });
+
+  it('handles Zalo OA unconnected fallback and delivers via mock Zalo OA fetch + settles payment_reminder_log', async () => {
+    const o = await org();
+    const other = await org();
+    const p = await customer(o, 'Công ty Zalo Test', 'zalo@example.test');
+    await sale(o, p, '301', dated(0), '2000000');
+
+    const d0 = await query<PaymentReminderDraft>(o, 'finance.payment_reminder.draft', { partyId: p });
+    expect(d0.stage).toBe('due');
+    expect(d0.zaloAvailable).toBe(false);
+    await expect(
+      execute(o, 'finance.payment_reminder.send', {
+        partyId: p,
+        stage: 'due',
+        channel: 'zalo_oa',
+        level: d0.level,
+        total: d0.total,
+        invoiceKey: d0.invoiceKey,
+        subject: d0.words.subject,
+        greeting: d0.words.greeting,
+        lead: d0.words.lead,
+        closing: d0.words.closing,
+        payToId: null,
+      }),
+    ).rejects.toMatchObject({ code: 'ZALO_OA_NOT_CONNECTED', status: 409 });
+
+    // Seed a connected Zalo OA + sealed credential + linked customer conversation_identity.
+    const broker = createCredentialBroker({ currentKeyId: 'k1', keys: { k1: Buffer.alloc(32, 7) } });
+    const connId = randomUUID();
+    const sealed = broker.seal(
+      JSON.stringify({ accessToken: 'zalo-oa-test-token-12345', refreshToken: 'zalo-oa-refresh-12345' }),
+      { orgId: o.orgId, provider: 'zalo_oa', externalAccountId: 'oa_123456' },
+    );
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, connected_by)
+         VALUES ($1, $2, 'zalo_oa', 'oa_123456', 'Ludy Test OA', 'connected', $3)`,
+        [o.orgId, connId, o.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.credential (org_id, channel_connection_id, key_id, envelope)
+         VALUES ($1, $2, $3, $4)`,
+        [o.orgId, connId, sealed.keyId, sealed.envelope],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation_identity (org_id, provider, external_user_id, display_name, party_id)
+         VALUES ($1, 'zalo_oa', 'zalo_user_98765', 'Anh Minh', $2)`,
+        [o.orgId, p],
+      );
+    });
+
+    const d = await query<PaymentReminderDraft>(o, 'finance.payment_reminder.draft', { partyId: p });
+    expect(d.zaloAvailable).toBe(true);
+    expect(d.zaloUnavailableReason).toBeNull();
+
+    const sent = await execute<PaymentReminderSent>(o, 'finance.payment_reminder.send', {
+      partyId: p,
+      stage: 'due',
+      channel: 'zalo_oa',
+      level: d.level,
+      total: d.total,
+      invoiceKey: d.invoiceKey,
+      subject: d.words.subject,
+      greeting: d.words.greeting,
+      lead: d.words.lead,
+      closing: d.words.closing,
+      payToId: null,
+    });
+    expect(sent.status).toBe('queued');
+    expect(sent.channel).toBe('zalo_oa');
+    expect(sent.logId).toBeTruthy();
+
+    const text = formatZaloReminderText({
+      greeting: d.words.greeting,
+      lead: d.words.lead,
+      closing: d.words.closing,
+      draft: d,
+      payToId: null,
+    });
+    expect(text).toContain('2000000 VND');
+
+    const calls: Array<{ url: string; body: string }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      calls.push({ url: String(input), body: String(init?.body ?? '') });
+      return new Response(JSON.stringify({ error: 0, message: 'Success', data: { message_id: 'zalo_msg_001' } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+
+    const delivered = await deliverZaloPaymentReminder(
+      { runtime: rt, broker, fetchImpl: mockFetch },
+      { orgId: o.orgId, logId: sent.logId!, connectionId: connId, recipientId: 'zalo_user_98765', text },
+    );
+    expect(delivered).toEqual({ status: 'sent', externalMessageId: 'zalo_msg_001' });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe('https://openapi.zalo.me/v3.0/oa/message/cs');
+
+    const settledRow = await admin(async (c) =>
+      (await c.query<{ status: string; external_message_id: string | null }>(
+        'SELECT status, external_message_id FROM ludy_finance.payment_reminder_log WHERE org_id = $1 AND id = $2',
+        [o.orgId, sent.logId],
+      )).rows[0],
+    );
+    expect(settledRow).toEqual({ status: 'sent', external_message_id: 'zalo_msg_001' });
+
+    // Cross-org isolation: other org cannot see o's customer or log.
+    const otherList = await query<PaymentReminderList>(other, 'finance.payment_reminders.list', {});
+    expect(otherList.customers).toEqual([]);
+  });
+});

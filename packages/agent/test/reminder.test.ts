@@ -44,8 +44,38 @@ describe('what the model is told', () => {
   });
 
   it('never carries an invoice, an amount or a customer name: the request has no field for one', () => {
-    const keys = Object.keys({ level: 1, language: 'vi', orgName: 'x', hint: null } satisfies Required<ReminderWordsRequest>);
-    expect(keys.sort()).toEqual(['hint', 'language', 'level', 'orgName']);
+    const keys = Object.keys({
+      level: 1,
+      stage: 'overdue',
+      channel: 'email',
+      language: 'vi',
+      orgName: 'x',
+      hint: null,
+    } satisfies Required<ReminderWordsRequest>);
+    expect(keys.sort()).toEqual(['channel', 'hint', 'language', 'level', 'orgName', 'stage']);
+  });
+
+  it('supports 3-stage and Zalo OA channel prompts and tighter Zalo length bounds (#7985)', async () => {
+    const preDueSys = reminderInstructions({ level: null, stage: 'pre_due_3d', channel: 'zalo_oa', language: 'vi', orgName: 'Công ty Ánh Dương' });
+    expect(preDueSys).toContain('pre-due');
+    expect(preDueSys).toContain('Zalo OA');
+    expect(preDueSys).not.toContain('assistant');
+    const dueSys = reminderInstructions({ level: null, stage: 'due', channel: 'email', language: 'en', orgName: 'Acme' });
+    expect(dueSys).toContain('due today');
+    // Zalo OA caps: lead <= 400, closing <= 200.
+    expect(checkReminderField('lead', 'Acme', 'a'.repeat(401), 'zalo_oa')).toEqual({ kind: 'none', code: 'TOO_LONG' });
+    expect(checkReminderField('lead', 'Acme', 'a'.repeat(400), 'zalo_oa')).toMatchObject({ kind: 'ok' });
+    expect(checkReminderField('closing', 'Acme', 'b'.repeat(201), 'zalo_oa')).toEqual({ kind: 'none', code: 'TOO_LONG' });
+    expect(checkReminderField('closing', 'Acme', 'b'.repeat(200), 'zalo_oa')).toMatchObject({ kind: 'ok' });
+    // InboxReader.reminderDraft routes through the reminderDraft generator and validates output.
+    const reader = new InboxReader(CONFIG, {
+      reminderDraft: async () => ({
+        output: { lead: 'Xin nhắc nhẹ các hóa đơn dưới đây sắp đến hạn thanh toán.', closing: 'Cảm ơn Quý khách.' },
+        usage: { inputTokens: 20, outputTokens: 10 },
+      }),
+    });
+    const res = await reader.reminderDraft({ level: null, stage: 'pre_due_3d', channel: 'zalo_oa', language: 'vi', orgName: 'Công ty Ánh Dương' });
+    expect(res.kind).toBe('words');
   });
 });
 

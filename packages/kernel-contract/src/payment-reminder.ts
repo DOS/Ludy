@@ -12,10 +12,20 @@ export const PAYMENT_REMINDER_SUBJECT_MAX = 200;
 export const PAYMENT_REMINDER_CUSTOMERS_MAX = 200;
 
 export const zNoticeLevel = z.union([z.literal(1), z.literal(2), z.literal(3)]);
+export const zReminderStage = z.enum(['pre_due_3d', 'due', 'overdue']);
+export type ReminderStage = z.infer<typeof zReminderStage>;
+export const zReminderChannel = z.enum(['email', 'zalo_oa']);
+export type ReminderChannel = z.infer<typeof zReminderChannel>;
+export const zPreDueDays = z.number().int().min(1).max(14);
 export const zReminderLang = z.enum(['vi', 'en']);
 
 // The last reminder sent to the customer, and the notice level it was at.
-export const zLastReminder = z.object({ at: z.string(), level: zNoticeLevel });
+export const zLastReminder = z.object({
+  at: z.string(),
+  level: zNoticeLevel,
+  stage: zReminderStage.optional(),
+  channel: zReminderChannel.optional(),
+});
 
 const zReminderForeignAmount = z.object({ currency: z.string(), amountDue: z.string() });
 
@@ -36,6 +46,11 @@ export const zPaymentReminderCustomer = z.object({
   allForeignAmounts: z.boolean(),
   other: z.string(),
   lastReminder: zLastReminder.nullable(),
+  // 3-stage reminder classification and Zalo OA availability (#7985, Wave 63b).
+  stage: zReminderStage.optional(),
+  noticeLevel: zNoticeLevel.nullable().optional(),
+  zaloAvailable: z.boolean().optional(),
+  zaloUnavailableReason: z.string().nullable().optional(),
 });
 export type PaymentReminderCustomer = z.infer<typeof zPaymentReminderCustomer>;
 
@@ -63,6 +78,18 @@ export const zPaymentReminderList = z.object({
   termsDays: z.number().int(),
   // Customers with an overdue invoice whose reminders are paused: not in `customers`, no draft, no send.
   paused: z.array(zPausedCustomer),
+  // 3-stage org collection defaults and per-stage counts (#7985, Wave 63b).
+  preDueDays: zPreDueDays.optional(),
+  enablePreDue: z.boolean().optional(),
+  enableDueDay: z.boolean().optional(),
+  defaultChannel: zReminderChannel.optional(),
+  stageCounts: z
+    .object({
+      pre_due_3d: z.number().int(),
+      due: z.number().int(),
+      overdue: z.number().int(),
+    })
+    .optional(),
 });
 export type PaymentReminderList = z.infer<typeof zPaymentReminderList>;
 
@@ -126,6 +153,12 @@ export const zPaymentReminderDraft = z.object({
   // The transfer note the mail asks the customer to write (#6709): `LN` and eight characters, worked out from the org, the entity, the customer, the notice level and today; the bank matcher recognises it on the
   // statement. It holds no name, tax code, amount or free text. The mail prints the code of the day it is sent (a draft read before midnight and sent after it prints the new day's code).
   memo: z.string(),
+  // 3-stage reminder metadata and Zalo OA availability (#7985, Wave 63b).
+  stage: zReminderStage.optional(),
+  noticeLevel: zNoticeLevel.nullable().optional(),
+  defaultChannel: zReminderChannel.optional(),
+  zaloAvailable: z.boolean().optional(),
+  zaloUnavailableReason: z.string().nullable().optional(),
 });
 export type PaymentReminderDraft = z.infer<typeof zPaymentReminderDraft>;
 
@@ -149,15 +182,32 @@ export const zPaymentReminderSend = z.object({
   // True when lead / closing are untouched AI-drafted wording; deterministic no-digit/no-link check is enforced per flagged field on send.
   aiLead: z.boolean().optional(),
   aiClosing: z.boolean().optional(),
+  // 3-stage and multi-channel delivery selectors (#7985, Wave 63b; defaults to overdue + email when omitted).
+  stage: zReminderStage.optional(),
+  channel: zReminderChannel.optional(),
 });
 export type PaymentReminderSend = z.infer<typeof zPaymentReminderSend>;
 
-export const zPaymentReminderSent = z.object({ messageId: zId, status: z.enum(['queued', 'suppressed']), level: zNoticeLevel });
+export const zPaymentReminderSent = z.object({
+  messageId: zId,
+  status: z.enum(['queued', 'sent', 'suppressed', 'failed']),
+  level: zNoticeLevel,
+  stage: zReminderStage.optional(),
+  channel: zReminderChannel.optional(),
+  logId: zId.optional(),
+  externalMessageId: z.string().nullable().optional(),
+});
 export type PaymentReminderSent = z.infer<typeof zPaymentReminderSent>;
 
 // The hint a person may type to steer the tone of the coworker's wording (one line).
 export const PAYMENT_REMINDER_HINT_MAX = 200;
-export const zPaymentReminderWordingAsk = z.object({ partyId: zId, legalEntityId: zId.optional(), hint: z.string().trim().max(PAYMENT_REMINDER_HINT_MAX).optional() });
+export const zPaymentReminderWordingAsk = z.object({
+  partyId: zId,
+  legalEntityId: zId.optional(),
+  hint: z.string().trim().max(PAYMENT_REMINDER_HINT_MAX).optional(),
+  stage: zReminderStage.optional(),
+  channel: zReminderChannel.optional(),
+});
 // ai: used (words came back), off (the deployment has no model), busy (too many asks at once), budget (the org's AI budget of the month is spent), failed
 // (the call failed or its text was refused). Without words the screen keeps the fixed template words.
 export const zPaymentReminderWording = z.object({
@@ -167,7 +217,14 @@ export const zPaymentReminderWording = z.object({
 export type PaymentReminderWording = z.infer<typeof zPaymentReminderWording>;
 // The org's settings for its reminders and a customer's own (#2488, slice 3). Terms are whole days, 1 to 365; a pause is the last day with no reminder.
 export const zTermsDays = z.number().int().min(1).max(365);
-export const zCollectionSetting = z.object({ termsDays: zTermsDays, weeklyItem: z.boolean() });
+export const zCollectionSetting = z.object({
+  termsDays: zTermsDays,
+  weeklyItem: z.boolean(),
+  preDueDays: zPreDueDays.optional(),
+  enablePreDue: z.boolean().optional(),
+  enableDueDay: z.boolean().optional(),
+  defaultChannel: zReminderChannel.optional(),
+});
 export type CollectionSetting = z.infer<typeof zCollectionSetting>;
 export const zCustomerCollection = z.object({
   partyId: zId,

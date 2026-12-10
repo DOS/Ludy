@@ -162,8 +162,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.topic',
   // #7918 (Wave 65a, step 0; Refs #7892): monthly expense budgets, recurring fixed-expense templates, and per-period draft generation log. Land before their tables.
   'ludy_finance.expense_budget',
-  // #7981 (Wave 63b, step 0; Refs #7890): cross-channel (Email + Zalo OA) 3-stage payment reminder delivery log. Lands before its table.
-  'ludy_finance.payment_reminder_log',
+  // #7981 / #7985 (Wave 63b; Refs #7890): ludy_finance.payment_reminder_log graduated to active RLS checks in Step 1.
   'ludy_finance.recurring_expense_generation',
   'ludy_finance.recurring_expense_template',
   // #7360 (Marketplace stock write-back, Build 14e-1; Refs #2525): marketplace_stock_listing, marketplace_stock_push_batch, and marketplace_stock_push_item graduated to active RLS checks in Step 1.

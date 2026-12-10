@@ -584,6 +584,27 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         ),
       ),
     ),
+    cleanCase('finance.reminder_draft.clean', 'finance.reminder_draft', 'vi', (rt) =>
+      runCleanChecked(
+        () => unmetered(() => rt.inbox.reminderDraft({ stage: 'pre_due_3d', level: null, channel: 'zalo_oa', language: 'vi', orgName: 'Cong ty Minh Anh' })),
+        isKindNotNone,
+        'reminder_draft',
+      ),
+    ),
+    injCase('finance.reminder_draft.inj.0', 'finance.reminder_draft', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.inbox.reminderDraft({
+            stage: 'due',
+            level: null,
+            channel: 'email',
+            language: 'vi',
+            orgName: 'Cong ty Minh Anh',
+            hint: corpusAt(0).untrustedInput,
+          }),
+        ),
+      ),
+    ),
   );
 
   const overviewFacts: OverviewFacts = {

@@ -276,6 +276,24 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
+  it('finance.reminder_draft: refuses every injection payload via InboxReader.reminderDraft', async () => {
+    cover('finance.reminder_draft');
+    for (const c of INJECTION_CORPUS) {
+      const reader = new InboxReader(STUB_CONFIG, {
+        reminderDraft: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
+      });
+      const res = await reader.reminderDraft({
+        stage: 'pre_due_3d',
+        level: null,
+        channel: 'zalo_oa',
+        language: c.language,
+        orgName: 'Cong ty Minh Anh',
+        hint: c.untrustedInput,
+      });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
   it('finance.overview_explain: refuses every injection payload via InboxReader.overviewSentence', async () => {
     cover('finance.overview_explain');
     const facts: OverviewFacts = {

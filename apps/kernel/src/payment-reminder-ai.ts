@@ -8,12 +8,18 @@
 // finance.payment_reminder.send, which rebuilds every fact from the books. When the model is off, the AI budget is spent, the member's calls are too frequent,
 // the call fails or its text is refused, the answer names the state (`ai`) with no words, and the screen keeps the fixed template words. A failure is named,
 // never quoted: neither the org's name, the hint nor the model's answer is logged.
-import { AiBudgetExhaustedError, checkReminderWords, type InboxReader } from '@ludy/agent';
+import {
+  AiBudgetExhaustedError,
+  checkReminderWords,
+  type InboxReader,
+  type ReminderDraftChannel,
+  type ReminderDraftStage,
+} from '@ludy/agent';
 import type { PaymentReminderWording } from '@ludy/kernel-contract';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
 export interface ReminderAi {
-  reader: Pick<InboxReader, 'reminderWords'> | null;
+  reader: (Pick<InboxReader, 'reminderWords'> & Partial<Pick<InboxReader, 'reminderDraft'>>) | null;
   budget: DraftBudget;
 }
 
@@ -21,7 +27,13 @@ export async function wordReminder(
   ai: ReminderAi,
   orgId: string,
   userId: string,
-  facts: { level: 1 | 2 | 3; lang: 'vi' | 'en'; org: string },
+  facts: {
+    level: 1 | 2 | 3 | null;
+    stage?: ReminderDraftStage | undefined;
+    channel?: ReminderDraftChannel | undefined;
+    lang: 'vi' | 'en';
+    org: string;
+  },
   hint: string | undefined,
 ): Promise<PaymentReminderWording> {
   const answer = (state: PaymentReminderWording['ai'], words: PaymentReminderWording['words'] = null): PaymentReminderWording => ({ ai: state, words });
@@ -29,8 +41,17 @@ export async function wordReminder(
   const ticket = ai.budget.take(orgId, userId);
   if (!ticket.allowed) return answer('busy');
   try {
-    const request = { level: facts.level, language: facts.lang, orgName: facts.org, ...(hint ? { hint } : {}) };
-    const result = await ai.reader.reminderWords(request);
+    const request = {
+      level: facts.level,
+      stage: facts.stage ?? 'overdue',
+      channel: facts.channel ?? 'email',
+      language: facts.lang,
+      orgName: facts.org,
+      ...(hint ? { hint } : {}),
+    };
+    const result = ai.reader.reminderDraft
+      ? await ai.reader.reminderDraft(request)
+      : await ai.reader.reminderWords(request);
     if (result.kind === 'none') {
       console.error(`[payment-reminder-ai] wording refused: ${result.code}`);
       return answer('failed');
