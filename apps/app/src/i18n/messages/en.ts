@@ -15324,6 +15324,7 @@ export const en = {
       platforms: {
         meta: { name: 'Meta Ads', tagline: 'Facebook and Instagram' },
         google: { name: 'Google Ads', tagline: 'Search and YouTube' },
+        linkedin: { name: 'LinkedIn Ads', tagline: 'B2B campaigns on LinkedIn' },
         sandbox: { name: 'Test account', tagline: 'Sample figures to try it out' },
       },
     },
@@ -15355,6 +15356,15 @@ export const en = {
       note: 'Google has a single permission that covers both reading and writing, so Google’s consent screen speaks of managing campaigns; {brand} only reads reports, and creates or changes no campaign unless you turn on running ads.',
       expiry: 'Turn on a passkey or 2-step verification for your Google account.',
       reconnect: 'Reconnect with Google',
+    },
+    // LinkedIn Ads accounts, connected through LinkedIn's sign-in dialog, read only (#7926).
+    connectLinkedIn: {
+      title: 'LinkedIn Ads',
+      action: 'Connect a LinkedIn Ads account',
+      another: 'Connect another LinkedIn Ads account',
+      note: '{brand} only asks for permission to read ad accounts and ad reports; it creates or changes no campaign on LinkedIn.',
+      expiry: 'The connection lasts about 60 days unless renewed automatically, then LinkedIn asks you to connect again.',
+      reconnect: 'Reconnect with LinkedIn',
     },
     // Running ads from Ludy (ADR-0043, #2294, W0a): the switches and the spend caps. What opens the way to spend is a request
     // that someone approves in the Inbox; nothing here spends yet.
@@ -16101,7 +16111,7 @@ export const en = {
     notFinal: 'not final',
     notFinalHint: 'The figures of recent days can still change because the ad platform revises them later. A day marked "not final" is not the last figure.',
     reachHint: 'Reach cannot be added across days (one person may see ads on several days), so it shows by day only.',
-    resultKinds: { purchase: 'Purchases', lead: 'Leads', conversion: 'Conversions' },
+    resultKinds: { purchase: 'Purchases', lead: 'Leads', conversion: 'Conversions', leads: 'Leads', conversions: 'Conversions', clicks: 'Clicks' },
     settings: {
       title: 'Ad account settings',
       resultKind: 'Result type counted',

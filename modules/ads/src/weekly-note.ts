@@ -49,7 +49,8 @@ export interface WeeklyNoteInput {
 const PROVIDER_RANK: Readonly<Record<string, number>> = {
   meta_ads: 0,
   google_ads: 1,
-  sandbox_ads: 2,
+  linkedin_ads: 2,
+  sandbox_ads: 3,
 };
 
 function compareProvider(a: string, b: string): number {

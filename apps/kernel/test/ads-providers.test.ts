@@ -7,6 +7,7 @@ import { loadConfig } from '../src/config.ts';
 import { adPlatformsOf, channelConnectors, metaWriteAppShared } from '../src/kernel.ts';
 import { AD_PLATFORM_PROVIDERS, META_FORBIDDEN_SCOPES, META_WRITE_PROVIDER, META_WRITE_SCOPES, SANDBOX_WRITE_PROVIDER, SANDBOX_WRITE_SCOPES } from '@ludy/ad-platform';
 import { ADS_SPEND_SCOPES, AD_PROVIDERS, AD_READ_PROVIDERS, AD_WRITE_PROVIDERS, READ_PROVIDER_OF_WRITE, isAdProviderId, isAdWriteProviderId } from '@ludy/kernel-contract';
+import { extraScopesForAdAccount } from '@ludy/mod-ads';
 
 describe('the read and write providers of ads', () => {
   it('keep the contract read list equal to the ad-platform registry and exclude Social _ads providers (#2249)', () => {
@@ -108,6 +109,55 @@ describe('Google Ads configuration and wiring (#2220)', () => {
     expect(Object.keys(adPlatformsOf(configured))).toContain('google_ads');
     expect(adPlatformsOf(configured).google_ads?.capabilities.resultKinds).toEqual(['conversion']);
     expect(Object.keys(channelConnectors(configured))).toContain('google_ads');
+  });
+});
+
+describe('LinkedIn Ads configuration and wiring (#7926)', () => {
+  const baseEnv = {
+    DATABASE_URL: 'postgres://u:p@localhost:5432/ludy',
+    PUBLIC_URL: 'http://localhost:8787',
+    AUTH_ISSUER: 'http://localhost:9999/auth/v1',
+    AUTH_JWT_SECRET: 'a'.repeat(32),
+    AUTH_UPSTREAM_URL: 'http://localhost:9999',
+  };
+  const validClientId = 'li_client_123456';
+
+  it('requires both CHANNEL_LINKEDIN_ADS_CLIENT_ID and CHANNEL_LINKEDIN_ADS_CLIENT_SECRET or neither, and checks client id format', () => {
+    expect(() => loadConfig({ ...baseEnv, CHANNEL_LINKEDIN_ADS_CLIENT_ID: validClientId })).toThrow(
+      'set both CHANNEL_LINKEDIN_ADS_CLIENT_ID and CHANNEL_LINKEDIN_ADS_CLIENT_SECRET, or neither',
+    );
+    expect(() => loadConfig({ ...baseEnv, CHANNEL_LINKEDIN_ADS_CLIENT_SECRET: 'secret-1' })).toThrow(
+      'set both CHANNEL_LINKEDIN_ADS_CLIENT_ID and CHANNEL_LINKEDIN_ADS_CLIENT_SECRET, or neither',
+    );
+    expect(() =>
+      loadConfig({
+        ...baseEnv,
+        CHANNEL_LINKEDIN_ADS_CLIENT_ID: 'bad',
+        CHANNEL_LINKEDIN_ADS_CLIENT_SECRET: 'secret-1',
+      }),
+    ).toThrow('CHANNEL_LINKEDIN_ADS_CLIENT_ID is the client id of the LinkedIn Ads app');
+  });
+
+  it('registers linkedin_ads in adPlatformsOf and channelConnectors only when both LinkedIn Ads OAuth credentials are set', () => {
+    const unconfigured = loadConfig(baseEnv);
+    expect(Object.keys(adPlatformsOf(unconfigured))).not.toContain('linkedin_ads');
+    expect(Object.keys(channelConnectors(unconfigured))).not.toContain('linkedin_ads');
+
+    const configured = loadConfig({
+      ...baseEnv,
+      CHANNEL_LINKEDIN_ADS_CLIENT_ID: validClientId,
+      CHANNEL_LINKEDIN_ADS_CLIENT_SECRET: 'secret-1',
+    });
+    expect(Object.keys(adPlatformsOf(configured))).toContain('linkedin_ads');
+    expect(adPlatformsOf(configured).linkedin_ads?.capabilities.resultKinds).toEqual(['leads', 'conversions', 'clicks']);
+    expect(Object.keys(channelConnectors(configured))).toContain('linkedin_ads');
+  });
+
+  it('treats r_ads and r_ads_reporting as standard read scopes for linkedin_ads and flags anything extra', () => {
+    expect(extraScopesForAdAccount('linkedin_ads', ['r_ads', 'r_ads_reporting'])).toEqual([]);
+    expect(extraScopesForAdAccount('linkedin_ads', ['r_ads', 'r_ads_reporting', 'rw_ads'])).toEqual(['rw_ads']);
+    expect(extraScopesForAdAccount('meta_ads', ['ads_read', 'public_profile', 'pages_manage_posts'])).toEqual(['pages_manage_posts']);
+    expect(extraScopesForAdAccount('google_ads', ['https://www.googleapis.com/auth/adwords'])).toEqual([]);
   });
 });
 

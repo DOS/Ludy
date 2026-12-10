@@ -15325,6 +15325,7 @@ export const vi = {
       platforms: {
         meta: { name: 'Meta Ads', tagline: 'Facebook và Instagram' },
         google: { name: 'Google Ads', tagline: 'Tìm kiếm và YouTube' },
+        linkedin: { name: 'LinkedIn Ads', tagline: 'Quảng cáo B2B trên LinkedIn' },
         sandbox: { name: 'Tài khoản thử', tagline: 'Số liệu mẫu để dùng thử' },
       },
     },
@@ -15356,6 +15357,15 @@ export const vi = {
       note: 'Google chỉ có một quyền chung cho cả đọc và ghi, nên màn cấp quyền của Google sẽ nói là quản lý chiến dịch; {brand} chỉ đọc báo cáo, và không tạo hay sửa chiến dịch trừ khi bạn bật chạy quảng cáo.',
       expiry: 'Hãy bật khóa truy cập (passkey) hoặc xác minh 2 bước cho tài khoản Google của bạn.',
       reconnect: 'Kết nối lại với Google',
+    },
+    // LinkedIn Ads accounts, connected through LinkedIn's sign-in dialog, read only (#7926).
+    connectLinkedIn: {
+      title: 'Quảng cáo LinkedIn',
+      action: 'Kết nối tài khoản LinkedIn Ads',
+      another: 'Kết nối thêm tài khoản LinkedIn Ads',
+      note: '{brand} chỉ xin quyền đọc tài khoản và báo cáo quảng cáo; không tạo hay sửa chiến dịch trên LinkedIn.',
+      expiry: 'Kết nối kéo dài khoảng 60 ngày, sau đó LinkedIn sẽ yêu cầu bạn kết nối lại nếu chưa tự động gia hạn.',
+      reconnect: 'Kết nối lại với LinkedIn',
     },
     // Running ads from Ludy (ADR-0043, #2294, W0a): the switches and the spend caps. What opens the way to spend is a request
     // that someone approves in the Inbox; nothing here spends yet.
@@ -16100,7 +16110,7 @@ export const vi = {
     notFinal: 'chưa chốt',
     notFinalHint: 'Số liệu những ngày gần đây có thể còn đổi vì nền tảng quảng cáo điều chỉnh sau. Ngày ghi "chưa chốt" chưa phải số cuối.',
     reachHint: 'Số người tiếp cận không cộng được qua nhiều ngày (một người có thể xem nhiều ngày), nên chỉ hiện theo từng ngày.',
-    resultKinds: { purchase: 'Mua hàng', lead: 'Khách để lại thông tin', conversion: 'Chuyển đổi' },
+    resultKinds: { purchase: 'Mua hàng', lead: 'Khách để lại thông tin', conversion: 'Chuyển đổi', leads: 'Khách để lại thông tin', conversions: 'Chuyển đổi', clicks: 'Lượt nhấp' },
     settings: {
       title: 'Cài đặt tài khoản quảng cáo',
       resultKind: 'Loại kết quả được tính',

@@ -12,7 +12,7 @@ import { zAccountCode, zId, zLocalDate, zMoney } from './schemas.ts';
 // explicitly (kept equal to `@ludy/ad-platform` `AD_PLATFORM_PROVIDERS` by `ads-providers.test.ts`), alongside their
 // write twins below, so a future Social provider whose id ends in `_ads` is not mistaken for an ad platform or hidden
 // by Social screens (#2249).
-export const AD_READ_PROVIDERS = ['sandbox_ads', 'meta_ads', 'google_ads'] as const;
+export const AD_READ_PROVIDERS = ['sandbox_ads', 'meta_ads', 'google_ads', 'linkedin_ads'] as const;
 export type AdReadProviderId = (typeof AD_READ_PROVIDERS)[number];
 
 // Running ads (ADR-0043, #2294, W0b): a second connection of an ad account, with its own sealed token, that can change campaigns. Its

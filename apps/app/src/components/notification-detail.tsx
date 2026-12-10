@@ -47,6 +47,7 @@ const SOURCE_TAGS = new Set<ProposalSourceTag>(['rule', 'exact', 'history', 'ai'
 const PROVIDER_LABELS: Readonly<Record<string, string>> = {
   meta_ads: 'Meta Ads',
   google_ads: 'Google Ads',
+  linkedin_ads: 'LinkedIn Ads',
   tiktok_ads: 'TikTok Ads',
 };
 
