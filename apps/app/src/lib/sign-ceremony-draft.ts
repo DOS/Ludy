@@ -16,6 +16,7 @@ export const SIGN_CEREMONY_DRAFT_MAX_SIGNATURE_BYTES = 128 * 1024;
 export const SIGN_CEREMONY_DRAFT_DEBOUNCE_MS = 600;
 
 const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
+const SIGN_CEREMONY_DRAFT_MAX_FUTURE_SKEW_MS = 60_000;
 
 export interface CeremonyDraftStorage extends StorageLike {
   readonly length: number;
@@ -90,7 +91,7 @@ function isValidPngDataUrl(value: unknown): value is string {
     typeof value === 'string' &&
     value.startsWith(PNG_DATA_URL_PREFIX) &&
     value.length > PNG_DATA_URL_PREFIX.length &&
-    utf8ByteLength(value) <= SIGN_CEREMONY_DRAFT_MAX_SIGNATURE_BYTES
+    value.length <= SIGN_CEREMONY_DRAFT_MAX_SIGNATURE_BYTES
   );
 }
 
@@ -186,6 +187,7 @@ function parseDraftRecord(raw: string, now: number): CeremonyDraftRecord | null 
       typeof parsed.savedAt !== 'number' ||
       !Number.isFinite(parsed.savedAt) ||
       now - parsed.savedAt > SIGN_CEREMONY_DRAFT_TTL_MS ||
+      parsed.savedAt > now + SIGN_CEREMONY_DRAFT_MAX_FUTURE_SKEW_MS ||
       !parsed.answers ||
       typeof parsed.answers !== 'object' ||
       Array.isArray(parsed.answers)
@@ -228,6 +230,20 @@ function collectDraftStorageKeys(storage: CeremonyDraftStorage): string[] {
   return keys;
 }
 
+function extractDraftSavedAt(raw: string, now: number): number | null {
+  const match = /"savedAt"\s*:\s*(\d+)/.exec(raw);
+  if (!match?.[1]) return null;
+  const savedAt = Number(match[1]);
+  if (
+    !Number.isFinite(savedAt) ||
+    now - savedAt > SIGN_CEREMONY_DRAFT_TTL_MS ||
+    savedAt > now + SIGN_CEREMONY_DRAFT_MAX_FUTURE_SKEW_MS
+  ) {
+    return null;
+  }
+  return savedAt;
+}
+
 function pruneAndEnforceLru(storage: CeremonyDraftStorage, activeKey: string, now: number): void {
   const keys = collectDraftStorageKeys(storage);
   const validOthers: Array<{ key: string; savedAt: number }> = [];
@@ -241,16 +257,16 @@ function pruneAndEnforceLru(storage: CeremonyDraftStorage, activeKey: string, no
       continue;
     }
     if (!raw) continue;
-    const parsed = parseDraftRecord(raw, now);
-    if (!parsed) {
+    const savedAt = extractDraftSavedAt(raw, now);
+    if (savedAt === null) {
       try {
-        storage.removeItem(key);
+        storage.removeItem?.(key);
       } catch {
         // Ignore removal errors.
       }
       continue;
     }
-    validOthers.push({ key, savedAt: parsed.savedAt });
+    validOthers.push({ key, savedAt });
   }
 
   const maxOthers = Math.max(0, SIGN_CEREMONY_DRAFT_MAX_ENTRIES - 1);
@@ -259,7 +275,7 @@ function pruneAndEnforceLru(storage: CeremonyDraftStorage, activeKey: string, no
     const toEvict = validOthers.slice(0, validOthers.length - maxOthers);
     for (const item of toEvict) {
       try {
-        storage.removeItem(item.key);
+        storage.removeItem?.(item.key);
       } catch {
         // Ignore eviction errors.
       }
@@ -294,7 +310,7 @@ export async function loadCeremonyDraft(
   const parsed = parseDraftRecord(raw, now);
   if (!parsed) {
     try {
-      storage.removeItem(key);
+      storage.removeItem?.(key);
     } catch {
       // Ignore cleanup errors on corrupt or expired drafts.
     }
@@ -323,7 +339,7 @@ export async function saveCeremonyDraft(
   const cleanAnswers = sanitizeAnswersForDraft(answers, options.fields);
   if (Object.keys(cleanAnswers).length === 0) {
     try {
-      storage.removeItem(key);
+      storage.removeItem?.(key);
     } catch {
       // Ignore storage removal errors.
     }
@@ -359,7 +375,7 @@ export async function clearCeremonyDraft(
   const key = await deriveCeremonyDraftKey(token);
   if (!key) return;
   try {
-    storage.removeItem(key);
+    storage.removeItem?.(key);
   } catch {
     // Ignore storage removal errors.
   }

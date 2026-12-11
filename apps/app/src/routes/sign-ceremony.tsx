@@ -995,9 +995,9 @@ export function SignCeremonyPage() {
         });
         if (draftAllowedForView) {
           void loadCeremonyDraft(activeToken, {
-            isInPerson: false,
-            inPersonMode: false,
-            isApproverCeremony: false,
+            isInPerson: Boolean(view.inPerson),
+            inPersonMode: inPersonModeRef.current,
+            isApproverCeremony: isApproverCeremonyMode(view),
           }).then((record) => {
             if (requestGenRef.current !== requestId) return;
             if (!record) {
