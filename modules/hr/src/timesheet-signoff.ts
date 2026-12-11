@@ -34,11 +34,12 @@ import {
   type HrTimesheetPeriodReopenResult,
   type HrTimesheetPeriodStatus,
   type HrTimesheetPeriodView,
+  HR_ERASED_NAME,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { computeMonthlyTimesheetSnapshots, type MonthlyEmployeeSnapshotMetrics } from './attendance.ts';
-import { HR_ERASED_NAME, MANAGERS, resolveEntity, userOf } from './employees.ts';
+import { MANAGERS, resolveEntity, userOf } from './employees.ts';
 import { hrManifest } from './manifest.ts';
 import { monthEnd, monthStart } from './payroll-dates.ts';
 import { STAFF_ROLES, assertL1Authority } from './self-helpers.ts';
@@ -519,6 +520,9 @@ export const timesheetPeriodPublish = defineCommand({
       'status',
       'confirmed_at',
       'confirmed_by',
+      'resolved_at',
+      'resolved_by',
+      'resolution_note',
       'snapshot_at',
       'updated_at',
     ]),
@@ -683,8 +687,8 @@ export const timesheetPeriodPublish = defineCommand({
         continue;
       }
 
-      const resetConfirmed = existing.status === 'confirmed';
-      if (resetConfirmed) reconfirmedResetCount += 1;
+      const resetToPending = existing.status === 'confirmed' || existing.status === 'resolved';
+      if (resetToPending) reconfirmedResetCount += 1;
       snapshotUpdatedCount += 1;
 
       await ctx.trx
@@ -703,9 +707,12 @@ export const timesheetPeriodPublish = defineCommand({
           late_count: snap.lateCount,
           early_leave_count: snap.earlyLeaveCount,
           missing_checkout_count: snap.missingCheckoutCount,
-          status: resetConfirmed ? 'pending' : existing.status,
-          confirmed_at: resetConfirmed ? null : existing.confirmed_at,
-          confirmed_by: resetConfirmed ? null : existing.confirmed_by,
+          status: resetToPending ? 'pending' : existing.status,
+          confirmed_at: resetToPending ? null : existing.confirmed_at,
+          confirmed_by: resetToPending ? null : existing.confirmed_by,
+          resolved_at: resetToPending ? null : existing.resolved_at,
+          resolved_by: resetToPending ? null : existing.resolved_by,
+          resolution_note: resetToPending ? null : existing.resolution_note,
           snapshot_at: ctx.now,
           updated_at: ctx.now,
         })
@@ -1139,12 +1146,9 @@ export const timesheetConfirmationResolveDispute = defineCommand({
       .executeTakeFirstOrThrow();
 
     let chatCounts = { queuedChatCount: 0, deduplicatedChatCount: 0, skippedNoOptInCount: 0 };
-    if (parsed.notifyEmployee) {
-      let recipientUserId = empMeta?.user_id ?? null;
-      if (!recipientUserId && isAdmin === false) {
-        // L1 managers cannot read payroll_employee.user_id directly; skip gracefully if unavailable
-        recipientUserId = null;
-      }
+    // Stage 15 chat_delivery and member_chat_link RLS restrict writes/reads to owner/admin; L1 managers skip chat queuing cleanly.
+    if (parsed.notifyEmployee && isAdmin) {
+      const recipientUserId = empMeta?.user_id ?? null;
       const disputedStamp = isoTs(existing.disputed_at) ?? 'none';
       chatCounts = await enqueueTimesheetChatNotices(ctx, {
         periodId: period.id,

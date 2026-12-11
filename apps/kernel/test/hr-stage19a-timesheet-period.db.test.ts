@@ -382,6 +382,41 @@ suite('HR Stage 19 S19-1 Timesheet Period Lifecycle & Rollup Warning (#8005)', (
     expect(reopened.period.status).toBe('published');
     expect(reopened.period.reopenReason).toBe('Bổ sung xác nhận cho nhân viên A');
 
+    // Re-publish after attendance change resets a 'resolved' row back to 'pending' (empA disputed -> resolved -> adjusted -> re-published).
+    const cResolved = await appPool.connect();
+    try {
+      await cResolved.query('BEGIN');
+      await enterUser(cResolved, o.staffA, o.orgId);
+      await cResolved.query(
+        `UPDATE ludy_hr.timesheet_confirmation SET status = 'disputed', disputed_at = now(), dispute_reason = 'Kiểm tra lại công ngày 5' WHERE org_id = $1 AND id = $2`,
+        [o.orgId, empAConf.id],
+      );
+      await cResolved.query('COMMIT');
+    } finally {
+      cResolved.release();
+    }
+    await o.exec<HrTimesheetConfirmationResolveDisputeResult>(o.owner, 'hr.timesheet_confirmation.resolve_dispute', {
+      confirmationId: empAConf.id,
+      requireReconfirm: false,
+      resolutionNote: 'Đã rà soát ngày công 5',
+      notifyEmployee: false,
+    });
+    await o.exec(o.owner, 'hr.attendance.adjust', {
+      employeeId: o.empAId,
+      workDate: '2026-08-06',
+      checkedInAt: '2026-08-06T08:00:00+07:00',
+      checkedOutAt: '2026-08-06T17:30:00+07:00',
+      workedMinutes: 480,
+      status: 'present',
+      note: 'Bổ sung ngày công 4',
+    });
+    const pubResetResolved = await o.exec<HrTimesheetPeriodPublishResult>(o.owner, 'hr.timesheet_period.publish', {
+      month,
+      notifyEmployees: false,
+    });
+    expect(pubResetResolved.reconfirmedResetCount).toBe(1);
+    expect(pubResetResolved.counts).toEqual({ total: 2, pending: 1, confirmed: 0, disputed: 0, resolved: 1 });
+
     // Lock again cleanly and test PDPL employee.erase clearing dispute_reason/resolution_note.
     await o.exec<HrTimesheetPeriodLockResult>(o.owner, 'hr.timesheet_period.lock', {
       periodId: pub1.period.id,
@@ -391,7 +426,13 @@ suite('HR Stage 19 S19-1 Timesheet Period Lifecycle & Rollup Warning (#8005)', (
 
     // Approve payroll run -> reopen must fail with HR_TIMESHEET_PAYROLL_FINALIZED.
     await o.exec(o.owner, 'hr.payroll.run.recalculate', { runId: runOpen.runId });
-    await o.exec(o.owner, 'hr.payroll.run.approve', { runId: runOpen.runId }, asMfa(o.owner));
+    const sheet = await o.query<{ fingerprint: string }>(o.owner, 'hr.payroll.run.sheet', { runId: runOpen.runId });
+    await o.exec(
+      o.owner,
+      'hr.payroll.run.approve',
+      { runId: runOpen.runId, fingerprint: sheet.fingerprint, acceptFlags: true },
+      asMfa(o.owner),
+    );
     await expect(
       o.exec(o.owner, 'hr.timesheet_period.reopen', {
         periodId: pub1.period.id,

@@ -223,6 +223,7 @@ DECLARE
   v_is_owner boolean := false;
   v_is_admin boolean := false;
   v_is_l1 boolean := false;
+  v_staff boolean := false;
   v_period_status text;
   v_emp_status text;
   v_emp_erased timestamptz;
@@ -343,9 +344,16 @@ BEGIN
     END IF;
   END IF;
 
-  -- Allow privileged table-owner test setup on INSERT when no tenant actor context is active.
-  IF v_actor IS NULL AND TG_OP = 'INSERT' AND NOT pg_catalog.pg_has_role(CURRENT_USER, 'ludy_tenant', 'MEMBER') THEN
-    RETURN NEW;
+  -- Allow privileged superuser / table-owner test setup on INSERT when no tenant actor context is active.
+  IF v_actor IS NULL AND TG_OP = 'INSERT' THEN
+    SELECT r.rolsuper
+           OR pg_catalog.pg_has_role(r.oid, (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID), 'USAGE')
+      INTO v_staff
+      FROM pg_catalog.pg_roles r
+     WHERE r.rolname = SESSION_USER;
+    IF COALESCE(v_staff, false) THEN
+      RETURN NEW;
+    END IF;
   END IF;
 
   IF v_actor IS DISTINCT FROM 'user' OR v_org IS DISTINCT FROM NEW.org_id OR v_user IS NULL THEN

@@ -201,9 +201,9 @@ suite('HR Stage 19 timesheet sign-off RLS, guard trigger & org_purge invariants 
     const le2Id = randomUUID();
     await withAdmin((c) =>
       c.query(
-        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, tax_code, is_default)
-         VALUES ($1, $2, 'Chi nhánh phụ', '0109998888', false)`,
-        [org1.orgId, le2Id],
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, tax_code, is_default, created_by)
+         VALUES ($1, $2, 'Chi nhánh phụ', '0109998888', false, $3)`,
+        [org1.orgId, le2Id, org1.owner],
       ),
     );
 
