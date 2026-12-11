@@ -8,6 +8,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { secureHeaders } from 'hono/secure-headers';
 import type pg from 'pg';
 import type { ExtractClient } from '@ludy/extract-contract';
+import type { Db } from '@ludy/db';
 import { schemaMissing } from '@ludy/db/migrate';
 import {
   brandSlug,
@@ -460,6 +461,15 @@ import { handleSignDocxConvertPoll, handleSignDocxConvertUpload } from './sign-d
 import type { ModelPort } from './member-vy-ports.ts';
 import type { SignAi } from './sign-ai.ts';
 import { createRpcHandler, resolveMembership, resolveOrg, type BookingReader, type RpcChannels, type SocialDrafter } from './rpc.ts';
+import {
+  EXTERNAL_ORG_WEBHOOK_MAX_BYTES,
+  EXTERNAL_ORG_WEBHOOK_PATH,
+  EXTERNAL_ORG_WEBHOOK_REPLAY_WINDOW_MS,
+  EXTERNAL_ORG_WEBHOOKS_PER_MINUTE,
+  ExternalOrgWebhookReplayCache,
+  acceptExternalOrgWebhook,
+  type ExternalOrgWebhookVerifier,
+} from './external-org-webhook.ts';
 import type { ConversationReader } from './conversations-ai.ts';
 import type { TaxCodeLookup } from './tax-lookup.ts';
 import type { PortalSync } from './portal-sync.ts';
@@ -521,6 +531,8 @@ export interface HttpDeps {
   mediaExtractor?: MediaAudioExtractor;
   authenticate: Authenticate;
   pool: pg.Pool;
+  // Optional Kysely handle built by kernel.ts (ludy_app); required when EXTERNAL_ORG_SYNC_MODE=jwt.
+  db?: Db;
   aiEnabled: boolean;
   // Outbound mail for invites (issue #129). Unset: off, and the inviter passes the one-time link on.
   mailer?: MailProvider;
@@ -563,6 +575,19 @@ export interface HttpDeps {
   zoomWebhookLimit?: RateLimiter;
   // The notices that route has answered lately (replay guard); unset: its own, one per process.
   zoomReplays?: ZoomReplayCache;
+  // Vendor-neutral optional signed webhook port for external OIDC org lifecycle events (ADR-0068 Step 2, #8037).
+  // Unset (default self-host) or EXTERNAL_ORG_SYNC_MODE=off: POST /api/internal/external-org/webhook returns 404.
+  externalOrgWebhook?: {
+    verifier: ExternalOrgWebhookVerifier;
+    // System runtime connected as ludy_worker (required for kernel.org.sync_external_system).
+    workerRuntime: Runtime;
+    // Optional Db connected as ludy_app for lookupExternalOrg (defaults to createDb(deps.pool)).
+    db?: Db;
+    limit?: RateLimiter;
+    replays?: ExternalOrgWebhookReplayCache;
+    replayWindowMs?: number;
+    now?: () => number;
+  };
   // Telegram's webhook for the conversation core (#3132): the keys the per-connection secret is derived from. Unset: the route does not exist.
   telegramWebhook?: TelegramWebhookConfig;
   // Refused requests per minute per client address for that route.
@@ -1262,7 +1287,27 @@ export function createHttpApp(deps: HttpDeps) {
   const app = new Hono<{ Variables: { user: AuthUser } }>();
   // One drafts budget (#386) for the API: a person's own drafts and the MCP draft tool of an AI app take their turns from the same counters and the same one-at-a-time rule.
   const drafts = new DraftBudget({ replicas: config.LUDY_API_REPLICAS });
-  const rpc = createRpcHandler(runtime, deps.mailer ? createInviteMailSender(deps.mailer, appUrl(config), {}, config.INBOUND_DOMAIN && config.INBOUND_SECRET ? config.INBOUND_DOMAIN : null, config.BRAND_NAME) : undefined, deps.channels, deps.socialWriter, deps.taxLookup, drafts, undefined, deps.portalSync, deps.bookingReader, deps.aiMeter, deps.aiEnabled, deps.conversationReader, deps.summaryModel ?? null, deps.aiPrice, deps.signAi ?? null, store, undefined, drafts.replicas);
+  const rpc = createRpcHandler(
+    runtime,
+    deps.mailer ? createInviteMailSender(deps.mailer, appUrl(config), {}, config.INBOUND_DOMAIN && config.INBOUND_SECRET ? config.INBOUND_DOMAIN : null, config.BRAND_NAME) : undefined,
+    deps.channels,
+    deps.socialWriter,
+    deps.taxLookup,
+    drafts,
+    undefined,
+    deps.portalSync,
+    deps.bookingReader,
+    deps.aiMeter,
+    deps.aiEnabled,
+    deps.conversationReader,
+    deps.summaryModel ?? null,
+    deps.aiPrice,
+    deps.signAi ?? null,
+    store,
+    undefined,
+    drafts.replicas,
+    config.EXTERNAL_ORG_SYNC_MODE === 'jwt' && deps.db ? { mode: 'jwt', db: deps.db } : undefined,
+  );
   const perMinute = config.API_RATE_LIMIT_PER_MINUTE;
   const limiter = deps.rateLimiter !== undefined ? deps.rateLimiter : perMinute > 0 ? new RateLimiter({ perMinute }) : null;
 
@@ -2032,6 +2077,58 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
   }
+
+  // Vendor-neutral optional signed webhook port for external OIDC organization lifecycle events (ADR-0068 Step 2, #8037).
+  // Mounted unconditionally so route-coverage invariants verify it; returns 404 whenever EXTERNAL_ORG_SYNC_MODE=off or
+  // no ExternalOrgWebhookVerifier is injected (default standalone self-host).
+  const externalOrgWebhook = deps.externalOrgWebhook;
+  const externalOrgWebhookWindowMs = externalOrgWebhook?.replayWindowMs ?? EXTERNAL_ORG_WEBHOOK_REPLAY_WINDOW_MS;
+  const externalOrgWebhookLimit = externalOrgWebhook?.limit ?? new RateLimiter({ perMinute: EXTERNAL_ORG_WEBHOOKS_PER_MINUTE });
+  const externalOrgWebhookReplays = externalOrgWebhook?.replays ?? new ExternalOrgWebhookReplayCache({ ttlMs: externalOrgWebhookWindowMs * 2 });
+  const externalOrgWebhookDb = externalOrgWebhook?.db ?? deps.db;
+  app.post(
+    EXTERNAL_ORG_WEBHOOK_PATH,
+    async (c, next) => {
+      if (config.EXTERNAL_ORG_SYNC_MODE === 'off' || !externalOrgWebhook) {
+        return c.json({ code: 'NOT_FOUND' }, 404);
+      }
+      const decision = externalOrgWebhookLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        c.header('connection', 'close');
+        return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      await next();
+    },
+    bodyLimit({ maxSize: EXTERNAL_ORG_WEBHOOK_MAX_BYTES }),
+    async (c) => {
+      if (config.EXTERNAL_ORG_SYNC_MODE === 'off' || !externalOrgWebhook || !externalOrgWebhookDb) {
+        return c.json({ code: 'NOT_FOUND' }, 404);
+      }
+      try {
+        const headers: Record<string, string | undefined> = {};
+        c.req.raw.headers.forEach((value, key) => {
+          headers[key.toLowerCase()] = value;
+        });
+        const rawBody = new Uint8Array(await c.req.arrayBuffer());
+        const outcome = await acceptExternalOrgWebhook(
+          {
+            verifier: externalOrgWebhook.verifier,
+            workerRuntime: externalOrgWebhook.workerRuntime,
+            db: externalOrgWebhookDb,
+            replays: externalOrgWebhookReplays,
+            replayWindowMs: externalOrgWebhookWindowMs,
+            ...(externalOrgWebhook.now ? { now: externalOrgWebhook.now } : {}),
+          },
+          { headers, rawBody },
+        );
+        return c.json(outcome.body, outcome.status);
+      } catch (error) {
+        return problem(c, error);
+      }
+    },
+  );
 
   // Telegram's webhook of customers' private-chat messages (#3132): the secret derived from the hook in the path is checked first of all, before the
   // body is read or the database asked, so an unauthenticated request costs one HMAC; the body is then capped before it is read, and a verified

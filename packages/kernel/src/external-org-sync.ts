@@ -285,8 +285,9 @@ async function runUpsertInContext(
     .where('org_id', '=', ctx.orgId)
     .executeTakeFirstOrThrow();
 
-  // Fail closed: a stale JWT never reactivates a suspended org link or mutates a non-active tenant.
-  if ((link.status === 'suspended' && params.trigger === 'jwt') || tenantSnapshot.status !== 'active') {
+  // Fail closed: neither a stale JWT nor an out-of-order webhook ever reactivates a suspended org link
+  // or mutates a non-active tenant.
+  if (link.status === 'suspended' || tenantSnapshot.status !== 'active') {
     const skipCode = link.status === 'suspended' ? 'link_suspended' : 'tenant_not_active';
     ctx.audit({
       action: 'upsert',
@@ -741,7 +742,7 @@ export async function syncExternalOrg(
   params: SyncExternalOrgParams,
 ): Promise<SyncExternalOrgUpsertResult> {
   const existing = await lookupExternalOrg(db, params.externalIssuer, params.externalOrgId);
-  if (existing && ((existing.status === 'suspended' && params.trigger === 'jwt') || existing.tenantStatus !== 'active')) {
+  if (existing && (existing.status === 'suspended' || existing.tenantStatus !== 'active')) {
     return {
       action: 'upsert',
       orgId: existing.orgId,

@@ -2,6 +2,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
+import type { Db } from '@ludy/db';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { CALENDAR_OAUTH_PROVIDERS, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PROJECT_PORTAL_PAGE_PREFIX, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday } from '@ludy/kernel-contract';
 import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
@@ -71,11 +72,13 @@ import {
   clientOverviews,
   createOrg,
   isHouseholdTaxLookupResult,
+  listUserExternalOrgs,
   myOrgs,
   offTaxLookupProvider,
   previewInvite,
   revokeOwnSessionsWithoutOrg,
   sessionOrgs,
+  syncUserExternalOrgs,
   upstreamAuth,
   type AcceptedInvite,
   type BulkApproveResult,
@@ -865,6 +868,8 @@ export function createRpcHandler(
   extract?: ExtractClient,
   // API replica count (LUDY_API_REPLICAS, #6044) used to scale in-process DraftBudget per-minute caps.
   apiReplicas: number = drafts.replicas,
+  // Optional external OIDC/JWT organization JIT sync on me.get (ADR-0068 Step 2, #8037). Unset or mode 'off': zero extra queries.
+  externalOrgSync?: { mode: 'off' | 'jwt'; db: Db },
 ) {
   const os = implement(contract).$context<RpcContext>();
   const draftBucket = (perUserPerMinute = 6, perOrgPerMinute = 30) =>
@@ -1936,12 +1941,51 @@ export function createRpcHandler(
   const router = os.router({
     me: {
       get: os.me.get.handler(({ context }) =>
-        guard(async () => ({
-          userId: context.user.userId,
-          email: context.user.email,
-          displayName: context.user.name,
-          orgs: await runtime.forUser(actorOf(context.user), (db) => sessionOrgs(db, context.user.userId, context.user.sessionId ?? null)),
-        })),
+        guard(async () => {
+          const actor = actorOf(context.user);
+          if (externalOrgSync?.mode !== 'jwt' || context.user.extension) {
+            return {
+              userId: context.user.userId,
+              email: context.user.email,
+              displayName: context.user.name,
+              orgs: await runtime.forUser(actor, (db) => sessionOrgs(db, context.user.userId, context.user.sessionId ?? null)),
+            };
+          }
+
+          let activeOrgId: string | null = null;
+          if (context.user.issuer && context.user.externalOrgs !== undefined) {
+            const synced = await syncUserExternalOrgs(runtime, externalOrgSync.db, {
+              actor,
+              externalIssuer: context.user.issuer,
+              claims: context.user.externalOrgs,
+              activeExternalOrgId: context.user.activeExternalOrgId ?? null,
+            });
+            activeOrgId = synced.activeOrgId;
+          }
+
+          const { orgs, linked } = await runtime.forUser(actor, async (db) => {
+            const visibleOrgs = await sessionOrgs(db, context.user.userId, context.user.sessionId ?? null);
+            const externalLinks = context.user.issuer ? await listUserExternalOrgs(db, context.user.userId, context.user.issuer) : [];
+            return { orgs: visibleOrgs, linked: externalLinks };
+          });
+
+          const linkedOrgIds = new Set(linked.map((entry) => entry.orgId));
+          if (activeOrgId === null && context.user.activeExternalOrgId) {
+            activeOrgId =
+              linked.find((entry) => entry.externalOrgId === context.user.activeExternalOrgId && entry.linkStatus === 'active')?.orgId ?? null;
+          }
+          if (activeOrgId !== null && !orgs.some((org) => org.orgId === activeOrgId)) {
+            activeOrgId = null;
+          }
+
+          return {
+            userId: context.user.userId,
+            email: context.user.email,
+            displayName: context.user.name,
+            orgs: orgs.map((org) => ({ ...org, externallySynced: linkedOrgIds.has(org.orgId) })),
+            activeOrgId,
+          };
+        }),
       ),
       // The multi-client home screen (issue #318): each org's figures are read in that org's own context.
       clients: os.me.clients.handler(({ context, signal }) =>
