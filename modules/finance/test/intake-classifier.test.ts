@@ -74,6 +74,17 @@ describe('Wave 66a Tier 1 deterministic intake classifier', () => {
     expect(bank?.confidenceTier).toBe('high');
   });
 
+  it('classifies ambiguous GDT portal Excel without direction as medium confidence with null direction', () => {
+    const ambiguousPortal = classifyIntakeTier1({
+      filename: 'danh-sach-hoa-don-T11.xlsx',
+      contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      extractedHeaders: ['Ký hiệu mẫu số', 'Mã cơ quan thuế'],
+    });
+    expect(ambiguousPortal?.targetKind).toBe('portal_list');
+    expect(ambiguousPortal?.direction).toBeNull();
+    expect(ambiguousPortal?.confidenceTier).toBe('medium');
+  });
+
   it('returns null for ambiguous scanned PDFs so Tier 1.5 / Tier 2 can run', () => {
     const res = classifyIntakeTier1({
       filename: 'scan-0042.pdf',

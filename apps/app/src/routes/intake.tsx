@@ -47,6 +47,7 @@ export function IntakePage() {
   const ai = useAiAvailability('finance');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const uploadingRef = useRef(false);
   const [dragging, setDragging] = useState(false);
   const [activeBatchId, setActiveBatchId] = useState<string | null>(null);
   const [uploadingCount, setUploadingCount] = useState(0);
@@ -91,9 +92,12 @@ export function IntakePage() {
 
   const handleFiles = useCallback(
     async (files: File[]) => {
-      if (files.length === 0) return;
+      if (files.length === 0 || uploadingRef.current) return;
+      uploadingRef.current = true;
       setUploadError(null);
       setUploadingCount(files.length);
+      let uploaded = 0;
+      const failed: string[] = [];
       try {
         let batchId = selectedBatchId;
         if (!batchId) {
@@ -105,20 +109,29 @@ export function IntakePage() {
           setActiveBatchId(created.id);
         }
 
-        let uploaded = 0;
         for (const file of files) {
-          const ingested = await uploadDocument(file, legalEntityId);
-          await client.financeIntake.itemAdd({
-            batchId,
-            fileId: ingested.fileId,
-          });
-          uploaded += 1;
+          try {
+            const ingested = await uploadDocument(file, legalEntityId);
+            await client.financeIntake.itemAdd({
+              batchId,
+              fileId: ingested.fileId,
+            });
+            uploaded += 1;
+          } catch (err) {
+            failed.push(`${file.name}: ${errorMessage(err)}`);
+          }
         }
-        toast(t('uploadSuccess', { count: String(uploaded) }), 'success');
+        if (uploaded > 0) {
+          toast(t('uploadSuccess', { count: String(uploaded) }), 'success');
+        }
+        if (failed.length > 0) {
+          setUploadError(failed.join('; '));
+        }
         await refreshIntake();
       } catch (err) {
         setUploadError(errorMessage(err));
       } finally {
+        uploadingRef.current = false;
         setUploadingCount(0);
       }
     },

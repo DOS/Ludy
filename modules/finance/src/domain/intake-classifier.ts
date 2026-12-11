@@ -169,12 +169,35 @@ export function classifyIntakeTier1(input: IntakeClassifyInput): IntakeClassific
 
   if (preview?.kind === 'portal_list' || (isSpreadsheet && PORTAL_LIST_MARKERS.some((m) => combinedText.includes(m)))) {
     const isSale = preview?.portalDirection === 'sale' || combinedText.includes('ban ra');
+    const isPurchase = preview?.portalDirection === 'purchase' || combinedText.includes('mua vao');
+    if (isSale && !isPurchase) {
+      return {
+        targetKind: 'portal_list',
+        direction: 'sale',
+        confidenceTier: 'high',
+        classifierTier: 'tier1_deterministic',
+        reason: 'Bảng kê hóa đơn bán ra từ Cổng CQT',
+        matchedRuleId: null,
+        warnings: [],
+      };
+    }
+    if (isPurchase && !isSale) {
+      return {
+        targetKind: 'portal_list',
+        direction: 'purchase',
+        confidenceTier: 'high',
+        classifierTier: 'tier1_deterministic',
+        reason: 'Bảng kê hóa đơn mua vào từ Cổng CQT',
+        matchedRuleId: null,
+        warnings: [],
+      };
+    }
     return {
       targetKind: 'portal_list',
-      direction: isSale ? 'sale' : 'purchase',
-      confidenceTier: 'high',
+      direction: null,
+      confidenceTier: 'medium',
       classifierTier: 'tier1_deterministic',
-      reason: isSale ? 'Bảng kê hóa đơn bán ra từ Cổng CQT' : 'Bảng kê hóa đơn mua vào từ Cổng CQT',
+      reason: 'Bảng kê hóa đơn từ Cổng CQT (chưa rõ chiều mua vào hay bán ra)',
       matchedRuleId: null,
       warnings: [],
     };

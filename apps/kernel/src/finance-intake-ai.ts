@@ -32,7 +32,7 @@ export async function runIntakeTier2Ai(
   }
   const ticket = ai.budget.take(orgId, userId);
   if (!ticket.allowed) {
-    return { aiStatus: 'failed', targetKind: null, direction: null, confidenceTier: 'low', reason: null };
+    return { aiStatus: 'budget_exceeded', targetKind: null, direction: null, confidenceTier: 'low', reason: null };
   }
   return ai.reader.classifyIntakeDocument({
     filename: input.filename,

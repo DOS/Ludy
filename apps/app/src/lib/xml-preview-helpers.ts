@@ -4,9 +4,14 @@
 
 export const XML_PREVIEW_MAX_BYTES = 512 * 1024;
 
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder('utf-8', { fatal: false });
+
 export function capXmlForDisplay(raw: string): { text: string; truncated: boolean } {
-  if (raw.length <= XML_PREVIEW_MAX_BYTES) return { text: raw, truncated: false };
-  return { text: raw.slice(0, XML_PREVIEW_MAX_BYTES), truncated: true };
+  const encoded = utf8Encoder.encode(raw);
+  if (encoded.byteLength <= XML_PREVIEW_MAX_BYTES) return { text: raw, truncated: false };
+  const sliced = utf8Decoder.decode(encoded.subarray(0, XML_PREVIEW_MAX_BYTES)).replace(/\uFFFD+$/, '');
+  return { text: sliced, truncated: true };
 }
 
 export function filterXmlLines(raw: string, query: string): { text: string; matchCount: number } {

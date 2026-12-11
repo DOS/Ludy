@@ -20,6 +20,14 @@ describe('Wave 66a XSS-safe XML Preview Drawer', () => {
     const capped = capXmlForDisplay(huge);
     expect(capped.truncated).toBe(true);
     expect(capped.text.length).toBe(XML_PREVIEW_MAX_BYTES);
+
+    // Multi-byte Vietnamese UTF-8 characters (3 bytes each): UTF-16 length <= 512 KB, UTF-8 bytes > 512 KB.
+    const multiByte = 'ệ'.repeat(200_000);
+    expect(multiByte.length).toBeLessThanOrEqual(XML_PREVIEW_MAX_BYTES);
+    const cappedMulti = capXmlForDisplay(multiByte);
+    expect(cappedMulti.truncated).toBe(true);
+    expect(new TextEncoder().encode(cappedMulti.text).byteLength).toBeLessThanOrEqual(XML_PREVIEW_MAX_BYTES);
+    expect(cappedMulti.text.endsWith('\uFFFD')).toBe(false);
   });
 
   it('filters XML lines case-insensitively without mutating content', () => {

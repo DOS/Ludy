@@ -37,6 +37,7 @@ export function XmlPreviewDrawer({
   const t = useTranslations('financeIntake');
   const f = useFormat();
   const [rawXml, setRawXml] = useState<string | null>(null);
+  const [blobTruncated, setBlobTruncated] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -46,17 +47,26 @@ export function XmlPreviewDrawer({
   useEffect(() => {
     if (!open || !fileId || !isXml) {
       setRawXml(null);
+      setBlobTruncated(false);
       setLoadError(null);
       setLoading(false);
       return;
     }
     let cancelled = false;
     setLoading(true);
+    setBlobTruncated(false);
     setLoadError(null);
     void fetchFile(fileId)
-      .then((blob) => blob.text())
-      .then((text) => {
-        if (!cancelled) setRawXml(text);
+      .then(async (blob) => {
+        const oversized = blob.size > XML_PREVIEW_MAX_BYTES;
+        const text = oversized ? await blob.slice(0, XML_PREVIEW_MAX_BYTES).text() : await blob.text();
+        return { text, oversized };
+      })
+      .then(({ text, oversized }) => {
+        if (!cancelled) {
+          setRawXml(text);
+          setBlobTruncated(oversized);
+        }
       })
       .catch((err) => {
         if (!cancelled) setLoadError(errorMessage(err));
@@ -247,7 +257,7 @@ export function XmlPreviewDrawer({
                     </Badge>
                   ) : null}
                 </div>
-                {cappedXml?.truncated ? (
+                {blobTruncated || cappedXml?.truncated ? (
                   <p className="text-xs text-subtle-foreground">{t('drawer.truncatedNotice')}</p>
                 ) : null}
                 <pre

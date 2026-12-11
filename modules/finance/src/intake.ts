@@ -7,6 +7,7 @@
 // - Batch approval (finance.intake.approve_batch) is bounded to 100 clean high-confidence items and NEVER auto-posts
 //   to journal_entry.
 import { randomUUID } from 'node:crypto';
+import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import {
@@ -16,7 +17,20 @@ import {
   zIntakeRuleMatchKind,
   zIntakeRuleTargetKind,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import {
+  DomainError,
+  defineCommand,
+  defineQuery,
+  type CommandContext,
+  type CommandDef,
+  type QueryContext,
+  type QueryDef,
+} from '@ludy/kernel-runtime';
+
+// oxlint-disable-next-line typescript/no-explicit-any -- collapses TS2590 union explosion in modules/finance/src/index.ts.
+export type FinanceCommandList = CommandDef<any, any>[];
+// oxlint-disable-next-line typescript/no-explicit-any -- collapses TS2590 union explosion in modules/finance/src/index.ts.
+export type FinanceQueryList = QueryDef<any, any>[];
 import {
   INTAKE_UNRESOLVED_REASON_VI,
   classifyIntakeTier1,
@@ -480,24 +494,28 @@ export const approveIntakeBatch = defineCommand({
       throw new DomainError('INTAKE_BATCH_NOT_FOUND', 404, 'Không tìm thấy đợt tải chứng từ này');
     }
 
+    const requestedIds = input.itemIds ? [...new Set(input.itemIds)] : null;
+
     let query = ctx.trx
       .selectFrom('ludy_finance.intake_item')
       .selectAll()
       .where('org_id', '=', ctx.orgId)
       .where('batch_id', '=', batch.id);
 
-    if (input.itemIds) {
-      query = query.where('id', 'in', input.itemIds);
+    if (requestedIds) {
+      query = query.where('id', 'in', requestedIds);
     } else {
       query = query
         .where('status', '=', 'classified')
         .where('confidence_tier', '=', 'high')
+        .where('target_kind', '!=', 'unknown')
+        .where(sql<boolean>`pg_catalog.jsonb_array_length(warnings) = 0`)
         .limit(INTAKE_APPROVE_BATCH_MAX);
     }
 
     const candidates = await query.orderBy('created_at', 'asc').orderBy('id', 'asc').execute();
 
-    if (input.itemIds && candidates.length !== input.itemIds.length) {
+    if (requestedIds && candidates.length !== requestedIds.length) {
       throw new DomainError('INTAKE_ITEM_NOT_FOUND', 404, 'Một hoặc nhiều mục chứng từ không tồn tại trong đợt này');
     }
 
@@ -510,7 +528,7 @@ export const approveIntakeBatch = defineCommand({
       }),
     );
 
-    if (input.itemIds && cleanItems.length !== candidates.length) {
+    if (requestedIds && cleanItems.length !== candidates.length) {
       throw new DomainError(
         'INTAKE_ITEM_NOT_CLEAN',
         409,
