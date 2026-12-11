@@ -244,6 +244,7 @@ export const vi = {
     budgets: 'Ngân sách chi phí',
     monthEndHub: 'Trung tâm chốt sổ tháng',
     financeReports: 'Trung tâm báo cáo',
+    voucherRecovery: 'Phục hồi chứng từ đã hủy',
     vat: 'Tờ khai GTGT',
     tax: 'Thuế',
     portalList: 'Đối chiếu cổng thuế',

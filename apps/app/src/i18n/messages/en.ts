@@ -246,6 +246,7 @@ export const en = {
     budgets: 'Expense budgets',
     monthEndHub: 'Month-end close hub',
     financeReports: 'Accounting reports hub',
+    voucherRecovery: 'Voided voucher recovery',
     vat: 'VAT return',
     tax: 'Tax',
     portalList: 'Tax portal check',

@@ -70,6 +70,8 @@ const FINANCE_SCREENS = {
     { path: 'accounting/month-end', app: 'finance', find: 'monthEndHub' },
     // Unified SME Accounting Reports Hub (Wave 69c): searchable Vietnamese SME report catalog, pinned favorites, and Excel export.
     { path: 'accounting/reports', app: 'finance', find: 'financeReports' },
+    // Reversed & Voided Voucher Recovery Hub (Wave 70c): review voided invoices and reversed vouchers, recreate safe drafts.
+    { path: 'accounting/recovery', app: 'finance', find: 'voucherRecovery' },
     // The list of the documents: the second tab of Chứng từ, after the Inbox's "Chờ duyệt".
     { path: 'documents', app: 'finance', find: 'documentsAll' },
     // The first tab of Sổ sách (Bút toán, Sổ sách, Tài sản; lean nav F2, #4792), in "Thêm".
