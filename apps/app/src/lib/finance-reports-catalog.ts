@@ -25,6 +25,7 @@ export type FinanceReportRoute =
   | '/o/$slug/ledger'
   | '/o/$slug/journal'
   | '/o/$slug/accounting/month-end'
+  | '/o/$slug/accounting/form-01-tndn'
   | '/o/$slug/stock'
   | '/o/$slug/fixed-assets';
 
@@ -91,6 +92,18 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     to: '/o/$slug/portal-invoices',
     exportVoucherKind: 'purchase',
     keywords: ['cong cqt', 'cong thue', 'doi chieu hoa don', 'gdt', 'tax portal', 'vat'],
+  },
+  {
+    id: 'form_01_tndn',
+    code: '01/TNDN',
+    category: 'tax_invoices',
+    titleVi: '01/TNDN: Bảng kê thu mua hàng hóa, dịch vụ không có hóa đơn',
+    titleEn: '01/TNDN: Schedule of purchases without invoice',
+    descriptionVi: 'Bảng kê mẫu 01/TNDN theo Thông tư 78/96 tổng hợp chứng từ mua vào không hóa đơn, thuế GTGT 0% và xuất CSV.',
+    descriptionEn: 'Circular 78/96 Form 01/TNDN schedule for zero-VAT purchases without invoices with safe CSV export.',
+    to: '/o/$slug/accounting/form-01-tndn',
+    exportVoucherKind: 'purchase',
+    keywords: ['01/tndn', 'tndn', 'bang ke thu mua', 'khong co hoa don', 'thong tu 78', 'thong tu 96', 'cit', 'no invoice'],
   },
 
   // Công nợ & Tiền (receivables_cash)
@@ -171,6 +184,19 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     keywords: ['so chi tiet', 'so cai', 'tai khoan', 'general ledger', 'doi ung'],
   },
   {
+    id: 'account_detail_book',
+    code: 'S38-DN',
+    category: 'ledger_statements',
+    titleVi: 'Sổ chi tiết các tài khoản',
+    titleEn: 'Detailed account subsidiary ledger (S38-DN)',
+    descriptionVi: 'Tra cứu chi tiết từng nghiệp vụ phát sinh nợ/có và số dư lũy kế theo từng tài khoản chi tiết.',
+    descriptionEn: 'Inspect line-by-line debit/credit postings and running balances per detailed account.',
+    to: '/o/$slug/ledger',
+    ledgerReport: 'generalLedger',
+    exportVoucherKind: 'purchase',
+    keywords: ['so chi tiet cac tai khoan', 's38-dn', 'chi tiet tai khoan', 'account detail', 'subsidiary ledger'],
+  },
+  {
     id: 'balance_sheet_b01',
     code: 'B01-DN',
     category: 'ledger_statements',
@@ -233,6 +259,18 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     to: '/o/$slug/stock',
     exportVoucherKind: 'purchase',
     keywords: ['ton kho', 'the kho', 'nhap xuat ton', 'hang hoa', '156', 'stock', 'inventory'],
+  },
+  {
+    id: 'stock_item_detail',
+    code: 'S10-DN',
+    category: 'stock_assets',
+    titleVi: 'Sổ chi tiết vật tư hàng hóa',
+    titleEn: 'Inventory item detail ledger (S10-DN)',
+    descriptionVi: 'Theo dõi chi tiết từng lần nhập, xuất, đơn giá và tồn kho cuối kỳ cho từng mã vật tư, hàng hóa.',
+    descriptionEn: 'Track every receipt, issue, unit cost, and closing balance for each inventory SKU.',
+    to: '/o/$slug/stock',
+    exportVoucherKind: 'purchase',
+    keywords: ['so chi tiet vat tu hang hoa', 's10-dn', 'vat tu', 'chi tiet kho', 'stock item detail', 'sku ledger'],
   },
   {
     id: 'fixed_assets_register',

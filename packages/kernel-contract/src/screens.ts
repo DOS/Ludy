@@ -70,6 +70,8 @@ const FINANCE_SCREENS = {
     { path: 'accounting/month-end', app: 'finance', find: 'monthEndHub' },
     // Unified SME Accounting Reports Hub (Wave 69c): searchable Vietnamese SME report catalog, pinned favorites, and Excel export.
     { path: 'accounting/reports', app: 'finance', find: 'financeReports' },
+    // Circular 78/96 Form 01/TNDN: purchases without invoice schedule (Wave 70d, #8128).
+    { path: 'accounting/form-01-tndn', app: 'finance', find: 'form01Tndn' },
     // The list of the documents: the second tab of Chứng từ, after the Inbox's "Chờ duyệt".
     { path: 'documents', app: 'finance', find: 'documentsAll' },
     // The first tab of Sổ sách (Bút toán, Sổ sách, Tài sản; lean nav F2, #4792), in "Thêm".
