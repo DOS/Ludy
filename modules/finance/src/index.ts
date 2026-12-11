@@ -66,6 +66,7 @@ import { financeOverviewQuery } from './overview.ts';
 import { financeCashFlowsQuery } from './cash-flows.ts';
 import { financeHomeMoneyQuery } from './home-money.ts';
 import { financeMonthCloseQuery } from './month-close.ts';
+import { financePeriodicChecklistQuery } from './periodic-ops.ts';
 import { financeManagerialPnlQuery, financeTaxRiskAuditQuery } from './tax-risk-audit.ts';
 import { taxFilingReceiptCommands, taxFilingReceiptQueries } from './tax-filing-receipt.ts';
 import { financeYearEndQuery } from './year-end.ts';
@@ -612,6 +613,7 @@ export const financeQueries: FinanceQueryList = [
   financeInvoiceAdjustmentMatchQuery,
   financeAiEfficiencySummaryQuery,
   financeLyOpsKillSwitchQuery,
+  financePeriodicChecklistQuery,
 ];
 export {
   EINVOICE_NOTICE_MAIL_SOURCE,
@@ -656,5 +658,6 @@ export * from './domain/intake-classifier.ts';
 export * from './domain/export-template-suggest.ts';
 export * from './domain/invoice-adjustment-draft.ts';
 export * from './domain/ai-efficiency-metrics.ts';
+export * from './domain/periodic-ops.ts';
 export { AI_EFFICIENCY_ITEM_LIMIT } from './ai-efficiency.ts';
 export { INTAKE_APPROVE_BATCH_MAX, INTAKE_RULE_LIMIT } from './intake.ts';
