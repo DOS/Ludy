@@ -48,9 +48,11 @@ interface ProtocolSignerLike {
   roleLabel?: string | null | undefined;
 }
 
+type DecimalValue = InstanceType<typeof Decimal>;
+
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-function toNonNegativeDecimal(raw: string | null | undefined): Decimal {
+function toNonNegativeDecimal(raw: string | null | undefined): DecimalValue {
   if (!raw) return new Decimal(0);
   const trimmed = raw.trim();
   if (!/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/.test(trimmed)) {
@@ -65,7 +67,7 @@ function toNonNegativeDecimal(raw: string | null | undefined): Decimal {
   }
 }
 
-function formatDecimalString(dec: Decimal): string {
+function formatDecimalString(dec: DecimalValue): string {
   const fixed = dec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed();
   if (!fixed.includes('.')) return fixed;
   const trimmed = fixed.replace(/\.?0+$/, '');
@@ -116,7 +118,7 @@ export function computeProtocolSettlementSummary(input: {
   const hasActiveInstallments = paidCount + pendingCount > 0;
   const hasInstallments = items.length > 0;
 
-  let totalDec: Decimal;
+  let totalDec: DecimalValue;
   if (parentContractDec.greaterThan(0)) {
     totalDec = parentContractDec;
   } else if (activeInstallmentTotal.greaterThan(0)) {
@@ -125,7 +127,7 @@ export function computeProtocolSettlementSummary(input: {
     totalDec = new Decimal(0);
   }
 
-  let remainingDec: Decimal;
+  let remainingDec: DecimalValue;
   if (hasActiveInstallments) {
     if (parentContractDec.greaterThan(0) && waivedCount === 0) {
       const diff = totalDec.minus(paidDec);
