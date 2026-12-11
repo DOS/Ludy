@@ -273,7 +273,7 @@ export function normalizeVietnameseSearch(input: string): string {
     const code = decomposed.charCodeAt(i);
     if (code >= 0x0300 && code <= 0x036f) continue;
     const ch = decomposed[i] ?? '';
-    if (ch === 'đ' || ch === 'Đ') {
+    if (ch === 'đ') {
       out += 'd';
       prevSpace = false;
     } else if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {

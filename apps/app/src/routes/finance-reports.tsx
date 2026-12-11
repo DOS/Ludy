@@ -121,9 +121,12 @@ export function FinanceReportsPage() {
   );
 
   const groupedByCategory = useMemo(() => {
+    const filteredIds = new Set(filtered.map((report) => report.id));
     const groups: Array<{ category: FinanceReportCategory; items: FinanceReportItem[] }> = [];
     for (const cat of FINANCE_REPORT_CATEGORIES) {
-      const items = filtered.filter((report) => report.category === cat);
+      const items = FINANCE_REPORTS_CATALOG.filter(
+        (report) => report.category === cat && filteredIds.has(report.id),
+      );
       if (items.length > 0) groups.push({ category: cat, items });
     }
     return groups;
