@@ -29,6 +29,7 @@ export interface ConsentViewState {
   /** Set when the server refused the chosen event: the drop-down goes back to none. */
   clearEventSelection?: boolean;
   strictConsentPolicy?: boolean;
+  macAudioSettingsAvailable?: boolean;
   noticeVersion: string;
   noticeText: { vi: string; en: string };
 }
@@ -40,8 +41,9 @@ interface DesktopBridge {
   consentRefreshWindows(): Promise<OfferedWindowView[]>;
   consentRefreshAgenda(): Promise<{ events: AgendaEventView[]; suggestedId: string | null }>;
   consentCopyNotice(language: 'vi' | 'en'): Promise<void>;
-  consentStart(draft: Record<string, unknown>): Promise<{ ok: boolean; error?: string; systemFallbackRequired?: boolean }>;
+  consentStart(draft: Record<string, unknown>): Promise<{ ok: boolean; error?: string; systemFallbackRequired?: boolean; macAudioSettingsAvailable?: boolean }>;
   consentCancel(): Promise<void>;
+  openMacAudioSettings?: () => Promise<void>;
   onConsentState(cb: (state: ConsentView) => void): () => void;
 }
 
@@ -92,6 +94,7 @@ export function bootConsentUi(): void {
   const fallbackText = document.getElementById('fallback-text')!;
   const fallbackConfirm = document.getElementById('fallback-confirm') as HTMLInputElement;
   const errorBox = document.getElementById('error-box')!;
+  const macSettingsBtn = document.getElementById('mac-settings-btn') as HTMLButtonElement | null;
   const refreshBtn = document.getElementById('refresh-btn') as HTMLButtonElement;
   const cancelBtn = document.getElementById('cancel-btn') as HTMLButtonElement;
   const submitBtn = document.getElementById('submit-btn') as HTMLButtonElement;
@@ -236,6 +239,13 @@ export function bootConsentUi(): void {
       fallbackText.textContent = '';
       showError(state.error);
     }
+    if (macSettingsBtn) {
+      if (state.macAudioSettingsAvailable) {
+        macSettingsBtn.classList.remove('hidden');
+      } else {
+        macSettingsBtn.classList.add('hidden');
+      }
+    }
     submitBtn.disabled = state.busy;
     submitBtn.textContent = state.busy ? 'Đang chuẩn bị...' : 'Bắt đầu ghi âm';
   };
@@ -298,6 +308,9 @@ export function bootConsentUi(): void {
   };
 
   cancelBtn.addEventListener('click', cancelConsent);
+  macSettingsBtn?.addEventListener('click', () => {
+    void bridge.openMacAudioSettings?.();
+  });
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') cancelConsent();
   });

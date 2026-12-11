@@ -3,14 +3,47 @@
 // gates system-audio loopback cleanly to macOS 14.2+ (Darwin >= 23.2) and detects running Zoom,
 // Microsoft Teams, Zalo, and Slack processes via `ps -axo pid=,comm=` with zero shell and zero Accessibility prompt.
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { MeetingClientKind, OfferedWindow } from './windows.ts';
 
 const execFileAsync = promisify(execFile);
 
-// Electron Core Audio system-audio loopback requires macOS 14.2+ (Darwin kernel 23.2+).
+// Electron Core Audio system-audio loopback and Process Tap require macOS 14.2+ (Darwin kernel 23.2+).
 export const MIN_DARWIN_MAJOR = 23;
 export const MIN_DARWIN_MINOR = 2;
+
+// Hardcoded macOS System Settings deep link for System Audio Recording Only permission (never user-supplied).
+export const MAC_AUDIO_CAPTURE_SETTINGS_URL =
+  'x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture';
+
+export function resolveMacHelperPath(
+  options: {
+    isPackaged?: boolean;
+    resourcesPath?: string;
+    platform?: NodeJS.Platform;
+    arch?: string;
+    exists?: (path: string) => boolean;
+  } = {},
+): string | null {
+  if ((options.platform ?? process.platform) !== 'darwin') return null;
+  const arch = options.arch ?? process.arch;
+  const checkExists = options.exists ?? existsSync;
+  const candidates = [
+    options.isPackaged && options.resourcesPath
+      ? join(options.resourcesPath, 'app.asar.unpacked', 'bin', 'ludy-coreaudio-tap')
+      : '',
+    fileURLToPath(new URL('../../bin/ludy-coreaudio-tap', import.meta.url)),
+    fileURLToPath(new URL(`../../../out/native/darwin-${arch}/ludy-coreaudio-tap`, import.meta.url)),
+    fileURLToPath(new URL('../../../out/native/ludy-coreaudio-tap', import.meta.url)),
+  ].filter(Boolean);
+  for (const path of candidates) {
+    if (checkExists(path)) return path;
+  }
+  return null;
+}
 
 export interface DarwinVersion {
   major: number;

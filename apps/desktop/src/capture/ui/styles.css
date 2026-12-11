@@ -300,6 +300,11 @@ button:disabled {
   color: var(--warning);
 }
 
+.pill-settings-btn {
+  align-self: flex-start;
+  font-size: 13px;
+}
+
 .segmented {
   display: grid;
   grid-template-columns: 1fr 1fr;
