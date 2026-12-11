@@ -140,9 +140,11 @@ export async function checkHrTimesheetFreezeWithLy(
       totalCount: source.counts.totalMatchingEmployees,
       truncated: Boolean(
         source.counts.truncated ||
-          source.counts.totalMatchingEmployees > source.counts.totalEmployees,
+          source.counts.totalMatchingEmployees > source.employees.length,
       ),
-      promptTruncated: promptEmployees.length > TIMESHEET_FREEZE_CHECK_PROMPT_LIMIT,
+      promptTruncated:
+        Math.min(promptEmployees.length, TIMESHEET_FREEZE_CHECK_PROMPT_LIMIT) <
+        source.counts.totalMatchingEmployees,
     };
   };
 
