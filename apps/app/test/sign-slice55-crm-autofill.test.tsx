@@ -91,7 +91,7 @@ const SAMPLE_CONTACTS: readonly SignCrmAutofillContact[] = [
     name: 'Công ty TNHH Đầu tư Minh Anh',
     taxCode: '0312345678',
     address: '123 Nguyễn Huệ, Quận 1, TP. Hồ Chí Minh',
-    email: 'contact@minhanh.vn',
+    email: 'contact@example.com',
     phone: '02838221111',
     jobTitle: null,
     company: null,
@@ -102,7 +102,7 @@ const SAMPLE_CONTACTS: readonly SignCrmAutofillContact[] = [
     name: 'Nguyễn Thị Lan',
     taxCode: null,
     address: null,
-    email: 'lan@minhanh.vn',
+    email: 'lan@example.com',
     phone: '0909123456',
     jobTitle: 'Giám đốc',
     company: { id: 'co-minh-anh', name: 'Công ty TNHH Đầu tư Minh Anh' },
@@ -113,18 +113,18 @@ const SAMPLE_CONTACTS: readonly SignCrmAutofillContact[] = [
     name: 'Trần Văn Hùng',
     taxCode: null,
     address: null,
-    email: 'hung@minhanh.vn',
+    email: 'hung@example.com',
     phone: '0909654321',
     jobTitle: 'Phó Giám đốc',
     company: { id: 'co-minh-anh', name: 'Công ty TNHH Đầu tư Minh Anh' },
   },
   {
     id: 'co-branch',
-    kind: 'company',
+    kind: 'organization',
     name: 'Chi nhánh Công ty Đất Việt',
     taxCode: '0109876543-001',
     address: '45 Lý Thường Kiệt, Hoàn Kiếm, Hà Nội',
-    email: 'hn@datviet.vn',
+    email: 'hn@example.com',
     phone: null,
     jobTitle: null,
     company: null,
@@ -135,7 +135,7 @@ const SAMPLE_CONTACTS: readonly SignCrmAutofillContact[] = [
     name: 'Lê Hoàng Nam',
     taxCode: '079091001234',
     address: '88 Lê Lợi, Đà Nẵng',
-    email: 'nam@freelance.vn',
+    email: 'nam@example.com',
     phone: null,
     jobTitle: null,
     company: null,
@@ -193,6 +193,30 @@ describe('Slice 55 CRM autofill pure helpers (#8071)', () => {
     const switched = resolvePartyBFromCrmContact(company, SAMPLE_CONTACTS, 'person-hung');
     expect(switched.representative).toBe('Trần Văn Hùng (Phó Giám đốc)');
     expect(switched.selectedRepId).toBe('person-hung');
+  });
+
+  it('treats zPartyKind organization contacts identically to company contacts', () => {
+    const org = SAMPLE_CONTACTS[3]!;
+    const orgRep: SignCrmAutofillContact = {
+      id: 'person-datviet',
+      kind: 'person',
+      name: 'Đỗ Quốc Bảo',
+      jobTitle: 'Giám đốc chi nhánh',
+      email: 'bao@example.com',
+      company: { id: 'co-branch', name: org.name },
+    };
+    const pool = [...SAMPLE_CONTACTS, orgRep];
+
+    const fromOrg = resolvePartyBFromCrmContact(org, pool);
+    expect(fromOrg.name).toBe('Chi nhánh Công ty Đất Việt');
+    expect(fromOrg.taxCode).toBe('0109876543-001');
+    expect(fromOrg.representative).toBe('Đỗ Quốc Bảo (Giám đốc chi nhánh)');
+    expect(fromOrg.linkedReps).toHaveLength(1);
+
+    const fromPerson = resolvePartyBFromCrmContact(orgRep, pool);
+    expect(fromPerson.name).toBe('Chi nhánh Công ty Đất Việt');
+    expect(fromPerson.taxCode).toBe('0109876543-001');
+    expect(fromPerson.representative).toBe('Đỗ Quốc Bảo (Giám đốc chi nhánh)');
   });
 
   it('resolves person contact to parent company details and sets person as representative', () => {

@@ -251,7 +251,12 @@ export function CrmPartyAutofillBar({
       )}
 
       {statusNotice ? (
-        <p className="rounded bg-card px-2.5 py-1.5 text-muted-foreground" data-testid="drafter-crm-autofill-notice">
+        <p
+          role="status"
+          aria-live="polite"
+          className="rounded bg-card px-2.5 py-1.5 text-muted-foreground"
+          data-testid="drafter-crm-autofill-notice"
+        >
           {statusNotice}
         </p>
       ) : null}

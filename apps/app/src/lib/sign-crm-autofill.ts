@@ -6,7 +6,7 @@ import { neutralizeClientContractText } from './sign-starter-pdf.ts';
 
 export interface SignCrmAutofillContact {
   id: string;
-  kind?: 'company' | 'person' | undefined;
+  kind?: 'organization' | 'company' | 'person' | undefined;
   name: string;
   taxCode?: string | null | undefined;
   address?: string | null | undefined;
