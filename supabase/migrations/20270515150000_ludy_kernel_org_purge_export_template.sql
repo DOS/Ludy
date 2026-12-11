@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Wave 66a (#7989, Refs #7895, shared-core):
--- Restate ludy_kernel.org_purge verbatim from 20270515110000_ludy_kernel_org_purge_payment_reminder_log.sql
--- adding ludy_finance.intake_item, ludy_finance.intake_classification_rule, and ludy_finance.intake_batch in FK order in v_kernel_first.
+-- Wave 66c (#7990, Refs #7895, shared-core):
+-- Restate ludy_kernel.org_purge verbatim from 20270515130000_ludy_kernel_org_purge_finance_intake.sql
+-- adding ludy_finance.export_template to v_kernel_first.
 SET LOCAL lock_timeout = '2s';
 
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)

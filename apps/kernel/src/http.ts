@@ -66,6 +66,8 @@ import {
   type StockCard,
   type StockReportRow,
   type UploadPurpose,
+  VOUCHER_TYPES,
+  type VoucherType,
   zEmailPreviewTicketInput,
   zMeetingTranscriptImport,
 } from '@ludy/kernel-contract';
@@ -7410,14 +7412,29 @@ export function createHttpApp(deps: HttpDeps) {
             ? await buildPresetExportWorkbook(presetId, 'sale', rows, config.BRAND_NAME)
             : await buildCustomExportWorkbook(customTemplate as Parameters<typeof buildCustomExportWorkbook>[0], rows, resolveSalesField, config.BRAND_NAME);
         } else {
-          const vouchers = await runtime.query<CashVoucher[]>(
-            'finance.vouchers.cash',
-            { ...range, ...(cashTypeParam ? { type: cashTypeParam } : {}) },
-            { actor, orgId },
-          );
-          if (vouchers.length >= JOURNAL_EXPORT_LIMIT) {
-            throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều chứng từ để xuất một lần; hãy chọn khoảng ngày ngắn hơn');
+          let cashTypes: readonly VoucherType[];
+          if (cashTypeParam) {
+            if (!(VOUCHER_TYPES as readonly string[]).includes(cashTypeParam)) {
+              throw new DomainError('VALIDATION', 400, 'Loại phiếu thu chi không hợp lệ');
+            }
+            cashTypes = [cashTypeParam as VoucherType];
+          } else {
+            cashTypes = VOUCHER_TYPES;
           }
+          const vouchers: CashVoucher[] = [];
+          for (const type of cashTypes) {
+            const remaining = JOURNAL_EXPORT_LIMIT - vouchers.length;
+            const batch = await runtime.query<CashVoucher[]>(
+              'finance.vouchers.cash',
+              { ...range, type, limit: remaining },
+              { actor, orgId },
+            );
+            vouchers.push(...batch);
+            if (vouchers.length >= JOURNAL_EXPORT_LIMIT) {
+              throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều chứng từ để xuất một lần; hãy chọn khoảng ngày ngắn hơn');
+            }
+          }
+          vouchers.sort((a, b) => a.date.localeCompare(b.date) || a.code.localeCompare(b.code) || a.sourceId.localeCompare(b.sourceId));
           const rows = vouchers.flatMap(cashRows);
           entryCount = vouchers.length;
           bytes = presetId
