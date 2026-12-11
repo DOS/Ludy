@@ -820,7 +820,7 @@ export const paymentReminderSend = defineCommand({
         .returning('id')
         .executeTakeFirstOrThrow();
       await ctx.activity(
-        'finance.payment_reminder_log',
+        'kernel.mail_message',
         inserted.id,
         'payment_reminder.sent',
         `Gửi tin nhắn Zalo OA nhắc thu nợ (${stage}) cho khách hàng, ${stageInvoices.length} hóa đơn`,

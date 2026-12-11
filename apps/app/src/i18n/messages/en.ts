@@ -20207,6 +20207,7 @@ export const en = {
       finance_opening_invoice_draft: 'Draft opening debt invoices from a statement',
       finance_advance_settle: 'Propose purchase documents to settle staff advances',
       finance_cash_forecast_explain: 'A short note on the lowest balance of the cash forecast',
+      finance_budget_alert: 'A short hedged alert on expense categories approaching or over monthly budget',
       finance_vat_late_explain: 'One sentence naming the late sales invoices on the VAT working',
       finance_vat_working_explain: 'Plain-words note beside the VAT return worksheet 01/GTGT: where the lines come from and why an invoice is flagged',
       finance_bank_match_explain: 'Explaining a bank transaction (payroll match, candidates to choose from)',
@@ -27527,6 +27528,7 @@ export const en = {
       HOUSEHOLD_CNKD_QUARTER_OPEN: 'This quarter has not ended yet, so the 01/CNKD file cannot be made; it is available the day after the quarter ends',
       HOUSEHOLD_CNKD_MONTH_OPEN: 'This month has not ended yet, so the 01/CNKD file cannot be made; it is available the day after the month ends',
       CASH_FORECAST_ITEM_LIMIT: 'An entity holds at most 100 expected items; remove one before adding another.',
+      RECURRING_EXPENSE_TEMPLATE_LIMIT: 'An entity holds at most 100 recurring fixed-expense templates; remove one before adding another.',
       HOUSEHOLD_RETURN_HELD: 'The worksheet is held (revenue not above the tax-free threshold, a loss, costs with no group, a platform revenue split that does not match, or a year closed to 911); see the reason on the worksheet, so no file can be made yet',
       HOUSEHOLD_QTT_INPUT: 'The amounts entered by hand (tax withheld, tax prepaid, revenue of platforms with no payment function) must be whole dong and not negative',
       HOUSEHOLD_QTT_EXPENSE_NOT_FOUND: 'This expense line was not found in the selected finalization year',
@@ -30198,6 +30200,16 @@ export const en = {
       expense_budget: {
         set: 'Set or update a monthly expense budget cap for one category',
         reset_defaults: 'Reset monthly expense budget caps back to trailing 3-month defaults',
+      },
+      recurring_expense_templates: {
+        list: 'View recurring fixed-expense voucher templates and monthly draft status',
+      },
+      recurring_expense_template: {
+        set: 'Create or update a recurring fixed-expense voucher template',
+        remove: 'Remove a recurring fixed-expense voucher template',
+      },
+      recurring_expense: {
+        generate_drafts: 'Generate unposted monthly voucher drafts from recurring expense templates for approval',
       },
       aging: 'View receivables or payables by days past due',
       party_ranking: 'View the customers who bought the most or the suppliers bought from the most in a period',

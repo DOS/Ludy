@@ -293,7 +293,7 @@ suite('Wave 63b smart payment reminders (#7985)', () => {
         [o.orgId, connId, o.owner],
       );
       await c.query(
-        `INSERT INTO ludy_kernel.credential (org_id, channel_connection_id, key_id, envelope)
+        `INSERT INTO ludy_kernel.credential (org_id, connection_id, key_id, envelope)
          VALUES ($1, $2, $3, $4)`,
         [o.orgId, connId, sealed.keyId, sealed.envelope],
       );
