@@ -75,10 +75,8 @@ const PRIVATE_ROWS =
   /member_vy_result|member_vy_memory|\bvy_(?:result|memory)|kernel\.member_vy\.result\.get|kernel\.member_vy\.memory\.list|member_vy_(?:['"`]\s*[+,)]|\$\{)|kernel\.member_vy\.[\w.]*\$\{/;
 // A name split over string literals ('member' + '_vy_result') is joined before the match; one split over a computed value is caught by the fragments above.
 const joinLiterals = (text: string): string => text.replace(/(['"`])\s*\+\s*(['"`])/g, '');
-const namesPrivateRow = (text: string): boolean => {
-  const s = scrub(text, true);
-  return PRIVATE_ROWS.test(s) || PRIVATE_ROWS.test(joinLiterals(s));
-};
+const namesPrivateRowScrubbed = (s: string): boolean => PRIVATE_ROWS.test(s) || PRIVATE_ROWS.test(joinLiterals(s));
+const namesPrivateRow = (text: string): boolean => namesPrivateRowScrubbed(scrub(text, true));
 
 // Blanks comments and, unless keepStrings, the inside of strings, template text and regular expressions, keeping every character's position and the line breaks.
 export function scrub(text: string, keepStrings: boolean): string {
@@ -181,6 +179,7 @@ export function scrub(text: string, keepStrings: boolean): string {
 
 // Every defineCommand call of a source: its literal name (null when the name is not a plain string) and its code.
 export function commandBlocks(original: string): { name: string | null; block: string }[] {
+  if (!original.includes('defineCommand')) return [];
   const s = scrub(original, false);
   const out: { name: string | null; block: string }[] = [];
   for (const m of s.matchAll(/defineCommand\s*(?:<[^()]*?>)?\s*\(\s*\{/g)) {
@@ -222,7 +221,10 @@ function sources(dir: string, inSrc = false): string[] {
 }
 
 const rel = (path: string) => relative(ROOT, path).replace(/\\/g, '/');
-const files = SCANNED.flatMap((dir) => sources(join(ROOT, dir))).map((path) => ({ path: rel(path), abs: path, text: readFileSync(path, 'utf8') }));
+const files = SCANNED.flatMap((dir) => sources(join(ROOT, dir))).map((path) => {
+  const text = readFileSync(path, 'utf8');
+  return { path: rel(path), abs: path, text, scrubbed: scrub(text, true) };
+});
 // Workspace packages by name, so an import of '@ludy/mod-meetings' or '@ludy/kernel/x' resolves to the file it enters (a barrel's importers are not missed).
 const packageEntries: Record<string, string> = {};
 const packageNames: Record<string, string[]> = {};
@@ -243,16 +245,20 @@ for (const group of ['apps', 'modules', 'packages']) {
   }
 }
 // The repository files a source imports or re-exports: relative paths and workspace package names, from import, export ... from, import() and require().
-function importedFiles(f: { abs: string; text: string }): string[] {
+const importedFilesCache = new WeakMap<{ abs: string; text: string; scrubbed?: string }, string[]>();
+function importedFiles(f: { abs: string; text: string; scrubbed?: string }): string[] {
+  const cached = importedFilesCache.get(f);
+  if (cached) return cached;
   const out: string[] = [];
-  for (const m of scrub(f.text, true).matchAll(/(?:from|import|require)\s*\(?\s*['"]([^'"]+)['"]/g)) {
+  for (const m of (f.scrubbed ?? scrub(f.text, true)).matchAll(/(?:from|import|require)\s*\(?\s*['"]([^'"]+)['"]/g)) {
     const spec = m[1] as string;
     if (spec.startsWith('.')) out.push(rel(resolve(dirname(f.abs), spec.replace(/\.js$/, '.ts'))));
     else if (packageEntries[spec]) out.push(packageEntries[spec] as string);
   }
+  importedFilesCache.set(f, out);
   return out;
 }
-const readers = files.filter((f) => namesPrivateRow(f.text));
+const readers = files.filter((f) => namesPrivateRowScrubbed(f.scrubbed));
 
 describe('what a member’s Vy wrote is named only by the files that may, and read only by sinks and known consumers', () => {
   it('the scan reads the sources and finds the reader files', () => {
