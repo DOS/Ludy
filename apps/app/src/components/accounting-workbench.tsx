@@ -79,6 +79,25 @@ function buildQuickVoucherDraft(tile: VoucherQuickTile): LyActionDraftContract {
   };
 }
 
+function renderCountBadge(count: number | undefined, isLoading: boolean, isError: boolean) {
+  if (isLoading) {
+    return <Skeleton className="h-6 w-10 rounded-full" />;
+  }
+  if (isError) {
+    return (
+      <Badge variant="destructive" className="tabular-nums">
+        -
+      </Badge>
+    );
+  }
+  const value = count ?? 0;
+  return (
+    <Badge variant={value > 0 ? 'default' : 'secondary'} className="tabular-nums">
+      {value}
+    </Badge>
+  );
+}
+
 export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWorkbenchProps) {
   const t = useTranslations('accountingWorkbench');
   const navigate = useNavigate();
@@ -117,7 +136,7 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
             data-testid="workbench-unmatched-bank-link"
           >
             <NavIcon name="bank" className="text-primary" />
-            <span>{t('unmatchedBank', { count: summary.unmatchedBankLinesCount })}</span>
+            <span>{t('unmatchedBank', { count: String(summary.unmatchedBankLinesCount) })}</span>
             <NavIcon name="chevronRight" className="size-3.5 text-muted-foreground" />
           </Link>
         )}
@@ -134,16 +153,7 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
           <Card className="flex h-full flex-col justify-between gap-2 p-4 transition-colors group-hover:border-primary/40 group-hover:bg-accent/40">
             <div className="flex items-start justify-between gap-2">
               <span className="text-sm font-medium text-foreground">{t('cards.purchase.title')}</span>
-              {summaryQuery.isLoading ? (
-                <Skeleton className="h-6 w-10 rounded-full" />
-              ) : (
-                <Badge
-                  variant={summary && summary.pendingPurchaseCount > 0 ? 'default' : 'secondary'}
-                  className="tabular-nums"
-                >
-                  {summary?.pendingPurchaseCount ?? 0}
-                </Badge>
-              )}
+              {renderCountBadge(summary?.pendingPurchaseCount, summaryQuery.isLoading, summaryQuery.isError)}
             </div>
             <p className="text-xs text-muted-foreground">{t('cards.purchase.hint')}</p>
             <span className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-primary">
@@ -162,16 +172,7 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
           <Card className="flex h-full flex-col justify-between gap-2 p-4 transition-colors group-hover:border-primary/40 group-hover:bg-accent/40">
             <div className="flex items-start justify-between gap-2">
               <span className="text-sm font-medium text-foreground">{t('cards.sale.title')}</span>
-              {summaryQuery.isLoading ? (
-                <Skeleton className="h-6 w-10 rounded-full" />
-              ) : (
-                <Badge
-                  variant={summary && summary.pendingSaleCount > 0 ? 'default' : 'secondary'}
-                  className="tabular-nums"
-                >
-                  {summary?.pendingSaleCount ?? 0}
-                </Badge>
-              )}
+              {renderCountBadge(summary?.pendingSaleCount, summaryQuery.isLoading, summaryQuery.isError)}
             </div>
             <p className="text-xs text-muted-foreground">{t('cards.sale.hint')}</p>
             <span className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-primary">
@@ -190,23 +191,14 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
           <Card className="flex h-full flex-col justify-between gap-2 p-4 transition-colors group-hover:border-primary/40 group-hover:bg-accent/40">
             <div className="flex items-start justify-between gap-2">
               <span className="text-sm font-medium text-foreground">{t('cards.periodic.title')}</span>
-              {summaryQuery.isLoading ? (
-                <Skeleton className="h-6 w-10 rounded-full" />
-              ) : (
-                <Badge
-                  variant={summary && summary.periodicReadyCount > 0 ? 'default' : 'secondary'}
-                  className="tabular-nums"
-                >
-                  {summary?.periodicReadyCount ?? 0}
-                </Badge>
-              )}
+              {renderCountBadge(summary?.periodicReadyCount, summaryQuery.isLoading, summaryQuery.isError)}
             </div>
             <p className="text-xs text-muted-foreground">
               {summary
                 ? t('cards.periodic.breakdown', {
-                    assets: summary.activeAssetsCount,
-                    prepaid: summary.activePrepaidCount,
-                    recurring: summary.dueRecurringRulesCount,
+                    assets: String(summary.activeAssetsCount),
+                    prepaid: String(summary.activePrepaidCount),
+                    recurring: String(summary.dueRecurringRulesCount),
                   })
                 : t('cards.periodic.hint')}
             </p>
