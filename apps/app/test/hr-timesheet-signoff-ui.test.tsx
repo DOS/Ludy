@@ -191,9 +191,9 @@ describe('HR Stage 19 S19-2 Timesheet Sign-off & Dispute UI (#8006)', () => {
           disputedAt: '2026-09-01T04:00:00.000Z',
           disputeReason: 'Thiếu 2 giờ OT ngày 15/08',
           correctionId: CORR_ID,
-          resolvedAt: null,
-          resolvedBy: null,
-          resolutionNote: null,
+          resolvedAt: '2026-09-01T03:00:00.000Z',
+          resolvedBy: EMP_B_ID,
+          resolutionNote: 'Ghi chú xử lý cũ đã lỗi thời',
           snapshotAt: '2026-09-01T02:00:00.000Z',
           updatedAt: '2026-09-01T04:00:00.000Z',
         },
@@ -242,6 +242,7 @@ describe('HR Stage 19 S19-2 Timesheet Sign-off & Dispute UI (#8006)', () => {
     expect(adminVi).toContain(`data-testid="hr-timesheet-resolve-open-${CONF_A_ID}"`);
     expect(adminVi).not.toContain(`data-testid="hr-timesheet-resolve-open-${CONF_B_ID}"`);
     expect(adminVi).toContain('Thiếu 2 giờ OT ngày 15/08');
+    expect(adminVi).not.toContain('Ghi chú xử lý cũ đã lỗi thời');
     expect(adminVi).toContain('max-md:min-h-11');
     expect(adminVi).toContain('tabular-nums');
 
@@ -416,6 +417,27 @@ describe('HR Stage 19 S19-2 Timesheet Sign-off & Dispute UI (#8006)', () => {
     expect(lockedSelfVi).not.toContain('data-testid="hr-my-timesheet-confirm"');
     expect(lockedSelfVi).not.toContain('data-testid="hr-my-timesheet-dispute-open"');
     expect(lockedSelfVi).toContain('Kỳ bảng công tháng này đã được khóa để phục vụ tính lương.');
+
+    // Re-disputed confirmation with immutable prior resolution metadata hides stale resolution text in UI.
+    cache.current.setQueryData(['hr', 'self', 'timesheet', 'list', { limit: 12 }], {
+      ...listData,
+      items: [
+        listData.items[0]!,
+        {
+          ...listData.items[1]!,
+          confirmation: {
+            ...listData.items[1]!.confirmation,
+            status: 'disputed',
+          },
+        },
+      ],
+    });
+    const redisputedSelfVi = wrap(
+      <HrSelfTimesheetCard enabled={true} initialPeriodId={PERIOD_PUBLISHED_ID} />,
+      'vi',
+    );
+    expect(redisputedSelfVi).not.toContain('data-testid="hr-my-timesheet-resolved-at"');
+    expect(redisputedSelfVi).not.toContain('Đã bổ sung 1.5 ngày phép năm vào bảng công');
 
     // Deep-link UUID validation rejects malformed query params and allows manual switch without snapping back.
     const origWindow = globalThis.window;

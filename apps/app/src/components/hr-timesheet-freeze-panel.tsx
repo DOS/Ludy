@@ -631,7 +631,7 @@ export function HrTimesheetFreezePanel({
                         {t('linkedCorrectionBadge', { id: row.correctionId.slice(0, 8) })}
                       </Badge>
                     )}
-                    {row.resolutionNote && (
+                    {row.status !== 'disputed' && row.resolutionNote && (
                       <p className="text-xs text-muted-foreground">
                         {t('resolutionNotePrefix', { note: row.resolutionNote })}
                       </p>
@@ -647,7 +647,7 @@ export function HrTimesheetFreezePanel({
                       className={PHONE_TARGET}
                       onClick={() => {
                         setResolvingRow(row);
-                        setResolutionNote(row.resolutionNote ?? '');
+                        setResolutionNote('');
                         setRequireReconfirm(false);
                       }}
                       data-testid={`hr-timesheet-resolve-open-${row.id}`}

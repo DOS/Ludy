@@ -363,7 +363,9 @@ export function HrSelfTimesheetCard({
               {t('linkedCorrectionLabel', { id: selected.confirmation.correctionId.slice(0, 8) })}
             </Badge>
           )}
-          {selected.confirmation.resolvedAt && selected.confirmation.resolutionNote && (
+          {selected.confirmation.status !== 'disputed' &&
+            selected.confirmation.resolvedAt &&
+            selected.confirmation.resolutionNote && (
             <p className="text-xs text-muted-foreground tabular-nums" data-testid="hr-my-timesheet-resolved-at">
               {t('resolvedAtLabel', {
                 at: f.dateTime(selected.confirmation.resolvedAt),
