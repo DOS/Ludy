@@ -298,7 +298,7 @@ describe('eSign Slice 54 Clone Contract for New Counterparty (#8070)', () => {
         replace: true,
         name: 'Le Minh Tuan',
         email: '',
-        phone: '0988777666',
+        phone: '0900000004',
         deliveryMode: 'link',
         requireEmailOtp: true,
       },
@@ -318,7 +318,7 @@ describe('eSign Slice 54 Clone Contract for New Counterparty (#8070)', () => {
           signerId: 's2',
           replace: true,
           name: 'Pham Van Cuong',
-          email: 'cuong@example.vn',
+          email: 'cuong@example.com',
           phone: '',
           deliveryMode: 'email',
           requireEmailOtp: true,
@@ -364,7 +364,7 @@ describe('eSign Slice 54 Clone Contract for New Counterparty (#8070)', () => {
       id: 'signer-b',
       routingOrder: 2,
       name: 'Cong ty ABC',
-      email: 'abc@example.vn',
+      email: 'abc@example.com',
       roleLabel: 'Bên B',
     });
     const fields = [
@@ -384,7 +384,7 @@ describe('eSign Slice 54 Clone Contract for New Counterparty (#8070)', () => {
         signers={[signerA, signerB]}
         fields={fields}
         directoryOptions={[
-          { key: 'crm:1', name: 'Cong ty XYZ', email: 'xyz@example.vn', phone: '0909123456', source: 'crm' },
+          { key: 'crm:1', name: 'Cong ty XYZ', email: 'xyz@example.com', phone: '0900000005', source: 'crm' },
         ]}
         onCompleted={() => {}}
       />,
