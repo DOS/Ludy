@@ -779,7 +779,7 @@ export function marketingReportTools(
     outputSchema: NOTE_DRAFT_OUTPUT_SCHEMA,
     annotations: WRITE,
     read: async (args) => {
-      if (grantId === undefined || actor.mcp?.kind === 'member' || !actor.mcp.scopes.includes(NOTES_DRAFT_SCOPE)) {
+      if (grantId === undefined || !actor.mcp || actor.mcp.kind === 'member' || !actor.mcp.scopes.includes(NOTES_DRAFT_SCOPE)) {
         throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty có quyền soạn bản nháp ghi chú mới dùng được công cụ này', { rule: 'mcp_scope' });
       }
       const parsed = zMcpNoteDraftCreate.parse(args);

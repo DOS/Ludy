@@ -32399,6 +32399,9 @@ export const en = {
         add: 'Link a note to a record',
         remove: 'Unlink a note from a record',
       },
+      mcp: {
+        draft_create: 'Create an AI draft note via MCP',
+      },
       member_items: {
         purge: 'Remove the private notes of a member who left',
       },

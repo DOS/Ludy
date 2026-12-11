@@ -32403,6 +32403,9 @@ export const vi = {
         add: 'Gắn ghi chú với bản ghi',
         remove: 'Gỡ ghi chú khỏi bản ghi',
       },
+      mcp: {
+        draft_create: 'Soạn bản nháp ghi chú AI qua MCP',
+      },
       member_items: {
         purge: 'Xóa ghi chú riêng của thành viên đã rời tổ chức',
       },
