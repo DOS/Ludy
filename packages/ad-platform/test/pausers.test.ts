@@ -62,6 +62,7 @@ describe('the pause view of a writer', () => {
       ),
     ).toEqual(['googlewrite_ads']);
     expect(Object.keys(adPausers({ tiktok: { appId: '7123456789012345678', appSecret: 'tt-secret' } }))).toEqual(['tiktokwrite_ads']);
+    expect(Object.keys(adPausers({ x: { clientId: 'xads_write_client_012345', clientSecret: 'xads-write-secret' } }))).toEqual(['xwrite_ads']);
   });
 
   it('names no member of a writer but findByTag and setStatus, no status but paused, and reaches no network by itself', () => {

@@ -54,7 +54,7 @@ interface CachedRefresh {
 // hashed so plaintext tokens never sit in map keys; never shared across orgs or sweeps.
 function grantCacheKey(orgId: string, provider: string, secret: string): string {
   let tokenMaterial = secret;
-  if (provider === 'x_ads') {
+  if (provider === 'x_ads' || provider === 'xwrite_ads') {
     try {
       const parsed = JSON.parse(secret) as { refreshToken?: unknown } | null;
       if (typeof parsed?.refreshToken === 'string' && parsed.refreshToken) {
