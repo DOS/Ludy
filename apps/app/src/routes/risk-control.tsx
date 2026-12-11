@@ -106,26 +106,29 @@ function CrossAuditFixLink({
 
 export function RiskControlView({ slug }: { slug: string }) {
   const t = useTranslations('riskControl');
-  const locale = useLocale();
-  const [month, setMonth] = useState<string>(() => defaultCloseMonth());
-  const months = useMemo(() => closeMonths(12), []);
-  const { entityId } = useChosenEntity(slug);
+  const locale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
+  const today = useMemo(() => new Date(), []);
+  const [month, setMonth] = useState<string>(() => defaultCloseMonth(today));
+  const months = useMemo(() => closeMonths(today), [today]);
+  const entity = useChosenEntity();
   const ai = useAiAvailability('finance');
 
   const queryInput = useMemo(
     () => ({
       month,
-      ...(entityId ? { legalEntityId: entityId } : {}),
+      ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
     }),
-    [month, entityId],
+    [month, entity.legalEntityId],
   );
 
   const summaryQuery = useQuery<FinanceRiskControlSummary>({
     ...orpc.financeRiskControl.summary.queryOptions({ input: queryInput }),
+    enabled: entity.ready,
   });
 
   const crossAuditQuery = useQuery<TaxRiskAuditOut>({
     ...orpc.financeMonthEnd.crossAudit.queryOptions({ input: queryInput }),
+    enabled: entity.ready,
   });
 
   const summary = summaryQuery.data;
@@ -245,13 +248,21 @@ export function RiskControlView({ slug }: { slug: string }) {
 
       {hasSummaryError ? (
         <div className="mb-4">
-          <LoadError error={summaryQuery.error} onRetry={() => void summaryQuery.refetch()} />
+          <LoadError
+            error={summaryQuery.error}
+            refetch={() => void summaryQuery.refetch()}
+            isFetching={summaryQuery.isFetching}
+          />
         </div>
       ) : null}
 
       {hasAuditError ? (
         <div className="mb-4">
-          <LoadError error={crossAuditQuery.error} onRetry={() => void crossAuditQuery.refetch()} />
+          <LoadError
+            error={crossAuditQuery.error}
+            refetch={() => void crossAuditQuery.refetch()}
+            isFetching={crossAuditQuery.isFetching}
+          />
         </div>
       ) : null}
 
@@ -359,7 +370,7 @@ export function RiskControlView({ slug }: { slug: string }) {
                       <TableCell className="font-mono text-xs">{item.invoiceNumber}</TableCell>
                       <TableCell>{item.invoiceDate}</TableCell>
                       <TableCell className="text-right">
-                        <MoneyText>{formatMoney(item.total, locale, item.currency)}</MoneyText>
+                        <MoneyText>{formatMoney(item.total, locale, 'VND')}</MoneyText>
                       </TableCell>
                       <TableCell>
                         <Badge variant={severityBadgeVariant(item.severity)}>{t(`severity.${item.severity}`)}</Badge>
