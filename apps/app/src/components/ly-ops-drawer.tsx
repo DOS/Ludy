@@ -35,7 +35,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
 import { useAiAvailability, type AiAvailability } from '../lib/ai-availability.ts';
-import { orpc } from '../lib/api.ts';
+import { client, orpc } from '../lib/api.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { ApiError } from '../lib/errors.ts';
 import {
@@ -54,6 +54,7 @@ import {
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { useChosenEntity } from './entity-switcher.tsx';
 import { LyActionCard } from './ly-action-card.tsx';
+import { LyDraftActionCard } from './ly-draft-action-card.tsx';
 import { LyToolTraceChips } from './ly-tool-trace.tsx';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 
@@ -338,7 +339,8 @@ export function LyOpsDrawer({
   const fallbackReason = resolveFallbackBanner(aiAvailability, state.fallbackReason);
   const noPermission = permissionsLoaded && !canUseVy;
   const isStreaming = state.streamingTurnId !== null;
-  const canSend = Boolean(orgId) && !noPermission && !fallbackReason && !isStreaming && draft.trim().length > 0;
+  // Keep prompt input enabled even when AI is off so Tier 1 deterministic action drafts work 100% offline.
+  const canSend = Boolean(orgId) && !noPermission && !isStreaming && draft.trim().length > 0;
 
   useEffect(() => {
     saveLyDrawerWidth(width);
@@ -383,7 +385,7 @@ export function LyOpsDrawer({
 
   const sendMessage = async (rawText: string) => {
     const trimmed = rawText.trim().slice(0, LY_OPS_MESSAGE_MAX_CHARS);
-    if (!trimmed || !orgId || noPermission || fallbackReason || isStreaming) return;
+    if (!trimmed || !orgId || noPermission || isStreaming) return;
 
     const turnId = `ly-turn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     setDraft('');
@@ -393,6 +395,31 @@ export function LyOpsDrawer({
     abortRef.current = controller;
 
     try {
+      // Wave 68a: check Tier 1 deterministic (and optional Tier 2 metered AI) action drafts first.
+      try {
+        const draftRes = await client.financeLy.draftAction({
+          prompt: trimmed,
+          language,
+          ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+          ...(fallbackReason ? { deterministicOnly: true } : {}),
+        });
+        if (controller.signal.aborted) {
+          dispatch({ type: 'turn_aborted', turnId });
+          return;
+        }
+        if (draftRes.draft) {
+          dispatch({ type: 'set_action_draft', turnId, draft: draftRes.draft });
+          return;
+        }
+      } catch {
+        // Non-blocking: fall through to standard Ly Ops Q&A stream when AI is available.
+      }
+
+      if (fallbackReason) {
+        dispatch({ type: 'finish_with_note', turnId, note: t('draftAction.noMatchOffline') });
+        return;
+      }
+
       for await (const event of streamLyOpsTurn({
         orgId,
         orgSlug: slug,
@@ -580,6 +607,15 @@ export function LyOpsDrawer({
               </p>
             )}
 
+            {turn.actionDraft && !turn.actionDraftDismissed && (
+              <LyDraftActionCard
+                slug={slug}
+                draft={turn.actionDraft}
+                onDismiss={() => dispatch({ type: 'dismiss_action_draft', turnId: turn.id })}
+                onNavigate={!isDesktop ? closeDrawer : undefined}
+              />
+            )}
+
             {turn.cards.map((cardItem) => (
               <LyActionCard
                 key={cardItem.card.id}
@@ -629,7 +665,7 @@ export function LyOpsDrawer({
           onChange={(e) => setDraft(e.target.value.slice(0, LY_OPS_MESSAGE_MAX_CHARS))}
           onKeyDown={handleTextareaKeyDown}
           placeholder={t('inputPlaceholder', { name: financeName })}
-          disabled={noPermission || Boolean(fallbackReason)}
+          disabled={noPermission}
           rows={2}
           className="min-h-16 resize-none text-sm"
           data-testid="ly-drawer-input"

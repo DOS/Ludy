@@ -632,6 +632,7 @@ export { extractReceiptTransferTags, matchDescriptionToOpenInvoice } from './nam
 export * from './reminder-memo.ts';
 export { reminderQr } from './payment-reminders.ts';
 export * from './ly-ops-tools.ts';
+export * from './domain/ly-action-draft.ts';
 export {
   BUILTIN_EXPORT_PRESETS,
   buildCustomExportWorkbook,

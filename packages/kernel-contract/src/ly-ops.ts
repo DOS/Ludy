@@ -117,3 +117,75 @@ export const zLyOpsSseEvent = z.discriminatedUnion('type', [
   zLyOpsErrorEvent,
 ]);
 export type LyOpsSseEvent = z.infer<typeof zLyOpsSseEvent>;
+
+// Wave 68a (#8065): Natural-Language Ly Action Drafts with Pre-Filled Navigation & Proposal Cards.
+// Closed intent catalog; Ly never executes writes, only returns a validated draft for human review.
+export const LY_ACTION_INTENT_VALUES = [
+  'prefill_cash_voucher',
+  'prefill_payment_reminder',
+  'open_vat_report',
+  'open_month_end_hub',
+  'open_expense_budgets',
+  'open_intake_dropzone',
+] as const;
+
+export type LyActionIntentContract = (typeof LY_ACTION_INTENT_VALUES)[number];
+export const zLyActionIntent = z.enum(LY_ACTION_INTENT_VALUES);
+
+export const LY_ACTION_TARGET_PATH_VALUES = [
+  '/vouchers',
+  '/payment-reminders',
+  '/vat',
+  '/accounting/month-end',
+  '/budgets',
+  '/intake',
+] as const;
+
+export type LyActionTargetPathContract = (typeof LY_ACTION_TARGET_PATH_VALUES)[number];
+export const zLyActionTargetPath = z.enum(LY_ACTION_TARGET_PATH_VALUES);
+
+export const zLyActionVoucherType = z.enum(['cash_receipt', 'cash_payment', 'bank_credit', 'bank_debit']);
+export type LyActionVoucherTypeContract = z.infer<typeof zLyActionVoucherType>;
+
+export const zLyActionDraftPrefill = z.object({
+  voucherType: zLyActionVoucherType.optional(),
+  amount: z.string().regex(/^[1-9]\d{0,14}$/).optional(),
+  currency: z.string().min(1).max(10).optional(),
+  memo: z.string().min(1).max(200).optional(),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  partyQuery: z.string().min(1).max(120).optional(),
+  partyId: zId.optional(),
+  partyName: z.string().min(1).max(200).optional(),
+  period: z.string().regex(/^\d{4}-(?:0[1-9]|1[0-2]|Q[1-4])$/).optional(),
+  month: z.string().regex(/^\d{4}-(?:0[1-9]|1[0-2])$/).optional(),
+});
+export type LyActionDraftPrefillContract = z.infer<typeof zLyActionDraftPrefill>;
+
+export const zLyActionDraft = z.object({
+  intent: zLyActionIntent,
+  targetPath: zLyActionTargetPath,
+  prefill: zLyActionDraftPrefill,
+  summaryVi: z.string().min(1).max(240),
+  summaryEn: z.string().min(1).max(240),
+  confidence: z.enum(['high', 'medium']),
+  source: z.enum(['deterministic', 'ai']),
+});
+export type LyActionDraftContract = z.infer<typeof zLyActionDraft>;
+
+export const zLyActionDraftAiStatus = z.enum(['not_needed', 'ok', 'off', 'budget_exceeded', 'failed']);
+export type LyActionDraftAiStatusContract = z.infer<typeof zLyActionDraftAiStatus>;
+
+export const zLyActionDraftInput = z.object({
+  prompt: z.string().trim().min(1).max(LY_OPS_MESSAGE_MAX_CHARS),
+  language: zLyOpsLanguage.default('vi'),
+  legalEntityId: zId.optional(),
+  /** When true, skips Tier 2 AI fallback (used when client knows AI is off). */
+  deterministicOnly: z.boolean().optional(),
+});
+export type LyActionDraftInput = z.infer<typeof zLyActionDraftInput>;
+
+export const zLyActionDraftOutput = z.object({
+  draft: zLyActionDraft.nullable(),
+  aiStatus: zLyActionDraftAiStatus,
+});
+export type LyActionDraftOutput = z.infer<typeof zLyActionDraftOutput>;

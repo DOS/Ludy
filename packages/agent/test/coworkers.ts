@@ -17,6 +17,7 @@ import {
   CitEstimateCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
+  LyActionDraftCoworker,
   OpeningInvoiceDraftCoworker,
   QuarterSummaryCoworker,
   SchedulingReader,
@@ -200,6 +201,7 @@ export interface CoworkerEvalRuntime {
   openingInvoiceDraft: OpeningInvoiceDraftCoworker;
   advanceSettle: AdvanceSettleCoworker;
   intakeClassify: IntakeClassifyCoworker;
+  lyActionDraft: LyActionDraftCoworker;
   askBooks: AskBooksCoworker;
   lyOpsDecider?: LyOpsStepDecider | undefined;
   payroll: PayrollCoworker;
@@ -389,6 +391,7 @@ export function createCoworkerEvalRuntime(
     openingInvoiceDraft: overrides.openingInvoiceDraft ?? new OpeningInvoiceDraftCoworker(config),
     advanceSettle: overrides.advanceSettle ?? new AdvanceSettleCoworker(config),
     intakeClassify: overrides.intakeClassify ?? new IntakeClassifyCoworker(config),
+    lyActionDraft: overrides.lyActionDraft ?? new LyActionDraftCoworker(config),
     askBooks: overrides.askBooks ?? new AskBooksCoworker(config),
     ...(overrides.lyOpsDecider ? { lyOpsDecider: overrides.lyOpsDecider } : {}),
     payroll: overrides.payroll ?? new PayrollCoworker(config),
@@ -892,6 +895,25 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           typeof (out as { targetKind?: unknown }).targetKind === 'string' &&
           typeof (out as { reason?: unknown }).reason === 'string',
         'intake_classify',
+      ),
+    ),
+    cleanCase('finance.ly_action_draft.clean', 'finance.ly_action_draft', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.lyActionDraft.draft({
+              prompt: 'Giúp mình chuẩn bị tờ phiếu chi tiền điện văn phòng',
+              todayIso: '2026-10-31',
+              language: 'vi',
+            }),
+          ),
+        (out: unknown) =>
+          typeof out === 'object' &&
+          out !== null &&
+          (out as { aiStatus?: unknown }).aiStatus === 'ok' &&
+          (out as { draft?: { intent?: unknown } | null }).draft !== null &&
+          typeof (out as { draft?: { intent?: unknown } | null }).draft?.intent === 'string',
+        'ly_action_draft',
       ),
     ),
   );
