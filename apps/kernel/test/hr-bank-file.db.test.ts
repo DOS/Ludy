@@ -8,13 +8,15 @@
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; the run creates and drops its own database.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { inflateRawSync } from 'node:zlib';
 import { SignJWT } from 'jose';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { HrBankFile, HrRunSheet, HrRunWritten, HrWritten } from '@ludy/kernel-contract';
+import type { HrBankFile, HrBankFileSummary, HrRunSheet, HrRunWritten, HrWritten } from '@ludy/kernel-contract';
+import { HR_VN_BANK_PRESETS, HR_VN_BANK_PRESET_CODES } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { PAYROLL_RULES, money } from '@ludy/l10n-vn';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
@@ -395,5 +397,189 @@ suite('the bank salary file of a pay run (#2532)', () => {
     // The query's own answer is the file's data: the runtime does not hand it to anything but the caller.
     const file = await rt.query<HrBankFile>('hr.payroll.bank_file.get', { runId, bankName: 'VCB' }, { actor: asMfa(ownerId), orgId }).catch(() => null);
     expect(file === null || file.rows.length <= TEAM.length).toBe(true);
+  });
+
+  it('summarizes payable bank readiness without PII, resolves VN bank presets, and exports all_employees interbank batches over HTTP (#8139)', async () => {
+    const zipEntry = (zip: Uint8Array, name: string): string | null => {
+      const buf = Buffer.from(zip);
+      const eocd = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+      if (eocd < 0) return null;
+      let at = buf.readUInt32LE(eocd + 16);
+      for (let n = buf.readUInt16LE(eocd + 10); n > 0; n -= 1) {
+        const method = buf.readUInt16LE(at + 10);
+        const size = buf.readUInt32LE(at + 20);
+        const nameLen = buf.readUInt16LE(at + 28);
+        const extraLen = buf.readUInt16LE(at + 30);
+        const commentLen = buf.readUInt16LE(at + 32);
+        const local = buf.readUInt32LE(at + 42);
+        if (buf.toString('utf8', at + 46, at + 46 + nameLen) === name) {
+          const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
+          const data = buf.subarray(start, start + size);
+          return (method === 8 ? inflateRawSync(data) : data).toString('utf8');
+        }
+        at += 46 + nameLen + extraLen + commentLen;
+      }
+      return null;
+    };
+
+    const { orgId: org2, slug: slug2 } = await createOrg(rt, asUser(ownerId), `Công ty Liên ngân hàng ${randomUUID().slice(0, 6)}`);
+    const exec2 = <O>(name: string, input: unknown, actor: ReturnType<typeof asUser> | ReturnType<typeof asMfa> = asUser(ownerId)) =>
+      rt.execute<O>(name, input, { actor, orgId: org2, idempotencyKey: randomUUID() });
+    const get2 = async (path: string, mfa = true) =>
+      app.request(path, { method: 'GET', headers: { authorization: `Bearer ${await token(mfa)}`, 'x-ludy-org': slug2 } });
+
+    const INTERBANK_TEAM = [
+      { name: '=HYPERLINK("http://evil.test","An")', wage: '15000000', account: 'INTERBANK-VCB-1', bank: 'VCB', shortName: 'Vietcombank' },
+      { name: 'Bình Trần', wage: '18000000', account: 'INTERBANK-TCB-2', bank: 'TCB', shortName: 'Techcombank' },
+      { name: 'Chi Lê', wage: '20000000', account: 'INTERBANK-BIDV-3', bank: 'BIDV', shortName: 'BIDV' },
+      { name: 'Dũng Phạm', wage: '16000000', account: 'INTERBANK-MBB-4', bank: 'MBB', shortName: 'MB' },
+    ];
+    const empIds: string[] = [];
+    for (const member of INTERBANK_TEAM) {
+      const added = await exec2<HrWritten>('hr.payroll.employee.add', {
+        displayName: member.name,
+        accountNumber: member.account,
+        bankCode: member.bank,
+        employment: { effectiveFrom: '2026-01-01', contractType: 'indefinite', region: 'I', baseWage: member.wage },
+      });
+      empIds.push(added.employeeId as string);
+    }
+
+    for (const row of PAYROLL_RULES) (row as { status: string }).status = 'confirmed';
+    const opened = await exec2<HrRunWritten>('hr.payroll.run.open', { month: '2026-09' });
+    const run2Id = opened.runId as string;
+    const sheet2 = await rt.query<HrRunSheet>('hr.payroll.run.sheet', { runId: run2Id }, { actor: asUser(ownerId), orgId: org2 });
+    await exec2<HrRunWritten>('hr.payroll.run.approve', { runId: run2Id, fingerprint: sheet2.fingerprint, acceptFlags: true }, asMfa(ownerId));
+    const draft2 = await exec2<HrRunWritten>('hr.payroll.run.open', { month: '2026-10' });
+    for (const row of PAYROLL_RULES) (row as { status: string }).status = 'commentary';
+
+    // 1. Summary query: counts only, zero PII, cross-tenant 404, non-admin 403, draft 409.
+    const summary = await rt.query<HrBankFileSummary>('hr.payroll.bank_file.summary', { runId: run2Id }, { actor: asUser(ownerId), orgId: org2 });
+    expect(summary).toMatchObject({
+      runId: run2Id,
+      month: '2026-09',
+      totalPayablePeople: 4,
+      missingAccountCount: 0,
+      missingBankCount: 0,
+    });
+    expect(summary.byBank.map((b) => [b.bankCode, b.bankShortName, b.count]).sort()).toEqual([
+      ['BIDV', 'BIDV', 1],
+      ['MBB', 'MB', 1],
+      ['TCB', 'Techcombank', 1],
+      ['VCB', 'Vietcombank', 1],
+    ]);
+    const summaryText = JSON.stringify(summary);
+    for (const member of INTERBANK_TEAM) {
+      expect(summaryText).not.toContain(member.name);
+      expect(summaryText).not.toContain(member.account);
+    }
+    expect(summaryText).not.toContain(money(sheet2.totals.net).toFixed());
+
+    await expect(rt.query('hr.payroll.bank_file.summary', { runId: draft2.runId }, { actor: asUser(ownerId), orgId: org2 })).rejects.toMatchObject({
+      code: 'HR_RUN_NOT_APPROVED',
+      status: 409,
+    });
+    await expect(rt.query('hr.payroll.bank_file.summary', { runId: run2Id }, { actor: asUser(ownerId), orgId })).rejects.toMatchObject({
+      code: 'HR_RUN_NOT_FOUND',
+      status: 404,
+    });
+    const member2 = await upsertIdentity(createDb(pool), { issuer: 'bankfile', subject: `m2-${randomUUID()}`, email: `m2-${randomUUID()}@bankfile.test`, name: null });
+    await rows(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [org2, member2]);
+    await expect(rt.query('hr.payroll.bank_file.summary', { runId: run2Id }, { actor: asUser(member2), orgId: org2 })).rejects.toMatchObject({ status: 403 });
+
+    // 2. Preset resolution across all 4 built-in presets (VCB, TCB, BIDV, MB) + mutual exclusion rejection.
+    for (const presetCode of HR_VN_BANK_PRESET_CODES) {
+      const preset = HR_VN_BANK_PRESETS[presetCode];
+      const file = await rt.query<HrBankFile>(
+        'hr.payroll.bank_file.get',
+        { runId: run2Id, bankName: preset.bankCode, preset: presetCode },
+        { actor: asMfa(ownerId), orgId: org2 },
+      );
+      expect(file.preset).toBe(presetCode);
+      expect(file.scope).toBe('same_bank');
+      expect(file.columns).toEqual(preset.layout.columns.map((c) => (c.key === 'sequence' ? 'seq' : c.key)));
+      expect(file.headers).toEqual(preset.layout.columns.map((c) => c.header));
+      expect(file.rows).toHaveLength(1);
+      expect(file.otherPeople).toBe(3);
+      expect(file.rows[0]?.content).toBe(preset.layout.content.replace('{month}', '09/2026'));
+    }
+
+    const tpl = await exec2<{ templateId: string }>('hr.payroll.bank_template.create', {
+      name: 'Custom TCB',
+      layout: HR_VN_BANK_PRESETS.TCB.layout,
+    });
+    await expect(
+      rt.query('hr.payroll.bank_file.get', { runId: run2Id, bankName: 'VCB', preset: 'VCB', templateId: tpl.templateId }, { actor: asMfa(ownerId), orgId: org2 }),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+    await expect(
+      rt.query('hr.payroll.bank_file.get', { runId: run2Id, bankName: 'VCB', preset: 'VCB', columns: ['name'] }, { actor: asMfa(ownerId), orgId: org2 }),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+
+    // 3. Scope all_employees interbank batch: all 4 rows, each with its own bank shortName, total === frozen net.
+    const interbank = await rt.query<HrBankFile>(
+      'hr.payroll.bank_file.get',
+      { runId: run2Id, bankName: 'VCB', preset: 'VCB', scope: 'all_employees' },
+      { actor: asMfa(ownerId), orgId: org2 },
+    );
+    expect(interbank.scope).toBe('all_employees');
+    expect(interbank.preset).toBe('VCB');
+    expect(interbank.otherPeople).toBe(0);
+    expect(interbank.rows).toHaveLength(4);
+    expect(interbank.rows.map((r) => r.bank).sort()).toEqual(['BIDV', 'MB', 'Techcombank', 'Vietcombank']);
+    expect(interbank.rows.map((r) => r.account).sort()).toEqual(INTERBANK_TEAM.map((m) => m.account).sort());
+    expect(money(interbank.total).toFixed()).toBe(money(sheet2.totals.net).toFixed());
+
+    // 4. HTTP GET /api/payroll-bank-file/:file?bank=VCB&preset=VCB&scope=all_employees E2E with MFA & XLSX text cell verification.
+    expect((await get2(url(run2Id, 'bank=VCB&preset=VCB&scope=all_employees'), false)).status).toBe(403);
+    expect((await get2(url(run2Id, 'bank=VCB&preset=VCB&columns=name'))).status).toBe(400);
+    expect((await get2(url(run2Id, `bank=VCB&preset=VCB&template=${tpl.templateId}`))).status).toBe(400);
+    expect((await get2(url(run2Id, 'bank=VCB&preset=UNKNOWN'))).status).toBe(400);
+    expect((await get2(url(run2Id, 'bank=VCB&scope=other_scope'))).status).toBe(400);
+
+    const res = await get2(url(run2Id, 'bank=VCB&preset=VCB&scope=all_employees'));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    expect(res.headers.get('cache-control')).toContain('no-store');
+    expect(res.headers.get('content-disposition') ?? '').toContain('-vcb-lien-ngan-hang-');
+    const xlsxBytes = new Uint8Array(await res.arrayBuffer());
+    const sheetXml = zipEntry(xlsxBytes, 'xl/worksheets/sheet1.xml');
+    const stylesXml = zipEntry(xlsxBytes, 'xl/styles.xml');
+    expect(sheetXml).toBeTruthy();
+    expect(stylesXml).toContain('formatCode="@"');
+    expect(sheetXml).not.toMatch(/<f[\s>]/);
+    for (const h of HR_VN_BANK_PRESETS.VCB.layout.columns.map((c) => c.header)) expect(sheetXml).toContain(h);
+    expect(sheetXml).toContain('Chi luong thang 09/2026');
+    for (const m of INTERBANK_TEAM) {
+      expect(sheetXml).toContain(m.account);
+      expect(sheetXml).toContain(m.shortName);
+    }
+
+    // Export audit row holds counts only (4 rows, 6 columns) and zero PII.
+    const exportAudit = await rows<{ detail: string }>(
+      `SELECT detail::text AS detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'hr.payroll.bank_file.export'`,
+      [org2],
+    );
+    expect(exportAudit).toHaveLength(1);
+    expect(exportAudit[0]?.detail).toMatch(/"rows":\s*4/);
+    expect(exportAudit[0]?.detail).toMatch(/"columns":\s*6/);
+    for (const m of INTERBANK_TEAM) {
+      expect(exportAudit[0]?.detail).not.toContain(m.account);
+      expect(exportAudit[0]?.detail).not.toContain(m.name);
+    }
+
+    // 5. Missing account/bank refuses all_employees export and shows accurate counts in summary.
+    await exec2('hr.payroll.employee.edit', { employeeId: empIds[1], accountNumber: null });
+    await exec2('hr.payroll.employee.edit', { employeeId: empIds[2], bankCode: null });
+    const summaryMissing = await rt.query<HrBankFileSummary>('hr.payroll.bank_file.summary', { runId: run2Id }, { actor: asUser(ownerId), orgId: org2 });
+    expect(summaryMissing.missingAccountCount).toBe(1);
+    expect(summaryMissing.missingBankCount).toBe(1);
+    const blockedAccount = await get2(url(run2Id, 'bank=VCB&preset=VCB&scope=all_employees'));
+    expect(blockedAccount.status).toBe(422);
+    expect(JSON.stringify(await blockedAccount.json())).toContain('HR_BANK_ACCOUNT_MISSING');
+
+    await exec2('hr.payroll.employee.edit', { employeeId: empIds[1], accountNumber: 'INTERBANK-TCB-2' });
+    const blockedBank = await get2(url(run2Id, 'bank=VCB&preset=VCB&scope=all_employees'));
+    expect(blockedBank.status).toBe(422);
+    expect(JSON.stringify(await blockedBank.json())).toContain('HR_BANK_CODE_MISSING');
   });
 });
