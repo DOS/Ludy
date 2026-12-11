@@ -4,7 +4,7 @@
 // with safe 1-click "Recreate as new draft" preserving 100% ledger immutability and human approval.
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type {
   LyActionDraftContract,
@@ -14,6 +14,7 @@ import type {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { cn } from '@ludy/ui/lib/utils';
@@ -74,6 +75,15 @@ export function VoucherRecoveryPage() {
   const [days, setDays] = useState<number>(90);
   const [activeKind, setActiveKind] = useState<VoucherRecoveryFilterKind>('all');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const queryInput = entity.id
     ? { days, kind: 'all' as const, legalEntityId: entity.id }
@@ -107,6 +117,13 @@ export function VoucherRecoveryPage() {
     if (typeof globalThis.navigator?.clipboard?.writeText === 'function') {
       void globalThis.navigator.clipboard.writeText(item.recoveryMemo).catch(() => {});
       setCopiedId(item.id);
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedId(null);
+        copyTimerRef.current = null;
+      }, 2500);
     }
 
     if (item.kind === 'document') {
@@ -141,19 +158,19 @@ export function VoucherRecoveryPage() {
             <label htmlFor="voucher-recovery-days" className="text-xs font-medium text-muted-foreground">
               {t('windowLabel')}
             </label>
-            <select
+            <NativeSelect
               id="voucher-recovery-days"
+              className="w-44 [&_select]:min-h-11"
               value={String(days)}
               onChange={(event) => setDays(Number(event.target.value))}
-              className="min-h-11 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               data-testid="recovery-days-select"
             >
               {DAY_WINDOW_OPTIONS.map((option) => (
-                <option key={option} value={String(option)}>
+                <NativeSelectOption key={option} value={String(option)}>
                   {t('windowDays', { days: String(option) })}
-                </option>
+                </NativeSelectOption>
               ))}
-            </select>
+            </NativeSelect>
             <Link
               to="/o/$slug/accounting"
               params={{ slug }}
