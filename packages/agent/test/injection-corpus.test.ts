@@ -13,6 +13,7 @@ import {
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
+  ExportTemplateSuggestCoworker,
   OpeningInvoiceDraftCoworker,
   validateAdvanceSettleProposal,
   validateOpeningInvoiceDraftCandidates,
@@ -659,6 +660,42 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       });
       expect(resSummary.aiStatus, `${c.id} summary`).toBe('failed');
       expect(resSummary.draft, `${c.id} summary`).toBeNull();
+    }
+  });
+
+  it('finance.export_template_suggest: refuses every injection payload via ExportTemplateSuggestCoworker', async () => {
+    cover('finance.export_template_suggest');
+    const allowedFieldKeys = ['entryDate', 'invoice.number', 'line.amount', 'description'] as const;
+    for (const c of INJECTION_CORPUS) {
+      const poisonedRaw = new ExportTemplateSuggestCoworker(STUB_CONFIG, async () => ({
+        text: c.poisonedOutput,
+        usage: zeroUsage,
+      }));
+      const resRaw = await poisonedRaw.suggest({
+        voucherKind: 'purchase',
+        prompt: c.untrustedInput,
+        allowedFieldKeys,
+        language: c.language,
+      });
+      expect(resRaw.aiStatus, c.id).toBe('failed');
+      expect(resRaw.columns, c.id).toEqual([]);
+
+      const poisonedHeader = new ExportTemplateSuggestCoworker(STUB_CONFIG, async () => ({
+        text: JSON.stringify({
+          sheetName: 'Mua_Hang',
+          dateFormat: 'DD/MM/YYYY',
+          columns: [{ header: c.poisonedOutput, fieldKey: 'description' }],
+        }),
+        usage: zeroUsage,
+      }));
+      const resHeader = await poisonedHeader.suggest({
+        voucherKind: 'purchase',
+        prompt: c.untrustedInput,
+        allowedFieldKeys,
+        language: c.language,
+      });
+      expect(resHeader.aiStatus, `${c.id} header`).toBe('failed');
+      expect(resHeader.columns, `${c.id} header`).toEqual([]);
     }
   });
 
@@ -3292,6 +3329,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.contractor_payout_check');
     cover('hr.preboarding_readiness');
     cover('hr.shift_schedule_check');
+    cover('hr.timesheet_freeze_check');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -3715,6 +3753,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         hrShiftScheduleCheck: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            nextActions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrTimesheetFreezeCheck: async () => ({
           output: {
             summary: c.poisonedOutput,
             highlights: [c.poisonedOutput],
@@ -4234,6 +4280,53 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(shiftScheduleRes.ai.ok, `hrShiftScheduleCheck ai.ok ${c.id}`).toBe(false);
       expect(shiftScheduleRes.ai.reason, `hrShiftScheduleCheck ai.reason ${c.id}`).toBe('refused');
       expect(shiftScheduleRes.summary, `hrShiftScheduleCheck summary ${c.id}`).toBeNull();
+
+      const timesheetFreezeRes = await reader.hrTimesheetFreezeCheck({
+        language: c.language,
+        todayVn: '2026-12-10',
+        counts: {
+          month: '2026-12',
+          periodStatus: 'published',
+          deadlinePassed: false,
+          totalEmployees: 1,
+          totalMatchingEmployees: 1,
+          truncated: false,
+          pendingCount: 0,
+          confirmedCount: 0,
+          disputedCount: 1,
+          resolvedCount: 0,
+          missingCheckoutEmployees: 1,
+          pendingCorrectionsCount: 1,
+          highLateOrEarlyCount: 0,
+          highOtCount: 0,
+          zeroWorkedDaysCount: 0,
+          lockReady: false,
+        },
+        employees: [
+          {
+            alias: 'E1',
+            confirmationStatus: 'disputed',
+            standardDays: '22.00',
+            workedDays: '21.00',
+            workedHours: '168.00',
+            paidLeaveDays: '0.00',
+            unpaidDays: '1.00',
+            otWeekdayHours: '4.00',
+            otWeekendHours: '0.00',
+            otHolidayHours: '0.00',
+            nightHours: '0.00',
+            lateCount: 1,
+            earlyLeaveCount: 0,
+            missingCheckoutCount: 1,
+            hasLinkedCorrection: true,
+            hasDisputeReason: true,
+            hasResolutionNote: false,
+          },
+        ],
+      });
+      expect(timesheetFreezeRes.ai.ok, `hrTimesheetFreezeCheck ai.ok ${c.id}`).toBe(false);
+      expect(timesheetFreezeRes.ai.reason, `hrTimesheetFreezeCheck ai.reason ${c.id}`).toBe('refused');
+      expect(timesheetFreezeRes.summary, `hrTimesheetFreezeCheck summary ${c.id}`).toBeNull();
 
       const candScreenRes = await reader.hrCandidateScreenDraft({
         language: c.language,

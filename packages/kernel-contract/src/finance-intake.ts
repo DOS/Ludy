@@ -170,6 +170,47 @@ export const zIntakeApproveBatchOutput = z.object({
   batchCompleted: z.boolean(),
 });
 
+// ND123 purchase discount & return adjustment original-document matcher (Wave 68d, Refs #8068).
+export const zInvoiceAdjustmentKind = z.enum([
+  'trade_discount',
+  'return_decrease',
+  'adjustment_decrease',
+  'adjustment_increase',
+  'replacement',
+]);
+export type InvoiceAdjustmentKindContract = z.infer<typeof zInvoiceAdjustmentKind>;
+
+export const zInvoiceAdjustmentMatchInput = z.object({
+  legalEntityId: zId.optional(),
+  relatedSeries: z.string().trim().max(40).optional(),
+  relatedNumber: z.string().trim().min(1).max(40),
+  sellerTaxCode: z.string().trim().max(32).optional(),
+  adjustmentKind: zInvoiceAdjustmentKind,
+  netSubtotal: z.string().trim().max(32).optional(),
+  netVat: z.string().trim().max(32).optional(),
+  netTotal: z.string().trim().max(32).optional(),
+});
+export type InvoiceAdjustmentMatchInputContract = z.infer<typeof zInvoiceAdjustmentMatchInput>;
+
+export const zInvoiceAdjustmentMatchCandidate = z.object({
+  documentId: zId,
+  direction: zDocumentDirection,
+  invoiceSeries: z.string(),
+  invoiceNumber: z.string(),
+  invoiceDate: z.string(),
+  counterpartyName: z.string(),
+  totalAmount: z.string(),
+  status: z.enum(['posted', 'voided']),
+});
+export type InvoiceAdjustmentMatchCandidateContract = z.infer<typeof zInvoiceAdjustmentMatchCandidate>;
+
+export const zInvoiceAdjustmentMatchOutput = z.object({
+  matchStatus: z.enum(['matched', 'ambiguous', 'not_found']),
+  candidates: z.array(zInvoiceAdjustmentMatchCandidate),
+  recommendedActionVi: z.string(),
+});
+export type InvoiceAdjustmentMatchOutputContract = z.infer<typeof zInvoiceAdjustmentMatchOutput>;
+
 // Ly AI Quality & Efficiency Metrics summary (Wave 68c, Issue #8067).
 export const zAiEfficiencyWindowDays = z.union([z.literal(30), z.literal(60), z.literal(90)]);
 export type AiEfficiencyWindowDaysContract = z.infer<typeof zAiEfficiencyWindowDays>;

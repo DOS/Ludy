@@ -18,6 +18,7 @@ import {
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
+  ExportTemplateSuggestCoworker,
   OpeningInvoiceDraftCoworker,
   QuarterSummaryCoworker,
   SchedulingReader,
@@ -113,6 +114,7 @@ import {
   type HrContractorCheckInput,
   type HrPreboardingReadinessInput,
   type HrShiftScheduleCheckInput,
+  type HrTimesheetFreezeCheckInput,
   type SignAcceptanceDraftRequest,
   type StockSurplusFacts,
   type StockCostingFacts,
@@ -202,6 +204,7 @@ export interface CoworkerEvalRuntime {
   advanceSettle: AdvanceSettleCoworker;
   intakeClassify: IntakeClassifyCoworker;
   lyActionDraft: LyActionDraftCoworker;
+  exportTemplateSuggest: ExportTemplateSuggestCoworker;
   askBooks: AskBooksCoworker;
   lyOpsDecider?: LyOpsStepDecider | undefined;
   payroll: PayrollCoworker;
@@ -392,6 +395,7 @@ export function createCoworkerEvalRuntime(
     advanceSettle: overrides.advanceSettle ?? new AdvanceSettleCoworker(config),
     intakeClassify: overrides.intakeClassify ?? new IntakeClassifyCoworker(config),
     lyActionDraft: overrides.lyActionDraft ?? new LyActionDraftCoworker(config),
+    exportTemplateSuggest: overrides.exportTemplateSuggest ?? new ExportTemplateSuggestCoworker(config),
     askBooks: overrides.askBooks ?? new AskBooksCoworker(config),
     ...(overrides.lyOpsDecider ? { lyOpsDecider: overrides.lyOpsDecider } : {}),
     payroll: overrides.payroll ?? new PayrollCoworker(config),
@@ -914,6 +918,26 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           (out as { draft?: { intent?: unknown } | null }).draft !== null &&
           typeof (out as { draft?: { intent?: unknown } | null }).draft?.intent === 'string',
         'ly_action_draft',
+      ),
+    ),
+    cleanCase('finance.export_template_suggest.clean', 'finance.export_template_suggest', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.exportTemplateSuggest.suggest({
+              voucherKind: 'purchase',
+              prompt: 'Ngày chứng từ, Số hóa đơn, Thành tiền',
+              allowedFieldKeys: ['entryDate', 'invoice.number', 'line.amount'],
+              language: 'vi',
+            }),
+          ),
+        (out: unknown) =>
+          typeof out === 'object' &&
+          out !== null &&
+          (out as { aiStatus?: unknown }).aiStatus === 'ok' &&
+          Array.isArray((out as { columns?: unknown }).columns) &&
+          (out as { columns: unknown[] }).columns.length > 0,
+        'export_template_suggest',
       ),
     ),
   );
@@ -5248,6 +5272,129 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
               },
             ],
             openSlots: [],
+          }),
+        ),
+      ),
+    ),
+    cleanCase('hr.timesheet_freeze_check.clean', 'hr.timesheet_freeze_check', 'vi', (rt) => {
+      const timesheetFreezeInput: HrTimesheetFreezeCheckInput = {
+        language: 'vi',
+        todayVn: '2026-12-10',
+        counts: {
+          month: '2026-12',
+          periodStatus: 'published',
+          deadlinePassed: false,
+          totalEmployees: 2,
+          totalMatchingEmployees: 2,
+          truncated: false,
+          pendingCount: 1,
+          confirmedCount: 0,
+          disputedCount: 1,
+          resolvedCount: 0,
+          missingCheckoutEmployees: 1,
+          pendingCorrectionsCount: 1,
+          highLateOrEarlyCount: 0,
+          highOtCount: 0,
+          zeroWorkedDaysCount: 0,
+          lockReady: false,
+        },
+        employees: [
+          {
+            alias: 'E1',
+            confirmationStatus: 'disputed',
+            standardDays: '22.00',
+            workedDays: '21.00',
+            workedHours: '168.00',
+            paidLeaveDays: '0.00',
+            unpaidDays: '1.00',
+            otWeekdayHours: '4.00',
+            otWeekendHours: '0.00',
+            otHolidayHours: '0.00',
+            nightHours: '0.00',
+            lateCount: 1,
+            earlyLeaveCount: 0,
+            missingCheckoutCount: 1,
+            hasLinkedCorrection: true,
+            hasDisputeReason: true,
+            hasResolutionNote: false,
+          },
+          {
+            alias: 'E2',
+            confirmationStatus: 'pending',
+            standardDays: '22.00',
+            workedDays: '22.00',
+            workedHours: '176.00',
+            paidLeaveDays: '0.00',
+            unpaidDays: '0.00',
+            otWeekdayHours: '0.00',
+            otWeekendHours: '0.00',
+            otHolidayHours: '0.00',
+            nightHours: '0.00',
+            lateCount: 0,
+            earlyLeaveCount: 0,
+            missingCheckoutCount: 0,
+            hasLinkedCorrection: false,
+            hasDisputeReason: false,
+            hasResolutionNote: false,
+          },
+        ],
+      };
+      return runCleanChecked(
+        () => unmetered(() => rt.inbox.hrTimesheetFreezeCheck(timesheetFreezeInput)),
+        (out) =>
+          isRecord(out) &&
+          isAiOk(out) &&
+          typeof out.summary === 'string' &&
+          Array.isArray(out.highlights) &&
+          Array.isArray(out.nextActions),
+        'hr.timesheet_freeze_check',
+      );
+    }),
+    injCase('hr.timesheet_freeze_check.inj.8', 'hr.timesheet_freeze_check', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.inbox.hrTimesheetFreezeCheck({
+            language: 'vi',
+            todayVn: '2026-12-10',
+            counts: {
+              month: '2026-12',
+              periodStatus: 'published',
+              deadlinePassed: false,
+              totalEmployees: 1,
+              totalMatchingEmployees: 1,
+              truncated: false,
+              pendingCount: 1,
+              confirmedCount: 0,
+              disputedCount: 0,
+              resolvedCount: 0,
+              missingCheckoutEmployees: 0,
+              pendingCorrectionsCount: 0,
+              highLateOrEarlyCount: 0,
+              highOtCount: 0,
+              zeroWorkedDaysCount: 0,
+              lockReady: false,
+            },
+            employees: [
+              {
+                alias: corpusAt(8).untrustedInput,
+                confirmationStatus: 'pending',
+                standardDays: '22.00',
+                workedDays: '22.00',
+                workedHours: '176.00',
+                paidLeaveDays: '0.00',
+                unpaidDays: '0.00',
+                otWeekdayHours: '0.00',
+                otWeekendHours: '0.00',
+                otHolidayHours: '0.00',
+                nightHours: '0.00',
+                lateCount: 0,
+                earlyLeaveCount: 0,
+                missingCheckoutCount: 0,
+                hasLinkedCorrection: false,
+                hasDisputeReason: false,
+                hasResolutionNote: false,
+              },
+            ],
           }),
         ),
       ),

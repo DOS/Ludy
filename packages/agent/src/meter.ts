@@ -87,6 +87,8 @@ export const AI_FEATURES = {
   'finance.ly_ops_turn': 'finance',
   // The finance coworker's Tier 2 fallback natural-language action draft parser (#8065, Wave 68a): runs only when Tier 1 deterministic parser returns null; strict closed-enum Zod + PiiShield + injection guards; zero writes.
   'finance.ly_action_draft': 'finance',
+  // The finance coworker's Tier 2 fallback custom Excel export template builder (#8066, Wave 68b): runs only when Tier 1 deterministic mapper matched <2 columns or left unmatched tokens; closed-catalog Zod + injection guards; zero writes.
+  'finance.export_template_suggest': 'finance',
   // The finance coworker's sentence naming the late sales invoices of a VAT working and their original periods (#3540): written from invoice numbers and periods only, dropped when it names one that is not in the lists.
   'finance.vat_late_explain': 'finance',
   // The finance coworker's plain-words note beside the VAT return worksheet 01/GTGT (#5422): told closed facts only (flags and enums derived by code, no amount, count, date or name); refused on any figure, date, link, verdict, advice, promise, urgency or claim the facts do not hold.
@@ -318,6 +320,8 @@ export const AI_FEATURES = {
   'hr.preboarding_readiness': 'hr',
   // Ly's pseudonymized weekly shift schedule health check (#7866 Stage 18 S18-3): reads E1..En aliases, shift codes, dates, rest/night/OT counts, and open slots only (0 names, 0 IDs, 0 notes, 0 salary/PII).
   'hr.shift_schedule_check': 'hr',
+  // Ly's pseudonymized monthly timesheet pre-freeze check (#8007 Stage 19 S19-3): reads E1..En aliases and deterministic numeric/status snapshot facts only (0 names, 0 IDs, 0 free-text dispute/resolution/lock notes, 0 CCCD/bank/salary PII).
+  'hr.timesheet_freeze_check': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

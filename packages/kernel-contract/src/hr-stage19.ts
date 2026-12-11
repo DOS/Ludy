@@ -153,3 +153,139 @@ export const zHrTimesheetConfirmationResolveDisputeResult = z.object({
   skippedNoOptInCount: z.number().int().min(0),
 });
 export type HrTimesheetConfirmationResolveDisputeResult = z.infer<typeof zHrTimesheetConfirmationResolveDisputeResult>;
+
+export const zHrSelfTimesheetItem = z.object({
+  period: zHrTimesheetPeriodView,
+  confirmation: zHrTimesheetConfirmationView,
+});
+export type HrSelfTimesheetItem = z.infer<typeof zHrSelfTimesheetItem>;
+
+export const zHrSelfTimesheetList = z.strictObject({
+  limit: z.number().int().min(1).max(50).default(12),
+  month: zHrMonth.optional(),
+});
+export type HrSelfTimesheetList = z.input<typeof zHrSelfTimesheetList>;
+
+export const zHrSelfTimesheetListResult = z.object({
+  employeeId: zId.nullable(),
+  items: z.array(zHrSelfTimesheetItem),
+});
+export type HrSelfTimesheetListResult = z.infer<typeof zHrSelfTimesheetListResult>;
+
+export const zHrSelfTimesheetGet = z
+  .strictObject({
+    periodId: zId.optional(),
+    confirmationId: zId.optional(),
+    month: zHrMonth.optional(),
+  })
+  .refine((v) => Boolean(v.periodId || v.confirmationId || v.month), {
+    message: 'periodId, confirmationId, or month is required',
+  });
+export type HrSelfTimesheetGet = z.input<typeof zHrSelfTimesheetGet>;
+
+export const zHrSelfTimesheetConfirm = z.strictObject({
+  confirmationId: zId,
+});
+export type HrSelfTimesheetConfirm = z.input<typeof zHrSelfTimesheetConfirm>;
+
+export const zHrSelfTimesheetDispute = z.strictObject({
+  confirmationId: zId,
+  reason: z.string().trim().min(1).max(HR_TIMESHEET_NOTE_MAX),
+  correctionId: zId.nullable().optional(),
+});
+export type HrSelfTimesheetDispute = z.input<typeof zHrSelfTimesheetDispute>;
+
+// ---------------------------------------------------------------------------
+// S19-3 (#8007): Pseudonymized Ly Monthly Timesheet Freeze Check (`hr.timesheet_freeze_check`)
+// ---------------------------------------------------------------------------
+
+export const HR_TIMESHEET_FREEZE_AI_STATES = ['used', 'off', 'budget', 'busy', 'failed', 'no_data'] as const;
+export type HrTimesheetFreezeAiState = (typeof HR_TIMESHEET_FREEZE_AI_STATES)[number];
+
+export const HR_TIMESHEET_FREEZE_PERIOD_STATES = ['unopened', ...HR_TIMESHEET_PERIOD_STATUSES] as const;
+export type HrTimesheetFreezePeriodState = (typeof HR_TIMESHEET_FREEZE_PERIOD_STATES)[number];
+
+export const zHrTimesheetFreezeAiAsk = z.strictObject({
+  legalEntityId: zId.optional(),
+  month: zHrMonth,
+  departmentId: zId.optional(),
+  language: z.enum(['vi', 'en']).default('vi'),
+  withAi: z.boolean().default(true),
+});
+export type HrTimesheetFreezeAiAsk = z.input<typeof zHrTimesheetFreezeAiAsk>;
+
+export const zHrTimesheetFreezeAiCounts = z.strictObject({
+  month: zHrMonth,
+  periodStatus: z.enum(HR_TIMESHEET_FREEZE_PERIOD_STATES),
+  deadlinePassed: z.boolean(),
+  totalEmployees: z.number().int().min(0),
+  totalMatchingEmployees: z.number().int().min(0),
+  truncated: z.boolean().optional(),
+  pendingCount: z.number().int().min(0),
+  confirmedCount: z.number().int().min(0),
+  disputedCount: z.number().int().min(0),
+  resolvedCount: z.number().int().min(0),
+  missingCheckoutEmployees: z.number().int().min(0),
+  pendingCorrectionsCount: z.number().int().min(0),
+  highLateOrEarlyCount: z.number().int().min(0),
+  highOtCount: z.number().int().min(0),
+  zeroWorkedDaysCount: z.number().int().min(0),
+  lockReady: z.boolean(),
+});
+export type HrTimesheetFreezeAiCounts = z.infer<typeof zHrTimesheetFreezeAiCounts>;
+
+export const zHrTimesheetFreezeAiEmployeeItem = z.strictObject({
+  alias: z.string().regex(/^E\d+$/),
+  employeeId: zId,
+  displayName: z.string().nullable(),
+  departmentName: z.string().nullable(),
+  confirmationStatus: z.enum(HR_TIMESHEET_CONFIRMATION_STATUSES),
+  standardDays: z.string(),
+  workedDays: z.string(),
+  workedHours: z.string(),
+  paidLeaveDays: z.string(),
+  unpaidDays: z.string(),
+  otWeekdayHours: z.string(),
+  otWeekendHours: z.string(),
+  otHolidayHours: z.string(),
+  nightHours: z.string(),
+  lateCount: z.number().int().min(0),
+  earlyLeaveCount: z.number().int().min(0),
+  missingCheckoutCount: z.number().int().min(0),
+  hasLinkedCorrection: z.boolean(),
+  hasDisputeReason: z.boolean(),
+  hasResolutionNote: z.boolean(),
+});
+export type HrTimesheetFreezeAiEmployeeItem = z.infer<typeof zHrTimesheetFreezeAiEmployeeItem>;
+
+export const zHrTimesheetFreezeAiResult = z.strictObject({
+  status: z.enum(HR_TIMESHEET_FREEZE_AI_STATES),
+  usedAi: z.boolean(),
+  tainted: z.literal(true),
+  legalEntityId: zId,
+  month: zHrMonth,
+  periodStatus: z.enum(HR_TIMESHEET_FREEZE_PERIOD_STATES),
+  summary: z.string(),
+  highlights: z.array(z.string()),
+  nextActions: z.array(z.string()),
+  deterministicSummary: z.string(),
+  counts: zHrTimesheetFreezeAiCounts,
+  employees: z.array(zHrTimesheetFreezeAiEmployeeItem),
+  totalCount: z.number().int().min(0),
+  truncated: z.boolean().optional(),
+  promptTruncated: z.boolean().optional(),
+});
+export type HrTimesheetFreezeAiResult = z.infer<typeof zHrTimesheetFreezeAiResult>;
+
+export const zHrTimesheetFreezeAiAudit = z.strictObject({
+  aiStatus: z.enum(HR_TIMESHEET_FREEZE_AI_STATES),
+  month: zHrMonth,
+  periodStatus: z.enum(HR_TIMESHEET_FREEZE_PERIOD_STATES),
+  totalEmployees: z.number().int().min(0),
+  pendingCount: z.number().int().min(0),
+  disputedCount: z.number().int().min(0),
+  missingCheckoutEmployees: z.number().int().min(0),
+  pendingCorrectionsCount: z.number().int().min(0),
+  lockReady: z.boolean(),
+});
+export type HrTimesheetFreezeAiAudit = z.infer<typeof zHrTimesheetFreezeAiAudit>;

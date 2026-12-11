@@ -9,6 +9,12 @@ import {
   buildHrDeepLinkPath,
   tableWrite,
   validateHrChatSummaryMeta,
+  zHrSelfTimesheetConfirm,
+  zHrSelfTimesheetDispute,
+  zHrSelfTimesheetGet,
+  zHrSelfTimesheetItem,
+  zHrSelfTimesheetList,
+  zHrSelfTimesheetListResult,
   zHrTimesheetConfirmationResolveDispute,
   zHrTimesheetConfirmationResolveDisputeResult,
   zHrTimesheetPeriodGet,
@@ -19,6 +25,12 @@ import {
   zHrTimesheetPeriodPublishResult,
   zHrTimesheetPeriodReopen,
   zHrTimesheetPeriodReopenResult,
+  type HrSelfTimesheetConfirm,
+  type HrSelfTimesheetDispute,
+  type HrSelfTimesheetGet,
+  type HrSelfTimesheetItem,
+  type HrSelfTimesheetList,
+  type HrSelfTimesheetListResult,
   type HrTimesheetConfirmationResolveDispute,
   type HrTimesheetConfirmationResolveDisputeResult,
   type HrTimesheetConfirmationStatus,
@@ -42,7 +54,7 @@ import { computeMonthlyTimesheetSnapshots, type MonthlyEmployeeSnapshotMetrics }
 import { MANAGERS, resolveEntity, userOf } from './employees.ts';
 import { hrManifest } from './manifest.ts';
 import { monthEnd, monthStart } from './payroll-dates.ts';
-import { STAFF_ROLES, assertL1Authority } from './self-helpers.ts';
+import { STAFF_ROLES, assertL1Authority, resolveSelfEmployee, selfNotLinked } from './self-helpers.ts';
 import { loadVisibleEmployees, resolveManagerScope } from './shifts.ts';
 import { loadDepartmentNameMap } from './stage6b-shared.ts';
 
@@ -77,8 +89,67 @@ function summarizeCounts(rows: ReadonlyArray<{ status: HrTimesheetConfirmationSt
   return counts;
 }
 
+function periodAdvisoryKey(orgId: string, legalEntityId: string, month: string): string {
+  return `${orgId}:hr_timesheet_period:${legalEntityId}:${month}`;
+}
+
 async function lockPeriodKey(trx: CommandContext['trx'], key: string): Promise<void> {
   await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
+}
+
+async function lockPeriodKeyShared(trx: CommandContext['trx'], key: string): Promise<void> {
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
+}
+
+// Acquire the canonical exclusive advisory key before FOR UPDATE so lock/reopen/publish serialize
+// cleanly against shared confirmation transactions without lock-order cycles.
+async function selectPeriodForUpdateById(trx: CommandContext['trx'], orgId: string, periodId: string) {
+  const periodRef = await trx
+    .selectFrom('ludy_hr.timesheet_period')
+    .select(['legal_entity_id', 'month'])
+    .where('org_id', '=', orgId)
+    .where('id', '=', periodId)
+    .executeTakeFirst();
+  if (!periodRef) return undefined;
+
+  await lockPeriodKey(trx, periodAdvisoryKey(orgId, periodRef.legal_entity_id, periodRef.month));
+
+  return trx
+    .selectFrom('ludy_hr.timesheet_period')
+    .selectAll()
+    .where('org_id', '=', orgId)
+    .where('id', '=', periodId)
+    .forUpdate()
+    .executeTakeFirst();
+}
+
+// Non-admin employees and L1 managers must NOT run SELECT ... FOR SHARE on timesheet_period because
+// PostgreSQL applies timesheet_period_update (admin/owner-only) to FOR SHARE. A shared advisory lock
+// serializes with exclusive lockPeriodKey without triggering FOR UPDATE RLS or blocking peers.
+async function readPeriodWithSharedLock(
+  trx: CommandContext['trx'],
+  orgId: string,
+  legalEntityId: string,
+  periodId: string,
+) {
+  const periodRef = await trx
+    .selectFrom('ludy_hr.timesheet_period')
+    .select(['id', 'legal_entity_id', 'month'])
+    .where('org_id', '=', orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('id', '=', periodId)
+    .executeTakeFirst();
+  if (!periodRef) return undefined;
+
+  await lockPeriodKeyShared(trx, periodAdvisoryKey(orgId, periodRef.legal_entity_id, periodRef.month));
+
+  return trx
+    .selectFrom('ludy_hr.timesheet_period')
+    .selectAll()
+    .where('org_id', '=', orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('id', '=', periodId)
+    .executeTakeFirst();
 }
 
 function toPeriodView(row: {
@@ -541,7 +612,7 @@ export const timesheetPeriodPublish = defineCommand({
     const callerUserId = userOf(ctx.actor);
     const legalEntityId = await resolveEntity(ctx, parsed.legalEntityId);
 
-    await lockPeriodKey(ctx.trx, `${ctx.orgId}:hr_timesheet_period:${legalEntityId}:${parsed.month}`);
+    await lockPeriodKey(ctx.trx, periodAdvisoryKey(ctx.orgId, legalEntityId, parsed.month));
 
     const existingPeriod = await ctx.trx
       .selectFrom('ludy_hr.timesheet_period')
@@ -800,13 +871,7 @@ export const timesheetPeriodLock = defineCommand({
     const parsed = zHrTimesheetPeriodLock.parse(input);
     const callerUserId = userOf(ctx.actor);
 
-    const period = await ctx.trx
-      .selectFrom('ludy_hr.timesheet_period')
-      .selectAll()
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', parsed.periodId)
-      .forUpdate()
-      .executeTakeFirst();
+    const period = await selectPeriodForUpdateById(ctx.trx, ctx.orgId, parsed.periodId);
     if (!period) throw periodNotFound();
 
     if (period.status !== 'published') {
@@ -923,13 +988,7 @@ export const timesheetPeriodReopen = defineCommand({
     const parsed = zHrTimesheetPeriodReopen.parse(input);
     const callerUserId = userOf(ctx.actor);
 
-    const period = await ctx.trx
-      .selectFrom('ludy_hr.timesheet_period')
-      .selectAll()
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', parsed.periodId)
-      .forUpdate()
-      .executeTakeFirst();
+    const period = await selectPeriodForUpdateById(ctx.trx, ctx.orgId, parsed.periodId);
     if (!period) throw periodNotFound();
 
     if (period.status !== 'locked') {
@@ -1038,22 +1097,15 @@ export const timesheetConfirmationResolveDispute = defineCommand({
     const parsed = zHrTimesheetConfirmationResolveDispute.parse(input);
     const callerUserId = userOf(ctx.actor);
 
-    const existing = await ctx.trx
+    const ref = await ctx.trx
       .selectFrom('ludy_hr.timesheet_confirmation')
-      .selectAll()
+      .select(['period_id', 'legal_entity_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', parsed.confirmationId)
-      .forUpdate()
       .executeTakeFirst();
-    if (!existing) throw confirmationNotFound();
+    if (!ref) throw confirmationNotFound();
 
-    const period = await ctx.trx
-      .selectFrom('ludy_hr.timesheet_period')
-      .select(['id', 'legal_entity_id', 'month', 'status'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', existing.period_id)
-      .forShare()
-      .executeTakeFirst();
+    const period = await readPeriodWithSharedLock(ctx.trx, ctx.orgId, ref.legal_entity_id, ref.period_id);
     if (!period) throw periodNotFound();
 
     if (period.status !== 'published') {
@@ -1063,6 +1115,15 @@ export const timesheetConfirmationResolveDispute = defineCommand({
         'Chỉ có thể xử lý phản hồi khi kỳ chấm công đang mở (trạng thái đã phát hành)',
       );
     }
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_hr.timesheet_confirmation')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', parsed.confirmationId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing || existing.period_id !== period.id) throw confirmationNotFound();
 
     const authorityRole = await assertL1Authority(
       ctx.trx,
@@ -1192,11 +1253,477 @@ export const timesheetConfirmationResolveDispute = defineCommand({
   },
 });
 
+async function resolveDepartmentName(
+  trx: CommandContext['trx'],
+  orgId: string,
+  departmentId: string | null,
+): Promise<string | null> {
+  if (!departmentId) return null;
+  const map = await loadDepartmentNameMap(trx, orgId, [departmentId]);
+  return map.get(departmentId)?.name ?? null;
+}
+
+const SELF_TIMESHEET_JOIN_SELECT = [
+  'p.id as p_id',
+  'p.legal_entity_id as p_legal_entity_id',
+  'p.month as p_month',
+  'p.status as p_status',
+  'p.deadline_at as p_deadline_at',
+  'p.published_at as p_published_at',
+  'p.published_by as p_published_by',
+  'p.locked_at as p_locked_at',
+  'p.locked_by as p_locked_by',
+  'p.lock_note as p_lock_note',
+  'p.reopened_at as p_reopened_at',
+  'p.reopened_by as p_reopened_by',
+  'p.reopen_reason as p_reopen_reason',
+  'p.created_at as p_created_at',
+  'p.updated_at as p_updated_at',
+  'tc.id as tc_id',
+  'tc.legal_entity_id as tc_legal_entity_id',
+  'tc.period_id as tc_period_id',
+  'tc.employee_id as tc_employee_id',
+  'tc.department_id as tc_department_id',
+  'tc.standard_days as tc_standard_days',
+  'tc.worked_days as tc_worked_days',
+  'tc.worked_hours as tc_worked_hours',
+  'tc.paid_leave_days as tc_paid_leave_days',
+  'tc.unpaid_days as tc_unpaid_days',
+  'tc.ot_weekday_hours as tc_ot_weekday_hours',
+  'tc.ot_weekend_hours as tc_ot_weekend_hours',
+  'tc.ot_holiday_hours as tc_ot_holiday_hours',
+  'tc.night_hours as tc_night_hours',
+  'tc.late_count as tc_late_count',
+  'tc.early_leave_count as tc_early_leave_count',
+  'tc.missing_checkout_count as tc_missing_checkout_count',
+  'tc.status as tc_status',
+  'tc.confirmed_at as tc_confirmed_at',
+  'tc.confirmed_by as tc_confirmed_by',
+  'tc.disputed_at as tc_disputed_at',
+  'tc.dispute_reason as tc_dispute_reason',
+  'tc.correction_id as tc_correction_id',
+  'tc.resolved_at as tc_resolved_at',
+  'tc.resolved_by as tc_resolved_by',
+  'tc.resolution_note as tc_resolution_note',
+  'tc.snapshot_at as tc_snapshot_at',
+  'tc.updated_at as tc_updated_at',
+] as const;
+
+type SelfTimesheetJoinedRow = {
+  p_id: string;
+  p_legal_entity_id: string;
+  p_month: string;
+  p_status: HrTimesheetPeriodStatus;
+  p_deadline_at: Date | string | null;
+  p_published_at: Date | string | null;
+  p_published_by: string | null;
+  p_locked_at: Date | string | null;
+  p_locked_by: string | null;
+  p_lock_note: string | null;
+  p_reopened_at: Date | string | null;
+  p_reopened_by: string | null;
+  p_reopen_reason: string | null;
+  p_created_at: Date | string;
+  p_updated_at: Date | string;
+  tc_id: string;
+  tc_legal_entity_id: string;
+  tc_period_id: string;
+  tc_employee_id: string;
+  tc_department_id: string | null;
+  tc_standard_days: string;
+  tc_worked_days: string;
+  tc_worked_hours: string;
+  tc_paid_leave_days: string;
+  tc_unpaid_days: string;
+  tc_ot_weekday_hours: string;
+  tc_ot_weekend_hours: string;
+  tc_ot_holiday_hours: string;
+  tc_night_hours: string;
+  tc_late_count: number;
+  tc_early_leave_count: number;
+  tc_missing_checkout_count: number;
+  tc_status: HrTimesheetConfirmationStatus;
+  tc_confirmed_at: Date | string | null;
+  tc_confirmed_by: string | null;
+  tc_disputed_at: Date | string | null;
+  tc_dispute_reason: string | null;
+  tc_correction_id: string | null;
+  tc_resolved_at: Date | string | null;
+  tc_resolved_by: string | null;
+  tc_resolution_note: string | null;
+  tc_snapshot_at: Date | string;
+  tc_updated_at: Date | string;
+};
+
+function selectSelfTimesheetBase(
+  trx: CommandContext['trx'],
+  orgId: string,
+  emp: { id: string; legal_entity_id: string },
+) {
+  return trx
+    .selectFrom('ludy_hr.timesheet_confirmation as tc')
+    .innerJoin('ludy_hr.timesheet_period as p', (j) =>
+      j
+        .onRef('p.org_id', '=', 'tc.org_id')
+        .onRef('p.legal_entity_id', '=', 'tc.legal_entity_id')
+        .onRef('p.id', '=', 'tc.period_id'),
+    )
+    .select([...SELF_TIMESHEET_JOIN_SELECT])
+    .where('tc.org_id', '=', orgId)
+    .where('tc.legal_entity_id', '=', emp.legal_entity_id)
+    .where('tc.employee_id', '=', emp.id)
+    .where('p.status', 'in', ['published', 'locked']);
+}
+
+function mapJoinedSelfTimesheetRow(
+  r: SelfTimesheetJoinedRow,
+  employeeName: string,
+  departmentName: string | null,
+): HrSelfTimesheetItem {
+  return {
+    period: toPeriodView({
+      id: r.p_id,
+      legal_entity_id: r.p_legal_entity_id,
+      month: r.p_month,
+      status: r.p_status,
+      deadline_at: r.p_deadline_at,
+      published_at: r.p_published_at,
+      published_by: r.p_published_by,
+      locked_at: r.p_locked_at,
+      locked_by: r.p_locked_by,
+      lock_note: r.p_lock_note,
+      reopened_at: r.p_reopened_at,
+      reopened_by: r.p_reopened_by,
+      reopen_reason: r.p_reopen_reason,
+      created_at: r.p_created_at,
+      updated_at: r.p_updated_at,
+    }),
+    confirmation: toConfirmationView(
+      {
+        id: r.tc_id,
+        legal_entity_id: r.tc_legal_entity_id,
+        period_id: r.tc_period_id,
+        employee_id: r.tc_employee_id,
+        department_id: r.tc_department_id,
+        standard_days: r.tc_standard_days,
+        worked_days: r.tc_worked_days,
+        worked_hours: r.tc_worked_hours,
+        paid_leave_days: r.tc_paid_leave_days,
+        unpaid_days: r.tc_unpaid_days,
+        ot_weekday_hours: r.tc_ot_weekday_hours,
+        ot_weekend_hours: r.tc_ot_weekend_hours,
+        ot_holiday_hours: r.tc_ot_holiday_hours,
+        night_hours: r.tc_night_hours,
+        late_count: r.tc_late_count,
+        early_leave_count: r.tc_early_leave_count,
+        missing_checkout_count: r.tc_missing_checkout_count,
+        status: r.tc_status,
+        confirmed_at: r.tc_confirmed_at,
+        confirmed_by: r.tc_confirmed_by,
+        disputed_at: r.tc_disputed_at,
+        dispute_reason: r.tc_dispute_reason,
+        correction_id: r.tc_correction_id,
+        resolved_at: r.tc_resolved_at,
+        resolved_by: r.tc_resolved_by,
+        resolution_note: r.tc_resolution_note,
+        snapshot_at: r.tc_snapshot_at,
+        updated_at: r.tc_updated_at,
+      },
+      employeeName,
+      departmentName,
+    ),
+  };
+}
+
+export const selfTimesheetList = defineQuery({
+  name: 'hr.self.timesheet.list',
+  input: zHrSelfTimesheetList,
+  access: STAFF_ROLES,
+  sensitive: true,
+  handler: async (ctx, input: HrSelfTimesheetList): Promise<HrSelfTimesheetListResult> => {
+    const parsed = zHrSelfTimesheetList.parse(input);
+    const callerUserId = userOf(ctx.actor);
+    const emp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
+    if (!emp) {
+      return zHrSelfTimesheetListResult.parse({ employeeId: null, items: [] });
+    }
+
+    let q = selectSelfTimesheetBase(ctx.trx, ctx.orgId, emp);
+    if (parsed.month !== undefined) {
+      q = q.where('p.month', '=', parsed.month);
+    }
+
+    const rows = await q.orderBy('p.month', 'desc').orderBy('p.id', 'desc').limit(parsed.limit).execute();
+    const deptIds = [
+      ...new Set(rows.map((r) => r.tc_department_id).filter((id): id is string => id !== null)),
+    ];
+    const deptMap = await loadDepartmentNameMap(ctx.trx, ctx.orgId, deptIds);
+
+    const items = rows.map((r) =>
+      mapJoinedSelfTimesheetRow(
+        r,
+        emp.display_name,
+        r.tc_department_id ? (deptMap.get(r.tc_department_id)?.name ?? null) : null,
+      ),
+    );
+
+    return zHrSelfTimesheetListResult.parse({
+      employeeId: emp.id,
+      items,
+    });
+  },
+});
+
+export const selfTimesheetGet = defineQuery({
+  name: 'hr.self.timesheet.get',
+  input: zHrSelfTimesheetGet,
+  access: STAFF_ROLES,
+  sensitive: true,
+  handler: async (ctx, input: HrSelfTimesheetGet): Promise<HrSelfTimesheetItem> => {
+    const parsed = zHrSelfTimesheetGet.parse(input);
+    const callerUserId = userOf(ctx.actor);
+    const emp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
+    if (!emp) throw selfNotLinked();
+
+    let q = selectSelfTimesheetBase(ctx.trx, ctx.orgId, emp);
+    if (parsed.confirmationId !== undefined) q = q.where('tc.id', '=', parsed.confirmationId);
+    if (parsed.periodId !== undefined) q = q.where('p.id', '=', parsed.periodId);
+    if (parsed.month !== undefined) q = q.where('p.month', '=', parsed.month);
+
+    const r = await q.executeTakeFirst();
+    if (!r) throw confirmationNotFound();
+
+    const deptName = await resolveDepartmentName(ctx.trx, ctx.orgId, r.tc_department_id);
+    return zHrSelfTimesheetItem.parse(mapJoinedSelfTimesheetRow(r, emp.display_name, deptName));
+  },
+});
+
+async function loadPublishedConfirmationForSelfAction(
+  ctx: CommandContext,
+  confirmationId: string,
+  inactiveMessage: string,
+  notPublishedMessage: string,
+) {
+  const callerUserId = userOf(ctx.actor);
+  const emp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
+  if (!emp) throw selfNotLinked();
+  if (emp.status !== 'active') {
+    throw new DomainError('HR_TIMESHEET_EMPLOYEE_INACTIVE', 409, inactiveMessage);
+  }
+
+  // Resolve period_id non-locking first, then take shared period advisory lock before confirmation FOR UPDATE
+  // so employees/L1 managers never trigger admin-only timesheet_period_update RLS via FOR SHARE while still
+  // matching publish/lock/reopen lock order and preventing 40P01 deadlocks.
+  const ref = await ctx.trx
+    .selectFrom('ludy_hr.timesheet_confirmation')
+    .select(['period_id', 'employee_id', 'legal_entity_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', confirmationId)
+    .executeTakeFirst();
+  if (!ref || ref.employee_id !== emp.id || ref.legal_entity_id !== emp.legal_entity_id) {
+    throw confirmationNotFound();
+  }
+
+  const period = await readPeriodWithSharedLock(ctx.trx, ctx.orgId, ref.legal_entity_id, ref.period_id);
+  if (!period) throw periodNotFound();
+
+  if (period.status !== 'published') {
+    throw new DomainError('HR_TIMESHEET_PERIOD_NOT_PUBLISHED', 409, notPublishedMessage);
+  }
+
+  const existing = await ctx.trx
+    .selectFrom('ludy_hr.timesheet_confirmation')
+    .selectAll()
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', confirmationId)
+    .forUpdate()
+    .executeTakeFirst();
+  if (
+    !existing ||
+    existing.employee_id !== emp.id ||
+    existing.legal_entity_id !== emp.legal_entity_id ||
+    existing.period_id !== period.id
+  ) {
+    throw confirmationNotFound();
+  }
+
+  return { callerUserId, emp, period, existing };
+}
+
+export const selfTimesheetConfirm = defineCommand({
+  name: 'hr.self.timesheet.confirm',
+  input: zHrSelfTimesheetConfirm,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: STAFF_ROLES,
+  target: (input) => ({ type: 'hr.timesheet_confirmation', id: input.confirmationId }),
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'timesheet_confirmation', [
+      'status',
+      'confirmed_at',
+      'confirmed_by',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input: HrSelfTimesheetConfirm): Promise<HrSelfTimesheetItem> => {
+    const parsed = zHrSelfTimesheetConfirm.parse(input);
+    const { callerUserId, emp, period, existing } = await loadPublishedConfirmationForSelfAction(
+      ctx,
+      parsed.confirmationId,
+      'Chỉ nhân viên đang làm việc mới có thể xác nhận bảng công',
+      'Chỉ có thể xác nhận bảng công khi kỳ công đang mở xác nhận',
+    );
+
+    if (existing.status === 'confirmed') {
+      const deptName = await resolveDepartmentName(ctx.trx, ctx.orgId, existing.department_id);
+      ctx.audit({
+        confirmationId: existing.id,
+        periodId: period.id,
+        employeeId: emp.id,
+        month: period.month,
+        status: 'confirmed',
+        idempotent: true,
+      });
+      return zHrSelfTimesheetItem.parse({
+        period: toPeriodView(period),
+        confirmation: toConfirmationView(existing, emp.display_name, deptName),
+      });
+    }
+
+    if (existing.status === 'disputed') {
+      throw new DomainError(
+        'HR_TIMESHEET_DISPUTE_PENDING_RESOLUTION',
+        409,
+        'Phản hồi sai lệch bảng công đang chờ quản lý xử lý, chưa thể xác nhận',
+      );
+    }
+
+    const updated = await ctx.trx
+      .updateTable('ludy_hr.timesheet_confirmation')
+      .set({
+        status: 'confirmed',
+        confirmed_at: ctx.now,
+        confirmed_by: callerUserId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    const deptName = await resolveDepartmentName(ctx.trx, ctx.orgId, updated.department_id);
+    ctx.audit({
+      confirmationId: updated.id,
+      periodId: period.id,
+      employeeId: emp.id,
+      month: period.month,
+      status: 'confirmed',
+    });
+
+    return zHrSelfTimesheetItem.parse({
+      period: toPeriodView(period),
+      confirmation: toConfirmationView(updated, emp.display_name, deptName),
+    });
+  },
+});
+
+export const selfTimesheetDispute = defineCommand({
+  name: 'hr.self.timesheet.dispute',
+  input: zHrSelfTimesheetDispute,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: STAFF_ROLES,
+  target: (input) => ({ type: 'hr.timesheet_confirmation', id: input.confirmationId }),
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'timesheet_confirmation', [
+      'status',
+      'disputed_at',
+      'dispute_reason',
+      'correction_id',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input: HrSelfTimesheetDispute): Promise<HrSelfTimesheetItem> => {
+    const parsed = zHrSelfTimesheetDispute.parse(input);
+    const { emp, period, existing } = await loadPublishedConfirmationForSelfAction(
+      ctx,
+      parsed.confirmationId,
+      'Chỉ nhân viên đang làm việc mới có thể gửi phản hồi bảng công',
+      'Chỉ có thể gửi phản hồi sai lệch khi kỳ công đang mở xác nhận',
+    );
+
+    if (existing.status === 'confirmed') {
+      throw new DomainError(
+        'HR_TIMESHEET_ALREADY_CONFIRMED',
+        409,
+        'Bạn đã xác nhận bảng công tháng này trước đó',
+      );
+    }
+    if (existing.status === 'disputed') {
+      throw new DomainError(
+        'HR_TIMESHEET_ALREADY_DISPUTED',
+        409,
+        'Phản hồi sai lệch bảng công của bạn đang chờ quản lý xử lý',
+      );
+    }
+
+    if (parsed.correctionId !== undefined && parsed.correctionId !== null) {
+      const correction = await ctx.trx
+        .selectFrom('ludy_hr.attendance_correction_request')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', parsed.correctionId)
+        .where('legal_entity_id', '=', emp.legal_entity_id)
+        .where('employee_id', '=', emp.id)
+        .executeTakeFirst();
+      if (!correction) {
+        throw new DomainError(
+          'HR_TIMESHEET_CORRECTION_NOT_FOUND',
+          404,
+          'Không tìm thấy đơn giải trình chấm công thuộc hồ sơ của bạn để liên kết',
+        );
+      }
+    }
+
+    const updated = await ctx.trx
+      .updateTable('ludy_hr.timesheet_confirmation')
+      .set({
+        status: 'disputed',
+        disputed_at: ctx.now,
+        dispute_reason: parsed.reason,
+        correction_id: parsed.correctionId ?? null,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    const deptName = await resolveDepartmentName(ctx.trx, ctx.orgId, updated.department_id);
+    // PDPL rule: never log free-text dispute notes in audit_event detail.
+    ctx.audit({
+      confirmationId: updated.id,
+      periodId: period.id,
+      employeeId: emp.id,
+      month: period.month,
+      status: 'disputed',
+      hasCorrectionLink: Boolean(updated.correction_id),
+    });
+
+    return zHrSelfTimesheetItem.parse({
+      period: toPeriodView(period),
+      confirmation: toConfirmationView(updated, emp.display_name, deptName),
+    });
+  },
+});
+
 export const hrTimesheetSignoffCommands = [
   timesheetPeriodPublish,
   timesheetPeriodLock,
   timesheetPeriodReopen,
   timesheetConfirmationResolveDispute,
+  selfTimesheetConfirm,
+  selfTimesheetDispute,
 ] as const;
 
-export const hrTimesheetSignoffQueries = [timesheetPeriodGet] as const;
+export const hrTimesheetSignoffQueries = [timesheetPeriodGet, selfTimesheetList, selfTimesheetGet] as const;

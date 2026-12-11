@@ -208,6 +208,11 @@ import {
   type HrShiftScheduleAiPorts,
 } from './hr-shift-schedule-ai.ts';
 import {
+  checkHrTimesheetFreezeWithLy,
+  hrTimesheetFreezeAi,
+  type HrTimesheetFreezeAiPorts,
+} from './hr-timesheet-freeze-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -266,6 +271,7 @@ import type {
   HrPitFinalizationAiSource,
   HrPreboardingAiSource,
   HrShiftScheduleAiSource,
+  HrTimesheetFreezeAiSource,
   HrRecruitingBriefSnapshot,
   HrRecruitingScreenSnapshot,
   HrSalaryAdvanceAiSource,
@@ -365,6 +371,7 @@ import { citEstimateAi, explainCitEstimate } from './finance-cit-estimate-ai.ts'
 import { draftOpeningInvoices, openingInvoiceDraftAi } from './finance-opening-invoice-draft-ai.ts';
 import { advanceSettleAi, proposeAdvanceSettle } from './finance-advance-settle-ai.ts';
 import { intakeClassifyAi, runIntakeTier2Ai } from './finance-intake-ai.ts';
+import { exportTemplateSuggestAi, suggestExportTemplateDraft } from './finance-export-template-suggest-ai.ts';
 import { lyActionDraftAi, runLyActionDraftTier2Ai } from './finance-ly-draft-ai.ts';
 import type { AdvanceSettleCandidates, FinanceCitEstimate, FinanceQuarterSummary, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
@@ -961,6 +968,10 @@ export function createRpcHandler(
     conversationReader?.classifyIntakeDocument ? { classifyIntakeDocument: conversationReader.classifyIntakeDocument.bind(conversationReader) } : null,
     draftBucket(20, 60),
   );
+  const financeExportTemplateSuggestAi = exportTemplateSuggestAi(
+    conversationReader?.suggestExportTemplate ? { suggestExportTemplate: conversationReader.suggestExportTemplate.bind(conversationReader) } : null,
+    draftBucket(10, 40),
+  );
   const financeLyDraftAi = lyActionDraftAi(
     conversationReader?.draftLyAction ? { draftLyAction: conversationReader.draftLyAction.bind(conversationReader) } : null,
     draftBucket(20, 60),
@@ -1211,6 +1222,14 @@ export function createRpcHandler(
     conversationReader?.hrShiftScheduleCheck
       ? {
           hrShiftScheduleCheck: conversationReader.hrShiftScheduleCheck.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const timesheetFreezeAi = hrTimesheetFreezeAi(
+    conversationReader?.hrTimesheetFreezeCheck
+      ? {
+          hrTimesheetFreezeCheck: conversationReader.hrTimesheetFreezeCheck.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -1771,6 +1790,11 @@ export function createRpcHandler(
   const hrShiftScheduleAiPorts = (orgId: string, actor: UserActor): HrShiftScheduleAiPorts => ({
     readSource: (input) => runtime.query<HrShiftScheduleAiSource>('hr.shift.schedule_ai_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.shift.schedule_ai', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrTimesheetFreezeAiPorts = (orgId: string, actor: UserActor): HrTimesheetFreezeAiPorts => ({
+    readSource: (input) => runtime.query<HrTimesheetFreezeAiSource>('hr.timesheet_period.ai_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.timesheet_period.ai_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -2480,6 +2504,31 @@ export function createRpcHandler(
           save: os.hr.self.chatLink.save.handler(hrCommand('hr.self.chat_link.save')),
           revoke: os.hr.self.chatLink.revoke.handler(hrCommand('hr.self.chat_link.revoke')),
         },
+        timesheet: {
+          list: os.hr.self.timesheet.list.handler(hrQuery('hr.self.timesheet.list')),
+          get: os.hr.self.timesheet.get.handler(hrQuery('hr.self.timesheet.get')),
+          confirm: os.hr.self.timesheet.confirm.handler(hrCommand('hr.self.timesheet.confirm')),
+          dispute: os.hr.self.timesheet.dispute.handler(hrCommand('hr.self.timesheet.dispute')),
+        },
+      },
+      timesheetPeriod: {
+        get: os.hr.timesheetPeriod.get.handler(hrQuery('hr.timesheet_period.get')),
+        publish: os.hr.timesheetPeriod.publish.handler(hrCommand('hr.timesheet_period.publish')),
+        lock: os.hr.timesheetPeriod.lock.handler(hrCommand('hr.timesheet_period.lock')),
+        reopen: os.hr.timesheetPeriod.reopen.handler(hrCommand('hr.timesheet_period.reopen')),
+        resolveDispute: os.hr.timesheetPeriod.resolveDispute.handler(hrCommand('hr.timesheet_confirmation.resolve_dispute')),
+        aiFreezeCheck: os.hr.timesheetPeriod.aiFreezeCheck.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            checkHrTimesheetFreezeWithLy(
+              timesheetFreezeAi,
+              hrTimesheetFreezeAiPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+            ),
+          ),
+        ),
       },
       shifts: {
         templates: {
@@ -6399,6 +6448,9 @@ export function createRpcHandler(
       ruleDelete: os.financeIntake.ruleDelete.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.intake.rule_delete', input, { actor, orgId })),
       ),
+      matchInvoiceAdjustment: os.financeIntake.matchInvoiceAdjustment.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.invoice.adjustment_match', input, { actor, orgId })),
+      ),
       efficiencySummary: os.financeIntake.efficiencySummary.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.ai_efficiency.summary', input, { actor, orgId })),
       ),
@@ -7873,6 +7925,12 @@ export function createRpcHandler(
         inFinance(context, async (orgId, actor) => {
           await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xóa được mẫu xuất Excel');
           return runtime.execute('finance.export_template.delete', input, { actor, orgId });
+        }),
+      ),
+      suggest: os.exportTemplates.suggest.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới tạo được mẫu xuất Excel');
+          return suggestExportTemplateDraft(financeExportTemplateSuggestAi, orgId, actor.userId, input);
         }),
       ),
     },

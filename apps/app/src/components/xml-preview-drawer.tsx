@@ -1,18 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// XSS-safe Slide-Over XML & Document Preview Drawer (Wave 66a, issue #7989, Refs #7895).
+// XSS-safe Slide-Over XML & Document Preview Drawer (Wave 66a, issue #7989, Refs #7895; Wave 68d, Refs #8068).
 // - Renders structured invoice cards strictly via React JSX text nodes (no raw HTML injection or XSLT).
 // - Secondary "XML gốc" tab displays escaped plain text inside <pre><code>, capped at 512 KB, with client-side search.
+// - Detects ND123 <TTHDLQuan> adjustment/replacement & <TChat=3> trade discount lines and matches original ledger documents
+//   strictly read-only for human-approved review (never auto-posts).
+import { useQuery } from '@tanstack/react-query';
+import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { IntakeExtractedPreviewContract } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
+import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { CodeText, Empty, ErrorText, MoneyText, PeekSheet, TableSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, fetchFile } from '../lib/api.ts';
-import { isXmlInvoiceFile, parseEInvoiceXmlPreview, type EInvoiceXmlPreview } from '../lib/einvoice-xml-preview.ts';
+import { errorMessage, fetchFile, orpc } from '../lib/api.ts';
+import {
+  detectPreviewAdjustmentKind,
+  isXmlInvoiceFile,
+  parseEInvoiceXmlPreview,
+  type EInvoiceXmlPreview,
+} from '../lib/einvoice-xml-preview.ts';
 import { XML_PREVIEW_MAX_BYTES, capXmlForDisplay, filterXmlLines } from '../lib/xml-preview-helpers.ts';
 
 export { XML_PREVIEW_MAX_BYTES, capXmlForDisplay, filterXmlLines };
@@ -24,6 +34,7 @@ export interface XmlPreviewDrawerProps {
   filename: string;
   contentType: string;
   extractedPreview?: IntakeExtractedPreviewContract | null | undefined;
+  legalEntityId?: string | undefined;
 }
 
 export function XmlPreviewDrawer({
@@ -33,9 +44,11 @@ export function XmlPreviewDrawer({
   filename,
   contentType,
   extractedPreview,
+  legalEntityId,
 }: XmlPreviewDrawerProps) {
   const t = useTranslations('financeIntake');
   const f = useFormat();
+  const { slug = '' } = useParams({ strict: false }) as { slug?: string };
   const [rawXml, setRawXml] = useState<string | null>(null);
   const [blobTruncated, setBlobTruncated] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -105,6 +118,27 @@ export function XmlPreviewDrawer({
   const taxAuthorityCode = extractedPreview?.taxAuthorityCode || '';
   const hasStructured = Boolean(parsedXml || extractedPreview?.series || extractedPreview?.sellerName || extractedPreview?.total);
 
+  const relatedInvoice = parsedXml?.relatedInvoice ?? null;
+  const tradeDiscountLineCount = parsedXml?.tradeDiscountLineCount ?? 0;
+  const hasAdjustmentSignal = Boolean(relatedInvoice || tradeDiscountLineCount > 0);
+  const adjustmentKind = useMemo(() => (parsedXml ? detectPreviewAdjustmentKind(parsedXml) : null), [parsedXml]);
+
+  const matchQuery = useQuery({
+    ...orpc.financeIntake.matchInvoiceAdjustment.queryOptions({
+      input: {
+        legalEntityId,
+        relatedSeries: relatedInvoice?.series || undefined,
+        relatedNumber: relatedInvoice?.number || '0',
+        sellerTaxCode: sellerTax || undefined,
+        adjustmentKind: adjustmentKind ?? 'adjustment_decrease',
+        netSubtotal: subtotal || undefined,
+        netVat: vatAmount || undefined,
+        netTotal: total || undefined,
+      },
+    }),
+    enabled: open && Boolean(relatedInvoice?.number) && adjustmentKind !== null,
+  });
+
   return (
     <PeekSheet
       open={open}
@@ -117,6 +151,14 @@ export function XmlPreviewDrawer({
       badges={
         <>
           {isXml ? <Badge variant="secondary">ND123 XML</Badge> : <Badge variant="outline">{contentType}</Badge>}
+          {relatedInvoice?.kind === 'replacement' ? (
+            <Badge variant="warning">{t('drawer.badgeReplacement')}</Badge>
+          ) : relatedInvoice?.kind === 'adjustment' ? (
+            <Badge variant="warning">{t('drawer.badgeAdjustment')}</Badge>
+          ) : null}
+          {tradeDiscountLineCount > 0 ? (
+            <Badge variant="secondary">{t('drawer.badgeTradeDiscount')}</Badge>
+          ) : null}
           {extractedPreview?.signatureVerified === true ? (
             <Badge variant="success">{t('drawer.signatureValid')}</Badge>
           ) : extractedPreview?.signatureVerified === false ? (
@@ -143,6 +185,95 @@ export function XmlPreviewDrawer({
             </TabsList>
 
             <TabsContent value="structured" className="space-y-4 pt-3">
+              {hasAdjustmentSignal ? (
+                <Card data-testid="xml-adjustment-match-card">
+                  <CardHeader className="pb-2">
+                    <CardTitle className="text-sm">{t('drawer.linkedInvoiceTitle')}</CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-3 text-sm">
+                    {relatedInvoice ? (
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-subtle-foreground">
+                        <span>{t('drawer.relatedRefLabel')}:</span>
+                        <CodeText>
+                          {[relatedInvoice.series, relatedInvoice.number].filter(Boolean).join(' / ') || '-'}
+                        </CodeText>
+                        {relatedInvoice.issueDate ? (
+                          <span className="tabular-nums">({relatedInvoice.issueDate})</span>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    {tradeDiscountLineCount > 0 ? (
+                      <p className="text-xs text-subtle-foreground">
+                        {t('drawer.tradeDiscountDetected', { count: String(tradeDiscountLineCount) })}
+                      </p>
+                    ) : null}
+
+                    {relatedInvoice?.number ? (
+                      matchQuery.isLoading ? (
+                        <p className="text-xs text-subtle-foreground">{t('drawer.matchingOriginal')}</p>
+                      ) : matchQuery.isError ? (
+                        <ErrorText>{errorMessage(matchQuery.error)}</ErrorText>
+                      ) : matchQuery.data ? (
+                        <div className="space-y-2">
+                          <p className="text-xs font-medium text-foreground">
+                            {matchQuery.data.matchStatus === 'matched'
+                              ? t('drawer.originalMatched')
+                              : matchQuery.data.matchStatus === 'ambiguous'
+                                ? t('drawer.originalAmbiguous')
+                                : t('drawer.originalNotFound')}
+                          </p>
+
+                          {matchQuery.data.candidates.length > 0 ? (
+                            <ul className="space-y-2">
+                              {matchQuery.data.candidates.map((cand) => (
+                                <li
+                                  key={cand.documentId}
+                                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 p-2.5"
+                                >
+                                  <div className="space-y-0.5">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <CodeText>
+                                        {[cand.invoiceSeries, cand.invoiceNumber].filter(Boolean).join(' / ')}
+                                      </CodeText>
+                                      <span className="text-xs tabular-nums text-subtle-foreground">
+                                        {cand.invoiceDate}
+                                      </span>
+                                      <Badge variant={cand.status === 'posted' ? 'success' : 'outline'}>
+                                        {cand.status === 'posted' ? t('drawer.statusPosted') : t('drawer.statusVoided')}
+                                      </Badge>
+                                    </div>
+                                    <div className="text-xs text-subtle-foreground">
+                                      {cand.counterpartyName || '-'} ·{' '}
+                                      <MoneyText>{f.money(cand.totalAmount)}</MoneyText>
+                                    </div>
+                                  </div>
+                                  {slug ? (
+                                    <Link
+                                      to="/o/$slug/documents"
+                                      params={{ slug }}
+                                      search={{ q: cand.invoiceNumber }}
+                                      onClick={onClose}
+                                      className="inline-flex min-h-11 items-center justify-center rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                    >
+                                      {t('drawer.inspectOriginalBtn')}
+                                    </Link>
+                                  ) : null}
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+
+                          <p className="text-xs text-subtle-foreground">{matchQuery.data.recommendedActionVi}</p>
+                        </div>
+                      ) : null
+                    ) : null}
+
+                    <p className="text-xs text-subtle-foreground">{t('drawer.humanApprovalNote')}</p>
+                  </CardContent>
+                </Card>
+              ) : null}
+
               {hasStructured ? (
                 <>
                   <dl className="grid gap-3 rounded-lg border border-border bg-card p-3 text-sm sm:grid-cols-2">
@@ -202,7 +333,14 @@ export function XmlPreviewDrawer({
                           {parsedXml.lines.map((line, idx) => (
                             <TableRow key={`${line.lineNo}-${idx}`}>
                               <TableCell className="tabular-nums">{line.lineNo}</TableCell>
-                              <TableCell>{line.description}</TableCell>
+                              <TableCell>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span>{line.description}</span>
+                                  {line.isTradeDiscount ? (
+                                    <Badge variant="secondary">{t('drawer.badgeTradeDiscount')}</Badge>
+                                  ) : null}
+                                </div>
+                              </TableCell>
                               <TableCell className="tabular-nums">
                                 {[line.quantity, line.unit].filter(Boolean).join(' ')}
                               </TableCell>
