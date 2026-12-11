@@ -163,7 +163,7 @@ function ActionFixLink({
         );
       }
       return (
-        <Link to="/o/$slug/accounting/month-end" params={params} search={{ tab: 'receipts' }} className={LINK_CLASS} data-testid={testId}>
+        <Link to="/o/$slug/accounting/month-end" params={params} hash="receipts" className={LINK_CLASS} data-testid={testId}>
           {children}
         </Link>
       );

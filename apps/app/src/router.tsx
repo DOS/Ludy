@@ -744,13 +744,6 @@ const accountingOverviewRoute = createRoute({
 const monthEndHubRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'accounting/month-end',
-  validateSearch: (search: Record<string, unknown>): { tab?: 'checklist' | 'cross_audit' | 'managerial_pnl' | 'receipts' } => {
-    const tab = search.tab;
-    if (tab === 'checklist' || tab === 'cross_audit' || tab === 'managerial_pnl' || tab === 'receipts') {
-      return { tab };
-    }
-    return {};
-  },
   component: MonthEndHubPage,
 });
 // The overdue customers and their reminder mails (#2488).
