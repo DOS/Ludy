@@ -10,6 +10,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent,
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
+import { FormPanelCloseContext } from './form-panel-context.ts';
 
 // Cmd or Ctrl plus Enter, not in the middle of an IME composition (a Vietnamese Telex or VNI word being typed).
 export function isSaveShortcut(event: { key: string; metaKey: boolean; ctrlKey: boolean; isComposing: boolean }): boolean {
@@ -52,8 +53,7 @@ export function FormPanel({
   // Without it the panel shows a result (no form), with only the footer's buttons.
   onSubmit?: ((event: FormEvent<HTMLFormElement>) => void) | undefined;
   // Secondary sections or independent sub-forms rendered inside SheetBody outside the main form so HTML forms never nest.
-  // A function receives the panel's guarded close helper, which accepts an optional callback run only once close is allowed or confirmed.
-  outside?: ReactNode | ((requestClose: (afterClose?: () => void) => void) => ReactNode) | undefined;
+  outside?: ReactNode | undefined;
   // The buttons, cancel first: on a phone they stack with the first one last, so the main action is on top. A function gets the
   // panel's own close, which asks first when there is unsaved input: the cancel button goes through it like Escape does.
   footer: ReactNode | ((requestClose: () => void) => ReactNode);
@@ -83,10 +83,9 @@ export function FormPanel({
   const runRequestClose = (afterClose?: () => void) => {
     if (busy) return;
     const nextAction = typeof afterClose === 'function' ? afterClose : null;
-    if (dirty && onSubmit) {
-      setPendingCloseAction(() => nextAction);
-      setAsking(true);
-    } else {
+    setPendingCloseAction(() => nextAction);
+    if (dirty && onSubmit) setAsking(true);
+    else {
       nextAction?.();
       onClose();
     }
@@ -138,12 +137,12 @@ export function FormPanel({
       )}
     </>
   );
-  const renderedOutside = typeof outside === 'function' ? outside(runRequestClose) : outside;
+  const wrappedOutside = outside !== undefined ? <FormPanelCloseContext.Provider value={runRequestClose}>{outside}</FormPanelCloseContext.Provider> : null;
   const content = (
     <>
       <SheetBody className="space-y-4">
         {fields}
-        {!onSubmit ? renderedOutside : null}
+        {!onSubmit ? wrappedOutside : null}
       </SheetBody>
       {footerArea}
     </>
@@ -177,7 +176,7 @@ export function FormPanel({
                 >
                   {fields}
                 </form>
-                {renderedOutside}
+                {wrappedOutside}
               </SheetBody>
               {footerArea}
             </>

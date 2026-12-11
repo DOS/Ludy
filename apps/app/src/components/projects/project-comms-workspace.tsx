@@ -50,6 +50,7 @@ import { useFormat, useLocaleSetting } from '../../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { notifyProjectViewSelect } from '../../lib/project-nav-prefs.ts';
 import { toast } from '../../lib/toast.ts';
+import { useFormPanelRequestClose } from '../form-panel-context.ts';
 import { memberLabel, refreshProjectQueries } from '../project-task-dialog.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
@@ -1688,6 +1689,7 @@ export function ProjectCommsWorkspace({
                         placeholder={t('comms.replyPlaceholder')}
                         value={replyBody}
                         onChange={(e) => {
+                          if (!activeThread) return;
                           const nextValue = e.target.value;
                           setReplyDrafts((prev) =>
                             setCommsReplyDraft(prev, activeThread.id, (draft) => ({ ...draft, body: nextValue })),
@@ -2131,9 +2133,10 @@ export function ProjectTaskLinkedThreadsSection({
   slug: string;
   projectId: string;
   taskId: string;
-  onNavigateThread?: ((navigate: () => void) => void) | undefined;
+  onNavigateThread?: () => void;
 }) {
   const t = useTranslations('projects');
+  const requestPanelClose = useFormPanelRequestClose();
   const threadsQuery = useQuery(
     orpc.projects.comms.threads.list.queryOptions({
       input: { projectId, status: 'all', limit: 100 },
@@ -2183,7 +2186,7 @@ export function ProjectTaskLinkedThreadsSection({
                     typeof window !== 'undefined' &&
                     window.location.pathname.replace(/\/+$/, '') ===
                       `/o/${encodeURIComponent(slug)}/projects/${encodeURIComponent(projectId)}`;
-                  if (!isSameProjectPage && !onNavigateThread) return;
+                  if (!isSameProjectPage && !requestPanelClose) return;
                   const performNavigate = () => {
                     if (isSameProjectPage) {
                       window.history.pushState(window.history.state, '', href);
@@ -2196,10 +2199,11 @@ export function ProjectTaskLinkedThreadsSection({
                     }
                   };
                   event.preventDefault();
-                  if (onNavigateThread) {
-                    onNavigateThread(performNavigate);
+                  if (requestPanelClose) {
+                    requestPanelClose(performNavigate);
                   } else {
                     performNavigate();
+                    onNavigateThread?.();
                   }
                 }}
                 data-testid={`task-linked-thread-${thread.id}`}
