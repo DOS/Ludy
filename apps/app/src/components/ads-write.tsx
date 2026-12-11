@@ -299,11 +299,13 @@ function TokenRevokes({ items }: { items: AdsWriteState['tokenRevokes'] }) {
       <ul className="space-y-1 text-sm text-muted-foreground">
         {items.map((item) => {
           const account = item.accountName ?? t('revokeAccountFallback');
-          // The offline practice connection holds nothing at Meta: its own wording, so nobody is told to remove an app there.
+          // The offline practice connection holds nothing at a platform; Google Ads uses Google Account security settings.
           const practice = item.provider === 'sandboxwrite_ads';
-          const given = practice ? t('revokeGaveUpSandbox', { account }) : t('revokeGaveUp', { account });
+          const google = item.provider === 'googlewrite_ads';
+          const given = practice ? t('revokeGaveUpSandbox', { account }) : google ? t('revokeGaveUpGoogle', { account }) : t('revokeGaveUp', { account });
           const trying = { account, attempts: String(item.attempts), when: item.nextAttemptAt ? f.dateTime(item.nextAttemptAt) : '' };
-          return <li key={item.id}>{item.state === 'gave_up' ? given : practice ? t('revokePendingSandbox', trying) : t('revokePending', trying)}</li>;
+          const pendingText = practice ? t('revokePendingSandbox', trying) : google ? t('revokePendingGoogle', trying) : t('revokePending', trying);
+          return <li key={item.id}>{item.state === 'gave_up' ? given : pendingText}</li>;
         })}
       </ul>
     </section>
@@ -336,12 +338,18 @@ function AccountRow({ account, owner, waiting, slug, offer }: { account: AdAccou
   const ask = useMutation(orpc.ads.requestChange.mutationOptions({ onSuccess: async () => (toast(t('requestedToast')), refresh()) }));
   const connectSandbox = useMutation(orpc.ads.connectSandboxWrite.mutationOptions({ onSuccess: async () => (toast(t('accountConnectedToast')), refresh()) }));
   const connectMeta = useAdOAuthStart(slug, 'metawrite_ads');
+  const connectGoogle = useAdOAuthStart(slug, 'googlewrite_ads');
   const way = writeConnectWay(account.provider, offer);
   // An account whose own connection was closed is connected for reading again first; the server says the same (ADS_WRITE_NEEDS_READ),
-  // and Meta's dialog connects every account it reached that is linked for reading, the list in the answer says which.
+  // and the platform's dialog connects every account it reached that is linked for reading, the list in the answer says which.
   const canConnect = owner && !account.canRunAds && way !== null && account.connectionStatus !== 'revoked';
-  const connecting = way === 'meta' ? connectMeta.isPending : connectSandbox.isPending;
-  const connect = () => (way === 'meta' ? connectMeta.mutate() : connectSandbox.mutate({ adAccountId: account.id, idempotencyKey: crypto.randomUUID() }));
+  const connecting = way === 'meta' ? connectMeta.isPending : way === 'google' ? connectGoogle.isPending : connectSandbox.isPending;
+  const connect = () =>
+    way === 'meta'
+      ? connectMeta.mutate()
+      : way === 'google'
+        ? connectGoogle.mutate()
+        : connectSandbox.mutate({ adAccountId: account.id, idempotencyKey: crypto.randomUUID() });
   return (
     <li className="space-y-1 py-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -380,6 +388,7 @@ function AccountRow({ account, owner, waiting, slug, offer }: { account: AdAccou
       {ask.error && <ErrorText>{errorMessage(ask.error)}</ErrorText>}
       {connectSandbox.error && <ErrorText>{errorMessage(connectSandbox.error)}</ErrorText>}
       {connectMeta.error && <ErrorText>{errorMessage(connectMeta.error)}</ErrorText>}
+      {connectGoogle.error && <ErrorText>{errorMessage(connectGoogle.error)}</ErrorText>}
     </li>
   );
 }

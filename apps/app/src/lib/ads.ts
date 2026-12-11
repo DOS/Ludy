@@ -125,27 +125,41 @@ export function adOAuthProviders(config: AdsConfig): string[] {
 export const adReadOAuthProviders = (config: AdsConfig): string[] => adOAuthProviders(config).filter((p) => AD_READ_OAUTH_PROVIDERS.includes(p));
 export const adWriteOAuthProviders = (config: AdsConfig): string[] => adOAuthProviders(config).filter((p) => AD_WRITE_OAUTH_PROVIDERS.includes(p));
 
-// What the deployment lets an owner connect to run ads: Meta's own dialog where the server has the app for it, and the
-// offline sandbox where the test ad platform is on.
+// What the deployment lets an owner connect to run ads: Meta's and Google Ads' dialogs where the server has the apps
+// for them, and the offline sandbox where the test ad platform is on.
 export interface AdWriteOffer {
   meta: boolean;
+  google?: boolean;
   sandbox: boolean;
 }
-export const NO_WRITE_OFFER: AdWriteOffer = { meta: false, sandbox: false };
-export const adWriteOffer = (config: AdsConfig): AdWriteOffer => ({ meta: adWriteOAuthProviders(config).includes('metawrite_ads'), sandbox: Boolean(config?.ads?.sandbox) });
+export const NO_WRITE_OFFER: AdWriteOffer = { meta: false, google: false, sandbox: false };
+export const adWriteOffer = (config: AdsConfig): AdWriteOffer => ({
+  meta: adWriteOAuthProviders(config).includes('metawrite_ads'),
+  google: adWriteOAuthProviders(config).includes('googlewrite_ads'),
+  sandbox: Boolean(config?.ads?.sandbox),
+});
 
-// How an account's connection to run ads is made, if the deployment offers a way for its platform: through Meta's dialog
-// (`meta`), or offline (`sandbox`).
-export type WriteConnectWay = 'meta' | 'sandbox';
+// How an account's connection to run ads is made, if the deployment offers a way for its platform: through Meta's
+// dialog (`meta`), Google Ads' dialog (`google`), or offline (`sandbox`).
+export type WriteConnectWay = 'meta' | 'google' | 'sandbox';
 export function writeConnectWay(provider: string, offer: AdWriteOffer): WriteConnectWay | null {
   if (provider === 'meta_ads') return offer.meta ? 'meta' : null;
+  if (provider === 'google_ads') return offer.google ? 'google' : null;
   if (provider === 'sandbox_ads') return offer.sandbox ? 'sandbox' : null;
   return null;
 }
 
 // The platform's name where the screen says which platform an account or a connection belongs to; the sandbox keeps its
 // own badge, so it has no name here, and an unknown platform is shown by its id.
-const AD_PROVIDER_NAMES: Record<string, string> = { meta_ads: 'Meta', google_ads: 'Google Ads', linkedin_ads: 'LinkedIn Ads', tiktok_ads: 'TikTok Ads', x_ads: 'X Ads', metawrite_ads: 'Meta' };
+const AD_PROVIDER_NAMES: Record<string, string> = {
+  meta_ads: 'Meta',
+  google_ads: 'Google Ads',
+  linkedin_ads: 'LinkedIn Ads',
+  tiktok_ads: 'TikTok Ads',
+  x_ads: 'X Ads',
+  metawrite_ads: 'Meta',
+  googlewrite_ads: 'Google Ads',
+};
 export const adProviderName = (provider: string): string => AD_PROVIDER_NAMES[provider] ?? provider;
 
 // The result kinds the screen has its own words for; any other key is shown as the platform gives it.
@@ -246,6 +260,7 @@ export const AD_PLATFORM_SELLER_NAMES: Readonly<Record<string, readonly string[]
   meta_ads: ['Meta Platforms', 'Facebook'],
   metawrite_ads: ['Meta Platforms', 'Facebook'],
   google_ads: ['Google'],
+  googlewrite_ads: ['Google'],
   linkedin_ads: ['LinkedIn'],
   x_ads: ['X Corp', 'Twitter'],
   tiktok_ads: ['TikTok'],
