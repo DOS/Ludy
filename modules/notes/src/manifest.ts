@@ -17,7 +17,7 @@ export const notesManifest = defineModule({
       attachment_blob_doomed: columns(['storage_key', 'queued_at', 'not_before', 'claimed_until', 'attempts']),
       link: columns(['org_id', 'id', 'note_id', 'todo_id', 'target_type', 'target_id', 'party_id', 'file_id', 'task_id', 'created_by', 'created_at']),
       note: columns(
-        ['org_id', 'id', 'author_user_id', 'notebook_id', 'source_meeting_id', 'source_kind', 'visibility', 'pinned', 'tainted', 'summary_run_ids', 'revision', 'created_at', 'updated_at', 'archived_at', 'deleted_at'],
+        ['org_id', 'id', 'author_user_id', 'notebook_id', 'source_meeting_id', 'source_kind', 'visibility', 'pinned', 'tainted', 'summary_run_ids', 'revision', 'created_at', 'updated_at', 'archived_at', 'deleted_at', 'actor_origin', 'ai_grant_id', 'ai_coworker', 'mcp_dedupe_key'],
         { title: 'pii', body: 'pii', tags: 'pii', search: 'pii' },
       ),
       // Quick note templates (#3562), private to their author or shared with the org.

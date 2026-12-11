@@ -77,11 +77,11 @@ export interface ExtensionQueryAccess {
 // draft post for a person to review); every other command is closed to an MCP grant. ludy_kernel.agent_grant's CHECK lists the same scopes; a new one is a migration
 // and an entry here.
 export const MCP_READ_SCOPES = Object.freeze(['ludy.read'] as const);
-export const MCP_WRITE_SCOPES = Object.freeze(['ludy.social.draft', 'ludy.engage.write', 'ludy.ads.draft'] as const);
+export const MCP_WRITE_SCOPES = Object.freeze(['ludy.social.draft', 'ludy.engage.write', 'ludy.ads.draft', 'ludy.notes.draft_write'] as const);
 // The write scopes that have a sealed write context to enter (ADR-0051 decision 11, #3858 slice c). A scope is listed in MCP_WRITE_SCOPES before its commands exist, so a person can consent to it and the tool list can
 // be filtered by it; a command that declares a scope with no context here is refused at run time (rule `mcp_scope`), never run in another scope's context. A scope joins this list with the migration that seals its context
-// and the guard branch that says what that context may write (Engage E2, #3861, for `ludy.engage.write` and `ludy.ads.draft`).
-export const MCP_WRITE_CONTEXT_SCOPES: readonly string[] = Object.freeze(['ludy.social.draft', 'ludy.engage.write', 'ludy.ads.draft']);
+// and the guard branch that says what that context may write (Engage E2, #3861, for `ludy.engage.write` and `ludy.ads.draft`; #6826 for `ludy.notes.draft_write`).
+export const MCP_WRITE_CONTEXT_SCOPES: readonly string[] = Object.freeze(['ludy.social.draft', 'ludy.engage.write', 'ludy.ads.draft', 'ludy.notes.draft_write']);
 export const MCP_SCOPES = Object.freeze([...MCP_READ_SCOPES, ...MCP_WRITE_SCOPES] as const);
 export type McpReadScope = (typeof MCP_READ_SCOPES)[number];
 export type McpWriteScope = (typeof MCP_WRITE_SCOPES)[number];
@@ -2667,7 +2667,7 @@ export class Runtime {
       // with no entry is refused here and never falls back to the draft or the read context; the entry's answer must name the scope it was asked for.
       let entry;
       if (mcpWrite === 'ludy.social.draft') entry = sql`ludy_kernel.enter_mcp_company_draft_context(${orgId}::uuid, ${actor.mcp.grantId}::uuid)`;
-      else if (mcpWrite === 'ludy.engage.write' || mcpWrite === 'ludy.ads.draft') entry = sql`ludy_kernel.enter_mcp_company_write_context(${orgId}::uuid, ${actor.mcp.grantId}::uuid, ${mcpWrite}::text)`;
+      else if (mcpWrite === 'ludy.engage.write' || mcpWrite === 'ludy.ads.draft' || mcpWrite === 'ludy.notes.draft_write') entry = sql`ludy_kernel.enter_mcp_company_write_context(${orgId}::uuid, ${actor.mcp.grantId}::uuid, ${mcpWrite}::text)`;
       else throw new DomainError('FORBIDDEN', 403, 'Quyền kết nối MCP không được thực hiện việc này', { rule: 'mcp_scope' });
       const { rows } = await sql<{ entered: { role: string; grantor: string; maxRisk: string; tainted: boolean; scope?: string } }>`SELECT ${entry} AS entered`.execute(trx);
       const got = rows[0]?.entered;

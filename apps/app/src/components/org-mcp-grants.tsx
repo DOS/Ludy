@@ -28,6 +28,7 @@ const SCOPE_KEY = {
   'ludy.social.draft': 'ludy_social_draft',
   'ludy.engage.write': 'ludy_engage_write',
   'ludy.ads.draft': 'ludy_ads_draft',
+  'ludy.notes.draft_write': 'ludy_notes_draft_write',
 } as const;
 // A connection that may write is not "read only": it gets one badge that says it reads and writes, then one badge per write scope (a write scope always comes with the read scope), never a "read only"
 // one beside a write.
