@@ -132,6 +132,10 @@ export function SignCounterKioskQueueDialog({
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const stepGenRef = useRef(0);
+  const mintGenRef = useRef(0);
+  const wasOpenRef = useRef(false);
+  const onQueueChangedRef = useRef(onQueueChanged);
+  onQueueChangedRef.current = onQueueChanged;
   const lastAutoRotatedExpiryRef = useRef<string | null>(null);
   const autoAdvanceTimerRef = useRef<number | null>(null);
   const signedNotifiedRef = useRef<Set<string>>(new Set());
@@ -142,6 +146,18 @@ export function SignCounterKioskQueueDialog({
       autoAdvanceTimerRef.current = null;
     }
     setAutoAdvancing(false);
+  }, []);
+
+  // Cancel in-flight requests and pending timers on unmount.
+  useEffect(() => {
+    return () => {
+      stepGenRef.current += 1;
+      mintGenRef.current += 1;
+      if (autoAdvanceTimerRef.current !== null) {
+        window.clearTimeout(autoAdvanceTimerRef.current);
+        autoAdvanceTimerRef.current = null;
+      }
+    };
   }, []);
 
   const resetActiveStepState = useCallback(() => {
@@ -160,17 +176,24 @@ export function SignCounterKioskQueueDialog({
     lastAutoRotatedExpiryRef.current = null;
   }, [clearAutoAdvanceTimer]);
 
-  // Reset or initialize dialog whenever open transitions.
+  // Reset or initialize dialog only on open/close transitions so reactive envelope updates never reset active queue progress.
   useEffect(() => {
     if (!open) {
-      stepGenRef.current += 1;
-      resetActiveStepState();
-      setCopiedSummary(false);
-      setLoadingStep(false);
-      signedNotifiedRef.current.clear();
+      if (wasOpenRef.current) {
+        wasOpenRef.current = false;
+        stepGenRef.current += 1;
+        mintGenRef.current += 1;
+        resetActiveStepState();
+        setCopiedSummary(false);
+        setLoadingStep(false);
+        signedNotifiedRef.current.clear();
+      }
       return;
     }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
     stepGenRef.current += 1;
+    mintGenRef.current += 1;
     resetActiveStepState();
     setCopiedSummary(false);
     setHandoffMode('qr');
@@ -188,6 +211,13 @@ export function SignCounterKioskQueueDialog({
     }
   }, [open, skipSetup, eligibleEnvelopes, resetActiveStepState]);
 
+  // Transition to summary view cleanly whenever queue finishes during active phase.
+  useEffect(() => {
+    if (open && phase === 'active' && queue.finished) {
+      setPhase('summary');
+    }
+  }, [open, phase, queue.finished]);
+
   const currentStep =
     phase === 'active' && queue.currentIndex >= 0 ? (queue.steps[queue.currentIndex] ?? null) : null;
 
@@ -196,22 +226,23 @@ export function SignCounterKioskQueueDialog({
       envelopeId: string,
       signerId: string,
       ttlMinutes: number,
-      gen: number,
+      stepGen: number,
     ): Promise<void> => {
+      const mintGen = ++mintGenRef.current;
       setLoadingStep(true);
       setStepError(null);
       setCopiedLink(false);
       try {
         const res = await signApi.startInPersonSigning(envelopeId, signerId, ttlMinutes);
-        if (stepGenRef.current !== gen) return;
+        if (stepGenRef.current !== stepGen || mintGenRef.current !== mintGen) return;
         setSigningUrl(buildInPersonSigningUrl(res.token));
         setExpiresAt(res.expiresAt);
         setNowMs(Date.now());
       } catch (err) {
-        if (stepGenRef.current !== gen) return;
+        if (stepGenRef.current !== stepGen || mintGenRef.current !== mintGen) return;
         setStepError(errorMessage(err));
       } finally {
-        if (stepGenRef.current === gen) {
+        if (stepGenRef.current === stepGen && mintGenRef.current === mintGen) {
           setLoadingStep(false);
         }
       }
@@ -221,9 +252,11 @@ export function SignCounterKioskQueueDialog({
 
   // Load due signer and mint initial in-person token when entering an active step.
   const currentEnvelopeId = currentStep?.envelopeId ?? null;
+  const currentStepSourceKind = currentStep?.sourceKind ?? '';
   useEffect(() => {
     if (!open || phase !== 'active' || !currentEnvelopeId) return;
     const gen = ++stepGenRef.current;
+    mintGenRef.current += 1;
     resetActiveStepState();
     setLoadingStep(true);
 
@@ -248,21 +281,31 @@ export function SignCounterKioskQueueDialog({
         setLoadingStep(false);
       }
     })();
+
+    return () => {
+      stepGenRef.current += 1;
+      mintGenRef.current += 1;
+    };
     // Intentionally keyed on open/phase/currentEnvelopeId so toggling autoRotate does not reload getEnvelope.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, phase, currentEnvelopeId, resetActiveStepState, mintSignerSession]);
 
   const pollStatusOnce = useCallback(
-    async (envelopeId: string, signerId: string, gen: number): Promise<void> => {
+    async (
+      envelopeId: string,
+      signerId: string,
+      gen: number,
+      isCancelled?: () => boolean,
+    ): Promise<void> => {
       setCheckingStatus(true);
       try {
         const status = await signApi.getInPersonStatus(envelopeId, signerId);
-        if (stepGenRef.current !== gen) return;
+        if (isCancelled?.() || stepGenRef.current !== gen) return;
         setLiveStatus(status);
       } catch {
         // Keep polling resilient; manual refresh shows error if needed.
       } finally {
-        if (stepGenRef.current === gen) {
+        if (!isCancelled?.() && stepGenRef.current === gen) {
           setCheckingStatus(false);
         }
       }
@@ -284,36 +327,43 @@ export function SignCounterKioskQueueDialog({
     if (!open || phase !== 'active' || !currentEnvelopeId || !activeSignerId || isTerminal) {
       return;
     }
+    let cancelled = false;
     const gen = stepGenRef.current;
-    void pollStatusOnce(currentEnvelopeId, activeSignerId, gen);
+    const isCancelled = () => cancelled;
+    void pollStatusOnce(currentEnvelopeId, activeSignerId, gen, isCancelled);
     const intervalId = window.setInterval(() => {
-      if (stepGenRef.current !== gen) return;
-      void pollStatusOnce(currentEnvelopeId, activeSignerId, gen);
+      if (cancelled || stepGenRef.current !== gen) return;
+      void pollStatusOnce(currentEnvelopeId, activeSignerId, gen, isCancelled);
     }, KIOSK_POLL_MS);
     return () => {
+      cancelled = true;
       window.clearInterval(intervalId);
     };
   }, [open, phase, currentEnvelopeId, activeSignerId, isTerminal, pollStatusOnce]);
 
   // Mark step signed and auto-advance after brief 1.5s notice once contract is complete (no nextDueSigner).
+  const liveSignerId = liveStatus?.signerId ?? null;
+  const liveSignerName = liveStatus?.signerName ?? '';
+  const liveSourceKind = liveStatus?.sourceKind ?? '';
+  const liveCertificateCode = liveStatus?.certificateCode ?? null;
   useEffect(() => {
-    if (!open || phase !== 'active' || !currentStep || !isEnvelopeDoneForStep || !liveStatus) {
+    if (!open || phase !== 'active' || !currentEnvelopeId || !isEnvelopeDoneForStep || !liveSignerId) {
       return;
     }
-    const stepKey = `${currentStep.envelopeId}:${liveStatus.signerId}`;
+    const stepKey = `${currentEnvelopeId}:${liveSignerId}`;
     if (!signedNotifiedRef.current.has(stepKey)) {
       signedNotifiedRef.current.add(stepKey);
-      const confidential = isConfidentialSignSourceKind(liveStatus.sourceKind || currentStep.sourceKind);
-      const cleanCode = !confidential ? (liveStatus.certificateCode?.trim().toUpperCase() ?? null) : null;
+      const confidential = isConfidentialSignSourceKind(liveSourceKind || currentStepSourceKind);
+      const cleanCode = !confidential ? (liveCertificateCode?.trim().toUpperCase() ?? null) : null;
       const verifyUrl = cleanCode ? buildPublicVerifyUrl(cleanCode) : null;
       setQueue((prev) =>
-        markStepSigned(prev, currentStep.envelopeId, {
-          signedByName: liveStatus.signerName || activeSignerName || null,
+        markStepSigned(prev, currentEnvelopeId, {
+          signedByName: liveSignerName || activeSignerName || null,
           certificateCode: cleanCode,
           verifyUrl,
         }),
       );
-      void onQueueChanged?.();
+      void onQueueChangedRef.current?.();
     }
 
     if (autoAdvanceTimerRef.current !== null) return;
@@ -322,13 +372,7 @@ export function SignCounterKioskQueueDialog({
     autoAdvanceTimerRef.current = window.setTimeout(() => {
       autoAdvanceTimerRef.current = null;
       setAutoAdvancing(false);
-      setQueue((prev) => {
-        const next = advanceToNextPending(prev, envelopeIdx);
-        if (next.finished) {
-          setPhase('summary');
-        }
-        return next;
-      });
+      setQueue((prev) => advanceToNextPending(prev, envelopeIdx));
     }, KIOSK_AUTO_ADVANCE_MS);
 
     return () => {
@@ -337,23 +381,26 @@ export function SignCounterKioskQueueDialog({
   }, [
     open,
     phase,
-    currentStep,
+    currentEnvelopeId,
+    currentStepSourceKind,
     isEnvelopeDoneForStep,
-    liveStatus,
+    liveSignerId,
+    liveSignerName,
+    liveSourceKind,
+    liveCertificateCode,
     activeSignerName,
-    onQueueChanged,
     queue.currentIndex,
     clearAutoAdvanceTimer,
   ]);
 
   // Notify parent when one signer signs in a multi-signer contract so list/detail stay fresh.
   useEffect(() => {
-    if (!open || phase !== 'active' || !currentStep || !hasNextDueOnSameEnvelope || !liveStatus) return;
-    const key = `${currentStep.envelopeId}:${liveStatus.signerId}`;
+    if (!open || phase !== 'active' || !currentEnvelopeId || !hasNextDueOnSameEnvelope || !liveSignerId) return;
+    const key = `${currentEnvelopeId}:${liveSignerId}`;
     if (signedNotifiedRef.current.has(key)) return;
     signedNotifiedRef.current.add(key);
-    void onQueueChanged?.();
-  }, [open, phase, currentStep, hasNextDueOnSameEnvelope, liveStatus, onQueueChanged]);
+    void onQueueChangedRef.current?.();
+  }, [open, phase, currentEnvelopeId, hasNextDueOnSameEnvelope, liveSignerId]);
 
   const effectiveExpiresAt = expiresAt ?? liveStatus?.activeInPersonExpiresAt ?? null;
   const hasOpened = Boolean(
@@ -445,10 +492,9 @@ export function SignCounterKioskQueueDialog({
 
   const handleRefreshQr = () => {
     if (!currentEnvelopeId || !activeSignerId || loadingStep) return;
-    const gen = ++stepGenRef.current;
     lastAutoRotatedExpiryRef.current = null;
     const ttl = autoRotate ? COUNTER_QR_AUTO_ROTATE_TTL_MINUTES : COUNTER_QR_TTL_MINUTES;
-    void mintSignerSession(currentEnvelopeId, activeSignerId, ttl, gen);
+    void mintSignerSession(currentEnvelopeId, activeSignerId, ttl, stepGenRef.current);
   };
 
   const handleToggleAutoRotate = (checked: boolean) => {
@@ -462,9 +508,13 @@ export function SignCounterKioskQueueDialog({
       !isTerminal &&
       !loadingStep
     ) {
-      const gen = ++stepGenRef.current;
       lastAutoRotatedExpiryRef.current = null;
-      void mintSignerSession(currentEnvelopeId, activeSignerId, COUNTER_QR_AUTO_ROTATE_TTL_MINUTES, gen);
+      void mintSignerSession(
+        currentEnvelopeId,
+        activeSignerId,
+        COUNTER_QR_AUTO_ROTATE_TTL_MINUTES,
+        stepGenRef.current,
+      );
     }
   };
 
@@ -487,12 +537,9 @@ export function SignCounterKioskQueueDialog({
   const handleSkipCurrent = () => {
     if (!currentStep) return;
     stepGenRef.current += 1;
+    mintGenRef.current += 1;
     clearAutoAdvanceTimer();
-    setQueue((prev) => {
-      const next = markStepSkipped(prev, currentStep.envelopeId);
-      if (next.finished) setPhase('summary');
-      return next;
-    });
+    setQueue((prev) => markStepSkipped(prev, currentStep.envelopeId));
   };
 
   const handleJumpStep = (delta: -1 | 1) => {
@@ -500,22 +547,21 @@ export function SignCounterKioskQueueDialog({
     const targetIdx = queue.currentIndex + delta;
     if (targetIdx < 0 || targetIdx >= queue.steps.length) return;
     stepGenRef.current += 1;
+    mintGenRef.current += 1;
     clearAutoAdvanceTimer();
     setQueue((prev) => ({ ...prev, currentIndex: targetIdx, finished: false }));
   };
 
   const handleAdvanceNow = () => {
     stepGenRef.current += 1;
+    mintGenRef.current += 1;
     clearAutoAdvanceTimer();
-    setQueue((prev) => {
-      const next = advanceToNextPending(prev, prev.currentIndex);
-      if (next.finished) setPhase('summary');
-      return next;
-    });
+    setQueue((prev) => advanceToNextPending(prev, prev.currentIndex));
   };
 
   const handleEndEarly = () => {
     stepGenRef.current += 1;
+    mintGenRef.current += 1;
     clearAutoAdvanceTimer();
     setQueue((prev) => ({ ...prev, finished: true }));
     setPhase('summary');
@@ -639,6 +685,7 @@ export function SignCounterKioskQueueDialog({
             <div
               className="h-2 w-full overflow-hidden rounded-full bg-muted"
               role="progressbar"
+              aria-label={t('title')}
               aria-valuenow={summary.signed + summary.skipped}
               aria-valuemin={0}
               aria-valuemax={queue.steps.length}
