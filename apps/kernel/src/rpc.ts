@@ -11219,6 +11219,9 @@ export function createRpcHandler(
           ),
         ),
       },
+      analytics: {
+        summary: os.sign.analytics.summary.handler(signQuery('sign.analytics.summary')),
+      },
     },
   });
 
