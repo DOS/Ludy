@@ -37,6 +37,18 @@ import {
 } from './schemas.ts';
 import { zMarketplaceVatRateSet, zMarketplaceVatRates, zMarketplaceVatRatesGet } from './marketplace-vat-rate.ts';
 import {
+  zIntakeApproveBatchInput,
+  zIntakeApproveBatchOutput,
+  zIntakeBatch,
+  zIntakeBatchCreateInput,
+  zIntakeBatchDetail,
+  zIntakeItemAddInput,
+  zIntakeItemAddOutput,
+  zIntakeReclassifyInput,
+  zIntakeReclassifyOutput,
+  zIntakeRule,
+} from './finance-intake.ts';
+import {
   zMarketplaceAuthorizeReturn,
   zMarketplaceAuthorizeStarted,
   zMarketplaceAutoConfirmResult,
@@ -1220,6 +1232,17 @@ export const financeContractParts = {
     get: oc.input(zStaffAdvancesInput).output(zStaffAdvances),
     settleCandidates: oc.input(zAdvanceSettleCandidatesInput).output(zAdvanceSettleCandidates),
     proposeSettle: oc.input(zAdvanceSettleProposeInput).output(zAdvanceSettleProposal),
+  },
+  // Universal multi-file intake dropzone, 3-tier classifier & batch approval (Wave 66a, #7989).
+  financeIntake: {
+    batchCreate: oc.input(zIntakeBatchCreateInput).output(zIntakeBatch),
+    batchList: oc.input(z.object({ legalEntityId: zId.optional() })).output(z.array(zIntakeBatch)),
+    batchGet: oc.input(z.object({ batchId: zId })).output(zIntakeBatchDetail),
+    itemAdd: oc.input(zIntakeItemAddInput).output(zIntakeItemAddOutput),
+    reclassify: oc.input(zIntakeReclassifyInput).output(zIntakeReclassifyOutput),
+    approveBatch: oc.input(zIntakeApproveBatchInput).output(zIntakeApproveBatchOutput),
+    ruleList: oc.input(z.object({ legalEntityId: zId.optional() })).output(z.array(zIntakeRule)),
+    ruleDelete: oc.input(z.object({ id: zId })).output(z.object({ id: zId })),
   },
   financeReceivableReview: {
     get: oc.input(zReceivableReviewInput).output(zReceivableReview),
