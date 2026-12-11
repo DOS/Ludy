@@ -24,6 +24,7 @@ import { SignApprovalThresholdCard } from '../components/sign/sign-approval-thre
 import { SignBrandingCard } from '../components/sign/sign-branding-card.tsx';
 import { SignDepositProfileSettingsCard } from '../components/sign/sign-deposit-profile-card.tsx';
 import { SignReminderSettingsCard } from '../components/sign/sign-reminder-settings-card.tsx';
+import { SignReminderTemplatesCard } from '../components/sign/sign-reminder-templates-card.tsx';
 import { SignaturePadModal } from '../components/sign/signature-pad-modal.tsx';
 import { SignWebhooksSection } from '../components/sign/sign-webhooks-card.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
@@ -1968,6 +1969,7 @@ export function SignSettingsPage() {
                 <div className="space-y-6">
                   <SignReminderSettingsCard slug={slug} role={orgQuery.data?.role} />
                   <SignApprovalThresholdCard slug={slug} role={orgQuery.data?.role} />
+                  <SignReminderTemplatesCard slug={slug} role={orgQuery.data?.role} orgName={orgName} />
                 </div>
               </SettingsCollapsibleSection>
             </TabsContent>
