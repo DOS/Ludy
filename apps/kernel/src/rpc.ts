@@ -208,6 +208,11 @@ import {
   type HrShiftScheduleAiPorts,
 } from './hr-shift-schedule-ai.ts';
 import {
+  checkHrTimesheetFreezeWithLy,
+  hrTimesheetFreezeAi,
+  type HrTimesheetFreezeAiPorts,
+} from './hr-timesheet-freeze-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -266,6 +271,7 @@ import type {
   HrPitFinalizationAiSource,
   HrPreboardingAiSource,
   HrShiftScheduleAiSource,
+  HrTimesheetFreezeAiSource,
   HrRecruitingBriefSnapshot,
   HrRecruitingScreenSnapshot,
   HrSalaryAdvanceAiSource,
@@ -1215,6 +1221,14 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const timesheetFreezeAi = hrTimesheetFreezeAi(
+    conversationReader?.hrTimesheetFreezeCheck
+      ? {
+          hrTimesheetFreezeCheck: conversationReader.hrTimesheetFreezeCheck.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1771,6 +1785,11 @@ export function createRpcHandler(
   const hrShiftScheduleAiPorts = (orgId: string, actor: UserActor): HrShiftScheduleAiPorts => ({
     readSource: (input) => runtime.query<HrShiftScheduleAiSource>('hr.shift.schedule_ai_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.shift.schedule_ai', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrTimesheetFreezeAiPorts = (orgId: string, actor: UserActor): HrTimesheetFreezeAiPorts => ({
+    readSource: (input) => runtime.query<HrTimesheetFreezeAiSource>('hr.timesheet_period.ai_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.timesheet_period.ai_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -2493,6 +2512,18 @@ export function createRpcHandler(
         lock: os.hr.timesheetPeriod.lock.handler(hrCommand('hr.timesheet_period.lock')),
         reopen: os.hr.timesheetPeriod.reopen.handler(hrCommand('hr.timesheet_period.reopen')),
         resolveDispute: os.hr.timesheetPeriod.resolveDispute.handler(hrCommand('hr.timesheet_confirmation.resolve_dispute')),
+        aiFreezeCheck: os.hr.timesheetPeriod.aiFreezeCheck.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            checkHrTimesheetFreezeWithLy(
+              timesheetFreezeAi,
+              hrTimesheetFreezeAiPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+            ),
+          ),
+        ),
       },
       shifts: {
         templates: {

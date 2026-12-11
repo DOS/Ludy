@@ -23,6 +23,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { StatCard } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
+import { HrTimesheetAiPanel } from './hr-timesheet-ai-panel.tsx';
 import { DataTable, Empty, ErrorText, LoadError, TableSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -475,6 +476,8 @@ export function HrTimesheetFreezePanel({
           </div>
         )}
       </Card>
+
+      <HrTimesheetAiPanel legalEntityId={data?.legalEntityId ?? legalEntityId} month={month} />
 
       {resolvingRow && (
         <Card className="block space-y-3 border-primary/40 p-4" data-testid="hr-timesheet-resolve-panel">

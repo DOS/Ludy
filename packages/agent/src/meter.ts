@@ -318,6 +318,8 @@ export const AI_FEATURES = {
   'hr.preboarding_readiness': 'hr',
   // Ly's pseudonymized weekly shift schedule health check (#7866 Stage 18 S18-3): reads E1..En aliases, shift codes, dates, rest/night/OT counts, and open slots only (0 names, 0 IDs, 0 notes, 0 salary/PII).
   'hr.shift_schedule_check': 'hr',
+  // Ly's pseudonymized monthly timesheet pre-freeze check (#8007 Stage 19 S19-3): reads E1..En aliases and deterministic numeric/status snapshot facts only (0 names, 0 IDs, 0 free-text dispute/resolution/lock notes, 0 CCCD/bank/salary PII).
+  'hr.timesheet_freeze_check': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.
