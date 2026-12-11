@@ -125,7 +125,7 @@ export const financeRecoveryVoidedListQuery = defineQuery({
           ON p.org_id = d.org_id AND p.id = d.party_id
         WHERE v.org_id = ${ctx.orgId}
           AND v.legal_entity_id = ${legalEntityId}
-          AND r.entry_date >= (pg_catalog.current_date - ${days}::int)
+          AND r.entry_date >= (CURRENT_DATE - ${days}::int)
         ORDER BY r.entry_date DESC, v.created_at DESC, d.id ASC
         LIMIT ${limit}
       `.execute(ctx.trx);
@@ -185,7 +185,7 @@ export const financeRecoveryVoidedListQuery = defineQuery({
           ON p.org_id = cv.org_id AND p.id = cv.party_id
         WHERE cv.org_id = ${ctx.orgId}
           AND cv.legal_entity_id = ${legalEntityId}
-          AND r.entry_date >= (pg_catalog.current_date - ${days}::int)
+          AND r.entry_date >= (CURRENT_DATE - ${days}::int)
         ORDER BY r.entry_date DESC, r.created_at DESC, cv.id ASC
         LIMIT ${limit}
       `.execute(ctx.trx);
@@ -245,7 +245,7 @@ export const financeRecoveryVoidedListQuery = defineQuery({
          AND r.reverses_entry_id = o.id
         WHERE jv.org_id = ${ctx.orgId}
           AND jv.legal_entity_id = ${legalEntityId}
-          AND r.entry_date >= (pg_catalog.current_date - ${days}::int)
+          AND r.entry_date >= (CURRENT_DATE - ${days}::int)
         ORDER BY r.entry_date DESC, r.created_at DESC, jv.id ASC
         LIMIT ${limit}
       `.execute(ctx.trx);
