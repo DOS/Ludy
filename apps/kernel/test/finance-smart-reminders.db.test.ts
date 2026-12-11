@@ -27,8 +27,10 @@ suite('Wave 63b smart payment reminders (#7985)', () => {
   const dbName = `ludy_test_smart_reminders_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let pool: pg.Pool;
+  let workerPool: pg.Pool;
   let db: Db;
   let rt: Runtime;
+  let workerRt: Runtime;
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
@@ -126,9 +128,18 @@ suite('Wave 63b smart payment reminders (#7985)', () => {
       commands: [...kernelCommands, ...financeCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
+    workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
   });
 
   afterAll(async () => {
+    await workerPool?.end();
     await pool?.end();
     if (!ADMIN) return;
     const root = new pg.Client({ connectionString: ADMIN });
@@ -363,7 +374,7 @@ suite('Wave 63b smart payment reminders (#7985)', () => {
     };
 
     const delivered = await deliverZaloPaymentReminder(
-      { runtime: rt, broker, fetchImpl: mockFetch },
+      { runtime: workerRt, broker, fetchImpl: mockFetch },
       { orgId: o.orgId, logId: sent.logId!, connectionId: connId, recipientId: 'zalo_user_98765', text },
     );
     expect(delivered).toEqual({ status: 'sent', externalMessageId: 'zalo_msg_001' });
@@ -380,7 +391,7 @@ suite('Wave 63b smart payment reminders (#7985)', () => {
 
     // Once settled, a second zalo_settle call cannot overwrite status or external_message_id.
     await expect(
-      rt.execute(
+      workerRt.execute(
         'finance.payment_reminder.zalo_settle',
         { logId: sent.logId!, status: 'failed', externalMessageId: null },
         { actor: { type: 'system', component: 'finance.payment_reminder.zalo' }, orgId: o.orgId },
@@ -408,7 +419,7 @@ suite('Wave 63b smart payment reminders (#7985)', () => {
         headers: { 'content-type': 'application/json' },
       });
     const failedDelivery = await deliverZaloPaymentReminder(
-      { runtime: rt, broker, fetchImpl: failFetch },
+      { runtime: workerRt, broker, fetchImpl: failFetch },
       { orgId: o.orgId, logId: sent2.logId!, connectionId: connId, recipientId: 'zalo_user_98765', text },
     );
     expect(failedDelivery).toEqual({ status: 'failed', externalMessageId: null });
