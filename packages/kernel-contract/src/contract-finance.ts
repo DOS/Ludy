@@ -84,6 +84,7 @@ import {
   zMarketplaceStockWritebackSetResult,
 } from './marketplace-stock-writeback.ts';
 import { zLyActionDraftInput, zLyActionDraftOutput } from './ly-ops.ts';
+import { zCostingProfitabilityInput, zCostingProfitabilityReport } from './finance-costing.ts';
 import { zFinancePeriodicChecklist, zFinancePeriodicChecklistInput } from './finance-periodic-ops.ts';
 import {
   zMisaAmisConnect,
@@ -1192,6 +1193,10 @@ export const financeContractParts = {
   // Wave 69b (Refs #8103): Unified monthly periodic operations checklist (read-only).
   financePeriodic: {
     checklist: oc.input(zFinancePeriodicChecklistInput).output(zFinancePeriodicChecklist),
+  },
+  // Wave 70b (Refs #8126): SME Costing & Profitability Hub (read-only gross margin by SKU, customer, and channel).
+  financeCosting: {
+    profitability: oc.input(zCostingProfitabilityInput).output(zCostingProfitabilityReport),
   },
   // The year-end checklist on the Kế toán screen (#5283), every role and read only: get answers, for one legal entity and one calendar year, each item's state (balances to review,
   // depreciation through December, the stock count, the closing entry, the period lock, the returns of a company or a household, the e-invoice series of the new year) and the due date of

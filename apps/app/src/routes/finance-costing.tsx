@@ -1,0 +1,502 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// SME Costing & Profitability Hub (/o/$slug/accounting/costing, Wave 70b, Refs #8126):
+// Per-SKU, per-Customer, and per-Channel gross margin analysis with MoM delta, loss/thin margin
+// badges, 1-click formula-safe CSV export, and optional Ly Finance Drawer handoff.
+// Works 100% deterministically with AI off.
+import { useQuery } from '@tanstack/react-query';
+import { useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
+import type { CostingMarginStatusOut, CostingProfitabilityRowOut } from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Card } from '@ludy/ui/components/card';
+import { Input } from '@ludy/ui/components/input';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
+import { cn } from '@ludy/ui/lib/utils';
+import { useChosenEntity } from '../components/entity-switcher.tsx';
+import {
+  CardSkeleton,
+  Empty,
+  LoadError,
+  MoneyText,
+  Notice,
+  PageCanvas,
+  PageHeader,
+} from '../components/ui.tsx';
+import { orpc } from '../lib/api.ts';
+import { formatMoney } from '../lib/format.ts';
+import { closeMonths, defaultCloseMonth } from '../lib/month-close.ts';
+
+type CostingTab = 'sku' | 'customer' | 'channel';
+type StatusFilter = 'all' | 'loss' | 'thin' | 'healthy';
+
+const COSTING_TABS: readonly CostingTab[] = ['sku', 'customer', 'channel'];
+const STATUS_FILTERS: readonly StatusFilter[] = ['all', 'loss', 'thin', 'healthy'];
+const FORMULA_PREFIX = /^[=+\-@\t\r]/;
+
+function escapeCsvCell(value: string | null | undefined): string {
+  const raw = value ?? '';
+  const safe = FORMULA_PREFIX.test(raw) ? `'${raw}` : raw;
+  if (safe.includes(',') || safe.includes('"') || safe.includes('\n') || safe.includes('\r')) {
+    return `"${safe.replaceAll('"', '""')}"`;
+  }
+  return safe;
+}
+
+function normalizeSearch(value: string): string {
+  return value
+    .normalize('NFD')
+    .replaceAll(/[\u0300-\u036f]/g, '')
+    .replaceAll('đ', 'd')
+    .replaceAll('Đ', 'd')
+    .toLowerCase()
+    .trim();
+}
+
+function statusBadgeVariant(status: CostingMarginStatusOut): 'destructive' | 'warning' | 'success' | 'outline' {
+  if (status === 'loss') return 'destructive';
+  if (status === 'thin') return 'warning';
+  if (status === 'healthy') return 'success';
+  return 'outline';
+}
+
+function formatDeltaPct(delta: string | null): string {
+  if (delta === null) return '--';
+  const trimmed = delta.trim();
+  if (trimmed.startsWith('-') || trimmed === '0.00') return `${trimmed} pp`;
+  return `+${trimmed} pp`;
+}
+
+export function FinanceCostingPage() {
+  const t = useTranslations('financeCosting');
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const entity = useChosenEntity();
+
+  const todayQuery = useQuery(orpc.financeToday.get.queryOptions());
+  const today = todayQuery.data?.today ?? new Date().toISOString().slice(0, 10);
+  const months = useMemo(() => closeMonths(today), [today]);
+
+  const [month, setMonth] = useState<string>(() => defaultCloseMonth(today));
+  const [activeTab, setActiveTab] = useState<CostingTab>('sku');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [search, setSearch] = useState('');
+  const tabButtonRefs = useRef<Partial<Record<CostingTab, HTMLButtonElement | null>>>({});
+
+  const queryInput = useMemo(
+    () => ({
+      month,
+      ...(entity.entityId ? { legalEntityId: entity.entityId } : {}),
+    }),
+    [month, entity.entityId],
+  );
+
+  const costingQuery = useQuery(orpc.financeCosting.profitability.queryOptions({ input: queryInput }));
+  const report = costingQuery.data;
+
+  const channelDisplayName = (key: string): string => {
+    if (key === 'direct' || key === 'shopee' || key === 'tiktok' || key === 'lazada') {
+      return t(`channels.${key}`);
+    }
+    return key;
+  };
+
+  const tabRows = useMemo<readonly CostingProfitabilityRowOut[]>(() => {
+    if (!report) return [];
+    if (activeTab === 'sku') return report.bySku;
+    if (activeTab === 'customer') return report.byCustomer;
+    return report.byChannel;
+  }, [report, activeTab]);
+
+  const filteredRows = useMemo(() => {
+    const q = normalizeSearch(search);
+    return tabRows.filter((row) => {
+      if (statusFilter !== 'all' && row.status !== statusFilter) return false;
+      if (!q) return true;
+      const displayLabel = activeTab === 'channel' ? channelDisplayName(row.key) : row.label;
+      const haystack = normalizeSearch(`${row.code ?? ''} ${displayLabel}`);
+      return haystack.includes(q);
+    });
+  }, [tabRows, statusFilter, search, activeTab]);
+
+  const lossCounts = useMemo(() => {
+    if (!report) return { sku: 0, customer: 0, channel: 0 };
+    return {
+      sku: report.bySku.filter((r) => r.status === 'loss').length,
+      customer: report.byCustomer.filter((r) => r.status === 'loss').length,
+      channel: report.byChannel.filter((r) => r.status === 'loss').length,
+    };
+  }, [report]);
+
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % COSTING_TABS.length;
+    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + COSTING_TABS.length) % COSTING_TABS.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = COSTING_TABS.length - 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const nextTab = COSTING_TABS[nextIndex];
+    if (!nextTab) return;
+    setActiveTab(nextTab);
+    tabButtonRefs.current[nextTab]?.focus();
+  };
+
+  const handleDownloadCsv = () => {
+    if (!report || filteredRows.length === 0) return;
+    const dimLabel = t(`tabs.${activeTab}`);
+    const headerCells = [
+      t('csv.dimension'),
+      t('csv.code'),
+      t('csv.name'),
+      t('csv.revenue'),
+      t('csv.cogs'),
+      t('csv.grossProfit'),
+      t('csv.grossMarginPct'),
+      t('csv.priorGrossMarginPct'),
+      t('csv.marginDeltaPct'),
+      t('csv.status'),
+    ];
+    const lines = [headerCells.map(escapeCsvCell).join(',')];
+    for (const row of filteredRows) {
+      const displayLabel = activeTab === 'channel' ? channelDisplayName(row.key) : row.label;
+      lines.push(
+        [
+          dimLabel,
+          row.code ?? '',
+          displayLabel,
+          row.revenue,
+          row.cogs,
+          row.grossProfit,
+          row.grossMarginPct ?? '',
+          row.priorGrossMarginPct ?? '',
+          row.marginDeltaPct ?? '',
+          t(`status.${row.status}`),
+        ]
+          .map(escapeCsvCell)
+          .join(','),
+      );
+    }
+    const csv = `\uFEFF${lines.join('\r\n')}\r\n`;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `ludy-costing-${activeTab}-${month}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleAskLy = () => {
+    const trigger = document.querySelector<HTMLButtonElement>('[data-testid="ly-drawer-trigger"]');
+    trigger?.click();
+  };
+
+  return (
+    <PageCanvas>
+      <PageHeader
+        title={t('title')}
+        subtitle={t('subtitle')}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              <span className="whitespace-nowrap">{t('monthLabel')}</span>
+              <NativeSelect
+                className="w-40 [&_select]:min-h-11"
+                value={month}
+                onChange={(e) => setMonth(e.target.value)}
+                data-testid="costing-month-select"
+              >
+                {months.map((m) => (
+                  <NativeSelectOption key={m} value={m}>
+                    {t('monthOption', { month: String(Number(m.slice(5))), year: m.slice(0, 4) })}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </label>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11"
+              onClick={handleDownloadCsv}
+              disabled={!report || costingQuery.isError || filteredRows.length === 0}
+              data-testid="costing-csv-export"
+            >
+              {t('exportCsvAction')}
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="min-h-11"
+              onClick={handleAskLy}
+              data-testid="costing-ask-ly"
+            >
+              {t('askLyAction')}
+            </Button>
+          </div>
+        }
+      />
+
+      {costingQuery.isError && (
+        <div className="mb-4">
+          <LoadError
+            error={costingQuery.error}
+            refetch={costingQuery.refetch}
+            isFetching={costingQuery.isFetching}
+          />
+        </div>
+      )}
+
+      {report?.stockClosePending && !costingQuery.isError && (
+        <div className="mb-4">
+          <Notice>{t('stockClosePendingNotice')}</Notice>
+        </div>
+      )}
+
+      <StatStrip columns={4} className="mb-6" data-testid="costing-stat-strip">
+        <StatCard
+          label={t('stats.netRevenue')}
+          value={
+            costingQuery.isError ? (
+              <span className="text-muted-foreground">--</span>
+            ) : report ? (
+              <MoneyText data-testid="stat-costing-revenue">
+                {formatMoney(report.totals.totalRevenue, locale, 'VND')}
+              </MoneyText>
+            ) : (
+              '...'
+            )
+          }
+          hint={
+            !costingQuery.isError && report
+              ? t('stats.regimeHint', { regime: report.regime.toUpperCase() })
+              : undefined
+          }
+        />
+
+        <StatCard
+          label={t('stats.cogs')}
+          value={
+            costingQuery.isError ? (
+              <span className="text-muted-foreground">--</span>
+            ) : report ? (
+              <MoneyText data-testid="stat-costing-cogs">
+                {formatMoney(report.totals.totalCogs, locale, 'VND')}
+              </MoneyText>
+            ) : (
+              '...'
+            )
+          }
+          hint={
+            !costingQuery.isError && report && report.stockClosePending
+              ? t('stats.stockPendingHint')
+              : undefined
+          }
+        />
+
+        <StatCard
+          label={t('stats.grossProfit')}
+          value={
+            costingQuery.isError ? (
+              <span className="text-muted-foreground">--</span>
+            ) : report ? (
+              <MoneyText
+                className={cn(report.totals.totalGrossProfit.startsWith('-') && 'text-destructive')}
+                data-testid="stat-costing-gross-profit"
+              >
+                {formatMoney(report.totals.totalGrossProfit, locale, 'VND')}
+              </MoneyText>
+            ) : (
+              '...'
+            )
+          }
+        />
+
+        <StatCard
+          label={t('stats.grossMarginPct')}
+          value={
+            costingQuery.isError ? (
+              <span className="text-muted-foreground">--</span>
+            ) : report ? (
+              <span className="inline-flex flex-wrap items-center gap-2">
+                <span className="font-mono tabular-nums" data-testid="stat-costing-margin">
+                  {report.totals.overallMarginPct !== null
+                    ? t('stats.marginPctValue', { pct: report.totals.overallMarginPct })
+                    : t('stats.marginUnavailable')}
+                </span>
+                {report.totals.lossItemCount > 0 && (
+                  <Badge variant="destructive" data-testid="stat-costing-loss-badge">
+                    {t('stats.lossCountBadge', { count: String(report.totals.lossItemCount) })}
+                  </Badge>
+                )}
+              </span>
+            ) : (
+              '...'
+            )
+          }
+          hint={
+            !costingQuery.isError && report
+              ? t('stats.momDeltaHint', {
+                  delta: formatDeltaPct(report.totals.overallMarginDeltaPct),
+                  priorMonth: report.priorMonth,
+                })
+              : undefined
+          }
+        />
+      </StatStrip>
+
+      <Card className="p-4">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label={t('tabsAriaLabel')}>
+            {COSTING_TABS.map((tab, idx) => {
+              const selected = activeTab === tab;
+              const tabLoss = lossCounts[tab];
+              return (
+                <Button
+                  key={tab}
+                  ref={(el) => {
+                    tabButtonRefs.current[tab] = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  variant={selected ? 'default' : 'outline'}
+                  size="sm"
+                  className="min-h-11 gap-1.5"
+                  onClick={() => setActiveTab(tab)}
+                  onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                  data-testid={`costing-tab-${tab}`}
+                >
+                  <span>{t(`tabs.${tab}`)}</span>
+                  {!costingQuery.isError && tabLoss > 0 && (
+                    <Badge variant="destructive" data-testid={`costing-tab-loss-${tab}`}>
+                      {String(tabLoss)}
+                    </Badge>
+                  )}
+                </Button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={t('searchPlaceholder')}
+              aria-label={t('searchLabel')}
+              className="min-h-11 w-56"
+              data-testid="costing-search"
+            />
+            <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('statusFilterLabel')}>
+              {STATUS_FILTERS.map((sf) => (
+                <Button
+                  key={sf}
+                  type="button"
+                  variant={statusFilter === sf ? 'secondary' : 'ghost'}
+                  size="sm"
+                  className="min-h-11"
+                  aria-pressed={statusFilter === sf}
+                  onClick={() => setStatusFilter(sf)}
+                  data-testid={`costing-status-${sf}`}
+                >
+                  {t(`statusFilter.${sf}`)}
+                </Button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {!report && !costingQuery.isError ? (
+          <CardSkeleton />
+        ) : costingQuery.isError ? null : filteredRows.length === 0 ? (
+          <Empty
+            title={t('emptyTitle')}
+            hint={t('emptyHint')}
+            action={
+              search || statusFilter !== 'all' ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11"
+                  onClick={() => {
+                    setSearch('');
+                    setStatusFilter('all');
+                  }}
+                >
+                  {t('resetFilters')}
+                </Button>
+              ) : undefined
+            }
+          />
+        ) : (
+          <div className="overflow-x-auto">
+            <Table data-testid={`costing-table-${activeTab}`}>
+              <TableHeader>
+                <TableRow>
+                  {activeTab === 'sku' && <TableHead>{t('columns.code')}</TableHead>}
+                  <TableHead>{t(`columns.name_${activeTab}`)}</TableHead>
+                  <TableHead className="text-right">{t('columns.revenue')}</TableHead>
+                  <TableHead className="text-right">{t('columns.cogs')}</TableHead>
+                  <TableHead className="text-right">{t('columns.grossProfit')}</TableHead>
+                  <TableHead className="text-right">{t('columns.grossMarginPct')}</TableHead>
+                  <TableHead className="text-right">{t('columns.marginDeltaPct')}</TableHead>
+                  <TableHead>{t('columns.status')}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {filteredRows.map((row) => {
+                  const displayName = activeTab === 'channel' ? channelDisplayName(row.key) : row.label;
+                  return (
+                    <TableRow key={row.key} data-testid={`costing-row-${row.key}`}>
+                      {activeTab === 'sku' && (
+                        <TableCell className="font-mono text-xs text-muted-foreground">
+                          {row.code ?? '--'}
+                        </TableCell>
+                      )}
+                      <TableCell className="font-medium text-foreground">{displayName}</TableCell>
+                      <TableCell className="text-right">
+                        <MoneyText>{formatMoney(row.revenue, locale, 'VND')}</MoneyText>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <MoneyText>{formatMoney(row.cogs, locale, 'VND')}</MoneyText>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <MoneyText className={cn(row.grossProfit.startsWith('-') && 'text-destructive')}>
+                          {formatMoney(row.grossProfit, locale, 'VND')}
+                        </MoneyText>
+                      </TableCell>
+                      <TableCell className="text-right font-mono tabular-nums">
+                        {row.grossMarginPct !== null
+                          ? t('stats.marginPctValue', { pct: row.grossMarginPct })
+                          : '--'}
+                      </TableCell>
+                      <TableCell
+                        className={cn(
+                          'text-right font-mono tabular-nums text-xs',
+                          row.marginDeltaPct?.startsWith('-') ? 'text-destructive' : 'text-muted-foreground',
+                        )}
+                      >
+                        {formatDeltaPct(row.marginDeltaPct)}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={statusBadgeVariant(row.status)} data-testid={`costing-badge-${row.key}`}>
+                          {t(`status.${row.status}`)}
+                        </Badge>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </Card>
+    </PageCanvas>
+  );
+}

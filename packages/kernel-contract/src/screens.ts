@@ -70,6 +70,8 @@ const FINANCE_SCREENS = {
     { path: 'accounting/month-end', app: 'finance', find: 'monthEndHub' },
     // Unified SME Accounting Reports Hub (Wave 69c): searchable Vietnamese SME report catalog, pinned favorites, and Excel export.
     { path: 'accounting/reports', app: 'finance', find: 'financeReports' },
+    // SME Costing & Profitability Hub (Wave 70b, Refs #8126): gross margin by SKU, customer, and channel with MoM delta.
+    { path: 'accounting/costing', app: 'finance', find: 'financeCosting' },
     // The list of the documents: the second tab of Chứng từ, after the Inbox's "Chờ duyệt".
     { path: 'documents', app: 'finance', find: 'documentsAll' },
     // The first tab of Sổ sách (Bút toán, Sổ sách, Tài sản; lean nav F2, #4792), in "Thêm".
