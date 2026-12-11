@@ -165,6 +165,7 @@ suite('external OIDC org sync HTTP + DB invariants (ADR-0068 Step 2, #8037)', ()
       store: {} as BlobStore,
       authenticate,
       pool,
+      db: createDb(pool),
       aiEnabled: false,
       rateLimiter: null,
     });
@@ -207,6 +208,7 @@ suite('external OIDC org sync HTTP + DB invariants (ADR-0068 Step 2, #8037)', ()
       store: {} as BlobStore,
       authenticate,
       pool,
+      db: createDb(pool),
       aiEnabled: false,
       rateLimiter: null,
       externalOrgWebhook: {

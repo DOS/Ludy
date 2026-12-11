@@ -8,7 +8,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { secureHeaders } from 'hono/secure-headers';
 import type pg from 'pg';
 import type { ExtractClient } from '@ludy/extract-contract';
-import { createDb, type Db } from '@ludy/db';
+import type { Db } from '@ludy/db';
 import { schemaMissing } from '@ludy/db/migrate';
 import {
   brandSlug,
@@ -523,6 +523,8 @@ export interface HttpDeps {
   mediaExtractor?: MediaAudioExtractor;
   authenticate: Authenticate;
   pool: pg.Pool;
+  // Optional Kysely handle built by kernel.ts (ludy_app); required when EXTERNAL_ORG_SYNC_MODE=jwt.
+  db?: Db;
   aiEnabled: boolean;
   // Outbound mail for invites (issue #129). Unset: off, and the inviter passes the one-time link on.
   mailer?: MailProvider;
@@ -1296,7 +1298,7 @@ export function createHttpApp(deps: HttpDeps) {
     store,
     undefined,
     drafts.replicas,
-    config.EXTERNAL_ORG_SYNC_MODE === 'jwt' ? { mode: 'jwt', db: createDb(deps.pool) } : undefined,
+    config.EXTERNAL_ORG_SYNC_MODE === 'jwt' && deps.db ? { mode: 'jwt', db: deps.db } : undefined,
   );
   const perMinute = config.API_RATE_LIMIT_PER_MINUTE;
   const limiter = deps.rateLimiter !== undefined ? deps.rateLimiter : perMinute > 0 ? new RateLimiter({ perMinute }) : null;
@@ -2075,8 +2077,7 @@ export function createHttpApp(deps: HttpDeps) {
   const externalOrgWebhookWindowMs = externalOrgWebhook?.replayWindowMs ?? EXTERNAL_ORG_WEBHOOK_REPLAY_WINDOW_MS;
   const externalOrgWebhookLimit = externalOrgWebhook?.limit ?? new RateLimiter({ perMinute: EXTERNAL_ORG_WEBHOOKS_PER_MINUTE });
   const externalOrgWebhookReplays = externalOrgWebhook?.replays ?? new ExternalOrgWebhookReplayCache({ ttlMs: externalOrgWebhookWindowMs * 2 });
-  const externalOrgWebhookDb =
-    externalOrgWebhook && config.EXTERNAL_ORG_SYNC_MODE !== 'off' ? (externalOrgWebhook.db ?? createDb(deps.pool)) : undefined;
+  const externalOrgWebhookDb = externalOrgWebhook?.db ?? deps.db;
   app.post(
     EXTERNAL_ORG_WEBHOOK_PATH,
     async (c, next) => {
