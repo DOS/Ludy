@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure deterministic pre-submit filled draft preview model & watermarked A4 HTML renderer (#8119, Slice 58).
-// Zero new dependencies, 100% offline, AI-off, zero document.write, zero <script>, strict PNG allowlist.
+// Zero new dependencies, 100% offline, AI-off, zero raw DOM sinks, zero <script>, strict PNG allowlist.
 import {
   formatSignNumericValue,
   type EvaluateSignFieldLogicResult,
