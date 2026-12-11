@@ -396,6 +396,7 @@ export async function hrTodayItemsForManager(
   ctx: QueryContext,
   todayVn: string,
   annualCapHours: HrOvertimeAnnualCapHours = HR_OVERTIME_DEFAULT_ANNUAL_CAP_HOURS,
+  now: Date = new Date(),
 ): Promise<TodayItem[]> {
   const items: TodayItem[] = [];
 
@@ -1057,6 +1058,80 @@ export async function hrTodayItemsForManager(
     });
   }
 
+  const openTimesheetPeriods = await ctx.trx
+    .selectFrom('ludy_hr.timesheet_period')
+    .select(['id', 'deadline_at'])
+    .where('org_id', '=', ctx.orgId)
+    .where('status', '=', 'published')
+    .execute();
+
+  if (openTimesheetPeriods.length > 0) {
+    const openPeriodIds = openTimesheetPeriods.map((p) => p.id);
+    const confirmations = await ctx.trx
+      .selectFrom('ludy_hr.timesheet_confirmation as tc')
+      .innerJoin('ludy_hr.payroll_employee as e', (j) =>
+        j.onRef('e.org_id', '=', 'tc.org_id').onRef('e.id', '=', 'tc.employee_id'),
+      )
+      .select(['tc.period_id', 'tc.status'])
+      .where('tc.org_id', '=', ctx.orgId)
+      .where('tc.period_id', 'in', openPeriodIds)
+      .where('e.erased_at', 'is', null)
+      .where('e.status', '=', 'active')
+      .execute();
+
+    let openDisputesCount = 0;
+    const pendingByPeriod = new Map<string, number>();
+    for (const c of confirmations) {
+      if (c.status === 'disputed') {
+        openDisputesCount += 1;
+      } else if (c.status === 'pending') {
+        pendingByPeriod.set(c.period_id, (pendingByPeriod.get(c.period_id) ?? 0) + 1);
+      }
+    }
+
+    if (openDisputesCount > 0) {
+      items.push({
+        app: 'hr',
+        kind: 'flag',
+        id: 'timesheet-disputes-open',
+        title: hrTitle('timesheetDisputesOpen', { count: openDisputesCount }),
+        count: openDisputesCount,
+        severity: 'block',
+        href: '/hr/attendance',
+      });
+    }
+
+    const cutoffMs = now.getTime() + 24 * 60 * 60 * 1000;
+    let unconfirmedDeadlineCount = 0;
+    let earliestDeadline: Date | null = null;
+    let anyPastDeadline = false;
+    for (const p of openTimesheetPeriods) {
+      if (!p.deadline_at) continue;
+      const deadline = new Date(p.deadline_at);
+      if (deadline.getTime() > cutoffMs) continue;
+      const pending = pendingByPeriod.get(p.id) ?? 0;
+      if (pending <= 0) continue;
+      unconfirmedDeadlineCount += pending;
+      if (deadline.getTime() < now.getTime()) anyPastDeadline = true;
+      if (!earliestDeadline || deadline.getTime() < earliestDeadline.getTime()) {
+        earliestDeadline = deadline;
+      }
+    }
+
+    if (unconfirmedDeadlineCount > 0 && earliestDeadline) {
+      items.push({
+        app: 'hr',
+        kind: 'deadline',
+        id: 'timesheet-unconfirmed-deadline',
+        title: hrTitle('timesheetUnconfirmedDeadline', { count: unconfirmedDeadlineCount }),
+        count: unconfirmedDeadlineCount,
+        severity: anyPastDeadline ? 'block' : 'warn',
+        dueAt: earliestDeadline.toISOString(),
+        href: '/hr/attendance',
+      });
+    }
+  }
+
   return items;
 }
 
@@ -1422,7 +1497,7 @@ export const hrToday = defineQuery({
     if (ctx.role === 'owner' || ctx.role === 'admin') {
       const now = input.now ? new Date(input.now) : new Date();
       const todayVn = vietnamToday(now);
-      return zTodayItems.parse(sortTodayItems(await hrTodayItemsForManager(ctx, todayVn, annualCapHours)));
+      return zTodayItems.parse(sortTodayItems(await hrTodayItemsForManager(ctx, todayVn, annualCapHours, now)));
     }
 
     if (ctx.role === 'member') {
