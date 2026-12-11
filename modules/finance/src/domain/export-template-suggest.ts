@@ -410,11 +410,14 @@ export const EXPORT_FIELD_CATALOG: readonly CatalogEntry[] = [
 
 const SHEET_NAME_FORBIDDEN_RE = /[:\\/?*[\]]+/g;
 const CONTROL_CHARS_RE = /\p{Cc}+/gu;
+const INVISIBLE_FORMAT_RE = /\p{Cf}+/gu;
+const FORMULA_PREFIX_RE = /^[=+\-@]+/;
 
 export function normalizeVietnameseToken(raw: string): string {
   return raw
     .normalize('NFKC')
     .replace(CONTROL_CHARS_RE, ' ')
+    .replace(INVISIBLE_FORMAT_RE, '')
     .replace(/[đĐ]/g, 'd')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -432,14 +435,27 @@ export function defaultSheetNameForKind(voucherKind: ExportTemplateVoucherKind):
 }
 
 export function sanitizeSheetName(raw: string, voucherKind: ExportTemplateVoucherKind): string {
-  const cleaned = raw
+  let cleaned = raw
     .normalize('NFKC')
     .replace(CONTROL_CHARS_RE, ' ')
+    .replace(INVISIBLE_FORMAT_RE, '')
     .replace(SHEET_NAME_FORBIDDEN_RE, '')
     .replace(/\s+/g, ' ')
     .trim();
-  const bounded = Array.from(cleaned).slice(0, 31).join('').trim();
-  return bounded.length > 0 ? bounded : defaultSheetNameForKind(voucherKind);
+  let prev = '';
+  while (cleaned !== prev) {
+    prev = cleaned;
+    cleaned = cleaned.replace(/^'+|'+$/g, '').replace(FORMULA_PREFIX_RE, '').trim();
+  }
+  const bounded = Array.from(cleaned)
+    .slice(0, 31)
+    .join('')
+    .replace(/^'+|'+$/g, '')
+    .trim();
+  if (bounded.length === 0 || bounded.toLowerCase() === 'history') {
+    return defaultSheetNameForKind(voucherKind);
+  }
+  return bounded;
 }
 
 export function inferDateFormat(prompt: string): ExportTemplateDateFormat {
@@ -486,6 +502,7 @@ const PREAMBLE_PATTERNS: readonly RegExp[] = [
 function cleanRawToken(token: string): string {
   return token
     .replace(CONTROL_CHARS_RE, ' ')
+    .replace(INVISIBLE_FORMAT_RE, '')
     .replace(/^\s*[-*•\d.)]+\s+/, '')
     .replace(/^["'`]+|["'`]+$/g, '')
     .replace(/[.;:]+$/, '')
@@ -494,8 +511,10 @@ function cleanRawToken(token: string): string {
 }
 
 function formatPreservedHeader(cleaned: string): string {
-  const bounded = Array.from(cleaned).slice(0, 120).join('').trim();
-  if (!bounded) return bounded;
+  const sanitized = cleaned.replace(CONTROL_CHARS_RE, ' ').replace(INVISIBLE_FORMAT_RE, '').trim();
+  if (!sanitized || FORMULA_PREFIX_RE.test(sanitized)) return '';
+  const bounded = Array.from(sanitized).slice(0, 120).join('').trim();
+  if (!bounded) return '';
   // Preserve casing if the user already used uppercase letters (e.g. "MST", "Ngày chứng từ", "DocDate").
   if (/[A-ZÀ-Ỹ]/.test(bounded)) return bounded;
   const chars = Array.from(bounded);

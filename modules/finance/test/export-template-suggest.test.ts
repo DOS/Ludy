@@ -133,4 +133,33 @@ describe('export-template-suggest Tier 1 deterministic mapper', () => {
     expect(normalizeVietnameseToken('Đơn vị tính (*)')).toBe('don vi tinh');
     expect(normalizeVietnameseToken('Địa chỉ NCC')).toBe('dia chi ncc');
   });
+
+  it('neutralizes Excel formula-prefixed headers and strips bidi/stealth characters', () => {
+    const result = suggestExportTemplateDeterministic({
+      voucherKind: 'purchase',
+      prompt: "=1+1 Ngày chứng từ\t+SUM(A1:A9) MST\t=CMD|' /C calc'!A0 Số hóa đơn\t-SUM(A1) Tiền hàng\t@SUM(A1) Thuế GTGT\tTên\u202E nhà cung cấp",
+    });
+
+    expect(result.columns).toEqual([
+      { header: 'Ngày hạch toán', fieldKey: 'entryDate' },
+      { header: 'Mã số thuế', fieldKey: 'party.taxCode' },
+      { header: 'Số hóa đơn', fieldKey: 'invoice.number' },
+      { header: 'Thành tiền', fieldKey: 'line.amount' },
+      { header: 'Tiền thuế GTGT', fieldKey: 'vatAmount' },
+      { header: 'Tên nhà cung cấp', fieldKey: 'party.name' },
+    ]);
+    for (const col of result.columns) {
+      expect(col.header).not.toMatch(/^[=+\-@]/);
+      expect(col.header).not.toMatch(/\p{Cf}/u);
+    }
+  });
+
+  it('sanitizes quoted, formula-prefixed, reserved History, and stealth-char sheet names', () => {
+    expect(sanitizeSheetName("'MySheet'", 'sale')).toBe('MySheet');
+    expect(sanitizeSheetName('=Sheet1', 'purchase')).toBe('Sheet1');
+    expect(sanitizeSheetName("'=Sheet1'", 'purchase')).toBe('Sheet1');
+    expect(sanitizeSheetName('History', 'sale')).toBe('Ban_Hang');
+    expect(sanitizeSheetName('HISTORY', 'cash')).toBe('Thu_Chi');
+    expect(sanitizeSheetName('Bang\u202EKe\u200B2026', 'purchase')).toBe('BangKe2026');
+  });
 });

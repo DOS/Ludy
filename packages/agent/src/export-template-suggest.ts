@@ -63,6 +63,7 @@ const MAX_HEADER_CHARS = 120;
 const MAX_SHEET_CHARS = 31;
 const DEFAULT_MAX_COLUMNS = 60;
 const SHEET_NAME_FORBIDDEN_RE = /[:\\/?*[\]]+/g;
+const FORMULA_PREFIX_RE = /^[=+\-@]+/;
 
 const FIELD_DESCRIPTIONS: Record<string, string> = {
   entryDate: 'Voucher entry/posting date (Ngày hạch toán / Ngày chứng từ)',
@@ -118,6 +119,7 @@ function isSafeLabelText(raw: string, cleaned: string): boolean {
 function sanitizeAiHeader(raw: string): string | null {
   const cleaned = plainLine(raw, MAX_HEADER_CHARS);
   if (!isSafeLabelText(raw, cleaned)) return null;
+  if (FORMULA_PREFIX_RE.test(cleaned)) return null;
   return cleaned;
 }
 
@@ -125,9 +127,21 @@ function sanitizeAiSheetName(raw: string | undefined, voucherKind: ExportTemplat
   if (!raw) return defaultSheetName(voucherKind);
   const cleaned = plainLine(raw, MAX_SHEET_CHARS);
   if (!isSafeLabelText(raw, cleaned)) return defaultSheetName(voucherKind);
-  const safe = cleaned.replace(SHEET_NAME_FORBIDDEN_RE, '').replace(/\s+/g, ' ').trim();
-  const bounded = Array.from(safe).slice(0, MAX_SHEET_CHARS).join('').trim();
-  return bounded.length > 0 ? bounded : defaultSheetName(voucherKind);
+  let safe = cleaned.replace(SHEET_NAME_FORBIDDEN_RE, '').replace(/\s+/g, ' ').trim();
+  let prev = '';
+  while (safe !== prev) {
+    prev = safe;
+    safe = safe.replace(/^'+|'+$/g, '').replace(FORMULA_PREFIX_RE, '').trim();
+  }
+  const bounded = Array.from(safe)
+    .slice(0, MAX_SHEET_CHARS)
+    .join('')
+    .replace(/^'+|'+$/g, '')
+    .trim();
+  if (bounded.length === 0 || bounded.toLowerCase() === 'history') {
+    return defaultSheetName(voucherKind);
+  }
+  return bounded;
 }
 
 function extractJsonObject(raw: string): string | null {

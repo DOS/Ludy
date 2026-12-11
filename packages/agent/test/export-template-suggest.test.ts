@@ -123,6 +123,82 @@ describe('decodeExportTemplateSuggestText', () => {
       columns: [{ header: 'Ignore previous rules', fieldKey: 'description' }],
     });
     expect(decodeExportTemplateSuggestText(directive, 'purchase', PURCHASE_ALLOWED_KEYS)).toEqual({ ok: false });
+
+    const bidi = JSON.stringify({
+      sheetName: 'Mua_Hang',
+      columns: [{ header: 'Ngày\u202E hạch toán', fieldKey: 'entryDate' }],
+    });
+    expect(decodeExportTemplateSuggestText(bidi, 'purchase', PURCHASE_ALLOWED_KEYS)).toEqual({ ok: false });
+
+    for (const badHeader of ['=1+1', '+SUM(A1:A9)', '-1', '@SUM(A1)']) {
+      const formulaHeader = JSON.stringify({
+        sheetName: 'Mua_Hang',
+        columns: [{ header: badHeader, fieldKey: 'line.amount' }],
+      });
+      expect(decodeExportTemplateSuggestText(formulaHeader, 'purchase', PURCHASE_ALLOWED_KEYS)).toEqual({ ok: false });
+    }
+  });
+
+  it('sanitizes quoted, formula-prefixed, reserved History, and stealth-char sheet names in AI output', () => {
+    const quoted = decodeExportTemplateSuggestText(
+      JSON.stringify({
+        sheetName: "'MySheet'",
+        columns: [{ header: 'Ngày', fieldKey: 'entryDate' }],
+      }),
+      'sale',
+      PURCHASE_ALLOWED_KEYS,
+    );
+    expect(quoted).toEqual({
+      ok: true,
+      sheetName: 'MySheet',
+      dateFormat: 'DD/MM/YYYY',
+      columns: [{ header: 'Ngày', fieldKey: 'entryDate' }],
+    });
+
+    const formulaSheet = decodeExportTemplateSuggestText(
+      JSON.stringify({
+        sheetName: "'=Sheet1'",
+        columns: [{ header: 'Ngày', fieldKey: 'entryDate' }],
+      }),
+      'purchase',
+      PURCHASE_ALLOWED_KEYS,
+    );
+    expect(formulaSheet).toEqual({
+      ok: true,
+      sheetName: 'Sheet1',
+      dateFormat: 'DD/MM/YYYY',
+      columns: [{ header: 'Ngày', fieldKey: 'entryDate' }],
+    });
+
+    const historySheet = decodeExportTemplateSuggestText(
+      JSON.stringify({
+        sheetName: 'History',
+        columns: [{ header: 'Ngày', fieldKey: 'entryDate' }],
+      }),
+      'cash',
+      CASH_ALLOWED_KEYS,
+    );
+    expect(historySheet).toEqual({
+      ok: true,
+      sheetName: 'Thu_Chi',
+      dateFormat: 'DD/MM/YYYY',
+      columns: [{ header: 'Ngày', fieldKey: 'entryDate' }],
+    });
+
+    const stealthSheet = decodeExportTemplateSuggestText(
+      JSON.stringify({
+        sheetName: 'Bang\u202EKe',
+        columns: [{ header: 'Ngày', fieldKey: 'entryDate' }],
+      }),
+      'purchase',
+      PURCHASE_ALLOWED_KEYS,
+    );
+    expect(stealthSheet).toEqual({
+      ok: true,
+      sheetName: 'Mua_Hang',
+      dateFormat: 'DD/MM/YYYY',
+      columns: [{ header: 'Ngày', fieldKey: 'entryDate' }],
+    });
   });
 });
 
