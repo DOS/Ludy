@@ -597,9 +597,9 @@ describe('macOS 14.2+ native per-app Core Audio Process Tap (#8094)', () => {
       platform: 'darwin',
       isPackaged: false,
       arch: 'arm64',
-      exists: (p) => p.endsWith('/apps/desktop/out/native/darwin-arm64/ludy-coreaudio-tap'),
+      exists: (p) => p.replace(/\\/g, '/').endsWith('/apps/desktop/out/native/darwin-arm64/ludy-coreaudio-tap'),
     });
-    expect(devHit).toMatch(/\/apps\/desktop\/out\/native\/darwin-arm64\/ludy-coreaudio-tap$/);
+    expect(devHit?.replace(/\\/g, '/')).toMatch(/\/apps\/desktop\/out\/native\/darwin-arm64\/ludy-coreaudio-tap$/);
     expect(MAC_AUDIO_CAPTURE_SETTINGS_URL).toBe('x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture');
   });
 

@@ -21,6 +21,7 @@
 #import <Foundation/Foundation.h>
 
 #include <libproc.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/proc_info.h>
 #include <unistd.h>
@@ -631,10 +632,25 @@ int main(int argc, char* argv[]) {
         return (status == kAudioDevicePermissionsError || status == EPERM) ? kExitPermissionDenied : 1;
       }
 
-      // Watch stdin EOF so parent closing pipe terminates capture cleanly.
+      // Watch stdin EOF with poll() so main() can always join stdinThread cleanly on shutdown.
       std::thread stdinThread([]() {
         uint8_t sink[64];
+        struct pollfd pfd;
+        pfd.fd = STDIN_FILENO;
+        pfd.events = POLLIN;
         while (!gStopRequested.load(std::memory_order_acquire)) {
+          pfd.revents = 0;
+          int ready = poll(&pfd, 1, 100);
+          if (ready < 0) {
+            if (errno == EINTR) continue;
+            break;
+          }
+          if (ready == 0) {
+            continue;
+          }
+          if ((pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) != 0 && (pfd.revents & POLLIN) == 0) {
+            break;
+          }
           ssize_t n = read(STDIN_FILENO, sink, sizeof(sink));
           if (n == 0) {
             break;
@@ -694,12 +710,24 @@ int main(int argc, char* argv[]) {
               break;
             }
           }
-          if (convStatus == kNoMoreInputData || convStatus != noErr || outFrames == 0) {
+          if (convStatus == kNoMoreInputData) {
+            break;
+          }
+          if (convStatus != noErr) {
+            AudioConverterReset(converter);
+            break;
+          }
+          if (outFrames == 0) {
             break;
           }
         }
 
         ring->readIdx.store(r + 1, std::memory_order_release);
+      }
+
+      gStopRequested.store(true, std::memory_order_release);
+      if (stdinThread.joinable()) {
+        stdinThread.join();
       }
 
       // Clean reverse-order teardown (IOProc stopped & destroyed before ring unique_ptr goes out of scope).
@@ -714,9 +742,6 @@ int main(int argc, char* argv[]) {
       CFRelease(tapUID);
       AudioHardwareDestroyProcessTap(tapID);
 
-      if (stdinThread.joinable()) {
-        stdinThread.detach();
-      }
       return 0;
     } else {
       std::fputs("PROCESS_LOOPBACK_UNSUPPORTED:macos_lt_14_2\n", stderr);

@@ -346,6 +346,7 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
           }
           if (probeKind === 'coreaudio' && stderrTail.includes('TARGET_PID_NOT_FOUND')) {
             finishErr(new Error('TARGET_PID_NOT_FOUND'));
+            return;
           }
         };
         const onError = () => finishErr(makeProbeUnsupported());
