@@ -399,14 +399,28 @@ ${rowsHtml}
 </html>`;
 }
 
-export function openQuarterlyReceivablesPrintWindow(html: string): boolean {
-  const win = window.open('', '_blank');
-  if (!win) return false;
-  win.opener = null;
-  win.document.open();
-  win.document.write(html);
-  win.document.close();
-  win.focus();
-  win.print();
+export function openQuarterlyReceivablesPrintWindow(
+  html: string,
+  fallbackFilename = 'ludy-sign-receivables-summary.html',
+): boolean {
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const win = window.open(url, '_blank', 'noopener,noreferrer');
+  if (win) {
+    setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, 60_000);
+    return true;
+  }
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = fallbackFilename;
+  anchor.style.display = 'none';
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 10_000);
   return true;
 }
