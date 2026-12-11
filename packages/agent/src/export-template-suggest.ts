@@ -128,6 +128,22 @@ function sanitizeAiHeader(raw: string): string | null {
   return cleaned;
 }
 
+function trimLeadingChars(value: string, chars: string): string {
+  let start = 0;
+  while (start < value.length && chars.includes(value[start] ?? '')) {
+    start += 1;
+  }
+  return value.slice(start);
+}
+
+function trimEdgeQuotes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value[start] === "'") start += 1;
+  while (end > start && value[end - 1] === "'") end -= 1;
+  return value.slice(start, end);
+}
+
 function sanitizeAiSheetName(raw: string | undefined, voucherKind: ExportTemplateSuggestVoucherKind): string {
   if (!raw) return defaultSheetName(voucherKind);
   const cleaned = plainLine(raw, MAX_SHEET_CHARS);
@@ -136,13 +152,9 @@ function sanitizeAiSheetName(raw: string | undefined, voucherKind: ExportTemplat
   let prev = '';
   while (safe !== prev) {
     prev = safe;
-    safe = safe.replace(/^'+|'+$/g, '').replace(FORMULA_PREFIX_RE, '').trim();
+    safe = trimLeadingChars(trimEdgeQuotes(safe), '=+-@').trim();
   }
-  const bounded = Array.from(safe)
-    .slice(0, MAX_SHEET_CHARS)
-    .join('')
-    .replace(/^'+|'+$/g, '')
-    .trim();
+  const bounded = trimEdgeQuotes(Array.from(safe).slice(0, MAX_SHEET_CHARS).join('')).trim();
   if (bounded.length === 0 || bounded.toLowerCase() === 'history') {
     return defaultSheetName(voucherKind);
   }

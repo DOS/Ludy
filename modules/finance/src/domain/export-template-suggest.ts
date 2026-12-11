@@ -440,6 +440,26 @@ export function defaultSheetNameForKind(voucherKind: ExportTemplateVoucherKind):
   return 'Thu_Chi';
 }
 
+function trimLeadingChars(value: string, chars: string): string {
+  let start = 0;
+  while (start < value.length && chars.includes(value[start] ?? '')) {
+    start += 1;
+  }
+  return value.slice(start);
+}
+
+function trimTrailingChars(value: string, chars: string): string {
+  let end = value.length;
+  while (end > 0 && chars.includes(value[end - 1] ?? '')) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
+function trimEdgeChars(value: string, chars: string): string {
+  return trimTrailingChars(trimLeadingChars(value, chars), chars);
+}
+
 export function sanitizeSheetName(raw: string, voucherKind: ExportTemplateVoucherKind): string {
   let cleaned = raw
     .normalize('NFKC')
@@ -451,13 +471,9 @@ export function sanitizeSheetName(raw: string, voucherKind: ExportTemplateVouche
   let prev = '';
   while (cleaned !== prev) {
     prev = cleaned;
-    cleaned = cleaned.replace(/^'+|'+$/g, '').replace(FORMULA_PREFIX_RE, '').trim();
+    cleaned = trimLeadingChars(trimEdgeChars(cleaned, "'"), '=+-@').trim();
   }
-  const bounded = Array.from(cleaned)
-    .slice(0, 31)
-    .join('')
-    .replace(/^'+|'+$/g, '')
-    .trim();
+  const bounded = trimEdgeChars(Array.from(cleaned).slice(0, 31).join(''), "'").trim();
   if (bounded.length === 0 || bounded.toLowerCase() === 'history') {
     return defaultSheetNameForKind(voucherKind);
   }
@@ -477,13 +493,14 @@ export function inferDateFormat(prompt: string): ExportTemplateDateFormat {
   return 'DD/MM/YYYY';
 }
 
+const EXPLICIT_SHEET_CLAUSE_RE =
+  /(?:^|[,;\n|]) ?(?:sheet|ten sheet|tên sheet|trang t[ií]nh)(?: ?[:=] ?| (?:tên )?là )([^,\n;|]+)/iu;
+
 export function inferSheetName(prompt: string, voucherKind: ExportTemplateVoucherKind): string {
-  const explicitMatch =
-    /(?:^|[\s,;(|])(?:sheet|ten\s*sheet|tên\s*sheet|trang\s*t[ií]nh)\s*(?::|=|\s+tên\s+là\s+|\s+là\s+)\s*"?([^"\n,;|]+)"?/iu.exec(
-      prompt,
-    );
+  const collapsed = prompt.replace(/[ \t]+/g, ' ');
+  const explicitMatch = EXPLICIT_SHEET_CLAUSE_RE.exec(collapsed);
   if (explicitMatch?.[1]) {
-    const candidate = explicitMatch[1].trim();
+    const candidate = trimEdgeChars(explicitMatch[1].trim(), '"');
     if (candidate.length > 0) {
       return sanitizeSheetName(candidate, voucherKind);
     }
@@ -500,20 +517,52 @@ export function inferSheetName(prompt: string, voucherKind: ExportTemplateVouche
 const META_TOKEN_RE =
   /^(?:dd mm yyyy|yyyy mm dd|iso|iso date|dinh dang ngay(?: dd mm yyyy| yyyy mm dd| iso)?|date format(?: dd mm yyyy| yyyy mm dd| iso)?|sheet .+|ten sheet .+|trang tinh .+)$/;
 
-const PREAMBLE_PATTERNS: readonly RegExp[] = [
-  /^.*?(?:bao\s+gồm|gồm\s+các\s+cột|gồm|với\s+các\s+cột|các\s+cột|columns?|including|with\s+columns?|with)\s*:?\s*/iu,
-  /^.*?(?:bao\s+gom|gom\s+cac\s+cot|gom|voi\s+cac\s+cot|cac\s+cot)\s*:?\s*/iu,
+const PREAMBLE_KEYWORDS: readonly string[] = [
+  'bao gồm',
+  'gồm các cột',
+  'với các cột',
+  'các cột',
+  'gồm',
+  'bao gom',
+  'gom cac cot',
+  'voi cac cot',
+  'cac cot',
+  'gom',
+  'with columns',
+  'columns',
+  'column',
+  'including',
+  'with',
 ];
 
+function stripPreamble(body: string): string {
+  const lower = body.toLocaleLowerCase('vi');
+  for (const keyword of PREAMBLE_KEYWORDS) {
+    const idx = lower.indexOf(keyword);
+    if (idx === -1) continue;
+    const afterIdx = idx + keyword.length;
+    const prevChar = idx > 0 ? lower[idx - 1] ?? ' ' : ' ';
+    const nextChar = lower[afterIdx] ?? '';
+    if (/[\p{L}\p{N}]/u.test(prevChar) || /[\p{L}\p{N}]/u.test(nextChar)) continue;
+    const rest = trimLeadingChars(body.slice(afterIdx).trim(), ':').trim();
+    if (rest.length > 0) return rest;
+  }
+  return body;
+}
+
 function cleanRawToken(token: string): string {
-  return token
+  let cleaned = token
     .replace(CONTROL_CHARS_RE, ' ')
     .replace(INVISIBLE_FORMAT_RE, '')
-    .replace(/^\s*[-*•\d.)]+\s+/, '')
-    .replace(/^["'`]+|["'`]+$/g, '')
-    .replace(/[.;:]+$/, '')
     .replace(/\s+/g, ' ')
     .trim();
+  const bulletMatch = /^[-*•\d.)]+ /.exec(cleaned);
+  if (bulletMatch) {
+    cleaned = cleaned.slice(bulletMatch[0].length);
+  }
+  cleaned = trimEdgeChars(cleaned, '"\'`');
+  cleaned = trimTrailingChars(cleaned, '.;:');
+  return cleaned.trim();
 }
 
 function formatPreservedHeader(cleaned: string): string {
@@ -527,12 +576,17 @@ function formatPreservedHeader(cleaned: string): string {
   return (chars[0] ?? '').toLocaleUpperCase('vi') + chars.slice(1).join('');
 }
 
+const SHEET_CLAUSE_GLOBAL_RE =
+  /(?:^|[,;\n|]) ?(?:sheet|ten sheet|tên sheet|trang t[ií]nh)(?: ?[:=] ?| (?:tên )?là )[^,\n;|]+/giu;
+const DATE_FORMAT_CLAUSE_RE =
+  /(?:^|[,;\n|]) ?(?:định dạng ngày|dinh dang ngay|date format)(?: ?: ?| )?(?:dd\/mm\/yyyy|yyyy-mm-dd|iso)?/giu;
+
 function stripMetadataClauses(text: string): string {
   return text
-    .replace(/(?:^|[,;\n|])\s*(?:sheet|ten\s*sheet|tên\s*sheet|trang\s*t[ií]nh)\s*(?::|=|\s+là\s+)[^,\n;|]+/giu, '')
-    .replace(/(?:^|[,;\n|])\s*(?:định\s*dạng\s*ngày|dinh\s*dang\s*ngay|date\s*format)\s*:?\s*(?:dd\/mm\/yyyy|yyyy-mm-dd|iso)?/giu, '')
-    .replace(/\b(?:định\s*dạng\s*ngày|dinh\s*dang\s*ngay|date\s*format)\s+(?:dd\/mm\/yyyy|yyyy-mm-dd|iso)\b/giu, '')
-    .replace(/\b(?:ngày\s+iso|iso\s+date|yyyy-mm-dd|dd\/mm\/yyyy)\b/giu, '')
+    .replace(/[ \t]+/g, ' ')
+    .replace(SHEET_CLAUSE_GLOBAL_RE, '')
+    .replace(DATE_FORMAT_CLAUSE_RE, '')
+    .replace(/\b(?:ngày iso|iso date|yyyy-mm-dd|dd\/mm\/yyyy)\b/giu, '')
     .trim();
 }
 
@@ -561,19 +615,10 @@ function extractPromptTokens(prompt: string): string[] {
   }
 
   // Mode 3: CSV header row or Vietnamese/English natural description.
-  let body = stripMetadataClauses(rawLines.join(', '));
-  for (const pattern of PREAMBLE_PATTERNS) {
-    if (pattern.test(body)) {
-      const stripped = body.replace(pattern, '').trim();
-      if (stripped.length > 0) {
-        body = stripped;
-        break;
-      }
-    }
-  }
+  const body = stripPreamble(stripMetadataClauses(rawLines.join(', ')));
 
   return body
-    .split(/,|;|\||\s+và\s+|\s+va\s+|\s+and\s+|\s*\+\s*/iu)
+    .split(/,|;|\|| (?:và|va|and) | ?\+ ?/iu)
     .map(cleanRawToken)
     .filter((t) => t.length > 0)
     .filter((t) => !META_TOKEN_RE.test(normalizeVietnameseToken(t)));

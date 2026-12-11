@@ -34,6 +34,7 @@ import { HrApprovalHubPanel } from '../components/hr-approval-hub-panel.tsx';
 import { HrChatSettingsPanel } from '../components/hr-chat-settings-panel.tsx';
 import { HrLeaveCarryoverPanel } from '../components/hr-leave-carryover-panel.tsx';
 import { HrShiftsPanel } from '../components/hr-shifts-panel.tsx';
+import { HrTimesheetFreezePanel } from '../components/hr-timesheet-freeze-panel.tsx';
 import {
   HrAttendanceCorrectionsQueuePanel,
   HrCompOffLedgerPanel,
@@ -210,7 +211,15 @@ export function HrAttendancePage() {
   const { locale } = useLocaleSetting();
 
   const [month, setMonth] = useState(() => vietnamMonth(new Date()));
-  const [activeTab, setActiveTab] = useState<'attendance' | 'shifts' | 'approvals'>('attendance');
+  const [activeTab, setActiveTab] = useState<'attendance' | 'shifts' | 'approvals' | 'timesheet'>(() => {
+    if (typeof window !== 'undefined') {
+      const tabParam = new URLSearchParams(window.location.search).get('tab');
+      if (tabParam === 'attendance' || tabParam === 'shifts' || tabParam === 'approvals' || tabParam === 'timesheet') {
+        return tabParam;
+      }
+    }
+    return 'attendance';
+  });
   const [selectedEntityId, setSelectedEntityId] = useState('');
   const [anomaliesOnly, setAnomaliesOnly] = useState(false);
   const [rotatedQr, setRotatedQr] = useState<RotatedQrBanner | null>(null);
@@ -251,6 +260,13 @@ export function HrAttendancePage() {
     staleTime: 15_000,
   });
 
+  const l1TimesheetQ = useQuery({
+    ...orpc.hr.timesheetPeriod.get.queryOptions({ input: { month } }),
+    enabled: !canManage && roleHere === 'member',
+    retry: false,
+    staleTime: 15_000,
+  });
+
   const entitiesQ = useQuery({
     ...orpc.legalEntities.list.queryOptions(),
     enabled: canManage,
@@ -285,44 +301,70 @@ export function HrAttendancePage() {
   const attendanceTabRef = useRef<HTMLButtonElement>(null);
   const shiftsTabRef = useRef<HTMLButtonElement>(null);
   const approvalsTabRef = useRef<HTMLButtonElement>(null);
+  const timesheetTabRef = useRef<HTMLButtonElement>(null);
   const memberApprovalsTabRef = useRef<HTMLButtonElement>(null);
   const memberShiftsTabRef = useRef<HTMLButtonElement>(null);
+  const memberTimesheetTabRef = useRef<HTMLButtonElement>(null);
 
-  const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, current: 'attendance' | 'shifts' | 'approvals') => {
+  const onTabKeyDown = (
+    e: KeyboardEvent<HTMLButtonElement>,
+    current: 'attendance' | 'shifts' | 'approvals' | 'timesheet',
+  ) => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
     e.preventDefault();
-    const order: readonly ('attendance' | 'shifts' | 'approvals')[] = ['attendance', 'shifts', 'approvals'];
+    const order: readonly ('attendance' | 'shifts' | 'approvals' | 'timesheet')[] = [
+      'attendance',
+      'shifts',
+      'approvals',
+      'timesheet',
+    ];
     const idx = order.indexOf(current);
-    const next: 'attendance' | 'shifts' | 'approvals' =
+    const next: 'attendance' | 'shifts' | 'approvals' | 'timesheet' =
       e.key === 'Home'
         ? 'attendance'
         : e.key === 'End'
-          ? 'approvals'
+          ? 'timesheet'
           : e.key === 'ArrowRight'
             ? order[(idx + 1) % order.length]!
             : order[(idx - 1 + order.length) % order.length]!;
     setActiveTab(next);
-    (next === 'attendance' ? attendanceTabRef : next === 'shifts' ? shiftsTabRef : approvalsTabRef).current?.focus();
+    const refMap = {
+      attendance: attendanceTabRef,
+      shifts: shiftsTabRef,
+      approvals: approvalsTabRef,
+      timesheet: timesheetTabRef,
+    } as const;
+    refMap[next].current?.focus();
   };
 
   const onMemberTabKeyDown = (
     e: KeyboardEvent<HTMLButtonElement>,
-    current: 'approvals' | 'shifts',
+    current: 'approvals' | 'shifts' | 'timesheet',
     showShifts: boolean,
+    showTimesheet: boolean,
   ) => {
-    if (!showShifts) return;
+    const order: ('approvals' | 'shifts' | 'timesheet')[] = ['approvals'];
+    if (showShifts) order.push('shifts');
+    if (showTimesheet) order.push('timesheet');
+    if (order.length <= 1) return;
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
     e.preventDefault();
-    const order: readonly ('approvals' | 'shifts')[] = ['approvals', 'shifts'];
     const idx = order.indexOf(current);
-    const next: 'approvals' | 'shifts' =
+    const next =
       e.key === 'Home'
-        ? 'approvals'
+        ? order[0]!
         : e.key === 'End'
-          ? 'shifts'
-          : order[(idx + 1) % order.length]!;
+          ? order[order.length - 1]!
+          : e.key === 'ArrowRight'
+            ? order[(idx + 1) % order.length]!
+            : order[(idx - 1 + order.length) % order.length]!;
     setActiveTab(next);
-    (next === 'approvals' ? memberApprovalsTabRef : memberShiftsTabRef).current?.focus();
+    const refMap = {
+      approvals: memberApprovalsTabRef,
+      shifts: memberShiftsTabRef,
+      timesheet: memberTimesheetTabRef,
+    } as const;
+    refMap[next].current?.focus();
   };
 
   const rotateQr = useMutation({
@@ -423,9 +465,15 @@ export function HrAttendancePage() {
       l1ApprovalsQ.data &&
         (l1ApprovalsQ.data.counts.total > 0 || l1ApprovalsQ.data.activeDelegationsAsDelegate.length > 0),
     );
-    if (l1RosterQ.data || hasL1Approvals) {
-      const showShifts = Boolean(l1RosterQ.data);
-      const effectiveMemberTab = activeTab === 'shifts' && showShifts ? 'shifts' : 'approvals';
+    const showShifts = Boolean(l1RosterQ.data);
+    const showTimesheet = Boolean(l1TimesheetQ.data || l1RosterQ.data);
+    if (l1RosterQ.data || hasL1Approvals || l1TimesheetQ.data) {
+      const effectiveMemberTab =
+        activeTab === 'shifts' && showShifts
+          ? 'shifts'
+          : activeTab === 'timesheet' && showTimesheet
+            ? 'timesheet'
+            : 'approvals';
       return (
         <div className="space-y-6">
           <PageHeader title={t('title')} subtitle={t('subtitle')} />
@@ -442,7 +490,7 @@ export function HrAttendancePage() {
               size="sm"
               className={PHONE_TARGET}
               onClick={() => setActiveTab('approvals')}
-              onKeyDown={(e) => onMemberTabKeyDown(e, 'approvals', showShifts)}
+              onKeyDown={(e) => onMemberTabKeyDown(e, 'approvals', showShifts, showTimesheet)}
               data-testid="hr-attendance-tab-approvals"
             >
               {t('approvalsTab')}
@@ -460,10 +508,29 @@ export function HrAttendancePage() {
                 size="sm"
                 className={PHONE_TARGET}
                 onClick={() => setActiveTab('shifts')}
-                onKeyDown={(e) => onMemberTabKeyDown(e, 'shifts', showShifts)}
+                onKeyDown={(e) => onMemberTabKeyDown(e, 'shifts', showShifts, showTimesheet)}
                 data-testid="hr-attendance-tab-shifts"
               >
                 {t('shiftsTab')}
+              </Button>
+            )}
+            {showTimesheet && (
+              <Button
+                ref={memberTimesheetTabRef}
+                id="hr-attendance-member-tab-timesheet"
+                type="button"
+                role="tab"
+                aria-selected={effectiveMemberTab === 'timesheet'}
+                aria-controls={effectiveMemberTab === 'timesheet' ? 'hr-attendance-member-tabpanel-timesheet' : undefined}
+                tabIndex={effectiveMemberTab === 'timesheet' ? 0 : -1}
+                variant={effectiveMemberTab === 'timesheet' ? 'default' : 'outline'}
+                size="sm"
+                className={PHONE_TARGET}
+                onClick={() => setActiveTab('timesheet')}
+                onKeyDown={(e) => onMemberTabKeyDown(e, 'timesheet', showShifts, showTimesheet)}
+                data-testid="hr-attendance-tab-timesheet"
+              >
+                {t('timesheetFreezeTab')}
               </Button>
             )}
           </div>
@@ -474,6 +541,19 @@ export function HrAttendancePage() {
               aria-labelledby="hr-attendance-member-tab-shifts"
             >
               <HrShiftsPanel legalEntityId={l1RosterQ.data.legalEntityId} canManageOrgRoster={false} />
+            </div>
+          ) : effectiveMemberTab === 'timesheet' && showTimesheet ? (
+            <div
+              id="hr-attendance-member-tabpanel-timesheet"
+              role="tabpanel"
+              aria-labelledby="hr-attendance-member-tab-timesheet"
+            >
+              <HrTimesheetFreezePanel
+                legalEntityId={l1TimesheetQ.data?.legalEntityId ?? l1RosterQ.data?.legalEntityId}
+                month={month}
+                isAdmin={false}
+                onMonthChange={setMonth}
+              />
             </div>
           ) : (
             <div
@@ -677,6 +757,23 @@ export function HrAttendancePage() {
         >
           {t('approvalsTab')}
         </Button>
+        <Button
+          ref={timesheetTabRef}
+          id="hr-attendance-tab-timesheet"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'timesheet'}
+          aria-controls={activeTab === 'timesheet' ? 'hr-attendance-tabpanel-timesheet' : undefined}
+          tabIndex={activeTab === 'timesheet' ? 0 : -1}
+          variant={activeTab === 'timesheet' ? 'default' : 'outline'}
+          size="sm"
+          className={PHONE_TARGET}
+          onClick={() => setActiveTab('timesheet')}
+          onKeyDown={(e) => onTabKeyDown(e, 'timesheet')}
+          data-testid="hr-attendance-tab-timesheet"
+        >
+          {t('timesheetFreezeTab')}
+        </Button>
       </div>
 
       {activeTab === 'approvals' ? (
@@ -700,6 +797,19 @@ export function HrAttendancePage() {
           aria-labelledby="hr-attendance-tab-shifts"
         >
           <HrShiftsPanel legalEntityId={activeEntityId} canManageOrgRoster={true} />
+        </div>
+      ) : activeTab === 'timesheet' ? (
+        <div
+          id="hr-attendance-tabpanel-timesheet"
+          role="tabpanel"
+          aria-labelledby="hr-attendance-tab-timesheet"
+        >
+          <HrTimesheetFreezePanel
+            legalEntityId={activeEntityId}
+            month={month}
+            isAdmin={true}
+            onMonthChange={setMonth}
+          />
         </div>
       ) : (
         <div
