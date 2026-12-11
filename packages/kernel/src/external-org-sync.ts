@@ -117,7 +117,7 @@ function trimDashes(value: string): string {
   return value.slice(start, end);
 }
 
-// Normalizes a requested external slug into a valid ASCII slug (3..64 chars).
+// Normalizes a requested external slug into a valid ASCII slug (3..48 chars, matching ludy_kernel.tenant.slug CHECK).
 // Never used as a lookup key: organizations are bound strictly by (external_issuer, external_org_id).
 export function normalizeExternalOrgSlug(rawSlug: string, fallbackName: string): string {
   const normalized = trimDashes(
@@ -127,7 +127,7 @@ export function normalizeExternalOrgSlug(rawSlug: string, fallbackName: string):
       .replace(/đ/gi, 'd')
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-'),
-  ).slice(0, 64);
+  ).slice(0, 48);
   const trimmed = trimDashes(normalized);
   return trimmed.length >= 3 ? trimmed : slugify(fallbackName);
 }
@@ -292,34 +292,43 @@ export const syncExternalOrgCommand = defineCommand({
 
     if (input.action === 'upsert') {
       const normalizedSlug = normalizeExternalOrgSlug(input.slug, input.name);
-      await ctx.trx
-        .updateTable('ludy_kernel.org_external_link')
-        .set({
-          external_slug: normalizedSlug,
-          status: 'active',
-          last_synced_at: ctx.now,
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', link.id)
-        .execute();
 
-      const tenant = await ctx.trx
+      // Plain-read tenant metadata first (no FOR UPDATE yet) to check status and preserve canonical lock order
+      // (org_external_link -> tenant_member -> tenant) matching kernel.member.change_role / removeMember.
+      const tenantSnapshot = await ctx.trx
         .selectFrom('ludy_kernel.tenant')
         .select(['slug', 'name', 'status'])
         .where('org_id', '=', ctx.orgId)
-        .forUpdate()
         .executeTakeFirstOrThrow();
 
-      let renamed = false;
-      const previousName = tenant.name;
-      if (tenant.status === 'active' && tenant.name !== input.name) {
-        await ctx.trx
-          .updateTable('ludy_kernel.tenant')
-          .set({ name: input.name })
-          .where('org_id', '=', ctx.orgId)
-          .execute();
-        renamed = true;
+      // Fail closed: a stale JWT never reactivates a suspended org link or mutates a non-active tenant.
+      if ((link.status === 'suspended' && input.trigger === 'jwt') || tenantSnapshot.status !== 'active') {
+        const skipReason = link.status === 'suspended' ? 'link_suspended' : 'tenant_not_active';
+        ctx.audit({
+          action: 'upsert',
+          trigger: input.trigger,
+          external_issuer: input.externalIssuer,
+          external_org_id: input.externalOrgId,
+          external_slug: normalizedSlug,
+          skipped: true,
+          reason: skipReason,
+          target_user: input.userId ?? null,
+        });
+        return {
+          action: 'upsert',
+          orgId: ctx.orgId,
+          slug: tenantSnapshot.slug,
+          name: tenantSnapshot.name,
+          linkStatus: link.status,
+          orgCreated: false,
+          membershipCreated: false,
+          renamed: false,
+          previousRole: null,
+          role: null,
+          roleChanged: false,
+          lastOwnerPreserved: false,
+          lastChiefAccountantPreserved: false,
+        };
       }
 
       let previousRole: MemberRole | null = null;
@@ -328,6 +337,7 @@ export const syncExternalOrgCommand = defineCommand({
       let lastOwnerPreserved = false;
       let lastChiefAccountantPreserved = false;
 
+      // Lock and update tenant_member BEFORE locking/updating tenant (prevents AB-BA deadlock with chief_accountant_keep_guard).
       if (input.userId) {
         const mappedRole = mapExternalOrgRole(input.externalRole);
         const lockedRows = await ctx.trx
@@ -378,6 +388,36 @@ export const syncExternalOrgCommand = defineCommand({
             effectiveRole = target.role;
           }
         }
+      }
+
+      await ctx.trx
+        .updateTable('ludy_kernel.org_external_link')
+        .set({
+          external_slug: normalizedSlug,
+          status: 'active',
+          last_synced_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', link.id)
+        .execute();
+
+      const tenant = await ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['slug', 'name', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .forUpdate()
+        .executeTakeFirstOrThrow();
+
+      let renamed = false;
+      const previousName = tenant.name;
+      if (tenant.status === 'active' && tenant.name !== input.name) {
+        await ctx.trx
+          .updateTable('ludy_kernel.tenant')
+          .set({ name: input.name })
+          .where('org_id', '=', ctx.orgId)
+          .execute();
+        renamed = true;
       }
 
       ctx.audit({

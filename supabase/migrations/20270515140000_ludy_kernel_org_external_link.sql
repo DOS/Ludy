@@ -100,6 +100,8 @@ DECLARE
   v_role text;
   v_org uuid;
   v_slug text;
+  v_link_status text;
+  v_tenant_status text;
   v_hash text;
   v_created boolean := false;
   v_membership_created boolean := false;
@@ -131,8 +133,8 @@ BEGIN
     pg_catalog.hashtextextended('kernel.org.sync_external:' || v_issuer || '|' || v_ext_id, 0)
   );
 
-  SELECT l.org_id, t.slug
-    INTO v_org, v_slug
+  SELECT l.org_id, t.slug, l.status, t.status
+    INTO v_org, v_slug, v_link_status, v_tenant_status
   FROM ludy_kernel.org_external_link l
   JOIN ludy_kernel.tenant t ON t.org_id = l.org_id
   WHERE l.external_issuer = v_issuer
@@ -144,18 +146,25 @@ BEGIN
       RAISE EXCEPTION 'EXTERNAL_ORG_USER_REQUIRED' USING ERRCODE = '22023';
     END IF;
 
-    v_slug := v_base_slug;
+    v_hash := pg_catalog.left(
+      pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(v_issuer || '|' || v_ext_id, 'UTF8')), 'hex'),
+      8
+    );
+
+    -- Respect ludy_kernel.tenant.slug CHECK (3..48 chars, [a-z0-9] at both ends).
+    v_slug := pg_catalog.btrim(pg_catalog.left(v_base_slug, 48), '-');
+    IF pg_catalog.length(v_slug) < 3 THEN
+      v_slug := 'org-' || v_hash;
+    END IF;
+
     INSERT INTO ludy_kernel.tenant (slug, name, created_by)
     VALUES (v_slug, v_name, p_user_id)
     ON CONFLICT (slug) DO NOTHING
     RETURNING ludy_kernel.tenant.org_id INTO v_org;
 
     IF v_org IS NULL THEN
-      v_hash := pg_catalog.left(
-        pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(v_issuer || '|' || v_ext_id, 'UTF8')), 'hex'),
-        8
-      );
-      v_slug := pg_catalog.left(v_base_slug, 40) || '-' || v_hash;
+      v_slug := pg_catalog.btrim(pg_catalog.left(v_base_slug, 39), '-');
+      v_slug := CASE WHEN pg_catalog.length(v_slug) >= 1 THEN v_slug || '-' || v_hash ELSE 'org-' || v_hash END;
       INSERT INTO ludy_kernel.tenant (slug, name, created_by)
       VALUES (v_slug, v_name, p_user_id)
       ON CONFLICT (slug) DO NOTHING
@@ -163,7 +172,8 @@ BEGIN
 
       IF v_org IS NULL THEN
         FOR v_attempt IN 2..9 LOOP
-          v_slug := pg_catalog.left(v_base_slug, 36) || '-' || v_hash || '-' || v_attempt::text;
+          v_slug := pg_catalog.btrim(pg_catalog.left(v_base_slug, 36), '-');
+          v_slug := CASE WHEN pg_catalog.length(v_slug) >= 1 THEN v_slug || '-' || v_hash || '-' || v_attempt::text ELSE 'org-' || v_hash || '-' || v_attempt::text END;
           INSERT INTO ludy_kernel.tenant (slug, name, created_by)
           VALUES (v_slug, v_name, p_user_id)
           ON CONFLICT (slug) DO NOTHING
@@ -190,21 +200,19 @@ BEGIN
     v_membership_created := true;
     v_existing_role := v_role;
   ELSE
-    IF p_user_id IS NOT NULL THEN
-      SELECT m.role INTO v_existing_role
-      FROM ludy_kernel.tenant_member m
-      WHERE m.org_id = v_org AND m.user_id = p_user_id;
+    -- Fail closed: never re-grant membership on a suspended link or non-active tenant (prevents stale JWT reactivation).
+    IF p_user_id IS NOT NULL AND v_link_status = 'active' AND v_tenant_status = 'active' THEN
+      INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+      VALUES (v_org, p_user_id, v_role)
+      ON CONFLICT (org_id, user_id) DO NOTHING
+      RETURNING role INTO v_existing_role;
 
-      IF v_existing_role IS NULL THEN
-        INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
-        VALUES (v_org, p_user_id, v_role)
-        ON CONFLICT (org_id, user_id) DO NOTHING;
-
+      IF FOUND THEN
+        v_membership_created := true;
+      ELSE
         SELECT m.role INTO v_existing_role
         FROM ludy_kernel.tenant_member m
         WHERE m.org_id = v_org AND m.user_id = p_user_id;
-
-        v_membership_created := true;
       END IF;
     END IF;
   END IF;

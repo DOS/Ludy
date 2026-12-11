@@ -301,6 +301,65 @@ suite('external OIDC org sync invariants on PostgreSQL (ADR-0068 Step 1, #8036)'
     expect(persisted.actions).toContain('upsert');
     expect(persisted.actions).toContain('suspend_org');
     expect(persisted.members).toEqual([{ user_id: ownerId, role: 'owner' }]);
+
+    // A stale JWT for the revoked member MUST NOT reactivate the suspended org or re-add the revoked member.
+    const staleJwtRes = await syncExternalOrg(runtime, db, {
+      trigger: 'jwt',
+      externalIssuer: issuer,
+      externalOrgId: extId1,
+      name: 'Stale JWT Attempt',
+      slug: `ret1-${extId1.slice(-6)}`,
+      userId: memberId,
+      externalRole: 'admin',
+    });
+    expect(staleJwtRes).toMatchObject({
+      orgId: org1!.orgId,
+      linkStatus: 'suspended',
+      membershipCreated: false,
+      renamed: false,
+      role: null,
+    });
+    const afterStaleJwt = await withAdmin(async (c) => {
+      const link = await c.query('SELECT status FROM ludy_kernel.org_external_link WHERE org_id = $1', [org1!.orgId]);
+      const members = await c.query('SELECT user_id, role FROM ludy_kernel.tenant_member WHERE org_id = $1', [org1!.orgId]);
+      return { linkStatus: link.rows[0]?.status, members: members.rows };
+    });
+    expect(afterStaleJwt.linkStatus).toBe('suspended');
+    expect(afterStaleJwt.members).toEqual([{ user_id: ownerId, role: 'owner' }]);
+  });
+
+  it('enforces the 48-char tenant slug CHECK on long slugs and long colliding slugs', async () => {
+    const db = createDb(pool);
+    const localOwner = await newUser('longslug-local');
+    const extOwner = await newUser('longslug-ext');
+    const issuer = 'https://idp-longslug.example.test';
+    const longSlug = 'very-long-external-organization-slug-exceeding-forty-eight-characters';
+    const extId1 = `org-long1-${randomUUID().slice(0, 8)}`;
+    const extId2 = `org-long2-${randomUUID().slice(0, 8)}`;
+
+    const first = await syncExternalOrg(runtime, db, {
+      trigger: 'jwt',
+      externalIssuer: issuer,
+      externalOrgId: extId1,
+      name: 'Long Slug Org 1',
+      slug: longSlug,
+      userId: localOwner,
+      externalRole: 'owner',
+    });
+    expect(first!.slug.length).toBeLessThanOrEqual(48);
+
+    // Second external org with the exact same long slug collides and must still fit within 48 chars.
+    const second = await syncExternalOrg(runtime, db, {
+      trigger: 'jwt',
+      externalIssuer: issuer,
+      externalOrgId: extId2,
+      name: 'Long Slug Org 2',
+      slug: longSlug,
+      userId: extOwner,
+      externalRole: 'owner',
+    });
+    expect(second!.orgId).not.toBe(first!.orgId);
+    expect(second!.slug.length).toBeLessThanOrEqual(48);
   });
 
   it('refuses non-system actors and mismatched external links fail-closed', async () => {
