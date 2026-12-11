@@ -34,6 +34,8 @@ import {
   normalizeStarterDecimalValue,
 } from '../../lib/sign-starter-pdf.ts';
 import { toast } from '../../lib/toast.ts';
+import type { SignCrmAutofillContact } from '../../lib/sign-crm-autofill.ts';
+import { CrmPartyAutofillBar } from './crm-party-autofill-bar.tsx';
 
 interface EditableClauseDraft {
   localId: string;
@@ -42,11 +44,7 @@ interface EditableClauseDraft {
   proposedByAi: boolean;
 }
 
-interface ContractDrafterCrmContactOption {
-  id: string;
-  name: string;
-  taxCode?: string | null | undefined;
-}
+type ContractDrafterCrmContactOption = SignCrmAutofillContact;
 
 export interface ContractDrafterDialogProps {
   open: boolean;
@@ -631,6 +629,29 @@ export function ContractDrafterDialog({
               />
             </div>
           </div>
+
+          <CrmPartyAutofillBar
+            open={open}
+            crmEnabled={crmEnabled}
+            crmContacts={crmContacts}
+            selectedCrmContactId={selectedCrmContactId}
+            partyBTaxCode={partyBTaxCode}
+            defaultPartyAName={defaultPartyAName}
+            onSelectCrmContactId={setSelectedCrmContactId}
+            onFillPartyA={(fields) => {
+              if (fields.name) setPartyAName(fields.name);
+              if (fields.taxCode) setPartyATaxCode(fields.taxCode);
+              if (fields.address) setPartyAAddress(fields.address);
+              if (fields.representative) setPartyARep(fields.representative);
+            }}
+            onFillPartyB={(fields) => {
+              setPartyBName(fields.name);
+              setPartyBTaxCode(fields.taxCode);
+              setPartyBAddress(fields.address);
+              setPartyBRep(fields.representative);
+              clearSuggestedKey('partyB.name');
+            }}
+          />
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-2 rounded-md border bg-muted/20 p-3">
