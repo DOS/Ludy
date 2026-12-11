@@ -2881,7 +2881,9 @@ export function SignTemplatesPage() {
               await invalidateTemplates(templateId);
             }}
             onDraftCreated={async (envelopeId) => {
-              await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+              if (slug) {
+                await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+              }
             }}
           />
           <Empty
@@ -2930,7 +2932,9 @@ export function SignTemplatesPage() {
               await invalidateTemplates(templateId);
             }}
             onDraftCreated={async (envelopeId) => {
-              await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+              if (slug) {
+                await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+              }
             }}
           />
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-[300px_minmax(0,1fr)]">
