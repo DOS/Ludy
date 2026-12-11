@@ -8180,7 +8180,7 @@ export function createHttpApp(deps: HttpDeps) {
           const document = await runtime.query<HrBankFile>('hr.payroll.bank_file.get', parsed.data, { actor: actorOf(user), orgId });
           const bytes = await buildBankFileWorkbook(document, config.BRAND_NAME);
           await runtime.execute('hr.payroll.bank_file.export', { runId: document.runId, rows: document.rows.length, columns: document.columns.length }, { actor: actorOf(user), orgId });
-          const filenameParts = [
+          const filenameParts: readonly (string | typeof ORG_SLUG)[] = [
             brandSlug(config.BRAND_NAME),
             'chuyen-luong',
             document.month,
