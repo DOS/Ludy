@@ -151,7 +151,13 @@ export function CloneEnvelopeDialog({
         [signerId]: { ...current, ...patch },
       };
     });
-    setIssues((prev) => prev.filter((item) => item.signerId !== signerId));
+    setIssues((prev) =>
+      prev.filter(
+        (item) =>
+          item.signerId !== signerId ||
+          (patch.replace !== false && !(item.field in patch)),
+      ),
+    );
     setSubmitError(null);
   };
 
@@ -215,6 +221,7 @@ export function CloneEnvelopeDialog({
 
       const cloned = await signApi.getEnvelope(dup.envelopeId);
       let currentFields: readonly SignCloneFieldLike[] = cloned.fields;
+      const matchedClonedIds = new Set<string>();
 
       for (const origSigner of activeSwaps) {
         const override = overrides[origSigner.id];
@@ -223,10 +230,12 @@ export function CloneEnvelopeDialog({
           signers,
           cloned.signers,
           origSigner.id,
+          matchedClonedIds,
         );
         if (!oldClonedSignerId) {
           throw new Error('CLONE_SIGNER_MATCH_FAILED');
         }
+        matchedClonedIds.add(oldClonedSignerId);
 
         const emailTrimmed = override.email.trim();
         const phoneTrimmed = override.phone.trim();

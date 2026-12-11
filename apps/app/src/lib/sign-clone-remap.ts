@@ -49,6 +49,10 @@ interface SignCloneFieldInput {
 interface CloneSignerLike {
   id: string;
   routingOrder: number;
+  signerRole?: string | undefined;
+  name?: string | undefined;
+  email?: string | null | undefined;
+  phone?: string | null | undefined;
 }
 
 export interface CloneSignerOverride {
@@ -168,15 +172,52 @@ export function canSwapWithinSignerLimit(
   );
 }
 
+function signerIdentityKey(signer: CloneSignerLike): string {
+  return [
+    String(signer.routingOrder),
+    signer.signerRole ?? '',
+    (signer.name ?? '').trim(),
+    (signer.email ?? '').trim().toLowerCase(),
+    (signer.phone ?? '').trim(),
+  ].join('\u0000');
+}
+
+function hasSignerIdentityFields(signer: CloneSignerLike): boolean {
+  return (
+    signer.signerRole !== undefined ||
+    signer.name !== undefined ||
+    signer.email !== undefined ||
+    signer.phone !== undefined
+  );
+}
+
 /**
- * Maps an original signer ID to its cloned counterpart in the duplicated envelope
- * by deterministic routingOrder + index order.
+ * Maps an original signer ID to its cloned counterpart in the duplicated envelope.
+ * Matches first by copied identity tuple (routingOrder, role, name, email, phone)
+ * so parallel signers sharing a routingOrder are matched accurately even when
+ * Postgres returns them in arbitrary UUID order, then falls back to sorted
+ * (routingOrder, index) order.
  */
 export function matchClonedSignerId(
   originalSigners: readonly CloneSignerLike[],
   clonedSigners: readonly CloneSignerLike[],
   originalSignerId: string,
+  excludedClonedIds?: ReadonlySet<string>,
 ): string | null {
+  const orig = originalSigners.find((s) => s.id === originalSignerId);
+  if (!orig) return null;
+
+  if (hasSignerIdentityFields(orig)) {
+    const targetKey = signerIdentityKey(orig);
+    const exactMatch = clonedSigners.find(
+      (candidate) =>
+        !excludedClonedIds?.has(candidate.id) &&
+        hasSignerIdentityFields(candidate) &&
+        signerIdentityKey(candidate) === targetKey,
+    );
+    if (exactMatch) return exactMatch.id;
+  }
+
   const sortStable = (list: readonly CloneSignerLike[]) =>
     list
       .map((item, idx) => ({ item, idx }))
@@ -187,5 +228,7 @@ export function matchClonedSignerId(
   const sortedCloned = sortStable(clonedSigners);
   const origIndex = sortedOrig.findIndex((s) => s.id === originalSignerId);
   if (origIndex < 0 || origIndex >= sortedCloned.length) return null;
-  return sortedCloned[origIndex]?.id ?? null;
+  const fallback = sortedCloned[origIndex];
+  if (!fallback || excludedClonedIds?.has(fallback.id)) return null;
+  return fallback.id;
 }

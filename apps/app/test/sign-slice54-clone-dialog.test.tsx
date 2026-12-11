@@ -356,6 +356,51 @@ describe('eSign Slice 54 Clone Contract for New Counterparty (#8070)', () => {
     expect(matchClonedSignerId(orig, cloned, 'orig-1')).toBe('clone-1');
     expect(matchClonedSignerId(orig, cloned, 'orig-2')).toBe('clone-2');
     expect(matchClonedSignerId(orig, cloned, 'missing')).toBeNull();
+
+    // Parallel signers sharing routingOrder: 1 returned in reversed UUID order
+    // must still match by copied identity tuple rather than array position.
+    const parallelOrig = [
+      {
+        id: 'orig-alpha',
+        routingOrder: 1,
+        signerRole: 'signer',
+        name: 'Nguyen Van An',
+        email: 'an@example.com',
+        phone: '0900000001',
+      },
+      {
+        id: 'orig-beta',
+        routingOrder: 1,
+        signerRole: 'signer',
+        name: 'Tran Thi Bich',
+        email: 'bich@example.com',
+        phone: '0900000002',
+      },
+    ];
+    const parallelClonedReversed = [
+      {
+        id: 'clone-beta',
+        routingOrder: 1,
+        signerRole: 'signer',
+        name: 'Tran Thi Bich',
+        email: 'bich@example.com',
+        phone: '0900000002',
+      },
+      {
+        id: 'clone-alpha',
+        routingOrder: 1,
+        signerRole: 'signer',
+        name: 'Nguyen Van An',
+        email: 'an@example.com',
+        phone: '0900000001',
+      },
+    ];
+    const used = new Set<string>();
+    const matchAlpha = matchClonedSignerId(parallelOrig, parallelClonedReversed, 'orig-alpha', used);
+    expect(matchAlpha).toBe('clone-alpha');
+    if (matchAlpha) used.add(matchAlpha);
+    const matchBeta = matchClonedSignerId(parallelOrig, parallelClonedReversed, 'orig-beta', used);
+    expect(matchBeta).toBe('clone-beta');
   });
 
   it('renders CloneEnvelopeDialog with title, document/field counts, and signer controls', () => {
