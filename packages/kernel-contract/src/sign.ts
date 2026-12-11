@@ -5772,12 +5772,18 @@ export const SIGN_INSTALLMENT_ROW_BUCKETS = ['overdue', 'due_soon', 'pending', '
 export type SignInstallmentRowBucket = (typeof SIGN_INSTALLMENT_ROW_BUCKETS)[number];
 export const zSignInstallmentRowBucket = z.enum(SIGN_INSTALLMENT_ROW_BUCKETS);
 
+export const SIGN_INSTALLMENT_PORTFOLIO_QUARTERS = ['Q1', 'Q2', 'Q3', 'Q4'] as const;
+export type SignInstallmentPortfolioQuarter = (typeof SIGN_INSTALLMENT_PORTFOLIO_QUARTERS)[number];
+export const zSignInstallmentPortfolioQuarter = z.enum(SIGN_INSTALLMENT_PORTFOLIO_QUARTERS);
+
 export const SIGN_INSTALLMENT_PORTFOLIO_DEFAULT_LIMIT = 50;
 export const SIGN_INSTALLMENT_PORTFOLIO_MAX_LIMIT = 100;
 
 export const zSignInstallmentPortfolioListInput = z.strictObject({
   bucket: zSignInstallmentPortfolioBucketFilter.optional(),
   search: z.string().trim().max(200).optional(),
+  quarter: zSignInstallmentPortfolioQuarter.optional(),
+  year: z.number().int().min(2020).max(2100).optional(),
   limit: z.number().int().min(1).max(SIGN_INSTALLMENT_PORTFOLIO_MAX_LIMIT).optional(),
 });
 export type SignInstallmentPortfolioListInput = z.infer<typeof zSignInstallmentPortfolioListInput>;
@@ -5821,10 +5827,21 @@ export const zSignInstallmentPortfolioSummary = z.strictObject({
 });
 export type SignInstallmentPortfolioSummary = z.infer<typeof zSignInstallmentPortfolioSummary>;
 
+export const zSignInstallmentPortfolioContractSummary = z.strictObject({
+  distinctContracts: z.number().int().min(0),
+  signedContracts: z.number().int().min(0),
+  totalContractValueVnd: z.string(),
+});
+export type SignInstallmentPortfolioContractSummary = z.infer<
+  typeof zSignInstallmentPortfolioContractSummary
+>;
+
 export const zSignInstallmentPortfolioListResult = z.strictObject({
   items: z.array(zSignInstallmentPortfolioItem),
   totalMatched: z.number().int().min(0),
   summary: zSignInstallmentPortfolioSummary,
+  contractSummary: zSignInstallmentPortfolioContractSummary.optional(),
+  orgName: z.string().optional(),
   todayYmd: z.string(),
 });
 export type SignInstallmentPortfolioListResult = z.infer<typeof zSignInstallmentPortfolioListResult>;
