@@ -1665,13 +1665,11 @@ export function MyWorkPage() {
     },
     onSuccess: () => {
       setInlineDeadlineId(null);
-      setInlineDueId(null);
     },
     onSettled: refresh,
   });
 
   const handleInlineDueChange = (todoId: string, nextDueOn: string | null) => {
-    setInlineDueId(null);
     if (nextDueOn !== null) {
       reschedule.mutate({ todoIds: [todoId], dueOn: nextDueOn });
       return;
@@ -1890,8 +1888,10 @@ export function MyWorkPage() {
         }
         onDragLeave={
           canDragReorder
-            ? () => {
-                setReorderDropTarget((cur) => (cur?.todoId === todo.id ? null : cur));
+            ? (e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  setReorderDropTarget((cur) => (cur?.todoId === todo.id ? null : cur));
+                }
               }
             : undefined
         }
@@ -2239,8 +2239,10 @@ export function MyWorkPage() {
         }
         onDragLeave={
           canDragReorder
-            ? () => {
-                setReorderDropTarget((cur) => (cur?.todoId === todo.id ? null : cur));
+            ? (e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  setReorderDropTarget((cur) => (cur?.todoId === todo.id ? null : cur));
+                }
               }
             : undefined
         }

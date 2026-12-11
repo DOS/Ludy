@@ -190,6 +190,10 @@ export function MyWorkInlineDueMenu({
   const t = useTranslations('myWork');
   const common = useTranslations('common');
   const dayHint = (day: string) => `${formatDayBucketWeekday(day, locale)} ${formatDayBucketShort(day, locale)}`;
+  const selectPreset = (nextDueOn: string | null) => {
+    onClose();
+    onSelectDueOn(nextDueOn);
+  };
 
   return (
     <div data-testid="todo-inline-due-popover" className="space-y-1">
@@ -201,7 +205,7 @@ export function MyWorkInlineDueMenu({
           size="sm"
           disabled={pending}
           data-testid="todo-inline-due-today"
-          onClick={() => onSelectDueOn(today)}
+          onClick={() => selectPreset(today)}
           className="h-8 w-full justify-between px-2 text-xs font-normal max-md:min-h-11"
         >
           <span>{t('reschedule.todayOption')}</span>
@@ -213,7 +217,7 @@ export function MyWorkInlineDueMenu({
           size="sm"
           disabled={pending}
           data-testid="todo-inline-due-tomorrow"
-          onClick={() => onSelectDueOn(tomorrow)}
+          onClick={() => selectPreset(tomorrow)}
           className="h-8 w-full justify-between px-2 text-xs font-normal max-md:min-h-11"
         >
           <span>{t('reschedule.tomorrow')}</span>
@@ -225,7 +229,7 @@ export function MyWorkInlineDueMenu({
           size="sm"
           disabled={pending}
           data-testid="todo-inline-due-weekend"
-          onClick={() => onSelectDueOn(thisWeekend)}
+          onClick={() => selectPreset(thisWeekend)}
           className="h-8 w-full justify-between px-2 text-xs font-normal max-md:min-h-11"
         >
           <span>{t('reschedule.thisWeekend')}</span>
@@ -237,7 +241,7 @@ export function MyWorkInlineDueMenu({
           size="sm"
           disabled={pending}
           data-testid="todo-inline-due-next-monday"
-          onClick={() => onSelectDueOn(nextMonday)}
+          onClick={() => selectPreset(nextMonday)}
           className="h-8 w-full justify-between px-2 text-xs font-normal max-md:min-h-11"
         >
           <span>{t('reschedule.nextMondayOption')}</span>
@@ -250,7 +254,7 @@ export function MyWorkInlineDueMenu({
             size="sm"
             disabled={pending}
             data-testid="todo-inline-due-clear"
-            onClick={() => onSelectDueOn(null)}
+            onClick={() => selectPreset(null)}
             className="h-8 w-full justify-start gap-1.5 px-2 text-xs font-normal text-destructive hover:text-destructive max-md:min-h-11"
           >
             <ProjectIcon name="remove" className="size-3.5" />
@@ -262,7 +266,11 @@ export function MyWorkInlineDueMenu({
       <div className="flex items-center gap-1 pt-0.5">
         <DateInput
           value={dueOn ?? ''}
-          onChange={(next) => onSelectDueOn(next || null)}
+          onChange={(next) => {
+            if (next === '' || /^\d{4}-\d{2}-\d{2}$/.test(next)) {
+              onSelectDueOn(next || null);
+            }
+          }}
           aria-label={t('dueOnFor', { title: todoTitle })}
           className="w-36"
         />
@@ -337,10 +345,7 @@ export function MyWorkInlineDuePopover({
           nextMonday={nextMonday}
           locale={locale}
           pending={pending}
-          onSelectDueOn={(nextDueOn) => {
-            onOpenChange(false);
-            onSelectDueOn(nextDueOn);
-          }}
+          onSelectDueOn={onSelectDueOn}
           onClose={() => onOpenChange(false)}
         />
       </PopoverContent>

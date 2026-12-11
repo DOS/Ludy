@@ -191,7 +191,7 @@ test('Wave 16C full My Work UX: chrome, search, week strip, display popover, inl
     const duePopover = page.getByTestId('todo-inline-due-popover');
     await waitOpacitySettled(duePopover);
     await page.getByTestId('todo-inline-due-tomorrow').click();
-    await expect(page.getByTestId('todo-group-week').filter({ hasText: todoAlpha })).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId('todo-group-next7').filter({ hasText: todoAlpha })).toBeVisible({ timeout: 10_000 });
   });
 
   await test.step('Step 5: Keyboard-first shortcuts (`j`/`k`/`1`/`x`/`v`/`?`)', async () => {
