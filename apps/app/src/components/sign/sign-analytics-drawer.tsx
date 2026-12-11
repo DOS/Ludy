@@ -142,6 +142,7 @@ export function SignAnalyticsDrawerView({
   onExportTemplateCsv,
 }: SignAnalyticsDrawerViewProps) {
   const t = useTranslations('sign');
+  const common = useTranslations('common');
   const locale = useLocale();
   const activeLang: 'vi' | 'en' = locale === 'en' ? 'en' : 'vi';
 
@@ -157,6 +158,7 @@ export function SignAnalyticsDrawerView({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className="max-h-[90vh] max-w-4xl overflow-y-auto"
+        closeLabel={common('close')}
         data-testid="sign-analytics-drawer"
       >
         <DialogHeader>
@@ -185,7 +187,7 @@ export function SignAnalyticsDrawerView({
                   data-testid={`sign-analytics-window-${days}`}
                   onClick={() => onWindowChange(days)}
                 >
-                  {t('analytics.windowDays', { days })}
+                  {t('analytics.windowDays', { days: String(days) })}
                 </Button>
               ))}
             </div>
@@ -244,7 +246,7 @@ export function SignAnalyticsDrawerView({
                     name="info"
                     className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground"
                   />
-                  <span>{t('analytics.truncatedNotice', { count: summary.scannedCount })}</span>
+                  <span>{t('analytics.truncatedNotice', { count: String(summary.scannedCount) })}</span>
                 </div>
               ) : null}
 
@@ -318,7 +320,7 @@ export function SignAnalyticsDrawerView({
                     data-testid="sign-analytics-tab-staff"
                     onClick={() => onTabChange('staff')}
                   >
-                    {t('analytics.tabByStaff', { count: summary.byStaff.length })}
+                    {t('analytics.tabByStaff', { count: String(summary.byStaff.length) })}
                   </Button>
                   <Button
                     type="button"
@@ -330,7 +332,7 @@ export function SignAnalyticsDrawerView({
                     data-testid="sign-analytics-tab-template"
                     onClick={() => onTabChange('template')}
                   >
-                    {t('analytics.tabByTemplate', { count: summary.byTemplate.length })}
+                    {t('analytics.tabByTemplate', { count: String(summary.byTemplate.length) })}
                   </Button>
                 </div>
 
