@@ -42,6 +42,8 @@ import {
   zIntakeBatch,
   zIntakeBatchCreateInput,
   zIntakeBatchDetail,
+  zIntakeEfficiencySummary,
+  zIntakeEfficiencySummaryInput,
   zIntakeItemAddInput,
   zIntakeItemAddOutput,
   zIntakeReclassifyInput,
@@ -78,6 +80,7 @@ import {
   zMarketplaceStockWritebackSetInput,
   zMarketplaceStockWritebackSetResult,
 } from './marketplace-stock-writeback.ts';
+import { zLyActionDraftInput, zLyActionDraftOutput } from './ly-ops.ts';
 import {
   zMisaAmisConnect,
   zMisaAmisConnection,
@@ -1254,6 +1257,11 @@ export const financeContractParts = {
     approveBatch: oc.input(zIntakeApproveBatchInput).output(zIntakeApproveBatchOutput),
     ruleList: oc.input(z.object({ legalEntityId: zId.optional() })).output(z.array(zIntakeRule)),
     ruleDelete: oc.input(z.object({ id: zId })).output(z.object({ id: zId })),
+    efficiencySummary: oc.input(zIntakeEfficiencySummaryInput).output(zIntakeEfficiencySummary),
+  },
+  // Natural-language Ly action drafts with pre-filled navigation (Wave 68a, #8065): strictly read-only, zero writes.
+  financeLy: {
+    draftAction: oc.input(zLyActionDraftInput).output(zLyActionDraftOutput),
   },
   financeReceivableReview: {
     get: oc.input(zReceivableReviewInput).output(zReceivableReview),

@@ -348,7 +348,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, readVerifiedTaxFilingReceipt, type EInvoiceSuggestSource, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, readVerifiedTaxFilingReceipt, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
@@ -366,6 +366,7 @@ import { draftOpeningInvoices, openingInvoiceDraftAi } from './finance-opening-i
 import { advanceSettleAi, proposeAdvanceSettle } from './finance-advance-settle-ai.ts';
 import { intakeClassifyAi, runIntakeTier2Ai } from './finance-intake-ai.ts';
 import { exportTemplateSuggestAi, suggestExportTemplateDraft } from './finance-export-template-suggest-ai.ts';
+import { lyActionDraftAi, runLyActionDraftTier2Ai } from './finance-ly-draft-ai.ts';
 import type { AdvanceSettleCandidates, FinanceCitEstimate, FinanceQuarterSummary, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
 import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
@@ -964,6 +965,10 @@ export function createRpcHandler(
   const financeExportTemplateSuggestAi = exportTemplateSuggestAi(
     conversationReader?.suggestExportTemplate ? { suggestExportTemplate: conversationReader.suggestExportTemplate.bind(conversationReader) } : null,
     draftBucket(10, 40),
+  );
+  const financeLyDraftAi = lyActionDraftAi(
+    conversationReader?.draftLyAction ? { draftLyAction: conversationReader.draftLyAction.bind(conversationReader) } : null,
+    draftBucket(20, 60),
   );
   // The finance coworker's one line on why a bank line may be a payroll payment (#2532): the same reader and model, a budget of its own; told the kind, month, amount and date only.
   const financePayrollMatchAi = payrollMatchAi(conversationReader?.payrollMatchSentence ? { payrollMatchSentence: conversationReader.payrollMatchSentence.bind(conversationReader) } : null, suggestionBudget());
@@ -6398,6 +6403,62 @@ export function createRpcHandler(
       ),
       ruleDelete: os.financeIntake.ruleDelete.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.intake.rule_delete', input, { actor, orgId })),
+      ),
+      efficiencySummary: os.financeIntake.efficiencySummary.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.ai_efficiency.summary', input, { actor, orgId })),
+      ),
+    },
+    financeLy: {
+      // Natural-language Ly action drafts (Wave 68a, #8065): strictly read-only + out-of-transaction metered AI fallback; ZERO Runtime.execute() writes.
+      draftAction: os.financeLy.draftAction.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const todayIso = vietnamToday();
+          const tier1 = parseLyActionDraftDeterministic(input.prompt, todayIso);
+          let draft: LyActionDraft | null = tier1;
+          let aiStatus: 'not_needed' | 'ok' | 'off' | 'budget_exceeded' | 'failed' = 'not_needed';
+
+          if (!draft) {
+            if (input.deterministicOnly) {
+              return { draft: null, aiStatus: 'off' as const };
+            }
+            const killCheck = await runtime.query<{ stopped: boolean }>('finance.ly_ops.kill_switch.check', {}, { actor, orgId });
+            if (killCheck.stopped) {
+              return { draft: null, aiStatus: 'off' as const };
+            }
+            const aiRes = await runLyActionDraftTier2Ai(financeLyDraftAi, orgId, actor.userId, {
+              prompt: input.prompt,
+              todayIso,
+              language: input.language ?? 'vi',
+            });
+            aiStatus = aiRes.aiStatus;
+            draft = aiRes.draft;
+          }
+
+          if (draft && draft.prefill.partyQuery && !draft.prefill.partyId) {
+            try {
+              const matches = await runtime.query<Array<{ id: string; name: string }>>(
+                'finance.vendors.list',
+                { q: draft.prefill.partyQuery.slice(0, 100), all: true },
+                { actor, orgId },
+              );
+              const first = Array.isArray(matches) && matches.length > 0 ? matches[0] : null;
+              if (first && typeof first.id === 'string' && typeof first.name === 'string') {
+                draft = {
+                  ...draft,
+                  prefill: {
+                    ...draft.prefill,
+                    partyId: first.id,
+                    partyName: first.name.slice(0, 200),
+                  },
+                };
+              }
+            } catch {
+              // Read-only counterparty enrichment is best-effort; never fail the draft if lookup is restricted.
+            }
+          }
+
+          return { draft, aiStatus };
+        }),
       ),
     },
     financeReceivableReview: {

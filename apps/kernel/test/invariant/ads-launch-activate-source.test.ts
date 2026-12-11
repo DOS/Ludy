@@ -9,6 +9,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { parseAst } from 'vitest/node';
 
 const ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
 const SKIP = new Set(['node_modules', 'dist', 'test', 'tests', '.git', '.turbo', 'coverage']);
@@ -30,17 +31,289 @@ const naming = (text: string) => ALL.filter((path) => read(path).includes(text))
 const code = (path: string) => read(path).split('\n').filter((line) => !line.trimStart().startsWith('//') && !line.trimStart().startsWith('*')).join('\n');
 const codeNaming = (pattern: RegExp) => ALL.filter((path) => pattern.test(code(path))).sort();
 
+const ACTIVATOR_FILES = new Set([
+  'packages/ad-platform/src/meta-activate.ts',
+  'packages/ad-platform/src/google-activate.ts',
+  'packages/ad-platform/src/tiktok-activate.ts',
+  'packages/ad-platform/src/x-activate.ts',
+]);
+const WRITER_FILES = ['meta', 'sandbox', 'google', 'tiktok', 'x']
+  .map((p) => `packages/ad-platform/src/${p}-write.ts`)
+  .filter((p) => ALL.includes(p));
+
+interface AstNode {
+  type: string;
+  [key: string]: unknown;
+}
+
+const TS_EXPR_WRAPPERS = new Set([
+  'TSAsExpression',
+  'TSNonNullExpression',
+  'TSSatisfiesExpression',
+  'TSTypeAssertion',
+  'TSInstantiationExpression',
+]);
+
+function unwrapAst(node: unknown): AstNode | null {
+  let cur = node;
+  while (cur && typeof cur === 'object') {
+    const n = cur as AstNode;
+    if (n.type === 'ParenthesizedExpression' || TS_EXPR_WRAPPERS.has(n.type)) {
+      cur = n.expression;
+      continue;
+    }
+    return n;
+  }
+  return null;
+}
+
+function asNodes(value: unknown): AstNode[] {
+  return Array.isArray(value) ? (value as AstNode[]) : [];
+}
+
+function isIdent(node: unknown, name: string): boolean {
+  const n = unwrapAst(node);
+  return n?.type === 'Identifier' && n.name === name;
+}
+
+function isMember(node: unknown, obj: string, prop: string): boolean {
+  const n = unwrapAst(node);
+  return n?.type === 'MemberExpression' && n.computed === false && isIdent(n.object, obj) && isIdent(n.property, prop);
+}
+
+function isStringLit(node: unknown, value: string): boolean {
+  const n = unwrapAst(node);
+  return n?.type === 'Literal' && n.value === value;
+}
+
+function isLiveLaunchEq(node: unknown, op: '===' | '!=='): boolean {
+  const n = unwrapAst(node);
+  if (n?.type !== 'BinaryExpression' || n.operator !== op) return false;
+  return (
+    (isMember(n.left, 'config', 'ADS_LIVE_LAUNCH') && isStringLit(n.right, 'true')) ||
+    (isStringLit(n.left, 'true') && isMember(n.right, 'config', 'ADS_LIVE_LAUNCH'))
+  );
+}
+
+function isLiveLaunchAndGuard(node: unknown): boolean {
+  const n = unwrapAst(node);
+  if (!n) return false;
+  if (isLiveLaunchEq(n, '===')) return true;
+  if (n.type === 'LogicalExpression' && n.operator === '&&') {
+    return isLiveLaunchAndGuard(n.left);
+  }
+  return false;
+}
+
+function isSandboxExpr(node: unknown): boolean {
+  const n = unwrapAst(node);
+  if (!n) return false;
+  if (isIdent(n, 'sandbox') || isMember(n, 'config', 'ADS_SANDBOX')) return true;
+  return (
+    n.type === 'BinaryExpression' &&
+    n.operator === '===' &&
+    ((isMember(n.left, 'config', 'ADS_SANDBOX') && isStringLit(n.right, 'true')) ||
+      (isStringLit(n.left, 'true') && isMember(n.right, 'config', 'ADS_SANDBOX')))
+  );
+}
+
+function isSandboxOnlyObject(node: unknown): boolean {
+  const n = unwrapAst(node);
+  if (n?.type !== 'ObjectExpression') return false;
+  for (const prop of asNodes(n.properties)) {
+    if (prop.type !== 'Property' || prop.computed !== false || !isIdent(prop.key, 'sandbox') || !isSandboxExpr(prop.value)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isEmptyObject(node: unknown): boolean {
+  const n = unwrapAst(node);
+  return n?.type === 'ObjectExpression' && asNodes(n.properties).length === 0;
+}
+
+function isSingleIdentCall(node: unknown, fnName: string, argName: string): boolean {
+  const n = unwrapAst(node);
+  if (n?.type !== 'CallExpression' || !isIdent(n.callee, fnName)) return false;
+  const args = asNodes(n.arguments);
+  return args.length === 1 && isIdent(args[0], argName);
+}
+
+function isSandboxConstDecl(stmt: unknown): boolean {
+  const n = unwrapAst(stmt);
+  if (n?.type !== 'VariableDeclaration') return false;
+  const decls = asNodes(n.declarations);
+  if (decls.length !== 1) return false;
+  const decl = decls[0];
+  return decl?.type === 'VariableDeclarator' && isIdent(decl.id, 'sandbox') && isSandboxExpr(decl.init);
+}
+
+function singleReturnArg(node: unknown): AstNode | null {
+  const n = unwrapAst(node);
+  if (!n) return null;
+  if (n.type === 'ReturnStatement') return unwrapAst(n.argument);
+  if (n.type === 'BlockStatement') {
+    const body = asNodes(n.body);
+    if (body.length === 1 && body[0]?.type === 'ReturnStatement') return unwrapAst(body[0].argument);
+  }
+  return null;
+}
+
+function containsMetaSecret(node: unknown): boolean {
+  if (!node || typeof node !== 'object') return false;
+  if (Array.isArray(node)) return node.some((item) => containsMetaSecret(item));
+  const n = node as AstNode;
+  if (isMember(n, 'config', 'CHANNEL_META_ADS_WRITE_APP_SECRET')) return true;
+  if (typeof n.type === 'string' && n.type.startsWith('TS') && !TS_EXPR_WRAPPERS.has(n.type)) return false;
+  for (const [key, value] of Object.entries(n)) {
+    if (key === 'type' || key === 'loc' || key === 'start' || key === 'end' || key === 'typeAnnotation' || key === 'returnType' || key === 'typeArguments' || key === 'typeParameters') continue;
+    if (containsMetaSecret(value)) return true;
+  }
+  return false;
+}
+
+function findFnStmts(program: AstNode, name: string): AstNode[] | null {
+  for (const stmt of asNodes(program.body)) {
+    const fn =
+      stmt.type === 'FunctionDeclaration'
+        ? stmt
+        : stmt.type === 'ExportNamedDeclaration' && (stmt.declaration as AstNode | null)?.type === 'FunctionDeclaration'
+          ? (stmt.declaration as AstNode)
+          : null;
+    if (fn && isIdent(fn.id, name) && (fn.body as AstNode | null)?.type === 'BlockStatement') {
+      return asNodes((fn.body as AstNode).body);
+    }
+  }
+  return null;
+}
+
+function assertSafeOptionsObject(node: unknown, label: string): void {
+  const obj = unwrapAst(node);
+  expect(obj?.type, `${label}: expected options object`).toBe('ObjectExpression');
+  let guardedSpreads = 0;
+  let hasMeta = false;
+  for (const prop of asNodes(obj?.properties)) {
+    if (prop.type === 'Property' && prop.computed === false && isIdent(prop.key, 'sandbox') && isSandboxExpr(prop.value)) {
+      continue;
+    }
+    if (prop.type === 'SpreadElement') {
+      const cond = unwrapAst(prop.argument);
+      if (cond?.type === 'ConditionalExpression' && isLiveLaunchAndGuard(cond.test) && isEmptyObject(cond.alternate)) {
+        guardedSpreads += 1;
+        if (containsMetaSecret(cond)) hasMeta = true;
+        continue;
+      }
+    }
+    expect(false, `${label}: ungated option outside ADS_LIVE_LAUNCH === 'true'`).toBe(true);
+  }
+  expect(guardedSpreads, `${label}: expected ADS_LIVE_LAUNCH === 'true' guarded spread`).toBeGreaterThan(0);
+  expect(hasMeta, `${label}: expected Meta behind ADS_LIVE_LAUNCH gate`).toBe(true);
+}
+
+function assertLiveHelperStmts(stmts: AstNode[]): void {
+  let idx = 0;
+  if (isSandboxConstDecl(stmts[idx])) idx += 1;
+  const rest = stmts.slice(idx);
+  expect(rest.length, 'adLiveWriteOptions: empty body').toBeGreaterThan(0);
+  const first = rest[0];
+  if (first?.type === 'IfStatement' && isLiveLaunchEq(first.test, '!==')) {
+    const retArg = singleReturnArg(first.consequent);
+    expect(Boolean(retArg && isSandboxOnlyObject(retArg)), 'adLiveWriteOptions: early return must be sandbox-only object').toBe(true);
+    expect(containsMetaSecret([first.alternate, ...rest.slice(1)]), 'adLiveWriteOptions: expected Meta behind early ADS_LIVE_LAUNCH guard').toBe(true);
+    return;
+  }
+  if (rest.length === 1 && rest[0]?.type === 'ReturnStatement') {
+    assertSafeOptionsObject(rest[0].argument, 'adLiveWriteOptions');
+    return;
+  }
+  if (first?.type === 'IfStatement' && isLiveLaunchEq(first.test, '===')) {
+    const fallback =
+      rest.length === 1 && first.alternate
+        ? singleReturnArg(first.alternate)
+        : rest.length === 2 && !first.alternate
+          ? singleReturnArg(rest[1])
+          : null;
+    if (fallback && isSandboxOnlyObject(fallback)) {
+      expect(containsMetaSecret(first.consequent), 'adLiveWriteOptions: expected Meta inside ADS_LIVE_LAUNCH === true branch').toBe(true);
+      return;
+    }
+  }
+  if (first?.type === 'VariableDeclaration' && rest.length >= 3) {
+    const decls = asNodes(first.declarations);
+    const decl = decls.length === 1 ? decls[0] : undefined;
+    const varName = decl?.type === 'VariableDeclarator' && (decl.id as AstNode | null)?.type === 'Identifier' ? String((decl.id as AstNode).name) : null;
+    const last = rest[rest.length - 1];
+    const middle = rest.slice(1, -1);
+    if (
+      varName &&
+      isSandboxOnlyObject(decl?.init) &&
+      last?.type === 'ReturnStatement' &&
+      isIdent(last.argument, varName) &&
+      middle.every((s) => s.type === 'IfStatement' && isLiveLaunchAndGuard(s.test) && !s.alternate)
+    ) {
+      expect(containsMetaSecret(middle), 'adLiveWriteOptions: expected Meta inside guarded if block').toBe(true);
+      return;
+    }
+  }
+  expect(false, 'adLiveWriteOptions: body must strictly gate all live providers behind ADS_LIVE_LAUNCH === "true"').toBe(true);
+}
+
+function assertLiveLaunchGate(kernelSource: string, factoryFn: string, builderFn: string): void {
+  const program = parseAst(kernelSource, { lang: 'ts' } as never) as unknown as AstNode;
+  const stmts = findFnStmts(program, factoryFn);
+  expect(stmts, factoryFn).not.toBeNull();
+  const body = stmts as AstNode[];
+  let idx = 0;
+  if (isSandboxConstDecl(body[idx])) idx += 1;
+  expect(body.length - idx, `${factoryFn}: expected single return`).toBe(1);
+  const ret = body[idx];
+  expect(ret?.type, factoryFn).toBe('ReturnStatement');
+  const call = unwrapAst(ret?.argument);
+  expect(call?.type === 'CallExpression' && isIdent(call.callee, builderFn), `${factoryFn}: must return ${builderFn}(...)`).toBe(true);
+  const args = asNodes(call?.arguments);
+  expect(args, factoryFn).toHaveLength(1);
+  const arg = unwrapAst(args[0]);
+  if (isSingleIdentCall(arg, 'adLiveWriteOptions', 'config')) {
+    const helper = findFnStmts(program, 'adLiveWriteOptions');
+    expect(helper, 'adLiveWriteOptions').not.toBeNull();
+    assertLiveHelperStmts(helper as AstNode[]);
+    return;
+  }
+  if (arg?.type === 'ObjectExpression') {
+    const props = asNodes(arg.properties);
+    const hasHelperSpread = props.some((p) => p.type === 'SpreadElement' && isSingleIdentCall(p.argument, 'adLiveWriteOptions', 'config'));
+    if (hasHelperSpread) {
+      for (const prop of props) {
+        if (prop.type === 'Property' && prop.computed === false && isIdent(prop.key, 'sandbox') && isSandboxExpr(prop.value)) continue;
+        if (prop.type === 'SpreadElement' && isSingleIdentCall(prop.argument, 'adLiveWriteOptions', 'config')) continue;
+        expect(false, `${factoryFn}: unexpected option outside adLiveWriteOptions(config)`).toBe(true);
+      }
+      const helper = findFnStmts(program, 'adLiveWriteOptions');
+      expect(helper, 'adLiveWriteOptions').not.toBeNull();
+      assertLiveHelperStmts(helper as AstNode[]);
+      return;
+    }
+  }
+  assertSafeOptionsObject(arg, factoryFn);
+}
+
 describe('what may start spend at the platform (#2296, W2-4b)', () => {
   it('sends the status ACTIVE from one file, and the writers\' setStatus still takes paused and archived only', () => {
-    expect(codeNaming(/\bACTIVE\b/).filter((p) => p.startsWith('packages/ad-platform/') || p.startsWith('apps/') || p.startsWith('modules/'))).toEqual(['packages/ad-platform/src/meta-activate.ts']);
+    const activeFiles = codeNaming(/\bACTIVE\b/).filter((p) => p.startsWith('packages/ad-platform/') || p.startsWith('apps/') || p.startsWith('modules/'));
+    expect(activeFiles).toContain('packages/ad-platform/src/meta-activate.ts');
+    expect(activeFiles.filter((p) => !ACTIVATOR_FILES.has(p))).toEqual([]);
     const meta = code('packages/ad-platform/src/meta-write.ts');
     expect([...meta.matchAll(/'(PAUSED|ARCHIVED)'/g)].map((m) => m[1])).toEqual(['PAUSED', 'PAUSED', 'ARCHIVED']);
     // The writer's own type has no way to ask for more.
     expect(code('packages/ad-platform/src/writer.ts')).toMatch(/status: 'paused' \| 'archived'\): Promise<void>/);
     // The activation is not a method of the writer, and the writers' classes do not carry it.
+    expect(WRITER_FILES).toContain('packages/ad-platform/src/meta-write.ts');
+    expect(WRITER_FILES).toContain('packages/ad-platform/src/sandbox-write.ts');
     expect(code('packages/ad-platform/src/writer.ts')).not.toMatch(/\bactivate\w*\s*\(/i);
-    expect(code('packages/ad-platform/src/meta-write.ts')).not.toMatch(/\bactivate\w*\s*\(/i);
-    expect(code('packages/ad-platform/src/sandbox-write.ts')).not.toMatch(/\bactivate\w*\s*\(/i);
+    for (const path of WRITER_FILES) {
+      expect(code(path), path).not.toMatch(/\bactivate\w*\s*\(/i);
+    }
   });
 
   it('gives the activation job a frozen view of two calls, built apart from the launch writers, and the creating view cannot reach it', () => {
@@ -54,9 +327,12 @@ describe('what may start spend at the platform (#2296, W2-4b)', () => {
     expect(naming('adActivators(')).toEqual(['apps/kernel/src/kernel.ts', 'packages/ad-platform/src/launch-writers.ts']);
     expect(naming('new MetaAdActivator(')).toEqual(['packages/ad-platform/src/launch-writers.ts']);
     expect(naming('new SandboxAdActivator(')).toEqual(['packages/ad-platform/src/launch-writers.ts']);
+    for (const ctor of ['GoogleAdActivator', 'TikTokAdActivator', 'XAdActivator']) {
+      expect(naming(`new ${ctor}(`).filter((p) => p !== 'packages/ad-platform/src/launch-writers.ts'), ctor).toEqual([]);
+    }
     expect(code('apps/kernel/src/kernel.ts')).toMatch(/adActivators: adActivatorsOf\(config\)/);
-    // The Meta view is built only where the live switch is on, the same switch as its writer, which a public deployment refuses.
-    expect(code('apps/kernel/src/kernel.ts')).toMatch(/export function adActivatorsOf[\s\S]*config\.ADS_LIVE_LAUNCH === 'true' && config\.CHANNEL_META_ADS_WRITE_APP_SECRET/);
+    // Live views are built only where the live switch is on, the same switch as their writers, which a public deployment refuses.
+    assertLiveLaunchGate(read('apps/kernel/src/kernel.ts'), 'adActivatorsOf', 'adActivators');
     // The launch job and the pause job are not given it, and the activation job is not given their views.
     for (const path of ['apps/kernel/src/ads-launch.ts', 'apps/kernel/src/ads-pause.ts', 'apps/kernel/src/ads-pause-run.ts', 'apps/kernel/src/ads-revoke.ts']) {
       expect(code(path), path).not.toMatch(/adActivators|AdActivator|runAdsActivate/);
@@ -147,7 +423,7 @@ describe('what feeds the activation (#2296, W2-4b)', () => {
   });
 
   it('keeps ACTIVE, the activation calls and the status record out of the files the W2-3 pins name, and what Ludy set a record nothing here reads', () => {
-    for (const path of ['packages/ad-platform/src/meta-write.ts', 'packages/ad-platform/src/sandbox-write.ts', 'packages/ad-platform/src/launch-writers.ts', 'apps/kernel/src/ads-launch.ts', 'modules/ads/src/launch-run.ts', 'modules/ads/src/launch-steps.ts']) {
+    for (const path of [...WRITER_FILES, 'packages/ad-platform/src/launch-writers.ts', 'apps/kernel/src/ads-launch.ts', 'modules/ads/src/launch-run.ts', 'modules/ads/src/launch-steps.ts']) {
       expect(code(path), path).not.toMatch(/\bACTIVE\b/);
     }
     for (const path of ['apps/kernel/src/ads-activate.ts', 'modules/ads/src/launch-activate.ts', 'modules/ads/src/launch-activation.ts']) {

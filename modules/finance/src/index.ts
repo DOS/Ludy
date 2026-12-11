@@ -11,6 +11,7 @@ import { fixedAssetCommands, fixedAssetQueries } from './fixed-assets.ts';
 import { createAccount, setVendorDefaultAccount, updateAccount } from './accounts.ts';
 import { categorizationCommands, categorizationQueries } from './categorization.ts';
 import { intakeCommands, intakeQueries, type FinanceCommandList, type FinanceQueryList } from './intake.ts';
+import { financeAiEfficiencySummaryQuery } from './ai-efficiency.ts';
 import { recordPurchase, revisePurchase } from './record.ts';
 import { cashVouchers, openForeignInvoices, prepareVoucher, recordVoucher, voucherGet, vouchersList } from './cash-voucher.ts';
 import { prepareJournalVoucher, recordJournalVoucher } from './journal-voucher.ts';
@@ -607,6 +608,7 @@ export const financeQueries: FinanceQueryList = [
   ...misaGoodsCodeQueries,
   ...categorizationQueries,
   ...intakeQueries(),
+  financeAiEfficiencySummaryQuery,
   financeLyOpsKillSwitchQuery,
 ];
 export {
@@ -632,6 +634,7 @@ export { extractReceiptTransferTags, matchDescriptionToOpenInvoice } from './nam
 export * from './reminder-memo.ts';
 export { reminderQr } from './payment-reminders.ts';
 export * from './ly-ops-tools.ts';
+export * from './domain/ly-action-draft.ts';
 export {
   BUILTIN_EXPORT_PRESETS,
   buildCustomExportWorkbook,
@@ -649,4 +652,6 @@ export { INTEGRATION_PROBE_PER_HOUR, INTEGRATION_PROBE_TARGET } from './integrat
 export { financeManifest } from './manifest.ts';
 export * from './domain/intake-classifier.ts';
 export * from './domain/export-template-suggest.ts';
+export * from './domain/ai-efficiency-metrics.ts';
+export { AI_EFFICIENCY_ITEM_LIMIT } from './ai-efficiency.ts';
 export { INTAKE_APPROVE_BATCH_MAX, INTAKE_RULE_LIMIT } from './intake.ts';

@@ -255,6 +255,9 @@ const ENGAGE_WRITES: readonly string[] = [
   'email.mcp.campaign_revise:ludy.engage.write',
   'ads.mcp.campaign_draft_save:ludy.ads.draft',
 ];
+// Step 0 two-step allowance (#6826, owner decision 2026-12-06, cross-line approved by Projects & Notes PO): create-only AI draft note command under the narrow `ludy.notes.draft_write` scope.
+// Optional before Step 1 registers it; graduates into the exact required list after Step 1 lands. Any unlisted command or wrong scope/shape still fails.
+const NOTES_WRITES_PENDING: readonly string[] = ['notes.mcp.draft_create:ludy.notes.draft_write'];
 const commands = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...signCommands, ...emailCommands];
 const queries = [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries, ...meetingsQueries, ...socialQueries, ...adsQueries, ...crmQueries, ...hrQueries, ...notesQueries, ...signQueries, ...emailQueries];
 
@@ -263,13 +266,16 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     // A command of mode 'proposal' (the 14 proposal-only twins of E4, #3863) never runs for a grant: it is pinned in the test below and in mcp-proposals.db.test.ts.
     const carrying = commands.filter((c) => (c as { mcp?: unknown }).mcp !== undefined && (c as { mcp: { mode?: string } }).mcp.mode !== 'proposal');
     const named = carrying.map((c) => `${c.name}:${(c as { mcp: { scope: string } }).mcp.scope}`).sort();
-    expect(named).toStrictEqual([...WRITES, ...ENGAGE_WRITES].sort());
+    const required = [...WRITES, ...ENGAGE_WRITES].sort();
+    const allowed = [...WRITES, ...ENGAGE_WRITES, ...NOTES_WRITES_PENDING];
+    expect(named.filter((n) => !NOTES_WRITES_PENDING.includes(n))).toStrictEqual(required);
+    expect(named.filter((n) => !allowed.includes(n))).toEqual([]);
     for (const c of carrying) {
       expect([c.risk, c.sideEffect, c.access], c.name).toEqual(['R1', 'internal', ['owner', 'admin']]);
       const scope = (c as { mcp: { scope: string } }).mcp.scope;
       // Only the scope, in the mode that runs the command (a command of mode 'proposal' is R2 or R3, and is pinned in mcp-proposals.db.test.ts).
       expect((c as { mcp: unknown }).mcp, c.name).toStrictEqual({ scope });
-      expect(WRITES.concat(ENGAGE_WRITES), c.name).toContain(`${c.name}:${scope}`);
+      expect(allowed, c.name).toContain(`${c.name}:${scope}`);
       expect(c.permission, c.name).toBeUndefined();
       expect(c.extension, c.name).toBeUndefined();
       expect(c.agent, c.name).toBeUndefined();

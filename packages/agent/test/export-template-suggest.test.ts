@@ -271,7 +271,7 @@ describe('suggestExportTemplateWithAi', () => {
       },
       {
         generator: async () => {
-          throw new AiBudgetExhaustedError('monthly budget reached');
+          throw new AiBudgetExhaustedError('org', null);
         },
       },
     );

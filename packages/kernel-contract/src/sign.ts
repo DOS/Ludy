@@ -1212,6 +1212,7 @@ export const zSignEnvelopeSignerProgressInput = z.strictObject({
   bucket: zSignSignerProgressBucket.optional(),
   expiringWithinHours: z.number().int().min(1).max(720).optional(),
   search: z.string().max(SIGN_ENVELOPE_SEARCH_MAX).optional(),
+  createdBy: zId.optional(),
   limit: z.number().int().min(1).max(100).optional(),
 });
 export type SignEnvelopeSignerProgressInput = z.infer<typeof zSignEnvelopeSignerProgressInput>;
@@ -1243,6 +1244,8 @@ export const zSignSignerProgressItem = z.strictObject({
   signedAt: z.string().nullable(),
   lastRemindedAt: z.string().nullable(),
   expiresAt: z.string().nullable(),
+  createdBy: zId.nullable().optional(),
+  createdByName: z.string().nullable().optional(),
 });
 export type SignSignerProgressItem = z.infer<typeof zSignSignerProgressItem>;
 

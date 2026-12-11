@@ -33,6 +33,8 @@ const REFUSED = /AGENT_FORBIDDEN|AGENT_LEASE_REQUIRED|[A-Z_]+_FORBIDDEN|[A-Z_]+_
 // The tables the engage kind may write at all (and no other), the same list as mcp_write_row_ok's engage branch.
 const ENGAGE_TABLES = ['ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_email.campaign', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party'];
 const ADS_TABLES = ['ludy_ads.ad_campaign_draft'];
+// Step 0 (#6826): narrow create-only Notes MCP draft write kind (`mcp_notes_draft_write`) writes `ludy_notes.note` (INSERT only) and no other table.
+const NOTES_DRAFT_TABLES = ['ludy_notes.note'];
 
 suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
   const dbName = `ludy_test_mcp_engage_write_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -246,6 +248,53 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
       for (const [rolname, expected] of [['ludy_tenant', true], ['public', false]] as const) {
         const ok = (await c.query(`SELECT has_function_privilege($1, 'ludy_kernel.ctx_mcp_engage_write()', 'EXECUTE') AS ok`, [rolname])).rows[0].ok as boolean;
         expect(ok, `${rolname} execute ctx_mcp_engage_write`).toBe(expected);
+      }
+      // Step 0 (#6826): unconditionally pin functions and policies referencing `mcp_notes_draft_write` or `ctx_mcp_notes_draft_write`
+      // (empty before Step 1; exact functions, callers, helper attributes, and RESTRICTIVE `INSERT`/`SELECT` policies once Step 1 lands).
+      const hasNotesDraftHelper = (await c.query<{ ok: boolean }>(`SELECT to_regprocedure('ludy_kernel.ctx_mcp_notes_draft_write()') IS NOT NULL AS ok`)).rows[0]?.ok === true;
+      const notesKindRows = (
+        await c.query<{ n: string }>(
+          `SELECT p.oid::regprocedure::text AS n FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+           WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND p.prokind IN ('f', 'p') AND pg_get_functiondef(p.oid) ~ '''mcp_notes_draft_write''' ORDER BY 1`,
+        )
+      ).rows;
+      const notesPol = (
+        await c.query<{ t: string; n: string; cmd: string; permissive: string }>(
+          `SELECT schemaname || '.' || tablename AS t, policyname AS n, cmd, permissive
+           FROM pg_policies
+           WHERE coalesce(qual, '') || coalesce(with_check, '') ~ '(ctx_mcp_notes_draft_write|mcp_notes_draft_write)'
+           ORDER BY 1, 2`,
+        )
+      ).rows;
+      if (!hasNotesDraftHelper) {
+        expect(notesKindRows.map((r) => r.n)).toEqual([]);
+        expect(notesPol.map((r) => `${r.t}.${r.n}`)).toEqual([]);
+      } else {
+        expect(notesKindRows.map((r) => r.n).sort()).toEqual([
+          'ludy_kernel.agent_write_guard()',
+          'ludy_kernel.ctx_mcp_notes_draft_write()',
+          'ludy_kernel.enter_mcp_company_write_context(uuid,uuid,text)',
+          'ludy_kernel.mcp_write_row_ok(text,text,text,jsonb,jsonb,uuid)',
+        ].sort());
+        const notesCallers = (
+          await c.query<{ n: string }>(
+            `SELECT p.oid::regprocedure::text AS n FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+             WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND p.prokind IN ('f', 'p') AND pg_get_functiondef(p.oid) ~ 'ctx_mcp_notes_draft_write' ORDER BY 1`,
+          )
+        ).rows;
+        expect(notesCallers.map((r) => r.n).sort()).toEqual(['ludy_kernel.ctx_mcp_notes_draft_write()', 'ludy_notes.note_mcp_stamp()'].sort());
+        expect((await c.query(`SELECT prosecdef, proconfig FROM pg_proc WHERE oid = 'ludy_kernel.ctx_mcp_notes_draft_write()'::regprocedure`)).rows[0]).toEqual({
+          prosecdef: false,
+          proconfig: ['search_path=pg_catalog, pg_temp'],
+        });
+        expect(notesPol.map((r) => `${r.t}.${r.n}:${r.cmd}:${r.permissive}`).sort()).toEqual([
+          'ludy_notes.note.note_insert:INSERT:RESTRICTIVE',
+          'ludy_notes.note.note_read:SELECT:RESTRICTIVE',
+        ]);
+        for (const [rolname, expected] of [['ludy_tenant', true], ['public', false]] as const) {
+          const ok = (await c.query(`SELECT has_function_privilege($1, 'ludy_kernel.ctx_mcp_notes_draft_write()', 'EXECUTE') AS ok`, [rolname])).rows[0].ok as boolean;
+          expect(ok, `${rolname} execute ctx_mcp_notes_draft_write`).toBe(expected);
+        }
       }
     });
   });
@@ -512,13 +561,23 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
   it('lists the allow-listed tables in the helper itself and the same ones the sweeps name, read from the catalog: no table is allowed that the test does not know', async () => {
     const def = (await q<{ d: string }>(`SELECT pg_get_functiondef('ludy_kernel.mcp_write_row_ok(text,text,text,jsonb,jsonb,uuid)'::regprocedure) AS d`)).rows[0]?.d as string;
     // The helper's branches by kind, then by table: what it names is exactly what the sweeps below treat as written.
-    const [engageBranch, adsBranch] = [def.slice(def.indexOf("p_kind = 'mcp_engage_write'"), def.indexOf("p_kind = 'mcp_ads_draft'")), def.slice(def.indexOf("p_kind = 'mcp_ads_draft'"))];
+    const engageIdx = def.indexOf("p_kind = 'mcp_engage_write'");
+    const adsIdx = def.indexOf("p_kind = 'mcp_ads_draft'");
+    const notesIdx = def.indexOf("p_kind = 'mcp_notes_draft_write'");
+    expect(engageIdx).toBeGreaterThan(-1);
+    expect(adsIdx).toBeGreaterThan(engageIdx);
+    if (notesIdx !== -1) expect(notesIdx).toBeGreaterThan(adsIdx);
+    const engageBranch = def.slice(engageIdx, adsIdx);
+    const adsBranch = notesIdx === -1 ? def.slice(adsIdx) : def.slice(adsIdx, notesIdx);
     const named = (text: string) => [...text.matchAll(/p_table = '([a-z_]+\.[a-z_]+)'/g)].map((m) => m[1] as string).sort();
     expect(named(engageBranch)).toStrictEqual([...ENGAGE_TABLES].sort());
     expect(named(adsBranch)).toStrictEqual([...ADS_TABLES].sort());
+    if (notesIdx !== -1) {
+      expect(named(def.slice(notesIdx))).toStrictEqual([...NOTES_DRAFT_TABLES].sort());
+    }
     // Every table it names exists in the catalog (a renamed table would otherwise leave a branch that allows nothing, unnoticed).
     const exist = (await q<{ t: string }>(`SELECT n.nspname || '.' || c.relname AS t FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p')`)).rows.map((r) => r.t);
-    for (const t of [...ENGAGE_TABLES, ...ADS_TABLES]) expect(exist, t).toContain(t);
+    for (const t of [...ENGAGE_TABLES, ...ADS_TABLES, ...(notesIdx !== -1 ? NOTES_DRAFT_TABLES : [])]) expect(exist, t).toContain(t);
   });
 
   it('never reaches another org: the sealed context of org A writes and updates nothing of org B, whatever the row names', async () => {

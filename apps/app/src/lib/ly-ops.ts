@@ -3,6 +3,7 @@
 // reducer for the Interactive Ly Finance Operations Drawer (Wave 67b, #7934).
 import {
   zLyOpsSseEvent,
+  type LyActionDraftContract,
   type LyConfirmationActionCard,
   type LyOpsFallbackReason,
   type LyOpsLanguage,
@@ -68,6 +69,8 @@ export interface LyOpsTurn {
   readonly traces: readonly LyOpsTraceItem[];
   readonly answer: string;
   readonly cards: readonly LyOpsCardState[];
+  readonly actionDraft?: LyActionDraftContract | null | undefined;
+  readonly actionDraftDismissed?: boolean | undefined;
   readonly status: 'streaming' | 'done' | 'error';
   readonly errorCode?: string | undefined;
   readonly maskedCount: number;
@@ -96,6 +99,9 @@ export type LyOpsAction =
   | { readonly type: 'turn_aborted'; readonly turnId: string }
   | { readonly type: 'dismiss_card'; readonly turnId: string; readonly cardId: string }
   | { readonly type: 'confirm_card'; readonly turnId: string; readonly cardId: string; readonly proposalId?: string | undefined }
+  | { readonly type: 'set_action_draft'; readonly turnId: string; readonly draft: LyActionDraftContract }
+  | { readonly type: 'dismiss_action_draft'; readonly turnId: string }
+  | { readonly type: 'finish_with_note'; readonly turnId: string; readonly note: string }
   | { readonly type: 'clear' };
 
 function updateTurn(
@@ -248,6 +254,38 @@ export function lyOpsReducer(state: LyOpsDrawerState, action: LyOpsAction): LyOp
               ? { ...c, confirmedProposalId: action.proposalId ?? 'confirmed' }
               : c,
           ),
+        })),
+      };
+
+    case 'set_action_draft':
+      return {
+        ...state,
+        streamingTurnId: state.streamingTurnId === action.turnId ? null : state.streamingTurnId,
+        turns: updateTurn(state.turns, action.turnId, (turn) => ({
+          ...turn,
+          actionDraft: action.draft,
+          actionDraftDismissed: false,
+          status: 'done',
+        })),
+      };
+
+    case 'dismiss_action_draft':
+      return {
+        ...state,
+        turns: updateTurn(state.turns, action.turnId, (turn) => ({
+          ...turn,
+          actionDraftDismissed: true,
+        })),
+      };
+
+    case 'finish_with_note':
+      return {
+        ...state,
+        streamingTurnId: state.streamingTurnId === action.turnId ? null : state.streamingTurnId,
+        turns: updateTurn(state.turns, action.turnId, (turn) => ({
+          ...turn,
+          answer: action.note,
+          status: 'done',
         })),
       };
 

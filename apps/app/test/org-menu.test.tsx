@@ -59,6 +59,33 @@ describe('OrgMenu', () => {
   it('names the button in English too', () => {
     expect(render('dos', 'en')).toContain(`<span class="sr-only">${en.nav.org}: </span>`);
   });
+
+  it('shows an accessible synced-org badge only when the active org is externally synced (ADR-0068 Step 3)', () => {
+    const syncedOrgs = [
+      { orgId: '00000000-0000-4000-8000-000000000001', slug: 'local-org', name: 'Local Co', externallySynced: false },
+      { orgId: '00000000-0000-4000-8000-000000000002', slug: 'synced-org', name: 'Synced Co', externallySynced: true },
+    ];
+    const renderWith = (slug: string, locale: 'vi' | 'en') =>
+      renderToStaticMarkup(
+        <IntlProvider locale={locale} messages={catalog(locale)}>
+          <OrgMenu slug={slug} orgs={syncedOrgs} />
+        </IntlProvider>,
+      );
+
+    const localHtml = renderWith('local-org', 'vi');
+    expect(localHtml).not.toContain('data-testid="org-menu-synced-badge"');
+    expect(localHtml).not.toContain(viMessages.nav.orgSynced);
+
+    const syncedVi = renderWith('synced-org', 'vi');
+    expect(syncedVi).toContain('data-testid="org-menu-synced-badge"');
+    expect(syncedVi).toContain(viMessages.nav.orgSynced);
+    expect(syncedVi).toContain(`<span class="sr-only">${viMessages.nav.orgSyncedHint}</span>`);
+
+    const syncedEn = renderWith('synced-org', 'en');
+    expect(syncedEn).toContain('data-testid="org-menu-synced-badge"');
+    expect(syncedEn).toContain(en.nav.orgSynced);
+    expect(syncedEn).toContain(`<span class="sr-only">${en.nav.orgSyncedHint}</span>`);
+  });
 });
 
 describe('switchOrg', () => {

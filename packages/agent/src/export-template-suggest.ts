@@ -13,10 +13,13 @@ import {
   hasAddress,
   hasAutonomousActionDirective,
   hasInvisibleFormat,
+  hasNegativeNumberSign,
   hasObfuscatedContactOrLink,
   hasPromptMarkupLeak,
   hasPromptTagOrFenceLeak,
   hasStealthControls,
+  hasUngroundedMoneyOrIdToken,
+  hasUngroundedMoneyOrScaleWords,
   plainLine,
   stripStealthControls,
 } from './injection-guards.ts';
@@ -113,6 +116,8 @@ function isSafeLabelText(raw: string, cleaned: string): boolean {
   if (hasPromptMarkupLeak(raw) || hasPromptTagOrFenceLeak(raw)) return false;
   if (hasAutonomousActionDirective(cleaned)) return false;
   if (hasAddress(cleaned) || hasObfuscatedContactOrLink(cleaned)) return false;
+  if (hasNegativeNumberSign(cleaned)) return false;
+  if (hasUngroundedMoneyOrIdToken(cleaned) || hasUngroundedMoneyOrScaleWords(cleaned)) return false;
   return true;
 }
 
