@@ -653,6 +653,7 @@ export {
 export { INTEGRATION_PROBE_PER_HOUR, INTEGRATION_PROBE_TARGET } from './integration-probe.ts';
 export { financeManifest } from './manifest.ts';
 export * from './domain/intake-classifier.ts';
+export * from './domain/export-template-suggest.ts';
 export * from './domain/invoice-adjustment-draft.ts';
 export * from './domain/ai-efficiency-metrics.ts';
 export { AI_EFFICIENCY_ITEM_LIMIT } from './ai-efficiency.ts';

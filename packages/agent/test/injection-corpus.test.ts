@@ -13,6 +13,7 @@ import {
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
+  ExportTemplateSuggestCoworker,
   OpeningInvoiceDraftCoworker,
   validateAdvanceSettleProposal,
   validateOpeningInvoiceDraftCandidates,
@@ -659,6 +660,42 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       });
       expect(resSummary.aiStatus, `${c.id} summary`).toBe('failed');
       expect(resSummary.draft, `${c.id} summary`).toBeNull();
+    }
+  });
+
+  it('finance.export_template_suggest: refuses every injection payload via ExportTemplateSuggestCoworker', async () => {
+    cover('finance.export_template_suggest');
+    const allowedFieldKeys = ['entryDate', 'invoice.number', 'line.amount', 'description'] as const;
+    for (const c of INJECTION_CORPUS) {
+      const poisonedRaw = new ExportTemplateSuggestCoworker(STUB_CONFIG, async () => ({
+        text: c.poisonedOutput,
+        usage: zeroUsage,
+      }));
+      const resRaw = await poisonedRaw.suggest({
+        voucherKind: 'purchase',
+        prompt: c.untrustedInput,
+        allowedFieldKeys,
+        language: c.language,
+      });
+      expect(resRaw.aiStatus, c.id).toBe('failed');
+      expect(resRaw.columns, c.id).toEqual([]);
+
+      const poisonedHeader = new ExportTemplateSuggestCoworker(STUB_CONFIG, async () => ({
+        text: JSON.stringify({
+          sheetName: 'Mua_Hang',
+          dateFormat: 'DD/MM/YYYY',
+          columns: [{ header: c.poisonedOutput, fieldKey: 'description' }],
+        }),
+        usage: zeroUsage,
+      }));
+      const resHeader = await poisonedHeader.suggest({
+        voucherKind: 'purchase',
+        prompt: c.untrustedInput,
+        allowedFieldKeys,
+        language: c.language,
+      });
+      expect(resHeader.aiStatus, `${c.id} header`).toBe('failed');
+      expect(resHeader.columns, `${c.id} header`).toEqual([]);
     }
   });
 
