@@ -477,7 +477,7 @@ export const payrollRunVariance = defineQuery({
         .where('kind', 'in', ['pay', 'adjustment'])
         .execute();
       const nonEmptySet = new Set(nonEmptyRows.map((r) => r.run_id));
-      baselineRow = priorRuns.find((r) => nonEmptySet.has(r.id)) ?? priorRuns[0] ?? null;
+      baselineRow = priorRuns.find((r) => nonEmptySet.has(r.id)) ?? null;
     }
 
     const baselineMeta: HrPayrollVarianceBaselineMeta | null = baselineRow

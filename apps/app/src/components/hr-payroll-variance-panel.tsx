@@ -318,9 +318,9 @@ export function HrPayrollVariancePanel({
           label={t('kpi.headcount')}
           value={f.number(data.headcount.current)}
           delta={t('kpi.headcountMeta', {
-            joiners: data.headcount.joiners,
-            leavers: data.headcount.leavers,
-            flagged: data.headcount.flaggedCount,
+            joiners: f.number(data.headcount.joiners),
+            leavers: f.number(data.headcount.leavers),
+            flagged: f.number(data.headcount.flaggedCount),
           })}
           deltaTone={data.headcount.flaggedCount > 0 ? 'neutral' : 'positive'}
           data-testid="hr-variance-kpi-headcount"
@@ -375,7 +375,12 @@ export function HrPayrollVariancePanel({
 
           {data.truncated && (
             <div data-testid="hr-variance-truncated">
-              <Notice>{t('truncatedNotice', { shown: data.rows.length, total: data.totalRowCount })}</Notice>
+              <Notice>
+                {t('truncatedNotice', {
+                  shown: f.number(data.rows.length),
+                  total: f.number(data.totalRowCount),
+                })}
+              </Notice>
             </div>
           )}
 

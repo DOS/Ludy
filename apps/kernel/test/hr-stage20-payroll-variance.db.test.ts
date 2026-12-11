@@ -57,6 +57,7 @@ suite('HR Stage 20 payroll variance workbench (#8137)', () => {
   let runAprEmptyId = '';
   let runMayId = '';
   let branchRunId = '';
+  let branchNextRunId = '';
   let otherOrgRunId = '';
 
   let empRaiseId = '';
@@ -369,10 +370,16 @@ suite('HR Stage 20 payroll variance workbench (#8137)', () => {
     );
     runMayId = (await exec<HrRunWritten>('hr.payroll.run.open', { month: '2026-05' })).runId;
 
-    // Branch legal entity run and other org run
+    // Branch legal entity runs (both empty) and other org run
     branchRunId = (
       await exec<HrRunWritten>('hr.payroll.run.open', {
         month: '2026-02',
+        legalEntityId: branchEntityId,
+      })
+    ).runId;
+    branchNextRunId = (
+      await exec<HrRunWritten>('hr.payroll.run.open', {
+        month: '2026-03',
         legalEntityId: branchEntityId,
       })
     ).runId;
@@ -548,6 +555,19 @@ suite('HR Stage 20 payroll variance workbench (#8137)', () => {
     expect(zeroBase.availableBaselines).toEqual([]);
     expect(zeroBase.totals.net.baseline).toBe('0');
     expect(zeroBase.totals.net.deltaPercent).toBeNull();
+
+    // Empty-only prior runs: omitting baselineRunId yields baselineRun: null, while availableBaselines lists it and explicit baselineRunId still works
+    const emptyPriorOnly = await query<HrPayrollVarianceView>('hr.payroll.run.variance', {
+      runId: branchNextRunId,
+    });
+    expect(emptyPriorOnly.baselineRun).toBeNull();
+    expect(emptyPriorOnly.availableBaselines.map((b) => b.id)).toEqual([branchRunId]);
+
+    const explicitEmptyBaseline = await query<HrPayrollVarianceView>('hr.payroll.run.variance', {
+      runId: branchNextRunId,
+      baselineRunId: branchRunId,
+    });
+    expect(explicitEmptyBaseline.baselineRun?.id).toBe(branchRunId);
   });
 
   it('truncates rows to 200 with totalRowCount and truncated metadata when > 200 employees exist', async () => {
