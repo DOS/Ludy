@@ -20194,6 +20194,7 @@ export const en = {
       ads_campaign_draft: 'Drafting the content of an ad campaign',
       finance_overview_explain: 'One sentence explaining the Accounting overview',
       finance_month_close_explain: 'A short note ordering the open items of the month close',
+      finance_month_end_summary: 'One-page month-end executive brief and top 3 priority actions from Ly',
       finance_year_end_explain: 'A short note ordering the open items of the year-end checklist',
       finance_household_qtt_explain: 'Plain-words explanation of the 02/CNKD-TNCN-QTT household worksheet',
       finance_ask_books: 'Read a question about the books and choose a report',
@@ -29688,6 +29689,11 @@ export const en = {
       },
       managerial_pnl: {
         period: 'Read the managerial profit and loss breakdown by channel, SKU and customer of a month',
+      },
+      tax_filing_receipt: {
+        record: 'Archive an electronic tax filing receipt (PDF/XML) with SHA-256 verification',
+        list: 'List archived tax filing receipts and period filing status',
+        meta: 'Read archived tax filing receipt metadata for verified download',
       },
       year_end: 'Read what is still open for the year end',
       signals: {

@@ -65,6 +65,7 @@ import {
   type MisaAmisBlockerNotesFacts,
   type MisaCheckLineFacts,
   type MonthCloseFacts,
+  type MonthEndSummaryFacts,
   type YearEndFacts,
   type HouseholdQttFacts,
   type VatWorkingFacts,
@@ -602,6 +603,28 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
   cases.push(
     cleanCase('finance.month_close_explain.clean', 'finance.month_close_explain', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.monthCloseNote(monthCloseFacts)), isKindNotNone, 'month_close_explain'),
+    ),
+  );
+
+  const monthEndSummaryFacts: MonthEndSummaryFacts = {
+    language: 'vi',
+    regime: 'tt133',
+    riskBand: 'needs_review',
+    riskScore: 80,
+    severityCounts: { high: 1, medium: 0, low: 0, hardBlockers: 1 },
+    openPairs: [{ code: 'vat_ledger', severity: 'high', hardBlocker: true }],
+    filingStatus: 'not_filed',
+    pnlSummary: {
+      netRevenueChangePct: '5.00',
+      grossMarginPct: '32.00',
+      grossMarginDeltaBps: '120',
+      topChannelCode: 'shopee',
+      topChannelSharePct: '60.00',
+    },
+  };
+  cases.push(
+    cleanCase('finance.month_end_summary.clean', 'finance.month_end_summary', 'vi', (rt) =>
+      runCleanChecked(() => unmetered(() => rt.inbox.monthEndSummary(monthEndSummaryFacts)), isKindNotNone, 'month_end_summary'),
     ),
   );
 

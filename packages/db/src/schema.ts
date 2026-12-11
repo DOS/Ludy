@@ -611,6 +611,19 @@ export type VatReturnFiledTable = Refine<
   }
 >;
 
+// Archived electronic tax filing receipts (#7930, Wave 64b): append-only PDF/XML evidence linked to ludy_kernel.file.
+export const TAX_FILING_RETURN_KINDS = ['vat_01_gtgt', 'vat_01_cnkd', 'pit_05_kk', 'pit_05_qtt', 'cit_03_tndn', 'fs_annual'] as const;
+export type TaxFilingReturnKind = (typeof TAX_FILING_RETURN_KINDS)[number];
+export const TAX_FILING_RECEIPT_CONTENT_TYPES = ['application/pdf', 'application/xml', 'text/xml'] as const;
+export type TaxFilingReceiptContentType = (typeof TAX_FILING_RECEIPT_CONTENT_TYPES)[number];
+export type TaxFilingReceiptTable = Refine<
+  G.FinanceTaxFilingReceiptTable,
+  {
+    return_kind: ColumnType<TaxFilingReturnKind, TaxFilingReturnKind, never>;
+    content_type: ColumnType<TaxFilingReceiptContentType, TaxFilingReceiptContentType, never>;
+  }
+>;
+
 // Learned bank-line rules (#2402): what a statement line's key is the key of. The key is stored only as a keyed hash.
 export const BANK_PARTY_RULE_KINDS = ['text', 'account'] as const;
 export type BankPartyRuleKind = (typeof BANK_PARTY_RULE_KINDS)[number];
@@ -3509,6 +3522,7 @@ type Refined = Tables<{
   'ludy_finance.legal_entity_books': LegalEntityBooksTable;
   'ludy_finance.input_vat_check': InputVatCheckTable;
   'ludy_finance.entry_review_mark': EntryReviewMarkTable;
+  'ludy_finance.tax_filing_receipt': TaxFilingReceiptTable;
   'ludy_finance.vat_return_filed': VatReturnFiledTable;
   'ludy_finance.journal_voucher': JournalVoucherTable;
   'ludy_finance.portal_invoice_list': PortalInvoiceListTable;
