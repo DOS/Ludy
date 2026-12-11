@@ -11,6 +11,7 @@ import { UNUSUAL_NEW_ACCOUNT_MONTHS, vietnamToday, type FinanceUnusualEntries, t
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, orpc } from '../lib/api.ts';
@@ -131,15 +132,26 @@ export function UnusualEntriesList({
           </ul>
         </DisclosureCard>
       )}
-      <p className="mt-3 text-xs text-subtle-foreground">
-        {t('threshold', {
-          factor: String(data.thresholds.amountFactor),
-          months: String(data.thresholds.historyMonths),
-          history: String(data.thresholds.minHistory),
-          minDiff: f.money(data.thresholds.amountMinDiff),
-          offDay: f.money(data.thresholds.offDayMinAmount),
-        })}
-      </p>
+      <div className="mt-3 flex items-center gap-1.5 text-xs text-subtle-foreground">
+        <p>
+          {t('threshold', {
+            factor: String(data.thresholds.amountFactor),
+            months: String(data.thresholds.historyMonths),
+            history: String(data.thresholds.minHistory),
+            minDiff: f.money(data.thresholds.amountMinDiff),
+            offDay: f.money(data.thresholds.offDayMinAmount),
+          })}
+        </p>
+        <InfoPopover label={t('title')} side="top" align="start">
+          {t('thresholdInfo', {
+            factor: String(data.thresholds.amountFactor),
+            months: String(data.thresholds.historyMonths),
+            history: String(data.thresholds.minHistory),
+            minDiff: f.money(data.thresholds.amountMinDiff),
+            offDay: f.money(data.thresholds.offDayMinAmount),
+          })}
+        </InfoPopover>
+      </div>
       <p className="mt-1 text-xs text-subtle-foreground">{t('calendar')}</p>
     </>
   );
@@ -167,9 +179,14 @@ export function UnusualEntriesCard({ slug, legalEntityId, ready }: { slug: strin
     <section aria-labelledby="overview-unusual" className="mt-8" data-testid="unusual-entries">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 id="overview-unusual" tabIndex={-1} className="text-sm font-semibold outline-none">
-            {t('title')}
-          </h2>
+          <div className="flex items-center gap-1.5">
+            <h2 id="overview-unusual" tabIndex={-1} className="text-sm font-semibold outline-none">
+              {t('title')}
+            </h2>
+            <InfoPopover label={t('title')} side="bottom" align="start">
+              {t('subtitleInfo')}
+            </InfoPopover>
+          </div>
           <p className="mt-1 text-xs text-subtle-foreground">{t('subtitle')}</p>
         </div>
         <label className="flex items-center gap-2 text-xs text-subtle-foreground">

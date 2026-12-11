@@ -892,8 +892,9 @@ export const en = {
   },
   financeAskBooks: {
     title: 'Ask the books',
-    subtitle: 'Ask in plain words, for example "How much profit in October?". AI only chooses the report that fits the question; every figure is computed by the books and shown on this card.',
-    subtitleOff: 'AI is off. Choose a report below; the figures are still computed by the books as usual.',
+    subtitle: 'Ask your books in plain words; all figures come from the ledger.',
+    subtitleInfo: 'Ask in plain words, for example "How much profit in October?". AI only chooses the report that fits the question; every figure is computed by the books and shown on this card.',
+    subtitleOff: 'Ask your books in plain words when the AI coworker is on.',
     label: 'Your question',
     placeholder: 'For example: How much profit in October?',
     ask: 'Ask',
@@ -995,7 +996,8 @@ export const en = {
   // The 30/60/90-day cash forecast, a card on the Tổng quan of the Kế toán app (#4391).
   financeCashForecast: {
     title: 'Cash forecast, next 90 days',
-    subtitle: 'The cash in the books and what is expected to come in and go out, from the invoices and payments in the books. A forecast, not a promise.',
+    subtitle: 'Cash on hand plus expected inflows and outflows from the books.',
+    subtitleInfo: 'The cash in the books and what is expected to come in and go out, from the invoices and payments in the books. A forecast, not a promise.',
     retry: 'Try again',
     opening: 'Cash in the books on {date}: {amount}',
     low: 'Lowest expected balance: {amount} on {date}',
@@ -1132,7 +1134,7 @@ export const en = {
     },
     staffAdvances: {
       title: 'Staff advances not yet settled',
-      subtitle: 'Account 141: who still holds an advance, how much and since when. Nothing is posted here.',
+      subtitle: 'Track open account 141 advances by employee.',
       loading: 'Reading the advances...',
       retry: 'Try again',
       colPerson: 'Person',
@@ -1156,7 +1158,7 @@ export const en = {
       proposeDocuments: 'Propose documents',
       proposeDocumentsFor: 'Find and propose purchase documents to settle the advance of {name}',
       proposePanelTitle: 'Purchase documents settling the advance of {name}',
-      proposePanelSubtitle: 'Open advance balance (account 141): {amount}. Pick documents manually or ask {finance} to propose a batch, then approve in the journal voucher.',
+      proposePanelSubtitle: 'Open TK 141: {amount}. Pick docs or ask {finance} to draft a batch.',
       humanApprovalBadge: 'Bookkeeper approves before posting',
       closePanel: 'Close',
       loadingCandidates: 'Finding eligible purchase documents...',
@@ -1193,7 +1195,7 @@ export const en = {
     },
     receivableReview: {
       title: 'Overdue receivables by invoice',
-      subtitle: 'For the year-end review of doubtful debts: each overdue sales invoice and how long it has been overdue. Nothing is posted.',
+      subtitle: 'Review overdue sales invoices for doubtful debt assessment.',
       loading: 'Reading the receivables...',
       retry: 'Try again',
       caution: 'The shares are a reference from Circular 48/2019/TT-BTC Article 6, counted from the due date Ludy holds (invoice date plus the customer terms). They are not a booked or tax-deductible provision: your accountant decides which debts to provide for and how much.',
@@ -1227,7 +1229,7 @@ export const en = {
     },
     variance: {
       title: 'Cost changes',
-      subtitle: 'Each expense line of a month that has ended, against the month before and against the average of the 3 months before that.',
+      subtitle: 'Compare monthly expenses against last month and 3-month average.',
       month: { label: 'Month', option: '{month}/{year}' },
       compared: 'Month {month}, against {previous} and against the average of {from} to {to}.',
       books: 'This month\'s books follow {regime}.',
@@ -1280,7 +1282,8 @@ export const en = {
     // The monthly review of posted entries that look unusual (#5182): five rules find them in the books and every figure comes from there; the coworker's sentence only says what may be worth a look.
     unusual: {
       title: 'Entries worth a second look',
-      subtitle: 'Entries already posted in a month that has ended, which a rule found unusual. A hit is a place to look, not a finding.',
+      subtitle: 'Posted entries from last month flagged for review.',
+      subtitleInfo: 'Entries already posted in a month that has ended, which a rule found unusual. A hit is a place to look, not a finding.',
       month: { label: 'Month', option: 'Month {month}, {year}' },
       books: 'This month\'s books follow {regime}.',
       regimes: { tt133: 'Circular 133', tt99: 'Circular 99' },
@@ -1328,14 +1331,14 @@ export const en = {
         by: '{finance} suggests a possibility',
         caution: 'This is a possibility, not a finding. Open the voucher and decide.',
       },
-      threshold:
-        'Rules: a repeat of an invoice (same supplier, number and amount); a manual voucher on a receivable, payable, VAT or tax account; an amount at least {factor} times or at most a {factor}th of the usual for a supplier or customer on an account (median of the last {months} months, at least {history} earlier entries, a difference of {minDiff} or more and well outside the usual spread); an account not used before; and an entry keyed on a day off of {offDay} or more. These are the default thresholds.',
+      threshold: 'Defaults: >= {factor}x ({months}m, >= {history} entries, >= {minDiff}), off-day >= {offDay}.',
+      thresholdInfo: 'Rules: a repeat of an invoice (same supplier, number and amount); a manual voucher on a receivable, payable, VAT or tax account; an amount at least {factor} times or at most a {factor}th of the usual for a supplier or customer on an account (median of the last {months} months, at least {history} earlier entries, a difference of {minDiff} or more and well outside the usual spread); an account not used before; and an entry keyed on a day off of {offDay} or more. These are the default thresholds.',
       calendar: 'Days off follow the shared calendar of public holidays. Days the government moves are not in it, and 2027 is not yet confirmed.',
     },
     // The quarter in plain words (#5183): every figure and label is read from the books; the coworker's sentences only phrase the labels and come beside the name of their row.
     quarter: {
       title: 'The quarter in plain words',
-      subtitle: 'For a quarter that has ended: revenue, costs and profit, cash, what customers owe and what you owe, tax and stock, against the quarter before and the same quarter last year.',
+      subtitle: 'Quarterly summary versus prior quarter and same period last year.',
       quarter: { label: 'Quarter' },
       quarterName: 'Quarter {n}/{year}',
       loading: 'Loading…',
@@ -1405,7 +1408,8 @@ export const en = {
     },
     fx: {
       title: 'Year-end revaluation of foreign-currency balances',
-      subtitle: 'The open foreign-currency invoices and the balances you type, set at the rate you type for each currency at the reporting date, with the difference. A worksheet for you and your accountant.',
+      subtitle: 'Revalue open foreign-currency invoices and balances at period end.',
+      subtitleInfo: 'The open foreign-currency invoices and the balances you type, set at the rate you type for each currency at the reporting date, with the difference. A worksheet for you and your accountant.',
       badge: 'Worksheet, nothing posted',
       provisional: 'Provisional figures: the accountant has not confirmed the rule and the worksheet yet',
       date: 'Reporting date',
@@ -1471,7 +1475,8 @@ export const en = {
     },
     cit: {
       title: 'Estimated CIT for the quarterly payment',
-      subtitle: 'An estimate from the books, so you know the provisional corporate income tax payment before each quarter. {brand} files no 03/TNDN return.',
+      subtitle: 'Quarterly provisional CIT estimate ({brand} files no return).',
+      subtitleInfo: 'An estimate from the books, so you know the provisional corporate income tax payment before each quarter. {brand} files no 03/TNDN return.',
       quarter: { label: 'Quarter' },
       quarterName: 'Quarter {n}/{year}',
       badge: 'Estimate',
@@ -1523,7 +1528,8 @@ export const en = {
       rule80: 'Rule to keep in mind: the four quarterly payments together must not be below 80% of the tax of the year\'s final return (Decree 252/2026/ND-CP, Article 24, clause 3, from 1 July 2026).',
       inputs: {
         title: 'Tell {brand} about the company so the rate is right',
-        intro: 'The books cannot know when the company was set up, what its filed return showed or whether it is related to an enterprise that does not qualify for the reduced rates. What you enter here changes the rate above; nothing is posted.',
+        intro: 'Add details to determine the tax rate; nothing is posted.',
+        introInfo: 'The books cannot know when the company was set up, what its filed return showed or whether it is related to an enterprise that does not qualify for the reduced rates. What you enter here changes the rate above; nothing is posted.',
         thisYear: 'About {year}',
         priorYear: 'About {year}, the year before',
         foundedOn: 'Date the company was set up, if in {year}',
@@ -1540,7 +1546,8 @@ export const en = {
       },
       trueUp: {
         title: 'Correct the tax of an earlier year',
-        intro: 'Use this when the return of an earlier year showed more tax than was booked. A proposal is created: Dr corporate income tax expense / Cr account 3334 for the amount you enter, dated today; a person approves it in the Inbox. The estimate of this year leaves it out of what this year has booked.',
+        intro: 'Propose prior-year CIT true-up entry (Dr 821 / Cr 3334).',
+        introInfo: 'Use this when the return of an earlier year showed more tax than was booked. A proposal is created: Dr corporate income tax expense / Cr account 3334 for the amount you enter, dated today; a person approves it in the Inbox. The estimate of this year leaves it out of what this year has booked.',
         year: 'Tax year being corrected',
         amount: 'Extra tax to book (dong)',
         submit: 'Create the proposal',
@@ -1551,7 +1558,8 @@ export const en = {
       caution: 'This is an estimate from the books, not a return. An accountant confirms it before anything is paid.',
       propose: {
         title: 'Book the corporate income tax of {year}',
-        intro: '{finance} proposes the entry Dr corporate income tax expense / Cr account 3334 dated 31 December {year} for the part of the estimate not yet credited to 3334: {amount}. A person approves it in the Inbox and confirms again before it is posted.',
+        intro: '{finance} proposes Dr CIT expense / Cr account 3334 for {year} ({amount}); approve and confirm in Inbox.',
+        introInfo: '{finance} proposes the entry Dr corporate income tax expense / Cr account 3334 dated 31 December {year} for the part of the estimate not yet credited to 3334: {amount}. A person approves it in the Inbox and confirms again before it is posted.',
         submit: 'Create the proposal',
         created: 'The proposal for the corporate income tax entry of {year} was created.',
         view: 'View the proposal',
@@ -1571,7 +1579,7 @@ export const en = {
     },
     expenses: {
       title: 'Costs of the period by group',
-      subtitle: 'Cost of goods sold, selling and administrative, financial and other expenses, largest first.',
+      subtitle: 'Breakdown of COGS and expenses, largest first.',
       none: 'No costs in this period.',
       groups: {
         '632': 'Cost of goods sold (632)',
@@ -1584,7 +1592,7 @@ export const en = {
     // The month-close checklist: each item and its count come from the books as fixed text; the coworker's note only puts them in order.
     monthClose: {
       title: 'Month close',
-      subtitle: 'What is still open before the books of the month can be locked, for the chosen legal entity. Every figure is read from the books.',
+      subtitle: 'Checklist of open items before locking the month.',
       retry: 'Try again',
       month: { label: 'Month', option: 'Month {month}, {year}' },
       note: {
@@ -1663,7 +1671,8 @@ export const en = {
     },
     yearEnd: {
       title: 'Year-end checklist',
-      subtitle: 'What is still open before the year can be closed and its returns filed, for the chosen legal entity. Each state is read from the books; each due date comes from the tax calendar.',
+      subtitle: 'Open items before year-end close and annual filings.',
+      subtitleInfo: 'What is still open before the year can be closed and its returns filed, for the chosen legal entity. Each state is read from the books; each due date comes from the tax calendar.',
       retry: 'Try again',
       year: { label: 'Year', option: 'Year {year}' },
       note: {
@@ -1768,7 +1777,8 @@ export const en = {
       },
       carryResult: {
         title: '{finance}, your AI coworker, proposes carrying the {year} balance of 4212 to 4211',
-        intro: 'Creates one general journal voucher dated the first day of the new fiscal year to carry the closing balance of account 4212 for {year} to 4211. Review and approve it in the Inbox.',
+        intro: 'Create voucher carrying {year} balance from 4212 to 4211 for approval.',
+        introInfo: 'Creates one general journal voucher dated the first day of the new fiscal year to carry the closing balance of account 4212 for {year} to 4211. Review and approve it in the Inbox.',
         submit: 'Propose carry to 4211',
         created: 'Created a proposal to carry the {year} balance of 4212 to 4211.',
         view: 'View in Inbox',
@@ -2245,7 +2255,8 @@ export const en = {
   },
   taxCalendar: {
     title: 'Tax calendar, next 30 days',
-    subtitle: 'The returns, payments and reports of every company you work on that are due in the next 30 days, and the overdue ones not marked done. Choose what applies to each company in Settings.',
+    subtitle: 'Tax returns and payments due within 30 days or overdue.',
+    subtitleInfo: 'The returns, payments and reports of every company you work on that are due in the next 30 days, and the overdue ones not marked done. Choose what applies to each company in Settings.',
     columns: { due: 'Due', company: 'Company', obligation: 'Obligation', period: 'Period' },
     obligations: {
       vat_return: 'VAT return',
@@ -2462,7 +2473,7 @@ export const en = {
     bank: {
       open: 'Bank',
       openOf: 'Bank accounts of {name}',
-      intro: 'An account number is encrypted on the server and never shown in full again: you see the bank and the last 4 digits. Every change needs two-factor verification and is written to the history.',
+      intro: 'Account numbers are encrypted (last 4 shown); changes require 2FA.',
       none: 'No bank account yet.',
       bankName: 'Bank',
       accountHolder: 'Account holder',
@@ -2535,8 +2546,7 @@ export const en = {
   },
   accounts: {
     title: 'Chart of accounts',
-    intro:
-      'The TT133 accounts are shared and cannot be edited. Add sub-accounts for more detail, such as 1121.VCB for each bank or 6422.HCM for each department; reports add sub-accounts into their parent. A sub-account is never deleted, so posted entries always keep their account.',
+    intro: 'Add sub-accounts under TT133 accounts for detailed tracking.',
     empty: 'No sub-accounts yet.',
     under: 'Under {parent} · adds into {root}',
     inactive: 'Not in use',
@@ -2560,8 +2570,7 @@ export const en = {
   },
   misaGoods: {
     title: 'MISA item and warehouse codes',
-    intro:
-      "Purchases of materials, tools and goods (accounts 152, 153, 156) are exported in MISA's \"Chứng từ mua hàng nhập kho\" template, which needs an item code and a warehouse code from the client's MISA catalog. Set the codes for each account here; a sub-account without codes uses its parent's.",
+    intro: 'Map MISA item and warehouse codes for accounts 152, 153, and 156.',
     codes: 'Item {item} · Warehouse {warehouse}',
     default: 'Default',
     inherited: 'From account {code}',
@@ -7743,11 +7752,12 @@ export const en = {
     invoice: 'Fee invoice',
     clearable: 'Can clear',
     settlementsTitle: 'Settlements waiting to be posted',
-    settlementsHint: 'One entry for each month of delivery of a settlement, in one proposal: the platform owes you the sales (131), split into revenue (511) and output VAT (33311) by the VAT rate in force on each delivery day; with the no-VAT method there is no 33311 line. A settlement with lines that have no delivery day yet, or a delivery day with no VAT rate, waits. It is only proposed here; a second person approves it in the Inbox.',
+    settlementsHint: 'Propose sales revenue (511) and output VAT (33311) by delivery month.',
+    settlementsHintInfo: 'One entry for each month of delivery of a settlement, in one proposal: the platform owes you the sales (131), split into revenue (511) and output VAT (33311) by the VAT rate in force on each delivery day; with the no-VAT method there is no 33311 line. A settlement with lines that have no delivery day yet, or a delivery day with no VAT rate, waits. It is only proposed here; a second person approves it in the Inbox.',
     post: 'Post',
     returnsTitle: 'Returned lines: are the goods back?',
-    returnsHint:
-      'The platform reports these lines as returned (or cancelled after they shipped), but its report cannot tell a return from a refund-only claim or a loss. Say "Goods are back" only when they are in your hands again: that puts them back in stock, and the month close takes their cost back (Dr 156 / Cr 632). "Goods are not back" moves nothing. Either answer is final. Pending accountant confirmation: the stock-in is dated today, not the day the goods arrived.',
+    returnsHint: 'Confirm goods physically returned to restock and reverse COGS at close. Pending accountant confirmation.',
+    returnsHintInfo: 'The platform reports these lines as returned (or cancelled after they shipped), but its report cannot tell a return from a refund-only claim or a loss. Say "Goods are back" only when they are in your hands again: that puts them back in stock, and the month close takes their cost back (Dr 156 / Cr 632). "Goods are not back" moves nothing. Either answer is final. Pending accountant confirmation: the stock-in is dated today, not the day the goods arrived.',
     orderNo: 'Order',
     returnItem: 'Item',
     returnQuantity: 'Quantity',
@@ -7767,7 +7777,8 @@ export const en = {
     chooseLine: 'Choose a bank statement line',
     noCandidates: 'No matching bank line yet. Import the bank statement, then come back.',
     record: 'Record the money',
-    adjustHint: 'This settlement has money the platform\'s report does not explain. Pick the right kind for each line before asking for the proposal; nothing is guessed. For a compensation for lost goods, enter the cost of the lost goods (dong): the part of the compensation up to that cost reduces the cost of goods sold (632), the rest is other income (711).',
+    adjustHint: 'Classify unexplained platform adjustments before proposing.',
+    adjustHintInfo: 'This settlement has money the platform\'s report does not explain. Pick the right kind for each line before asking for the proposal; nothing is guessed. For a compensation for lost goods, enter the cost of the lost goods (dong): the part of the compensation up to that cost reduces the cost of goods sold (632), the rest is other income (711).',
     adjustOther: 'The platform paid {amount} more',
     adjustWithheld: 'The platform withheld tax {amount}',
     adjustChoose: 'Choose a kind',
@@ -7779,16 +7790,19 @@ export const en = {
     adjustCostSuggested: 'Suggested from stock at shipment ({amount}): confirm or edit.',
     adjustCostNoSuggestion: 'No stock cost at shipment yet: enter the cost yourself.',
     adjustCostInvalid: 'Enter whole dong, for example 1500000 or 1.500.000',
-    adjustIncentiveNote: 'Pending accountant confirmation: an incentive from the platform is other income (711). If it is really a platform voucher for an order, it is revenue (rule 1), not 711; the accountant will check.',
+    adjustIncentiveNote: 'Pending accountant confirmation: platform incentives default to 711 (order vouchers are revenue).',
+    adjustIncentiveNoteInfo: 'Pending accountant confirmation: an incentive from the platform is other income (711). If it is really a platform voucher for an order, it is revenue (rule 1), not 711; the accountant will check.',
     adjustPending: 'Choose a kind for every line (and enter the cost for a compensation) before asking for the proposal.',
     adjustCostLabel: 'Cost of the lost goods for the {amount} compensation',
     invoicesTitle: 'Platform fee invoices (clearing is retired)',
     invoicesHint: 'Moves what the invoice covers from fees awaiting an invoice (1388) to what you owe the platform (331). It is only proposed here.',
     halfReversedTitle: 'Half-reversed settlements',
-    halfReversedHint: 'Some months of the settlement are reversed and some still stand. Reverse the remaining months in the journal. The settlement\'s payout is refused while it is half reversed, and still refused after it is reversed in full (a settlement that is not posted has no payout).',
+    halfReversedHint: 'Some months are reversed; reverse the remaining ones in the Journal.',
+    halfReversedHintInfo: 'Some months of the settlement are reversed and some still stand. Reverse the remaining months in the journal. The settlement\'s payout is refused while it is half reversed, and still refused after it is reversed in full (a settlement that is not posted has no payout).',
     halfReversedRow: 'Half reversed: {standing} months still stand ({reversed} reversed)',
     accrualsTitle: 'Accrue platform fees without an invoice (month end)',
-    accrualsHint: 'Fees the platform kept at a payout (a debit on 331) whose invoice has not come: expense Dr 6421 / Cr 335, estimated from the ledger when you ask. The entry is reversed on the first day of the next month. The approver reads every line.',
+    accrualsHint: 'Accrue uninvoiced platform fees (Dr 6421 / Cr 335); reverses next month.',
+    accrualsHintInfo: 'Fees the platform kept at a payout (a debit on 331) whose invoice has not come: expense Dr 6421 / Cr 335, estimated from the ledger when you ask. The entry is reversed on the first day of the next month. The approver reads every line.',
     accrualMonth: 'Month accrued',
     accrualAmount: 'Amount to accrue',
     accrue: 'Ask for the accrual',
@@ -7805,7 +7819,7 @@ export const en = {
   },
   marketplaceBalance: {
     title: 'Marketplaces',
-    subtitle: 'Where each marketplace platform stands in the books: sales posted, what payouts have cleared, what the platform still owes and the fees awaiting an invoice. Read from the ledger only, nothing to press.',
+    subtitle: 'Marketplace sales, cleared payouts, and pending fees from ledger.',
     platform: 'Platform',
     salesPosted: 'Sales posted (131)',
     paidOut: 'Cleared by payouts',
@@ -7922,13 +7936,13 @@ export const en = {
     closeMonth: 'Close the stock of {month}',
     costing: {
       title: 'Inventory costing method',
-      subtitle: 'Applies consistently for the legal entity across the fiscal year. Defaults to monthly weighted average.',
+      subtitle: 'Applied for the full fiscal year (default: monthly average).',
       fiscalYear: 'Fiscal year',
       methodLabel: 'Method',
       loading: 'Loading costing method...',
       lockedBadge: 'Locked for fiscal year',
       lockedHint: 'Fiscal year {year} already has a closed stock month ({month}), so the costing method is locked.',
-      householdNotice: 'Circular 152 prescribes whole-period weighted average for household S2d-HKD books. Confirm with your accountant before using another method.',
+      householdNotice: 'Household books (TT152) use whole-period average for S2d-HKD.',
       askExplain: 'Ask {finance} to explain',
       fallbackCaption: 'Standard explanation from settings (AI off).',
       methods: {
@@ -7942,7 +7956,7 @@ export const en = {
     trackLotsBadge: 'Lots',
     lots: {
       title: 'Lots, FEFO, and expiry warnings',
-      subtitle: 'Manage batch codes and expiry dates for lot-tracked items, compute FEFO pick suggestions, and monitor expiring stock.',
+      subtitle: 'Manage batch codes, expiry dates, and FEFO pick suggestions.',
       noTrackedItems: 'No items have lot tracking enabled yet. Turn on lot tracking on any item to manage batches and expiry warnings.',
       itemLabel: 'Item',
       lotCode: 'Lot code',
@@ -7990,7 +8004,7 @@ export const en = {
     },
     transfers: {
       title: 'Inter-warehouse transfers',
-      subtitle: 'Move goods between warehouses of this legal entity without distorting entity-wide stock cost or creating a P&L journal entry.',
+      subtitle: 'Transfer stock between internal warehouses without altering cost.',
       new: 'New transfer draft',
       empty: 'No internal stock transfers yet.',
       transferNo: 'Transfer no.',
@@ -8049,7 +8063,7 @@ export const en = {
     },
     marketplaceWriteback: {
       title: 'Marketplace stock write-back',
-      subtitle: 'Map SKUs to Shopee, TikTok Shop, or Lazada, preview exact pushable quantities, and confirm every stock update manually.',
+      subtitle: 'Map SKUs to marketplaces, preview counts, and confirm each push.',
       noConnections: 'No active marketplace connections yet. Connect a shop on the Integrations screen before mapping SKUs for stock write-back.',
       connectionLabel: 'Marketplace connection',
       optInLabel: 'Allow stock write-back for this connection',
@@ -8091,7 +8105,7 @@ export const en = {
       anomalyDeterministicBadge: 'Deterministic summary',
       anomalyRefresh: 'Refresh brief',
       previewModalTitle: 'Preview & approve stock push',
-      previewModalSubtitle: 'Review every pushable quantity, blocker, and zero-out warning before queuing external stock updates.',
+      previewModalSubtitle: 'Check push counts, blockers, and zero-out warnings before queuing.',
       previewColPushable: 'Pushable',
       previewColFlags: 'Blockers & warnings',
       previewSummary: '{total} mapped SKU(s), {blocked} blocked, {zeroOut} zero-out warning(s).',
@@ -8140,7 +8154,7 @@ export const en = {
     },
     warehouses: {
       title: 'Warehouses',
-      subtitle: 'Uses a single main warehouse by default. Add another warehouse only when you keep stock in more than one location.',
+      subtitle: 'Uses one main warehouse by default; add more for extra locations.',
       add: 'Add warehouse',
       newTitle: 'Add a warehouse',
       editTitle: 'Edit warehouse',
@@ -8161,21 +8175,24 @@ export const en = {
       allWarehouses: 'All warehouses',
       selectWarehouse: 'Select warehouse',
     },
-    closeWarning: 'Close the stock of {month}: the cost of what left in the month is worked at the weighted average and posted as one entry (debit 632, credit 156) once an owner or an admin approves it. A closed month cannot be reopened and the stock takes no more moves dated in it; a mistake is put right with a move of a later month.',
+    closeWarning: 'Close {month} stock: posts COGS (Dr 632 / Cr 156) and locks moves.',
+    closeWarningInfo: 'Close the stock of {month}: the cost of what left in the month is worked at the weighted average and posted as one entry (debit 632, credit 156) once an owner or an admin approves it. A closed month cannot be reopened and the stock takes no more moves dated in it; a mistake is put right with a move of a later month.',
     closeSubmit: 'Send for approval',
     closeRequested: 'The close of the stock of {month} was sent for approval.',
-    close1381Warning: 'Account 1381 (goods waiting to be resolved) holds a debit balance of {amount} at the end of the month. Under Circular 99 a 1381 balance with no evidence of its cause is expensed at the reporting date: ask the accountant to resolve it. This is a warning only and does not block the close.',
+    close1381Warning: 'Account 1381 has debit {amount}; under TT99 resolve before reporting.',
+    close1381WarningInfo: 'Account 1381 (goods waiting to be resolved) holds a debit balance of {amount} at the end of the month. Under Circular 99 a 1381 balance with no evidence of its cause is expensed at the reporting date: ask the accountant to resolve it. This is a warning only and does not block the close.',
     closeViewProposal: 'View the proposal',
     closeStepUp: 'close the stock of {month}',
     closeDirectWarning: 'The stock of {month} has no cost to post, so it needs no approval: closing it now locks the moves of the month and cannot be undone.',
     closeDirectSubmit: 'Close the stock now',
     counts: {
       title: 'Stock counts',
-      hint: 'Type what was counted on the day of the count; the difference from the books is priced at the month\'s average cost and posted once an owner or an admin approves it. A shortage within the norm goes to 632, the part beyond it to 1381 to be resolved, a surplus to 3381. A confirmed count cannot be changed; if it was wrong, count again. The books of the day of the count include the moves written for that day; a move written for that day before approval makes the proposal stale and it must be made again.',
+      hint: 'Enter counted stock by date; variances post to 632/1381/3381 on approval.',
+      hintInfo: 'Type what was counted on the day of the count; the difference from the books is priced at the month\'s average cost and posted once an owner or an admin approves it. A shortage within the norm goes to 632, the part beyond it to 1381 to be resolved, a surplus to 3381. A confirmed count cannot be changed; if it was wrong, count again. The books of the day of the count include the moves written for that day; a move written for that day before approval makes the proposal stale and it must be made again.',
       new: 'New count',
       date: 'Day of the count',
       norm: 'Shortage norm (%)',
-      normHint: 'A shortage of each item up to this share of its book quantity goes to cost of goods sold (632); the rest goes to 1381 to be resolved later. Leave 0 if there is no norm.',
+      normHint: 'Shortage within norm goes to 632, excess to 1381 (0 if none).',
       normShort: 'Shortage norm: {norm}%',
       note: 'Note',
       code: 'Code',
@@ -8223,7 +8240,8 @@ export const en = {
     closedNoCost: 'The stock of {month} is closed: there was no cost to post for it.',
     opening: {
       title: 'Opening stock',
-      hint: 'Enter the quantity and unit cost of goods on hand when the books begin (recorded once per legal entity before any stock moves). Writes no journal entry because the opening balance entry already holds account 15x.',
+      hint: 'Enter opening stock quantity and unit cost once (posts no entry).',
+      hintInfo: 'Enter the quantity and unit cost of goods on hand when the books begin (recorded once per legal entity before any stock moves). Writes no journal entry because the opening balance entry already holds account 15x.',
       enterButton: 'Enter opening stock',
       recordedBadge: 'Recorded',
       summaryLine: 'As of {date}: {count, number} items, total value {total}.',
@@ -8314,7 +8332,8 @@ export const en = {
     // Items running low and the reorder message (#2514).
     low: {
       title: 'Running low',
-      subtitle: "Items whose stock will not last the supplier's delivery time ({days, plural, one {# day} other {# days}}) at the pace of the last 8 weeks. The suggested quantity covers two delivery times of sales, and you can change it. The reorder message is only a draft: you read it, edit it and send it yourself.",
+      subtitle: 'Items short of delivery time ({days, plural, one {# day} other {# days}}).',
+      subtitleInfo: 'Items whose stock will not last the supplier\'s delivery time ({days, plural, one {# day} other {# days}}) at the pace of the last 8 weeks. The suggested quantity covers two delivery times of sales, and you can change it. The reorder message is only a draft: you read it, edit it and send it yourself.',
       capped: 'Showing the {count, number} items that run out first; deal with some for the others to show.',
       leadDaysFailed: "The supplier delivery time could not be read from the settings, so this list assumes {days, plural, one {# day} other {# days}}. Reload the page to try again.",
       code: 'Code',
@@ -8385,7 +8404,8 @@ export const en = {
     notice: {
       open: 'Error needing no new invoice',
       title: 'Error in the non-core content of invoice no. {number}',
-      intro: 'Only when the mistake is limited to the buyer name or address, or the amount in words (nothing else, such as the tax code, the goods or the amounts), no new invoice is needed: the seller tells the buyer. Any other mistake needs an adjustment or a replacement. An issued invoice cannot be cancelled.',
+      intro: 'Notice is only for buyer name, address, or words. Any other mistake needs an adjustment or a replacement.',
+      introInfo: 'Only when the mistake is limited to the buyer name or address, or the amount in words (nothing else, such as the tax code, the goods or the amounts), no new invoice is needed: the seller tells the buyer. Any other mistake needs an adjustment or a replacement. An issued invoice cannot be cancelled.',
       field: 'What is wrong',
       fieldBuyerName: 'Buyer name',
       fieldBuyerAddress: 'Buyer address',
@@ -8405,7 +8425,8 @@ export const en = {
       stepForm: 'File form 04/SS-HĐĐT',
       stepFormDone: 'Form 04/SS-HĐĐT filed',
       stepFormTick: 'I filed the form',
-      formNote: 'Form 04/SS-HĐĐT is the seller\'s step and only for errors outside the core content of the invoice. File it promptly and before the VAT return of this period, never together with an adjusting or replacing invoice. Ludy only reminds and tracks it and files nothing for you.',
+      formNote: 'File 04/SS-HĐĐT before the VAT return of this period, never together with an adjusting or replacing invoice.',
+      formNoteInfo: 'Form 04/SS-HĐĐT is the seller\'s step and only for errors outside the core content of the invoice. File it promptly and before the VAT return of this period, never together with an adjusting or replacing invoice. Ludy only reminds and tracks it and files nothing for you.',
       notSent: 'No email sent from Ludy yet: send manually, then tick the step.',
       sendOpen: 'Send email to buyer',
       sendRetry: 'Retry sending email',
@@ -8487,7 +8508,8 @@ export const en = {
     date: 'Invoice date',
     saleDate: 'Sale date (if different)',
     saleDateHint: 'Leave empty when the sale and the invoice are the same day. A late invoice is still declared in the period of the sale date.',
-    lateWarning: 'This invoice is issued after the next working day of the sale, so it is late: the fine is heavy, and the invoice must still be declared in the period of the sale date, even if that period is locked or its return filed (it then shows as a supplementary item).',
+    lateWarning: 'Late invoice (the fine is heavy): must still be declared in the period of the sale date.',
+    lateWarningInfo: 'This invoice is issued after the next working day of the sale, so it is late: the fine is heavy, and the invoice must still be declared in the period of the sale date, even if that period is locked or its return filed (it then shows as a supplementary item).',
     lateReason: 'Reason it is late',
     lateReasonPlaceholder: 'For example: the invoice was forgotten and found when reconciling at month end',
     series: 'Invoice series',
@@ -8498,7 +8520,7 @@ export const en = {
     buyerName: "Buyer's name",
     address: 'Address',
     email: 'Email to receive the invoice',
-    consumerHint: 'A sale to a consumer: the invoice carries no buyer details and says "Bán cho người tiêu dùng". If the customer gives a name, an address or an ID number, choose Individual and fill it in.',
+    consumerHint: 'Uses "Bán cho người tiêu dùng"; pick Individual if buyer gives details.',
     identityLabel: 'ID number (optional)',
     identityKind: 'Kind of ID number',
     identityNone: 'None',
@@ -8576,13 +8598,14 @@ export const en = {
       failedAlert: 'End-of-day transmission to the tax authority failed. Please check and retry on your e-invoice provider portal.',
     },
     issue: 'Issue',
-    issueHint: 'Issuing sends this invoice to your e-invoice provider. An issued invoice can no longer be edited; a mistake is corrected with an adjustment or a replacement invoice (only a mistake in the buyer name or address, or the amount in words, needs just a notice to the buyer).',
+    issueHint: 'Sends to your e-invoice provider; issued invoices cannot be edited.',
+    issueHintInfo: 'Issuing sends this invoice to your e-invoice provider. An issued invoice can no longer be edited; a mistake is corrected with an adjustment or a replacement invoice (only a mistake in the buyer name or address, or the amount in words, needs just a notice to the buyer).',
     issueStepUp: 'Issue the invoice of {total}',
     issueAwaiting: 'The request to issue it was sent. Another owner or admin will approve it in the Inbox; the invoice is sent once it is approved.',
     issueSent: 'Approved. The invoice is being sent to the provider.',
     // The finance coworker on a draft (#2505): lines, the VAT rate the text states and the buyer, proposed from a text a person typed or pasted.
     ai: {
-      quickRetailBanner: 'Quick retail draft (cash register): defaults to Consumer buyer, today, and the legal entity\'s cash-register series. You can ask {finance} to draft from an order message or enter lines manually when AI is off.',
+      quickRetailBanner: 'Quick retail draft (cash register): ask {finance} or enter manually.',
       rateCoworker: '{finance} explains',
       reasonWhy: '{finance} proposes this reason because: {why} You can change it before the draft is made.',
       label: 'Ask {finance} to draft from a sales message',
@@ -8595,7 +8618,7 @@ export const en = {
         deal: 'Open deal (from the CRM)',
         booking: 'Past booking (from the CRM)',
         choose: 'Choose to add to the text below',
-        hint: 'Choosing adds one sentence about the deal or booking to the text below, so you can read and edit it before asking {finance} to draft. The note of a booking is the words of the visitor, so read it before relying on it. The lists show only what you may see in the CRM.',
+        hint: 'Pick a deal or booking to prefill details for {finance} to draft.',
       },
       previous: {
         label: 'Start from the previous invoice to the same customer',
@@ -8648,7 +8671,8 @@ export const en = {
   },
   paymentReminders: {
     title: 'Payment reminders',
-    subtitle: 'Customers with invoices past their due date. Choose customers, read the message, edit the words if you like, then send.',
+    subtitle: 'Customers with overdue invoices; review and edit before sending.',
+    subtitleInfo: 'Customers with invoices past their due date. Choose customers, read the message, edit the words if you like, then send.',
     empty: 'No customer is past due.',
     emptyHint: 'Sales invoices fall due {days} days after the invoice date, unless the customer has its own terms. What a customer has paid is taken off the oldest invoice first.',
     columns: { customer: 'Customer', invoices: 'Overdue invoices', overdue: 'Overdue', level: 'Notice', owed: 'Still owed', last: 'Last reminder' },
@@ -8664,7 +8688,8 @@ export const en = {
     composeFor: 'Write a reminder for {name}',
     composeSelected: 'Write messages for {count, plural, one {# customer} other {# customers}}',
     more: 'The list stops at the 200 customers longest overdue.',
-    termsNote: 'Invoices fall due {days} days after the invoice date (a customer with its own terms follows those). The notice follows how late the oldest invoice is: first notice from day 1, second from day 15, final from day 30.',
+    termsNote: 'Due {days}d after invoice; notices at day 1, day 15, and day 30 overdue.',
+    termsNoteInfo: 'Invoices fall due {days} days after the invoice date (a customer with its own terms follows those). The notice follows how late the oldest invoice is: first notice from day 1, second from day 15, final from day 30.',
     settings: {
       title: 'Payment reminder settings',
       terms: 'Payment terms (days after the invoice date)',
@@ -8691,7 +8716,7 @@ export const en = {
     },
     customTerms: {
       title: '{count, plural, one {# customer} other {# customers}} with own payment terms',
-      subtitle: "These customers follow their own terms instead of the org's {days, plural, one {# day} other {# days}}, even when no invoice is overdue.",
+      subtitle: 'Custom terms override the org {days, plural, one {#d} other {#d}}.',
       days: 'Own terms: {days, plural, one {# day} other {# days}} (org default: {orgDays, plural, one {# day} other {# days}})',
       pausedUntil: 'Paused through {date}',
       edit: 'Edit',
@@ -8760,7 +8785,7 @@ export const en = {
   bankRules: {
     title: 'Learned bank line rules',
     count: '{count, plural, =0 {No rules yet} one {1 rule} other {# rules}}',
-    intro: 'When you choose the party of a bank line voucher yourself and approve it, {brand} remembers how the transfer text points at that party and suggests it next time. Only a hash of the main words or of the counterparty account number is kept, never the text or the number. A rule is only a suggestion: a person still makes and approves the voucher.',
+    intro: '{brand} suggests bank line parties from approvals (hashed only).',
     empty: 'No rule yet. One appears when you choose the party of a bank line voucher yourself and approve it.',
     forParty: 'A transfer text like the earlier one matches {party}',
     forPartyAccount: 'The same counterparty account number as before matches {party}',
@@ -8775,8 +8800,7 @@ export const en = {
   bankAccountRules: {
     title: 'Learned bank account rules',
     count: '{count, plural, =0 {No rules yet} one {1 rule} other {# rules}}',
-    intro:
-      'When you approve a bank statement line voucher with no party and choose a chart account, {brand} remembers the line words for that account and suggests it first next time. Only a keyed hash is kept, never the line text. A rule is only a suggestion: a person still makes and approves every voucher.',
+    intro: '{brand} suggests accounts for bank lines from past approvals.',
     empty: 'No rule yet. One appears when you approve a bank statement line voucher with no party.',
     forAccount: 'Bank line text like the earlier one maps to account {account}',
     learnedFrom: 'Confirmed by {name} on {date}, when approving voucher {code}',
@@ -8788,8 +8812,7 @@ export const en = {
   },
   accountRules: {
     title: 'Learned account rules',
-    intro:
-      "When an approver changes a line's account and approves, {brand} remembers that item for the vendor or customer next time. Order: the party's own rules, vendor default (purchases only), rules for every party, then built-in keywords. Approvers still confirm every line.",
+    intro: '{brand} remembers item accounts to suggest on future approvals.',
     empty: 'No rules yet. A rule is learned when an approver changes a line account and approves a purchase or sales invoice.',
     directionPurchase: 'Purchase',
     directionSale: 'Sales',
@@ -14023,7 +14046,7 @@ export const en = {
     cnkdCadenceQuarter: 'Quarterly',
     cnkdCadenceMonth: 'Monthly',
     cnkdMonthOption: 'Month {month}',
-    cnkdHint: 'Revenue by trade from the ledger, VAT and personal income tax by the percentages in force, less the tax the platforms already withheld. Use it to fill in the return.',
+    cnkdHint: 'Ledger revenue by trade, VAT and personal income tax by the percentages in force, less withheld tax.',
     cnkdNotice: 'This is a worksheet. {brand} does not file the return and does not send anything to the tax authority: you or your accountant file it on the tax portal or eTax Mobile.',
     cnkdDraft: 'These figures are provisional: the following rules are still waiting for the accountant to check them. You can still read them and download the Excel file; every figure and the file say they are provisional.',
     cnkdProvisional: 'Provisional figures: the accountant has not confirmed the percentages yet',
@@ -14035,7 +14058,8 @@ export const en = {
     cnkdUnconfirmedForm: 'The form {key}, from {date}',
     cnkdUnconfirmedReduction: 'The VAT cut of Decree 174, from {date}',
     vatCutQuestion: 'Do the household goods and services get the VAT cut of Decree 174?',
-    vatCutHint: 'Decree 174 cuts VAT only for goods and services outside the excluded groups, for example finance, insurance and some other groups the Decree names. Ask your accountant if unsure. If unsure, leave "Not answered": the book computes without the cut and shows the VAT if the household is eligible.',
+    vatCutHint: 'Decree 174 VAT cut excludes certain sectors; leave blank if unsure.',
+    vatCutHintInfo: 'Decree 174 cuts VAT only for goods and services outside the excluded groups, for example finance, insurance and some other groups the Decree names. Ask your accountant if unsure. If unsure, leave "Not answered": the book computes without the cut and shows the VAT if the household is eligible.',
     vatCutAnswerNone: 'Not answered',
     vatCutAnswerYes: 'Yes, eligible for the cut',
     vatCutAnswerNo: 'No, not eligible',
@@ -14084,7 +14108,8 @@ export const en = {
       provisional: 'Working answer: your accountant has not confirmed these dates yet. A due date on a day off moves to the next working day. Ludy does not track yet which declarations you already filed.',
     },
     qttTitle: '02/CNKD-TNCN-QTT: annual personal income tax finalization worksheet',
-    qttHint: 'The year revenue and costs come from the ledger, and the tax uses the rate of the revenue band of the year. The finalization return is due on 31 March of the next year. This worksheet is for you or your accountant to fill in the return.',
+    qttHint: 'Annual revenue, costs, and PIT summary (finalization due 31 March).',
+    qttHintInfo: 'The year revenue and costs come from the ledger, and the tax uses the rate of the revenue band of the year. The finalization return is due on 31 March of the next year. This worksheet is for you or your accountant to fill in the return.',
     qttEntered: 'Amounts you type (not stored, used for this view only)',
     qttEnteredHint: 'Ludy cannot know these, so type them from the tax payment receipts and the platform statements. Whole dong only, for example 5000000.',
     qttWithheld: '[14] Tax withheld by platforms (dong)',
@@ -14124,7 +14149,8 @@ export const en = {
     },
     qttExpenses: {
       title: 'Expenses excluded under Decree 68 (Art. 6)',
-      hint: 'These expense lines are excluded from deductible costs by default. An owner or admin can confirm the exclusion or override a line as deductible (every decision is audited).',
+      hint: 'Expenses excluded by default; owner/admin can confirm or override.',
+      hintInfo: 'These expense lines are excluded from deductible costs by default. An owner or admin can confirm the exclusion or override a line as deductible (every decision is audited).',
       coworkerNote: '{finance}, your finance coworker, flagged class 6 and 8 expense lines under the Decree 68 rules (missing document, cash payments of 5 million VND or more, owner/family wages, fines, personal costs, and household PIT). Review and decide each line.',
       excludedSummary: 'Total excluded expenses: {total} ({count} lines)',
       columns: {
@@ -14166,7 +14192,8 @@ export const en = {
     ytdDeductionAllocationTitle: 'Allocation of the {amount} PIT deduction',
     ytdDeductionDefaultBadge: 'Optimal default',
     ytdDeductionCustomBadge: 'Custom allocation',
-    ytdDeductionAllocationHint: 'Under Decree 68 (Art. 4.3) and item [14] of Form 01/CNKD, you can share up to {amount} across your trades or locations. By default, the highest-PIT-rate trades are deducted first; you can edit each trade amount (non-negative, up to that trade\'s revenue, and at most {amount} in total).',
+    ytdDeductionAllocationHint: 'Allocate up to {amount} across trades (Decree 68 Art. 4.3, item [14]).',
+    ytdDeductionAllocationHintInfo: 'Under Decree 68 (Art. 4.3) and item [14] of Form 01/CNKD, you can share up to {amount} across your trades or locations. By default, the highest-PIT-rate trades are deducted first; you can edit each trade amount (non-negative, up to that trade\'s revenue, and at most {amount} in total).',
     ytdDeductionReset: 'Use optimal default',
     s2aCustomExportNote: 'S2a Excel currently exports the optimal default allocation; use the 01/CNKD Excel export for custom allocations, or click "Use optimal default" to download S2a.',
     ytdDeductionInvalid: 'Enter non-negative plain amounts such as 700000000 (no separators or letters); the total cannot exceed {amount}.',
@@ -14197,7 +14224,7 @@ export const en = {
     cnkdPlatformRevenue: 'Platform-withheld revenue (memo line)',
     cnkdPlatformRevenueHint: 'Form 01/CNKD has no dedicated row for platform-withheld revenue, so the worksheet shows it here as a separate memo line for reference rather than dropping it.',
     cnkdExempt: 'Tax exempt (50,000 VND or less)',
-    cnkdIncomeHint: 'Revenue by trade from the ledger and the VAT by the percentage in force, with the tax the platforms already withheld listed. The provisional personal income tax of the income method is not worked out here yet: it waits for the accountant to confirm the formula.',
+    cnkdIncomeHint: 'Ledger revenue and VAT by trade; provisional income-method PIT is not worked out here yet.',
     cnkdPitHeld: 'The provisional personal income tax of this quarter is held: the sources do not say which rate and which base apply to it (Decree 68/2026 Art. 10.2.b), and the accountant has not confirmed the formula. The VAT below is worked out; ask your accountant for the personal income tax of the quarter.',
     cnkdPitHeldMonthly: 'The provisional personal income tax of this month is held: the sources do not say which rate and which base apply to it (Decree 68/2026 Art. 10.2.b), and the accountant has not confirmed the formula. The VAT below is worked out; ask your accountant for the personal income tax of the month.',
     cnkdUnconfirmedRule: 'The formula of the provisional personal income tax of the income method (Decree 68/2026 Art. 10.2.b)',
@@ -14212,12 +14239,12 @@ export const en = {
     cnkdWithheldLine: '{platform}, {from} - {to}: {amount}',
     cnkdExemptNote: 'The threshold deduction is worked out in the yearly section, from the revenue since the start of the year. Ludy files nothing for the household.',
     s2aTitle: 'S2a-HKD: revenue book by business line',
-    s2aHint: 'Like the S1a book, with revenue split by business line and the VAT and PIT of each line by the percentages in force. The revenue total equals the ledger. Download it as Excel to print and sign.',
+    s2aHint: 'Revenue, VAT, and PIT by trade; download Excel to print and sign.',
     s2aNotice: 'This is the household\'s book. {brand} files no return and sends nothing to the tax authority.',
     s2aDraft: 'The tax figures below are provisional: the rules behind them are still waiting for the accountant. You can still view and download the Excel file; every figure and the file say they are provisional.',
     s2aFile: 'so-s2a-hkd-{period}-{org}.xlsx',
     s2bTitle: 'S2b-HKD: revenue book by business line',
-    s2bHint: 'Like the S1a book, but with the revenue split by business line and the VAT of each line by the percentage in force. The household\'s personal income tax follows from income, so it is not in this book. The total equals the ledger. Download as Excel to print and sign.',
+    s2bHint: 'Revenue and VAT by trade (excludes PIT); download Excel to print.',
     s2bFile: 's2b-hkd-{period}-{org}.xlsx',
     s2bLinesTitle: 'Revenue and VAT by business line',
     s2bTotalVat: 'VAT by percentage',
@@ -14226,7 +14253,7 @@ export const en = {
     s2aUnassigned: '{amount} of revenue has no business line yet, so the tax total is held back. If it comes from a sale document, give the items you sold a business line. Entries with no sale document (marketplace settlements, manual vouchers) cannot be given a business line yet.',
     unassignedName: 'No business line yet',
     s2cTitle: 'S2c-HKD: revenue and expense detail',
-    s2cHint: 'Revenue booked to account 511 and expenses booked to the expense accounts in the period, each expense with its document and expense group; the totals equal the ledger. Download it as Excel to print and sign.',
+    s2cHint: 'Revenue (511) and expenses by group; download Excel to print and sign.',
     s2cNotice: 'This is the household\'s book. {brand} files no return, sends nothing to the tax authority and does not compute personal income tax yet: the book stops at income (revenue less expenses).',
     s2cDraft: 'The expense and income figures below are provisional: the rules behind them are still waiting for the accountant. You can still view and download the Excel file; every figure and the file say they are provisional.',
     s2cUnconfirmedGroup: 'The expense group of account {key}, from {date}',
@@ -14240,7 +14267,7 @@ export const en = {
     s2cIncome: 'Income (revenue less expenses)',
     s2cUnmapped: '{amount} of expenses have no group yet (the account has no expense-group rule), so the income is held back. The accountant adds a group rule for that account.',
     s2dTitle: 'S2d-HKD: goods book',
-    s2dHint: 'Quantity and value in, out and on hand per item for one month, read from the stock report so the two always agree. Download as Excel to print and sign.',
+    s2dHint: 'Monthly stock in/out/balance matching stock report; download Excel.',
     s2dNotice: 'This is the household\'s book. {brand} files no return and sends nothing to the tax authority. The book is by month because the cost is a monthly average.',
     s2dDraft: 'The layout of this book is still waiting for the accountant to check it, so the figures below are provisional. You can still view and download the Excel file; every figure and the file say they are provisional.',
     s2dOpen: 'This month is not closed: the cost of what left is provisional, a monthly average that can change when the month is closed.',
@@ -14258,7 +14285,7 @@ export const en = {
     s2dTotalClosing: 'Closing stock value',
     s2dNoItems: 'No stock or stock movement in this month.',
     s2eTitle: 'S2e-HKD: cash and bank book',
-    s2eHint: 'Cash on hand (111) and bank deposits (112) by account: the opening balance, each receipt and payment, the closing balance; the total equals the ledger. Download as Excel to print and sign.',
+    s2eHint: 'Cash (111) and bank (112) movements and balances; download Excel.',
     s2eNotice: 'This is the household\'s book. {brand} files no return and sends nothing to the tax authority.',
     s2eDraft: 'The layout of this book is still waiting for the accountant to check it, so the figures below are provisional. You can still view and download the Excel file; every figure and the file say they are provisional.',
     s2eFile: 'so-s2e-hkd-{period}-{org}.xlsx',
@@ -14327,8 +14354,7 @@ export const en = {
   legalEntities: {
     booksLink: 'Household books',
     title: 'Legal entities',
-    intro:
-      'The companies, branches and household businesses the organization keeps books for. The default entity is the organization itself and has its tax code; change that code under Tax code. Legal entities are never deleted, so the books always keep the right unit.',
+    intro: 'Manage companies, branches, and households kept in these books.',
     default: 'Default',
     kinds: { company: 'Company or organization', branch: 'Branch or dependent unit', household: 'Household or individual business' },
     noTaxCode: 'No tax code yet',
@@ -14351,8 +14377,7 @@ export const en = {
   },
   bankAccountNumbers: {
     title: 'Bank account numbers',
-    intro:
-      "Record the account number your bank prints on its statements against the matching bank account of the books. A statement sent to the organization's document address or dropped in the Inbox then finds its account by this number, with no bank feed; a member still reviews and imports it. A number belongs to one bank account of the organization.",
+    intro: 'Link bank account numbers to auto-match uploaded statements.',
     none: 'No account number recorded yet.',
     form: 'Record a bank account number',
     bankAccount: 'Bank account',
@@ -14387,7 +14412,7 @@ export const en = {
   },
   einvoiceConnections: {
     title: 'E-invoices: your provider',
-    intro: 'Sales invoices are issued at the e-invoice provider your business registered with. {brand} only connects to that account and does not create invoice series for you: if you have no series yet, create one on the provider\'s own page first.',
+    intro: 'Connect your e-invoice provider ({brand} does not create series).',
     noConnections: 'No provider connected yet.',
     connectTitle: 'Connect a provider',
     offlineNote: 'The test provider runs inside this system, calls nothing outside and writes nothing into the books.',
@@ -14452,8 +14477,7 @@ export const en = {
   },
   marketplaceVatRate: {
     title: 'Marketplaces: VAT on your sales',
-    intro:
-      'The VAT method and rate of the sales your marketplaces report. A rate is a dated row that a person confirms; the books use it to split output VAT (33311) from the sales. A change or a correction is a new row from its date, never an edit: enter the date again to fix a wrong row.',
+    intro: 'Set dated VAT methods and rates for marketplace revenue splits.',
     entity: 'Company',
     empty: 'No VAT rate saved yet. Each delivery day needs a rate; while any day of a settlement has none, the whole settlement is held back instead of posted with a guessed rate.',
     statusNone: 'No rate saved yet',
@@ -14487,8 +14511,7 @@ export const en = {
   marketplaceConnections: {
     pushHook: {
       title: 'Push notifications from the marketplace',
-      intro:
-        'The marketplace tells Ludy as soon as there is a new order or return, through a notification address. Paste the address below into the notification (webhook or push) settings of the app you created on the marketplace. Skipping it is fine: Ludy still checks on a schedule.',
+      intro: 'Paste this webhook URL on the marketplace for instant order updates.',
       none: 'No notification address yet.',
       create: 'Create address',
       rotate: 'Replace the address',
@@ -14517,8 +14540,7 @@ export const en = {
       cancel: 'Keep the current address',
     },
     title: 'Marketplaces: pull orders from your seller account',
-    intro:
-      'Connect your seller account on a marketplace to bring its orders into the Inbox. The system only reads orders and changes nothing on the marketplace. By default, pulled orders wait for a person to confirm them in the Inbox; after the first manual confirmation for that marketplace, an owner or admin can turn on automatic confirmation for the connection.',
+    intro: 'Connect seller accounts to pull orders into Inbox (read-only).',
     platformsTitle: 'Marketplaces',
     platforms: { shopee: 'Shopee', tiktok_shop: 'TikTok Shop', lazada: 'Lazada' },
     adapterOn: 'Can be connected',
@@ -14668,8 +14690,7 @@ export const en = {
     accessCodeAsp: 'Connection code from MISA ASP',
     accessCodeNoteAsp: 'The connection code is made in MISA ASP by someone with rights over the connection data. What you type is encrypted when it is saved and is never shown again. A legal entity connects to one MISA product only.',
     aspLater: 'The MISA ASP connection works and can be tested, and its vouchers can be checked against the MISA catalogue. Sending vouchers to MISA ASP is not available yet; it comes in a later step.',
-    intro:
-      'Connect the company\'s AMIS Kế toán data so that vouchers can later be sent to AMIS as requests to generate a voucher; your people in AMIS still make the voucher. You can test the connection (it only reads the company\'s information); no voucher is sent to AMIS yet.',
+    intro: 'Connect MISA AMIS to send voucher generation requests.',
     off: 'The MISA AMIS connector is turned off in this system.',
     noConnections: 'No AMIS connected yet.',
     connectTitle: 'Connect AMIS',
@@ -14705,13 +14726,12 @@ export const en = {
   },
   bankFeeds: {
     title:'Bank feed',
-    intro:
-      'Bring your bank transactions in automatically instead of uploading a statement every month. Ludy only reads transactions: it never moves money, and every voucher still waits for a person to approve it.',
+    intro: 'Sync bank transactions automatically (read-only, never moves money).',
     readOnlyIntro: 'These bank accounts bring in transactions automatically. An owner or admin sets them up in Settings.',
     testNote: 'This is a test bank feed, with sample accounts and transactions to try the steps before a real bank is connected.',
     tingee: {
       title: 'Connect Tingee',
-      intro: 'Tingee is the service that reads your own bank accounts and sends the transactions to Ludy. You use your own Tingee account; Ludy only reads, it never moves money.',
+      intro: 'Connect your Tingee account to sync bank transactions (read-only).',
       guideTitle: 'In the Tingee portal',
       guideCreate: 'Sign in to your Tingee account and create an API credential for Ludy.',
       guideGroups: 'Give it only the account and transaction groups (read).',
@@ -14726,7 +14746,7 @@ export const en = {
     },
     sepay: {
       title: 'Connect SePay',
-      intro: 'SePay is the service that reads your own bank accounts and sends the transactions to Ludy. You use your own SePay account; Ludy only reads, it never moves money.',
+      intro: 'Connect your SePay account to sync bank transactions (read-only).',
       guideTitle: 'In SePay',
       guideCreate: 'Sign in to SePay, open Company Settings, API Access, and create an API token just for Ludy.',
       guideFull: 'A SePay API token has no permission levels: it can do everything the SePay API allows. Ludy calls only two read commands (the list of bank accounts and the list of transactions), and the token is stored only encrypted. So make a token just for Ludy and do not share it with another system.',
@@ -14742,7 +14762,7 @@ export const en = {
     },
     hook: {
       title: 'Webhook',
-      intro: '{provider} tells Ludy about a new transaction at once through a webhook address. Paste the address below in your {provider} portal as the webhook of your account.',
+      intro: 'Paste the webhook URL below into your {provider} portal.',
       none: 'No webhook address yet.',
       create: 'Create the address',
       rotate: 'Replace the address',
@@ -16695,8 +16715,7 @@ export const en = {
   },
   yearClosing: {
     title: 'Year-end closing',
-    intro:
-      "{brand} builds the closing entry from the books: it moves the balances of revenue, income, cost and expense accounts (classes 5 to 8) to 911, then the year's profit or loss to 4212, dated on the last day of the fiscal year. An owner or admin approves it in the Inbox; approving numbers it NVK and posts it. The income statement and the balance sheet do not change.",
+    intro: '{brand} drafts year-end closing entries (5-8 to 911, 4212) to approve.',
     year: 'Year to close',
     submit: 'Propose the closing entry',
     created: 'Closing of {year} proposed.',
@@ -16706,8 +16725,7 @@ export const en = {
     moreDetails: 'Add a note to each line',
     title: 'General journal voucher',
     copied: 'Copied from an earlier voucher, dated today. Check the date, the amounts and the customer or supplier before you send it.',
-    intro:
-      'Record an entry you prepare yourself (accruals, salaries, depreciation, adjustments): one account per line, debit or credit. Total debits must equal total credits. An owner or admin approves it in the Inbox; on approval {brand} gives it an NVK number and posts it.',
+    intro: 'Create balanced journal entries; {brand} posts them after approval.',
     date: 'Voucher date',
     description: 'Description',
     descriptionPlaceholder: 'For example: Accrued electricity for October',
@@ -16819,8 +16837,8 @@ export const en = {
     xmlDeductAll: 'Write [24] (all input VAT deducted; your accountant reduces what may not be deducted)',
     xmlDeductSuggested: 'Write the suggestion: [24] minus the VAT that may not be deducted ({amount})',
     xmlDeductUnchecked: '{count, plural, one {# invoice still needs its payment checked; the suggestion counts it as deductible.} other {# invoices still need their payment checked; the suggestion counts them as deductible.}}',
-    xmlNote:
-      'The XML file for HTKK (form 01/GTGT of Circular 80/2021, XML version 2.8.3) carries the indicators above. Indicator [22] is the amount above. Indicators [21], [23a], [24a], [25], [37], [38], [39a], [40b] and [42] are written as 0, and the tax office and the signer are left blank; until [25] is entered, the payable VAT in the file assumes no input VAT is deducted. Your accountant completes and checks it in HTKK or on eTax before filing.',
+    xmlNote: 'HTKK XML (form 01/GTGT): complete indicator [25] before filing.',
+    xmlNoteInfo: 'The XML file for HTKK (form 01/GTGT of Circular 80/2021, XML version 2.8.3) carries the indicators above. Indicator [22] is the amount above. Indicators [21], [23a], [24a], [25], [37], [38], [39a], [40b] and [42] are written as 0, and the tax office and the signer are left blank; until [25] is entered, the payable VAT in the file assumes no input VAT is deducted. Your accountant completes and checks it in HTKK or on eTax before filing.',
     exportXmlWrongKind:
       'Your organization files VAT {kind}, so the XML for HTKK is only available for a {kindOne}. The Excel export works for any period.',
     filingMonthly: 'monthly',
@@ -16848,7 +16866,7 @@ export const en = {
       status: 'Status',
       filed: 'Filed on {date}',
       notFiled: 'Not filed',
-      basis: 'Ludy works this out from [35], [22] and the suggested [25] ({amount}: [24] minus VAT that may not be deducted). Your accountant decides the other indicators from [36] to [43].',
+      basis: 'From [35], [22] and suggested [25] ({amount}); accountant sets [36]-[43].',
       basisFiled: 'From [22] and [25] of the return marked filed. Your accountant decides the other indicators from [36] to [43].',
       fileNote: 'The XML file currently writes [25] = {amount}, which differs from the suggestion. Change it under How it is worked out below.',
     },
@@ -16858,7 +16876,8 @@ export const en = {
     ledgerTie: {
       title: 'Tie-out to the ledger',
       ok: 'The working VAT matches the ledger turnover of the period.',
-      off: 'The working VAT differs from the ledger turnover of the period. Usually a manual journal on a tax account, an invoice posted to another tax account, a marketplace settlement (posted through a journal voucher, not in the working), an opening balance, or an invoice date that differs from its posting date; look at the entries of the period.',
+      off: 'The working VAT differs from the ledger turnover of the period (check manual entries or settlements).',
+      offInfo: 'The working VAT differs from the ledger turnover of the period. Usually a manual journal on a tax account, an invoice posted to another tax account, a marketplace settlement (posted through a journal voucher, not in the working), an opening balance, or an invoice date that differs from its posting date; look at the entries of the period.',
       columns: { side: 'Side', working: 'Working', ledger: 'Ledger', difference: 'Difference' },
       rows: { input: 'Input VAT against the debit turnover of account {account}', output: 'Output VAT against the credit turnover of account {account}' },
       match: 'Match',
@@ -16866,7 +16885,8 @@ export const en = {
     },
     offset: {
       title: '{finance}, your AI coworker, proposes offsetting the VAT of {period}',
-      intro: 'Creates one general journal voucher dated the last day of the period: Dr 3331 / Cr 133 for the smaller of the two balances at the end of the period. The return of this period is marked as filed. Review and approve it in the Inbox; nothing posts on its own.',
+      intro: 'Drafts a period-end voucher: Dr 3331 / Cr 133 for the smaller of the two balances; nothing posts on its own.',
+      introInfo: 'Creates one general journal voucher dated the last day of the period: Dr 3331 / Cr 133 for the smaller of the two balances at the end of the period. The return of this period is marked as filed. Review and approve it in the Inbox; nothing posts on its own.',
       submit: 'Propose the offset',
       check: {
         line: 'After the offset, account 133 holds {after}; the filed return carries out {carried} at [43].',
@@ -16876,8 +16896,8 @@ export const en = {
       view: 'View in Inbox',
     },
     indicatorsTitle: 'Form 01/GTGT indicators',
-    indicatorsNote:
-      'Indicator [25] (deductible input VAT) and those from [36] on are for your accountant to decide. Sales at the reduced 8% rate go in [32] and [33] with the VAT reduction appendix. Voided documents are left out.',
+    indicatorsNote: 'Accountant sets [25] and [36]-[43]; 8% VAT goes in [32]-[33].',
+    indicatorsNoteInfo: 'Indicator [25] (deductible input VAT) and those from [36] on are for your accountant to decide. Sales at the reduced 8% rate go in [32] and [33] with the VAT reduction appendix. Voided documents are left out.',
     otherSales: '{amount} of sales have no known VAT rate, so no indicator includes them. Check those invoices before you file.',
     ratesTitle: 'Totals by VAT rate',
     saleOn: 'sold {date}',
@@ -16889,15 +16909,16 @@ export const en = {
     },
     supplementary: {
       title: 'To declare in a supplementary return ({count})',
-      hint: 'Sales invoices recorded after this period was locked or its return filed, for goods sold in this period, so they belong to this period. The period is not reopened: these invoices are outside the main figures above. VAT to declare in addition: {vat}.',
+      hint: 'Invoices booked after period lock; supplementary VAT: {vat}.',
+      hintInfo: 'Sales invoices recorded after this period was locked or its return filed, for goods sold in this period, so they belong to this period. The period is not reopened: these invoices are outside the main figures above. VAT to declare in addition: {vat}.',
     },
     lateSummary: {
       title: '{finance} on the late invoices',
-      note: '{finance} only reads the lists on this screen. Whether to file a supplementary declaration is for the responsible person to decide; nothing is declared or posted automatically.',
+      note: '{finance} only summarizes the list; whether to file is for the responsible person to decide.',
     },
     workingNote: {
       title: '{finance}, your AI coworker, explains this worksheet',
-      hint: 'This plain-words note only reads where the lines come from and which flags are shown, and it states no figure. Check the figures yourself; {brand} does not file returns or pay tax.',
+      hint: 'Explains sources and states no figure; {brand} does not file returns or pay tax.',
     },
     lateSales: {
       title: 'Invoices issued this period for earlier sales ({count})',
@@ -16910,7 +16931,7 @@ export const en = {
     outputTitle: 'Sales invoices ({count})',
     inputTitle: 'Purchase invoices ({count})',
     outputUnavailable: 'The tax code of your organization is not set',
-    outputUnavailableHint: '{brand} tells sales invoices apart by the tax code of your organization. Set it in Settings; until then the sales list is empty and indicators [26] to [35] are 0.',
+    outputUnavailableHint: 'Set your tax code in Settings so {brand} identifies sales invoices.',
     emptyOutput: 'No sales invoices in this period',
     emptyOutputHint: '{brand} tells sales invoices apart by the tax code of your organization, set in Settings.',
     emptyInput: 'No purchase invoices in this period',
@@ -16956,10 +16977,8 @@ export const en = {
       title: 'Indicator [22]: VAT still deductible, carried forward from the previous period',
       label: 'Amount written in [22]',
       fromPrevious: 'Taken from indicator [43] of the {period} return ({amount}), marked filed on {date}.',
-      fromComputed:
-        'The [43] of {period} was worked out by {brand} when that period was marked done in the tax calendar, not taken from the return as filed. Check it against the filed return.',
-      missing:
-        'No return for {periods} is marked filed, so [22] is 0. If the previous period carried VAT forward, enter the amount from indicator [43] of that return.',
+      fromComputed: '{period} [43] was computed by {brand}; verify against the filed return.',
+      missing: 'No filed {periods} return yet; enter prior [43] carry-forward if any.',
       or: ' or ',
       returnMonth: '{month}/{year}',
       returnQuarter: 'Q{quarter} {year}',
@@ -16987,7 +17006,8 @@ export const en = {
     },
     payment: {
       title: '{count, plural, one {Non-cash payment check (# invoice)} other {Non-cash payment check (# invoices)}}',
-      hint: 'A purchase invoice of 5 million VND or more, VAT included (20 million for invoices before 1 July 2025), including multiple invoices from one seller on the same day that add up to the threshold, may have its VAT deducted only with proof of a non-cash payment. These are the invoices of the period that do not say they were paid by bank transfer. Mark each one; only the suggested [25] changes, never the books. Your accountant must confirm the threshold and its date.',
+      hint: 'Invoices needing non-cash payment proof to deduct VAT [25].',
+      hintInfo: 'A purchase invoice of 5 million VND or more, VAT included (20 million for invoices before 1 July 2025), including multiple invoices from one seller on the same day that add up to the threshold, may have its VAT deducted only with proof of a non-cash payment. These are the invoices of the period that do not say they were paid by bank transfer. Mark each one; only the suggested [25] changes, never the books. Your accountant must confirm the threshold and its date.',
       empty: 'No invoice of the period needs the check',
       unchecked: 'Not checked',
       outcome: { paid_by_bank: 'Paid by bank', not_deductible: 'Not deductible' },
@@ -17011,15 +17031,14 @@ export const en = {
   },
   portalList: {
     title: 'Purchase invoices vs the tax portal',
-    subtitle:
-      'Upload the purchase invoice list exported from hoadondientu.gdt.gov.vn to see which invoices the tax authority has that {brand} lacks, and the other way round.',
+    subtitle: 'Reconcile tax portal purchase invoices against {brand}.',
+    subtitleInfo: 'Upload the purchase invoice list exported from hoadondientu.gdt.gov.vn to see which invoices the tax authority has that {brand} lacks, and the other way round.',
     upload: 'Upload a list',
     uploadFailed: 'The file could not be uploaded. Try again.',
     sync: {
       open: 'Fetch from the tax portal',
       title: 'Fetch the list from the tax portal',
-      intro:
-        "{brand} signs in to hoadondientu.gdt.gov.vn with the company's account, fetches the purchase invoice list for {period} and downloads the missing XML files to the document inbox. You only type the portal password and the portal's CAPTCHA.",
+      intro: '{brand} fetches {period} purchase invoices from the tax portal.',
       username: 'User name (tax code)',
       password: 'Tax portal password',
       captcha: 'CAPTCHA',
@@ -17049,8 +17068,7 @@ export const en = {
     },
     request: {
       title: 'Ask the company for these invoices',
-      intro:
-        "Send an email to {email} listing the {count, plural, one {# invoice} other {# invoices}} {brand} does not have for this period. The company only needs to reply, or forward the seller's invoice emails, and the invoices reach the Inbox.",
+      intro: 'Email {email} for {count, plural, one {# doc} other {# docs}} ({brand}).',
       introNone: 'No invoices are missing for this period.',
       noContact: 'The company has no contact email yet.',
       noContactManage: 'Set the contact email in Settings',
@@ -17212,8 +17230,8 @@ export const en = {
     tabs: { purchase: 'Purchase invoices', sale: 'Sales invoices' },
     sale: {
       title: 'Sales invoices vs the tax portal',
-      subtitle:
-        'Upload the sales invoice list exported from hoadondientu.gdt.gov.vn to see which sales the tax authority has that {brand} lacks, or that are booked with a different amount or VAT, so output VAT is not understated. Nothing is booked from the list.',
+      subtitle: 'Reconcile tax portal sales invoices against {brand}.',
+      subtitleInfo: 'Upload the sales invoice list exported from hoadondientu.gdt.gov.vn to see which sales the tax authority has that {brand} lacks, or that are booked with a different amount or VAT, so output VAT is not understated. Nothing is booked from the list.',
       how: {
         login: 'Sign in to hoadondientu.gdt.gov.vn with the company account, open Tra cứu, Tra cứu hóa đơn, and choose Tra cứu hóa đơn điện tử bán ra (sales invoices).',
         search: 'Set the invoice date from the start to the end of the period (the portal searches about one month at a time), then click Tìm kiếm.',
@@ -17301,7 +17319,7 @@ export const en = {
   },
   booksRegime: {
     title: 'Accounting regime',
-    intro: 'The books of an entity follow Circular 133 or Circular 99. A switch starts on the first day of a fiscal year (on or after 01/01/2026), and only while that year has no entries.',
+    intro: 'Switch between TT133 and TT99 at the start of an empty fiscal year.',
     status133: 'Circular 133',
     status99: 'Circular 99 since {date}',
     statusScheduled: 'Circular 133, Circular 99 chosen from {date}',
@@ -17355,7 +17373,7 @@ export const en = {
   },
   yearArchive: {
     title: 'Fiscal year archive',
-    intro: 'Once all 12 months of a year are locked, an owner archives the year for the legal retention period (at least 10 years under the Accounting Law): the journal, the ledgers, the financial statements, the VAT return of each period and the list of original documents. A package is built once and cannot be changed.',
+    intro: 'Package a fully locked year for 10-year statutory retention.',
     year: 'Year',
     build: 'Archive {year}',
     stepUp: 'archive {year}',
@@ -17746,7 +17764,8 @@ export const en = {
   },
   openingBalance: {
     title: 'Opening balances',
-    subtitle: 'Import the trial balance at a date from the Excel template and post it as one opening entry.',
+    subtitle: 'Import your opening trial balance from the Excel template.',
+    subtitleInfo: 'Import the trial balance at a date from the Excel template and post it as one opening entry.',
     open: 'Import opening balances',
     badge: 'Opening balances',
     notAllowed: 'Only owners and admins can import opening balances.',
@@ -17847,7 +17866,7 @@ export const en = {
   },
   openingInvoiceDraft: {
     title: 'Break down opening debt by invoice',
-    subtitle: 'Paste a debt statement or pick a file (.csv, .xlsx) to ask {finance} to draft open invoices as of {date}. Nothing is saved until you review and save.',
+    subtitle: 'Paste a debt sheet for {finance} to draft open invoices on {date}.',
     humanApprovalBadge: 'Review before saving',
     noLines: 'The in-force opening entry has no party-tagged receivable (131 debit) or payable (331 credit) line to break down.',
     selectLine: 'Select opening debt line (131 / 331)',
@@ -18102,7 +18121,8 @@ export const en = {
   vouchers: {
     title: 'Vouchers',
     accountsLink: 'Chart of accounts',
-    subtitle: 'Cash receipts and payments through the cash box, and bank credit and debit notes through the bank. A voucher is posted when an owner or admin approves it.',
+    subtitle: 'Manage cash receipts, payments, and bank credit/debit notes.',
+    subtitleInfo: 'Cash receipts and payments through the cash box, and bank credit and debit notes through the bank. A voucher is posted when an owner or admin approves it.',
     new: 'New voucher',
     copy: {
       action: 'Copy',
@@ -18183,7 +18203,7 @@ export const en = {
     more: 'Showing the {count, number} newest vouchers; older ones follow.',
     loadMore: 'Load more',
     form: {
-      intro: 'The voucher goes to the inbox as a proposal. It gets its number and its entry is posted when an owner or admin approves it.',
+      intro: 'Submitted vouchers get numbered and posted once approved.',
       type: 'Voucher type',
       date: 'Voucher date',
       cashAccountCash: 'Cash box',
@@ -18286,8 +18306,7 @@ export const en = {
     },
   },
   reversal: {
-    intro:
-      'A reversal posts a new entry with mirrored lines (debit and credit swapped); the original entry is not changed. An entry can be reversed once, and a reversal cannot be reversed.',
+    intro: 'Posts a mirrored Debit/Credit entry without editing the original.',
     documentNote:
       'This entry records purchase document {document} from {vendor}. When the proposal is approved, {brand} voids this document in its own books so the invoice can be posted again with the right accounts. The e-invoice of the seller is not changed.',
     saleDocumentNote:
@@ -18363,7 +18382,8 @@ export const en = {
     storageUploadFailed: 'Could not send {name} to storage; upload the file again',
     storageDownloadFailed: 'Could not download the file from storage',
     title: 'Document inbox',
-    subtitle: 'Send invoices here. {finance}, your AI coworker, proposes the entries; you only check and approve.',
+    subtitle: 'Upload invoices; {finance} proposes entries for you to approve.',
+    subtitleInfo: 'Send invoices here. {finance}, your AI coworker, proposes the entries; you only check and approve.',
     upload: 'Upload documents',
     capture: 'Photograph a receipt',
     dropHereCompact: 'Drop invoices here to upload them, or use Upload documents',
@@ -18979,16 +18999,19 @@ export const en = {
     voidedReread: 'Press Read again to create a new proposal and post the invoice again with the right accounts.',
     voidedNoReread:
       'The file cannot be read again from this proposal (a newer proposal exists, or the file was read the maximum number of times); see the newest proposal of the file in the inbox.',
-    reversalSubtitle: 'Reversal proposal: when approved, {brand} posts a new entry that mirrors the original.',
+    reversalSubtitle: 'Reversal proposal: approve for {brand} to post a mirrored entry.',
+    reversalSubtitleInfo: 'Reversal proposal: when approved, {brand} posts a new entry that mirrors the original.',
     approveReversal: 'Approve and post the reversal',
     reversalFourEyes: 'Someone else must approve (you asked for this reversal).',
     reversalNotEligible: 'Only owners and admins can approve a reversal.',
-    voucherSubtitle: '{type} dated {date}: when approved, {brand} numbers the voucher and posts its entry.',
+    voucherSubtitle: '{type} dated {date}: approve for {brand} to number and post.',
+    voucherSubtitleInfo: '{type} dated {date}: when approved, {brand} numbers the voucher and posts its entry.',
     voucherSubtitlePosted: '{type} {code} dated {date}, posted.',
     approveVoucher: 'Approve and post the voucher',
     approveJournalVoucher: 'Approve and post the journal voucher',
     stepUpApproveJournalVoucher: 'approve and post this journal voucher',
-    journalVoucherSubtitle: 'Journal voucher dated {date}: when approved, {brand} gives it an NVK number and posts its entry.',
+    journalVoucherSubtitle: 'Journal voucher {date}: approve for {brand} to assign NVK and post.',
+    journalVoucherSubtitleInfo: 'Journal voucher dated {date}: when approved, {brand} gives it an NVK number and posts its entry.',
     journalVoucherSubtitlePosted: 'Journal voucher {code} dated {date}, posted.',
     stepUpApproveVoucher: 'approve and post this cash or bank voucher',
     voucherFourEyes: 'Someone else must approve (you entered this voucher).',
@@ -20172,6 +20195,7 @@ export const en = {
       ads_campaign_draft: 'Drafting the content of an ad campaign',
       finance_overview_explain: 'One sentence explaining the Accounting overview',
       finance_month_close_explain: 'A short note ordering the open items of the month close',
+      finance_month_end_summary: 'One-page month-end executive brief and top 3 priority actions from Ly',
       finance_year_end_explain: 'A short note ordering the open items of the year-end checklist',
       finance_household_qtt_explain: 'Plain-words explanation of the 02/CNKD-TNCN-QTT household worksheet',
       finance_ask_books: 'Read a question about the books and choose a report',
@@ -29668,6 +29692,11 @@ export const en = {
       managerial_pnl: {
         period: 'Read the managerial profit and loss breakdown by channel, SKU and customer of a month',
       },
+      tax_filing_receipt: {
+        record: 'Archive an electronic tax filing receipt (PDF/XML) with SHA-256 verification',
+        list: 'List archived tax filing receipts and period filing status',
+        meta: 'Read archived tax filing receipt metadata for verified download',
+      },
       year_end: 'Read what is still open for the year end',
       signals: {
         overdue_receivables: 'Read which customers owe past the due date, to check them against open deals',
@@ -30163,6 +30192,13 @@ export const en = {
       cash_forecast_items: 'View the expected items entered into the cash forecast',
       cash_forecast_item_set: 'Enter or edit an expected item in the cash forecast',
       cash_forecast_item_remove: 'Remove an expected item from the cash forecast',
+      expense_budgets: {
+        get: 'View monthly operating expense budgets against live ledger actuals',
+      },
+      expense_budget: {
+        set: 'Set or update a monthly expense budget cap for one category',
+        reset_defaults: 'Reset monthly expense budget caps back to trailing 3-month defaults',
+      },
       aging: 'View receivables or payables by days past due',
       party_ranking: 'View the customers who bought the most or the suppliers bought from the most in a period',
       home_money: 'See what customers owe, what you owe and the bank balance on Home',

@@ -1,9 +1,8 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Wave 63b (#7985, Refs #7890, shared-core):
--- Restate ludy_kernel.org_purge verbatim from 20270514180000_ludy_hr_stage18_smart_shifts.sql
+-- Restate ludy_kernel.org_purge verbatim from 20270515090000_ludy_kernel_org_purge_tax_filing_receipt.sql
 -- adding ludy_finance.payment_reminder_log before ludy_finance.customer_collection in v_kernel_first.
 SET LOCAL lock_timeout = '2s';
-
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -334,8 +333,20 @@ BEGIN
     JOIN ludy_kernel.extraction x ON x.org_id = d.org_id AND x.original_of_proposal_id = d.proposal_id
     WHERE d.org_id = v_org AND d.proposal_id IS NOT NULL
     UNION
-    SELECT l.file_id FROM ludy_finance.portal_invoice_list l WHERE l.org_id = v_org AND l.file_id IS NOT NULL);
+    SELECT l.file_id FROM ludy_finance.portal_invoice_list l WHERE l.org_id = v_org AND l.file_id IS NOT NULL
+    UNION
+    SELECT r.file_id FROM ludy_finance.tax_filing_receipt r WHERE r.org_id = v_org AND r.file_id IS NOT NULL);
   v_keep_file := v_keep_file || v_keep_signed_file;
+
+  DELETE FROM ludy_finance.recurring_expense_generation WHERE org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.recurring_expense_generation', v_n);
+  DELETE FROM ludy_finance.recurring_expense_template WHERE org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.recurring_expense_template', v_n);
+  DELETE FROM ludy_finance.expense_budget WHERE org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.expense_budget', v_n);
 
   DELETE FROM ludy_kernel.proposal r WHERE r.org_id = v_org AND r.id <> ALL (v_keep_proposal);
   GET DIAGNOSTICS v_n = ROW_COUNT;
@@ -480,6 +491,7 @@ BEGIN
     SELECT rolname FROM pg_catalog.pg_roles
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
+    -- migration-lint: cross-module restated org_purge EXECUTE matrix: revoke from non-owner roles (#7864).
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM %I', v_role);
   END LOOP;
 END $$;

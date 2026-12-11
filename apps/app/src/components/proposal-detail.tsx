@@ -9,6 +9,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@ludy/ui/components/dialog';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -1111,6 +1112,20 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                 ? t('engageSubtitle')
                 : undefined;
 
+  const subtitleInfoText = payload
+    ? undefined
+    : reversal
+      ? t('reversalSubtitleInfo')
+      : voucher
+        ? voucherCode
+          ? undefined
+          : t('voucherSubtitleInfo', { type: root(`vouchers.types.${voucher.type}`), date: f.date(voucher.date) })
+        : journalVoucher
+          ? journalVoucherCode
+            ? undefined
+            : t('journalVoucherSubtitleInfo', { date: f.date(journalVoucher.date) })
+          : undefined;
+
   const embedded = mode === 'embedded';
 
   return (
@@ -1118,8 +1133,13 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
       {embedded ? (
         <header className="mb-4 flex flex-wrap items-start justify-between gap-3 border-b pb-4">
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <h2 className="text-lg font-semibold tracking-tight text-foreground">{titleText}</h2>
+              {subtitleInfoText && (
+                <InfoPopover label={titleText} side="bottom" align="start">
+                  {subtitleInfoText}
+                </InfoPopover>
+              )}
               <Link
                 to="/o/$slug/inbox/$id"
                 params={{ slug, id }}
@@ -1141,6 +1161,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
             <PageHeader
               title={titleText}
               subtitle={subtitleText}
+              info={subtitleInfoText}
               actions={wide || !pending ? headerActions : undefined}
             />
           </div>

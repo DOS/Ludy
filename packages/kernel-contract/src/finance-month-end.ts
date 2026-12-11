@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Shared contracts for Wave 64b (#7930; Refs #7891):
+// 1. Archived electronic tax filing receipts (record, list, verified download).
+// 2. Ly's 1-page Month-End Executive Summary (finance.month_end_summary) with deterministic fallback.
+import { z } from 'zod';
+import { zMonth } from './journal-voucher.ts';
+import { zId } from './schemas.ts';
+
+export const TAX_FILING_RETURN_KIND_VALUES = [
+  'vat_01_gtgt',
+  'vat_01_cnkd',
+  'pit_05_kk',
+  'pit_05_qtt',
+  'cit_03_tndn',
+  'fs_annual',
+] as const;
+export const zTaxFilingReturnKind = z.enum(TAX_FILING_RETURN_KIND_VALUES);
+
+export const TAX_FILING_RECEIPT_CONTENT_TYPE_VALUES = [
+  'application/pdf',
+  'application/xml',
+  'text/xml',
+] as const;
+export const zTaxFilingReceiptContentType = z.enum(TAX_FILING_RECEIPT_CONTENT_TYPE_VALUES);
+
+export const TAX_FILING_LIFECYCLE_VALUES = ['not_filed', 'filed', 'receipt_stored'] as const;
+export const zTaxFilingLifecycleState = z.enum(TAX_FILING_LIFECYCLE_VALUES);
+
+const zTaxFilingPeriodContract = z.string().regex(/^(20[0-9]{2}|2100)(-(0[1-9]|1[0-2]|Q[1-4]))?$/);
+const zSha256HexContract = z.string().regex(/^[0-9a-fA-F]{64}$/);
+const zIsoDateContract = z.string().regex(/^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/);
+
+export const zTaxFilingReceiptRecordAsk = z.object({
+  legalEntityId: zId.optional(),
+  period: zTaxFilingPeriodContract,
+  returnKind: zTaxFilingReturnKind,
+  fileId: zId,
+  fileSha256: zSha256HexContract,
+  fileName: z.string().trim().min(1).max(255),
+  contentType: zTaxFilingReceiptContentType,
+  receiptNumber: z.string().trim().max(120).optional().nullable(),
+  submittedOn: zIsoDateContract,
+  supersedesReceiptId: zId.optional().nullable(),
+});
+export type TaxFilingReceiptRecordAsk = z.infer<typeof zTaxFilingReceiptRecordAsk>;
+
+export const zTaxFilingReceiptRecordOut = z.object({
+  receiptId: zId,
+  legalEntityId: zId,
+  period: zTaxFilingPeriodContract,
+  returnKind: zTaxFilingReturnKind,
+  fileId: zId,
+  fileSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  fileName: z.string().min(1).max(255),
+  contentType: zTaxFilingReceiptContentType,
+  receiptNumber: z.string().max(120).nullable(),
+  submittedOn: zIsoDateContract,
+  supersedesReceiptId: zId.nullable(),
+  createdAt: z.string(),
+});
+export type TaxFilingReceiptRecordOut = z.infer<typeof zTaxFilingReceiptRecordOut>;
+
+export const zTaxFilingReceiptListAsk = z.object({
+  legalEntityId: zId.optional(),
+  period: zTaxFilingPeriodContract.optional(),
+  returnKind: zTaxFilingReturnKind.optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+});
+export type TaxFilingReceiptListAsk = z.infer<typeof zTaxFilingReceiptListAsk>;
+
+export const zTaxFilingReceiptRow = z.object({
+  id: zId,
+  legalEntityId: zId,
+  period: zTaxFilingPeriodContract,
+  returnKind: zTaxFilingReturnKind,
+  fileId: zId,
+  fileSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  fileName: z.string().min(1).max(255),
+  contentType: zTaxFilingReceiptContentType,
+  receiptNumber: z.string().max(120).nullable(),
+  submittedOn: zIsoDateContract,
+  supersedesReceiptId: zId.nullable(),
+  supersededByReceiptId: zId.nullable(),
+  recordedBy: zId,
+  createdAt: z.string(),
+});
+
+export const zTaxFilingReceiptListOut = z.object({
+  legalEntityId: zId,
+  period: zTaxFilingPeriodContract.nullable(),
+  filingStatus: zTaxFilingLifecycleState.nullable(),
+  receipts: z.array(zTaxFilingReceiptRow),
+});
+export type TaxFilingReceiptListOut = z.infer<typeof zTaxFilingReceiptListOut>;
+
+export const zTaxFilingReceiptDownloadAsk = z.object({
+  receiptId: zId,
+});
+export type TaxFilingReceiptDownloadAsk = z.infer<typeof zTaxFilingReceiptDownloadAsk>;
+
+export const zTaxFilingReceiptDownloadOut = z.object({
+  receiptId: zId,
+  fileName: z.string().min(1).max(255),
+  contentType: zTaxFilingReceiptContentType,
+  sizeBytes: z.number().int().positive(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  contentBase64: z.string().min(1),
+});
+export type TaxFilingReceiptDownloadOut = z.infer<typeof zTaxFilingReceiptDownloadOut>;
+
+export const MONTH_END_ACTION_KEY_VALUES = [
+  'invoices_vat',
+  'vat_ledger',
+  'bank_cash_arap',
+  'payroll_ledger',
+  'stock_ledger',
+  'cash_threshold_unusual',
+  'file_vat_return',
+  'upload_filing_receipt',
+  'lock_period',
+] as const;
+export const zMonthEndActionKey = z.enum(MONTH_END_ACTION_KEY_VALUES);
+
+export const zFinanceMonthEndSummaryAsk = z.object({
+  month: zMonth,
+  legalEntityId: zId.optional(),
+  lang: z.enum(['vi', 'en']).optional(),
+});
+export type FinanceMonthEndSummaryAsk = z.infer<typeof zFinanceMonthEndSummaryAsk>;
+
+export const zMonthEndTopAction = z.object({
+  actionKey: zMonthEndActionKey,
+  reason: z.string().max(220),
+});
+
+export const zFinanceMonthEndSummaryOut = z.object({
+  ai: z.enum(['used', 'off', 'busy', 'budget', 'failed', 'quiet']),
+  summary: z.string().max(600),
+  topActions: z.array(zMonthEndTopAction).min(1).max(3),
+  fallback: z.boolean(),
+});
+export type FinanceMonthEndSummaryOut = z.infer<typeof zFinanceMonthEndSummaryOut>;

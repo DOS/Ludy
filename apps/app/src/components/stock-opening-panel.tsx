@@ -17,6 +17,7 @@ import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -243,7 +244,12 @@ export function StockOpeningPanel({
     <section className="mb-8" aria-label={t('title')} data-testid="stock-opening">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-base font-medium text-foreground">{t('title')}</h2>
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-base font-medium text-foreground">{t('title')}</h2>
+            <InfoPopover label={t('title')} side="bottom" align="start">
+              {t('hintInfo')}
+            </InfoPopover>
+          </div>
           <p className="text-sm text-subtle-foreground">{t('hint')}</p>
         </div>
         <div className="flex flex-wrap items-end gap-2">

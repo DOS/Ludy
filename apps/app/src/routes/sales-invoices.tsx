@@ -13,6 +13,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Card, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -334,7 +335,12 @@ export function LateSaleNotice({ id, reason, error, onChange }: { id: string; re
   const t = useTranslations('salesInvoices');
   return (
     <div className="mt-3 space-y-1" role="alert" data-testid="invoice-late-sale">
-      <p className="text-sm font-medium text-foreground">{t('lateWarning')}</p>
+      <div className="flex items-center gap-1.5">
+        <p className="text-sm font-medium text-foreground">{t('lateWarning')}</p>
+        <InfoPopover label={t('lateReason')} side="top" align="start">
+          {t('lateWarningInfo')}
+        </InfoPopover>
+      </div>
       <Label htmlFor={`${id}-late-reason`}>{t('lateReason')}</Label>
       <Textarea {...fieldControl(`${id}-late-reason`, { error: error !== null })} rows={2} maxLength={500} value={reason} placeholder={t('lateReasonPlaceholder')} onChange={(e) => onChange(e.target.value)} data-testid="invoice-late-reason" />
       <FieldError id={`${id}-late-reason`}>{error}</FieldError>
@@ -1061,7 +1067,12 @@ function NoticeCard({ notice, reference, draftId }: { notice: EInvoiceNotice; re
           )}
         </li>
       </ul>
-      <p className="mt-2 text-xs text-subtle-foreground">{t('notice.formNote')}</p>
+      <div className="mt-2 flex items-center gap-1.5">
+        <p className="text-xs text-subtle-foreground">{t('notice.formNote')}</p>
+        <InfoPopover label="04/SS-HĐĐT" side="top" align="start">
+          {t('notice.formNoteInfo')}
+        </InfoPopover>
+      </div>
       {tick.error && <ErrorText>{errorMessage(tick.error)}</ErrorText>}
     </div>
   );
@@ -1099,7 +1110,12 @@ export function NoticeAction({ draft, openWith = false }: { draft: EInvoiceDraft
   }
   return (
     <Card className="mt-2 block p-3" data-testid="invoice-notice-panel">
-      <p className="text-sm font-medium">{t('notice.title', { number: draft.issuedNumber ?? '-' })}</p>
+      <div className="flex items-center gap-1.5">
+        <p className="text-sm font-medium">{t('notice.title', { number: draft.issuedNumber ?? '-' })}</p>
+        <InfoPopover label={t('notice.title', { number: draft.issuedNumber ?? '-' })} side="top" align="start">
+          {t('notice.introInfo')}
+        </InfoPopover>
+      </div>
       <p className="mt-1 text-xs text-subtle-foreground">{t('notice.intro')}</p>
       {list.error && <ErrorText>{errorMessage(list.error)}</ErrorText>}
       {list.data && (list.data.notices.length === 0 ? <p className="mt-2 text-xs text-subtle-foreground">{t('notice.none')}</p> : list.data.notices.map((n) => <NoticeCard key={n.id} notice={n} reference={list.data.reference} draftId={draft.id} />))}
@@ -1185,9 +1201,14 @@ function IssueAction({ draft, canApprove }: { draft: EInvoiceDraftSummary; canAp
   return (
     <div className="mt-2" data-testid="invoice-issue">
       {notice === null && !stepUp && (
-        <Button size="sm" className="min-h-11 min-w-11 md:min-h-8" loading={busy} disabled={busy} onClick={() => (proposalId !== null && canApprove ? approve.mutate(proposalId) : request.mutate())} data-testid="invoice-issue-button" title={t('issueHint')}>
-          {t('issue')}
-        </Button>
+        <div className="inline-flex items-center gap-1.5">
+          <Button size="sm" className="min-h-11 min-w-11 md:min-h-8" loading={busy} disabled={busy} onClick={() => (proposalId !== null && canApprove ? approve.mutate(proposalId) : request.mutate())} data-testid="invoice-issue-button" title={t('issueHint')}>
+            {t('issue')}
+          </Button>
+          <InfoPopover label={t('issue')} side="top" align="start">
+            {t('issueHintInfo')}
+          </InfoPopover>
+        </div>
       )}
       {stepUp && proposalId !== null && <StepUpPrompt action={t('issueStepUp', { total: f.money(draft.total, 'VND') })} onVerified={() => approve.mutate(proposalId)} onCancel={() => approve.reset()} />}
       {notice === 'awaiting' && <p className="text-xs text-subtle-foreground" data-testid="invoice-issue-awaiting">{t('issueAwaiting')}</p>}
