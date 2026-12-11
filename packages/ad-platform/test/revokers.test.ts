@@ -76,6 +76,7 @@ describe('the revokers of a deployment', () => {
         }),
       ),
     ).toEqual(['googlewrite_ads']);
+    expect(Object.keys(adRevokers({ sandbox: false, x: { clientId: 'xads_write_client_012345', clientSecret: 'xads-write-secret' } }))).toEqual(['xwrite_ads']);
   });
 
   it('proves each Meta token with the secret of its own app', async () => {

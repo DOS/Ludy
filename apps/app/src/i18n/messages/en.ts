@@ -15924,6 +15924,8 @@ export const en = {
       revokeGaveUpGoogle: 'Could not remove {brand}’s access at Google Ads for {account}; token deleted. Remove {brand} in Google Account security settings.',
       revokePendingTikTok: 'Removing {brand}’s access at TikTok Ads for {account} (tried {attempts} time(s), next at {when}). Token copy deleted within 7 days.',
       revokeGaveUpTikTok: 'Could not remove {brand}’s access at TikTok Ads for {account}. Token deleted; remove the app in TikTok Business Center (Authorized Apps).',
+      revokePendingX: 'Removing {brand}’s X Ads permission for {account} (try {attempts}, next {when}). The encrypted token is kept up to 7 days, then deleted.',
+      revokeGaveUpX: 'Could not remove {brand}’s X Ads permission for {account}; {brand} deleted the token. Revoke the app in X settings (Connected apps).',
       revokePendingSandbox: 'Removing the practice connection’s permission for {account}. Tried {attempts} time(s), next try at {when}. An encrypted copy of the practice token is kept for seven days at most for this alone, then deleted.',
       revokeGaveUpSandbox: 'Could not remove the practice connection’s permission for {account}, and {brand} has deleted the token. It is a practice connection: nothing is left at any platform to remove.',
       revokeAccountFallback: 'an ad account',

@@ -299,17 +299,20 @@ function TokenRevokes({ items }: { items: AdsWriteState['tokenRevokes'] }) {
       <ul className="space-y-1 text-sm text-muted-foreground">
         {items.map((item) => {
           const account = item.accountName ?? t('revokeAccountFallback');
-          // The offline practice connection holds nothing at a platform; Google Ads and TikTok Ads have their own wording.
+          // The offline practice connection holds nothing at a platform; Google Ads, TikTok Ads, and X Ads have their own wording.
           const practice = item.provider === 'sandboxwrite_ads';
           const google = item.provider === 'googlewrite_ads';
           const tiktok = item.provider === 'tiktokwrite_ads';
+          const isX = item.provider === 'xwrite_ads';
           const given = practice
             ? t('revokeGaveUpSandbox', { account })
             : google
               ? t('revokeGaveUpGoogle', { account })
               : tiktok
                 ? t('revokeGaveUpTikTok', { account })
-                : t('revokeGaveUp', { account });
+                : isX
+                  ? t('revokeGaveUpX', { account })
+                  : t('revokeGaveUp', { account });
           const trying = { account, attempts: String(item.attempts), when: item.nextAttemptAt ? f.dateTime(item.nextAttemptAt) : '' };
           const pendingText = practice
             ? t('revokePendingSandbox', trying)
@@ -317,7 +320,9 @@ function TokenRevokes({ items }: { items: AdsWriteState['tokenRevokes'] }) {
               ? t('revokePendingGoogle', trying)
               : tiktok
                 ? t('revokePendingTikTok', trying)
-                : t('revokePending', trying);
+                : isX
+                  ? t('revokePendingX', trying)
+                  : t('revokePending', trying);
           return <li key={item.id}>{item.state === 'gave_up' ? given : pendingText}</li>;
         })}
       </ul>
@@ -353,6 +358,7 @@ function AccountRow({ account, owner, waiting, slug, offer }: { account: AdAccou
   const connectMeta = useAdOAuthStart(slug, 'metawrite_ads');
   const connectGoogle = useAdOAuthStart(slug, 'googlewrite_ads');
   const connectTikTok = useAdOAuthStart(slug, 'tiktokwrite_ads');
+  const connectX = useAdOAuthStart(slug, 'xwrite_ads');
   const way = writeConnectWay(account.provider, offer);
   // An account whose own connection was closed is connected for reading again first; the server says the same (ADS_WRITE_NEEDS_READ),
   // and the platform's dialog connects every account it reached that is linked for reading, the list in the answer says which.
@@ -364,7 +370,9 @@ function AccountRow({ account, owner, waiting, slug, offer }: { account: AdAccou
         ? connectGoogle.isPending
         : way === 'tiktok'
           ? connectTikTok.isPending
-          : connectSandbox.isPending;
+          : way === 'x'
+            ? connectX.isPending
+            : connectSandbox.isPending;
   const connect = () =>
     way === 'meta'
       ? connectMeta.mutate()
@@ -372,6 +380,8 @@ function AccountRow({ account, owner, waiting, slug, offer }: { account: AdAccou
         ? connectGoogle.mutate()
         : way === 'tiktok'
           ? connectTikTok.mutate()
+          : way === 'x'
+            ? connectX.mutate()
         : connectSandbox.mutate({ adAccountId: account.id, idempotencyKey: crypto.randomUUID() });
   return (
     <li className="space-y-1 py-2">
@@ -413,6 +423,7 @@ function AccountRow({ account, owner, waiting, slug, offer }: { account: AdAccou
       {connectMeta.error && <ErrorText>{errorMessage(connectMeta.error)}</ErrorText>}
       {connectGoogle.error && <ErrorText>{errorMessage(connectGoogle.error)}</ErrorText>}
       {connectTikTok.error && <ErrorText>{errorMessage(connectTikTok.error)}</ErrorText>}
+      {connectX.error && <ErrorText>{errorMessage(connectX.error)}</ErrorText>}
     </li>
   );
 }

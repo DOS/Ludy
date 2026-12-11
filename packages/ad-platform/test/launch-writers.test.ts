@@ -58,6 +58,10 @@ describe('the launch writers\' view', () => {
     expect(Object.keys(withGoogle)).toEqual(['googlewrite_ads']);
     expect(Object.isFrozen(withGoogle.googlewrite_ads)).toBe(true);
     expect(withGoogle.googlewrite_ads?.capabilities.objectives).toEqual(['traffic']);
+    const withX = adLaunchWriters({ x: { clientId: 'xads_write_client_012345', clientSecret: 'xads-write-secret' } });
+    expect(Object.keys(withX)).toEqual(['xwrite_ads']);
+    expect(Object.isFrozen(withX.xwrite_ads)).toBe(true);
+    expect(withX.xwrite_ads?.capabilities.objectives).toEqual(['traffic', 'engagement']);
     const all = adLaunchWriters({
       sandbox: true,
       meta: { writeAppSecret: 'secret' },
@@ -67,15 +71,18 @@ describe('the launch writers\' view', () => {
         developerToken: 'dev-token-123',
       },
       tiktok: { appId: '7123456789012345678', appSecret: 'tt-secret' },
+      x: { clientId: 'xads_write_client_012345', clientSecret: 'xads-write-secret' },
     });
-    expect(Object.keys(all).sort()).toEqual(['googlewrite_ads', 'metawrite_ads', 'sandboxwrite_ads', 'tiktokwrite_ads']);
+    expect(Object.keys(all).sort()).toEqual(['googlewrite_ads', 'metawrite_ads', 'sandboxwrite_ads', 'tiktokwrite_ads', 'xwrite_ads']);
     expect(Object.isFrozen(all)).toBe(true);
     expect(Object.isFrozen(all.metawrite_ads)).toBe(true);
     expect(Object.isFrozen(all.googlewrite_ads)).toBe(true);
     expect(Object.isFrozen(all.tiktokwrite_ads)).toBe(true);
+    expect(Object.isFrozen(all.xwrite_ads)).toBe(true);
     expect(all.metawrite_ads?.capabilities.objectives).toEqual(['traffic']);
     expect(all.googlewrite_ads?.capabilities.objectives).toEqual(['traffic']);
     expect(all.tiktokwrite_ads?.capabilities.objectives).toEqual(['traffic']);
+    expect(all.xwrite_ads?.capabilities.objectives).toEqual(['traffic', 'engagement']);
     expect(all.sandboxwrite_ads?.capabilities.objectives).toEqual(['traffic', 'engagement', 'messenger']);
   });
 

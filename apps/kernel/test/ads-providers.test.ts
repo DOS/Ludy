@@ -4,8 +4,8 @@
 // and the adapters' own. This is the one place that depends on both, and keeps them equal (ADR-0043, #2294, W0b).
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config.ts';
-import { adActivatorsOf, adManagersOf, adPausersOf, adPlatformsOf, adRevokersOf, adStateReadersOf, adWritersOf, adsWriteAppsShared, channelConnectors, channelRefreshers, metaWriteAppShared, tiktokWriteAppShared } from '../src/kernel.ts';
-import { AD_PLATFORM_PROVIDERS, GOOGLE_WRITE_PROVIDER, META_FORBIDDEN_SCOPES, META_WRITE_PROVIDER, META_WRITE_SCOPES, SANDBOX_WRITE_PROVIDER, SANDBOX_WRITE_SCOPES, TIKTOK_ADS_SCOPES, TIKTOK_WRITE_PROVIDER, X_ADS_SCOPES } from '@ludy/ad-platform';
+import { adActivatorsOf, adManagersOf, adPausersOf, adPlatformsOf, adRevokersOf, adStateReadersOf, adWritersOf, adsWriteAppsShared, channelConnectors, channelRefreshers, metaWriteAppShared, tiktokWriteAppShared, xWriteAppShared } from '../src/kernel.ts';
+import { AD_PLATFORM_PROVIDERS, GOOGLE_WRITE_PROVIDER, META_FORBIDDEN_SCOPES, META_WRITE_PROVIDER, META_WRITE_SCOPES, SANDBOX_WRITE_PROVIDER, SANDBOX_WRITE_SCOPES, TIKTOK_ADS_SCOPES, TIKTOK_WRITE_PROVIDER, X_ADS_SCOPES, X_WRITE_PROVIDER, X_WRITE_SCOPES } from '@ludy/ad-platform';
 import { ADS_SPEND_SCOPES, AD_PROVIDERS, AD_READ_PROVIDERS, AD_WRITE_PROVIDERS, READ_PROVIDER_OF_WRITE, isAdProviderId, isAdWriteProviderId } from '@ludy/kernel-contract';
 import { extraScopesForAdAccount } from '@ludy/mod-ads';
 
@@ -22,7 +22,7 @@ describe('the read and write providers of ads', () => {
   });
 
   it('are the adapters’ own, each an ad provider id whose read provider is registered', () => {
-    expect([...AD_WRITE_PROVIDERS].sort()).toEqual([GOOGLE_WRITE_PROVIDER, META_WRITE_PROVIDER, SANDBOX_WRITE_PROVIDER, TIKTOK_WRITE_PROVIDER].sort());
+    expect([...AD_WRITE_PROVIDERS].sort()).toEqual([GOOGLE_WRITE_PROVIDER, META_WRITE_PROVIDER, SANDBOX_WRITE_PROVIDER, TIKTOK_WRITE_PROVIDER, X_WRITE_PROVIDER].sort());
     for (const provider of AD_WRITE_PROVIDERS) {
       expect(isAdProviderId(provider), provider).toBe(true);
       expect(isAdWriteProviderId(provider), provider).toBe(true);
@@ -34,6 +34,7 @@ describe('the read and write providers of ads', () => {
       sandboxwrite_ads: 'sandbox_ads',
       googlewrite_ads: 'google_ads',
       tiktokwrite_ads: 'tiktok_ads',
+      xwrite_ads: 'x_ads',
     });
   });
 
@@ -98,6 +99,23 @@ describe('whether the write Meta app is shared', () => {
         CHANNEL_GOOGLE_ADS_CLIENT_ID: '123456-read.apps.googleusercontent.com',
       }),
     ).toEqual({ metawrite_ads: false, googlewrite_ads: false });
+    expect(xWriteAppShared({ CHANNEL_X_ADS_WRITE_CLIENT_ID: 'x-1', CHANNEL_X_ADS_CLIENT_ID: 'x-1' })).toBe(true);
+    expect(xWriteAppShared({ CHANNEL_X_ADS_WRITE_CLIENT_ID: 'x-1', CHANNEL_X_CLIENT_ID: 'x-1' })).toBe(true);
+    expect(xWriteAppShared({ CHANNEL_X_ADS_WRITE_CLIENT_ID: 'x-1', CHANNEL_X_ADS_CLIENT_ID: 'x-2' })).toBe(false);
+    expect(
+      adsWriteAppsShared({
+        ...config('1', '2', '3'),
+        CHANNEL_X_ADS_WRITE_CLIENT_ID: 'x-shared',
+        CHANNEL_X_ADS_CLIENT_ID: 'x-shared',
+      }),
+    ).toEqual({ metawrite_ads: false, xwrite_ads: true });
+    expect(
+      adsWriteAppsShared({
+        ...config('1', '2', '3'),
+        CHANNEL_X_ADS_WRITE_CLIENT_ID: 'x-write',
+        CHANNEL_X_ADS_CLIENT_ID: 'x-read',
+      }),
+    ).toEqual({ metawrite_ads: false, xwrite_ads: false });
   });
 });
 
@@ -435,6 +453,133 @@ describe('X Ads configuration and wiring (#7925)', () => {
     expect(Object.keys(channelRefreshers(configured))).toContain('x_ads');
     expect(extraScopesForAdAccount('x_ads', [...X_ADS_SCOPES])).toEqual([]);
     expect(extraScopesForAdAccount('x_ads', [...X_ADS_SCOPES, 'tweet.write'])).toEqual(['tweet.write']);
+  });
+});
+
+describe('X Ads write configuration and wiring (#8085)', () => {
+  const baseEnv = {
+    DATABASE_URL: 'postgres://u:p@localhost:5432/ludy',
+    PUBLIC_URL: 'http://localhost:8787',
+    AUTH_ISSUER: 'http://localhost:9999/auth/v1',
+    AUTH_JWT_SECRET: 'a'.repeat(32),
+    AUTH_UPSTREAM_URL: 'http://localhost:9999',
+  };
+  const validWriteClientId = 'xads_write_client_012345';
+
+  it('requires both CHANNEL_X_ADS_WRITE_CLIENT_ID and CHANNEL_X_ADS_WRITE_CLIENT_SECRET or neither, and checks client id format', () => {
+    expect(() => loadConfig({ ...baseEnv, CHANNEL_X_ADS_WRITE_CLIENT_ID: validWriteClientId })).toThrow(
+      'set both CHANNEL_X_ADS_WRITE_CLIENT_ID and CHANNEL_X_ADS_WRITE_CLIENT_SECRET, or neither',
+    );
+    expect(() => loadConfig({ ...baseEnv, CHANNEL_X_ADS_WRITE_CLIENT_SECRET: 'secret-1' })).toThrow(
+      'set both CHANNEL_X_ADS_WRITE_CLIENT_ID and CHANNEL_X_ADS_WRITE_CLIENT_SECRET, or neither',
+    );
+    expect(() =>
+      loadConfig({
+        ...baseEnv,
+        CHANNEL_X_ADS_WRITE_CLIENT_ID: 'short',
+        CHANNEL_X_ADS_WRITE_CLIENT_SECRET: 'secret-1',
+      }),
+    ).toThrow('CHANNEL_X_ADS_WRITE_CLIENT_ID is the OAuth 2.0 client id of an X developer app');
+  });
+
+  it('registers xwrite_ads connector, refresher, revoker, and gates live writer/pauser/activator/manager/stateReader behind ADS_LIVE_LAUNCH', () => {
+    const unconfigured = loadConfig(baseEnv);
+    expect(Object.keys(channelConnectors(unconfigured))).not.toContain('xwrite_ads');
+    expect(Object.keys(channelRefreshers(unconfigured))).not.toContain('xwrite_ads');
+    expect(Object.keys(adRevokersOf(unconfigured))).not.toContain('xwrite_ads');
+
+    const off = loadConfig({
+      ...baseEnv,
+      CHANNEL_X_ADS_WRITE_CLIENT_ID: validWriteClientId,
+      CHANNEL_X_ADS_WRITE_CLIENT_SECRET: 'secret-1',
+    });
+    expect(Object.keys(adPlatformsOf(off))).not.toContain('xwrite_ads');
+    expect(Object.keys(channelConnectors(off))).toContain('xwrite_ads');
+    expect(Object.keys(channelRefreshers(off))).toContain('xwrite_ads');
+    expect(Object.keys(adRevokersOf(off))).toContain('xwrite_ads');
+    expect(Object.keys(adWritersOf(off))).not.toContain('xwrite_ads');
+    expect(Object.keys(adPausersOf(off))).not.toContain('xwrite_ads');
+    expect(Object.keys(adActivatorsOf(off))).not.toContain('xwrite_ads');
+    expect(Object.keys(adManagersOf(off))).not.toContain('xwrite_ads');
+    expect(Object.keys(adStateReadersOf(off))).not.toContain('xwrite_ads');
+
+    const live = loadConfig({
+      ...baseEnv,
+      ADS_LIVE_LAUNCH: 'true',
+      CHANNEL_X_ADS_WRITE_CLIENT_ID: validWriteClientId,
+      CHANNEL_X_ADS_WRITE_CLIENT_SECRET: 'secret-1',
+    });
+    expect(Object.keys(adWritersOf(live))).toContain('xwrite_ads');
+    expect(Object.keys(adPausersOf(live))).toContain('xwrite_ads');
+    expect(Object.keys(adActivatorsOf(live))).toContain('xwrite_ads');
+    expect(Object.keys(adManagersOf(live))).toContain('xwrite_ads');
+    expect(Object.keys(adStateReadersOf(live))).toContain('xwrite_ads');
+    expect(X_WRITE_SCOPES).toEqual(['ads.read', 'ads.write', 'offline.access']);
+  });
+
+  it('rejects reusing read X Ads or Social X credentials for X Ads write on a public deployment', () => {
+    const publicBase = {
+      ...baseEnv,
+      PUBLIC_URL: 'https://app.example.com',
+      EXPORT_ENCRYPTION_KEY: 'a'.repeat(64),
+      ADS_SANDBOX: 'false',
+      EINVOICE_SANDBOX: 'false',
+      BANK_FEED_SANDBOX: 'false',
+    };
+    const readClientId = 'xads_read_client_0123456';
+    const socialClientId = 'xsocial_client_012345678';
+
+    expect(() =>
+      loadConfig({
+        ...publicBase,
+        CHANNEL_X_ADS_CLIENT_ID: readClientId,
+        CHANNEL_X_ADS_CLIENT_SECRET: 'read-secret',
+        CHANNEL_X_ADS_WRITE_CLIENT_ID: readClientId,
+        CHANNEL_X_ADS_WRITE_CLIENT_SECRET: 'write-secret',
+      }),
+    ).toThrow(/CHANNEL_X_ADS_WRITE_CLIENT_ID is the read X Ads app or the Social X app/);
+
+    expect(() =>
+      loadConfig({
+        ...publicBase,
+        CHANNEL_X_CLIENT_ID: socialClientId,
+        CHANNEL_X_CLIENT_SECRET: 'social-secret',
+        CHANNEL_X_ADS_WRITE_CLIENT_ID: socialClientId,
+        CHANNEL_X_ADS_WRITE_CLIENT_SECRET: 'write-secret',
+      }),
+    ).toThrow(/CHANNEL_X_ADS_WRITE_CLIENT_ID is the read X Ads app or the Social X app/);
+
+    expect(() =>
+      loadConfig({
+        ...publicBase,
+        CHANNEL_X_ADS_CLIENT_ID: readClientId,
+        CHANNEL_X_ADS_CLIENT_SECRET: 'shared-secret',
+        CHANNEL_X_ADS_WRITE_CLIENT_ID: validWriteClientId,
+        CHANNEL_X_ADS_WRITE_CLIENT_SECRET: 'shared-secret',
+      }),
+    ).toThrow(/CHANNEL_X_ADS_WRITE_CLIENT_ID is the read X Ads app or the Social X app/);
+
+    expect(() =>
+      loadConfig({
+        ...publicBase,
+        CHANNEL_X_CLIENT_ID: socialClientId,
+        CHANNEL_X_CLIENT_SECRET: 'shared-social-secret',
+        CHANNEL_X_ADS_WRITE_CLIENT_ID: validWriteClientId,
+        CHANNEL_X_ADS_WRITE_CLIENT_SECRET: 'shared-social-secret',
+      }),
+    ).toThrow(/CHANNEL_X_ADS_WRITE_CLIENT_ID is the read X Ads app or the Social X app/);
+
+    expect(() =>
+      loadConfig({
+        ...publicBase,
+        CHANNEL_X_ADS_CLIENT_ID: readClientId,
+        CHANNEL_X_ADS_CLIENT_SECRET: 'read-secret',
+        CHANNEL_X_CLIENT_ID: socialClientId,
+        CHANNEL_X_CLIENT_SECRET: 'social-secret',
+        CHANNEL_X_ADS_WRITE_CLIENT_ID: validWriteClientId,
+        CHANNEL_X_ADS_WRITE_CLIENT_SECRET: 'distinct-write-secret',
+      }),
+    ).not.toThrow();
   });
 });
 
