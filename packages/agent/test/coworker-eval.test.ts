@@ -949,6 +949,14 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrTimesheetFreezeCheck: async () => ({
+      output: {
+        summary: 'Tháng 2026-12 có 2 nhân sự (0 đã xác nhận, 1 chờ xác nhận, 1 đang phản hồi) và 1 người thiếu giờ ra.',
+        highlights: ['E1 đang phản hồi công và còn thiếu giờ ra; có 1 đơn giải trình chờ duyệt.'],
+        nextActions: ['Quản lý xử lý phản hồi của E1 và duyệt 1 đơn giải trình trước khi khóa kỳ.'],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

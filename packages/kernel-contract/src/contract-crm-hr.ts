@@ -773,6 +773,8 @@ import {
   zHrSelfTimesheetListResult,
   zHrTimesheetConfirmationResolveDispute,
   zHrTimesheetConfirmationResolveDisputeResult,
+  zHrTimesheetFreezeAiAsk,
+  zHrTimesheetFreezeAiResult,
   zHrTimesheetPeriodGet,
   zHrTimesheetPeriodGetResult,
   zHrTimesheetPeriodLock,
@@ -1242,6 +1244,7 @@ export const hrContract = {
     lock: oc.input(zHrTimesheetPeriodLock).output(zHrTimesheetPeriodLockResult),
     reopen: oc.input(zHrTimesheetPeriodReopen).output(zHrTimesheetPeriodReopenResult),
     resolveDispute: oc.input(zHrTimesheetConfirmationResolveDispute).output(zHrTimesheetConfirmationResolveDisputeResult),
+    aiFreezeCheck: oc.input(zHrTimesheetFreezeAiAsk).output(zHrTimesheetFreezeAiResult),
   },
   shifts: {
     templates: {
