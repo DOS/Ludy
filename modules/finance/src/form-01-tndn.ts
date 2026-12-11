@@ -24,7 +24,7 @@ export const financeForm01TndnQuery = defineQuery<Form01TndnInput, Form01TndnRep
 
     const rawRows = await ctx.trx
       .selectFrom('ludy_finance.purchase_document as d')
-      .innerJoin('ludy_kernel.party as p', (join) =>
+      .leftJoin('ludy_kernel.party as p', (join) =>
         join.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'),
       )
       .leftJoin('ludy_finance.purchase_line as l', (join) =>
@@ -74,7 +74,7 @@ export const financeForm01TndnQuery = defineQuery<Form01TndnInput, Form01TndnRep
       documentId: row.document_id,
       lineNo: row.line_no,
       purchaseDate: row.purchase_date.slice(0, 10),
-      sellerName: row.seller_name,
+      sellerName: row.seller_name ?? '',
       sellerAddress: row.seller_address,
       sellerTaxCode: row.seller_tax_code,
       description: row.line_no === null ? '' : (row.line_description ?? ''),

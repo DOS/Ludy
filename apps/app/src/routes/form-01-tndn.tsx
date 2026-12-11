@@ -117,7 +117,7 @@ export function Form01TndnPage() {
                 variant="outline"
                 size="sm"
                 className="min-h-11"
-                disabled={reportQuery.isError || !data}
+                disabled={invalidRange || reportQuery.isError || !data}
                 onClick={() => window.print()}
                 data-testid="form-01-tndn-print"
               >
@@ -128,7 +128,7 @@ export function Form01TndnPage() {
                 variant="default"
                 size="sm"
                 className="min-h-11"
-                disabled={reportQuery.isError || !data}
+                disabled={invalidRange || reportQuery.isError || !data}
                 onClick={() => {
                   if (data) downloadForm01TndnCsv(data);
                 }}
@@ -286,8 +286,13 @@ export function Form01TndnPage() {
         )}
       </Card>
 
-      {/* Error state */}
-      {reportQuery.isError ? (
+      {/* Error / invalid range / loading states */}
+      {invalidRange ? (
+        <Empty
+          title={t('period.invalidRange')}
+          hint={t('emptyHint')}
+        />
+      ) : reportQuery.isError ? (
         <LoadError
           error={reportQuery.error}
           refetch={() => void reportQuery.refetch()}
