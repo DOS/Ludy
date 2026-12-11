@@ -34,12 +34,16 @@ export async function runIntakeTier2Ai(
   if (!ticket.allowed) {
     return { aiStatus: 'budget_exceeded', targetKind: null, direction: null, confidenceTier: 'low', reason: null };
   }
-  return ai.reader.classifyIntakeDocument({
-    filename: input.filename,
-    contentType: input.contentType,
-    ...(input.extractedHeaders ? { extractedHeaders: input.extractedHeaders } : {}),
-    ...(input.extractedSnippet ? { extractedSnippet: input.extractedSnippet } : {}),
-    ...(input.ownTaxCodes ? { ownTaxCodes: input.ownTaxCodes } : {}),
-    language: input.language,
-  });
+  try {
+    return await ai.reader.classifyIntakeDocument({
+      filename: input.filename,
+      contentType: input.contentType,
+      ...(input.extractedHeaders ? { extractedHeaders: input.extractedHeaders } : {}),
+      ...(input.extractedSnippet ? { extractedSnippet: input.extractedSnippet } : {}),
+      ...(input.ownTaxCodes ? { ownTaxCodes: input.ownTaxCodes } : {}),
+      language: input.language,
+    });
+  } finally {
+    ticket.release();
+  }
 }
