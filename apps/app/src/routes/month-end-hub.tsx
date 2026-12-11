@@ -5,19 +5,6 @@
 // 6-Pair Tax Risk Cross-Audit, Managerial P&L, and append-only Tax Filing Receipt Archive).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import {
-  AlertTriangleIcon,
-  ArrowDownIcon,
-  ArrowUpIcon,
-  CheckCircle2Icon,
-  ChevronDownIcon,
-  ChevronUpIcon,
-  DownloadIcon,
-  FileCheck2Icon,
-  LockIcon,
-  ShieldCheckIcon,
-  UploadIcon,
-} from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
@@ -43,6 +30,7 @@ import { Card } from '@ludy/ui/components/card';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
@@ -287,7 +275,7 @@ function HardBlockerStrip({
       data-testid="month-end-hard-blockers"
     >
       <div className="flex items-start gap-2.5">
-        <AlertTriangleIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <NavIcon name="alerts" className="mt-0.5 size-4 shrink-0" />
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold">
             {t('title', { count: String(blockers.length) })}
@@ -508,7 +496,7 @@ function CrossAuditPanel({
                       data-testid={`pair-toggle-${pair.key}`}
                     >
                       <span>{t('findingsCount', { count: String(pair.findings.length) })}</span>
-                      {isOpen ? <ChevronUpIcon className="size-4" aria-hidden="true" /> : <ChevronDownIcon className="size-4" aria-hidden="true" />}
+                      <NavIcon name="expand" className={cn('size-4 transition-transform', isOpen && 'rotate-180')} />
                     </Button>
                   )}
 
@@ -685,7 +673,7 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
                 aria-label={sortDir === 'desc' ? t('sortDirectionDesc') : t('sortDirectionAsc')}
                 data-testid="managerial-pnl-sort-dir"
               >
-                {sortDir === 'desc' ? <ArrowDownIcon className="size-4" aria-hidden="true" /> : <ArrowUpIcon className="size-4" aria-hidden="true" />}
+                <NavIcon name="expand" className={cn('size-4 transition-transform', sortDir === 'asc' && 'rotate-180')} />
               </Button>
             </div>
           }
@@ -950,7 +938,7 @@ function TaxFilingReceiptsPanel({
               {tStatus(status)}
             </Badge>
             <Badge variant="outline" data-testid="receipt-immutable-badge">
-              <ShieldCheckIcon className="size-3.5" aria-hidden="true" />
+              <NavIcon name="signVerify" className="size-3.5" />
               <span>{t('immutableBadge')}</span>
             </Badge>
           </div>
@@ -970,7 +958,7 @@ function TaxFilingReceiptsPanel({
                   reached ? 'border-success/30 bg-success/10 text-success' : 'border-border bg-muted/30 text-muted-foreground',
                 )}
               >
-                <CheckCircle2Icon className="size-4 shrink-0" aria-hidden="true" />
+                <NavIcon name="portalList" className="size-4 shrink-0" />
                 <span>
                   {index === 0 ? t('stepNotFiled') : index === 1 ? t('stepFiled') : t('stepReceiptStored')}
                 </span>
@@ -981,7 +969,7 @@ function TaxFilingReceiptsPanel({
 
         <div className="mt-3 flex flex-wrap items-center justify-end border-t border-border pt-3">
           <Link to="/o/$slug/ledger" params={{ slug }} className={LINK_CLASS} data-testid="receipt-lock-period-link">
-            <LockIcon className="mr-1.5 size-4" aria-hidden="true" />
+            <NavIcon name="settingsSecurity" className="mr-1.5 size-4" />
             {t('lockPeriodLink')}
           </Link>
         </div>
@@ -1076,7 +1064,7 @@ function TaxFilingReceiptsPanel({
               disabled={!selectedFile || !computedSha256 || hashing || recordMutation.isPending}
               data-testid="receipt-submit-button"
             >
-              <UploadIcon className="size-4" aria-hidden="true" />
+              <NavIcon name="add" className="size-4" />
               <span>{recordMutation.isPending ? t('submitting') : t('submitButton')}</span>
             </Button>
           </form>
@@ -1107,7 +1095,7 @@ function TaxFilingReceiptsPanel({
               >
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <FileCheck2Icon className="size-4 shrink-0 text-success" aria-hidden="true" />
+                    <NavIcon name="portalList" className="size-4 shrink-0 text-success" />
                     <span className="truncate text-sm font-medium text-foreground">{row.fileName}</span>
                     <Badge variant="outline">{t(`returnKinds.${row.returnKind}`)}</Badge>
                     {row.supersededByReceiptId && <Badge variant="secondary">{t('supersededBadge')}</Badge>}
@@ -1130,7 +1118,7 @@ function TaxFilingReceiptsPanel({
                   onClick={() => void handleDownload(row.id)}
                   data-testid={`receipt-download-${row.id}`}
                 >
-                  <DownloadIcon className="size-4" aria-hidden="true" />
+                  <NavIcon name="signVerify" className="size-4" />
                   <span>{downloadingId === row.id ? t('downloading') : t('verifiedDownload')}</span>
                 </Button>
               </li>
