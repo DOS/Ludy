@@ -13,8 +13,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/ta
 import { CodeText, Empty, ErrorText, MoneyText, PeekSheet, Spinner } from './ui.tsx';
 import { errorMessage, fetchFile } from '../lib/api.ts';
 import { isXmlInvoiceFile, parseEInvoiceXmlPreview, type EInvoiceXmlPreview } from '../lib/einvoice-xml-preview.ts';
+import { XML_PREVIEW_MAX_BYTES, capXmlForDisplay, filterXmlLines } from '../lib/xml-preview-helpers.ts';
 
-export const XML_PREVIEW_MAX_BYTES = 512 * 1024;
+export { XML_PREVIEW_MAX_BYTES, capXmlForDisplay, filterXmlLines };
 
 export interface XmlPreviewDrawerProps {
   open: boolean;
@@ -23,19 +24,6 @@ export interface XmlPreviewDrawerProps {
   filename: string;
   contentType: string;
   extractedPreview?: IntakeExtractedPreviewContract | null | undefined;
-}
-
-export function capXmlForDisplay(raw: string): { text: string; truncated: boolean } {
-  if (raw.length <= XML_PREVIEW_MAX_BYTES) return { text: raw, truncated: false };
-  return { text: raw.slice(0, XML_PREVIEW_MAX_BYTES), truncated: true };
-}
-
-export function filterXmlLines(raw: string, query: string): { text: string; matchCount: number } {
-  const q = query.trim().toLowerCase();
-  if (!q) return { text: raw, matchCount: 0 };
-  const lines = raw.split('\n');
-  const matched = lines.filter((line) => line.toLowerCase().includes(q));
-  return { text: matched.join('\n'), matchCount: matched.length };
 }
 
 export function XmlPreviewDrawer({

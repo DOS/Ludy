@@ -111,7 +111,7 @@ export function intakeClassifyPrompt(input: IntakeClassifyRequest): string {
 }
 
 export function sanitizeIntakeClassifyReason(raw: string): string | null {
-  const cleaned = plainLine(raw);
+  const cleaned = plainLine(raw, MAX_REASON_CHARS);
   if (!cleaned || cleaned.length > MAX_REASON_CHARS) return null;
   if (hasStealthControls(raw) || hasInvisibleFormat(raw)) return null;
   if (hasPromptMarkupLeak(raw) || hasPromptTagOrFenceLeak(raw)) return null;

@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { XML_PREVIEW_MAX_BYTES, capXmlForDisplay, filterXmlLines } from '../src/components/xml-preview-drawer.tsx';
+import { XML_PREVIEW_MAX_BYTES, capXmlForDisplay, filterXmlLines } from '../src/lib/xml-preview-helpers.ts';
 
 const DRAWER_SOURCE = readFileSync(
   fileURLToPath(new URL('../src/components/xml-preview-drawer.tsx', import.meta.url)),

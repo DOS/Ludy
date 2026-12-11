@@ -142,6 +142,7 @@ function serializeItem(row: {
 export const createIntakeBatch = defineCommand({
   name: 'finance.intake.batch_create',
   risk: 'R1',
+  sideEffect: 'internal',
   access: EDITORS,
   input: z.object({
     label: z.string().trim().max(200).optional(),
@@ -183,6 +184,7 @@ export const createIntakeBatch = defineCommand({
 export const addIntakeItem = defineCommand({
   name: 'finance.intake.item_add',
   risk: 'R1',
+  sideEffect: 'internal',
   access: EDITORS,
   input: z.object({
     batchId: zId,
@@ -295,6 +297,7 @@ export const addIntakeItem = defineCommand({
 export const applyIntakeItemAi = defineCommand({
   name: 'finance.intake.item_apply_ai',
   risk: 'R1',
+  sideEffect: 'internal',
   access: EDITORS,
   input: z.object({
     itemId: zId,
@@ -347,6 +350,7 @@ export const applyIntakeItemAi = defineCommand({
 export const reclassifyIntakeItem = defineCommand({
   name: 'finance.intake.reclassify',
   risk: 'R1',
+  sideEffect: 'internal',
   access: EDITORS,
   input: z.object({
     itemId: zId,
@@ -459,6 +463,7 @@ export const reclassifyIntakeItem = defineCommand({
 export const approveIntakeBatch = defineCommand({
   name: 'finance.intake.approve_batch',
   risk: 'R1',
+  sideEffect: 'internal',
   access: EDITORS,
   input: z.object({
     batchId: zId,
@@ -574,6 +579,7 @@ export const approveIntakeBatch = defineCommand({
 export const deleteIntakeRule = defineCommand({
   name: 'finance.intake.rule_delete',
   risk: 'R1',
+  sideEffect: 'internal',
   access: MANAGERS,
   input: z.object({ id: zId }),
   audit: {

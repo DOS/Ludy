@@ -17,11 +17,11 @@ describe('Wave 66a Tier 1 deterministic intake classifier', () => {
       contentType: 'application/xml',
       extractedPreview: {
         kind: 'einvoice_xml',
-        sellerTaxCode: '0312345678',
-        buyerTaxCode: '0109999999',
+        sellerTaxCode: '0101234564',
+        buyerTaxCode: '0101234561',
         signatureVerified: true,
       },
-      ownTaxCodes: ['0312345678'],
+      ownTaxCodes: ['0101234564'],
     });
     expect(res).not.toBeNull();
     expect(res?.targetKind).toBe('sale_invoice');
@@ -37,10 +37,10 @@ describe('Wave 66a Tier 1 deterministic intake classifier', () => {
       contentType: 'text/xml',
       extractedPreview: {
         kind: 'einvoice_xml',
-        sellerTaxCode: '0108888888',
+        sellerTaxCode: '0101234562',
         signatureVerified: false,
       },
-      ownTaxCodes: ['0312345678'],
+      ownTaxCodes: ['0101234564'],
     });
     expect(res?.targetKind).toBe('purchase_invoice');
     expect(res?.confidenceTier).toBe('high');
@@ -96,7 +96,7 @@ describe('Wave 66a Tier 1.5 org-learned memory classifier', () => {
     {
       id: '22222222-2222-4222-8222-222222222222',
       matchKind: 'tax_code',
-      matchText: '0312650437',
+      matchText: '0101234563',
       targetKind: 'purchase_invoice',
       direction: 'purchase',
     },
@@ -107,7 +107,7 @@ describe('Wave 66a Tier 1.5 org-learned memory classifier', () => {
       {
         filename: 'grab-receipt.pdf',
         contentType: 'application/pdf',
-        extractedTaxCodes: ['0312650437'],
+        extractedTaxCodes: ['0101234563'],
       },
       rules,
     );
