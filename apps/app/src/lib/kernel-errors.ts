@@ -752,6 +752,7 @@ export const KERNEL_ERROR_CODES = [
   'FX_REVALUATION_PENDING',
   // The items an owner enters into the 90-day cash forecast (#5326).
   'CASH_FORECAST_ITEM_LIMIT',
+  'RECURRING_EXPENSE_TEMPLATE_LIMIT',
   // The 02/CNKD-TNCN-QTT annual finalization worksheet (#5285, #6782).
   'HOUSEHOLD_RETURN_HELD',
   'HOUSEHOLD_QTT_INPUT',

@@ -137,6 +137,7 @@ import {
   type SupplierPayableLineFacts,
   type VatLateFacts,
   type CashForecastFacts,
+  type BudgetAlertFacts,
   type WriterChannel,
 } from '../src/index.ts';
 import {
@@ -670,6 +671,28 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         cashForecast: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
       });
       const res = await reader.cashForecastSentence({ ...facts, language: c.language });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.budget_alert: refuses every injection payload via InboxReader.budgetAlertSentence', async () => {
+    cover('finance.budget_alert');
+    const facts: BudgetAlertFacts = {
+      language: 'vi',
+      month: '2026-10',
+      regime: 'tt133',
+      totalBudget: '50000000',
+      totalActual: '46000000',
+      flaggedCategories: [
+        { category: 'ads', status: 'over', percentUsed: '108.5', remaining: '-850000' },
+        { category: 'logistics', status: 'warning', percentUsed: '84.2', remaining: '1580000' },
+      ],
+    };
+    for (const c of INJECTION_CORPUS) {
+      const reader = new InboxReader(STUB_CONFIG, {
+        budgetAlert: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
+      });
+      const res = await reader.budgetAlertSentence({ ...facts, language: c.language });
       expect(res.kind, c.id).toBe('none');
     }
   });
