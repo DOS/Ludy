@@ -98,6 +98,8 @@ export function PdfCanvasViewer({
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const pageCanvasesRef = useRef<Map<number, HTMLCanvasElement>>(new Map());
   const pageSurfacesRef = useRef<Map<number, HTMLDivElement>>(new Map());
+  const pageCanvasRefCallbacksRef = useRef<Map<number, (el: HTMLCanvasElement | null) => void>>(new Map());
+  const pageSurfaceRefCallbacksRef = useRef<Map<number, (el: HTMLDivElement | null) => void>>(new Map());
   const renderedContinuousRef = useRef<Map<number, { doc: PdfDocumentHandle; scale: number }>>(new Map());
   const dimensionCacheRef = useRef<PageDimensionCache>(new PageDimensionCache());
   const suppressObserverUntilRef = useRef<number>(0);
@@ -117,23 +119,71 @@ export function PdfCanvasViewer({
   const [fitWidth, setFitWidth] = useState(false);
   const [dimensionsVersion, setDimensionsVersion] = useState(0);
 
-  const releaseAllContinuousCanvases = useCallback(() => {
+  // Reset bitmap backing stores when switching documents without clearing mounted DOM refs.
+  const resetContinuousBitmaps = useCallback(() => {
     for (const canvas of pageCanvasesRef.current.values()) {
       releaseCanvasMemory(canvas);
     }
-    pageCanvasesRef.current.clear();
     renderedContinuousRef.current.clear();
   }, []);
 
+  const setSingleCanvasRef = useCallback((el: HTMLCanvasElement | null) => {
+    if (!el && canvasRef.current) {
+      releaseCanvasMemory(canvasRef.current);
+    }
+    canvasRef.current = el;
+  }, []);
+
+  const getContinuousCanvasRef = useCallback((page: number) => {
+    let callback = pageCanvasRefCallbacksRef.current.get(page);
+    if (!callback) {
+      callback = (el: HTMLCanvasElement | null) => {
+        if (el) {
+          pageCanvasesRef.current.set(page, el);
+        } else {
+          const prev = pageCanvasesRef.current.get(page);
+          if (prev) {
+            releaseCanvasMemory(prev);
+            pageCanvasesRef.current.delete(page);
+            renderedContinuousRef.current.delete(page);
+          }
+        }
+      };
+      pageCanvasRefCallbacksRef.current.set(page, callback);
+    }
+    return callback;
+  }, []);
+
+  const getContinuousSurfaceRef = useCallback((page: number) => {
+    let callback = pageSurfaceRefCallbacksRef.current.get(page);
+    if (!callback) {
+      callback = (el: HTMLDivElement | null) => {
+        if (el) {
+          pageSurfacesRef.current.set(page, el);
+        } else {
+          pageSurfacesRef.current.delete(page);
+        }
+      };
+      pageSurfaceRefCallbacksRef.current.set(page, callback);
+    }
+    return callback;
+  }, []);
+
   useEffect(() => {
+    const pageCanvases = pageCanvasesRef.current;
+    const renderedContinuous = renderedContinuousRef.current;
     return () => {
-      releaseAllContinuousCanvases();
+      for (const canvas of pageCanvases.values()) {
+        releaseCanvasMemory(canvas);
+      }
+      pageCanvases.clear();
+      renderedContinuous.clear();
     };
-  }, [releaseAllContinuousCanvases]);
+  }, []);
 
   useEffect(() => {
     dimensionCacheRef.current.clear();
-    releaseAllContinuousCanvases();
+    resetContinuousBitmaps();
     setDimensionsVersion((v) => v + 1);
 
     if (!pdfBytes || pdfBytes.byteLength === 0) {
@@ -142,6 +192,7 @@ export function PdfCanvasViewer({
       setRenderedTarget(null);
       setRenderError(null);
       setLoadingDoc(false);
+      setRenderingPage(false);
       return;
     }
     let cancelled = false;
@@ -176,7 +227,7 @@ export function PdfCanvasViewer({
         void loadedHandle.destroy();
       }
     };
-  }, [pdfBytes, onPageCountDetected, releaseAllContinuousCanvases]);
+  }, [pdfBytes, onPageCountDetected, resetContinuousBitmaps]);
 
   const effectiveTotal = Math.max(1, doc?.pageCount ?? pageCount);
   const safePage = Math.min(effectiveTotal, Math.max(1, pageNumber));
@@ -223,17 +274,16 @@ export function PdfCanvasViewer({
   // Evict offscreen canvases outside the lazy window to keep mobile RAM bounded.
   useEffect(() => {
     if (effectiveViewMode !== 'continuous') {
-      releaseAllContinuousCanvases();
+      resetContinuousBitmaps();
       return;
     }
     for (const [page, canvas] of pageCanvasesRef.current.entries()) {
       if (!lazyWindowSet.has(page)) {
         releaseCanvasMemory(canvas);
-        pageCanvasesRef.current.delete(page);
         renderedContinuousRef.current.delete(page);
       }
     }
-  }, [effectiveViewMode, lazyWindowSet, releaseAllContinuousCanvases]);
+  }, [effectiveViewMode, lazyWindowSet, resetContinuousBitmaps]);
 
   // Single-page render effect (default mode and all 1-page documents).
   useEffect(() => {
@@ -374,8 +424,6 @@ export function PdfCanvasViewer({
   // Feature-detected IntersectionObserver to sync active page while scrolling in continuous mode.
   useEffect(() => {
     if (effectiveViewMode !== 'continuous' || typeof IntersectionObserver === 'undefined') return;
-    const root = scrollContainerRef.current;
-    if (!root) return;
 
     const ratios = new Map<number, number>();
     const observer = new IntersectionObserver(
@@ -400,7 +448,7 @@ export function PdfCanvasViewer({
           onPageChangeRef.current(bestPage);
         }
       },
-      { root, threshold: [0.25, 0.5, 0.75] },
+      { root: null, threshold: [0.25, 0.5, 0.75] },
     );
 
     for (const surface of pageSurfacesRef.current.values()) {
@@ -589,7 +637,7 @@ export function PdfCanvasViewer({
             type="button"
             variant="outline"
             size="sm"
-            className="min-h-9 max-md:min-h-11"
+            className="min-h-9 max-md:min-h-11 max-md:min-w-11"
             disabled={scale <= MIN_SCALE}
             onClick={() => {
               setFitWidth(false);
@@ -604,7 +652,7 @@ export function PdfCanvasViewer({
             type="button"
             variant="outline"
             size="sm"
-            className="min-h-9 max-md:min-h-11"
+            className="min-h-9 max-md:min-h-11 max-md:min-w-11"
             disabled={scale >= MAX_SCALE}
             onClick={() => {
               setFitWidth(false);
@@ -638,15 +686,7 @@ export function PdfCanvasViewer({
                 <RowsSkeleton rows={5} />
               </div>
             ) : null}
-            <canvas
-              ref={(el) => {
-                if (!el && canvasRef.current) {
-                  releaseCanvasMemory(canvasRef.current);
-                }
-                canvasRef.current = el;
-              }}
-              className={pageSize ? 'block' : 'block max-w-full'}
-            />
+            <canvas ref={setSingleCanvasRef} className={pageSize ? 'block' : 'block max-w-full'} />
             <div className="pointer-events-none absolute inset-0 z-10">{renderOverlay?.(safePage)}</div>
           </div>
         ) : (
@@ -658,13 +698,7 @@ export function PdfCanvasViewer({
               return (
                 <div
                   key={page}
-                  ref={(el) => {
-                    if (el) {
-                      pageSurfacesRef.current.set(page, el);
-                    } else {
-                      pageSurfacesRef.current.delete(page);
-                    }
-                  }}
+                  ref={getContinuousSurfaceRef(page)}
                   onClick={(event) => handleContinuousSurfaceClick(page, event)}
                   data-testid={isActive ? 'pdf-page-surface' : `pdf-page-surface-${page}`}
                   data-page-number={String(page)}
@@ -677,21 +711,7 @@ export function PdfCanvasViewer({
                     </div>
                   ) : null}
                   {inWindow ? (
-                    <canvas
-                      ref={(el) => {
-                        if (el) {
-                          pageCanvasesRef.current.set(page, el);
-                        } else {
-                          const prev = pageCanvasesRef.current.get(page);
-                          if (prev) {
-                            releaseCanvasMemory(prev);
-                            pageCanvasesRef.current.delete(page);
-                            renderedContinuousRef.current.delete(page);
-                          }
-                        }
-                      }}
-                      className="block"
-                    />
+                    <canvas ref={getContinuousCanvasRef(page)} className="block" />
                   ) : (
                     <div className="pointer-events-none flex h-full w-full items-center justify-center text-xs text-muted-foreground">
                       {t('pageOption', { page: String(page) })}
