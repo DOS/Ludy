@@ -417,8 +417,8 @@ describe('GoogleAdWriter', () => {
     expect(adPayload.operations[0]?.create.status).toBe('PAUSED');
     expect(adPayload.operations[0]?.create.ad.name).toBeUndefined();
     expect(adPayload.operations[0]?.create.ad.urlCustomParameters).toEqual([
-      { key: 'ludy_tag', value: TAG },
-      { key: 'ludy_name', value: `Promo ${TAG} ad 1` },
+      { key: 'ludytag', value: TAG },
+      { key: 'ludyname', value: `Promo ${TAG} ad 1` },
     ]);
     expect(adPayload.operations[0]?.create.ad.responsiveSearchAd.headlines).toHaveLength(3);
     expect(adPayload.operations[0]?.create.ad.responsiveSearchAd.descriptions).toHaveLength(2);
@@ -501,8 +501,8 @@ describe('GoogleAdWriter', () => {
                   ad: {
                     id: 9001,
                     urlCustomParameters: [
-                      { key: 'ludy_tag', value: TAG },
-                      { key: 'ludy_name', value: `Promo ${TAG} ad 1` },
+                      { key: 'ludytag', value: TAG },
+                      { key: 'ludyname', value: `Promo ${TAG} ad 1` },
                     ],
                   },
                 },

@@ -490,10 +490,10 @@ export class GoogleAdWriter implements AdWriter {
       const tagMatch = TAG_INLINE.exec(input.name);
       const urlCustomParameters = tagMatch
         ? [
-            { key: 'ludy_tag', value: tagMatch[0] },
-            { key: 'ludy_name', value: input.name.slice(0, 200) },
+            { key: 'ludytag', value: tagMatch[0] },
+            { key: 'ludyname', value: input.name.slice(0, 200) },
           ]
-        : [{ key: 'ludy_name', value: input.name.slice(0, 200) }];
+        : [{ key: 'ludyname', value: input.name.slice(0, 200) }];
       const results = await this.mutate(accessToken, account.externalAccountId, 'adGroupAds', [
         {
           create: {
@@ -528,7 +528,7 @@ export class GoogleAdWriter implements AdWriter {
           ? `SELECT ad_group.id, ad_group.name FROM ad_group WHERE ad_group.name LIKE '%${tag}%' LIMIT 101`
           : level === 'creative'
             ? `SELECT asset.id, asset.name FROM asset WHERE asset.name LIKE '%${tag}%' LIMIT 101`
-            : "SELECT ad_group.id, ad_group_ad.ad.id, ad_group_ad.ad.url_custom_parameters FROM ad_group_ad WHERE ad_group_ad.ad.type = 'RESPONSIVE_SEARCH_AD' LIMIT 101";
+            : `SELECT ad_group.id, ad_group_ad.ad.id, ad_group_ad.ad.url_custom_parameters FROM ad_group_ad WHERE ad_group_ad.ad.type = 'RESPONSIVE_SEARCH_AD' AND ad_group.name LIKE '%${tag}%' LIMIT 101`;
     try {
       const accessToken = await this.client.accessToken(parsed.refreshToken);
       const rows = await this.client.search(accessToken, account.externalAccountId, query);
@@ -557,8 +557,8 @@ export class GoogleAdWriter implements AdWriter {
           let tagParam = '';
           let nameParam = '';
           for (const p of params) {
-            if (p.key === 'ludy_tag' && typeof p.value === 'string') tagParam = p.value;
-            if (p.key === 'ludy_name' && typeof p.value === 'string') nameParam = p.value;
+            if (p.key === 'ludytag' && typeof p.value === 'string') tagParam = p.value;
+            if (p.key === 'ludyname' && typeof p.value === 'string') nameParam = p.value;
           }
           if (tagParam === tag || nameParam.includes(tag)) {
             found.push({ id: `${adGroupId}_${adId}`, name: nameParam.includes(tag) ? nameParam : tag });
