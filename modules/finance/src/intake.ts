@@ -148,11 +148,6 @@ export const createIntakeBatch = defineCommand({
     label: z.string().trim().max(200).optional(),
     legalEntityId: zId.optional(),
   }),
-  audit: {
-    entityType: 'finance.intake_batch',
-    entityId: (_input, result) => result.id,
-    summary: (input) => ({ hasLabel: Boolean(input.label) }),
-  },
   handler: async (ctx, input) => {
     const userId = actorUserId(ctx);
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
@@ -169,6 +164,13 @@ export const createIntakeBatch = defineCommand({
       })
       .returning(['id', 'legal_entity_id', 'status', 'label', 'created_at', 'updated_at'])
       .executeTakeFirstOrThrow();
+
+    ctx.audit({
+      entity_type: 'finance.intake_batch',
+      batch_id: row.id,
+      legal_entity_id: row.legal_entity_id,
+      has_label: Boolean(input.label),
+    });
 
     return {
       id: row.id,
@@ -194,16 +196,6 @@ export const addIntakeItem = defineCommand({
     extractedTaxCodes: z.array(z.string().max(32)).max(20).optional(),
     extractedPreview: zIntakeExtractedPreview.optional(),
   }),
-  audit: {
-    entityType: 'finance.intake_item',
-    entityId: (_input, result) => result.item.id,
-    summary: (_input, result) => ({
-      batchId: result.item.batchId,
-      targetKind: result.item.targetKind,
-      confidenceTier: result.item.confidenceTier,
-      classifierTier: result.item.classifierTier,
-    }),
-  },
   handler: async (ctx, input) => {
     const userId = actorUserId(ctx);
     const batch = await ctx.trx
@@ -286,8 +278,18 @@ export const addIntakeItem = defineCommand({
       .returningAll()
       .executeTakeFirstOrThrow();
 
+    const item = serializeItem(row);
+    ctx.audit({
+      entity_type: 'finance.intake_item',
+      item_id: item.id,
+      batch_id: item.batchId,
+      target_kind: item.targetKind,
+      confidence_tier: item.confidenceTier,
+      classifier_tier: item.classifierTier,
+    });
+
     return {
-      item: serializeItem(row),
+      item,
       needsAiTier2,
       ownTaxCodes,
     };
@@ -306,15 +308,6 @@ export const applyIntakeItemAi = defineCommand({
     confidenceTier: z.enum(['high', 'medium', 'low']),
     reason: z.string().trim().min(1).max(300),
   }),
-  audit: {
-    entityType: 'finance.intake_item',
-    entityId: (input) => input.itemId,
-    summary: (input) => ({
-      targetKind: input.targetKind,
-      confidenceTier: input.confidenceTier,
-      classifierTier: 'tier2_ai',
-    }),
-  },
   handler: async (ctx, input) => {
     actorUserId(ctx);
     const existing = await ctx.trx
@@ -343,6 +336,14 @@ export const applyIntakeItemAi = defineCommand({
       .returningAll()
       .executeTakeFirstOrThrow();
 
+    ctx.audit({
+      entity_type: 'finance.intake_item',
+      item_id: input.itemId,
+      target_kind: input.targetKind,
+      confidence_tier: input.confidenceTier,
+      classifier_tier: 'tier2_ai',
+    });
+
     return serializeItem(row);
   },
 });
@@ -364,14 +365,6 @@ export const reclassifyIntakeItem = defineCommand({
       })
       .optional(),
   }),
-  audit: {
-    entityType: 'finance.intake_item',
-    entityId: (input) => input.itemId,
-    summary: (input, result) => ({
-      targetKind: input.targetKind,
-      taughtRule: Boolean(result.learnedRuleId),
-    }),
-  },
   handler: async (ctx, input) => {
     const userId = actorUserId(ctx);
     const existing = await ctx.trx
@@ -453,6 +446,13 @@ export const reclassifyIntakeItem = defineCommand({
       .returningAll()
       .executeTakeFirstOrThrow();
 
+    ctx.audit({
+      entity_type: 'finance.intake_item',
+      item_id: input.itemId,
+      target_kind: input.targetKind,
+      taught_rule: Boolean(learnedRuleId),
+    });
+
     return {
       item: serializeItem(row),
       learnedRuleId,
@@ -469,13 +469,6 @@ export const approveIntakeBatch = defineCommand({
     batchId: zId,
     itemIds: z.array(zId).min(1).max(INTAKE_APPROVE_BATCH_MAX).optional(),
   }),
-  audit: {
-    entityType: 'finance.intake_batch',
-    entityId: (input) => input.batchId,
-    summary: (_input, result) => ({
-      approvedCount: result.approvedIds.length,
-    }),
-  },
   handler: async (ctx, input) => {
     const userId = actorUserId(ctx);
     const batch = await ctx.trx
@@ -567,11 +560,19 @@ export const approveIntakeBatch = defineCommand({
         .execute();
     }
 
+    const batchCompleted = !remaining && approvedIds.length > 0;
+    ctx.audit({
+      entity_type: 'finance.intake_batch',
+      batch_id: batch.id,
+      approved_count: approvedIds.length,
+      batch_completed: batchCompleted,
+    });
+
     return {
       batchId: batch.id,
       approvedIds,
       routedCommands,
-      batchCompleted: !remaining && approvedIds.length > 0,
+      batchCompleted,
     };
   },
 });
@@ -582,11 +583,6 @@ export const deleteIntakeRule = defineCommand({
   sideEffect: 'internal',
   access: MANAGERS,
   input: z.object({ id: zId }),
-  audit: {
-    entityType: 'finance.intake_classification_rule',
-    entityId: (input) => input.id,
-    summary: () => ({}),
-  },
   handler: async (ctx, input) => {
     actorUserId(ctx);
     const deleted = await ctx.trx
@@ -598,6 +594,10 @@ export const deleteIntakeRule = defineCommand({
     if (!deleted) {
       throw new DomainError('INTAKE_RULE_NOT_FOUND', 404, 'Không tìm thấy quy tắc phân loại này');
     }
+    ctx.audit({
+      entity_type: 'finance.intake_classification_rule',
+      rule_id: deleted.id,
+    });
     return { id: deleted.id };
   },
 });
