@@ -112,6 +112,7 @@ import { buildSignZaloRemindDraft, isConfidentialSignSourceKind } from '../lib/s
 import { toast } from '../lib/toast.ts';
 import { ArchiveExternalDialog } from '../components/sign/archive-external-dialog.tsx';
 import { BulkArchiveExternalDialog } from '../components/sign/bulk-archive-external-dialog.tsx';
+import { SignCounterKioskQueueDialog } from '../components/sign/sign-counter-kiosk-queue-dialog.tsx';
 import { DataTable, Empty, ErrorText, MoneyText, PageCanvas, PageHeader, PeekSheet, TableSkeleton } from '../components/ui.tsx';
 
 export type RadarFilterKind = 'all' | 'expiring' | 'obligations' | 'deposits';
@@ -2103,6 +2104,10 @@ export function SignEnvelopesPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [archiveExternalOpen, setArchiveExternalOpen] = useState(false);
   const [bulkArchiveOpen, setBulkArchiveOpen] = useState(false);
+  const [kioskQueueState, setKioskQueueState] = useState<{
+    envelopes: SignEnvelopeSummary[];
+    skipSetup: boolean;
+  } | null>(null);
   const [droppedFile, setDroppedFile] = useState<File | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [pendingDocxNotices, setPendingDocxNotices] = useState<CreatedDocxListNotice[]>(() =>
@@ -3183,6 +3188,12 @@ export function SignEnvelopesPage() {
                         ? 'Bulk archive signed PDFs (up to 20)'
                         : 'Lưu hàng loạt PDF đã ký (tối đa 20)'}
                     </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onClick={() => setKioskQueueState({ envelopes: items, skipSetup: false })}
+                      data-testid="sign-open-kiosk-queue-btn"
+                    >
+                      {t('kioskQueue.toolsMenuItem')}
+                    </DropdownMenuItem>
                   </>
                 ) : null}
               </DropdownMenuContent>
@@ -3908,17 +3919,32 @@ export function SignEnvelopesPage() {
                 {allSelectedStarred ? t('bulkSelection.unstarSelected') : t('bulkSelection.starSelected')}
               </Button>
               {selectedRemindableEnvelopes.length > 0 ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  loading={bulkActionPending === 'remind'}
-                  disabled={bulkActionPending !== null}
-                  onClick={() => void handleBulkRemind()}
-                  data-testid="sign-bulk-select-remind-btn"
-                >
-                  {t('bulkSelection.remindSelected', { count: String(selectedRemindableEnvelopes.length) })}
-                </Button>
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="max-md:min-h-11"
+                    disabled={bulkActionPending !== null}
+                    onClick={() =>
+                      setKioskQueueState({ envelopes: selectedRemindableEnvelopes, skipSetup: true })
+                    }
+                    data-testid="sign-bulk-kiosk-queue-btn"
+                  >
+                    {t('kioskQueue.bulkButton', { count: String(selectedRemindableEnvelopes.length) })}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    loading={bulkActionPending === 'remind'}
+                    disabled={bulkActionPending !== null}
+                    onClick={() => void handleBulkRemind()}
+                    data-testid="sign-bulk-select-remind-btn"
+                  >
+                    {t('bulkSelection.remindSelected', { count: String(selectedRemindableEnvelopes.length) })}
+                  </Button>
+                </>
               ) : null}
               <Button
                 type="button"
@@ -4395,6 +4421,20 @@ export function SignEnvelopesPage() {
           envelope={voidTarget}
           onClose={() => setVoidTarget(null)}
           onVoided={refreshFoldersAndEnvelopes}
+        />
+      ) : null}
+
+      {kioskQueueState ? (
+        <SignCounterKioskQueueDialog
+          open
+          onOpenChange={(next) => {
+            if (!next) setKioskQueueState(null);
+          }}
+          envelopes={kioskQueueState.envelopes}
+          skipSetup={kioskQueueState.skipSetup}
+          onQueueChanged={async () => {
+            await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+          }}
         />
       ) : null}
     </PageCanvas>
