@@ -11,10 +11,10 @@ import { fileURLToPath } from 'node:url';
 import { isMainEntry } from './build-native.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-export const MAC_NATIVE_SOURCE = join(root, 'native', 'ludy-coreaudio-tap.mm');
-export const MAC_NATIVE_OUT_ROOT = join(root, 'out', 'native');
-export const MAC_NATIVE_BINARY_NAME = 'ludy-coreaudio-tap';
-export const SUPPORTED_MAC_NATIVE_ARCHES = ['arm64', 'x64'];
+const MAC_NATIVE_SOURCE = join(root, 'native', 'ludy-coreaudio-tap.mm');
+const MAC_NATIVE_OUT_ROOT = join(root, 'out', 'native');
+const MAC_NATIVE_BINARY_NAME = 'ludy-coreaudio-tap';
+const SUPPORTED_MAC_NATIVE_ARCHES = ['arm64', 'x64'];
 
 const CLANG_ARCH_BY_NODE_ARCH = {
   arm64: 'arm64',
