@@ -265,6 +265,9 @@ const schema = z.object({
   // calls Auth (local URLs only). Unset: db when AUTH_UPSTREAM_URL is set (bundled Supabase Auth), jwt otherwise.
   // Empty counts as unset (compose passes the line through empty), so the derived default below applies.
   AUTH_SESSION_CHECK: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.enum(['db', 'jwt', 'off']).optional()),
+  // Vendor-neutral external OIDC/JWT organization sync mode (ADR-0068, #8037): off (default, zero behavioral change
+  // for standalone self-host) or jwt (parse verified JWT organizations/active_org_id claims and JIT sync on me.get).
+  EXTERNAL_ORG_SYNC_MODE: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.enum(['off', 'jwt']).default('off')),
   // Who may use this deployment (issue #2704, auth-access.ts): exact addresses and `@domain` entries, comma or space
   // separated. Unset: every holder of a valid token. Set it when AUTH_ISSUER and AUTH_JWKS_URL name an identity provider
   // that serves other people too; a token for any other address is refused with 403 ACCOUNT_NOT_ALLOWED.
