@@ -110,6 +110,7 @@ export class GoogleAdActivator implements AdActivator {
     try {
       const accessToken = await this.client.accessToken(refreshToken);
       const rows = await this.client.search(accessToken, customerId, query);
+      if (rows.length === 0) throw new AdPlatformError('bad_request', 'BAD_OBJECT');
       const row = rows[0];
       const rawStatus =
         object.level === 'campaign'

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Google Ads write connector, PAUSED-only campaign writer, activator, read-only state reader, and
 // manager tests (ADR-0043, #8082).
+import { createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { ConnectorError, type Fetch } from '@ludy/channel';
@@ -127,7 +128,7 @@ describe('GoogleWriteConnector (googlewrite_ads)', () => {
     });
   });
 
-  it('exchanges the code, sends developer-token on v26.1, filters out manager accounts, and seals customerId with refreshToken', async () => {
+  it('exchanges the code, sends developer-token on v26.1, filters out manager accounts, and seals customerId + grantedByHash', async () => {
     const { fetch, calls } = recorded([
       grant,
       { body: { resourceNames: ['customers/1234567890', 'customers/9999999999'] } },
@@ -136,6 +137,7 @@ describe('GoogleWriteConnector (googlewrite_ads)', () => {
     ]);
     const connector = new GoogleWriteConnector(APP, { fetch, now: () => NOW });
     const accounts = await connector.exchange({ code: 'code-1', redirectUri: REDIRECT_URI, codeVerifier: 'ver-1' });
+    const expectedHash = createHmac('sha256', APP.clientSecret).update('googlewrite_ads:grant:refresh-write-1').digest('hex');
     expect(accounts).toEqual([
       {
         provider: 'googlewrite_ads',
@@ -144,6 +146,7 @@ describe('GoogleWriteConnector (googlewrite_ads)', () => {
         scopes: ['https://www.googleapis.com/auth/adwords'],
         expiresAt: null,
         secret: JSON.stringify({ refreshToken: 'refresh-write-1', customerId: '1234567890' }),
+        grantedByHash: expectedHash,
       },
     ]);
     expect(calls[1]?.url.pathname).toBe(`/${GOOGLE_WRITE_API_VERSION}/customers:listAccessibleCustomers`);
@@ -159,14 +162,14 @@ describe('GoogleWriteConnector (googlewrite_ads)', () => {
       customerRow({ id: '9999999999', manager: true }),
     ]);
     const c1 = new GoogleWriteConnector(APP, { fetch: managerOnly.fetch, now: () => NOW });
-    await expect(c1.exchange({ code: 'c', redirectUri: REDIRECT_URI })).rejects.toMatchObject({
+    await expect(c1.exchange({ code: 'c', redirectUri: REDIRECT_URI, codeVerifier: 'v' })).rejects.toMatchObject({
       kind: 'denied',
       code: 'MANAGER_ACCOUNT_UNSUPPORTED',
     });
 
     const missingScope = recorded([{ body: { access_token: 'a', refresh_token: 'r', scope: 'openid' } }]);
     const c2 = new GoogleWriteConnector(APP, { fetch: missingScope.fetch, now: () => NOW });
-    const err = await c2.exchange({ code: 'c', redirectUri: REDIRECT_URI }).catch((e: unknown) => e);
+    const err = await c2.exchange({ code: 'c', redirectUri: REDIRECT_URI, codeVerifier: 'v' }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ConnectorError);
     expect((err as ConnectorError).code).toBe('MISSING_PERMISSION');
   });
@@ -181,7 +184,7 @@ describe('Decimal micro-currency conversion', () => {
       ['1', 'USD', '1000000'],
       ['19.99', 'USD', '19990000'],
       ['0.01', 'USD', '10000'],
-      ['9999999999999.99', 'USD', '9999999999999990000'],
+      ['9223372036854.77', 'USD', '9223372036854770000'],
       ['500', 'JPY', '500000000'],
       ['123.45', 'EUR', '123450000'],
     ] as const) {
@@ -190,13 +193,14 @@ describe('Decimal micro-currency conversion', () => {
     }
   });
 
-  it('refuses fractional minor units, zero/negative amounts, and unsupported currencies', () => {
+  it('refuses fractional minor units, zero/negative amounts, int64 overflow, and unsupported currencies', () => {
     for (const [amount, currency, code] of [
       ['100.5', 'VND', 'BUDGET_FRACTION'],
       ['19.999', 'USD', 'BUDGET_FRACTION'],
       ['0', 'USD', 'BUDGET_INVALID'],
       ['0.00', 'VND', 'BUDGET_INVALID'],
       ['-10', 'USD', 'BUDGET_INVALID'],
+      ['9223372036855', 'USD', 'BUDGET_INVALID'],
       ['abc', 'USD', 'BUDGET_INVALID'],
       ['10', 'CHF', 'CURRENCY_UNSUPPORTED'],
       ['10', '__proto__', 'CURRENCY_UNSUPPORTED'],
@@ -215,6 +219,7 @@ describe('GoogleAdWriter', () => {
   it('verifies account access and currency, refusing mismatch or manager accounts', async () => {
     const ok = recorded([TOKEN, customerRow({ currencyCode: 'VND' })]);
     const writer = new GoogleAdWriter({ ...APP, fetch: ok.fetch, now: () => NOW });
+    expect(writer.capabilities.media).toBe(false);
     expect(await writer.verify(SECRET, ACCOUNT)).toEqual({ canRunAds: true, scopes: ['https://www.googleapis.com/auth/adwords'] });
 
     const mismatch = recorded([TOKEN, customerRow({ currencyCode: 'USD' })]);
@@ -242,9 +247,9 @@ describe('GoogleAdWriter', () => {
   it('resolves geo_target_constant regions and user_interest targeting via GAQL', async () => {
     const { fetch } = recorded([
       TOKEN,
-      { body: [{ results: [{ geoTargetConstant: { id: '1028581', name: 'Ho Chi Minh City', countryCode: 'VN' } }] }] },
+      { body: [{ results: [{ geoTargetConstant: { id: 1028581, name: 'Ho Chi Minh City', countryCode: 'VN' } }] }] },
       { body: [{ results: [] }] },
-      { body: [{ results: [{ userInterest: { userInterestId: '80432', name: 'Coffee' } }] }] },
+      { body: [{ results: [{ userInterest: { userInterestId: 80432, name: 'Coffee' } }] }] },
     ]);
     const writer = new GoogleAdWriter({ ...APP, fetch, now: () => NOW });
     const res = await writer.resolveTargeting(SECRET, {
@@ -261,24 +266,38 @@ describe('GoogleAdWriter', () => {
     });
   });
 
-  it('creates campaign, ad group, creative asset, and RSA ad ALWAYS PAUSED with Decimal micros budget', async () => {
+  it('creates campaign, ad group (with country+region+interest targeting and v26.1 schedule), creative asset, and RSA ad ALWAYS PAUSED atomically', async () => {
     const { fetch, calls } = recorded([
-      // createCampaign: token, campaignBudgets:mutate, campaigns:mutate
+      // createCampaign: token, atomic googleAds:mutate (budget + campaign)
       TOKEN,
-      { body: { results: [{ resourceName: `customers/${CUSTOMER_ID}/campaignBudgets/5001` }] } },
-      { body: { results: [{ resourceName: `customers/${CUSTOMER_ID}/campaigns/6001` }] } },
-      // createAdSet: token, campaign budget search, campaignBudgets:mutate, campaigns:mutate, adGroups:mutate, campaignCriteria:mutate, adGroupCriteria:mutate
+      {
+        body: {
+          mutateOperationResponses: [
+            { campaignBudgetResult: { resourceName: `customers/${CUSTOMER_ID}/campaignBudgets/5001` } },
+            { campaignResult: { resourceName: `customers/${CUSTOMER_ID}/campaigns/6001` } },
+          ],
+        },
+      },
+      // createAdSet: token, campaign budget search, country geoTarget search, atomic googleAds:mutate
       TOKEN,
       { body: [{ results: [{ campaign: { id: '6001', campaignBudget: `customers/${CUSTOMER_ID}/campaignBudgets/5001` } }] }] },
-      { body: { results: [{ resourceName: `customers/${CUSTOMER_ID}/campaignBudgets/5001` }] } },
-      { body: { results: [{ resourceName: `customers/${CUSTOMER_ID}/campaigns/6001` }] } },
-      { body: { results: [{ resourceName: `customers/${CUSTOMER_ID}/adGroups/7001` }] } },
-      { body: { results: [{ resourceName: `customers/${CUSTOMER_ID}/campaignCriteria/6001~1028581` }] } },
-      { body: { results: [{ resourceName: `customers/${CUSTOMER_ID}/adGroupCriteria/7001~80432` }] } },
-      // createCreative: token, assets:mutate
+      { body: [{ results: [{ geoTargetConstant: { id: 2704, countryCode: 'VN' } }] }] },
+      {
+        body: {
+          mutateOperationResponses: [
+            { campaignBudgetResult: { resourceName: `customers/${CUSTOMER_ID}/campaignBudgets/5001` } },
+            { campaignResult: { resourceName: `customers/${CUSTOMER_ID}/campaigns/6001` } },
+            { adGroupResult: { resourceName: `customers/${CUSTOMER_ID}/adGroups/7001` } },
+            { campaignCriterionResult: { resourceName: `customers/${CUSTOMER_ID}/campaignCriteria/6001~2704` } },
+            { campaignCriterionResult: { resourceName: `customers/${CUSTOMER_ID}/campaignCriteria/6001~1028581` } },
+            { adGroupCriterionResult: { resourceName: `customers/${CUSTOMER_ID}/adGroupCriteria/7001~80432` } },
+          ],
+        },
+      },
+      // createCreative: token, assets:mutate (TextAsset without finalUrls)
       TOKEN,
       { body: { results: [{ resourceName: `customers/${CUSTOMER_ID}/assets/8001` }] } },
-      // createAd: token, asset search, adGroupAds:mutate
+      // createAd: token, asset search, adGroupAds:mutate (RSA without ad.name, tag in urlCustomParameters)
       TOKEN,
       {
         body: [
@@ -286,10 +305,16 @@ describe('GoogleAdWriter', () => {
             results: [
               {
                 asset: {
-                  id: '8001',
+                  id: 8001,
                   name: `Promo ${TAG} creative 1`,
-                  finalUrls: ['https://shop.example.vn/promo'],
-                  textAsset: { text: JSON.stringify({ headline: 'Coffee Sale', primaryText: 'Fresh roasted beans delivered today.', callToAction: 'shop_now' }) },
+                  textAsset: {
+                    text: JSON.stringify({
+                      linkUrl: 'https://shop.example.vn/promo',
+                      headline: 'Cà phê rang mộc',
+                      primaryText: 'Hạt rang mới mỗi ngày. Giao nhanh nội thành trong 2 giờ.',
+                      callToAction: 'shop_now',
+                    }),
+                  },
                 },
               },
             ],
@@ -302,16 +327,28 @@ describe('GoogleAdWriter', () => {
     const writer = new GoogleAdWriter({ ...APP, fetch, now: () => NOW });
     const camp = await writer.createCampaign(SECRET, ACCOUNT, { name: `Promo ${TAG}`, objective: 'traffic' });
     expect(camp).toEqual({ id: '6001' });
-    const campPayload = JSON.parse(calls[2]?.body ?? '{}') as { operations: Array<{ create: { status: string } }> };
-    expect(campPayload.operations[0]?.create.status).toBe('PAUSED');
+    expect(calls[1]?.url.pathname).toBe(`/${GOOGLE_WRITE_API_VERSION}/customers/${CUSTOMER_ID}/googleAds:mutate`);
+    const campPayload = JSON.parse(calls[1]?.body ?? '{}') as {
+      mutateOperations: Array<{
+        campaignBudgetOperation?: { create: { resourceName: string } };
+        campaignOperation?: { create: { status: string; networkSettings: Record<string, boolean> } };
+      }>;
+    };
+    expect(campPayload.mutateOperations[0]?.campaignBudgetOperation?.create.resourceName).toBe(`customers/${CUSTOMER_ID}/campaignBudgets/-1`);
+    expect(campPayload.mutateOperations[1]?.campaignOperation?.create.status).toBe('PAUSED');
+    expect(campPayload.mutateOperations[1]?.campaignOperation?.create.networkSettings).toEqual({
+      targetGoogleSearch: true,
+      targetSearchNetwork: false,
+      targetContentNetwork: false,
+    });
 
     const adSet = await writer.createAdSet(SECRET, ACCOUNT, {
       name: `Promo ${TAG} set`,
       campaignId: '6001',
       objective: 'traffic',
       dailyBudget: '250000',
-      startTime: '2026-12-12T00:00:00+0700',
-      endTime: '2026-12-15T00:00:00+0700',
+      startTime: '2026-12-12T00:00:00.000+0700',
+      endTime: '2026-12-15T00:00:00.000+0700',
       targeting: {
         countries: ['VN'],
         regions: [{ key: '1028581', name: 'Ho Chi Minh City' }],
@@ -323,23 +360,40 @@ describe('GoogleAdWriter', () => {
       pageId: '',
     });
     expect(adSet).toEqual({ id: '7001' });
-    const budgetPayload = JSON.parse(calls[5]?.body ?? '{}') as { operations: Array<{ update: { amountMicros: string } }> };
-    expect(budgetPayload.operations[0]?.update.amountMicros).toBe('250000000000');
-    const datesPayload = JSON.parse(calls[6]?.body ?? '{}') as { operations: Array<{ update: { startDate: string; endDate: string } }> };
-    expect(datesPayload.operations[0]?.update.startDate).toBe('2026-12-12');
-    expect(datesPayload.operations[0]?.update.endDate).toBe('2026-12-14');
-    const agPayload = JSON.parse(calls[7]?.body ?? '{}') as { operations: Array<{ create: { status: string } }> };
-    expect(agPayload.operations[0]?.create.status).toBe('PAUSED');
+    expect(calls[5]?.url.pathname).toBe(`/${GOOGLE_WRITE_API_VERSION}/customers/${CUSTOMER_ID}/googleAds:mutate`);
+    const adSetPayload = JSON.parse(calls[5]?.body ?? '{}') as {
+      mutateOperations: Array<{
+        campaignBudgetOperation?: { update: { amountMicros: string } };
+        campaignOperation?: { update: { startDateTime: string; endDateTime: string }; updateMask: string };
+        adGroupOperation?: { create: { status: string } };
+        campaignCriterionOperation?: { create: { location: { geoTargetConstant: string } } };
+        adGroupCriterionOperation?: { create: { userInterest: { userInterestCategory: string } } };
+      }>;
+    };
+    expect(adSetPayload.mutateOperations[0]?.campaignBudgetOperation?.update.amountMicros).toBe('250000000000');
+    expect(adSetPayload.mutateOperations[1]?.campaignOperation?.update).toMatchObject({
+      startDateTime: '2026-12-12 00:00:00',
+      endDateTime: '2026-12-14 23:59:59',
+    });
+    expect(adSetPayload.mutateOperations[1]?.campaignOperation?.updateMask).toBe('startDateTime,endDateTime');
+    expect(adSetPayload.mutateOperations[2]?.adGroupOperation?.create.status).toBe('PAUSED');
+    expect(adSetPayload.mutateOperations[3]?.campaignCriterionOperation?.create.location.geoTargetConstant).toBe('geoTargetConstants/2704');
+    expect(adSetPayload.mutateOperations[4]?.campaignCriterionOperation?.create.location.geoTargetConstant).toBe('geoTargetConstants/1028581');
+    expect(adSetPayload.mutateOperations[5]?.adGroupCriterionOperation?.create.userInterest.userInterestCategory).toBe(
+      `customers/${CUSTOMER_ID}/userInterests/80432`,
+    );
 
     const creative = await writer.createCreative(SECRET, ACCOUNT, {
       name: `Promo ${TAG} creative 1`,
       pageId: '',
       linkUrl: 'https://shop.example.vn/promo',
-      headline: 'Coffee Sale',
-      primaryText: 'Fresh roasted beans delivered today.',
+      headline: 'Cà phê rang mộc',
+      primaryText: 'Hạt rang mới mỗi ngày. Giao nhanh nội thành trong 2 giờ.',
       callToAction: 'shop_now',
     });
     expect(creative).toEqual({ id: '8001' });
+    const creativePayload = JSON.parse(calls[7]?.body ?? '{}') as { operations: Array<{ create: Record<string, unknown> }> };
+    expect(creativePayload.operations[0]?.create.finalUrls).toBeUndefined();
 
     const ad = await writer.createAd(SECRET, ACCOUNT, {
       name: `Promo ${TAG} ad 1`,
@@ -347,26 +401,131 @@ describe('GoogleAdWriter', () => {
       creativeId: '8001',
     });
     expect(ad).toEqual({ id: '7001_9001' });
-    const adPayload = JSON.parse(calls[14]?.body ?? '{}') as { operations: Array<{ create: { status: string } }> };
+    const adPayload = JSON.parse(calls[10]?.body ?? '{}') as {
+      operations: Array<{
+        create: {
+          status: string;
+          ad: {
+            name?: string;
+            finalUrls: string[];
+            urlCustomParameters: Array<{ key: string; value: string }>;
+            responsiveSearchAd: { headlines: Array<{ text: string }>; descriptions: Array<{ text: string }> };
+          };
+        };
+      }>;
+    };
     expect(adPayload.operations[0]?.create.status).toBe('PAUSED');
+    expect(adPayload.operations[0]?.create.ad.name).toBeUndefined();
+    expect(adPayload.operations[0]?.create.ad.urlCustomParameters).toEqual([
+      { key: 'ludy_tag', value: TAG },
+      { key: 'ludy_name', value: `Promo ${TAG} ad 1` },
+    ]);
+    expect(adPayload.operations[0]?.create.ad.responsiveSearchAd.headlines).toHaveLength(3);
+    expect(adPayload.operations[0]?.create.ad.responsiveSearchAd.descriptions).toHaveLength(2);
   });
 
-  it('finds objects by launch tag across campaign, ad_set, creative, and ad levels via GAQL', async () => {
+  it('refuses unresolvable country targeting, invalid criterion IDs, and media attachments', async () => {
+    const missingCountry = recorded([
+      TOKEN,
+      { body: [{ results: [{ campaign: { id: '6001', campaignBudget: `customers/${CUSTOMER_ID}/campaignBudgets/5001` } }] }] },
+      { body: [{ results: [] }] },
+    ]);
+    const w = new GoogleAdWriter({ ...APP, fetch: missingCountry.fetch, now: () => NOW });
+    expect(
+      (
+        await rejection(
+          w.createAdSet(SECRET, ACCOUNT, {
+            name: `Promo ${TAG} set`,
+            campaignId: '6001',
+            objective: 'traffic',
+            dailyBudget: '250000',
+            startTime: '2026-12-12T00:00:00+0700',
+            endTime: '2026-12-15T00:00:00+0700',
+            targeting: { countries: ['ZZ'], regions: [], ageMin: 18, ageMax: 65, gender: 'all', interests: [] },
+            pageId: '',
+          }),
+        )
+      ).code,
+    ).toBe('BAD_TARGETING');
+
+    expect(
+      (
+        await rejection(
+          w.createAdSet(SECRET, ACCOUNT, {
+            name: `Promo ${TAG} set`,
+            campaignId: '6001',
+            objective: 'traffic',
+            dailyBudget: '250000',
+            startTime: '2026-12-12T00:00:00+0700',
+            endTime: '2026-12-15T00:00:00+0700',
+            targeting: { countries: [], regions: [{ key: '../bad', name: 'Bad' }], ageMin: 18, ageMax: 65, gender: 'all', interests: [] },
+            pageId: '',
+          }),
+        )
+      ).code,
+    ).toBe('BAD_TARGETING');
+
+    expect(
+      (
+        await rejection(
+          w.createCreative(SECRET, ACCOUNT, {
+            name: `Promo ${TAG} creative 1`,
+            pageId: '',
+            linkUrl: 'https://shop.example.vn/promo',
+            headline: 'Headline',
+            primaryText: 'Primary text',
+            callToAction: 'shop_now',
+            media: { name: 'img.jpg', contentType: 'image/jpeg', bytes: new Uint8Array([1, 2, 3]) },
+          }),
+        )
+      ).code,
+    ).toBe('MEDIA_UNSUPPORTED');
+  });
+
+  it('finds objects by launch tag with both string and int64 number IDs, matches RSA urlCustomParameters, and fails closed on >100 rows', async () => {
     const { fetch } = recorded([
       TOKEN,
-      { body: [{ results: [{ campaign: { id: '6001', name: `Promo ${TAG}` } }] }] },
+      { body: [{ results: [{ campaign: { id: 6001, name: `Promo ${TAG}` } }] }] },
       TOKEN,
-      { body: [{ results: [{ adGroup: { id: '7001', name: `Promo ${TAG} set` } }] }] },
+      { body: [{ results: [{ adGroup: { id: 7001, name: `Promo ${TAG} set` } }] }] },
       TOKEN,
-      { body: [{ results: [{ asset: { id: '8001', name: `Promo ${TAG} creative 1` } }] }] },
+      { body: [{ results: [{ asset: { id: 8001, name: `Promo ${TAG} creative 1` } }] }] },
       TOKEN,
-      { body: [{ results: [{ adGroup: { id: '7001' }, adGroupAd: { ad: { id: '9001', name: `Promo ${TAG} ad 1` } } }] }] },
+      {
+        body: [
+          {
+            results: [
+              {
+                adGroup: { id: 7001 },
+                adGroupAd: {
+                  ad: {
+                    id: 9001,
+                    urlCustomParameters: [
+                      { key: 'ludy_tag', value: TAG },
+                      { key: 'ludy_name', value: `Promo ${TAG} ad 1` },
+                    ],
+                  },
+                },
+              },
+            ],
+          },
+        ],
+      },
+      TOKEN,
+      {
+        body: [
+          {
+            results: Array.from({ length: 101 }, (_, idx) => ({ campaign: { id: 1000 + idx, name: `Promo ${TAG}` } })),
+          },
+        ],
+      },
     ]);
     const writer = new GoogleAdWriter({ ...APP, fetch, now: () => NOW });
     expect(await writer.findByTag(SECRET, ACCOUNT, 'campaign', TAG)).toEqual([{ id: '6001', name: `Promo ${TAG}` }]);
     expect(await writer.findByTag(SECRET, ACCOUNT, 'ad_set', TAG)).toEqual([{ id: '7001', name: `Promo ${TAG} set` }]);
     expect(await writer.findByTag(SECRET, ACCOUNT, 'creative', TAG)).toEqual([{ id: '8001', name: `Promo ${TAG} creative 1` }]);
     expect(await writer.findByTag(SECRET, ACCOUNT, 'ad', TAG)).toEqual([{ id: '7001_9001', name: `Promo ${TAG} ad 1` }]);
+    expect((await rejection(writer.findByTag(SECRET, ACCOUNT, 'campaign', TAG))).code).toBe('PAGED_ANSWER');
   });
 
   it('only sets PAUSED or REMOVED in setStatus and refuses any activation status', async () => {
@@ -394,12 +553,12 @@ describe('GoogleAdWriter', () => {
     expect(source).not.toMatch(/['"`]active['"`]/);
     expect(source).not.toMatch(/\b(activate|unpause|resume)\w*\s*\(/i);
     expect(source).not.toMatch(/configured_?status|configuredStatus/);
-    expect(source).not.toMatch(/'(ENABLED|ENABLE|OPERATION_STATUS_ENABLE)'/);
+    expect(source).not.toMatch(/\b(ENABLED|ENABLE|OPERATION_STATUS_ENABLE)\b/);
   });
 });
 
 describe('GoogleAdActivator, GoogleAdStateReader, GoogleAdManager & host pinning', () => {
-  it('GoogleAdActivator sets ENABLED and reads status back via GAQL', async () => {
+  it('GoogleAdActivator sets ENABLED, reads status back via GAQL, and throws BAD_OBJECT on empty rows', async () => {
     const { fetch, calls } = recorded([
       TOKEN,
       { body: { results: [{ resourceName: `customers/${CUSTOMER_ID}/campaigns/6001` }] } },
@@ -407,6 +566,8 @@ describe('GoogleAdActivator, GoogleAdStateReader, GoogleAdManager & host pinning
       { body: [{ results: [{ campaign: { status: 'ENABLED' } }] }] },
       TOKEN,
       { body: [{ results: [{ adGroupAd: { status: 'REMOVED' } }] }] },
+      TOKEN,
+      { body: [{ results: [] }] },
     ]);
     const activator = new GoogleAdActivator({ ...APP, fetch, now: () => NOW });
     await activator.activate(SECRET, { level: 'campaign', id: '6001' });
@@ -415,6 +576,7 @@ describe('GoogleAdActivator, GoogleAdStateReader, GoogleAdManager & host pinning
     });
     expect(await activator.readStatus(SECRET, { level: 'campaign', id: '6001' })).toEqual({ status: 'active' });
     expect(await activator.readStatus(SECRET, { level: 'ad', id: '7001_9001' })).toEqual({ status: 'archived' });
+    expect((await rejection(activator.readStatus(SECRET, { level: 'campaign', id: '9999' }))).code).toBe('BAD_OBJECT');
   });
 
   it('GoogleAdStateReader only runs read-only GAQL searchStream and maps policy/status codes safely', async () => {
@@ -448,10 +610,10 @@ describe('GoogleAdActivator, GoogleAdStateReader, GoogleAdManager & host pinning
     expect(await reader.readState(SECRET, { level: 'ad_set', id: '7001' })).toBeNull();
 
     const source = readFileSync(new URL('../src/google-state.ts', import.meta.url), 'utf8');
-    expect(source).not.toMatch(/'(PUT|PATCH|DELETE)'|mutate|status\/update|\bACTIVE\b|review_feedback/);
+    expect(source).not.toMatch(/\b(PUT|PATCH|DELETE)\b|mutate|status\/update|\bACTIVE\b|review_feedback/i);
   });
 
-  it('GoogleAdManager delegates status changes to writer/activator and updates budget & endDate', async () => {
+  it('GoogleAdManager delegates status changes to writer/activator, updates budget & endDateTime, and throws BAD_OBJECT on empty read', async () => {
     const setStatus = vi.fn(async () => undefined);
     const activate = vi.fn(async () => undefined);
     const readStatus = vi.fn(async () => ({ status: 'active' as const }));
@@ -472,7 +634,7 @@ describe('GoogleAdActivator, GoogleAdStateReader, GoogleAdManager & host pinning
             results: [
               {
                 adGroup: { id: '7001' },
-                campaign: { endDate: '2026-12-20' },
+                campaign: { endDateTime: '2026-12-20 23:59:59' },
                 campaignBudget: { amountMicros: '300000000000' },
                 customer: { timeZone: 'Asia/Ho_Chi_Minh' },
               },
@@ -480,6 +642,9 @@ describe('GoogleAdActivator, GoogleAdStateReader, GoogleAdManager & host pinning
           },
         ],
       },
+      // read missing ad_set: token, empty search
+      TOKEN,
+      { body: [{ results: [] }] },
     ]);
     const manager = new GoogleAdManager({ ...APP, writer: { setStatus }, activator: { activate, readStatus }, fetch, now: () => NOW });
     await manager.changeStatus(SECRET, { level: 'campaign', id: '6001' }, 'active');
@@ -493,9 +658,9 @@ describe('GoogleAdActivator, GoogleAdStateReader, GoogleAdManager & host pinning
       operations: [{ update: { resourceName: `customers/${CUSTOMER_ID}/campaignBudgets/5001`, amountMicros: '300000000000' }, updateMask: 'amountMicros' }],
     });
 
-    await manager.setEndTime(SECRET, { level: 'ad_set', id: '7001' }, '2026-12-21T00:00:00+0700');
+    await manager.setEndTime(SECRET, { level: 'ad_set', id: '7001' }, '2026-12-21T00:00:00.000+0700');
     expect(JSON.parse(calls[5]?.body ?? '{}')).toEqual({
-      operations: [{ update: { resourceName: `customers/${CUSTOMER_ID}/campaigns/6001`, endDate: '2026-12-20' }, updateMask: 'endDate' }],
+      operations: [{ update: { resourceName: `customers/${CUSTOMER_ID}/campaigns/6001`, endDateTime: '2026-12-20 23:59:59' }, updateMask: 'endDateTime' }],
     });
 
     expect(await manager.read(SECRET, { level: 'ad_set', id: '7001' }, ACCOUNT)).toEqual({
@@ -504,9 +669,11 @@ describe('GoogleAdActivator, GoogleAdStateReader, GoogleAdManager & host pinning
       endTime: '2026-12-21T00:00:00+0700',
     });
 
+    expect((await rejection(manager.read(SECRET, { level: 'ad_set', id: '9999' }, ACCOUNT))).code).toBe('BAD_OBJECT');
+
     const source = readFileSync(new URL('../src/google-manage.ts', import.meta.url), 'utf8');
     expect(source).not.toMatch(/\b(ACTIVE|PAUSED|ARCHIVED)\b/);
-    expect(source).not.toMatch(/'(ENABLED|ENABLE|OPERATION_STATUS_ENABLE|DISABLE|OPERATION_STATUS_DISABLE|REMOVED)'/);
+    expect(source).not.toMatch(/\b(ENABLED|ENABLE|OPERATION_STATUS_ENABLE|DISABLE|OPERATION_STATUS_DISABLE|REMOVED|OPERATION_STATUS_DELETE)\b/);
   });
 
   it('refuses any host outside googleads.googleapis.com and oauth2.googleapis.com', async () => {

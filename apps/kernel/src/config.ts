@@ -1771,8 +1771,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ) {
       throw new Error('CHANNEL_META_ADS_WRITE_APP_ID is the read ads app or the Pages app: a public deployment runs ads with a Meta app of its own, so no reading token can hold the permission to change campaigns');
     }
-    if (config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID && config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID === config.CHANNEL_GOOGLE_ADS_CLIENT_ID) {
-      throw new Error('CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID is the read Google Ads client: a public deployment runs Google Ads with an OAuth client of its own');
+    if (
+      config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID &&
+      ([config.CHANNEL_GOOGLE_ADS_CLIENT_ID, config.CHANNEL_GOOGLE_CLIENT_ID, config.CALENDAR_GOOGLE_CLIENT_ID].includes(config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID) ||
+        (config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET !== undefined && config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET === config.CHANNEL_GOOGLE_ADS_CLIENT_SECRET))
+    ) {
+      throw new Error('CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID is shared with another Google OAuth client: a public deployment runs Google Ads writes with an OAuth client of its own');
     }
     if (config.AUTH_SESSION_CHECK === 'off') {
       throw new Error('AUTH_SESSION_CHECK=off keeps signed-out sessions working; use db (bundled Supabase Auth) or jwt');

@@ -22,7 +22,7 @@ import type { AdWriter, AdWriterAccount } from './writer.ts';
 
 const NUMERIC_ID = /^\d{1,20}$/;
 const AD_COMPOSITE_ID = /^(\d{1,20})_(\d{1,20})$/;
-const ISO_DATETIME = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}(?:[+-]\d{2}:?\d{2}|Z)$/;
+const ISO_DATETIME = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[+-]\d{2}:?\d{2}|Z)$/;
 const CALENDAR_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -139,6 +139,7 @@ export class GoogleAdManager implements AdManager {
     const match = ISO_DATETIME.exec(endTime);
     if (!match) throw new AdPlatformError('bad_request', 'TIME_INVALID');
     const endDate = shiftCalendarDay(match[1] as string, -1);
+    const endDateTime = `${endDate} 23:59:59`;
     try {
       const accessToken = await this.client.accessToken(refreshToken);
       const rows = await this.client.search(
@@ -151,7 +152,7 @@ export class GoogleAdManager implements AdManager {
         throw new AdPlatformError('bad_request', 'BAD_OBJECT');
       }
       await this.mutate(accessToken, customerId, 'campaigns', [
-        { update: { resourceName: campaignResourceName, endDate }, updateMask: 'endDate' },
+        { update: { resourceName: campaignResourceName, endDateTime }, updateMask: 'endDateTime' },
       ]);
     } catch (error) {
       throw googleWriteError(error, this.now);
@@ -170,14 +171,16 @@ export class GoogleAdManager implements AdManager {
       const rows = await this.client.search(
         accessToken,
         customerId,
-        `SELECT ad_group.id, campaign.end_date, campaign_budget.amount_micros, customer.time_zone FROM ad_group WHERE ad_group.id = ${object.id}`,
+        `SELECT ad_group.id, campaign.end_date_time, campaign_budget.amount_micros, customer.time_zone FROM ad_group WHERE ad_group.id = ${object.id}`,
       );
+      if (rows.length === 0) throw new AdPlatformError('bad_request', 'BAD_OBJECT');
       const row = rows[0];
       const micros = objectOf(row?.campaignBudget).amountMicros;
       const dailyBudget = (typeof micros === 'string' && micros !== '') || typeof micros === 'number' ? googleMicrosToAmount(micros, account.currency) : null;
-      const rawEndDate = objectOf(row?.campaign).endDate;
+      const rawEndDateTime = objectOf(row?.campaign).endDateTime;
+      const rawEndDay = typeof rawEndDateTime === 'string' ? rawEndDateTime.slice(0, 10) : '';
       const tz = objectOf(row?.customer).timeZone;
-      const endTime = typeof rawEndDate === 'string' && rawEndDate !== '' ? endDateToExclusiveIso(rawEndDate, typeof tz === 'string' ? tz : null) : null;
+      const endTime = rawEndDay !== '' ? endDateToExclusiveIso(rawEndDay, typeof tz === 'string' ? tz : null) : null;
       return { status, dailyBudget, endTime };
     } catch (error) {
       throw googleWriteError(error, this.now);

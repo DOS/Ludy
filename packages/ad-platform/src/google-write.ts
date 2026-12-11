@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Google Ads campaign writer (ADR-0043, #8074, #8082): creates campaigns, ad groups, creative assets, and
-// responsive search ads, ALWAYS PAUSED. Pauses or archives existing objects (`PAUSED` or `REMOVED` only)
-// and revokes refresh tokens via `oauth2.googleapis.com/revoke`. All hosts are pinned to
-// `googleads.googleapis.com` and `oauth2.googleapis.com` over HTTPS with no redirects.
+// responsive search ads, ALWAYS PAUSED. Uses atomic `googleAds:mutate` for multi-resource creates,
+// pauses or archives existing objects (`PAUSED` or `REMOVED` only), and revokes refresh tokens via
+// `oauth2.googleapis.com/revoke`. All hosts are pinned to `googleads.googleapis.com` and
+// `oauth2.googleapis.com` over HTTPS with no redirects.
 import type { Fetch } from '@ludy/channel';
 import { AdPlatformError } from './index.ts';
 import { GOOGLE_CUSTOMER_ID, googleHostsOnly } from './google.ts';
@@ -17,12 +18,11 @@ import {
   googleWriteError,
   parseGoogleRefreshToken,
   parseGoogleWriteSecret,
+  resolveGoogleCountryGeoTargets,
   verifyGoogleWriteCustomer,
   type GoogleWriteAppConfig,
 } from './google-write-connector.ts';
 import {
-  adMediaKind,
-  adMediaMaxBytes,
   type AdCreateAd,
   type AdCreateAdSet,
   type AdCreateCampaign,
@@ -41,13 +41,16 @@ import {
 const NUMERIC_ID = /^\d{1,20}$/;
 const AD_COMPOSITE_ID = /^(\d{1,20})_(\d{1,20})$/;
 const TAG = /^ludy:[0-9a-f]{10}$/;
+const TAG_INLINE = /ludy:[0-9a-f]{10}/;
 const COUNTRY_CODE = /^[A-Z]{2}$/;
-const MEDIA_NAME = /^[A-Za-z0-9._-]{1,128}$/;
-const ISO_DATETIME = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}(?:[+-]\d{2}:?\d{2}|Z)$/;
+const ISO_DATETIME = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[+-]\d{2}:?\d{2}|Z)$/;
 const GOOGLE_OBJECTIVES = ['traffic'] as const;
+const FIND_BY_TAG_MAX = 100;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const objectOf = (value: unknown): Record<string, unknown> => (isRecord(value) ? value : {});
+const idString = (value: unknown): string =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? String(value) : typeof value === 'string' ? value : '';
 
 function escapeGaql(value: string): string {
   const cleaned = value.trim();
@@ -84,29 +87,66 @@ function extractAdCompositeId(resourceName: unknown, prefix: string): string {
   return `${match[1]}_${match[2]}`;
 }
 
-function clampText(text: string, max: number, fallback: string): string {
-  const clean = text.replace(/[\r\n\t]+/g, ' ').trim();
-  const out = (clean || fallback).slice(0, max).trim();
-  return out || fallback.slice(0, max);
+function cleanLine(text: string): string {
+  return text.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-function buildHeadlines(headline: string, name: string): Array<{ text: string }> {
-  const h1 = clampText(headline, 30, 'Learn more');
-  const h2 = clampText(`${h1} now`, 30, 'Discover more');
-  const h3 = clampText(name.replace(/\s*ludy:[0-9a-f]{10}.*$/, ''), 30, 'Visit website');
+function clip(text: string, max: number): string {
+  return cleanLine(text).slice(0, max).trim();
+}
+
+// Derives 3 distinct Responsive Search Ad headlines (<= 30 chars each) strictly from the human-approved
+// headline and primaryText, without injecting unapproved language or placeholder text.
+function buildHeadlines(headline: string, primaryText: string): Array<{ text: string }> {
+  const h = clip(headline, 30);
+  const p = cleanLine(primaryText);
+  const sentences = p
+    .split(/[.!?|•·\-–]+/)
+    .map((part) => clip(part, 30))
+    .filter((part) => part.length > 0);
+  const words = p.split(' ').filter(Boolean);
+  const secondSlice = words.length > 2 ? clip(words.slice(Math.floor(words.length / 2)).join(' '), 30) : '';
+  const candidates = [
+    h,
+    ...sentences,
+    clip(p, 30),
+    secondSlice,
+    clip(`${h} - ${clip(p, 26)}`, 30),
+    clip(`${h}!`, 30),
+    clip(`${h}.`, 30),
+  ].filter((c) => c.length > 0);
   const unique: string[] = [];
-  for (const candidate of [h1, h2, h3, 'Shop now', 'Get started', 'Official site']) {
-    if (!unique.includes(candidate)) unique.push(candidate);
+  for (const c of candidates) {
+    if (!unique.includes(c)) unique.push(c);
     if (unique.length === 3) break;
+  }
+  while (unique.length < 3) {
+    const suffix = ` (${unique.length + 1})`;
+    const next = `${h.slice(0, 30 - suffix.length).trim()}${suffix}`;
+    if (!unique.includes(next)) unique.push(next);
+    else break;
   }
   return unique.map((text) => ({ text }));
 }
 
+// Derives 2 distinct Responsive Search Ad descriptions (<= 90 chars each) strictly from the approved copy.
 function buildDescriptions(primaryText: string, headline: string): Array<{ text: string }> {
-  const d1 = clampText(primaryText, 90, headline || 'Visit our website to learn more.');
-  const d2 = clampText(headline ? `${headline} - ${primaryText}` : primaryText, 90, 'Explore details and offers online.');
-  const second = d2 === d1 ? clampText(`${d1.slice(0, 78)} - Learn more`, 90, 'Learn more online.') : d2;
-  return [{ text: d1 }, { text: second }];
+  const d1 = clip(primaryText, 90);
+  const combined = clip(`${headline}: ${primaryText}`, 90);
+  const reversed = clip(`${primaryText} (${headline})`, 90);
+  const d2 = combined !== d1 ? combined : reversed !== d1 ? reversed : clip(`${d1.slice(0, 88)}.`, 90);
+  return [{ text: d1 }, { text: d2 }];
+}
+
+function validHttpsUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '') return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
 }
 
 export interface GoogleAdWriterOptions extends GoogleWriteAppConfig {
@@ -117,10 +157,11 @@ export interface GoogleAdWriterOptions extends GoogleWriteAppConfig {
 
 export class GoogleAdWriter implements AdWriter {
   readonly provider = GOOGLE_WRITE_PROVIDER;
+  // Google Search Responsive Search Ads are text-first; media is false so approved copy is never dropped.
   readonly capabilities: AdWriterCapabilities = Object.freeze({
     objectives: Object.freeze([...GOOGLE_OBJECTIVES]),
     currencies: GOOGLE_BUDGET_CURRENCIES,
-    media: true,
+    media: false,
   });
   private readonly client: GoogleWriteReadClient;
   private readonly fetch: Fetch;
@@ -152,6 +193,25 @@ export class GoogleAdWriter implements AdWriter {
     if (!response.ok) throw new GoogleWriteHttpError(response.status, isRecord(json) ? json : Array.isArray(json) && isRecord(json[0]) ? json[0] : null);
     if (!isRecord(json) || !Array.isArray(json.results)) throw new AdPlatformError('unknown', 'BAD_MUTATE_RESPONSE');
     return json.results.filter(isRecord);
+  }
+
+  // Atomic multi-resource transaction (`googleAds:mutate`): all operations succeed together or roll back together.
+  private async mutateBundle(accessToken: string, customerId: string, mutateOperations: unknown[]): Promise<Array<Record<string, unknown>>> {
+    if (!GOOGLE_CUSTOMER_ID.test(customerId)) throw new AdPlatformError('bad_request', 'BAD_ACCOUNT');
+    const response = await this.fetch(`https://googleads.googleapis.com/${this.version}/customers/${customerId}/googleAds:mutate`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        'developer-token': this.developerToken,
+        accept: 'application/json',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ mutateOperations }),
+    });
+    const json = (await response.json().catch(() => null)) as unknown;
+    if (!response.ok) throw new GoogleWriteHttpError(response.status, isRecord(json) ? json : Array.isArray(json) && isRecord(json[0]) ? json[0] : null);
+    if (!isRecord(json) || !Array.isArray(json.mutateOperationResponses)) throw new AdPlatformError('unknown', 'BAD_MUTATE_RESPONSE');
+    return json.mutateOperationResponses.filter(isRecord);
   }
 
   async verify(secret: string, account: { externalAccountId: string; currency?: string }): Promise<AdWriterVerification> {
@@ -207,7 +267,7 @@ export class GoogleAdWriter implements AdWriter {
         const keys = new Set<string>();
         for (const row of rows) {
           const geo = objectOf(row.geoTargetConstant);
-          const id = typeof geo.id === 'number' && Number.isSafeInteger(geo.id) ? String(geo.id) : typeof geo.id === 'string' ? geo.id : '';
+          const id = idString(geo.id);
           if (same(geo.name, region.name) && geo.countryCode === region.country && NUMERIC_ID.test(id)) keys.add(id);
         }
         if (keys.size === 1) regions.push({ country: region.country, name: region.name, key: [...keys][0] as string });
@@ -223,7 +283,7 @@ export class GoogleAdWriter implements AdWriter {
         const ids = new Set<string>();
         for (const row of rows) {
           const ui = objectOf(row.userInterest);
-          const id = typeof ui.userInterestId === 'number' && Number.isSafeInteger(ui.userInterestId) ? String(ui.userInterestId) : typeof ui.userInterestId === 'string' ? ui.userInterestId : '';
+          const id = idString(ui.userInterestId);
           if (same(ui.name, name) && NUMERIC_ID.test(id)) ids.add(id);
         }
         if (ids.size === 1) interests.push({ name, id: [...ids][0] as string });
@@ -240,36 +300,44 @@ export class GoogleAdWriter implements AdWriter {
     if (!GOOGLE_CUSTOMER_ID.test(account.externalAccountId)) throw new AdPlatformError('bad_request', 'BAD_ACCOUNT');
     if (parsed.customerId !== account.externalAccountId) throw new AdPlatformError('permission', 'ACCOUNT_MISMATCH');
     if (!(GOOGLE_OBJECTIVES as readonly string[]).includes(input.objective)) throw new AdPlatformError('bad_request', 'OBJECTIVE_UNSUPPORTED');
+    // Minimal budget required by Google Ads to construct a PAUSED campaign; createAdSet overwrites it atomically
+    // with the approved dailyBudget before the launch can reach the paused-complete / activation stage.
     const placeholderMicros = googleAmountToMicros('1', account.currency);
+    const tempBudget = `customers/${account.externalAccountId}/campaignBudgets/-1`;
     try {
       const accessToken = await this.client.accessToken(parsed.refreshToken);
-      const budgetResults = await this.mutate(accessToken, account.externalAccountId, 'campaignBudgets', [
+      const responses = await this.mutateBundle(accessToken, account.externalAccountId, [
         {
-          create: {
-            name: `${input.name} budget`,
-            amountMicros: placeholderMicros,
-            deliveryMethod: 'STANDARD',
-            explicitlyShared: false,
+          campaignBudgetOperation: {
+            create: {
+              resourceName: tempBudget,
+              name: `${input.name} budget`,
+              amountMicros: placeholderMicros,
+              deliveryMethod: 'STANDARD',
+              explicitlyShared: false,
+            },
+          },
+        },
+        {
+          campaignOperation: {
+            create: {
+              name: input.name,
+              advertisingChannelType: 'SEARCH',
+              networkSettings: {
+                targetGoogleSearch: true,
+                targetSearchNetwork: false,
+                targetContentNetwork: false,
+              },
+              campaignBudget: tempBudget,
+              manualCpc: {},
+              containsEuPoliticalAdvertising: 'DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING',
+              status: 'PAUSED',
+            },
           },
         },
       ]);
-      const budgetResourceName = budgetResults[0]?.resourceName;
-      if (typeof budgetResourceName !== 'string' || !budgetResourceName.startsWith(`customers/${account.externalAccountId}/campaignBudgets/`)) {
-        throw new AdPlatformError('unknown', 'NO_ID');
-      }
-      const campaignResults = await this.mutate(accessToken, account.externalAccountId, 'campaigns', [
-        {
-          create: {
-            name: input.name,
-            advertisingChannelType: 'SEARCH',
-            campaignBudget: budgetResourceName,
-            manualCpc: {},
-            containsEuPoliticalAdvertising: 'DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING',
-            status: 'PAUSED',
-          },
-        },
-      ]);
-      return { id: extractResourceId(campaignResults[0]?.resourceName, `customers/${account.externalAccountId}/campaigns/`) };
+      const campaignResource = objectOf(responses[1]?.campaignResult).resourceName;
+      return { id: extractResourceId(campaignResource, `customers/${account.externalAccountId}/campaigns/`) };
     } catch (error) {
       throw googleWriteError(error, this.now);
     }
@@ -281,12 +349,23 @@ export class GoogleAdWriter implements AdWriter {
     if (parsed.customerId !== account.externalAccountId) throw new AdPlatformError('permission', 'ACCOUNT_MISMATCH');
     if (!(GOOGLE_OBJECTIVES as readonly string[]).includes(input.objective)) throw new AdPlatformError('bad_request', 'OBJECTIVE_UNSUPPORTED');
     if (!NUMERIC_ID.test(input.campaignId)) throw new AdPlatformError('bad_request', 'BAD_CAMPAIGN');
+    for (const region of input.targeting.regions) {
+      if (!NUMERIC_ID.test(region.key)) throw new AdPlatformError('bad_request', 'BAD_TARGETING');
+    }
+    for (const interest of input.targeting.interests) {
+      if (!NUMERIC_ID.test(interest.id)) throw new AdPlatformError('bad_request', 'BAD_TARGETING');
+    }
     // Convert dailyBudget via exact Decimal micros before any network call.
     const amountMicros = googleAmountToMicros(input.dailyBudget, account.currency);
     const startDate = parseIsoDay(input.startTime);
+    // Ludy's endTime is exclusive midnight of the day after the last flight day (launch-steps.ts `zonedMidnight`),
+    // so Google Ads' inclusive endDateTime is `23:59:59` of the preceding calendar day.
     const endDate = shiftCalendarDay(parseIsoDay(input.endTime), -1);
     if (endDate < startDate) throw new AdPlatformError('bad_request', 'TIME_INVALID');
+    const startDateTime = `${startDate} 00:00:00`;
+    const endDateTime = `${endDate} 23:59:59`;
     const campaignResourceName = `customers/${account.externalAccountId}/campaigns/${input.campaignId}`;
+    const tempAdGroup = `customers/${account.externalAccountId}/adGroups/-1`;
     try {
       const accessToken = await this.client.accessToken(parsed.refreshToken);
       const campaignRows = await this.client.search(
@@ -298,51 +377,53 @@ export class GoogleAdWriter implements AdWriter {
       if (typeof budgetResourceName !== 'string' || !budgetResourceName.startsWith(`customers/${account.externalAccountId}/campaignBudgets/`)) {
         throw new AdPlatformError('bad_request', 'BAD_CAMPAIGN');
       }
-      await this.mutate(accessToken, account.externalAccountId, 'campaignBudgets', [
-        { update: { resourceName: budgetResourceName, amountMicros }, updateMask: 'amountMicros' },
-      ]);
-      await this.mutate(accessToken, account.externalAccountId, 'campaigns', [
-        { update: { resourceName: campaignResourceName, startDate, endDate }, updateMask: 'startDate,endDate' },
-      ]);
-      const adGroupResults = await this.mutate(accessToken, account.externalAccountId, 'adGroups', [
+      const countryGeoIds = await resolveGoogleCountryGeoTargets(this.client, accessToken, account.externalAccountId, input.targeting.countries);
+      const locationGeoIds = new Set<string>(countryGeoIds);
+      for (const region of input.targeting.regions) locationGeoIds.add(region.key);
+      const mutateOperations: unknown[] = [
         {
-          create: {
-            name: input.name,
-            campaign: campaignResourceName,
-            type: 'SEARCH_STANDARD',
-            status: 'PAUSED',
+          campaignBudgetOperation: {
+            update: { resourceName: budgetResourceName, amountMicros },
+            updateMask: 'amountMicros',
           },
         },
-      ]);
-      const adGroupId = extractResourceId(adGroupResults[0]?.resourceName, `customers/${account.externalAccountId}/adGroups/`);
-      if (input.targeting.regions.length > 0) {
-        await this.mutate(
-          accessToken,
-          account.externalAccountId,
-          'campaignCriteria',
-          input.targeting.regions.map((region) => ({
+        {
+          campaignOperation: {
+            update: { resourceName: campaignResourceName, startDateTime, endDateTime },
+            updateMask: 'startDateTime,endDateTime',
+          },
+        },
+        {
+          adGroupOperation: {
+            create: {
+              resourceName: tempAdGroup,
+              name: input.name,
+              campaign: campaignResourceName,
+              type: 'SEARCH_STANDARD',
+              status: 'PAUSED',
+            },
+          },
+        },
+        ...[...locationGeoIds].map((geoId) => ({
+          campaignCriterionOperation: {
             create: {
               campaign: campaignResourceName,
-              location: { geoTargetConstant: `geoTargetConstants/${region.key}` },
+              location: { geoTargetConstant: `geoTargetConstants/${geoId}` },
             },
-          })),
-        );
-      }
-      if (input.targeting.interests.length > 0) {
-        const adGroupResourceName = `customers/${account.externalAccountId}/adGroups/${adGroupId}`;
-        await this.mutate(
-          accessToken,
-          account.externalAccountId,
-          'adGroupCriteria',
-          input.targeting.interests.map((interest) => ({
+          },
+        })),
+        ...input.targeting.interests.map((interest) => ({
+          adGroupCriterionOperation: {
             create: {
-              adGroup: adGroupResourceName,
+              adGroup: tempAdGroup,
               userInterest: { userInterestCategory: `customers/${account.externalAccountId}/userInterests/${interest.id}` },
             },
-          })),
-        );
-      }
-      return { id: adGroupId };
+          },
+        })),
+      ];
+      const responses = await this.mutateBundle(accessToken, account.externalAccountId, mutateOperations);
+      const adGroupResource = objectOf(responses[2]?.adGroupResult).resourceName;
+      return { id: extractResourceId(adGroupResource, `customers/${account.externalAccountId}/adGroups/`) };
     } catch (error) {
       throw googleWriteError(error, this.now);
     }
@@ -352,37 +433,29 @@ export class GoogleAdWriter implements AdWriter {
     const parsed = parseGoogleWriteSecret(secret);
     if (!GOOGLE_CUSTOMER_ID.test(account.externalAccountId)) throw new AdPlatformError('bad_request', 'BAD_ACCOUNT');
     if (parsed.customerId !== account.externalAccountId) throw new AdPlatformError('permission', 'ACCOUNT_MISMATCH');
-    let link: URL;
-    try {
-      link = new URL(input.linkUrl);
-    } catch {
-      throw new AdPlatformError('bad_request', 'BAD_LINK');
-    }
-    if (link.protocol !== 'https:' || link.username !== '' || link.password !== '') throw new AdPlatformError('bad_request', 'BAD_LINK');
-    let assetCreate: Record<string, unknown>;
-    if (input.media) {
-      if (!MEDIA_NAME.test(input.media.name)) throw new AdPlatformError('bad_request', 'BAD_MEDIA_NAME');
-      const kind = adMediaKind(input.media.contentType);
-      if (kind !== 'image') throw new AdPlatformError('bad_request', 'MEDIA_UNSUPPORTED_MIME');
-      if (input.media.bytes.byteLength === 0) throw new AdPlatformError('bad_request', 'MEDIA_EMPTY');
-      if (input.media.bytes.byteLength > adMediaMaxBytes(kind)) throw new AdPlatformError('bad_request', 'MEDIA_TOO_LARGE');
-      assetCreate = {
-        name: input.name,
-        finalUrls: [link.toString()],
-        imageAsset: { data: Buffer.from(input.media.bytes).toString('base64') },
-      };
-    } else {
-      assetCreate = {
-        name: input.name,
-        finalUrls: [link.toString()],
-        textAsset: {
-          text: JSON.stringify({ headline: input.headline, primaryText: input.primaryText, callToAction: input.callToAction }),
-        },
-      };
-    }
+    if (input.media) throw new AdPlatformError('bad_request', 'MEDIA_UNSUPPORTED');
+    const linkUrl = validHttpsUrl(input.linkUrl);
+    if (!linkUrl) throw new AdPlatformError('bad_request', 'BAD_LINK');
+    const headline = cleanLine(input.headline);
+    const primaryText = cleanLine(input.primaryText);
+    if (headline === '' || primaryText === '') throw new AdPlatformError('bad_request', 'BAD_CREATIVE');
     try {
       const accessToken = await this.client.accessToken(parsed.refreshToken);
-      const results = await this.mutate(accessToken, account.externalAccountId, 'assets', [{ create: assetCreate }]);
+      const results = await this.mutate(accessToken, account.externalAccountId, 'assets', [
+        {
+          create: {
+            name: input.name,
+            textAsset: {
+              text: JSON.stringify({
+                linkUrl,
+                headline,
+                primaryText,
+                callToAction: input.callToAction,
+              }),
+            },
+          },
+        },
+      ]);
       return { id: extractResourceId(results[0]?.resourceName, `customers/${account.externalAccountId}/assets/`) };
     } catch (error) {
       throw googleWriteError(error, this.now);
@@ -399,32 +472,37 @@ export class GoogleAdWriter implements AdWriter {
       const assetRows = await this.client.search(
         accessToken,
         account.externalAccountId,
-        `SELECT asset.id, asset.name, asset.final_urls, asset.text_asset.text FROM asset WHERE asset.id = ${input.creativeId}`,
+        `SELECT asset.id, asset.name, asset.text_asset.text FROM asset WHERE asset.id = ${input.creativeId}`,
       );
       const asset = objectOf(assetRows[0]?.asset);
-      const finalUrls = Array.isArray(asset.finalUrls) ? asset.finalUrls.filter((u): u is string => typeof u === 'string' && u.startsWith('https://')) : [];
-      if (finalUrls.length === 0) throw new AdPlatformError('bad_request', 'BAD_CREATIVE');
-      let headline = '';
-      let primaryText = '';
       const rawText = objectOf(asset.textAsset).text;
-      if (typeof rawText === 'string' && rawText !== '') {
-        try {
-          const decoded = JSON.parse(rawText) as { headline?: unknown; primaryText?: unknown };
-          if (typeof decoded.headline === 'string') headline = decoded.headline;
-          if (typeof decoded.primaryText === 'string') primaryText = decoded.primaryText;
-        } catch {
-          primaryText = rawText;
-        }
+      if (typeof rawText !== 'string' || rawText === '') throw new AdPlatformError('bad_request', 'BAD_CREATIVE');
+      let decoded: { linkUrl?: unknown; headline?: unknown; primaryText?: unknown };
+      try {
+        decoded = JSON.parse(rawText) as { linkUrl?: unknown; headline?: unknown; primaryText?: unknown };
+      } catch {
+        throw new AdPlatformError('bad_request', 'BAD_CREATIVE');
       }
+      const linkUrl = validHttpsUrl(decoded.linkUrl);
+      const headline = typeof decoded.headline === 'string' ? cleanLine(decoded.headline) : '';
+      const primaryText = typeof decoded.primaryText === 'string' ? cleanLine(decoded.primaryText) : '';
+      if (!linkUrl || headline === '' || primaryText === '') throw new AdPlatformError('bad_request', 'BAD_CREATIVE');
+      const tagMatch = TAG_INLINE.exec(input.name);
+      const urlCustomParameters = tagMatch
+        ? [
+            { key: 'ludy_tag', value: tagMatch[0] },
+            { key: 'ludy_name', value: input.name.slice(0, 200) },
+          ]
+        : [{ key: 'ludy_name', value: input.name.slice(0, 200) }];
       const results = await this.mutate(accessToken, account.externalAccountId, 'adGroupAds', [
         {
           create: {
             adGroup: `customers/${account.externalAccountId}/adGroups/${input.adSetId}`,
             ad: {
-              name: input.name,
-              finalUrls,
+              finalUrls: [linkUrl],
+              urlCustomParameters,
               responsiveSearchAd: {
-                headlines: buildHeadlines(headline, input.name),
+                headlines: buildHeadlines(headline, primaryText),
                 descriptions: buildDescriptions(primaryText, headline),
               },
             },
@@ -445,36 +523,45 @@ export class GoogleAdWriter implements AdWriter {
     if (!TAG.test(tag)) throw new AdPlatformError('bad_request', 'BAD_TAG');
     const query =
       level === 'campaign'
-        ? `SELECT campaign.id, campaign.name FROM campaign WHERE campaign.name LIKE '%${tag}%'`
+        ? `SELECT campaign.id, campaign.name FROM campaign WHERE campaign.name LIKE '%${tag}%' LIMIT 101`
         : level === 'ad_set'
-          ? `SELECT ad_group.id, ad_group.name FROM ad_group WHERE ad_group.name LIKE '%${tag}%'`
+          ? `SELECT ad_group.id, ad_group.name FROM ad_group WHERE ad_group.name LIKE '%${tag}%' LIMIT 101`
           : level === 'creative'
-            ? `SELECT asset.id, asset.name FROM asset WHERE asset.name LIKE '%${tag}%'`
-            : `SELECT ad_group.id, ad_group_ad.ad.id, ad_group_ad.ad.name FROM ad_group_ad WHERE ad_group_ad.ad.name LIKE '%${tag}%'`;
+            ? `SELECT asset.id, asset.name FROM asset WHERE asset.name LIKE '%${tag}%' LIMIT 101`
+            : "SELECT ad_group.id, ad_group_ad.ad.id, ad_group_ad.ad.url_custom_parameters FROM ad_group_ad WHERE ad_group_ad.ad.type = 'RESPONSIVE_SEARCH_AD' LIMIT 101";
     try {
       const accessToken = await this.client.accessToken(parsed.refreshToken);
       const rows = await this.client.search(accessToken, account.externalAccountId, query);
+      if (rows.length > FIND_BY_TAG_MAX) throw new AdPlatformError('unknown', 'PAGED_ANSWER');
       const found: AdFoundObject[] = [];
       for (const row of rows) {
         if (level === 'campaign') {
           const item = objectOf(row.campaign);
-          const id = typeof item.id === 'string' ? item.id : '';
+          const id = idString(item.id);
           if (NUMERIC_ID.test(id) && typeof item.name === 'string' && item.name.includes(tag)) found.push({ id, name: item.name });
         } else if (level === 'ad_set') {
           const item = objectOf(row.adGroup);
-          const id = typeof item.id === 'string' ? item.id : '';
+          const id = idString(item.id);
           if (NUMERIC_ID.test(id) && typeof item.name === 'string' && item.name.includes(tag)) found.push({ id, name: item.name });
         } else if (level === 'creative') {
           const item = objectOf(row.asset);
-          const id = typeof item.id === 'string' ? item.id : '';
+          const id = idString(item.id);
           if (NUMERIC_ID.test(id) && typeof item.name === 'string' && item.name.includes(tag)) found.push({ id, name: item.name });
         } else {
           const adGroup = objectOf(row.adGroup);
           const ad = objectOf(objectOf(row.adGroupAd).ad);
-          const adGroupId = typeof adGroup.id === 'string' ? adGroup.id : '';
-          const adId = typeof ad.id === 'string' ? ad.id : '';
-          if (NUMERIC_ID.test(adGroupId) && NUMERIC_ID.test(adId) && typeof ad.name === 'string' && ad.name.includes(tag)) {
-            found.push({ id: `${adGroupId}_${adId}`, name: ad.name });
+          const adGroupId = idString(adGroup.id);
+          const adId = idString(ad.id);
+          if (!NUMERIC_ID.test(adGroupId) || !NUMERIC_ID.test(adId)) continue;
+          const params = Array.isArray(ad.urlCustomParameters) ? ad.urlCustomParameters.filter(isRecord) : [];
+          let tagParam = '';
+          let nameParam = '';
+          for (const p of params) {
+            if (p.key === 'ludy_tag' && typeof p.value === 'string') tagParam = p.value;
+            if (p.key === 'ludy_name' && typeof p.value === 'string') nameParam = p.value;
+          }
+          if (tagParam === tag || nameParam.includes(tag)) {
+            found.push({ id: `${adGroupId}_${adId}`, name: nameParam.includes(tag) ? nameParam : tag });
           }
         }
       }

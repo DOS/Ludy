@@ -5,7 +5,8 @@
 // Every call in this file is read-only (OAuth token exchange/refresh, `customers:listAccessibleCustomers`,
 // and GAQL `googleAds:searchStream`), pinned to `oauth2.googleapis.com` and `googleads.googleapis.com`
 // over HTTPS with no redirects.
-import Decimal from 'decimal.js';
+import { createHmac } from 'node:crypto';
+import { Decimal } from 'decimal.js';
 import type { AuthorizeInput, ConnectedAccount, ExchangeInput, Fetch, OAuthConnector } from '@ludy/channel';
 import { ConnectorError } from '@ludy/channel';
 import { AdPlatformError } from './index.ts';
@@ -24,6 +25,7 @@ const RATE_LIMITED_DELAY_MS = 60 * 60_000;
 const TEMPORARILY_EXHAUSTED_DELAY_MS = 5 * 60_000;
 
 const MoneyDecimal = Decimal.clone({ precision: 40 });
+const MAX_INT64_MICROS = new MoneyDecimal('9223372036854775807');
 
 // Currencies supported for Google Ads daily budget micro-unit conversions.
 // Every currency in Google Ads uses 1_000_000 micros per major unit; decimals specify the currency's billable precision.
@@ -53,7 +55,7 @@ export function googleAmountToMicros(amount: string, currency: string): string {
   const scaled = value.mul(new MoneyDecimal(10).pow(places));
   if (!scaled.isInteger()) throw new AdPlatformError('bad_request', 'BUDGET_FRACTION');
   const micros = value.mul(1_000_000);
-  if (!micros.isInteger() || micros.lte(0)) throw new AdPlatformError('bad_request', 'BUDGET_INVALID');
+  if (!micros.isInteger() || micros.lte(0) || micros.gt(MAX_INT64_MICROS)) throw new AdPlatformError('bad_request', 'BUDGET_INVALID');
   return micros.toFixed(0);
 }
 
@@ -131,8 +133,10 @@ export class GoogleWriteHttpError extends Error {
     this.statusWord = safeCode(error?.status);
     let code: string | undefined;
     let retry: number | undefined;
-    for (const detail of Array.isArray(error?.details) ? (error.details as Array<Record<string, unknown>>) : []) {
-      for (const e of Array.isArray(detail.errors) ? (detail.errors as Array<{ errorCode?: unknown; details?: unknown }>) : []) {
+    for (const detail of Array.isArray(error?.details) ? error.details : []) {
+      if (!isRecord(detail)) continue;
+      for (const e of Array.isArray(detail.errors) ? detail.errors : []) {
+        if (!isRecord(e)) continue;
         const entries = isRecord(e.errorCode) ? Object.values(e.errorCode) : [];
         const first = entries.find((v) => safeCode(v) !== undefined);
         if (code === undefined && typeof first === 'string') code = first;
@@ -291,6 +295,49 @@ export async function verifyGoogleWriteCustomer(
   return { canRunAds: true, currency: currency || null };
 }
 
+const COUNTRY_CODE = /^[A-Z]{2}$/;
+const NUMERIC_GEO_ID = /^\d{1,20}$/;
+
+// Resolves ISO 3166-1 alpha-2 country codes to Google Ads `geo_target_constant` numeric IDs (read-only GAQL).
+// Kept here so `google-write.ts` never spells any activation status word. Fails closed if any country cannot be resolved uniquely.
+export async function resolveGoogleCountryGeoTargets(
+  client: GoogleWriteReadClient,
+  accessToken: string,
+  customerId: string,
+  countries: readonly string[],
+): Promise<string[]> {
+  const unique: string[] = [];
+  for (const raw of countries) {
+    const code = raw.trim().toUpperCase();
+    if (!COUNTRY_CODE.test(code)) throw new AdPlatformError('bad_request', 'BAD_TARGETING');
+    if (!unique.includes(code)) unique.push(code);
+  }
+  if (unique.length === 0) return [];
+  const inList = unique.map((c) => `'${c}'`).join(', ');
+  const rows = await client.search(
+    accessToken,
+    customerId,
+    `SELECT geo_target_constant.id, geo_target_constant.country_code FROM geo_target_constant WHERE geo_target_constant.country_code IN (${inList}) AND geo_target_constant.target_type = 'Country' AND geo_target_constant.status = 'ENABLED'`,
+  );
+  const byCountry = new Map<string, Set<string>>();
+  for (const row of rows) {
+    const geo = objectOf(row.geoTargetConstant);
+    const code = typeof geo.countryCode === 'string' ? geo.countryCode.toUpperCase() : '';
+    const id = typeof geo.id === 'number' && Number.isSafeInteger(geo.id) && geo.id >= 0 ? String(geo.id) : typeof geo.id === 'string' ? geo.id : '';
+    if (!COUNTRY_CODE.test(code) || !NUMERIC_GEO_ID.test(id)) continue;
+    const set = byCountry.get(code) ?? new Set<string>();
+    set.add(id);
+    byCountry.set(code, set);
+  }
+  const out: string[] = [];
+  for (const code of unique) {
+    const ids = byCountry.get(code);
+    if (!ids || ids.size !== 1) throw new AdPlatformError('bad_request', 'BAD_TARGETING');
+    out.push([...ids][0] as string);
+  }
+  return out;
+}
+
 interface AccessibleAccount {
   externalAccountId: string;
   displayName: string;
@@ -342,10 +389,12 @@ export class GoogleWriteConnector implements OAuthConnector {
   readonly provider = GOOGLE_WRITE_PROVIDER;
   readonly pkce = true;
   private readonly client: GoogleWriteReadClient;
+  private readonly clientSecret: string;
   private readonly now: () => Date;
 
   constructor(app: GoogleWriteAppConfig, options: { fetch?: Fetch; version?: string; now?: () => Date } = {}) {
     this.client = new GoogleWriteReadClient(app, options.fetch, options.version);
+    this.clientSecret = app.clientSecret;
     this.now = options.now ?? (() => new Date());
   }
 
@@ -379,6 +428,7 @@ export class GoogleWriteConnector implements OAuthConnector {
       });
     if (typeof answer.access_token !== 'string' || !answer.access_token) throw new ConnectorError('provider', 'Google answered without an access token');
     if (typeof answer.refresh_token !== 'string' || !answer.refresh_token) throw new ConnectorError('provider', 'Google answered without a refresh token');
+    const refreshToken = answer.refresh_token;
     const granted = typeof answer.scope === 'string' ? answer.scope.split(' ').filter(Boolean) : [];
     if (!GOOGLE_WRITE_SCOPES.every((s) => granted.includes(s))) {
       throw new ConnectorError('denied', 'Google did not grant the Google Ads permission', 'MISSING_PERMISSION');
@@ -386,6 +436,7 @@ export class GoogleWriteConnector implements OAuthConnector {
     const accounts = await listWritableAccounts(this.client, answer.access_token).catch((error: unknown) => {
       throw connectorError(googleWriteError(error));
     });
+    const grantedByHash = createHmac('sha256', this.clientSecret).update(`googlewrite_ads:grant:${refreshToken}`).digest('hex');
     const seconds = Number(answer.refresh_token_expires_in);
     const expiresAt = Number.isFinite(seconds) && seconds > 0 && seconds <= 366 * 86_400 ? new Date(this.now().getTime() + seconds * 1000) : null;
     return accounts.map((a) => ({
@@ -394,7 +445,8 @@ export class GoogleWriteConnector implements OAuthConnector {
       displayName: a.displayName,
       scopes: [...granted],
       expiresAt,
-      secret: JSON.stringify({ refreshToken: answer.refresh_token, customerId: a.externalAccountId } satisfies GoogleWriteSecret),
+      secret: JSON.stringify({ refreshToken, customerId: a.externalAccountId } satisfies GoogleWriteSecret),
+      grantedByHash,
     }));
   }
 }
