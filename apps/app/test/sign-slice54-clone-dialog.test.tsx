@@ -374,7 +374,7 @@ describe('eSign Slice 54 Clone Contract for New Counterparty (#8070)', () => {
         signerRole: 'signer',
         name: 'Tran Thi Bich',
         email: 'bich@example.com',
-        phone: '0900000002',
+        phone: '0900000004',
       },
     ];
     const parallelClonedReversed = [
@@ -384,7 +384,7 @@ describe('eSign Slice 54 Clone Contract for New Counterparty (#8070)', () => {
         signerRole: 'signer',
         name: 'Tran Thi Bich',
         email: 'bich@example.com',
-        phone: '0900000002',
+        phone: '0900000004',
       },
       {
         id: 'clone-alpha',
