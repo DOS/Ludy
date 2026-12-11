@@ -50,6 +50,7 @@ import { useFormat, useLocaleSetting } from '../../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { notifyProjectViewSelect } from '../../lib/project-nav-prefs.ts';
 import { toast } from '../../lib/toast.ts';
+import { useFormPanelRequestClose } from '../form-panel-context.ts';
 import { memberLabel, refreshProjectQueries } from '../project-task-dialog.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
@@ -61,6 +62,47 @@ export type CommsThreadStatusFilter = 'open' | 'resolved' | 'all';
 export interface CommsTextSegment {
   text: string;
   isMention: boolean;
+}
+
+export interface CommsReplyDraft {
+  body: string;
+  mentions: string[];
+}
+
+const EMPTY_COMMS_REPLY_DRAFT: CommsReplyDraft = { body: '', mentions: [] };
+
+export function getCommsReplyDraft(
+  drafts: Readonly<Record<string, CommsReplyDraft>>,
+  threadId: string | null,
+): CommsReplyDraft {
+  if (!threadId) return EMPTY_COMMS_REPLY_DRAFT;
+  return drafts[threadId] ?? EMPTY_COMMS_REPLY_DRAFT;
+}
+
+export function setCommsReplyDraft(
+  drafts: Readonly<Record<string, CommsReplyDraft>>,
+  threadId: string,
+  updater: (prev: CommsReplyDraft) => CommsReplyDraft,
+): Record<string, CommsReplyDraft> {
+  const prev = drafts[threadId] ?? EMPTY_COMMS_REPLY_DRAFT;
+  const next = updater(prev);
+  if (next.body === '' && next.mentions.length === 0) {
+    if (!(threadId in drafts)) return drafts as Record<string, CommsReplyDraft>;
+    const copy = { ...drafts };
+    delete copy[threadId];
+    return copy;
+  }
+  return { ...drafts, [threadId]: next };
+}
+
+export function clearCommsReplyDraft(
+  drafts: Readonly<Record<string, CommsReplyDraft>>,
+  threadId: string,
+): Record<string, CommsReplyDraft> {
+  if (!(threadId in drafts)) return drafts as Record<string, CommsReplyDraft>;
+  const copy = { ...drafts };
+  delete copy[threadId];
+  return copy;
 }
 
 export function buildProjectCommsHref(
@@ -250,9 +292,8 @@ export function ProjectCommsWorkspace({
   const [newThreadMentions, setNewThreadMentions] = useState<string[]>([]);
   const [newThreadLinkedTaskId, setNewThreadLinkedTaskId] = useState('');
 
-  // Reply composer state
-  const [replyBody, setReplyBody] = useState('');
-  const [replyMentions, setReplyMentions] = useState<string[]>([]);
+  // Reply composer state keyed per thread so switching threads preserves unsent drafts (#7769)
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, CommsReplyDraft>>({});
   const [replyMentionPickerOpen, setReplyMentionPickerOpen] = useState(false);
 
   // Message inline edit/delete/reaction picker state
@@ -334,6 +375,9 @@ export function ProjectCommsWorkspace({
   const activeThread = threadDetailQuery.data?.thread ?? null;
   const activeMessages = threadDetailQuery.data?.messages ?? [];
   const activeReadCursor = threadDetailQuery.data?.readCursor ?? null;
+  const currentReplyDraft = getCommsReplyDraft(replyDrafts, activeThread?.id ?? null);
+  const replyBody = currentReplyDraft.body;
+  const replyMentions = currentReplyDraft.mentions;
   const nonDeletedMessagesCount = useMemo(
     () => activeMessages.filter((m) => m.deletedAt === null).length,
     [activeMessages],
@@ -411,9 +455,8 @@ export function ProjectCommsWorkspace({
 
   const createMessageMutation = useMutation(
     orpc.projects.comms.messages.create.mutationOptions({
-      onSuccess: async () => {
-        setReplyBody('');
-        setReplyMentions([]);
+      onSuccess: async (_res, variables) => {
+        setReplyDrafts((prev) => clearCommsReplyDraft(prev, variables.threadId));
         setReplyMentionPickerOpen(false);
         await invalidateCommsQueries();
       },
@@ -477,6 +520,7 @@ export function ProjectCommsWorkspace({
     setDigestTaskTitles({});
     setDigestCreatedTaskIds({});
     setCreatingDigestTaskIdx(null);
+    setReplyMentionPickerOpen(false);
   }, [selectedThreadId]);
 
   const handleApproveDigestTask = async (idx: number, suggestion: ProjectCommsDigestSuggestedTask) => {
@@ -590,14 +634,27 @@ export function ProjectCommsWorkspace({
   };
 
   const handleToggleReplyMention = (member: ProjectMemberView) => {
+    if (!activeThread) return;
     const display = memberLabel(member);
-    if (replyMentions.includes(member.userId)) {
-      setReplyMentions((prev) => prev.filter((id) => id !== member.userId));
-      return;
-    }
-    const token = `@${display}`;
-    setReplyMentions((prev) => (prev.includes(member.userId) ? prev : [...prev, member.userId]));
-    setReplyBody((body) => (body.includes(token) ? body : `${body}${body && !body.endsWith(' ') ? ' ' : ''}${token} `));
+    const threadId = activeThread.id;
+    setReplyDrafts((prev) =>
+      setCommsReplyDraft(prev, threadId, (draft) => {
+        if (draft.mentions.includes(member.userId)) {
+          return {
+            ...draft,
+            mentions: draft.mentions.filter((id) => id !== member.userId),
+          };
+        }
+        const token = `@${display}`;
+        const nextBody = draft.body.includes(token)
+          ? draft.body
+          : `${draft.body}${draft.body && !draft.body.endsWith(' ') ? ' ' : ''}${token} `;
+        return {
+          body: nextBody,
+          mentions: [...draft.mentions, member.userId],
+        };
+      }),
+    );
   };
 
   const handleSendReply = () => {
@@ -1631,7 +1688,13 @@ export function ProjectCommsWorkspace({
                         maxLength={PROJECT_COMMS_MESSAGE_BODY_MAX}
                         placeholder={t('comms.replyPlaceholder')}
                         value={replyBody}
-                        onChange={(e) => setReplyBody(e.target.value)}
+                        onChange={(e) => {
+                          if (!activeThread) return;
+                          const nextValue = e.target.value;
+                          setReplyDrafts((prev) =>
+                            setCommsReplyDraft(prev, activeThread.id, (draft) => ({ ...draft, body: nextValue })),
+                          );
+                        }}
                         onKeyDown={(e) => {
                           if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                             e.preventDefault();
@@ -2073,6 +2136,7 @@ export function ProjectTaskLinkedThreadsSection({
   onNavigateThread?: () => void;
 }) {
   const t = useTranslations('projects');
+  const requestPanelClose = useFormPanelRequestClose();
   const threadsQuery = useQuery(
     orpc.projects.comms.threads.list.queryOptions({
       input: { projectId, status: 'all', limit: 100 },
@@ -2118,17 +2182,27 @@ export function ProjectTaskLinkedThreadsSection({
                   ) {
                     return;
                   }
-                  if (
+                  const isSameProjectPage =
                     typeof window !== 'undefined' &&
                     window.location.pathname.replace(/\/+$/, '') ===
-                      `/o/${encodeURIComponent(slug)}/projects/${encodeURIComponent(projectId)}`
-                  ) {
-                    event.preventDefault();
-                    window.history.pushState(window.history.state, '', href);
-                    notifyProjectViewSelect(projectId, 'comms', {
-                      channelId: thread.channelId,
-                      threadId: thread.id,
-                    });
+                      `/o/${encodeURIComponent(slug)}/projects/${encodeURIComponent(projectId)}`;
+                  if (!isSameProjectPage && !requestPanelClose) return;
+                  const performNavigate = () => {
+                    if (isSameProjectPage) {
+                      window.history.pushState(window.history.state, '', href);
+                      notifyProjectViewSelect(projectId, 'comms', {
+                        channelId: thread.channelId,
+                        threadId: thread.id,
+                      });
+                    } else if (typeof window !== 'undefined') {
+                      window.location.assign(href);
+                    }
+                  };
+                  event.preventDefault();
+                  if (requestPanelClose) {
+                    requestPanelClose(performNavigate);
+                  } else {
+                    performNavigate();
                     onNavigateThread?.();
                   }
                 }}

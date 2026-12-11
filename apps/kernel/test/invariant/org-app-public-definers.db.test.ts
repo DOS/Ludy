@@ -57,6 +57,10 @@ const BOT_RTMS_PENDING: PendingEntry = { reason: '#7112 (meeting bot RTMS wiring
 // is_agent_meeting_reader it is a sealed-context boolean helper (no user id parameter, it asks the sealed member), it writes nothing, and it is reached only through the read policies of the
 // member catalog's meeting tables; the date is the longest this may stay pending.
 const MCP_MEMBER_PRIVATE_PENDING: PendingEntry = { reason: '#7647 (private MCP tools of a member, step 1)', expires: '2027-01-31' };
+// External OIDC/JWT organization sync (#8035 Step 0 / #8036 Step 1, ADR-0068): core ludy_kernel auth/tenancy definers
+// for immutable (external_issuer, external_org_id) lookup, atomic provision-or-link under advisory lock, and listing a
+// user's externally synced orgs for an issuer. Pre-registered here so Invariant suite (from base) stays green while Step 1 lands.
+const EXTERNAL_ORG_SYNC_PENDING: PendingEntry = { reason: '#8035 (ADR-0068 Step 0 / #8036 Step 1 external OIDC org sync definers)', expires: '2027-01-31' };
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
     'ludy_meetings.is_mcp_member_meeting_reader(uuid,uuid)',
@@ -67,6 +71,21 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_meetings.bot_rtms_launch_claim(text)',
     'orgless launch claim for the bot agent (claims one bound, unlaunched session and replaces its grant hash in one statement; only a waiting, unexpired session; org_app_on, active tenant and recorder checked in SQL; reached only through the launch route behind the deployment secret, which waits for the owner decision on ADR-0052)',
     BOT_RTMS_PENDING,
+  ],
+  [
+    'ludy_kernel.external_org_lookup(text,text)',
+    'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053; ADR-0068 immutable external org lookup)',
+    EXTERNAL_ORG_SYNC_PENDING,
+  ],
+  [
+    'ludy_kernel.external_org_provision_or_link(uuid,text,text,text,text,text)',
+    'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053; ADR-0068 atomic external org provision-or-link)',
+    EXTERNAL_ORG_SYNC_PENDING,
+  ],
+  [
+    'ludy_kernel.external_org_list_for_user(uuid,text)',
+    'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053; ADR-0068 list externally synced orgs for user and issuer)',
+    EXTERNAL_ORG_SYNC_PENDING,
   ],
 ];
 
