@@ -369,7 +369,6 @@ suite('external OIDC org sync invariants on PostgreSQL (ADR-0068 Step 1, #8036)'
     // User actor is refused by access: 'system'.
     await expect(
       runtime.execute(
-        localOrg.orgId,
         'kernel.org.sync_external',
         {
           action: 'suspend_org',
@@ -377,14 +376,13 @@ suite('external OIDC org sync invariants on PostgreSQL (ADR-0068 Step 1, #8036)'
           externalIssuer: 'https://idp.example.test',
           externalOrgId: 'non-existent',
         },
-        { actor: { type: 'user', userId: ownerId, aal: 'aal1' } },
+        { orgId: localOrg.orgId, actor: { type: 'user', userId: ownerId, aal: 'aal1' } },
       ),
     ).rejects.toThrow(DomainError);
 
     // System actor targeting an unlinked org is refused with EXTERNAL_LINK_NOT_FOUND.
     await expect(
       runtime.execute(
-        localOrg.orgId,
         'kernel.org.sync_external',
         {
           action: 'suspend_org',
@@ -392,7 +390,7 @@ suite('external OIDC org sync invariants on PostgreSQL (ADR-0068 Step 1, #8036)'
           externalIssuer: 'https://idp.example.test',
           externalOrgId: 'non-existent',
         },
-        { actor: EXTERNAL_ORG_SYNC_ACTOR },
+        { orgId: localOrg.orgId, actor: EXTERNAL_ORG_SYNC_ACTOR },
       ),
     ).rejects.toMatchObject({ code: 'EXTERNAL_LINK_NOT_FOUND', status: 404 });
   });

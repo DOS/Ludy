@@ -647,7 +647,6 @@ export async function syncExternalOrg(
   }
 
   return runtime.execute<SyncExternalOrgUpsertResult>(
-    orgId,
     'kernel.org.sync_external',
     {
       action: 'upsert',
@@ -662,6 +661,7 @@ export async function syncExternalOrg(
       membershipCreated,
     },
     {
+      orgId,
       actor: EXTERNAL_ORG_SYNC_ACTOR,
       ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
     },
@@ -727,7 +727,6 @@ export async function syncUserExternalOrgs(
     if (seen.has(org.externalOrgId)) continue;
     if (org.tenantStatus === 'closed') continue;
     const res = await runtime.execute<SyncExternalOrgRevokeMemberResult>(
-      org.orgId,
       'kernel.org.sync_external',
       {
         action: 'revoke_member',
@@ -736,7 +735,7 @@ export async function syncUserExternalOrgs(
         externalOrgId: org.externalOrgId,
         userId: params.userId,
       },
-      { actor: EXTERNAL_ORG_SYNC_ACTOR },
+      { orgId: org.orgId, actor: EXTERNAL_ORG_SYNC_ACTOR },
     );
     revoked.push(res);
   }
@@ -759,7 +758,6 @@ export async function suspendExternalOrg(
   const found = await lookupExternalOrg(db, params.externalIssuer, params.externalOrgId);
   if (!found) return null;
   return runtime.execute<SyncExternalOrgSuspendResult>(
-    found.orgId,
     'kernel.org.sync_external',
     {
       action: 'suspend_org',
@@ -768,6 +766,7 @@ export async function suspendExternalOrg(
       externalOrgId: params.externalOrgId,
     },
     {
+      orgId: found.orgId,
       actor: EXTERNAL_ORG_SYNC_ACTOR,
       ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
     },
