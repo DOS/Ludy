@@ -51,6 +51,9 @@ export interface MyWorkToolbarProps {
   displayPrefs?: MyWorkDisplayPrefs | undefined;
   onDisplayPrefsChange?: ((next: MyWorkDisplayPrefs) => void) | undefined;
   onResetDisplayPrefs?: (() => void) | undefined;
+  displayOpen?: boolean | undefined;
+  onDisplayOpenChange?: ((open: boolean) => void) | undefined;
+  onOpenShortcuts?: (() => void) | undefined;
   vyOpen: boolean;
   onToggleVy: () => void;
   vyTriggerRef?: RefObject<HTMLButtonElement | null> | undefined;
@@ -102,6 +105,9 @@ export function MyWorkToolbar({
   displayPrefs = DEFAULT_MY_WORK_DISPLAY_PREFS,
   onDisplayPrefsChange,
   onResetDisplayPrefs,
+  displayOpen,
+  onDisplayOpenChange,
+  onOpenShortcuts,
   vyOpen,
   onToggleVy,
   vyTriggerRef,
@@ -220,7 +226,22 @@ export function MyWorkToolbar({
             onSplitCalendarChange={(open) => {
               if (open !== splitCalendarOpen) onToggleSplitCalendar();
             }}
+            open={displayOpen}
+            onOpenChange={onDisplayOpenChange}
           />
+          {onOpenShortcuts && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              data-testid="my-work-shortcuts-button"
+              aria-label={t('shortcutsDialog.openButton')}
+              onClick={onOpenShortcuts}
+              className="font-mono text-xs text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
+            >
+              <span aria-hidden="true">?</span>
+            </Button>
+          )}
           <MyWorkVyPlannerTrigger
             slug={slug}
             open={vyOpen}
@@ -432,7 +453,7 @@ export function MyWorkToolbar({
               data-testid="my-work-priority-filter"
               value={priorityFilter === null ? '' : String(priorityFilter)}
               onChange={(e) => onPriorityFilterChange(e.target.value ? (Number(e.target.value) as TodoPriority) : null)}
-              className="h-9 w-32 text-xs sm:h-8"
+              className="h-9 w-32 text-xs max-md:min-h-11 sm:h-8"
             >
               <NativeSelectOption value="">{t('allPriorities')}</NativeSelectOption>
               {TODO_PRIORITIES.map((p) => (
@@ -453,7 +474,7 @@ export function MyWorkToolbar({
                   data-testid="my-work-sort"
                   value={sortMode}
                   onChange={(e) => onSortModeChange(e.target.value as MyWorkSortBy)}
-                  className="h-9 w-36 text-xs sm:h-8"
+                  className="h-9 w-36 text-xs max-md:min-h-11 sm:h-8"
                 >
                   <NativeSelectOption value="manual">{t('sortManual')}</NativeSelectOption>
                   <NativeSelectOption value="priority">{t('sortPriority')}</NativeSelectOption>
@@ -475,7 +496,7 @@ export function MyWorkToolbar({
                   data-testid="my-work-project-filter"
                   value={effectiveProjectFilter}
                   onChange={(e) => onProjectFilterChange(e.target.value)}
-                  className="h-9 w-full text-xs sm:h-8"
+                  className="h-9 w-full text-xs max-md:min-h-11 sm:h-8"
                 >
                   <NativeSelectOption value="">{t('allProjects')}</NativeSelectOption>
                   {projectOptions.map((project) => (
@@ -495,7 +516,7 @@ export function MyWorkToolbar({
                 variant="ghost"
                 data-testid="clear-filters-button"
                 onClick={onClearFilters}
-                className="h-9 px-2 text-xs sm:h-8"
+                className="h-9 px-2 text-xs max-md:min-h-11 sm:h-8"
               >
                 {t('clearFilters')}
               </Button>
@@ -612,7 +633,7 @@ export function MyWorkToolbar({
                 data-testid={`tag-filter-${tag}`}
                 aria-pressed={tagFilter === tag}
                 onClick={() => onToggleTagFilter(tag)}
-                className="h-auto shrink-0 rounded-full px-2.5 py-0.5 text-xs"
+                className="h-auto shrink-0 rounded-full px-2.5 py-0.5 text-xs max-md:min-h-11"
               >
                 #{tag} ({count})
               </Button>
@@ -623,7 +644,7 @@ export function MyWorkToolbar({
                 size="xs"
                 variant="ghost"
                 onClick={onClearTagFilter}
-                className="h-auto shrink-0 px-2 py-0.5 text-xs"
+                className="h-auto shrink-0 px-2 py-0.5 text-xs max-md:min-h-11"
               >
                 {t('clearTagFilter', { tag: tagFilter })}
               </Button>
