@@ -138,6 +138,10 @@ export function HrTimesheetFreezePanel({
   const counts = data?.counts ?? { total: 0, pending: 0, confirmed: 0, disputed: 0, resolved: 0 };
   const rows = data?.rows ?? [];
 
+  const activeScopeKey = `${legalEntityId ?? ''}:${month}`;
+  const activeScopeKeyRef = useRef(activeScopeKey);
+  activeScopeKeyRef.current = activeScopeKey;
+
   const activePeriodIdRef = useRef<string | null>(period?.id ?? null);
   activePeriodIdRef.current = period?.id ?? null;
 
@@ -202,11 +206,13 @@ export function HrTimesheetFreezePanel({
         ...('deadlineAt' in vars ? { deadlineAt: vars.deadlineAt } : {}),
         notifyEmployees: vars.notifyEmployees,
       }),
-    onSuccess: async (res) => {
-      setPublishResult(res);
-      setForceLockPeriodId(null);
-      setDeadlineDirty(false);
-      setDeadlineLocal(isoToVnLocalDateTime(res.period.deadlineAt));
+    onSuccess: async (res, vars) => {
+      if (`${vars.legalEntityId ?? ''}:${vars.month}` === activeScopeKeyRef.current) {
+        setPublishResult(res);
+        setForceLockPeriodId(null);
+        setDeadlineDirty(false);
+        setDeadlineLocal(isoToVnLocalDateTime(res.period.deadlineAt));
+      }
       await invalidateTimesheet();
     },
   });
