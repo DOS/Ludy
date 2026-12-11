@@ -50,7 +50,8 @@ describe('offboarding helpers', () => {
   it('explains the refusals in both languages', () => {
     expect(offboardErrorMessage({ code: 'STEP_UP_REQUIRED', message: 'raw' }, vi, 'vi')).toContain('xác thực hai lớp');
     expect(offboardErrorMessage({ code: 'STEP_UP_REQUIRED' }, en, 'en')).toContain('two-factor');
-    expect(offboardErrorMessage({ code: 'SLUG_MISMATCH' }, vi, 'vi')).toContain('Mã rút gọn');
+    expect(offboardErrorMessage({ code: 'SLUG_MISMATCH' }, vi, 'vi')).toContain('Đường dẫn tổ chức (slug)');
+    expect(offboardErrorMessage({ code: 'SLUG_MISMATCH' }, en, 'en')).toContain('organization slug');
     expect(offboardErrorMessage({ code: 'EXPORT_PENDING' }, en, 'en')).toContain('being exported');
     expect(offboardErrorMessage({ code: 'OTHER', message: 'Lỗi riêng' }, vi, 'vi')).toBe('Lỗi riêng');
     expect(offboardErrorMessage(null, en, 'en')).toBe(en('common.error'));

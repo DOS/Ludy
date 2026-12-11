@@ -214,6 +214,14 @@ suite('projects wave 15G slice 1 comms backend (#7717)', () => {
       }),
     ).rejects.toMatchObject({ code: 'COMMS_CHANNEL_SLUG_TAKEN', status: 409 });
 
+    // Omitting slug generates an opaque non-PII slug instead of deriving from channel name (#7769)
+    const chAuto = await exec<ProjectCommsChannelMutateResult>(owner.userId, org.orgId, 'projects.comms.channel.create', {
+      projectId,
+      name: 'Nguyễn Văn An - hợp đồng',
+    });
+    expect(chAuto.channel.slug).toMatch(/^ch-[0-9a-f]{8}$/);
+    expect(chAuto.channel.slug).not.toContain('nguyen');
+
     // Member sees 1 unread on #chung and in cross-project inbox (mentioned)
     const chListMember = await query<ProjectCommsChannelListResult>(member.userId, org.orgId, 'projects.comms.channel.list', {
       projectId,
@@ -371,6 +379,19 @@ suite('projects wave 15G slice 1 comms backend (#7717)', () => {
       threadId: t1.thread.id,
     });
     expect(detail.messages.length).toBe(2);
+
+    // Fetching with a smaller limit returns the newest N messages in chronological order (#7769)
+    const reply3 = await exec<{ message: { id: string } }>(owner.userId, org.orgId, 'projects.comms.message.create', {
+      projectId,
+      threadId: t1.thread.id,
+      body: 'Tin nhắn thứ 3 mới nhất',
+    });
+    const limited = await query<ProjectCommsThreadGetResult>(owner.userId, org.orgId, 'projects.comms.thread.get', {
+      projectId,
+      threadId: t1.thread.id,
+      limit: 2,
+    });
+    expect(limited.messages.map((m) => m.id)).toEqual([reply.message.id, reply3.message.id]);
 
     const listResolved = await query<ProjectCommsThreadListResult>(owner.userId, org.orgId, 'projects.comms.thread.list', {
       projectId,

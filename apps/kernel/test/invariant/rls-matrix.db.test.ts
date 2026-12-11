@@ -163,10 +163,7 @@ const PENDING_TABLES = new Set<string>([
   // #7918 -> #7929 (Wave 65a, step 1; Refs #7892): ludy_finance.expense_budget, ludy_finance.recurring_expense_generation, and ludy_finance.recurring_expense_template graduated to active RLS checks.
   // #7986 (Wave 66c, step 0; Refs #7895): org-scoped custom Excel export templates (Fast, Bravo, and user profiles). Lands before its table.
   'ludy_finance.export_template',
-  // #7986 (Wave 66a, step 0; Refs #7895): universal multi-file intake batches, learned Tier 1.5 classification rules, and per-file intake items. Land before their tables.
-  'ludy_finance.intake_batch',
-  'ludy_finance.intake_classification_rule',
-  'ludy_finance.intake_item',
+  // #7986 / #7989 (Wave 66a; Refs #7895): ludy_finance.intake_batch, ludy_finance.intake_classification_rule, and ludy_finance.intake_item graduated to active RLS checks.
   // #7981 / #7985 (Wave 63b; Refs #7890): ludy_finance.payment_reminder_log graduated to active RLS checks in Step 1.
   // #7360 (Marketplace stock write-back, Build 14e-1; Refs #2525): marketplace_stock_listing, marketplace_stock_push_batch, and marketplace_stock_push_item graduated to active RLS checks in Step 1.
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
@@ -192,6 +189,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_kernel.coworker_agent_end',
   // #7659 (step 0): retry state of the org provisioning sweep, MACHINERY. Lands before its table.
   'ludy_kernel.coworker_provision_retry',
+  // #8035 (ADR-0068 Step 0, Refs #8026): immutable external OIDC organization binding per org (apply_tenant_rls). Lands before its table.
+  'ludy_kernel.org_external_link',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
   // #7656 (ludy_my_notes, step 0): the trigger-kept metadata projection of a member's own notes (no body), read by a member grant. Lands before its table.
@@ -5997,6 +5996,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         external_agent_id: 'ext-agent-1',
         external_grant_id: 'ext-grant-1',
         updated_by: o.owner,
+      },
+    }),
+  },
+  // #8035 (ADR-0068 Step 0, Refs #8026): immutable external OIDC organization binding per org
+  // (PRIMARY KEY (org_id, id), UNIQUE (external_issuer, external_org_id), apply_tenant_rls). Lands before its table (PENDING_TABLES).
+  'ludy_kernel.org_external_link': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        external_issuer: 'https://idp.example.test',
+        external_org_id: `ext-org-${tag()}`,
+        external_slug: `ext-slug-${tag()}`,
+        status: 'active',
+        last_synced_at: '2026-12-11T00:00:00Z',
       },
     }),
   },
