@@ -456,6 +456,7 @@ import { createRpcHandler, resolveMembership, resolveOrg, type BookingReader, ty
 import {
   EXTERNAL_ORG_WEBHOOK_MAX_BYTES,
   EXTERNAL_ORG_WEBHOOK_PATH,
+  EXTERNAL_ORG_WEBHOOK_REPLAY_WINDOW_MS,
   EXTERNAL_ORG_WEBHOOKS_PER_MINUTE,
   ExternalOrgWebhookReplayCache,
   acceptExternalOrgWebhook,
@@ -568,7 +569,9 @@ export interface HttpDeps {
   // Unset (default self-host) or EXTERNAL_ORG_SYNC_MODE=off: POST /api/internal/external-org/webhook returns 404.
   externalOrgWebhook?: {
     verifier: ExternalOrgWebhookVerifier;
-    workerRuntime?: Runtime;
+    // System runtime connected as ludy_worker (required for kernel.org.sync_external_system).
+    workerRuntime: Runtime;
+    // Optional Db connected as ludy_app for lookupExternalOrg (defaults to createDb(deps.pool)).
     db?: Db;
     limit?: RateLimiter;
     replays?: ExternalOrgWebhookReplayCache;
@@ -2069,8 +2072,11 @@ export function createHttpApp(deps: HttpDeps) {
   // Mounted unconditionally so route-coverage invariants verify it; returns 404 whenever EXTERNAL_ORG_SYNC_MODE=off or
   // no ExternalOrgWebhookVerifier is injected (default standalone self-host).
   const externalOrgWebhook = deps.externalOrgWebhook;
+  const externalOrgWebhookWindowMs = externalOrgWebhook?.replayWindowMs ?? EXTERNAL_ORG_WEBHOOK_REPLAY_WINDOW_MS;
   const externalOrgWebhookLimit = externalOrgWebhook?.limit ?? new RateLimiter({ perMinute: EXTERNAL_ORG_WEBHOOKS_PER_MINUTE });
-  const externalOrgWebhookReplays = externalOrgWebhook?.replays ?? new ExternalOrgWebhookReplayCache();
+  const externalOrgWebhookReplays = externalOrgWebhook?.replays ?? new ExternalOrgWebhookReplayCache({ ttlMs: externalOrgWebhookWindowMs * 2 });
+  const externalOrgWebhookDb =
+    externalOrgWebhook && config.EXTERNAL_ORG_SYNC_MODE !== 'off' ? (externalOrgWebhook.db ?? createDb(deps.pool)) : undefined;
   app.post(
     EXTERNAL_ORG_WEBHOOK_PATH,
     async (c, next) => {
@@ -2088,7 +2094,7 @@ export function createHttpApp(deps: HttpDeps) {
     },
     bodyLimit({ maxSize: EXTERNAL_ORG_WEBHOOK_MAX_BYTES }),
     async (c) => {
-      if (config.EXTERNAL_ORG_SYNC_MODE === 'off' || !externalOrgWebhook) {
+      if (config.EXTERNAL_ORG_SYNC_MODE === 'off' || !externalOrgWebhook || !externalOrgWebhookDb) {
         return c.json({ code: 'NOT_FOUND' }, 404);
       }
       try {
@@ -2100,10 +2106,10 @@ export function createHttpApp(deps: HttpDeps) {
         const outcome = await acceptExternalOrgWebhook(
           {
             verifier: externalOrgWebhook.verifier,
-            workerRuntime: externalOrgWebhook.workerRuntime ?? runtime,
-            db: externalOrgWebhook.db ?? createDb(deps.pool),
+            workerRuntime: externalOrgWebhook.workerRuntime,
+            db: externalOrgWebhookDb,
             replays: externalOrgWebhookReplays,
-            ...(externalOrgWebhook.replayWindowMs !== undefined ? { replayWindowMs: externalOrgWebhook.replayWindowMs } : {}),
+            replayWindowMs: externalOrgWebhookWindowMs,
             ...(externalOrgWebhook.now ? { now: externalOrgWebhook.now } : {}),
           },
           { headers, rawBody },

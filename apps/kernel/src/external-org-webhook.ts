@@ -77,7 +77,7 @@ export class ExternalOrgWebhookReplayCache {
   private readonly maxEntries: number;
 
   constructor(options: { ttlMs?: number; maxEntries?: number } = {}) {
-    this.ttlMs = options.ttlMs ?? EXTERNAL_ORG_WEBHOOK_REPLAY_WINDOW_MS;
+    this.ttlMs = options.ttlMs ?? EXTERNAL_ORG_WEBHOOK_REPLAY_WINDOW_MS * 2;
     this.maxEntries = options.maxEntries ?? EXTERNAL_ORG_WEBHOOK_MAX_REPLAY_ENTRIES;
   }
 

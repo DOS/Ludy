@@ -212,7 +212,7 @@ suite('external OIDC org sync HTTP + DB invariants (ADR-0068 Step 2, #8037)', ()
       externalOrgWebhook: {
         verifier: hmacWebhookVerifier(WEBHOOK_SECRET),
         workerRuntime: worker,
-        db: createDb(workerPool),
+        db: createDb(pool),
         replays: new ExternalOrgWebhookReplayCache(),
       },
     });
@@ -323,7 +323,7 @@ suite('external OIDC org sync HTTP + DB invariants (ADR-0068 Step 2, #8037)', ()
     });
     expect(updatedRes.status).toBe(200);
     expect(await updatedRes.json()).toMatchObject({ ok: true, action: 'upserted', orgId: orgA!.orgId });
-    const afterUpdate = await lookupExternalOrg(createDb(workerPool), ISSUER, extOrgA);
+    const afterUpdate = await lookupExternalOrg(createDb(pool), ISSUER, extOrgA);
     expect(afterUpdate?.tenantName).toBe('Alpha Renamed By Webhook');
     expect(afterUpdate?.status).toBe('active');
 
@@ -337,7 +337,7 @@ suite('external OIDC org sync HTTP + DB invariants (ADR-0068 Step 2, #8037)', ()
     });
     expect(deletedRes.status).toBe(200);
     expect(await deletedRes.json()).toMatchObject({ ok: true, action: 'suspended', orgId: orgA!.orgId });
-    const afterDelete = await lookupExternalOrg(createDb(workerPool), ISSUER, extOrgA);
+    const afterDelete = await lookupExternalOrg(createDb(pool), ISSUER, extOrgA);
     expect(afterDelete?.status).toBe('suspended');
 
     // 6. Out-of-order organization.updated webhook MUST NEVER reactivate the suspended org_external_link.
@@ -353,7 +353,7 @@ suite('external OIDC org sync HTTP + DB invariants (ADR-0068 Step 2, #8037)', ()
     expect(outOfOrderRes.status).toBe(200);
     expect(await outOfOrderRes.json()).toEqual({ ok: true, action: 'skipped', reason: 'link_suspended' });
 
-    const afterOutOfOrder = await lookupExternalOrg(createDb(workerPool), ISSUER, extOrgA);
+    const afterOutOfOrder = await lookupExternalOrg(createDb(pool), ISSUER, extOrgA);
     expect(afterOutOfOrder?.status).toBe('suspended');
     expect(afterOutOfOrder?.tenantName).toBe('Alpha Renamed By Webhook');
 
