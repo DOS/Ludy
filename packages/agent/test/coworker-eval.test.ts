@@ -15,6 +15,7 @@ import {
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
+  ExportTemplateSuggestCoworker,
   OpeningInvoiceDraftCoworker,
   QuarterSummaryCoworker,
   SchedulingReader,
@@ -948,6 +949,14 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrTimesheetFreezeCheck: async () => ({
+      output: {
+        summary: 'Tháng 2026-12 có 2 nhân sự (0 đã xác nhận, 1 chờ xác nhận, 1 đang phản hồi) và 1 người thiếu giờ ra.',
+        highlights: ['E1 đang phản hồi công và còn thiếu giờ ra; có 1 đơn giải trình chờ duyệt.'],
+        nextActions: ['Quản lý xử lý phản hồi của E1 và duyệt 1 đơn giải trình trước khi khóa kỳ.'],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {
@@ -1090,6 +1099,18 @@ function createStubRuntime() {
         summaryVi: 'Chuẩn bị bản nháp phiếu chi tiền mặt để bạn kiểm tra.',
         summaryEn: 'Prepared a cash payment voucher draft for your review.',
         confidence: 'medium',
+      }),
+      usage: zeroUsage,
+    })),
+    exportTemplateSuggest: new ExportTemplateSuggestCoworker(STUB_CONFIG, async () => ({
+      text: JSON.stringify({
+        sheetName: 'Mua_Hang',
+        dateFormat: 'DD/MM/YYYY',
+        columns: [
+          { header: 'Ngày chứng từ', fieldKey: 'entryDate' },
+          { header: 'Số hóa đơn', fieldKey: 'invoice.number' },
+          { header: 'Thành tiền', fieldKey: 'line.amount' },
+        ],
       }),
       usage: zeroUsage,
     })),

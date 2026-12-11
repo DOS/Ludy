@@ -1,10 +1,28 @@
 // The register of fixed assets and prepaid costs (#919): the form's defaults and checks, the months offered for a
 // depreciation and the label of a month. The kernel decides every rule again (modules/finance/src/fixed-assets.ts);
 // these only spare a round trip.
-import type { FixedAssetCreate, UnregisteredAsset } from '@ludy/kernel-contract';
+import type { FixedAsset, FixedAssetCreate, UnregisteredAsset } from '@ludy/kernel-contract';
+import { Decimal, money } from '@ludy/l10n-vn';
 import { amountUnits, normalizeAmount } from './vouchers.ts';
 
 export type FixedAssetKind = FixedAssetCreate['kind'];
+export type FixedAssetTabFilter = 'all' | 'prepaid' | 'fixed_asset';
+
+export interface FixedAssetSummary {
+  count: number;
+  activeCount: number;
+  endedCount: number;
+  totalCost: string;
+  totalPosted: string;
+  totalRemaining: string;
+  estimatedMonthlyCharge: string;
+}
+
+export interface UnregisteredAssetKindCounts {
+  total: number;
+  fixedAssetCount: number;
+  prepaidCount: number;
+}
 
 export interface FixedAssetForm {
   kind: FixedAssetKind;
@@ -166,4 +184,108 @@ export function findDuplicateAsset<T extends { name: string; cost: string; ended
   const units = amountUnits(cost);
   if (wanted === '' || units === null || units <= 0n) return null;
   return assets.find((a) => !a.ended && a.name.trim().toLocaleLowerCase() === wanted && amountUnits(a.cost) === units) ?? null;
+}
+
+// Tab filtering and default kind for the split Fixed Assets (TK 211/213) / Prepaid Tools (TK 242) view (#8105).
+export function filterFixedAssetsByTab<T extends Pick<FixedAsset, 'kind'>>(assets: readonly T[], tab: FixedAssetTabFilter): T[] {
+  if (tab === 'all') return [...assets];
+  if (tab === 'prepaid') return assets.filter((a) => a.kind === 'prepaid_cost');
+  return assets.filter((a) => a.kind === 'fixed_asset');
+}
+
+export function defaultKindForTab(tab: FixedAssetTabFilter): FixedAssetKind {
+  return tab === 'prepaid' ? 'prepaid_cost' : 'fixed_asset';
+}
+
+function canonicalAmount(value: InstanceType<typeof Decimal>): string {
+  return value.isZero() ? '0' : value.toFixed();
+}
+
+function monthsBetweenYm(a: string, b: string): number {
+  const ay = Number(a.slice(0, 4));
+  const am = Number(a.slice(5, 7));
+  const by = Number(b.slice(0, 4));
+  const bm = Number(b.slice(5, 7));
+  return (by - ay) * 12 + (bm - am);
+}
+
+function estimateAssetMonthlyCharge(
+  asset: Pick<FixedAsset, 'cost' | 'remaining' | 'startMonth' | 'months' | 'ended' | 'broughtForward'>,
+  referenceMonth?: string,
+): InstanceType<typeof Decimal> {
+  if (asset.ended !== null) return money('0');
+  const remaining = money(asset.remaining);
+  if (remaining.lessThanOrEqualTo(0) || asset.months <= 0) return money('0');
+
+  const used = asset.broughtForward?.months ?? 0;
+  const left = asset.months - used;
+  if (left <= 0) return money('0');
+  const toSpread = money(asset.cost).minus(money(asset.broughtForward?.amount ?? '0'));
+  if (toSpread.lessThanOrEqualTo(0)) return money('0');
+
+  if (referenceMonth !== undefined) {
+    const index = monthsBetweenYm(asset.startMonth, referenceMonth);
+    if (index < used || index >= asset.months) return money('0');
+    const base = toSpread.dividedBy(left).toDecimalPlaces(0, Decimal.ROUND_DOWN);
+    const scheduled = index < asset.months - 1 ? base : toSpread.minus(base.times(left - 1));
+    return scheduled.greaterThan(remaining) ? remaining : scheduled;
+  }
+
+  const monthly = toSpread.dividedBy(left).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+  return monthly.greaterThan(remaining) ? remaining : monthly;
+}
+
+// Mirrors modules/finance/src/domain/fixed-assets-summary.ts using decimal.js via @ludy/l10n-vn (#8105).
+export function summarizeFixedAssets(
+  assets: readonly Pick<FixedAsset, 'kind' | 'cost' | 'posted' | 'remaining' | 'startMonth' | 'months' | 'ended' | 'broughtForward'>[],
+  filterKind: FixedAssetTabFilter = 'all',
+  referenceMonth?: string,
+): FixedAssetSummary {
+  const filtered = filterFixedAssetsByTab(assets, filterKind);
+  let activeCount = 0;
+  let endedCount = 0;
+  let totalCost: InstanceType<typeof Decimal> = money('0');
+  let totalPosted: InstanceType<typeof Decimal> = money('0');
+  let totalRemaining: InstanceType<typeof Decimal> = money('0');
+  let estimatedMonthlyCharge: InstanceType<typeof Decimal> = money('0');
+
+  for (const asset of filtered) {
+    if (asset.ended !== null) {
+      endedCount += 1;
+    } else {
+      activeCount += 1;
+    }
+    totalCost = totalCost.plus(money(asset.cost));
+    totalPosted = totalPosted.plus(money(asset.posted));
+    totalRemaining = totalRemaining.plus(money(asset.remaining));
+    estimatedMonthlyCharge = estimatedMonthlyCharge.plus(estimateAssetMonthlyCharge(asset, referenceMonth));
+  }
+
+  return {
+    count: filtered.length,
+    activeCount,
+    endedCount,
+    totalCost: canonicalAmount(totalCost),
+    totalPosted: canonicalAmount(totalPosted),
+    totalRemaining: canonicalAmount(totalRemaining),
+    estimatedMonthlyCharge: canonicalAmount(estimatedMonthlyCharge),
+  };
+}
+
+export function countUnregisteredByKind(lines: readonly Pick<UnregisteredAsset, 'account'>[]): UnregisteredAssetKindCounts {
+  let fixedAssetCount = 0;
+  let prepaidCount = 0;
+  for (const line of lines) {
+    const account = line.account.trim();
+    if (account.startsWith('242')) {
+      prepaidCount += 1;
+    } else if (account.startsWith('211') || account.startsWith('213')) {
+      fixedAssetCount += 1;
+    }
+  }
+  return {
+    total: lines.length,
+    fixedAssetCount,
+    prepaidCount,
+  };
 }

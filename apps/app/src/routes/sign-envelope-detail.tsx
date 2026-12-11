@@ -52,6 +52,7 @@ import { EnvelopeAttachmentChecklistCard } from '../components/sign/envelope-att
 import { EnvelopeLineageCard } from '../components/sign/envelope-lineage-card.tsx';
 import { EnvelopeObligationsCard } from '../components/sign/envelope-obligations-card.tsx';
 import { EnvelopePlaybookCard } from '../components/sign/envelope-playbook-card.tsx';
+import { CloneEnvelopeDialog } from '../components/sign/clone-envelope-dialog.tsx';
 import { FollowupEnvelopeDialog } from '../components/sign/followup-envelope-dialog.tsx';
 import { RevisionEnvelopeDialog } from '../components/sign/revision-envelope-dialog.tsx';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
@@ -591,6 +592,7 @@ export function SignEnvelopeDetailPage() {
   const [smartRemindOpen, setSmartRemindOpen] = useState(false);
   const [smartRemindSignerId, setSmartRemindSignerId] = useState<string | null>(null);
   const [followupOpen, setFollowupOpen] = useState(false);
+  const [cloneDialogOpen, setCloneDialogOpen] = useState(false);
   const [revisionOpen, setRevisionOpen] = useState(false);
   const [diffParentId, setDiffParentId] = useState<string | null>(null);
   const [vyOpen, setVyOpen] = useState(false);
@@ -961,7 +963,7 @@ export function SignEnvelopeDetailPage() {
   const signerDirectoryQuery = useQuery({
     queryKey: ['sign', 'signer-directory', slug],
     queryFn: () => signApi.listSignerDirectory({ limit: 30 }),
-    enabled: Boolean(slug && isDraft && canEditDraft && hasWriterRole),
+    enabled: Boolean(slug && hasWriterRole && ((isDraft && canEditDraft) || cloneDialogOpen)),
     staleTime: 0,
   });
 
@@ -973,7 +975,7 @@ export function SignEnvelopeDetailPage() {
     hasCrmContactsOrpc
       ? {
           ...orpc.crm.contacts.list.queryOptions({ input: { limit: 30 } }),
-          enabled: Boolean(slug && crmOn && isDraft && canEditDraft && hasWriterRole),
+          enabled: Boolean(slug && crmOn && hasWriterRole && ((isDraft && canEditDraft) || cloneDialogOpen)),
           staleTime: 60_000,
         }
       : {
@@ -1025,6 +1027,7 @@ export function SignEnvelopeDetailPage() {
     setMintedLinks([]);
     setQrModalTarget(null);
     setInPersonQrOpen(false);
+    setCloneDialogOpen(false);
     setPendingApprovalConfig(null);
     detailDocxRetryCountRef.current = 0;
   }, [id]);
@@ -2618,6 +2621,14 @@ export function SignEnvelopeDetailPage() {
                       data-testid="sign-duplicate-envelope-btn"
                     >
                       {t('actions.duplicate')}
+                    </DropdownMenuItem>
+                  ) : null}
+                  {canDuplicateEnvelope ? (
+                    <DropdownMenuItem
+                      onClick={() => setCloneDialogOpen(true)}
+                      data-testid="sign-clone-custom-btn"
+                    >
+                      {t('cloneDialog.menuTrigger')}
                     </DropdownMenuItem>
                   ) : null}
                   {!isDraft && (primarySource?.sourceFileId ?? envelope.sourceFileId) ? (
@@ -4338,6 +4349,37 @@ export function SignEnvelopeDetailPage() {
           saving={extendExpiryMutation.isPending}
           saveError={extendExpiryMutation.error}
           onSubmit={async (input) => extendExpiryMutation.mutateAsync(input)}
+        />
+      ) : null}
+
+      {cloneDialogOpen && envelope ? (
+        <CloneEnvelopeDialog
+          open={cloneDialogOpen}
+          onOpenChange={setCloneDialogOpen}
+          envelopeId={envelope.id}
+          envelopeTitle={envelope.title}
+          canDuplicate={canDuplicateEnvelope}
+          documentCount={documents.length}
+          signers={signers}
+          fields={detailQuery.data?.fields ?? []}
+          directoryOptions={directoryOptions}
+          onCompleted={(result) => {
+            void queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+            void queryClient.invalidateQueries({ queryKey: ['sign', 'signer-directory'] });
+            if (result.partialWarning) {
+              toast(t('cloneDialog.partialSwapWarningToast'), 'error');
+            } else if (result.swappedCount > 0) {
+              toast(t('cloneDialog.successSwappedToast', { count: String(result.swappedCount) }));
+            } else {
+              toast(t('cloneDialog.successToast'));
+            }
+            if (slug) {
+              void navigate({
+                to: '/o/$slug/sign/envelopes/$id',
+                params: { slug, id: result.envelopeId },
+              });
+            }
+          }}
         />
       ) : null}
 

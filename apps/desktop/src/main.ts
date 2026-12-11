@@ -36,6 +36,7 @@ import { noticeToCopy, type RecordingNoticeLanguage } from './capture/consent.ts
 import { createCaptureController, pillWindowBounds, type CaptureDraft, type ConsentWindowViewState, type PillViewState } from './capture/controller.ts';
 import { createDesktopCaptureModule, CAPTURE_UI_SPECS, type ElectronWorkerBridge } from './capture/desktop-capture.ts';
 import { createDiskRecordingStore } from './capture/live-sender.ts';
+import { MAC_AUDIO_CAPTURE_SETTINGS_URL } from './capture/macos.ts';
 import { createRecordingSweeper, sameAccount } from './capture/recording-sweep.ts';
 import { installCaptureSessionHandlers, requestMacMicrophoneAccess } from './capture/session-handlers.ts';
 import {
@@ -498,6 +499,7 @@ async function main(): Promise<void> {
     fetch: globalThis.fetch,
     listWindows: () => listMeetingWindows({ exePath: helperExe }),
     getSession: () => desktop.currentSession(),
+    platform: process.platform,
     onTrayState: (patch) => {
       if (patch.phase === 'recording') desktop.setNotice(null);
       desktop.setCaptureState(patch);
@@ -581,6 +583,12 @@ async function main(): Promise<void> {
   ipcMain.handle('desktop-capture:pill-init', (ev) => (isPillSender(ev) ? lastPillView : null));
   ipcMain.handle('desktop-capture:stop', (ev) => (isPillSender(ev) ? controller.stopCapture('user') : undefined));
   ipcMain.handle('desktop-capture:pill-detach-event', (ev) => (isPillSender(ev) ? controller.detachEvent() : { ok: false }));
+  ipcMain.handle('desktop-capture:open-mac-audio-settings', (ev) => {
+    if (!isDarwin || (!isConsentSender(ev) && !isPillSender(ev))) return;
+    void shell
+      .openExternal(MAC_AUDIO_CAPTURE_SETTINGS_URL)
+      .catch((error: unknown) => log(`open macOS audio capture settings failed: ${error instanceof Error ? error.message : String(error)}`));
+  });
 
   const prefsStore = createPrefsStore({ file: join(userData, 'prefs.json'), io });
   let registeredAccelerator: string | null = null;

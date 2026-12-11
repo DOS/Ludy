@@ -64,6 +64,7 @@ export * from './today.ts';
 export { isLastRevokeTry } from './token-revoke.ts';
 export * from './weekly-note.ts';
 export * from './write.ts';
+export { isProviderSharedApp, type SharedAppOption } from './write-connection.ts';
 
 export const adsCommands = [...adsEngageProposalCommands, ...autoboostCommands, ...accountCommands, ...syncCommands, ...invoiceCommands, ...writeConnectionCommands, ...tokenRevokeCommands, ...writeCommands, ...flagSettingCommands, ...campaignCommands, ...boostCommands, ...campaignRequestCommands, ...launchRunCommands, ...launchPauseCommands, ...launchActivateCommands, ...objectStateCommands, ...stateReadPruneCommands, ...manageCommands, ...mcpAdsDraftCommands];
 export const adsQueries = [...autoboostQueries, ...accountQueries, ...attributionQueries, ...syncQueries, ...invoiceQueries, ...summaryQueries, ...managedSpendQueries, ...flagQueries, ...flagSettingQueries, ...todayQueries, ...weeklyNoteQueries, ...campaignQueries, ...flightQueries, ...boostQueries, ...campaignRequestQueries, ...writeConnectionQueries, ...writeQueries, ...committedQueries, ...launchPauseQueries, ...objectStateQueries, ...manageQueries, ...mcpAdsQueries];

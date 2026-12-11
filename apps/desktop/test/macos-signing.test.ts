@@ -17,6 +17,7 @@ import {
   MAC_CHECKSUMS_FILENAME,
   MAC_DARWIN_ENTITLEMENTS_PATH,
   MAC_HELPER_ENTITLEMENTS_PATH,
+  MAC_NATIVE_ENTITLEMENTS_PATH,
   MAC_RELEASE_MANIFEST_FILENAME,
   parseCodesignIdentities,
   parseKeychainSearchList,
@@ -62,6 +63,12 @@ describe('macOS packaging CLI & signing helpers', () => {
       arches: ['arm64', 'x64'],
       sign: false,
     });
+    expect(parseMacPackageArgs(['--arch', 'arm64', '--skip-native'])).toEqual({
+      version: undefined,
+      arches: ['arm64'],
+      sign: false,
+      skipNative: true,
+    });
     expect(() => parseMacPackageArgs(['--version', '1.2'])).toThrow(/X\.Y\.Z/);
     expect(() => parseMacPackageArgs(['--version', '1.0.0', '--version', '2.0.0'])).toThrow(/multiple times/);
     expect(() => parseMacPackageArgs(['--arch', 'ia32'])).toThrow(/arm64, x64, or all/);
@@ -97,6 +104,14 @@ describe('macOS packaging CLI & signing helpers', () => {
         '/tmp/Ludy Desktop.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler',
       ),
     ).toBe(MAC_HELPER_ENTITLEMENTS_PATH);
+    expect(
+      selectMacEntitlementsForFile(
+        '/tmp/Ludy Desktop.app/Contents/Resources/app.asar.unpacked/bin/ludy-coreaudio-tap',
+      ),
+    ).toBe(MAC_NATIVE_ENTITLEMENTS_PATH);
+    const nativePlist = readFileSync(MAC_NATIVE_ENTITLEMENTS_PATH, 'utf8');
+    expect(nativePlist).not.toContain('allow-jit');
+    expect(nativePlist).not.toContain('audio-input');
 
     const extendInfo = buildMacExtendInfo();
     expect(typeof extendInfo['NSMicrophoneUsageDescription']).toBe('string');

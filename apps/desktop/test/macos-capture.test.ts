@@ -9,16 +9,24 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
-import { createCaptureController, type ConsentWindowViewState } from '../src/capture/controller.ts';
+import {
+  createCaptureController,
+  MAC_SILENT_LOOPBACK_WARNING_TEXT,
+  pillWindowHeight,
+  type ConsentWindowViewState,
+  type PillViewState,
+} from '../src/capture/controller.ts';
 import { createDesktopCaptureModule, type ElectronWorkerBridge } from '../src/capture/desktop-capture.ts';
-import { ProcessLoopbackUnsupportedError } from '../src/capture/interface.ts';
+import { AudioCapturePermissionDeniedError, ProcessLoopbackUnsupportedError } from '../src/capture/interface.ts';
 import { testBox } from './support/recording-box.ts';
 import { createDiskRecordingStore } from '../src/capture/live-sender.ts';
 import {
   classifyMacMeetingProcess,
   isMacOsCoreAudioSupported,
   listMacMeetingApps,
+  MAC_AUDIO_CAPTURE_SETTINGS_URL,
   parseDarwinMajorMinor,
+  resolveMacHelperPath,
   selectMacMeetingApps,
 } from '../src/capture/macos.ts';
 import { listMeetingWindows } from '../src/capture/windows.ts';
@@ -28,6 +36,7 @@ function makeBridgeHarness() {
   const stopHandlers = new Set<() => void>();
   const levelHandlers = new Set<(levels: { loopbackRms: number; micRms: number }) => void>();
   const startConfigs: Array<{ source: string; mode: string; liveNotes: boolean }> = [];
+  const pcmFrames: ArrayBuffer[] = [];
   let armed = 0;
   let disarmed = 0;
 
@@ -42,7 +51,9 @@ function makeBridgeHarness() {
         sendStop: () => {
           queueMicrotask(() => stopHandlers.forEach((cb) => cb()));
         },
-        sendPcm: () => undefined,
+        sendPcm: (buf) => {
+          pcmFrames.push(buf);
+        },
         close: () => undefined,
       };
     },
@@ -71,6 +82,7 @@ function makeBridgeHarness() {
   return {
     bridge,
     startConfigs,
+    pcmFrames,
     emitLevels: (loopbackRms: number, micRms: number) => levelHandlers.forEach((cb) => cb({ loopbackRms, micRms })),
     counts: () => ({ armed, disarmed }),
   };
@@ -191,13 +203,14 @@ describe('macOS Core Audio capture gating, silent-permission warning, and win32 
     await mod.stop();
   });
 
-  it('refuses per-app capture on macOS 14.2+ without silent fallback, then arms Core Audio and surfaces silence-permission alert on system confirmation', async () => {
+  it('refuses per-app capture on macOS 14.2+ without silent fallback when helper is unavailable, then arms Core Audio and surfaces silence-permission alert on system confirmation', async () => {
     const h = makeBridgeHarness();
     const mod = createDesktopCaptureModule({
       isPackaged: false,
       resourcesPath: '',
       platform: 'darwin',
       darwinRelease: '23.2.0',
+      resolveMacHelperPath: () => null,
       bridge: h.bridge,
     });
 
@@ -286,8 +299,10 @@ describe('macOS Core Audio capture gating, silent-permission warning, and win32 
           resourcesPath: '',
           platform: 'darwin',
           darwinRelease: '23.2.0',
+          resolveMacHelperPath: () => null,
           bridge: newMacHarness.bridge,
         }),
+        platform: 'darwin',
         recordingStore: createDiskRecordingStore(root, testBox()),
         fetch: async (url) => {
           if (String(url).endsWith('/api/rpc/meetings/create')) {
@@ -319,7 +334,7 @@ describe('macOS Core Audio capture gating, silent-permission warning, and win32 
       });
       expect(enPrompt.ok).toBe(false);
       expect(enPrompt.systemFallbackRequired).toBe(true);
-      expect(enPrompt.error).toContain('Trên macOS, Ludy chưa tách riêng âm thanh từng ứng dụng');
+      expect(enPrompt.error).toContain('Core Audio');
       expect(newViews.at(-1)?.systemFallbackRequired).toBe(true);
 
       const viPrompt = await newMacController.startCapture({
@@ -333,7 +348,7 @@ describe('macOS Core Audio capture gating, silent-permission warning, and win32 
       });
       expect(viPrompt.ok).toBe(false);
       expect(viPrompt.systemFallbackRequired).toBe(true);
-      expect(viPrompt.error).toContain('Trên macOS, Ludy chưa tách riêng âm thanh từng ứng dụng');
+      expect(viPrompt.error).toContain('Core Audio');
       expect(createdOnNewMac).toBe(0);
       expect(newMacHarness.counts().armed).toBe(0);
 
@@ -520,6 +535,271 @@ describe('macOS Core Audio capture gating, silent-permission warning, and win32 
       expect(trayStates.at(-1)?.phase).toBe('idle');
     } finally {
       await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('macOS 14.2+ native per-app Core Audio Process Tap (#8094)', () => {
+  function makeMockHelperProcess() {
+    const ee = new EventEmitter() as EventEmitter & {
+      stdin: PassThrough;
+      stdout: PassThrough;
+      stderr: PassThrough;
+      exitCode: number | null;
+      killed: boolean;
+      kill(): boolean;
+    };
+    ee.stdin = new PassThrough();
+    ee.stdout = new PassThrough();
+    ee.stderr = new PassThrough();
+    ee.exitCode = null;
+    ee.killed = false;
+    ee.kill = () => {
+      ee.killed = true;
+      if (ee.exitCode === null) ee.exitCode = 0;
+      ee.emit('exit', 0);
+      ee.emit('close', 0);
+      return true;
+    };
+    return ee;
+  }
+
+  it('resolves packaged and dev helper paths on darwin only, failing closed in packaged mode', () => {
+    expect(resolveMacHelperPath({ platform: 'win32', isPackaged: true, resourcesPath: '/Applications/Ludy.app/Contents/Resources' })).toBeNull();
+    const packagedPath = join('/Applications/Ludy Desktop.app/Contents/Resources', 'app.asar.unpacked', 'bin', 'ludy-coreaudio-tap');
+    expect(
+      resolveMacHelperPath({
+        platform: 'darwin',
+        isPackaged: true,
+        resourcesPath: '/Applications/Ludy Desktop.app/Contents/Resources',
+        exists: (p) => p === packagedPath,
+      }),
+    ).toBe(packagedPath);
+    // Packaged mode must fail closed and never fall back to dev relative paths outside app.asar.unpacked.
+    expect(
+      resolveMacHelperPath({
+        platform: 'darwin',
+        isPackaged: true,
+        resourcesPath: '/Applications/Ludy Desktop.app/Contents/Resources',
+        exists: (p) => p !== packagedPath,
+      }),
+    ).toBeNull();
+    expect(
+      resolveMacHelperPath({
+        platform: 'darwin',
+        isPackaged: true,
+        resourcesPath: '',
+        exists: () => true,
+      }),
+    ).toBeNull();
+    // Dev mode resolves apps/desktop/out/native/darwin-<arch>/ludy-coreaudio-tap cleanly.
+    const devHit = resolveMacHelperPath({
+      platform: 'darwin',
+      isPackaged: false,
+      arch: 'arm64',
+      exists: (p) => p.replace(/\\/g, '/').endsWith('/apps/desktop/out/native/darwin-arm64/ludy-coreaudio-tap'),
+    });
+    expect(devHit?.replace(/\\/g, '/')).toMatch(/\/apps\/desktop\/out\/native\/darwin-arm64\/ludy-coreaudio-tap$/);
+    expect(MAC_AUDIO_CAPTURE_SETTINGS_URL).toBe('x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture');
+  });
+
+  it('probes via --probe-pid, starts per-app Core Audio tap in mode coreaudio, streams PCM frames, and ends cleanly on mid-capture exit', async () => {
+    const h = makeBridgeHarness();
+    const spawned: Array<{ exe: string; args: readonly string[] }> = [];
+    let activeProc: ReturnType<typeof makeMockHelperProcess> | null = null;
+
+    const mod = createDesktopCaptureModule({
+      isPackaged: true,
+      resourcesPath: '/Applications/Ludy Desktop.app/Contents/Resources',
+      platform: 'darwin',
+      darwinRelease: '23.2.0',
+      resolveMacHelperPath: () => '/Applications/Ludy Desktop.app/Contents/Resources/app.asar.unpacked/bin/ludy-coreaudio-tap',
+      bridge: h.bridge,
+      spawnHelper: (exe, args) => {
+        spawned.push({ exe, args });
+        const proc = makeMockHelperProcess();
+        activeProc = proc;
+        if (args[0] === '--probe-pid') {
+          queueMicrotask(() => {
+            proc.exitCode = 0;
+            proc.emit('exit', 0);
+            proc.emit('close', 0);
+          });
+        } else {
+          queueMicrotask(() => proc.stderr.write('COREAUDIO_READY\n'));
+        }
+        return proc as unknown as ChildProcessWithoutNullStreams;
+      },
+    });
+
+    await mod.probe!('system-audio-and-microphone', '', { targetPid: 301 });
+    expect(spawned[0]?.args).toEqual(['--probe-pid', '301']);
+
+    const unexpectedEnds: string[] = [];
+    await mod.start('system-audio-and-microphone', '', {
+      targetPid: 301,
+      onUnexpectedEnd: (reason) => unexpectedEnds.push(reason),
+    });
+    expect(spawned[1]?.args).toEqual(['--pid', '301']);
+    expect(h.counts().armed).toBe(0);
+    expect(h.startConfigs.at(-1)).toEqual({ source: 'system-audio-and-microphone', mode: 'coreaudio', liveNotes: false });
+
+    // Pipe 16 bytes (4 stereo Int16 frames) split across uneven chunks to verify frame alignment.
+    activeProc!.stdout.write(Buffer.alloc(6, 1));
+    activeProc!.stdout.write(Buffer.alloc(10, 2));
+    expect(h.pcmFrames.reduce((sum, b) => sum + b.byteLength, 0)).toBe(16);
+
+    // Unexpected helper exit mid-capture surfaces onUnexpectedEnd.
+    activeProc!.exitCode = 1;
+    activeProc!.emit('exit', 1);
+    activeProc!.emit('close', 1);
+    expect(unexpectedEnds).toEqual(['unknown']);
+
+    await mod.stop();
+  });
+
+  it('surfaces AudioCapturePermissionDeniedError on exit 43 without creating a server meeting and exposes macOS System Settings action', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ludy-mac-perm-'));
+    try {
+      const views: ConsentWindowViewState[] = [];
+      let meetingsCreated = 0;
+      const h = makeBridgeHarness();
+
+      const mod = createDesktopCaptureModule({
+        isPackaged: true,
+        resourcesPath: '/Applications/Ludy Desktop.app/Contents/Resources',
+        platform: 'darwin',
+        darwinRelease: '24.0.0',
+        resolveMacHelperPath: () => '/fake/ludy-coreaudio-tap',
+        bridge: h.bridge,
+        spawnHelper: () => {
+          const proc = makeMockHelperProcess();
+          queueMicrotask(() => {
+            proc.stderr.write('AUDIO_CAPTURE_PERMISSION_DENIED:1\n');
+            proc.exitCode = 43;
+            proc.emit('exit', 43);
+            proc.emit('close', 43);
+          });
+          return proc as unknown as ChildProcessWithoutNullStreams;
+        },
+      });
+
+      await expect(mod.probe!('system-audio-and-microphone', '', { targetPid: 401 })).rejects.toBeInstanceOf(
+        AudioCapturePermissionDeniedError,
+      );
+
+      const controller = createCaptureController({
+        capture: mod,
+        platform: 'darwin',
+        recordingStore: createDiskRecordingStore(root, testBox()),
+        fetch: async () => {
+          meetingsCreated += 1;
+          return new Response(JSON.stringify({ json: { meetingId: 'never' } }), { status: 200 });
+        },
+        listWindows: async () => [],
+        getSession: () => ({ ludyUrl: 'https://ludy.example.vn', token: 'crx_t', uploads: 'direct', meetingsEnabled: true, agendaEnabled: false }),
+        onTrayState: () => undefined,
+        ui: {
+          updateConsentState: (s) => views.push(s),
+          showPill: () => undefined,
+          updatePill: () => undefined,
+          hidePill: () => undefined,
+          closeConsent: () => undefined,
+        },
+      });
+
+      const outcome = await controller.startCapture({
+        title: 'Zalo call',
+        consentMethod: 'told_at_start',
+        consentAgreed: true,
+        noticeLanguage: 'vi',
+        liveNotes: false,
+        source: 'system-audio-and-microphone',
+        targetPid: 401,
+      });
+      expect(outcome.ok).toBe(false);
+      expect(outcome.macAudioSettingsAvailable).toBe(true);
+      expect(outcome.systemFallbackRequired).toBeUndefined();
+      expect(outcome.error).toContain('System Audio Recording Only');
+      expect(views.at(-1)?.macAudioSettingsAvailable).toBe(true);
+      expect(views.at(-1)?.systemFallbackRequired).toBe(false);
+      expect(meetingsCreated).toBe(0);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('surfaces Sequoia silent-loopback guidance and settings button on the macOS pill', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ludy-mac-pill-'));
+    try {
+      const pillUpdates: PillViewState[] = [];
+      const h = makeBridgeHarness();
+      const mod = createDesktopCaptureModule({
+        isPackaged: true,
+        resourcesPath: '/Applications/Ludy Desktop.app/Contents/Resources',
+        platform: 'darwin',
+        darwinRelease: '24.0.0',
+        resolveMacHelperPath: () => '/fake/ludy-coreaudio-tap',
+        bridge: h.bridge,
+        spawnHelper: (_exe, args) => {
+          const proc = makeMockHelperProcess();
+          if (args[0] === '--probe-pid') {
+            queueMicrotask(() => {
+              proc.exitCode = 0;
+              proc.emit('exit', 0);
+              proc.emit('close', 0);
+            });
+          } else {
+            queueMicrotask(() => proc.stderr.write('COREAUDIO_READY\n'));
+          }
+          return proc as unknown as ChildProcessWithoutNullStreams;
+        },
+      });
+
+      const controller = createCaptureController({
+        capture: mod,
+        platform: 'darwin',
+        recordingStore: createDiskRecordingStore(root, testBox()),
+        fetch: async (url) => {
+          if (String(url).endsWith('/api/rpc/meetings/create')) {
+            return new Response(JSON.stringify({ json: { meetingId: 'mtg-mac-tap' } }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ json: { open: true } }), { status: 200 });
+        },
+        listWindows: async () => [],
+        getSession: () => ({ ludyUrl: 'https://ludy.example.vn', token: 'crx_t', uploads: 'direct', meetingsEnabled: true, agendaEnabled: false }),
+        onTrayState: () => undefined,
+        ui: {
+          updateConsentState: () => undefined,
+          showPill: (s) => pillUpdates.push(s),
+          updatePill: (s) => pillUpdates.push(s),
+          hidePill: () => undefined,
+          closeConsent: () => undefined,
+        },
+      });
+
+      const started = await controller.startCapture({
+        title: 'Slack huddle',
+        consentMethod: 'told_at_start',
+        consentAgreed: true,
+        noticeLanguage: 'vi',
+        liveNotes: false,
+        source: 'system-audio-and-microphone',
+        targetPid: 501,
+      });
+      expect(started).toEqual({ ok: true, meetingId: 'mtg-mac-tap' });
+
+      for (let i = 0; i < 7; i += 1) {
+        h.emitLevels(0, 0.1);
+      }
+      const latestPill = pillUpdates.at(-1);
+      expect(latestPill?.warning).toBe(MAC_SILENT_LOOPBACK_WARNING_TEXT);
+      expect(latestPill?.macAudioSettingsAvailable).toBe(true);
+      expect(pillWindowHeight(latestPill!)).toBe(68 + 64 + 64);
+
+      await controller.stopCapture('user');
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   });
 });
