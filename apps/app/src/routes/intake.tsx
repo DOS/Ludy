@@ -521,6 +521,7 @@ export function IntakePage() {
         filename={previewItem?.filename ?? ''}
         contentType={previewItem?.contentType ?? ''}
         extractedPreview={previewItem?.extractedPreview ?? null}
+        legalEntityId={legalEntityId}
       />
     </div>
   );

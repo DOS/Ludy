@@ -11,6 +11,7 @@ import { fixedAssetCommands, fixedAssetQueries } from './fixed-assets.ts';
 import { createAccount, setVendorDefaultAccount, updateAccount } from './accounts.ts';
 import { categorizationCommands, categorizationQueries } from './categorization.ts';
 import { intakeCommands, intakeQueries, type FinanceCommandList, type FinanceQueryList } from './intake.ts';
+import { financeInvoiceAdjustmentMatchQuery } from './invoice-adjustment.ts';
 import { recordPurchase, revisePurchase } from './record.ts';
 import { cashVouchers, openForeignInvoices, prepareVoucher, recordVoucher, voucherGet, vouchersList } from './cash-voucher.ts';
 import { prepareJournalVoucher, recordJournalVoucher } from './journal-voucher.ts';
@@ -607,6 +608,7 @@ export const financeQueries: FinanceQueryList = [
   ...misaGoodsCodeQueries,
   ...categorizationQueries,
   ...intakeQueries(),
+  financeInvoiceAdjustmentMatchQuery,
   financeLyOpsKillSwitchQuery,
 ];
 export {
@@ -648,4 +650,5 @@ export {
 export { INTEGRATION_PROBE_PER_HOUR, INTEGRATION_PROBE_TARGET } from './integration-probe.ts';
 export { financeManifest } from './manifest.ts';
 export * from './domain/intake-classifier.ts';
+export * from './domain/invoice-adjustment-draft.ts';
 export { INTAKE_APPROVE_BATCH_MAX, INTAKE_RULE_LIMIT } from './intake.ts';

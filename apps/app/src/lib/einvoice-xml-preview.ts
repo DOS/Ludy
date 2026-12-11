@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Pure, read-only ND123/TT78 Vietnam e-invoice XML preview parser for the Documents wide PeekSheet (#7941).
+// Pure, read-only ND123/TT78 Vietnam e-invoice XML preview parser for the Documents wide PeekSheet (#7941)
+// and ND123 Purchase Discount & Return Adjustment detector (Wave 68d, Refs #8068).
 // Uses browser DOMParser ('application/xml') and reads textContent only (never innerHTML).
+import { money } from '@ludy/l10n-vn';
 
 export interface EInvoiceXmlParty {
   name: string;
@@ -16,6 +18,14 @@ export interface EInvoiceXmlLine {
   unitPrice: string;
   vatRate: string;
   amount: string;
+  isTradeDiscount?: boolean;
+}
+
+export interface EInvoiceXmlRelatedInvoice {
+  kind: 'replacement' | 'adjustment';
+  series: string;
+  number: string;
+  issueDate: string;
 }
 
 export interface EInvoiceXmlPreview {
@@ -29,12 +39,83 @@ export interface EInvoiceXmlPreview {
   subtotal: string;
   vatAmount: string;
   total: string;
+  relatedInvoice?: EInvoiceXmlRelatedInvoice | null;
+  tradeDiscountLineCount?: number;
+}
+
+export type PreviewAdjustmentKind =
+  | 'trade_discount'
+  | 'return_decrease'
+  | 'adjustment_decrease'
+  | 'adjustment_increase'
+  | 'replacement';
+
+const DECIMAL_RE = /^-?\d+(\.\d+)?$/;
+const RETURN_KEYWORDS = ['trả lại', 'tra lai', 'hàng trả', 'hang tra', 'hoàn trả', 'hoan tra', 'xuất trả', 'xuat tra'];
+const DISCOUNT_KEYWORDS = ['chiết khấu', 'chiet khau', 'giảm giá', 'giam gia', 'cktm'];
+
+function parsePreviewMoney(raw: string): ReturnType<typeof money> {
+  const trimmed = raw.trim();
+  if (!trimmed || !DECIMAL_RE.test(trimmed)) return money('0');
+  return money(trimmed);
+}
+
+export function detectPreviewAdjustmentKind(preview: EInvoiceXmlPreview): PreviewAdjustmentKind | null {
+  const relatedKind = preview.relatedInvoice?.kind ?? null;
+  const tradeDiscountLineCount = preview.tradeDiscountLineCount ?? 0;
+
+  if (relatedKind === 'replacement') return 'replacement';
+  if (tradeDiscountLineCount > 0) return 'trade_discount';
+
+  const sub = parsePreviewMoney(preview.subtotal);
+  const vat = parsePreviewMoney(preview.vatAmount);
+  const rawTotal = parsePreviewMoney(preview.total);
+  const effectiveTotal = rawTotal.isZero() && (!sub.isZero() || !vat.isZero()) ? sub.plus(vat) : rawTotal;
+  const combinedDesc = preview.lines.map((l) => l.description.toLowerCase()).join(' ');
+  const hasReturnKeyword = RETURN_KEYWORDS.some((kw) => combinedDesc.includes(kw));
+  const hasDiscountKeyword = DISCOUNT_KEYWORDS.some((kw) => combinedDesc.includes(kw));
+
+  if (relatedKind === 'adjustment') {
+    if (hasReturnKeyword) return 'return_decrease';
+    if (hasDiscountKeyword && effectiveTotal.isNegative()) return 'trade_discount';
+    if (effectiveTotal.isNegative() || sub.isNegative()) return 'adjustment_decrease';
+    if (effectiveTotal.isPositive() || sub.isPositive()) return 'adjustment_increase';
+    if (hasDiscountKeyword) return 'trade_discount';
+    return 'adjustment_decrease';
+  }
+
+  if (effectiveTotal.isNegative() || sub.isNegative()) {
+    if (hasReturnKeyword) return 'return_decrease';
+    if (hasDiscountKeyword) return 'trade_discount';
+    return 'adjustment_decrease';
+  }
+
+  return null;
 }
 
 function textOf(parent: Element | null, tag: string): string {
   if (!parent) return '';
   const el = parent.getElementsByTagName(tag)[0];
   return el?.textContent?.trim() ?? '';
+}
+
+function parseRelatedInvoice(doc: Document): EInvoiceXmlRelatedInvoice | null {
+  const relNode = doc.getElementsByTagName('TTHDLQuan')[0] ?? null;
+  if (!relNode) return null;
+  const tchDon = textOf(relNode, 'TCHDon');
+  if (tchDon !== '1' && tchDon !== '2') return null;
+  const formCode = textOf(relNode, 'KHMSHDCLQuan');
+  const symbol = textOf(relNode, 'KHHDCLQuan');
+  const series = `${formCode}${symbol}`;
+  const number = textOf(relNode, 'SHDCLQuan');
+  const issueDate = textOf(relNode, 'NLHDCLQuan');
+  if (!number && !series) return null;
+  return {
+    kind: tchDon === '1' ? 'replacement' : 'adjustment',
+    series,
+    number,
+    issueDate,
+  };
 }
 
 export function isXmlInvoiceFile(fileMeta: { filename: string; contentType: string } | null | undefined): boolean {
@@ -69,15 +150,24 @@ export function parseEInvoiceXmlPreview(xml: string): EInvoiceXmlPreview | null 
   const issueDate = textOf(ttChung, 'NLap');
   const currency = textOf(ttChung, 'DVTTe') || 'VND';
 
-  const lines: EInvoiceXmlLine[] = lineNodes.slice(0, 100).map((node, idx) => ({
-    lineNo: textOf(node, 'STT') || String(idx + 1),
-    description: textOf(node, 'THHDVu'),
-    unit: textOf(node, 'DVTinh'),
-    quantity: textOf(node, 'SLuong'),
-    unitPrice: textOf(node, 'DGia'),
-    vatRate: textOf(node, 'TSuat'),
-    amount: textOf(node, 'ThTien'),
-  }));
+  const boundedLines = lineNodes.slice(0, 100);
+  let tradeDiscountLineCount = 0;
+  const lines: EInvoiceXmlLine[] = boundedLines.map((node, idx) => {
+    const isTradeDiscount = textOf(node, 'TChat') === '3';
+    if (isTradeDiscount) tradeDiscountLineCount += 1;
+    return {
+      lineNo: textOf(node, 'STT') || String(idx + 1),
+      description: textOf(node, 'THHDVu'),
+      unit: textOf(node, 'DVTinh'),
+      quantity: textOf(node, 'SLuong'),
+      unitPrice: textOf(node, 'DGia'),
+      vatRate: textOf(node, 'TSuat'),
+      amount: textOf(node, 'ThTien'),
+      ...(isTradeDiscount ? { isTradeDiscount: true } : {}),
+    };
+  });
+
+  const relatedInvoice = parseRelatedInvoice(doc);
 
   return {
     series,
@@ -98,5 +188,7 @@ export function parseEInvoiceXmlPreview(xml: string): EInvoiceXmlPreview | null 
     subtotal: textOf(tToan, 'TgTCThue'),
     vatAmount: textOf(tToan, 'TgTThue'),
     total: textOf(tToan, 'TgTTTBSo'),
+    relatedInvoice,
+    tradeDiscountLineCount,
   };
 }

@@ -47,6 +47,8 @@ import {
   zIntakeReclassifyInput,
   zIntakeReclassifyOutput,
   zIntakeRule,
+  zInvoiceAdjustmentMatchInput,
+  zInvoiceAdjustmentMatchOutput,
 } from './finance-intake.ts';
 import {
   zMarketplaceAuthorizeReturn,
@@ -1252,6 +1254,7 @@ export const financeContractParts = {
     approveBatch: oc.input(zIntakeApproveBatchInput).output(zIntakeApproveBatchOutput),
     ruleList: oc.input(z.object({ legalEntityId: zId.optional() })).output(z.array(zIntakeRule)),
     ruleDelete: oc.input(z.object({ id: zId })).output(z.object({ id: zId })),
+    matchInvoiceAdjustment: oc.input(zInvoiceAdjustmentMatchInput).output(zInvoiceAdjustmentMatchOutput),
   },
   financeReceivableReview: {
     get: oc.input(zReceivableReviewInput).output(zReceivableReview),
