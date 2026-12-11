@@ -66,9 +66,15 @@ export type LaunchWriterCaps = z.infer<typeof zLaunchWriter>;
 
 export type LaunchRequest =
   | { level: 'campaign'; name: string; objective: AdsCampaignPlan['objective'] }
-  | { level: 'ad_set'; name: string; campaignId: string; objective: AdsCampaignPlan['objective']; dailyBudget: string; startTime: string; endTime: string; targeting: TargetingNames; pageId: string }
-  | { level: 'creative'; name: string; pageId: string; linkUrl: string; headline: string; primaryText: string; callToAction: AdsCampaignPlan['variants'][number]['callToAction']; mediaFileId: string | null }
+  | { level: 'ad_set'; name: string; campaignId: string; objective: AdsCampaignPlan['objective']; dailyBudget: string; startTime: string; endTime: string; targeting: TargetingNames; pageId?: string }
+  | { level: 'creative'; name: string; pageId?: string; linkUrl: string; headline: string; primaryText: string; callToAction: AdsCampaignPlan['variants'][number]['callToAction']; mediaFileId: string | null }
   | { level: 'ad'; name: string; adSetId: string; creativeId: string };
+
+// Facebook Page connections are required for Meta and the offline sandbox (which exercises the Meta page flow);
+// non-Meta real ad platforms (Google, TikTok, X) launch without a Facebook Page and require an explicit linkUrl.
+export function launchRequiresFacebookPage(provider: string): boolean {
+  return provider === 'metawrite_ads' || provider === 'sandboxwrite_ads';
+}
 
 export type LaunchBegin =
   | { action: 'none'; reason: string }
@@ -284,26 +290,30 @@ export const adsLaunchBegin = defineCommand({
       return none('zone_unknown');
     }
 
-    // Page the ads run as (every ad needs one), as a connection of the org that is active.
-    const page = drafted?.pageConnectionId
+    const requiresPage = launchRequiresFacebookPage(connection.provider);
+    // Page the ads run as (Meta and sandbox launches need an active Facebook Page; non-Meta real platforms use linkUrl directly).
+    const page = requiresPage && drafted?.pageConnectionId
       ? await ctx.trx.selectFrom('ludy_kernel.channel_connection').select(['provider', 'status', 'external_account_id']).where('org_id', '=', ctx.orgId).where('id', '=', drafted.pageConnectionId).executeTakeFirst()
       : undefined;
+    const explicitLinkUrl = plan.linkUrl && plan.linkUrl.trim() !== '' ? plan.linkUrl.trim() : null;
 
     if (launch.state === 'queued') {
       // What the writer cannot carry out is stopped here, before the first call: nothing is created and nothing is spent, so the commitment is released.
       // A flight whose last day has passed in the account's own zone cannot run: the ad set would carry an expired schedule, or the platform would refuse it after the
       // campaign exists. It ends before any call, and a frozen plan cannot be repaired by a retry (the commitment was already over with the flight).
-      const defect = !page
+      const defect = requiresPage && !page
         ? 'page_required'
-        : !writer.objectives.includes(plan.objective)
-          ? 'objective_unsupported'
-          : writer.currencies !== null && !writer.currencies.includes(launch.currency)
-            ? 'currency_unsupported'
-            : plan.mediaFileId !== null && !writer.media
-              ? 'media_unsupported'
-              : launch.end_text < todayIn(account.time_zone as string, ctx.now)
-                ? 'flight_over'
-                : null;
+        : !requiresPage && !explicitLinkUrl
+          ? 'link_url_required'
+          : !writer.objectives.includes(plan.objective)
+            ? 'objective_unsupported'
+            : writer.currencies !== null && !writer.currencies.includes(launch.currency)
+              ? 'currency_unsupported'
+              : plan.mediaFileId !== null && !writer.media
+                ? 'media_unsupported'
+                : launch.end_text < todayIn(account.time_zone as string, ctx.now)
+                  ? 'flight_over'
+                  : null;
       if (defect) {
         await setLaunch(ctx, launch.id, { state: 'launching' });
         await failLaunch(ctx, launch.id, defect);
@@ -333,9 +343,20 @@ export const adsLaunchBegin = defineCommand({
       }
       return none('flight_over');
     }
-    if (!page || page.status !== 'active' || page.provider !== 'facebook_page') {
+    if (requiresPage && (!page || page.status !== 'active' || page.provider !== 'facebook_page')) {
       await needAttention(ctx, launch.id, 'page_inactive');
       return none('page_inactive');
+    }
+    if (!requiresPage && !explicitLinkUrl) {
+      if (await activationEverBegun(ctx, launch.id)) {
+        await stopRunningLaunch(ctx, 'link_url_required', launch.id);
+        await ctx.emit('ads.pause.queued', { launchId: launch.id, adAccountId: launch.ad_account_id });
+        ctx.audit({ launchId: launch.id, adAccountId: launch.ad_account_id, stopped: 'link_url_required' });
+      } else {
+        await failLaunch(ctx, launch.id, 'link_url_required');
+        ctx.audit({ launchId: launch.id, adAccountId: launch.ad_account_id, failed: 'link_url_required' });
+      }
+      return none('link_url_required');
     }
     // The retry: the request of the person is taken, and the launch runs again as the next attempt (the database counts it, and clears the request in the same statement).
     if (launch.state === 'needs_attention') {
@@ -411,7 +432,7 @@ export const adsLaunchBegin = defineCommand({
     const level = stepLevel(next);
     const tag = launch.tag as string;
     const name = objectName(plan.name, tag, next);
-    const pageId = page.external_account_id;
+    const pageId = requiresPage ? (page as NonNullable<typeof page>).external_account_id : '';
     let request: LaunchRequest;
     if (level === 'campaign') request = { level, name, objective: plan.objective };
     else if (level === 'ad_set') {
@@ -432,7 +453,7 @@ export const adsLaunchBegin = defineCommand({
         level,
         name,
         pageId,
-        linkUrl: plan.linkUrl ?? `https://www.facebook.com/${pageId}`,
+        linkUrl: requiresPage ? (explicitLinkUrl ?? `https://www.facebook.com/${pageId}`) : (explicitLinkUrl as string),
         headline: variant.headline,
         primaryText: variant.primaryText,
         callToAction: variant.callToAction,
