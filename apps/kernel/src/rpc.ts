@@ -6412,6 +6412,9 @@ export function createRpcHandler(
       ruleDelete: os.financeIntake.ruleDelete.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.intake.rule_delete', input, { actor, orgId })),
       ),
+      matchInvoiceAdjustment: os.financeIntake.matchInvoiceAdjustment.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.invoice.adjustment_match', input, { actor, orgId })),
+      ),
       efficiencySummary: os.financeIntake.efficiencySummary.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.ai_efficiency.summary', input, { actor, orgId })),
       ),
