@@ -3298,7 +3298,7 @@ export const en = {
     bankFileScopeAllHint: 'Exports all payable employees across banks; each row keeps the employee\'s own beneficiary bank.',
     bankFilePresetLabel: '1-click built-in bank presets',
     bankFilePresetGeneric: 'Default',
-    bankFileLayoutActivePreset: 'Using {preset} built-in preset (bank {bank}).',
+    bankFileLayoutActivePreset: 'Using {preset} preset layout (selected bank: {bank}).',
     bankFileLayoutActiveTemplate: 'Using saved template: {name}.',
     bankFileLayoutActiveGeneric: 'Using generic layout (default 6 columns).',
     vietqr: {

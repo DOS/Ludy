@@ -199,7 +199,13 @@ export const bankFileGet = defineQuery({
     if (targetLines.length === 0) throw new DomainError('HR_BANK_FILE_NO_PEOPLE', 422, 'Không có ai trong bảng lương này nhận lương qua ngân hàng này');
     if (targetLines.length > HR_BANK_FILE_MAX_PEOPLE) throw new DomainError('EXPORT_TOO_LARGE', 422, `Có hơn ${HR_BANK_FILE_MAX_PEOPLE} người trong phạm vi xuất của bảng lương; không xuất được một lần`);
     // Only the exported scope's account numbers are opened, in one batch, after the audit row.
-    const items = targetLines.map((l) => ({ sealed: (byId.get(l.employee_id) as { bank_account_sealed: string }).bank_account_sealed, place: ACCOUNT_PLACE, ref: subjectOf(l.employee_id) }));
+    const items = targetLines.map((l) => {
+      const emp = byId.get(l.employee_id);
+      if (!emp || emp.erased_at !== null || emp.bank_account_sealed === null) {
+        throw new DomainError('HR_BANK_ACCOUNT_MISSING', 422, '1 người trong bảng lương chưa có số tài khoản ngân hàng; hãy bổ sung rồi xuất lại', { missing: 1 });
+      }
+      return { sealed: emp.bank_account_sealed, place: ACCOUNT_PLACE, ref: subjectOf(l.employee_id) };
+    });
     const opened = await ctx.openMany(items);
     // A key shredded since the check (an erasure in between) reads as erased: the same refusal.
     // (an account that is nothing but spaces or control characters is no account)
@@ -208,13 +214,13 @@ export const bankFileGet = defineQuery({
     const content = resolvedLayout !== null && resolvedLayout.content !== '' ? resolvedLayout.content : `Luong thang ${monthText(run.month)}`;
     const rows = targetLines
       .map((l, i) => {
-        const emp = byId.get(l.employee_id) as { display_name: string; bank_code: string };
-        const empBank = bankByCode(emp.bank_code) as { shortName: string };
+        const emp = byId.get(l.employee_id);
+        const empBank = emp?.bank_code ? bankByCode(emp.bank_code) : undefined;
         return {
-          name: clean(emp.display_name),
-          account: clean(String(opened[i]).replace(/\s+/g, '')),
-          bank: empBank.shortName,
-          amount: money(l.net as string).toFixed(),
+          name: clean(emp?.display_name ?? ''),
+          account: clean(String(opened[i] ?? '').replace(/\s+/g, '')),
+          bank: empBank?.shortName ?? emp?.bank_code ?? '',
+          amount: money(l.net ?? '0').toFixed(),
         };
       })
       .sort((a, b) => a.name.localeCompare(b.name, 'vi') || a.account.localeCompare(b.account))

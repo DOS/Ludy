@@ -329,7 +329,7 @@ export function HrBankExportPanel({
         {layout.kind === 'preset'
           ? t('bankFileLayoutActivePreset', {
               preset: HR_VN_BANK_PRESETS[layout.preset].defaultName,
-              bank: HR_VN_BANK_PRESETS[layout.preset].bankCode,
+              bank: bank || HR_VN_BANK_PRESETS[layout.preset].bankCode,
             })
           : layout.kind === 'template' && activeTemplate
             ? t('bankFileLayoutActiveTemplate', { name: activeTemplate.name })

@@ -502,8 +502,8 @@ export interface HrBankFile {
   month: string;
   // The code of the bank this file is for (a bank of VN_BANKS); in `same_bank` scope the rows are the people at that bank, and in `all_employees` scope each row's `bank` cell is that employee's own bank short name.
   bankCode: string;
-  scope: HrBankFileScope;
-  preset: HrVnBankPresetCode | null;
+  scope?: HrBankFileScope | undefined;
+  preset?: HrVnBankPresetCode | null | undefined;
   columns: HrBankFileColumn[];
   // The header text of each column, in the order of `columns`: the generic headers, a built-in preset's, or the saved template's (user text: a string cell, never a formula).
   headers: string[];

@@ -3299,7 +3299,7 @@ export const vi = {
     bankFileScopeAllHint: 'Xuất toàn bộ nhân viên có thực nhận dương; mỗi dòng giữ đúng ngân hàng của nhân viên đó.',
     bankFilePresetLabel: 'Chọn nhanh mẫu chuẩn ngân hàng (1 chạm)',
     bankFilePresetGeneric: 'Mặc định',
-    bankFileLayoutActivePreset: 'Đang dùng mẫu chuẩn {preset} (chọn ngân hàng {bank}).',
+    bankFileLayoutActivePreset: 'Đang dùng bố cục mẫu {preset} (ngân hàng xuất: {bank}).',
     bankFileLayoutActiveTemplate: 'Đang dùng mẫu đã lưu: {name}.',
     bankFileLayoutActiveGeneric: 'Đang dùng bố cục chung (6 cột mặc định).',
     vietqr: {
