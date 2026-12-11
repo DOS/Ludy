@@ -894,8 +894,9 @@ export const vi = {
   },
   financeAskBooks: {
     title: 'Hỏi sổ sách',
-    subtitle: 'Hỏi bằng lời thường, ví dụ "Tháng 10 lãi bao nhiêu?". AI chỉ chọn báo cáo phù hợp với câu hỏi, mọi con số do sổ sách tính và hiện trên thẻ này.',
-    subtitleOff: 'AI đang tắt. Chọn một báo cáo bên dưới, các con số vẫn do sổ sách tính như bình thường.',
+    subtitle: 'Hỏi sổ sách bằng lời thường; mọi số liệu do sổ sách tính.',
+    subtitleInfo: 'Hỏi bằng lời thường, ví dụ "Tháng 10 lãi bao nhiêu?". AI chỉ chọn báo cáo phù hợp với câu hỏi, mọi con số do sổ sách tính và hiện trên thẻ này.',
+    subtitleOff: 'Hỏi sổ sách bằng lời thường khi đồng nghiệp AI được bật.',
     label: 'Câu hỏi của bạn',
     placeholder: 'Ví dụ: Tháng 10 lãi bao nhiêu?',
     ask: 'Hỏi',
@@ -997,7 +998,8 @@ export const vi = {
   // Dự báo dòng tiền 30/60/90 ngày, một thẻ trên Tổng quan của ứng dụng Kế toán (#4391).
   financeCashForecast: {
     title: 'Dự báo dòng tiền 90 ngày tới',
-    subtitle: 'Tiền đang có trong sổ và các khoản dự kiến thu, chi, tính từ hóa đơn và khoản thanh toán trong sổ. Đây là dự báo, không phải cam kết.',
+    subtitle: 'Tiền hiện có và dự kiến thu, chi từ hóa đơn trong sổ.',
+    subtitleInfo: 'Tiền đang có trong sổ và các khoản dự kiến thu, chi, tính từ hóa đơn và khoản thanh toán trong sổ. Đây là dự báo, không phải cam kết.',
     retry: 'Thử lại',
     opening: 'Tiền trong sổ ngày {date}: {amount}',
     low: 'Số dư thấp nhất dự kiến: {amount} vào ngày {date}',
@@ -1134,7 +1136,7 @@ export const vi = {
     },
     staffAdvances: {
       title: 'Tạm ứng nhân viên chưa hoàn',
-      subtitle: 'Tài khoản 141: ai còn giữ tạm ứng, bao nhiêu và từ khi nào. Ở đây không hạch toán gì.',
+      subtitle: 'Theo dõi số dư tạm ứng TK 141 theo từng nhân viên.',
       loading: 'Đang đọc các khoản tạm ứng...',
       retry: 'Thử lại',
       colPerson: 'Người nhận',
@@ -1158,7 +1160,7 @@ export const vi = {
       proposeDocuments: 'Gợi ý chứng từ',
       proposeDocumentsFor: 'Tìm và gợi ý chứng từ quyết toán tạm ứng của {name}',
       proposePanelTitle: 'Chứng từ mua hàng quyết toán tạm ứng cho {name}',
-      proposePanelSubtitle: 'Số dư tạm ứng đang mở (TK 141): {amount}. Chọn chứng từ hoặc nhờ {finance} gợi ý rồi duyệt trên phiếu kế toán.',
+      proposePanelSubtitle: 'TK 141 đang mở: {amount}. Chọn chứng từ hoặc nhờ {finance} gợi ý.',
       humanApprovalBadge: 'Kế toán duyệt trước khi ghi sổ',
       closePanel: 'Đóng',
       loadingCandidates: 'Đang tìm chứng từ mua hàng phù hợp...',
@@ -1195,7 +1197,7 @@ export const vi = {
     },
     receivableReview: {
       title: 'Công nợ phải thu quá hạn theo từng hóa đơn',
-      subtitle: 'Để rà soát nợ phải thu khó đòi cuối năm: từng hóa đơn bán hàng đã quá hạn và quá hạn bao lâu. Không hạch toán gì.',
+      subtitle: 'Rà soát hóa đơn bán hàng quá hạn để đánh giá nợ khó đòi.',
       loading: 'Đang đọc công nợ phải thu...',
       retry: 'Thử lại',
       caution: 'Các tỷ lệ chỉ là mức tham khảo theo Thông tư 48/2019/TT-BTC Điều 6, tính từ hạn thanh toán mà Ludy đang giữ (ngày hóa đơn cộng điều khoản thanh toán của khách). Đây không phải khoản dự phòng đã hạch toán hay được trừ thuế: kế toán quyết định khoản nào cần trích và trích bao nhiêu.',
@@ -1229,7 +1231,7 @@ export const vi = {
     },
     variance: {
       title: 'Biến động chi phí',
-      subtitle: 'Từng dòng chi phí của một tháng đã qua, so với tháng trước và so với mức trung bình của 3 tháng trước đó.',
+      subtitle: 'So sánh chi phí tháng với tháng trước và trung bình 3 tháng.',
       month: { label: 'Tháng xem', option: 'Tháng {month}/{year}' },
       compared: 'Tháng {month}, so với tháng {previous} và với trung bình các tháng từ {from} đến {to}.',
       books: 'Sổ của tháng này theo {regime}.',
@@ -1282,7 +1284,8 @@ export const vi = {
     // Rà soát hằng tháng các bút toán đã ghi sổ trông bất thường (#5182): năm luật tìm ra chúng trong sổ và mọi con số lấy từ đó; câu của đồng nghiệp AI chỉ nói điều có thể đáng xem lại.
     unusual: {
       title: 'Bút toán nên xem lại',
-      subtitle: 'Các bút toán đã ghi sổ trong một tháng đã qua mà một luật thấy bất thường. Mỗi mục là chỗ để xem lại, chưa phải kết luận.',
+      subtitle: 'Các bút toán tháng trước có dấu hiệu bất thường cần xem lại.',
+      subtitleInfo: 'Các bút toán đã ghi sổ trong một tháng đã qua mà một luật thấy bất thường. Mỗi mục là chỗ để xem lại, chưa phải kết luận.',
       month: { label: 'Tháng xem', option: 'Tháng {month}/{year}' },
       books: 'Sổ của tháng này theo {regime}.',
       regimes: { tt133: 'Thông tư 133', tt99: 'Thông tư 99' },
@@ -1330,14 +1333,14 @@ export const vi = {
         by: '{finance} gợi ý một khả năng',
         caution: 'Đây là một khả năng, chưa phải kết luận. Hãy mở chứng từ và tự quyết định.',
       },
-      threshold:
-        'Các luật: hóa đơn giống một hóa đơn đã ghi (cùng nhà cung cấp, số và số tiền); bút toán tay trên tài khoản phải thu, phải trả, thuế GTGT hoặc thuế phải nộp; số tiền từ {factor} lần trở lên hoặc từ một phần {factor} trở xuống so với mức thường của một nhà cung cấp hay khách hàng trên một tài khoản (trung vị {months} tháng gần nhất, có ít nhất {history} bút toán trước đó, chênh từ {minDiff} trở lên và nằm ngoài biên độ thường thấy); tài khoản chưa từng dùng; và bút toán do người nhập vào ngày nghỉ từ {offDay} trở lên. Đây là các ngưỡng mặc định.',
+      threshold: 'Ngưỡng mặc định: lệch >= {factor}x ({months} tháng, >= {history} mục, >= {minDiff}), ngày nghỉ >= {offDay}.',
+      thresholdInfo: 'Các luật: hóa đơn giống một hóa đơn đã ghi (cùng nhà cung cấp, số và số tiền); bút toán tay trên tài khoản phải thu, phải trả, thuế GTGT hoặc thuế phải nộp; số tiền từ {factor} lần trở lên hoặc từ một phần {factor} trở xuống so với mức thường của một nhà cung cấp hay khách hàng trên một tài khoản (trung vị {months} tháng gần nhất, có ít nhất {history} bút toán trước đó, chênh từ {minDiff} trở lên và nằm ngoài biên độ thường thấy); tài khoản chưa từng dùng; và bút toán do người nhập vào ngày nghỉ từ {offDay} trở lên. Đây là các ngưỡng mặc định.',
       calendar: 'Ngày nghỉ theo lịch chung các ngày lễ. Những ngày nhà nước điều chỉnh chưa có trong đó, và năm 2027 chưa được xác nhận.',
     },
     // Tóm tắt quý bằng lời dễ hiểu (#5183): mọi số liệu và nhãn đều đọc từ sổ; câu của đồng nghiệp AI kế toán chỉ diễn đạt các nhãn và nằm cạnh tên dòng của nó.
     quarter: {
       title: 'Quý này nói gì',
-      subtitle: 'Cho một quý đã qua: doanh thu, chi phí và lợi nhuận, tiền, công nợ, thuế và kho, so với quý trước và cùng kỳ năm trước.',
+      subtitle: 'Tổng hợp kết quả quý so với quý trước và cùng kỳ năm trước.',
       quarter: { label: 'Quý xem' },
       quarterName: 'Quý {n}/{year}',
       loading: 'Đang tải…',
@@ -1407,7 +1410,8 @@ export const vi = {
     },
     fx: {
       title: 'Đánh giá lại số dư ngoại tệ cuối năm',
-      subtitle: 'Các hóa đơn ngoại tệ còn mở và các số dư bạn nhập, tính theo tỷ giá bạn nhập cho từng loại tiền tại ngày báo cáo, kèm chênh lệch. Bảng tính để bạn và kế toán xem.',
+      subtitle: 'Đánh giá lại hóa đơn và số dư ngoại tệ theo tỷ giá cuối kỳ.',
+      subtitleInfo: 'Các hóa đơn ngoại tệ còn mở và các số dư bạn nhập, tính theo tỷ giá bạn nhập cho từng loại tiền tại ngày báo cáo, kèm chênh lệch. Bảng tính để bạn và kế toán xem.',
       badge: 'Bảng tính, chưa ghi sổ gì',
       provisional: 'Số liệu tạm, kế toán chưa xác nhận quy định và bảng tính',
       date: 'Ngày báo cáo',
@@ -1473,7 +1477,8 @@ export const vi = {
     },
     cit: {
       title: 'Ước tính thuế TNDN tạm nộp',
-      subtitle: 'Ước tính từ sổ sách để biết trước số thuế thu nhập doanh nghiệp tạm nộp mỗi quý. {brand} không nộp tờ khai 03/TNDN.',
+      subtitle: 'Ước tính thuế TNDN tạm nộp quý từ sổ sách ({brand} không nộp thay).',
+      subtitleInfo: 'Ước tính từ sổ sách để biết trước số thuế thu nhập doanh nghiệp tạm nộp mỗi quý. {brand} không nộp tờ khai 03/TNDN.',
       quarter: { label: 'Quý xem' },
       quarterName: 'Quý {n}/{year}',
       badge: 'Ước tính',
@@ -1525,7 +1530,8 @@ export const vi = {
       rule80: 'Cần nhớ: tổng số thuế tạm nộp của 4 quý không được thấp hơn 80% số thuế phải nộp theo quyết toán năm (Nghị định 252/2026/NĐ-CP Điều 24 khoản 3, từ 01/07/2026).',
       inputs: {
         title: 'Cho {brand} biết về doanh nghiệp để thuế suất đúng',
-        intro: 'Sổ sách không biết doanh nghiệp thành lập khi nào, tờ khai quyết toán ghi bao nhiêu doanh thu, hay doanh nghiệp có liên kết với doanh nghiệp không đủ điều kiện hưởng thuế suất thấp hay không. Những gì bạn nhập ở đây làm thay đổi thuế suất bên trên; không có bút toán nào được ghi.',
+        intro: 'Bổ sung thông tin để xác định thuế suất; không ghi sổ.',
+        introInfo: 'Sổ sách không biết doanh nghiệp thành lập khi nào, tờ khai quyết toán ghi bao nhiêu doanh thu, hay doanh nghiệp có liên kết với doanh nghiệp không đủ điều kiện hưởng thuế suất thấp hay không. Những gì bạn nhập ở đây làm thay đổi thuế suất bên trên; không có bút toán nào được ghi.',
         thisYear: 'Về năm {year}',
         priorYear: 'Về năm {year}, năm trước',
         foundedOn: 'Ngày thành lập, nếu thành lập trong năm {year}',
@@ -1542,7 +1548,8 @@ export const vi = {
       },
       trueUp: {
         title: 'Điều chỉnh thuế của năm trước',
-        intro: 'Dùng khi tờ khai của một năm trước ra số thuế cao hơn số đã ghi sổ. Hệ thống tạo một đề xuất bút toán Nợ chi phí thuế TNDN / Có tài khoản 3334 cho số tiền bạn nhập, ngày hôm nay; một người duyệt trong Hộp thư. Số ước tính của năm nay không tính bút toán này vào số đã ghi của năm nay.',
+        intro: 'Tạo đề xuất điều chỉnh tăng thuế TNDN năm trước (Nợ 821 / Có 3334).',
+        introInfo: 'Dùng khi tờ khai của một năm trước ra số thuế cao hơn số đã ghi sổ. Hệ thống tạo một đề xuất bút toán Nợ chi phí thuế TNDN / Có tài khoản 3334 cho số tiền bạn nhập, ngày hôm nay; một người duyệt trong Hộp thư. Số ước tính của năm nay không tính bút toán này vào số đã ghi của năm nay.',
         year: 'Năm thuế cần điều chỉnh',
         amount: 'Số thuế phải ghi thêm (đồng)',
         submit: 'Tạo đề xuất',
@@ -1553,7 +1560,8 @@ export const vi = {
       caution: 'Đây là số ước tính từ sổ sách, không phải tờ khai. Kế toán xác nhận trước khi nộp.',
       propose: {
         title: 'Ghi nhận chi phí thuế TNDN năm {year}',
-        intro: '{finance} đề xuất bút toán Nợ chi phí thuế TNDN / Có tài khoản 3334 ngày 31/12 năm {year} cho phần ước tính chưa ghi có trên 3334: {amount}. Một người duyệt trong Hộp thư và phải xác thực lại trước khi ghi sổ.',
+        intro: '{finance} đề xuất Nợ chi phí thuế TNDN / Có tài khoản 3334 năm {year} ({amount}); duyệt và xác thực lại trong Hộp thư.',
+        introInfo: '{finance} đề xuất bút toán Nợ chi phí thuế TNDN / Có tài khoản 3334 ngày 31/12 năm {year} cho phần ước tính chưa ghi có trên 3334: {amount}. Một người duyệt trong Hộp thư và phải xác thực lại trước khi ghi sổ.',
         submit: 'Tạo đề xuất',
         created: 'Đã tạo đề xuất bút toán thuế TNDN năm {year}.',
         view: 'Xem đề xuất',
@@ -1573,7 +1581,7 @@ export const vi = {
     },
     expenses: {
       title: 'Chi phí của kỳ theo nhóm',
-      subtitle: 'Giá vốn, chi phí bán hàng, quản lý kinh doanh, tài chính và chi phí khác, nhóm lớn nhất trước.',
+      subtitle: 'Cơ cấu giá vốn và chi phí, sắp xếp từ lớn đến nhỏ.',
       none: 'Kỳ này chưa có chi phí.',
       groups: {
         '632': 'Giá vốn hàng bán (632)',
@@ -1586,7 +1594,7 @@ export const vi = {
     // Danh sách việc chốt sổ tháng: mỗi mục và số lượng do code đọc từ sổ, văn bản cố định; ghi chú của đồng nghiệp AI chỉ sắp thứ tự.
     monthClose: {
       title: 'Chốt sổ tháng',
-      subtitle: 'Những việc còn mở trước khi khóa sổ tháng của pháp nhân đang chọn. Mỗi con số đọc thẳng từ sổ.',
+      subtitle: 'Danh sách việc cần hoàn tất trước khi khóa sổ tháng.',
       retry: 'Thử lại',
       month: { label: 'Tháng', option: 'Tháng {month}/{year}' },
       note: {
@@ -1665,7 +1673,8 @@ export const vi = {
     },
     yearEnd: {
       title: 'Kết thúc năm',
-      subtitle: 'Những việc còn mở trước khi khóa sổ năm và nộp tờ khai của pháp nhân đang chọn. Mỗi trạng thái đọc thẳng từ sổ; mỗi hạn nộp lấy từ lịch thuế.',
+      subtitle: 'Việc cần hoàn tất trước khi khóa sổ năm và nộp quyết toán.',
+      subtitleInfo: 'Những việc còn mở trước khi khóa sổ năm và nộp tờ khai của pháp nhân đang chọn. Mỗi trạng thái đọc thẳng từ sổ; mỗi hạn nộp lấy từ lịch thuế.',
       retry: 'Thử lại',
       year: { label: 'Năm', option: 'Năm {year}' },
       note: {
@@ -1770,7 +1779,8 @@ export const vi = {
       },
       carryResult: {
         title: 'Đồng nghiệp AI {finance} đề xuất chuyển số dư 4212 năm {year} sang 4211',
-        intro: 'Tạo một phiếu kế toán ngày đầu năm tài chính mới để kết chuyển toàn bộ số dư 4212 tại cuối năm {year} sang 4211. Bạn kiểm tra và duyệt trong Hộp duyệt.',
+        intro: 'Tạo phiếu kết chuyển số dư 4212 năm {year} sang 4211 để duyệt.',
+        introInfo: 'Tạo một phiếu kế toán ngày đầu năm tài chính mới để kết chuyển toàn bộ số dư 4212 tại cuối năm {year} sang 4211. Bạn kiểm tra và duyệt trong Hộp duyệt.',
         submit: 'Tạo đề xuất chuyển sang 4211',
         created: 'Đã tạo đề xuất chuyển số dư 4212 năm {year} sang 4211.',
         view: 'Xem trong Hộp duyệt',
@@ -2246,7 +2256,8 @@ export const vi = {
   },
   taxCalendar: {
     title: 'Việc thuế trong 30 ngày tới',
-    subtitle: 'Tờ khai, khoản nộp và báo cáo của mọi doanh nghiệp bạn phụ trách đến hạn trong 30 ngày, cùng các việc đã quá hạn mà chưa đánh dấu xong. Chọn các việc áp dụng cho từng doanh nghiệp trong Cài đặt.',
+    subtitle: 'Tờ khai và khoản nộp sắp đến hạn (30 ngày) hoặc quá hạn.',
+    subtitleInfo: 'Tờ khai, khoản nộp và báo cáo của mọi doanh nghiệp bạn phụ trách đến hạn trong 30 ngày, cùng các việc đã quá hạn mà chưa đánh dấu xong. Chọn các việc áp dụng cho từng doanh nghiệp trong Cài đặt.',
     columns: { due: 'Hạn', company: 'Doanh nghiệp', obligation: 'Việc', period: 'Kỳ' },
     obligations: {
       vat_return: 'Tờ khai thuế GTGT',
@@ -2463,7 +2474,7 @@ export const vi = {
     bank: {
       open: 'Ngân hàng',
       openOf: 'Tài khoản ngân hàng của {name}',
-      intro: 'Số tài khoản được mã hóa trên máy chủ và không bao giờ hiện lại đầy đủ: chỉ thấy tên ngân hàng và 4 số cuối. Mỗi thay đổi cần xác thực hai lớp và được ghi vào lịch sử.',
+      intro: 'Số tài khoản được mã hóa, chỉ hiện 4 số cuối; sửa cần xác thực 2FA.',
       none: 'Chưa có tài khoản ngân hàng nào.',
       bankName: 'Ngân hàng',
       accountHolder: 'Chủ tài khoản',
@@ -2536,8 +2547,7 @@ export const vi = {
   },
   accounts: {
     title: 'Hệ thống tài khoản',
-    intro:
-      'Tài khoản theo TT133 dùng chung và không sửa được. Thêm tài khoản con để ghi sổ chi tiết hơn, ví dụ 1121.VCB cho từng ngân hàng hoặc 6422.HCM cho từng bộ phận; báo cáo cộng tài khoản con vào tài khoản cha. Tài khoản con không bao giờ bị xóa, nên bút toán đã ghi luôn giữ đúng tài khoản.',
+    intro: 'Thêm tài khoản con dưới hệ thống TT133 để theo dõi chi tiết.',
     empty: 'Chưa có tài khoản con nào.',
     under: 'Thuộc {parent} · cộng vào {root}',
     inactive: 'Đã ngừng dùng',
@@ -2561,8 +2571,7 @@ export const vi = {
   },
   misaGoods: {
     title: 'Mã hàng và mã kho cho MISA',
-    intro:
-      'Hóa đơn mua nguyên vật liệu, công cụ dụng cụ và hàng hóa (TK 152, 153, 156) được xuất vào mẫu "Chứng từ mua hàng nhập kho" của MISA. Mẫu này cần mã hàng và mã kho đã có trong danh mục MISA của khách hàng. Đặt mã cho từng tài khoản ở đây; tài khoản con chưa đặt mã sẽ dùng mã của tài khoản cha.',
+    intro: 'Hóa đơn mua nguyên vật liệu, công cụ dụng cụ và hàng hóa (TK 152-156).',
     codes: 'Mã hàng {item} · Kho {warehouse}',
     default: 'Mặc định',
     inherited: 'Theo TK {code}',
@@ -7744,11 +7753,12 @@ export const vi = {
     invoice: 'Hóa đơn phí',
     clearable: 'Cấn trừ được',
     settlementsTitle: 'Kỳ đối soát chờ ghi sổ',
-    settlementsHint: 'Mỗi kỳ ghi một bút toán cho mỗi tháng giao, cùng một đề xuất: sàn nợ bạn tiền bán hàng (131), tách thành doanh thu (511) và thuế GTGT đầu ra (33311) theo thuế suất có hiệu lực vào ngày giao từng dòng; với phương pháp không có thuế thì không có dòng 33311. Kỳ còn dòng chưa có ngày giao, hoặc có ngày giao chưa có thuế suất, thì chờ. Ở đây chỉ lập đề xuất; người thứ hai duyệt trong Hộp thư.',
+    settlementsHint: 'Lập đề xuất ghi doanh thu (511) và thuế GTGT (33311) theo từng tháng giao.',
+    settlementsHintInfo: 'Mỗi kỳ ghi một bút toán cho mỗi tháng giao, cùng một đề xuất: sàn nợ bạn tiền bán hàng (131), tách thành doanh thu (511) và thuế GTGT đầu ra (33311) theo thuế suất có hiệu lực vào ngày giao từng dòng; với phương pháp không có thuế thì không có dòng 33311. Kỳ còn dòng chưa có ngày giao, hoặc có ngày giao chưa có thuế suất, thì chờ. Ở đây chỉ lập đề xuất; người thứ hai duyệt trong Hộp thư.',
     post: 'Ghi sổ',
     returnsTitle: 'Dòng bị trả lại: hàng đã về chưa?',
-    returnsHint:
-      'Sàn báo các dòng này đã trả lại (hoặc hủy sau khi giao), nhưng báo cáo của sàn không phân biệt được trả hàng với chỉ hoàn tiền hay mất hàng. Chỉ bấm "Hàng đã về" khi hàng đã thật sự về tay bạn: hàng sẽ được nhập lại kho và khi đóng sổ tháng giá vốn được hoàn lại (Nợ 156 / Có 632). "Hàng không về" thì không ghi gì. Câu trả lời nào cũng là cuối cùng. Lưu ý chờ kế toán xác nhận: phiếu nhập kho ghi ngày hôm nay, không phải ngày hàng về.',
+    returnsHint: 'Xác nhận hàng đã về kho để hoàn nhập giá vốn khi đóng sổ (chờ kế toán xác nhận).',
+    returnsHintInfo: 'Sàn báo các dòng này đã trả lại (hoặc hủy sau khi giao), nhưng báo cáo của sàn không phân biệt được trả hàng với chỉ hoàn tiền hay mất hàng. Chỉ bấm "Hàng đã về" khi hàng đã thật sự về tay bạn: hàng sẽ được nhập lại kho và khi đóng sổ tháng giá vốn được hoàn lại (Nợ 156 / Có 632). "Hàng không về" thì không ghi gì. Câu trả lời nào cũng là cuối cùng. Lưu ý chờ kế toán xác nhận: phiếu nhập kho ghi ngày hôm nay, không phải ngày hàng về.',
     orderNo: 'Đơn hàng',
     returnItem: 'Mặt hàng',
     returnQuantity: 'Số lượng',
@@ -7768,7 +7778,8 @@ export const vi = {
     chooseLine: 'Chọn dòng sao kê ngân hàng',
     noCandidates: 'Chưa có dòng sao kê khớp. Tải sao kê ngân hàng rồi quay lại.',
     record: 'Ghi nhận tiền về',
-    adjustHint: 'Kỳ này có khoản tiền mà báo cáo của sàn không giải thích. Chọn đúng loại cho từng dòng trước khi lập đề xuất; hệ thống không tự đoán. Với bồi thường mất hàng, nhập giá vốn của hàng mất (đồng): phần bồi thường đến mức giá vốn giảm giá vốn hàng bán (632), phần vượt là thu nhập khác (711).',
+    adjustHint: 'Phân loại các khoản chênh lệch sàn chưa rõ trước khi lập đề xuất.',
+    adjustHintInfo: 'Kỳ này có khoản tiền mà báo cáo của sàn không giải thích. Chọn đúng loại cho từng dòng trước khi lập đề xuất; hệ thống không tự đoán. Với bồi thường mất hàng, nhập giá vốn của hàng mất (đồng): phần bồi thường đến mức giá vốn giảm giá vốn hàng bán (632), phần vượt là thu nhập khác (711).',
     adjustOther: 'Sàn trả thêm {amount}',
     adjustWithheld: 'Sàn khấu trừ thuế {amount}',
     adjustChoose: 'Chọn loại',
@@ -7780,16 +7791,19 @@ export const vi = {
     adjustCostSuggested: 'Gợi ý từ giá vốn kho lúc giao ({amount}): xác nhận hoặc sửa lại.',
     adjustCostNoSuggestion: 'Chưa có giá vốn kho lúc giao: bạn tự nhập giá vốn.',
     adjustCostInvalid: 'Nhập số đồng nguyên, ví dụ 1500000 hoặc 1.500.000',
-    adjustIncentiveNote: 'Lưu ý chờ kế toán xác nhận: khoản thưởng của sàn tính vào thu nhập khác (711). Nếu thực ra là voucher của sàn cho một đơn hàng thì nó thuộc doanh thu (quy tắc 1), không phải 711; kế toán sẽ kiểm tra.',
+    adjustIncentiveNote: 'Chờ kế toán xác nhận: thưởng sàn tạm ghi 711 (voucher đơn hàng thuộc doanh thu).',
+    adjustIncentiveNoteInfo: 'Lưu ý chờ kế toán xác nhận: khoản thưởng của sàn tính vào thu nhập khác (711). Nếu thực ra là voucher của sàn cho một đơn hàng thì nó thuộc doanh thu (quy tắc 1), không phải 711; kế toán sẽ kiểm tra.',
     adjustPending: 'Chọn loại cho từng dòng (và nhập giá vốn cho khoản bồi thường) thì mới lập được đề xuất.',
     adjustCostLabel: 'Giá vốn của hàng mất cho khoản bồi thường {amount}',
     invoicesTitle: 'Hóa đơn phí của sàn có thể cấn trừ phí đang chờ ở 1388',
     invoicesHint: 'Chuyển phần hóa đơn bao phủ từ phí chờ hóa đơn (1388) sang khoản bạn nợ sàn (331). Ở đây chỉ lập đề xuất.',
     halfReversedTitle: 'Kỳ đối soát đảo dở',
-    halfReversedHint: 'Một số tháng của kỳ đã đảo, còn tháng chưa đảo. Đảo nốt các tháng còn lại ở Sổ nhật ký. Khoản sàn trả của kỳ này bị từ chối khi kỳ còn đảo dở, và vẫn bị từ chối sau khi đảo hết (kỳ không còn được ghi sổ).',
+    halfReversedHint: 'Một số tháng đã đảo; đảo nốt các tháng còn lại ở Sổ nhật ký.',
+    halfReversedHintInfo: 'Một số tháng của kỳ đã đảo, còn tháng chưa đảo. Đảo nốt các tháng còn lại ở Sổ nhật ký. Khoản sàn trả của kỳ này bị từ chối khi kỳ còn đảo dở, và vẫn bị từ chối sau khi đảo hết (kỳ không còn được ghi sổ).',
     halfReversedRow: 'Đảo dở: còn {standing} tháng chưa đảo (đã đảo {reversed})',
     accrualsTitle: 'Trích trước phí sàn chưa có hóa đơn (cuối tháng)',
-    accrualsHint: 'Phí sàn đã giữ lại khi sàn trả (nợ TK 331) mà hóa đơn chưa về: ghi chi phí Nợ 6421 / Có 335, ước tính theo sổ cái lúc đề xuất. Bút toán tự đảo vào ngày 1 tháng sau. Người duyệt đọc đủ các dòng.',
+    accrualsHint: 'Trích trước phí sàn chưa có hóa đơn (Nợ 6421 / Có 335), tự đảo đầu tháng sau.',
+    accrualsHintInfo: 'Phí sàn đã giữ lại khi sàn trả (nợ TK 331) mà hóa đơn chưa về: ghi chi phí Nợ 6421 / Có 335, ước tính theo sổ cái lúc đề xuất. Bút toán tự đảo vào ngày 1 tháng sau. Người duyệt đọc đủ các dòng.',
     accrualMonth: 'Tháng trích trước',
     accrualAmount: 'Số trích trước',
     accrue: 'Lập đề xuất trích trước',
@@ -7806,7 +7820,7 @@ export const vi = {
   },
   marketplaceBalance: {
     title: 'Sàn',
-    subtitle: 'Tiền của từng sàn thương mại điện tử trong sổ sách: doanh thu đã ghi, số đã đối trừ qua các kỳ thanh toán, số còn chờ và phí chờ hóa đơn. Chỉ đọc từ sổ cái, không có gì để bấm.',
+    subtitle: 'Doanh thu, tiền đã đối trừ và phí sàn đang chờ từ sổ cái.',
     platform: 'Sàn',
     salesPosted: 'Doanh thu đã ghi (131)',
     paidOut: 'Đã đối trừ qua kỳ thanh toán',
@@ -7923,13 +7937,13 @@ export const vi = {
     closeMonth: 'Đóng sổ kho tháng {month}',
     costing: {
       title: 'Phương pháp tính giá xuất kho',
-      subtitle: 'Áp dụng nhất quán cho cả năm tài chính của pháp nhân. Mặc định là bình quân gia quyền cuối kỳ.',
+      subtitle: 'Áp dụng nhất quán cả năm tài chính (mặc định bình quân cuối kỳ).',
       fiscalYear: 'Năm tài chính',
       methodLabel: 'Phương pháp',
       loading: 'Đang tải cấu hình tính giá...',
       lockedBadge: 'Đã khóa năm tài chính',
       lockedHint: 'Năm tài chính {year} đã có tháng đóng sổ kho ({month}) nên phương pháp không thể thay đổi.',
-      householdNotice: 'Hộ kinh doanh theo Thông tư 152 áp dụng phương pháp bình quân gia quyền cả kỳ cho sổ S2d-HKD. Hãy trao đổi với kế toán trước khi dùng phương pháp khác.',
+      householdNotice: 'Hộ kinh doanh (TT152) dùng bình quân gia quyền cả kỳ cho sổ S2d-HKD.',
       askExplain: 'Nhờ {finance} giải thích',
       fallbackCaption: 'Giải thích chuẩn theo cấu hình (không dùng AI).',
       methods: {
@@ -7943,7 +7957,7 @@ export const vi = {
     trackLotsBadge: 'Theo lô',
     lots: {
       title: 'Lô hàng, FEFO và cảnh báo hết hạn',
-      subtitle: 'Quản lý mã lô và hạn sử dụng cho hàng theo lô, gợi ý xuất theo FEFO và theo dõi lô sắp hết hạn.',
+      subtitle: 'Quản lý mã lô, hạn sử dụng và gợi ý xuất kho theo FEFO.',
       noTrackedItems: 'Chưa có mặt hàng nào bật theo dõi lô. Bật tùy chọn theo dõi lô trên mặt hàng khi cần quản lý hạn sử dụng.',
       itemLabel: 'Mặt hàng',
       lotCode: 'Mã lô',
@@ -7991,7 +8005,7 @@ export const vi = {
     },
     transfers: {
       title: 'Chuyển kho nội bộ',
-      subtitle: 'Điều chuyển hàng hóa giữa các kho trong cùng pháp nhân mà không làm sai lệch giá vốn toàn pháp nhân và không phát sinh bút toán doanh thu/chi phí.',
+      subtitle: 'Điều chuyển hàng giữa các kho nội bộ không làm đổi giá vốn.',
       new: 'Tạo phiếu chuyển kho nháp',
       empty: 'Chưa có phiếu chuyển kho nội bộ nào.',
       transferNo: 'Số phiếu',
@@ -8050,7 +8064,7 @@ export const vi = {
     },
     marketplaceWriteback: {
       title: 'Đồng bộ tồn kho lên sàn',
-      subtitle: 'Ánh xạ SKU lên Shopee, TikTok Shop hoặc Lazada, xem trước số lượng đẩy dự kiến và xác nhận thủ công từng đợt đẩy tồn.',
+      subtitle: 'Ánh xạ SKU lên sàn, xem trước tồn và xác nhận từng đợt đẩy.',
       noConnections: 'Chưa có kết nối sàn thương mại điện tử đang hoạt động. Hãy kết nối gian hàng ở màn hình Tích hợp trước khi ánh xạ SKU đẩy tồn.',
       connectionLabel: 'Kết nối gian hàng',
       optInLabel: 'Bật đẩy tồn kho cho kết nối này',
@@ -8092,7 +8106,7 @@ export const vi = {
       anomalyDeterministicBadge: 'Tóm tắt tất định',
       anomalyRefresh: 'Cập nhật tóm tắt',
       previewModalTitle: 'Xem trước & duyệt đẩy tồn kho',
-      previewModalSubtitle: 'Kiểm tra kỹ số lượng dự kiến đẩy, mục bị chặn và cảnh báo đưa tồn về 0 trước khi xếp hàng đẩy lên sàn.',
+      previewModalSubtitle: 'Kiểm tra số lượng đẩy, mục bị chặn và cảnh báo về 0 trước khi gửi.',
       previewColPushable: 'Dự kiến đẩy',
       previewColFlags: 'Chặn & cảnh báo',
       previewSummary: '{total} SKU đã ánh xạ, {blocked} bị chặn, {zeroOut} cảnh báo đưa về 0.',
@@ -8141,7 +8155,7 @@ export const vi = {
     },
     warehouses: {
       title: 'Kho hàng',
-      subtitle: 'Mặc định dùng một kho chính. Chỉ cần thêm kho khi doanh nghiệp quản lý hàng tại nhiều địa điểm.',
+      subtitle: 'Mặc định dùng một kho chính; thêm kho khi lưu hàng nhiều nơi.',
       add: 'Thêm kho',
       newTitle: 'Thêm kho hàng mới',
       editTitle: 'Sửa thông tin kho',
@@ -8162,21 +8176,24 @@ export const vi = {
       allWarehouses: 'Tất cả kho',
       selectWarehouse: 'Chọn kho',
     },
-    closeWarning: 'Đóng sổ kho tháng {month}: giá vốn của những gì đã xuất trong tháng được tính theo bình quân gia quyền và ghi sổ thành một bút toán (Nợ 632, Có 156) sau khi chủ sở hữu hoặc quản trị viên duyệt. Tháng đã đóng không mở lại được và kho không nhận thêm phát sinh ghi ngày trong tháng; sửa sai bằng phát sinh của tháng sau.',
+    closeWarning: 'Đóng sổ kho {month}: ghi nhận giá vốn (Nợ 632 / Có 156) và khóa phát sinh.',
+    closeWarningInfo: 'Đóng sổ kho tháng {month}: giá vốn của những gì đã xuất trong tháng được tính theo bình quân gia quyền và ghi sổ thành một bút toán (Nợ 632, Có 156) sau khi chủ sở hữu hoặc quản trị viên duyệt. Tháng đã đóng không mở lại được và kho không nhận thêm phát sinh ghi ngày trong tháng; sửa sai bằng phát sinh của tháng sau.',
     closeSubmit: 'Gửi đề xuất đóng sổ',
     closeRequested: 'Đã gửi đề xuất đóng sổ kho tháng {month}, chờ duyệt.',
-    close1381Warning: 'Tài khoản 1381 (tài sản thiếu chờ xử lý) còn dư nợ {amount} đến cuối tháng. Theo Thông tư 99, số dư 1381 không có chứng cứ về nguyên nhân phải được ghi nhận vào chi phí tại ngày lập báo cáo: hãy nhờ kế toán xử lý. Đây chỉ là cảnh báo, không chặn việc đóng sổ.',
+    close1381Warning: 'TK 1381 còn dư nợ {amount}; theo TT99 cần xử lý trước khi lập báo cáo.',
+    close1381WarningInfo: 'Tài khoản 1381 (tài sản thiếu chờ xử lý) còn dư nợ {amount} đến cuối tháng. Theo Thông tư 99, số dư 1381 không có chứng cứ về nguyên nhân phải được ghi nhận vào chi phí tại ngày lập báo cáo: hãy nhờ kế toán xử lý. Đây chỉ là cảnh báo, không chặn việc đóng sổ.',
     closeViewProposal: 'Xem đề xuất',
     closeStepUp: 'đóng sổ kho tháng {month}',
     closeDirectWarning: 'Tháng {month} không có giá vốn để ghi sổ nên không cần duyệt: đóng sổ ngay sẽ khóa các phát sinh kho của tháng và không mở lại được.',
     closeDirectSubmit: 'Đóng sổ kho ngay',
     counts: {
       title: 'Kiểm kê',
-      hint: 'Đếm hàng ngày nào thì nhập số thực đếm của ngày đó; chênh lệch so với sổ được tính theo giá vốn bình quân của tháng và ghi sổ sau khi chủ sở hữu hoặc quản trị viên duyệt. Hao hụt trong định mức vào 632, phần vượt định mức vào 1381 chờ xử lý, hàng thừa vào 3381. Lần kiểm kê đã xác nhận không sửa được; nếu sai, kiểm kê lại. Sổ sách của ngày đếm gồm cả phát sinh ghi cùng ngày; nếu có phát sinh mới ghi ngày đó trước khi duyệt, đề xuất phải lập lại.',
+      hint: 'Nhập số thực đếm theo ngày; chênh lệch hạch toán 632/1381/3381 khi duyệt.',
+      hintInfo: 'Đếm hàng ngày nào thì nhập số thực đếm của ngày đó; chênh lệch so với sổ được tính theo giá vốn bình quân của tháng và ghi sổ sau khi chủ sở hữu hoặc quản trị viên duyệt. Hao hụt trong định mức vào 632, phần vượt định mức vào 1381 chờ xử lý, hàng thừa vào 3381. Lần kiểm kê đã xác nhận không sửa được; nếu sai, kiểm kê lại. Sổ sách của ngày đếm gồm cả phát sinh ghi cùng ngày; nếu có phát sinh mới ghi ngày đó trước khi duyệt, đề xuất phải lập lại.',
       new: 'Tạo lần kiểm kê',
       date: 'Ngày kiểm kê',
       norm: 'Định mức hao hụt (%)',
-      normHint: 'Hao hụt của mỗi mặt hàng tới tỷ lệ này trên số lượng sổ sách được ghi vào giá vốn (632); phần vượt ghi vào 1381 để xử lý sau. Để 0 nếu không có định mức.',
+      normHint: 'Hao hụt trong định mức vào 632, vượt định mức vào 1381 (để 0 nếu không có).',
       normShort: 'Định mức hao hụt: {norm}%',
       note: 'Ghi chú',
       code: 'Mã',
@@ -8224,7 +8241,8 @@ export const vi = {
     closedNoCost: 'Đã đóng sổ kho tháng {month}: tháng này không có giá vốn để ghi sổ.',
     opening: {
       title: 'Tồn kho đầu kỳ',
-      hint: 'Nhập số lượng và đơn giá vốn của hàng đang có trong kho khi bắt đầu dùng sổ (mỗi pháp nhân ghi một lần, trước khi có phát sinh kho). Không tạo thêm bút toán kế toán vì bút toán số dư đầu kỳ đã giữ giá trị tài khoản 15x.',
+      hint: 'Nhập số lượng và đơn giá tồn đầu kỳ (ghi 1 lần, không tạo bút toán).',
+      hintInfo: 'Nhập số lượng và đơn giá vốn của hàng đang có trong kho khi bắt đầu dùng sổ (mỗi pháp nhân ghi một lần, trước khi có phát sinh kho). Không tạo thêm bút toán kế toán vì bút toán số dư đầu kỳ đã giữ giá trị tài khoản 15x.',
       enterButton: 'Nhập tồn đầu kỳ',
       recordedBadge: 'Đã ghi nhận',
       summaryLine: 'Ngày {date}: {count, number} mặt hàng, tổng giá trị {total}.',
@@ -8315,7 +8333,8 @@ export const vi = {
     // Items running low and the reorder message (#2514).
     low: {
       title: 'Hàng sắp hết',
-      subtitle: 'Các mặt hàng mà số còn lại không đủ bán cho thời gian nhà cung cấp giao hàng ({days, plural, other {# ngày}}), tính theo tốc độ bán 8 tuần gần nhất. Số lượng gợi ý đủ bán thêm hai chu kỳ giao hàng, bạn sửa được. Tin đặt hàng chỉ là bản nháp: bạn đọc, sửa rồi tự gửi.',
+      subtitle: 'Hàng sắp hết trong thời gian giao hàng ({days, plural, other {# ngày}}).',
+      subtitleInfo: 'Các mặt hàng mà số còn lại không đủ bán cho thời gian nhà cung cấp giao hàng ({days, plural, other {# ngày}}), tính theo tốc độ bán 8 tuần gần nhất. Số lượng gợi ý đủ bán thêm hai chu kỳ giao hàng, bạn sửa được. Tin đặt hàng chỉ là bản nháp: bạn đọc, sửa rồi tự gửi.',
       capped: 'Đang hiện {count, number} mặt hàng sắp hết nhất; xử lý bớt để các mặt hàng còn lại hiện ra.',
       leadDaysFailed: 'Chưa đọc được thời gian giao hàng của nhà cung cấp trong cài đặt, nên danh sách này tạm tính theo {days, plural, other {# ngày}}. Tải lại trang để thử lại.',
       code: 'Mã',
@@ -8386,7 +8405,8 @@ export const vi = {
     notice: {
       open: 'Sai sót không cần hóa đơn mới',
       title: 'Sai sót ở nội dung không cốt lõi của hóa đơn số {number}',
-      intro: 'Chỉ khi sai sót giới hạn ở tên hoặc địa chỉ người mua, hoặc số tiền viết bằng chữ (không sai gì khác như mã số thuế, hàng hóa, số tiền) thì không cần lập hóa đơn mới: người bán thông báo cho người mua. Sai sót khác phải điều chỉnh hoặc thay thế. Hóa đơn đã phát hành không hủy được.',
+      intro: 'Chỉ thông báo khi sai tên, địa chỉ, chữ; sai khác phải điều chỉnh/thay thế.',
+      introInfo: 'Chỉ khi sai sót giới hạn ở tên hoặc địa chỉ người mua, hoặc số tiền viết bằng chữ (không sai gì khác như mã số thuế, hàng hóa, số tiền) thì không cần lập hóa đơn mới: người bán thông báo cho người mua. Sai sót khác phải điều chỉnh hoặc thay thế. Hóa đơn đã phát hành không hủy được.',
       field: 'Chỗ sai',
       fieldBuyerName: 'Tên người mua',
       fieldBuyerAddress: 'Địa chỉ người mua',
@@ -8406,7 +8426,8 @@ export const vi = {
       stepForm: 'Lập mẫu 04/SS-HĐĐT',
       stepFormDone: 'Đã lập mẫu 04/SS-HĐĐT',
       stepFormTick: 'Tôi đã lập mẫu',
-      formNote: 'Mẫu 04/SS-HĐĐT là bước của người bán, chỉ dùng cho sai sót không thuộc nội dung chính của hóa đơn. Hãy nộp sớm và trước khi nộp tờ khai GTGT của kỳ này, không nộp kèm hóa đơn điều chỉnh hay thay thế. Ludy chỉ nhắc và theo dõi, không gửi thay.',
+      formNote: '04/SS-HĐĐT cho lỗi không thuộc nội dung chính: nộp trước khi nộp tờ khai GTGT của kỳ này, không nộp kèm hóa đơn điều chỉnh hay thay thế.',
+      formNoteInfo: 'Mẫu 04/SS-HĐĐT là bước của người bán, chỉ dùng cho sai sót không thuộc nội dung chính của hóa đơn. Hãy nộp sớm và trước khi nộp tờ khai GTGT của kỳ này, không nộp kèm hóa đơn điều chỉnh hay thay thế. Ludy chỉ nhắc và theo dõi, không gửi thay.',
       notSent: 'Hóa đơn này chưa gửi email tự động: bạn có thể gửi thủ công rồi đánh dấu.',
       sendOpen: 'Gửi email cho người mua',
       sendRetry: 'Gửi lại email cho người mua',
@@ -8488,7 +8509,8 @@ export const vi = {
     date: 'Ngày lập',
     saleDate: 'Ngày bán (nếu khác ngày lập)',
     saleDateHint: 'Để trống nếu bán và lập hóa đơn cùng ngày. Hóa đơn lập muộn vẫn kê khai ở kỳ của ngày bán.',
-    lateWarning: 'Hóa đơn này lập sau ngày làm việc kế tiếp của ngày bán, tức là lập muộn: mức phạt khá nặng và hóa đơn vẫn phải kê khai ở kỳ của ngày bán, kể cả khi kỳ đó đã khóa sổ hay đã nộp tờ khai (khi đó hiện ở mục kê khai bổ sung).',
+    lateWarning: 'Hóa đơn lập muộn (mức phạt khá nặng): vẫn phải kê khai ở kỳ của ngày bán.',
+    lateWarningInfo: 'Hóa đơn này lập sau ngày làm việc kế tiếp của ngày bán, tức là lập muộn: mức phạt khá nặng và hóa đơn vẫn phải kê khai ở kỳ của ngày bán, kể cả khi kỳ đó đã khóa sổ hay đã nộp tờ khai (khi đó hiện ở mục kê khai bổ sung).',
     lateReason: 'Lý do lập muộn',
     lateReasonPlaceholder: 'Ví dụ: quên lập hóa đơn, phát hiện khi đối chiếu cuối tháng',
     series: 'Ký hiệu hóa đơn',
@@ -8499,7 +8521,7 @@ export const vi = {
     buyerName: 'Tên người mua',
     address: 'Địa chỉ',
     email: 'Email nhận hóa đơn',
-    consumerHint: 'Bán cho người tiêu dùng: hóa đơn không ghi thông tin người mua và ghi "Bán cho người tiêu dùng". Nếu khách đưa tên, địa chỉ hay số định danh thì chọn Cá nhân và ghi vào.',
+    consumerHint: 'Ghi "Bán cho người tiêu dùng"; chọn Cá nhân nếu khách cung cấp thông tin.',
     identityLabel: 'Số định danh (không bắt buộc)',
     identityKind: 'Loại số định danh',
     identityNone: 'Không ghi',
@@ -8577,13 +8599,14 @@ export const vi = {
       failedAlert: 'Truyền dữ liệu cuối ngày lên cơ quan thuế bị lỗi. Hãy kiểm tra và gửi lại trên cổng nhà cung cấp hóa đơn điện tử.',
     },
     issue: 'Phát hành',
-    issueHint: 'Phát hành gửi hóa đơn này tới nhà cung cấp hóa đơn điện tử của bạn. Hóa đơn đã phát hành không sửa được nữa; sai sót phải sửa bằng hóa đơn điều chỉnh hoặc thay thế (riêng sai tên hoặc địa chỉ người mua, hoặc số tiền bằng chữ, chỉ cần thông báo cho người mua).',
+    issueHint: 'Gửi phát hành lên nhà cung cấp HĐĐT; hóa đơn đã phát hành không sửa được.',
+    issueHintInfo: 'Phát hành gửi hóa đơn này tới nhà cung cấp hóa đơn điện tử của bạn. Hóa đơn đã phát hành không sửa được nữa; sai sót phải sửa bằng hóa đơn điều chỉnh hoặc thay thế (riêng sai tên hoặc địa chỉ người mua, hoặc số tiền bằng chữ, chỉ cần thông báo cho người mua).',
     issueStepUp: 'Phát hành hóa đơn {total}',
     issueAwaiting: 'Đã gửi đề xuất phát hành. Chủ sở hữu hoặc quản trị viên khác sẽ duyệt trong Hộp thư; sau khi duyệt hóa đơn mới được gửi đi.',
     issueSent: 'Đã duyệt. Hóa đơn đang được gửi tới nhà cung cấp.',
     // The finance coworker on a draft (#2505): lines, the VAT rate the text states and the buyer, proposed from a text a person typed or pasted.
     ai: {
-      quickRetailBanner: 'Đang mở bản nháp bán lẻ nhanh (MTT): mặc định Người tiêu dùng, ngày hôm nay và ký hiệu máy tính tiền của pháp nhân. Bạn có thể nhờ {finance} soạn nhanh từ tin nhắn đơn hàng hoặc nhập tay khi AI tắt.',
+      quickRetailBanner: 'Bản nháp bán lẻ nhanh (MTT): nhờ {finance} soạn hoặc nhập tay.',
       rateCoworker: '{finance} giải thích',
       reasonWhy: '{finance} gợi ý lý do này vì: {why} Bạn có thể đổi lý do trước khi lập bản nháp.',
       label: 'Nhờ {finance} soạn từ lời nhắn bán hàng',
@@ -8596,7 +8619,7 @@ export const vi = {
         deal: 'Cơ hội đang mở (từ CRM)',
         booking: 'Lịch hẹn đã diễn ra (từ CRM)',
         choose: 'Chọn để thêm vào đoạn chữ bên dưới',
-        hint: 'Chọn xong, một câu về cơ hội hoặc lịch hẹn được thêm vào đoạn chữ bên dưới để bạn đọc và sửa trước khi nhờ {finance} soạn. Ghi chú của lịch hẹn là lời của chính khách đặt hẹn, bạn đọc kỹ trước khi dùng. Danh sách chỉ hiện những gì bạn được xem trong CRM.',
+        hint: 'Chọn cơ hội hoặc lịch hẹn để điền nhanh nội dung nhờ {finance} soạn.',
       },
       previous: {
         label: 'Lấy từ hóa đơn trước gửi cùng khách',
@@ -8649,7 +8672,8 @@ export const vi = {
   },
   paymentReminders: {
     title: 'Nhắc thu nợ',
-    subtitle: 'Khách hàng có hóa đơn đã quá hạn thanh toán. Chọn khách, xem thư, sửa lời nếu cần rồi bấm gửi.',
+    subtitle: 'Khách có hóa đơn quá hạn; xem và sửa thư trước khi gửi.',
+    subtitleInfo: 'Khách hàng có hóa đơn đã quá hạn thanh toán. Chọn khách, xem thư, sửa lời nếu cần rồi bấm gửi.',
     empty: 'Không có khách hàng nào quá hạn thanh toán.',
     emptyHint: 'Hóa đơn bán đến hạn sau {days} ngày kể từ ngày hóa đơn, trừ khách có hạn riêng. Khoản khách đã trả được trừ vào hóa đơn cũ nhất trước.',
     columns: { customer: 'Khách hàng', invoices: 'Hóa đơn quá hạn', overdue: 'Quá hạn', level: 'Mức nhắc', owed: 'Còn phải thu', last: 'Nhắc gần nhất' },
@@ -8665,7 +8689,8 @@ export const vi = {
     composeFor: 'Soạn thư nhắc cho {name}',
     composeSelected: '{count, plural, other {Soạn thư cho # khách}}',
     more: 'Danh sách dừng ở 200 khách quá hạn lâu nhất.',
-    termsNote: 'Hạn thanh toán tính {days} ngày kể từ ngày hóa đơn (khách có hạn riêng thì theo hạn đó). Mức nhắc theo số ngày quá hạn của hóa đơn cũ nhất: từ ngày 1 nhắc lần đầu, từ ngày 15 nhắc lần hai, từ ngày 30 thông báo cuối.',
+    termsNote: 'Hạn {days} ngày từ ngày hóa đơn; nhắc lần 1 (ngày 1), lần 2 (ngày 15), cuối (ngày 30).',
+    termsNoteInfo: 'Hạn thanh toán tính {days} ngày kể từ ngày hóa đơn (khách có hạn riêng thì theo hạn đó). Mức nhắc theo số ngày quá hạn của hóa đơn cũ nhất: từ ngày 1 nhắc lần đầu, từ ngày 15 nhắc lần hai, từ ngày 30 thông báo cuối.',
     settings: {
       title: 'Cài đặt nhắc thu nợ',
       terms: 'Hạn thanh toán (ngày kể từ ngày hóa đơn)',
@@ -8692,7 +8717,7 @@ export const vi = {
     },
     customTerms: {
       title: '{count, plural, other {# khách}} có hạn thanh toán riêng',
-      subtitle: 'Khách có hạn riêng luôn theo số ngày của mình thay cho hạn {days, plural, other {# ngày}} của tổ chức, kể cả khi chưa có hóa đơn quá hạn.',
+      subtitle: 'Khách dùng hạn riêng thay cho hạn {days, plural, other {# ngày}}.',
       days: 'Hạn riêng: {days, plural, other {# ngày}} (tổ chức: {orgDays, plural, other {# ngày}})',
       pausedUntil: 'Tạm dừng nhắc đến hết {date}',
       edit: 'Sửa',
@@ -8761,7 +8786,7 @@ export const vi = {
   bankRules: {
     title: 'Quy tắc khớp dòng sao kê đã học',
     count: '{count, plural, =0 {Chưa có quy tắc} other {# quy tắc}}',
-    intro: 'Khi bạn tự chọn đối tượng cho chứng từ của một dòng sao kê rồi duyệt, {brand} nhớ cách nội dung chuyển khoản trỏ tới đối tượng đó và gợi ý nó ở lần sau. Chỉ lưu mã băm của các từ chính hoặc của số tài khoản đối tác, không lưu nội dung hay số tài khoản. Quy tắc chỉ là gợi ý: chứng từ vẫn do người dùng lập và duyệt.',
+    intro: '{brand} gợi ý đối tượng sao kê theo lịch sử duyệt (chỉ lưu mã băm).',
     empty: 'Chưa có quy tắc nào. Quy tắc sẽ có khi bạn tự chọn đối tượng cho chứng từ của một dòng sao kê rồi duyệt.',
     forParty: 'Nội dung chuyển khoản như lần trước thì khớp với {party}',
     forPartyAccount: 'Số tài khoản đối tác như lần trước thì khớp với {party}',
@@ -8776,8 +8801,7 @@ export const vi = {
   bankAccountRules: {
     title: 'Quy tắc tài khoản dòng sao kê đã học',
     count: '{count, plural, =0 {Chưa có quy tắc} other {# quy tắc}}',
-    intro:
-      'Khi bạn duyệt chứng từ của dòng sao kê chưa có đối tượng và chọn tài khoản hạch toán, {brand} nhớ các từ của dòng sao kê cho tài khoản đó để gợi ý trước ở lần sau. Chỉ lưu mã băm theo khóa, không lưu nội dung dòng sao kê. Quy tắc chỉ là gợi ý: chứng từ vẫn do người dùng lập và duyệt.',
+    intro: '{brand} gợi ý tài khoản cho dòng sao kê từ lịch sử đã duyệt.',
     empty: 'Chưa có quy tắc nào. Quy tắc sẽ có khi bạn duyệt chứng từ của dòng sao kê chưa có đối tượng.',
     forAccount: 'Nội dung dòng sao kê như lần trước trỏ vào tài khoản {account}',
     learnedFrom: 'Do {name} xác nhận ngày {date}, khi duyệt chứng từ {code}',
@@ -8789,8 +8813,7 @@ export const vi = {
   },
   accountRules: {
     title: 'Quy tắc định khoản đã học',
-    intro:
-      'Khi người duyệt đổi tài khoản của một dòng rồi duyệt hóa đơn, {brand} ghi nhớ mặt hàng cho nhà cung cấp hoặc khách hàng để lần sau đề xuất lại. Thứ tự: quy tắc riêng của đối tác, mặc định của nhà cung cấp (chỉ đơn mua), quy tắc chung, rồi danh sách có sẵn. Người duyệt vẫn xác nhận từng dòng.',
+    intro: '{brand} ghi nhớ tài khoản theo mặt hàng để gợi ý ở lần duyệt sau.',
     empty: 'Chưa có quy tắc nào. Quy tắc được tạo khi duyệt hóa đơn có chỉnh sửa tài khoản.',
     directionPurchase: 'Mua hàng',
     directionSale: 'Bán hàng',
@@ -14024,7 +14047,7 @@ export const vi = {
     cnkdCadenceQuarter: 'Theo quý',
     cnkdCadenceMonth: 'Theo tháng',
     cnkdMonthOption: 'Tháng {month}',
-    cnkdHint: 'Doanh thu theo ngành nghề lấy từ sổ cái, thuế GTGT và thuế thu nhập cá nhân theo tỷ lệ đang áp dụng, trừ thuế sàn đã khấu trừ. Dùng để điền tờ khai.',
+    cnkdHint: 'Doanh thu, thuế GTGT và TNCN theo ngành (đã trừ thuế sàn khấu trừ).',
     cnkdNotice: 'Đây là bảng tính. {brand} không nộp tờ khai và không gửi gì cho cơ quan thuế: bạn hoặc kế toán nộp trên cổng thuế hoặc eTax Mobile.',
     cnkdDraft: 'Các số này là số liệu tạm: những quy tắc dưới đây còn chờ kế toán đối chiếu. Bạn vẫn xem và tải file Excel được, mỗi con số và file đều ghi rõ là số liệu tạm.',
     cnkdProvisional: 'Số liệu tạm, kế toán chưa xác nhận tỷ lệ',
@@ -14036,7 +14059,8 @@ export const vi = {
     cnkdUnconfirmedForm: 'Mẫu {key}, có hiệu lực từ {date}',
     cnkdUnconfirmedReduction: 'Mức giảm thuế GTGT theo Nghị định 174, từ {date}',
     vatCutQuestion: 'Hàng hóa, dịch vụ của hộ có được giảm thuế GTGT theo Nghị định 174 không?',
-    vatCutHint: 'Nghị định 174 chỉ giảm thuế GTGT cho hàng hóa, dịch vụ không thuộc các nhóm bị loại trừ, ví dụ tài chính, bảo hiểm và một số nhóm khác do Nghị định quy định. Hãy hỏi kế toán nếu chưa chắc. Nếu chưa chắc, để "Chưa trả lời": sổ tính không giảm và cho biết số thuế nếu hộ được giảm.',
+    vatCutHint: 'Nghị định 174 giảm GTGT trừ các nhóm loại trừ; để trống nếu chưa chắc.',
+    vatCutHintInfo: 'Nghị định 174 chỉ giảm thuế GTGT cho hàng hóa, dịch vụ không thuộc các nhóm bị loại trừ, ví dụ tài chính, bảo hiểm và một số nhóm khác do Nghị định quy định. Hãy hỏi kế toán nếu chưa chắc. Nếu chưa chắc, để "Chưa trả lời": sổ tính không giảm và cho biết số thuế nếu hộ được giảm.',
     vatCutAnswerNone: 'Chưa trả lời',
     vatCutAnswerYes: 'Có, được giảm',
     vatCutAnswerNo: 'Không được giảm',
@@ -14085,7 +14109,8 @@ export const vi = {
       provisional: 'Số liệu tạm: kế toán chưa xác nhận các ngày này. Hạn rơi vào ngày nghỉ thì chuyển sang ngày làm việc kế tiếp. Ludy chưa theo dõi tờ khai nào bạn đã nộp.',
     },
     qttTitle: '02/CNKD-TNCN-QTT: bảng tính quyết toán thuế thu nhập cá nhân năm',
-    qttHint: 'Doanh thu và chi phí của năm lấy từ sổ cái, thuế thu nhập cá nhân tính theo thuế suất của bậc doanh thu năm. Hạn nộp tờ khai quyết toán là 31 tháng 3 của năm sau. Bảng này để bạn hoặc kế toán điền tờ khai.',
+    qttHint: 'Tổng hợp doanh thu, chi phí và thuế TNCN năm (hạn quyết toán 31/03).',
+    qttHintInfo: 'Doanh thu và chi phí của năm lấy từ sổ cái, thuế thu nhập cá nhân tính theo thuế suất của bậc doanh thu năm. Hạn nộp tờ khai quyết toán là 31 tháng 3 của năm sau. Bảng này để bạn hoặc kế toán điền tờ khai.',
     qttEntered: 'Số bạn tự nhập (không lưu, chỉ dùng cho lần xem này)',
     qttEnteredHint: 'Ludy không biết các khoản này nên bạn nhập từ chứng từ nộp thuế và bảng kê của sàn. Chỉ nhập số đồng nguyên, ví dụ 5000000.',
     qttWithheld: '[14] Thuế sàn đã khấu trừ (đồng)',
@@ -14125,7 +14150,8 @@ export const vi = {
     },
     qttExpenses: {
       title: 'Chi phí bị loại trừ theo Nghị định 68 (Điều 6)',
-      hint: 'Các dòng chi phí dưới đây không được trừ khi tính thu nhập chịu thuế theo mặc định. Chủ sở hữu hoặc quản trị viên có thể xác nhận loại trừ hoặc ghi đè tính vào chi phí được trừ cho từng dòng (mọi thay đổi đều được ghi nhật ký kiểm toán).',
+      hint: 'Chi phí mặc định không được trừ; chủ/quản trị có thể xác nhận hoặc ghi đè.',
+      hintInfo: 'Các dòng chi phí dưới đây không được trừ khi tính thu nhập chịu thuế theo mặc định. Chủ sở hữu hoặc quản trị viên có thể xác nhận loại trừ hoặc ghi đè tính vào chi phí được trừ cho từng dòng (mọi thay đổi đều được ghi nhật ký kiểm toán).',
       coworkerNote: 'Đồng nghiệp {finance} đã rà soát các dòng chi phí lớp 6 và 8 theo quy tắc không chứng từ, chi tiền mặt từ 5 triệu đồng trở lên, lương chủ hộ/người nhà, tiền phạt, chi cá nhân và thuế TNCN của hộ. Bạn kiểm tra và quyết định cho từng khoản.',
       excludedSummary: 'Tổng chi phí đang loại trừ: {total} ({count} dòng)',
       columns: {
@@ -14167,7 +14193,8 @@ export const vi = {
     ytdDeductionAllocationTitle: 'Phân bổ mức trừ {amount} khi tính thuế TNCN',
     ytdDeductionDefaultBadge: 'Mặc định tối ưu',
     ytdDeductionCustomBadge: 'Hộ tự chọn',
-    ytdDeductionAllocationHint: 'Theo Nghị định 68 (Điều 4.3) và chỉ tiêu [14] mẫu 01/CNKD, hộ có thể chia mức trừ tối đa {amount} cho các ngành nghề hoặc địa điểm kinh doanh. Mặc định ưu tiên trừ vào ngành có tỷ lệ thuế TNCN cao nhất trước; bạn có thể sửa mức trừ của từng ngành (không âm, không vượt doanh thu ngành và tổng không vượt {amount}).',
+    ytdDeductionAllocationHint: 'Chia mức trừ tối đa {amount} cho các ngành (NĐ 68 Điều 4.3, chỉ tiêu [14]).',
+    ytdDeductionAllocationHintInfo: 'Theo Nghị định 68 (Điều 4.3) và chỉ tiêu [14] mẫu 01/CNKD, hộ có thể chia mức trừ tối đa {amount} cho các ngành nghề hoặc địa điểm kinh doanh. Mặc định ưu tiên trừ vào ngành có tỷ lệ thuế TNCN cao nhất trước; bạn có thể sửa mức trừ của từng ngành (không âm, không vượt doanh thu ngành và tổng không vượt {amount}).',
     ytdDeductionReset: 'Dùng mức tối ưu mặc định',
     s2aCustomExportNote: 'Xuất Excel sổ S2a hiện dùng mức phân bổ tối ưu mặc định; hãy dùng xuất Excel tờ khai 01/CNKD cho mức phân bổ tự chọn hoặc bấm "Dùng mức tối ưu mặc định" để tải sổ S2a.',
     ytdDeductionInvalid: 'Hãy nhập số tiền không âm như 700000000 (không dấu phân cách, không chữ); tổng mức trừ không được vượt {amount}.',
@@ -14198,7 +14225,7 @@ export const vi = {
     cnkdPlatformRevenue: 'Doanh thu qua sàn đã khấu trừ thuế (dòng ghi chú)',
     cnkdPlatformRevenueHint: 'Mẫu 01/CNKD chưa có dòng riêng cho doanh thu đã bị sàn khấu trừ thuế, nên bảng tính hiển thị riêng ở đây để đối chiếu thay vì bỏ qua.',
     cnkdExempt: 'Số thuế được miễn (từ 50.000 đồng trở xuống)',
-    cnkdIncomeHint: 'Doanh thu theo ngành nghề từ sổ cái và thuế GTGT theo tỷ lệ đang áp dụng, kèm thuế các sàn đã khấu trừ. Thuế thu nhập cá nhân tạm nộp của phương pháp thu nhập chưa được tính ở đây: đang chờ kế toán xác nhận công thức.',
+    cnkdIncomeHint: 'Doanh thu và thuế GTGT theo ngành (TNCN theo thu nhập chờ xác nhận).',
     cnkdPitHeld: 'Thuế thu nhập cá nhân tạm nộp của quý này đang được giữ lại: các nguồn không nói rõ áp dụng tỷ lệ nào trên cơ sở nào (Nghị định 68/2026/NĐ-CP, Điều 10 khoản 2 điểm b) và kế toán chưa xác nhận công thức. Thuế GTGT bên dưới đã tính xong; hãy hỏi kế toán về thuế thu nhập cá nhân của quý.',
     cnkdPitHeldMonthly: 'Thuế thu nhập cá nhân tạm nộp của tháng này đang được giữ lại: các nguồn không nói rõ áp dụng tỷ lệ nào trên cơ sở nào (Nghị định 68/2026/NĐ-CP, Điều 10 khoản 2 điểm b) và kế toán chưa xác nhận công thức. Thuế GTGT bên dưới đã tính xong; hãy hỏi kế toán về thuế thu nhập cá nhân của tháng.',
     cnkdUnconfirmedRule: 'Công thức thuế thu nhập cá nhân tạm nộp của phương pháp thu nhập (Nghị định 68/2026/NĐ-CP, Điều 10 khoản 2 điểm b)',
@@ -14213,12 +14240,12 @@ export const vi = {
     cnkdWithheldLine: '{platform}, {from} - {to}: {amount}',
     cnkdExemptNote: 'Phần doanh thu được trừ theo ngưỡng được tính ở mục thuế theo doanh thu cả năm, từ doanh thu lũy kế từ đầu năm. Ludy không nộp tờ khai thay hộ kinh doanh.',
     s2aTitle: 'S2a-HKD: sổ doanh thu theo ngành nghề',
-    s2aHint: 'Như sổ S1a nhưng chia doanh thu theo ngành nghề, kèm thuế GTGT và thuế TNCN của từng ngành theo tỷ lệ đang áp dụng. Tổng doanh thu bằng sổ cái. Tải về dạng Excel để in và ký.',
+    s2aHint: 'Doanh thu, thuế GTGT và TNCN theo từng ngành nghề; tải Excel để in ký.',
     s2aNotice: 'Đây là sổ kế toán của hộ. {brand} không nộp tờ khai và không gửi gì cho cơ quan thuế.',
     s2aDraft: 'Các số thuế dưới đây là số liệu tạm: những quy tắc sau còn chờ kế toán đối chiếu. Bạn vẫn xem và tải file Excel được, mỗi con số và file đều ghi rõ là số liệu tạm.',
     s2aFile: 'so-s2a-hkd-{period}-{org}.xlsx',
     s2bTitle: 'S2b-HKD: sổ doanh thu theo ngành nghề',
-    s2bHint: 'Như sổ S1a nhưng chia doanh thu theo ngành nghề, kèm thuế GTGT của từng ngành theo tỷ lệ đang áp dụng. Thuế TNCN của hộ tính theo thu nhập nên không nằm ở sổ này. Tổng doanh thu bằng sổ cái. Tải về dạng Excel để in và ký.',
+    s2bHint: 'Doanh thu và thuế GTGT theo ngành (không gồm TNCN); tải Excel để in ký.',
     s2bFile: 'so-s2b-hkd-{period}-{org}.xlsx',
     s2bLinesTitle: 'Doanh thu và thuế GTGT theo ngành nghề',
     s2bTotalVat: 'Thuế GTGT theo tỷ lệ',
@@ -14227,7 +14254,7 @@ export const vi = {
     s2aUnassigned: '{amount} doanh thu chưa có ngành nghề nên chưa tính tổng thuế. Nếu khoản đó đến từ hóa đơn bán hàng, hãy gán ngành nghề cho mặt hàng đã bán. Các khoản không có hóa đơn bán hàng (đối soát sàn, phiếu nhập tay) hiện chưa tự gán được ngành nghề.',
     unassignedName: 'Chưa phân ngành',
     s2cTitle: 'S2c-HKD: sổ chi tiết doanh thu, chi phí',
-    s2cHint: 'Doanh thu ghi vào tài khoản 511 và chi phí ghi vào các tài khoản chi phí trong kỳ, mỗi chi phí kèm chứng từ và nhóm chi phí; tổng bằng sổ cái. Tải về dạng Excel để in và ký.',
+    s2cHint: 'Doanh thu (TK 511) và chi phí theo nhóm chứng từ; tải Excel để in ký.',
     s2cNotice: 'Đây là sổ kế toán của hộ. {brand} không nộp tờ khai, không gửi gì cho cơ quan thuế và chưa tính thuế thu nhập cá nhân: sổ dừng ở thu nhập (doanh thu trừ chi phí).',
     s2cDraft: 'Các số chi phí và thu nhập dưới đây là số liệu tạm: những quy tắc sau còn chờ kế toán đối chiếu. Bạn vẫn xem và tải file Excel được, mỗi con số và file đều ghi rõ là số liệu tạm.',
     s2cUnconfirmedGroup: 'Nhóm chi phí của tài khoản {key}, từ {date}',
@@ -14241,7 +14268,7 @@ export const vi = {
     s2cIncome: 'Thu nhập (doanh thu trừ chi phí)',
     s2cUnmapped: '{amount} chi phí chưa xếp nhóm (tài khoản chưa có dòng quy tắc nhóm chi phí) nên chưa tính thu nhập. Kế toán bổ sung quy tắc nhóm cho tài khoản đó.',
     s2dTitle: 'S2d-HKD: sổ chi tiết vật liệu, dụng cụ, sản phẩm, hàng hóa',
-    s2dHint: 'Số lượng và giá trị nhập, xuất, tồn của từng mặt hàng trong một tháng, lấy từ báo cáo nhập xuất tồn nên hai nơi luôn khớp nhau. Tải về dạng Excel để in và ký.',
+    s2dHint: 'Nhập, xuất, tồn theo mặt hàng khớp báo cáo kho; tải Excel để in ký.',
     s2dNotice: 'Đây là sổ kế toán của hộ. {brand} không nộp tờ khai và không gửi gì cho cơ quan thuế. Sổ này xem theo từng tháng vì giá vốn tính bình quân theo tháng.',
     s2dDraft: 'Bố cục sổ này còn chờ kế toán đối chiếu nên các con số dưới đây là số liệu tạm. Bạn vẫn xem và tải file Excel được, mỗi con số và file đều ghi rõ là số liệu tạm.',
     s2dOpen: 'Tháng này chưa chốt: giá vốn hàng xuất là số tạm tính theo bình quân tháng và có thể đổi khi chốt tháng.',
@@ -14259,7 +14286,7 @@ export const vi = {
     s2dTotalClosing: 'Giá trị tồn cuối tháng',
     s2dNoItems: 'Không có hàng tồn kho hay biến động kho trong tháng này.',
     s2eTitle: 'S2e-HKD: sổ chi tiết tiền',
-    s2eHint: 'Tiền mặt (111) và tiền gửi ngân hàng (112) theo từng tài khoản: số dư đầu kỳ, từng khoản thu chi, số dư cuối kỳ; tổng bằng sổ cái. Tải về dạng Excel để in và ký.',
+    s2eHint: 'Thu, chi và số dư tiền mặt (111), ngân hàng (112); tải Excel để in ký.',
     s2eNotice: 'Đây là sổ kế toán của hộ. {brand} không nộp tờ khai và không gửi gì cho cơ quan thuế.',
     s2eDraft: 'Bố cục sổ này còn chờ kế toán đối chiếu nên các con số dưới đây là số liệu tạm. Bạn vẫn xem và tải file Excel được, mỗi con số và file đều ghi rõ là số liệu tạm.',
     s2eFile: 'so-s2e-hkd-{period}-{org}.xlsx',
@@ -14328,8 +14355,7 @@ export const vi = {
   legalEntities: {
     booksLink: 'Sổ hộ kinh doanh',
     title: 'Pháp nhân',
-    intro:
-      'Các doanh nghiệp, chi nhánh hay hộ kinh doanh mà tổ chức ghi sổ. Pháp nhân mặc định là chính tổ chức, có cùng mã số thuế với tổ chức; muốn đổi mã số thuế đó, hãy đổi ở mục Mã số thuế. Pháp nhân không bị xóa, để sổ sách luôn giữ đúng đơn vị.',
+    intro: 'Quản lý doanh nghiệp, chi nhánh và hộ kinh doanh đang ghi sổ.',
     default: 'Mặc định',
     kinds: { company: 'Doanh nghiệp, tổ chức', branch: 'Chi nhánh, đơn vị phụ thuộc', household: 'Hộ, cá nhân kinh doanh' },
     noTaxCode: 'Chưa có mã số thuế',
@@ -14352,8 +14378,7 @@ export const vi = {
   },
   bankAccountNumbers: {
     title: 'Số tài khoản ngân hàng',
-    intro:
-      'Ghi số tài khoản mà ngân hàng in trên sao kê vào tài khoản ngân hàng tương ứng của sổ sách. Sao kê gửi vào hộp thư nhận chứng từ hoặc tải vào Chứng từ chờ duyệt sẽ tự tìm đúng tài khoản qua số này, không cần nguồn giao dịch ngân hàng; sao kê vẫn chờ một thành viên xem và nhập. Một số chỉ thuộc một tài khoản ngân hàng của tổ chức.',
+    intro: 'Gắn số tài khoản ngân hàng để tự khớp sao kê tải lên.',
     none: 'Chưa ghi số tài khoản nào.',
     form: 'Ghi số tài khoản ngân hàng',
     bankAccount: 'Tài khoản ngân hàng',
@@ -14388,7 +14413,7 @@ export const vi = {
   },
   einvoiceConnections: {
     title: 'Hóa đơn điện tử: nhà cung cấp của bạn',
-    intro: 'Hóa đơn bán ra được phát hành ở nhà cung cấp hóa đơn điện tử mà bạn đã đăng ký. {brand} chỉ kết nối vào tài khoản đó và không tạo ký hiệu hóa đơn thay bạn: chưa có ký hiệu thì hãy tạo ở trang của nhà cung cấp trước.',
+    intro: 'Kết nối nhà cung cấp hóa đơn điện tử ({brand} không tự tạo ký hiệu).',
     noConnections: 'Chưa kết nối nhà cung cấp nào.',
     connectTitle: 'Kết nối nhà cung cấp',
     offlineNote: 'Nhà cung cấp thử chạy ngay trong hệ thống này, không gọi ra ngoài và không ghi gì vào sổ sách.',
@@ -14453,8 +14478,7 @@ export const vi = {
   },
   marketplaceVatRate: {
     title: 'Sàn: thuế GTGT trên doanh thu bán hàng',
-    intro:
-      'Phương pháp và thuế suất GTGT của doanh thu mà các sàn báo về. Mỗi thuế suất là một dòng có ngày hiệu lực do một người xác nhận; sổ sách dùng nó để tách thuế GTGT đầu ra (33311) khỏi doanh thu. Muốn đổi hay sửa chỗ nhập sai thì thêm dòng mới từ ngày đó (nhập lại cùng ngày để thay dòng sai), không sửa dòng cũ.',
+    intro: 'Cài đặt phương pháp và thuế suất GTGT theo ngày hiệu lực cho sàn.',
     entity: 'Công ty',
     empty: 'Chưa lưu thuế suất nào. Mỗi ngày giao cần có một thuế suất; kỳ nào còn ngày giao chưa có thì cả kỳ được giữ lại, không hạch toán với thuế suất đoán.',
     statusNone: 'Chưa lưu thuế suất',
@@ -14488,8 +14512,7 @@ export const vi = {
   marketplaceConnections: {
     pushHook: {
       title: 'Nhận thông báo đẩy từ sàn',
-      intro:
-        'Sàn báo cho Ludy ngay khi có đơn hoặc trả hàng mới qua một địa chỉ thông báo. Dán địa chỉ dưới đây vào phần cài đặt thông báo (webhook hoặc push) của ứng dụng bạn đã tạo trên sàn. Không dán cũng không sao: Ludy vẫn tự kiểm tra định kỳ.',
+      intro: 'Dán địa chỉ webhook này vào sàn để nhận đơn mới ngay lập tức.',
       none: 'Chưa có địa chỉ thông báo.',
       create: 'Tạo địa chỉ',
       rotate: 'Đổi địa chỉ mới',
@@ -14518,8 +14541,7 @@ export const vi = {
       cancel: 'Giữ địa chỉ hiện tại',
     },
     title: 'Sàn thương mại điện tử: lấy đơn từ tài khoản người bán',
-    intro:
-      'Kết nối tài khoản người bán trên sàn để lấy đơn hàng về Hộp thư. Hệ thống chỉ đọc đơn hàng: không đổi gì trên sàn. Mặc định đơn lấy về vẫn chờ một người xác nhận ở Hộp thư; sau lần xác nhận tay đầu tiên cho sàn đó, chủ sở hữu hoặc quản trị viên có thể bật tự động xác nhận cho kết nối.',
+    intro: 'Kết nối tài khoản người bán để tự lấy đơn về Hộp duyệt (chỉ đọc).',
     platformsTitle: 'Các sàn',
     platforms: { shopee: 'Shopee', tiktok_shop: 'TikTok Shop', lazada: 'Lazada' },
     adapterOn: 'Có thể kết nối',
@@ -14669,8 +14691,7 @@ export const vi = {
     accessCodeAsp: 'Mã kết nối lấy từ MISA ASP',
     accessCodeNoteAsp: 'Mã kết nối do người có quyền quản trị dữ liệu kết nối trong MISA ASP tạo. Mã vừa nhập được mã hóa khi lưu và không hiển thị lại. Một pháp nhân chỉ nối với một phần mềm MISA.',
     aspLater: 'Kết nối MISA ASP đã dùng được, kiểm tra được và chứng từ có thể đối chiếu với danh mục MISA. Việc gửi chứng từ sang MISA ASP chưa có, sẽ làm ở bước sau.',
-    intro:
-      'Kết nối dữ liệu AMIS Kế toán của công ty để sau này gửi chứng từ sang AMIS dưới dạng đề nghị sinh chứng từ; người của bạn trong AMIS vẫn là người lập chứng từ. Bạn có thể kiểm tra kết nối (chỉ đọc thông tin công ty); chưa có chứng từ nào được gửi sang AMIS.',
+    intro: 'Kết nối AMIS Kế toán để gửi đề nghị sinh chứng từ sang AMIS.',
     off: 'Bộ kết nối MISA AMIS đang tắt trên hệ thống này.',
     noConnections: 'Chưa kết nối AMIS nào.',
     connectTitle: 'Kết nối AMIS',
@@ -14706,13 +14727,12 @@ export const vi = {
   },
   bankFeeds: {
     title: 'Nguồn giao dịch ngân hàng',
-    intro:
-      'Đưa giao dịch ngân hàng vào tự động, không phải tải sao kê lên mỗi tháng. Hệ thống chỉ đọc giao dịch: không bao giờ chuyển tiền, và mọi phiếu vẫn chờ một người duyệt.',
+    intro: 'Đồng bộ giao dịch ngân hàng tự động (chỉ đọc, không chuyển tiền).',
     readOnlyIntro: 'Các tài khoản ngân hàng này tự đưa giao dịch vào. Chủ sở hữu hoặc quản trị viên thiết lập ở Cài đặt.',
     testNote: 'Đây là nguồn giao dịch thử, có sẵn tài khoản và giao dịch mẫu để làm thử các bước trước khi nối ngân hàng thật.',
     tingee: {
       title: 'Kết nối Tingee',
-      intro: 'Tingee là dịch vụ đọc các tài khoản ngân hàng của chính bạn và gửi giao dịch về Ludy. Bạn dùng tài khoản Tingee của mình; Ludy chỉ đọc, không bao giờ chuyển tiền.',
+      intro: 'Kết nối tài khoản Tingee để tự đồng bộ giao dịch (chỉ đọc).',
       guideTitle: 'Trong cổng Tingee',
       guideCreate: 'Đăng nhập tài khoản Tingee của bạn và tạo một thông tin xác thực API cho Ludy.',
       guideGroups: 'Chỉ cấp nhóm quyền Tài khoản và Giao dịch (chỉ đọc).',
@@ -14727,7 +14747,7 @@ export const vi = {
     },
     sepay: {
       title: 'Kết nối SePay',
-      intro: 'SePay là dịch vụ đọc các tài khoản ngân hàng của chính bạn và gửi giao dịch về Ludy. Bạn dùng tài khoản SePay của mình; Ludy chỉ đọc, không bao giờ chuyển tiền.',
+      intro: 'Kết nối tài khoản SePay để tự đồng bộ giao dịch (chỉ đọc).',
       guideTitle: 'Trong SePay',
       guideCreate: 'Đăng nhập SePay, vào Cấu hình Công ty, mục API Access, và tạo một API token riêng cho Ludy.',
       guideFull: 'API token của SePay không chia quyền: token này làm được mọi việc mà API SePay cho phép. Ludy chỉ gọi hai lệnh đọc (danh sách tài khoản ngân hàng và danh sách giao dịch), và token chỉ được lưu mã hóa. Vì vậy hãy tạo token riêng cho Ludy, không dùng chung với hệ thống khác.',
@@ -14743,7 +14763,7 @@ export const vi = {
     },
     hook: {
       title: 'Webhook',
-      intro: '{provider} báo cho Ludy ngay khi có giao dịch mới qua một địa chỉ webhook. Dán địa chỉ dưới đây vào cổng {provider} của bạn làm webhook của tài khoản.',
+      intro: 'Dán địa chỉ webhook dưới đây vào cổng {provider} của bạn.',
       none: 'Chưa có địa chỉ webhook.',
       create: 'Tạo địa chỉ',
       rotate: 'Đổi địa chỉ mới',
@@ -16694,8 +16714,7 @@ export const vi = {
   },
   yearClosing: {
     title: 'Kết chuyển cuối năm',
-    intro:
-      '{brand} lập bút toán kết chuyển từ sổ: chuyển số dư doanh thu, thu nhập, giá vốn và chi phí (loại 5 đến 8) sang 911, rồi chuyển lãi hoặc lỗ của năm sang 4212, ghi ngày cuối năm tài chính. Chủ sở hữu hoặc quản trị viên duyệt ở màn Chứng từ chờ duyệt; khi duyệt, {brand} cấp số NVK và ghi sổ. Báo cáo kết quả kinh doanh và bảng cân đối kế toán không đổi.',
+    intro: '{brand} lập bút toán kết chuyển cuối năm (5-8 sang 911, 4212) chờ duyệt.',
     year: 'Năm kết chuyển',
     submit: 'Lập bút toán kết chuyển',
     created: 'Đã tạo đề xuất kết chuyển năm {year}.',
@@ -16705,8 +16724,7 @@ export const vi = {
     moreDetails: 'Thêm ghi chú cho từng dòng',
     title: 'Phiếu kế toán khác',
     copied: 'Sao chép từ chứng từ trước, ghi ngày hôm nay. Hãy kiểm tra ngày, số tiền và khách hàng hoặc nhà cung cấp trước khi gửi.',
-    intro:
-      'Ghi một bút toán tự lập (trích trước, tiền lương, khấu hao, điều chỉnh): mỗi dòng một tài khoản, ghi Nợ hoặc Có. Tổng Nợ phải bằng tổng Có. Chủ sở hữu hoặc quản trị viên duyệt ở màn Chứng từ chờ duyệt; khi duyệt, {brand} cấp số NVK và ghi sổ.',
+    intro: 'Lập bút toán tổng hợp cân bằng Nợ/Có; {brand} ghi sổ sau khi duyệt.',
     date: 'Ngày chứng từ',
     description: 'Diễn giải',
     descriptionPlaceholder: 'Ví dụ: Trích trước chi phí điện tháng 10',
@@ -16818,8 +16836,8 @@ export const vi = {
     xmlDeductAll: 'Ghi bằng [24] (khấu trừ toàn bộ thuế GTGT đầu vào; kế toán giảm bớt phần không được khấu trừ)',
     xmlDeductSuggested: 'Ghi số đề xuất: [24] trừ thuế không được khấu trừ ({amount})',
     xmlDeductUnchecked: '{count, plural, other {Còn # hóa đơn chưa kiểm tra chứng từ thanh toán; số đề xuất đang tính chúng là được khấu trừ.}}',
-    xmlNote:
-      'File XML cho HTKK (mẫu 01/GTGT theo Thông tư 80/2021, bản XML 2.8.3) có sẵn các chỉ tiêu trên. Chỉ tiêu [22] lấy theo ô bên trên. Các chỉ tiêu [21], [23a], [24a], [25], [37], [38], [39a], [40b] và [42] được ghi là 0, còn cơ quan thuế quản lý và người ký để trống; khi chưa nhập [25], số thuế phải nộp trong file đang tính như chưa được khấu trừ đồng nào. Kế toán bổ sung và kiểm tra trong HTKK hoặc trên eTax trước khi nộp.',
+    xmlNote: 'File XML HTKK (mẫu 01/GTGT): bổ sung chỉ tiêu [25] trước khi nộp.',
+    xmlNoteInfo: 'File XML cho HTKK (mẫu 01/GTGT theo Thông tư 80/2021, bản XML 2.8.3) có sẵn các chỉ tiêu trên. Chỉ tiêu [22] lấy theo ô bên trên. Các chỉ tiêu [21], [23a], [24a], [25], [37], [38], [39a], [40b] và [42] được ghi là 0, còn cơ quan thuế quản lý và người ký để trống; khi chưa nhập [25], số thuế phải nộp trong file đang tính như chưa được khấu trừ đồng nào. Kế toán bổ sung và kiểm tra trong HTKK hoặc trên eTax trước khi nộp.',
     exportXmlWrongKind:
       'Tổ chức khai thuế GTGT theo {kind} nên chỉ xuất được tờ khai XML cho HTKK theo {kindOne}. Xuất Excel vẫn dùng được cho mọi kỳ.',
     filingMonthly: 'tháng',
@@ -16847,7 +16865,7 @@ export const vi = {
       status: 'Trạng thái',
       filed: 'Đã nộp ngày {date}',
       notFiled: 'Chưa nộp',
-      basis: 'Ludy tính từ [35], [22] và [25] đề xuất ({amount}: [24] trừ thuế không được khấu trừ). Các chỉ tiêu [36] đến [43] còn lại do kế toán xác định.',
+      basis: 'Tính từ [35], [22] và [25] đề xuất ({amount}); kế toán xác định [36] đến [43].',
       basisFiled: 'Theo các chỉ tiêu [22] và [25] của tờ khai đã đánh dấu nộp. Các chỉ tiêu [36] đến [43] còn lại do kế toán xác định.',
       fileNote: 'File XML đang ghi [25] = {amount}, khác số đề xuất. Đổi trong mục Cách tính bên dưới.',
     },
@@ -16857,7 +16875,8 @@ export const vi = {
     ledgerTie: {
       title: 'Đối chiếu với sổ cái',
       ok: 'Thuế GTGT của bảng kê khớp số phát sinh của sổ cái trong kỳ.',
-      off: 'Thuế GTGT của bảng kê lệch số phát sinh của sổ cái trong kỳ. Thường do bút toán tay trên tài khoản thuế, hóa đơn hạch toán sai tài khoản thuế, đối soát sàn thương mại điện tử (hạch toán qua phiếu kế toán, không nằm trong bảng kê), số dư đầu kỳ, hoặc ngày hóa đơn khác ngày ghi sổ; hãy xem các bút toán của kỳ.',
+      off: 'Thuế GTGT của bảng kê lệch số phát sinh của sổ cái trong kỳ (xem bút toán tay hoặc đối soát sàn).',
+      offInfo: 'Thuế GTGT của bảng kê lệch số phát sinh của sổ cái trong kỳ. Thường do bút toán tay trên tài khoản thuế, hóa đơn hạch toán sai tài khoản thuế, đối soát sàn thương mại điện tử (hạch toán qua phiếu kế toán, không nằm trong bảng kê), số dư đầu kỳ, hoặc ngày hóa đơn khác ngày ghi sổ; hãy xem các bút toán của kỳ.',
       columns: { side: 'Bên', working: 'Bảng kê', ledger: 'Sổ cái', difference: 'Chênh lệch' },
       rows: { input: 'Thuế đầu vào so với phát sinh Nợ TK {account}', output: 'Thuế đầu ra so với phát sinh Có TK {account}' },
       match: 'Khớp',
@@ -16865,7 +16884,8 @@ export const vi = {
     },
     offset: {
       title: 'Đồng nghiệp AI {finance} đề xuất bù trừ thuế GTGT kỳ {period}',
-      intro: 'Tạo một phiếu kế toán ngày cuối kỳ: Nợ TK 3331 / Có TK 133 theo số nhỏ hơn của hai số dư tại cuối kỳ. Tờ khai kỳ này đã đánh dấu đã nộp. Bạn kiểm tra và duyệt trong Hộp duyệt, không có gì tự ghi sổ.',
+      intro: 'Tạo phiếu Nợ TK 3331 / Có TK 133 cuối kỳ chờ duyệt; không có gì tự ghi sổ.',
+      introInfo: 'Tạo một phiếu kế toán ngày cuối kỳ: Nợ TK 3331 / Có TK 133 theo số nhỏ hơn của hai số dư tại cuối kỳ. Tờ khai kỳ này đã đánh dấu đã nộp. Bạn kiểm tra và duyệt trong Hộp duyệt, không có gì tự ghi sổ.',
       submit: 'Tạo đề xuất bù trừ',
       check: {
         line: 'Sau bù trừ, TK 133 còn {after}; chỉ tiêu [43] của tờ khai đã nộp là {carried}.',
@@ -16875,8 +16895,8 @@ export const vi = {
       view: 'Xem trong Hộp duyệt',
     },
     indicatorsTitle: 'Chỉ tiêu tờ khai 01/GTGT',
-    indicatorsNote:
-      'Chỉ tiêu [25] (thuế GTGT được khấu trừ) và các chỉ tiêu từ [36] do kế toán xác định. Hàng hóa, dịch vụ thuế suất 8% kê khai ở [32], [33] và kèm phụ lục giảm thuế GTGT. Không gồm chứng từ đã hủy.',
+    indicatorsNote: 'Kế toán xác định chỉ tiêu [25] và [36]-[43]; thuế 8% kê ở [32]-[33].',
+    indicatorsNoteInfo: 'Chỉ tiêu [25] (thuế GTGT được khấu trừ) và các chỉ tiêu từ [36] do kế toán xác định. Hàng hóa, dịch vụ thuế suất 8% kê khai ở [32], [33] và kèm phụ lục giảm thuế GTGT. Không gồm chứng từ đã hủy.',
     otherSales: '{amount} doanh thu bán ra chưa rõ thuế suất nên không nằm trong chỉ tiêu nào. Hãy kiểm tra các hóa đơn đó trước khi nộp tờ khai.',
     ratesTitle: 'Tổng theo thuế suất',
     saleOn: 'bán ngày {date}',
@@ -16889,15 +16909,16 @@ export const vi = {
     },
     supplementary: {
       title: 'Cần kê khai bổ sung ({count})',
-      hint: 'Hóa đơn bán ra được ghi nhận sau khi kỳ này đã khóa sổ hoặc đã nộp tờ khai, nhưng hàng bán trong kỳ này nên thuộc kỳ này. Kỳ không được mở lại: các hóa đơn này nằm ngoài số liệu chính ở trên. Thuế GTGT cần kê khai bổ sung: {vat}.',
+      hint: 'Hóa đơn ghi sau khi khóa kỳ, cần kê khai bổ sung: {vat}.',
+      hintInfo: 'Hóa đơn bán ra được ghi nhận sau khi kỳ này đã khóa sổ hoặc đã nộp tờ khai, nhưng hàng bán trong kỳ này nên thuộc kỳ này. Kỳ không được mở lại: các hóa đơn này nằm ngoài số liệu chính ở trên. Thuế GTGT cần kê khai bổ sung: {vat}.',
     },
     lateSummary: {
       title: '{finance} nhận xét về hóa đơn lập muộn',
-      note: '{finance} chỉ đọc các danh sách trên màn này. Có kê khai bổ sung hay không là do người có trách nhiệm quyết định; không có gì được kê khai hay ghi sổ tự động.',
+      note: '{finance} chỉ tóm tắt danh sách; có kê khai bổ sung hay không là do người có trách nhiệm quyết định.',
     },
     workingNote: {
       title: 'Đồng nghiệp AI {finance} giải thích bảng tính này',
-      hint: 'Phần giải thích chỉ đọc nguồn gốc các chỉ tiêu và các cảnh báo đang hiện, không nêu con số nào. Bạn tự kiểm tra các số; {brand} không tự nộp tờ khai hay nộp thuế.',
+      hint: 'Giải thích nguồn chỉ tiêu, không nêu con số nào; {brand} không tự nộp tờ khai hay nộp thuế.',
     },
     lateSales: {
       title: 'Hóa đơn lập kỳ này cho hàng bán kỳ trước ({count})',
@@ -16910,7 +16931,7 @@ export const vi = {
     outputTitle: 'Hóa đơn bán ra ({count})',
     inputTitle: 'Hóa đơn mua vào ({count})',
     outputUnavailable: 'Chưa nhập mã số thuế của tổ chức',
-    outputUnavailableHint: '{brand} nhận ra hóa đơn bán ra theo mã số thuế của tổ chức. Nhập mã số thuế trong Cài đặt; đến lúc đó bảng kê bán ra trống và các chỉ tiêu [26] đến [35] bằng 0.',
+    outputUnavailableHint: 'Nhập mã số thuế trong Cài đặt để {brand} nhận diện hóa đơn bán ra.',
     emptyOutput: 'Không có hóa đơn bán ra trong kỳ này',
     emptyOutputHint: '{brand} nhận ra hóa đơn bán ra theo mã số thuế của tổ chức, nhập trong Cài đặt.',
     emptyInput: 'Không có hóa đơn mua vào trong kỳ này',
@@ -16956,10 +16977,8 @@ export const vi = {
       title: 'Chỉ tiêu [22]: thuế GTGT còn được khấu trừ kỳ trước chuyển sang',
       label: 'Số tiền ghi vào [22]',
       fromPrevious: 'Lấy từ chỉ tiêu [43] của tờ khai {period} ({amount}), đánh dấu đã nộp ngày {date}.',
-      fromComputed:
-        'Số [43] của {period} do {brand} tự tính khi kỳ đó được đánh dấu xong trên lịch thuế, chưa phải số trên tờ khai đã nộp. Hãy đối chiếu với tờ khai đã nộp.',
-      missing:
-        'Chưa có tờ khai {periods} nào được đánh dấu đã nộp, nên [22] đang để 0. Nếu kỳ trước còn thuế được khấu trừ chuyển sang, hãy nhập số ở chỉ tiêu [43] của tờ khai kỳ trước.',
+      fromComputed: 'Số [43] kỳ {period} do {brand} tự tính; hãy đối chiếu tờ khai đã nộp.',
+      missing: 'Chưa có tờ khai {periods} nào được đánh dấu đã nộp, nên [22] đang để 0. Nhập [43] kỳ trước nếu có.',
       or: ' hoặc ',
       returnMonth: 'tháng {month}/{year}',
       returnQuarter: 'quý {quarter}/{year}',
@@ -16987,7 +17006,8 @@ export const vi = {
     },
     payment: {
       title: '{count, plural, other {Kiểm tra thanh toán không dùng tiền mặt (# hóa đơn)}}',
-      hint: 'Hóa đơn mua vào từ 5 triệu đồng trở lên (tính cả thuế GTGT; 20 triệu đồng với hóa đơn trước ngày 01/07/2025), kể cả trường hợp nhiều hóa đơn của cùng một người bán trong cùng một ngày có tổng từ mức này trở lên, chỉ được khấu trừ thuế GTGT khi có chứng từ thanh toán không dùng tiền mặt. Đây là các hóa đơn của kỳ không ghi rõ là đã chuyển khoản. Kế toán đánh dấu từng hóa đơn; chỉ số đề xuất của [25] thay đổi, sổ sách thì không. Ngưỡng và ngày áp dụng cần kế toán xác nhận.',
+      hint: 'Hóa đơn cần xác nhận thanh toán không tiền mặt để khấu trừ [25].',
+      hintInfo: 'Hóa đơn mua vào từ 5 triệu đồng trở lên (tính cả thuế GTGT; 20 triệu đồng với hóa đơn trước ngày 01/07/2025), kể cả trường hợp nhiều hóa đơn của cùng một người bán trong cùng một ngày có tổng từ mức này trở lên, chỉ được khấu trừ thuế GTGT khi có chứng từ thanh toán không dùng tiền mặt. Đây là các hóa đơn của kỳ không ghi rõ là đã chuyển khoản. Kế toán đánh dấu từng hóa đơn; chỉ số đề xuất của [25] thay đổi, sổ sách thì không. Ngưỡng và ngày áp dụng cần kế toán xác nhận.',
       empty: 'Không có hóa đơn nào của kỳ cần kiểm tra',
       unchecked: 'Chưa kiểm tra',
       outcome: { paid_by_bank: 'Đã thanh toán qua ngân hàng', not_deductible: 'Không được khấu trừ' },
@@ -17011,15 +17031,14 @@ export const vi = {
   },
   portalList: {
     title: 'Đối chiếu hóa đơn mua vào với cổng thuế',
-    subtitle:
-      'Tải lên danh sách hóa đơn mua vào xuất từ hoadondientu.gdt.gov.vn để biết hóa đơn nào cơ quan thuế đã ghi nhận mà {brand} chưa có, và ngược lại.',
+    subtitle: 'Đối chiếu bảng kê hóa đơn mua vào từ cổng thuế với {brand}.',
+    subtitleInfo: 'Tải lên danh sách hóa đơn mua vào xuất từ hoadondientu.gdt.gov.vn để biết hóa đơn nào cơ quan thuế đã ghi nhận mà {brand} chưa có, và ngược lại.',
     upload: 'Tải danh sách lên',
     uploadFailed: 'Không tải được tệp lên; hãy thử lại',
     sync: {
       open: 'Lấy danh sách từ cổng thuế',
       title: 'Lấy danh sách từ cổng thuế',
-      intro:
-        '{brand} đăng nhập hoadondientu.gdt.gov.vn bằng tài khoản của công ty, lấy danh sách hóa đơn mua vào kỳ {period} và tải các tệp XML còn thiếu về Chứng từ chờ duyệt. Bạn chỉ cần nhập mật khẩu và mã xác nhận của cổng thuế.',
+      intro: '{brand} đăng nhập cổng thuế lấy hóa đơn mua vào kỳ {period}.',
       username: 'Tên đăng nhập (mã số thuế)',
       password: 'Mật khẩu cổng thuế',
       captcha: 'Mã xác nhận',
@@ -17049,8 +17068,7 @@ export const vi = {
     },
     request: {
       title: 'Đề nghị công ty bổ sung hóa đơn',
-      intro:
-        'Gửi email tới {email} liệt kê {count, plural, other {# hóa đơn}} {brand} chưa có trong kỳ này. Công ty chỉ cần trả lời thư hoặc chuyển tiếp email hóa đơn của người bán, hóa đơn sẽ về Chứng từ chờ duyệt.',
+      intro: 'Gửi email tới {email} liệt kê {count, plural, other {# hóa đơn}} {brand}.',
       introNone: 'Kỳ này không còn hóa đơn nào thiếu.',
       noContact: 'Công ty chưa có email liên hệ.',
       noContactManage: 'Nhập email liên hệ trong Cài đặt',
@@ -17212,8 +17230,8 @@ export const vi = {
     tabs: { purchase: 'Hóa đơn mua vào', sale: 'Hóa đơn bán ra' },
     sale: {
       title: 'Hóa đơn bán ra so với cổng thuế',
-      subtitle:
-        'Tải lên danh sách hóa đơn bán ra xuất từ hoadondientu.gdt.gov.vn để xem hóa đơn bán nào cơ quan thuế có mà {brand} chưa có, hoặc đã ghi sổ lệch số tiền hay tiền thuế, tránh kê thiếu thuế GTGT đầu ra. Danh sách này không tự ghi sổ gì cả.',
+      subtitle: 'Đối chiếu bảng kê hóa đơn bán ra từ cổng thuế với {brand}.',
+      subtitleInfo: 'Tải lên danh sách hóa đơn bán ra xuất từ hoadondientu.gdt.gov.vn để xem hóa đơn bán nào cơ quan thuế có mà {brand} chưa có, hoặc đã ghi sổ lệch số tiền hay tiền thuế, tránh kê thiếu thuế GTGT đầu ra. Danh sách này không tự ghi sổ gì cả.',
       how: {
         login: 'Đăng nhập hoadondientu.gdt.gov.vn bằng tài khoản của doanh nghiệp, vào Tra cứu, Tra cứu hóa đơn, chọn Tra cứu hóa đơn điện tử bán ra.',
         search: 'Chọn ngày lập từ đầu đến cuối kỳ (cổng thuế tra tối đa khoảng một tháng mỗi lần), rồi bấm Tìm kiếm.',
@@ -17301,7 +17319,7 @@ export const vi = {
   },
   booksRegime: {
     title: 'Chế độ kế toán',
-    intro: 'Sổ của pháp nhân được ghi theo Thông tư 133 hoặc Thông tư 99. Chỉ chuyển được từ ngày đầu của một năm tài chính (từ 01/01/2026 trở đi), và chỉ khi năm đó chưa có bút toán nào.',
+    intro: 'Chọn chế độ kế toán TT133 hoặc TT99 từ đầu năm tài chính chưa ghi sổ.',
     status133: 'Thông tư 133',
     status99: 'Thông tư 99 từ ngày {date}',
     statusScheduled: 'Thông tư 133, đã chọn chuyển sang Thông tư 99 từ ngày {date}',
@@ -17355,7 +17373,7 @@ export const vi = {
   },
   yearArchive: {
     title: 'Lưu trữ năm tài chính',
-    intro: 'Khi đã khóa sổ đủ 12 tháng của một năm, chủ sở hữu đóng gói năm đó để lưu trữ theo Luật Kế toán (ít nhất 10 năm): sổ nhật ký, sổ sách, báo cáo tài chính, tờ khai thuế GTGT của từng kỳ và danh sách chứng từ gốc. Gói chỉ tạo một lần và không sửa được.',
+    intro: 'Đóng gói sổ sách cả năm sau khi khóa 12 tháng để lưu trữ 10 năm.',
     year: 'Năm',
     build: 'Đóng gói năm {year}',
     stepUp: 'đóng gói lưu trữ năm {year}',
@@ -17746,7 +17764,8 @@ export const vi = {
   },
   openingBalance: {
     title: 'Số dư đầu kỳ',
-    subtitle: 'Nhập bảng cân đối tài khoản tại một ngày từ file Excel mẫu và ghi sổ thành một bút toán số dư đầu kỳ.',
+    subtitle: 'Nhập bảng cân đối đầu kỳ từ file Excel mẫu để ghi sổ.',
+    subtitleInfo: 'Nhập bảng cân đối tài khoản tại một ngày từ file Excel mẫu và ghi sổ thành một bút toán số dư đầu kỳ.',
     open: 'Nhập số dư đầu kỳ',
     badge: 'Số dư đầu kỳ',
     notAllowed: 'Chỉ chủ sở hữu hoặc quản trị mới nhập được số dư đầu kỳ.',
@@ -17847,7 +17866,7 @@ export const vi = {
   },
   openingInvoiceDraft: {
     title: 'Chia số dư công nợ đầu kỳ theo hóa đơn',
-    subtitle: 'Dán bảng kê đối chiếu công nợ hoặc chọn file (.csv, .xlsx) để {finance} gợi ý danh sách hóa đơn mở tại ngày {date}. Mọi dòng đều do bạn kiểm tra và lưu.',
+    subtitle: 'Dán bảng công nợ để {finance} gợi ý hóa đơn mở ngày {date}.',
     humanApprovalBadge: 'Bạn kiểm tra trước khi lưu',
     noLines: 'Bút toán số dư đầu kỳ hiện tại chưa có dòng công nợ 131 (bên Nợ) hoặc 331 (bên Có) gắn đối tượng để chia theo hóa đơn.',
     selectLine: 'Chọn dòng công nợ đầu kỳ (131 / 331)',
@@ -18102,7 +18121,8 @@ export const vi = {
   vouchers: {
     title: 'Phiếu thu chi',
     accountsLink: 'Danh mục tài khoản kế toán',
-    subtitle: 'Phiếu thu, phiếu chi qua quỹ tiền mặt và giấy báo Có, giấy báo Nợ qua ngân hàng. Chứng từ được ghi sổ khi chủ sở hữu hoặc quản trị duyệt.',
+    subtitle: 'Quản lý phiếu thu, chi tiền mặt và giấy báo ngân hàng.',
+    subtitleInfo: 'Phiếu thu, phiếu chi qua quỹ tiền mặt và giấy báo Có, giấy báo Nợ qua ngân hàng. Chứng từ được ghi sổ khi chủ sở hữu hoặc quản trị duyệt.',
     new: 'Lập chứng từ',
     copy: {
       action: 'Sao chép',
@@ -18183,7 +18203,7 @@ export const vi = {
     more: 'Đang hiển thị {count, number} chứng từ mới nhất, còn chứng từ cũ hơn.',
     loadMore: 'Xem thêm',
     form: {
-      intro: 'Chứng từ gửi tới màn Chứng từ chờ duyệt sẽ thành đề xuất. Số chứng từ được cấp và bút toán được ghi khi chủ sở hữu hoặc quản trị duyệt.',
+      intro: 'Chứng từ gửi sang Hộp duyệt sẽ được cấp số và ghi sổ khi duyệt.',
       type: 'Loại chứng từ',
       date: 'Ngày chứng từ',
       cashAccountCash: 'Quỹ tiền mặt',
@@ -18286,8 +18306,7 @@ export const vi = {
     },
   },
   reversal: {
-    intro:
-      'Đảo bút toán ghi một bút toán mới với các dòng đối xứng (đổi Nợ và Có), không sửa bút toán gốc. Mỗi bút toán chỉ đảo được một lần và bút toán đảo không đảo lại được.',
+    intro: 'Ghi bút toán mới đối xứng Nợ/Có, giữ nguyên bút toán gốc.',
     documentNote:
       'Bút toán này ghi chứng từ mua {document} của {vendor}. Khi đề xuất được duyệt, {brand} hủy chứng từ này trong sổ của mình để có thể ghi sổ lại hóa đơn với tài khoản đúng. Hóa đơn điện tử của người bán không thay đổi.',
     saleDocumentNote:
@@ -18363,7 +18382,8 @@ export const vi = {
     storageUploadFailed: 'Không gửi được {name} lên kho lưu trữ; hãy tải lại tệp',
     storageDownloadFailed: 'Không tải được tệp từ kho lưu trữ',
     title: 'Chứng từ chờ duyệt',
-    subtitle: 'Gửi hóa đơn vào đây. Đồng nghiệp AI {finance} đề xuất bút toán, bạn chỉ việc kiểm tra và duyệt.',
+    subtitle: 'Gửi hóa đơn để {finance} đề xuất bút toán, bạn kiểm tra và duyệt.',
+    subtitleInfo: 'Gửi hóa đơn vào đây. Đồng nghiệp AI {finance} đề xuất bút toán, bạn chỉ việc kiểm tra và duyệt.',
     upload: 'Tải chứng từ lên',
     capture: 'Chụp hóa đơn',
     dropHereCompact: 'Kéo thả hóa đơn vào đây để tải lên, hoặc dùng nút Tải chứng từ lên',
@@ -18978,16 +18998,19 @@ export const vi = {
     voidedReread: 'Bấm Đọc lại để tạo đề xuất mới và ghi sổ lại hóa đơn với tài khoản đúng.',
     voidedNoReread:
       'Tệp này không đọc lại được từ đề xuất này (đã có đề xuất mới hơn, hoặc tệp đã được đọc tối đa số lần); hãy xem đề xuất mới nhất của tệp trong Chứng từ chờ duyệt.',
-    reversalSubtitle: 'Đề xuất đảo bút toán: khi được duyệt, {brand} ghi một bút toán mới đối xứng với bút toán gốc.',
+    reversalSubtitle: 'Đề xuất đảo bút toán: duyệt để {brand} ghi bút toán đối xứng.',
+    reversalSubtitleInfo: 'Đề xuất đảo bút toán: khi được duyệt, {brand} ghi một bút toán mới đối xứng với bút toán gốc.',
     approveReversal: 'Duyệt và ghi bút toán đảo',
     reversalFourEyes: 'Cần một người khác duyệt (bạn đã yêu cầu đảo bút toán này).',
     reversalNotEligible: 'Chỉ chủ sở hữu hoặc quản trị duyệt được đề xuất đảo bút toán.',
-    voucherSubtitle: '{type} ngày {date}: khi được duyệt, {brand} cấp số chứng từ và ghi bút toán.',
+    voucherSubtitle: '{type} ngày {date}: duyệt để {brand} cấp số chứng từ và ghi bút toán.',
+    voucherSubtitleInfo: '{type} ngày {date}: khi được duyệt, {brand} cấp số chứng từ và ghi bút toán.',
     voucherSubtitlePosted: '{type} số {code} ngày {date}, đã ghi sổ.',
     approveVoucher: 'Duyệt và ghi sổ chứng từ',
     approveJournalVoucher: 'Duyệt và ghi sổ phiếu kế toán',
     stepUpApproveJournalVoucher: 'duyệt và ghi sổ phiếu kế toán này',
-    journalVoucherSubtitle: 'Phiếu kế toán ngày {date}: khi được duyệt, {brand} cấp số NVK và ghi bút toán.',
+    journalVoucherSubtitle: 'Phiếu kế toán ngày {date}: duyệt để {brand} cấp số NVK và ghi bút toán.',
+    journalVoucherSubtitleInfo: 'Phiếu kế toán ngày {date}: khi được duyệt, {brand} cấp số NVK và ghi bút toán.',
     journalVoucherSubtitlePosted: 'Phiếu kế toán số {code} ngày {date}, đã ghi sổ.',
     stepUpApproveVoucher: 'duyệt và ghi sổ chứng từ thu chi này',
     voucherFourEyes: 'Cần một người khác duyệt (bạn đã lập chứng từ này).',
@@ -20174,6 +20197,7 @@ export const vi = {
       ads_campaign_draft: 'Soạn nội dung chiến dịch quảng cáo',
       finance_overview_explain: 'Viết một câu giải thích tổng quan Kế toán',
       finance_month_close_explain: 'Viết ghi chú ngắn sắp thứ tự các việc còn mở khi chốt sổ tháng',
+      finance_month_end_summary: 'Tóm tắt chốt sổ cuối tháng và 3 việc ưu tiên hàng đầu từ Ly',
       finance_year_end_explain: 'Viết ghi chú ngắn sắp thứ tự các việc còn mở khi kết thúc năm',
       finance_household_qtt_explain: 'Giải thích dễ hiểu bảng tính quyết toán thuế 02/CNKD-TNCN-QTT của hộ kinh doanh',
       finance_ask_books: 'Đọc câu hỏi về sổ sách và chọn báo cáo phù hợp',
@@ -29671,6 +29695,11 @@ export const vi = {
       managerial_pnl: {
         period: 'Xem báo cáo lãi lỗ quản trị theo kênh bán, sản phẩm và khách hàng của một tháng',
       },
+      tax_filing_receipt: {
+        record: 'Lưu biên nhận nộp tờ khai thuế điện tử (PDF/XML) kèm mã kiểm tra SHA-256',
+        list: 'Xem danh sách biên nhận nộp thuế và trạng thái nộp tờ khai theo kỳ',
+        meta: 'Đọc thông tin tệp biên nhận nộp thuế để tải về và xác thực SHA-256',
+      },
       year_end: 'Xem những việc còn mở khi kết thúc năm',
       signals: {
         overdue_receivables: 'Xem khách nào đang nợ quá hạn, để đối chiếu với deal đang mở',
@@ -30174,6 +30203,13 @@ export const vi = {
       cash_forecast_items: 'Xem các khoản dự kiến đã nhập vào dự báo dòng tiền',
       cash_forecast_item_set: 'Nhập hoặc sửa một khoản dự kiến trong dự báo dòng tiền',
       cash_forecast_item_remove: 'Xóa một khoản dự kiến khỏi dự báo dòng tiền',
+      expense_budgets: {
+        get: 'Xem ngân sách chi phí tháng so với thực chi từ sổ kế toán',
+      },
+      expense_budget: {
+        set: 'Đặt hoặc sửa hạn mức ngân sách chi phí tháng cho một nhóm chi phí',
+        reset_defaults: 'Đặt lại hạn mức ngân sách chi phí tháng về mức trung bình 3 tháng gần nhất',
+      },
       aging: 'Xem công nợ phải thu hoặc phải trả theo số ngày quá hạn',
       party_ranking: 'Xem các khách hàng bán nhiều nhất hoặc nhà cung cấp mua nhiều nhất của một kỳ',
       home_money: 'Xem số tiền chưa thu, chưa trả và tiền ngân hàng trên Tổng quan',

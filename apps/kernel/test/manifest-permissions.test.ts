@@ -42,6 +42,7 @@ describe('module manifests declare their permissions (#1630)', () => {
     expect(uses.map((u) => `${u.by}: ${u.permission}`).sort()).toEqual([
       'command finance.payroll_posting.regime: finance.proposal.approve',
       'command finance.period.unlock: finance.period.unlock',
+      'command finance.tax_filing_receipt.record: finance.vat.file',
       'command finance.vat.return_mark: finance.vat.file',
       'command hr.addendum.create: hr.payroll.run',
       'command hr.addendum.issue: hr.payroll.run',

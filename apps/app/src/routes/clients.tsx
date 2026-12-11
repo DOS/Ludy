@@ -9,6 +9,7 @@ import { Link } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import { ClientSocialFigures } from '../components/client-social.tsx';
@@ -114,7 +115,12 @@ function TaxCalendar({ rows }: { rows: TaxDueRow[] }) {
   const periodLabel = usePeriodLabel();
   return (
     <section className="mt-8" aria-label={tt('title')}>
-      <h2 className="text-sm font-semibold">{tt('title')}</h2>
+      <div className="flex items-center gap-1.5">
+        <h2 className="text-sm font-semibold">{tt('title')}</h2>
+        <InfoPopover label={tt('title')} side="bottom" align="start">
+          {tt('subtitleInfo')}
+        </InfoPopover>
+      </div>
       <p className="mt-1 mb-3 text-xs text-subtle-foreground">{tt('subtitle')}</p>
       {rows.length === 0 ? (
         <Empty title={tt('empty')} hint={tt('emptyHint')} />

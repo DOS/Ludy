@@ -11,6 +11,7 @@ import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -199,7 +200,12 @@ export function FxRevaluationCard({ slug, legalEntityId, ready, today = new Date
   return (
     <section aria-labelledby="overview-fx" className="mt-8" data-testid="fx-revaluation">
       <Card className="p-4">
-        <h2 id="overview-fx" className="text-sm font-semibold">{t('title')}</h2>
+        <div className="flex items-center gap-1.5">
+          <h2 id="overview-fx" className="text-sm font-semibold">{t('title')}</h2>
+          <InfoPopover label={t('title')} side="bottom" align="start">
+            {t('subtitleInfo')}
+          </InfoPopover>
+        </div>
         <p className="mt-1 text-xs text-subtle-foreground">{t('subtitle')}</p>
         <p className="mt-2 flex flex-wrap items-center gap-2 text-xs">
           <span className="rounded border px-1.5 py-0.5 font-semibold text-foreground" data-testid="fx-badge">{t('badge')}</span>

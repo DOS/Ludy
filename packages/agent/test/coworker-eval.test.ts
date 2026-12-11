@@ -237,6 +237,16 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    monthEndSummary: async () => ({
+      output: {
+        summary: 'Điểm rủi ro thuế đạt 80/100 với 1 điểm chặn cứng. Nên ưu tiên rà soát chênh lệch thuế GTGT và sổ 133/3331 trước khi khóa sổ.',
+        topActions: [
+          { actionKey: 'vat_ledger', reason: 'Cần đối chiếu chênh lệch thuế GTGT trên sổ 133/3331.' },
+          { actionKey: 'file_vat_return', reason: 'Nên đánh dấu đã nộp tờ khai sau khi hoàn tất trên eTax.' },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     yearEnd: async () => ({
       output: {
         note: 'Xem lai cac so du cong no truoc, vi chung thay doi diem bat dau cua khau hao va but toan ket chuyen.',

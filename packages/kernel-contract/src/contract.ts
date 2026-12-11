@@ -69,10 +69,12 @@ export type ContractRouter = {
   financeOverview: typeof financeContractParts.financeOverview;
   financeHomeMoney: typeof financeContractParts.financeHomeMoney;
   financeMonthClose: typeof financeContractParts.financeMonthClose;
+  financeMonthEnd: typeof financeContractParts.financeMonthEnd;
   financeYearEnd: typeof financeContractParts.financeYearEnd;
   financeFxRevaluation: typeof financeContractParts.financeFxRevaluation;
   financeFxRates: typeof financeContractParts.financeFxRates;
   financeExpenseVariance: typeof financeContractParts.financeExpenseVariance;
+  financeExpenseBudgets: typeof financeContractParts.financeExpenseBudgets;
   financeUnusualEntries: typeof financeContractParts.financeUnusualEntries;
   financeQuarterSummary: typeof financeContractParts.financeQuarterSummary;
   financeCitEstimate: typeof financeContractParts.financeCitEstimate;
@@ -152,10 +154,12 @@ export const contract: ContractRouter = {
   financeOverview: financeContractParts.financeOverview,
   financeHomeMoney: financeContractParts.financeHomeMoney,
   financeMonthClose: financeContractParts.financeMonthClose,
+  financeMonthEnd: financeContractParts.financeMonthEnd,
   financeYearEnd: financeContractParts.financeYearEnd,
   financeFxRevaluation: financeContractParts.financeFxRevaluation,
   financeFxRates: financeContractParts.financeFxRates,
   financeExpenseVariance: financeContractParts.financeExpenseVariance,
+  financeExpenseBudgets: financeContractParts.financeExpenseBudgets,
   financeUnusualEntries: financeContractParts.financeUnusualEntries,
   financeQuarterSummary: financeContractParts.financeQuarterSummary,
   financeCitEstimate: financeContractParts.financeCitEstimate,

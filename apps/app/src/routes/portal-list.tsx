@@ -324,6 +324,7 @@ export function PortalListPage() {
       <PageHeader
         title={t(`${sx}title`)}
         subtitle={t(`${sx}subtitle`)}
+        info={t(`${sx}subtitleInfo`)}
         actions={
           editor ? (
             <>

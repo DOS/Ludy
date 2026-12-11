@@ -10,6 +10,7 @@ import { useTranslations } from 'use-intl';
 import type { MarketplaceFeeAccrual, MarketplaceFeeAccrualReversal, MarketplaceInvoiceToClear, MarketplacePayoutAdjustment, MarketplacePayoutToMatch, MarketplaceReturnToConfirm, MarketplaceSettlementToPost } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
@@ -271,8 +272,20 @@ export function PayoutRow({
       {p.proposalId === null && p.adjustable.length > 0 && (
         <TableRow data-testid="marketplace-payout-adjustments">
           <TableCell colSpan={5} className="py-3">
-            <p className="mb-2 text-sm text-subtle-foreground">{t('adjustHint')}</p>
-            {p.adjustable.some((a) => a.source === 'other') && <p className="mb-2 text-sm text-subtle-foreground" data-testid="marketplace-adjustment-note">{t('adjustIncentiveNote')}</p>}
+            <div className="mb-2 flex items-center gap-1.5">
+              <p className="text-sm text-subtle-foreground">{t('adjustHint')}</p>
+              <InfoPopover label={t('payoutsTitle')} side="top" align="start">
+                {t('adjustHintInfo')}
+              </InfoPopover>
+            </div>
+            {p.adjustable.some((a) => a.source === 'other') && (
+              <div className="mb-2 flex items-center gap-1.5" data-testid="marketplace-adjustment-note">
+                <p className="text-sm text-subtle-foreground">{t('adjustIncentiveNote')}</p>
+                <InfoPopover label={t('adjustPending')} side="top" align="start">
+                  {t('adjustIncentiveNoteInfo')}
+                </InfoPopover>
+              </div>
+            )}
             {!ready && (
               <p className="mb-2 text-sm text-subtle-foreground" role="status" data-testid="marketplace-adjustment-pending">
                 {t('adjustPending')}
@@ -518,7 +531,12 @@ export function MarketplaceActions({ legalEntityId, ready }: { legalEntityId: st
       )}
       {data.settlements.length > 0 && (
         <div data-testid="marketplace-actions-settlements">
-          <h3 className="mb-1 text-sm font-medium">{t('settlementsTitle')}</h3>
+          <div className="mb-1 flex items-center gap-1.5">
+            <h3 className="text-sm font-medium">{t('settlementsTitle')}</h3>
+            <InfoPopover label={t('settlementsTitle')} side="bottom" align="start">
+              {t('settlementsHintInfo')}
+            </InfoPopover>
+          </div>
           <p className="mb-2 text-sm text-subtle-foreground">{t('settlementsHint')}</p>
           <DataTable head={[t('platform'), t('period'), t('month'), t('net'), '']} numeric={[3]} stacked>
             {data.settlements.map((s) => (
@@ -529,7 +547,12 @@ export function MarketplaceActions({ legalEntityId, ready }: { legalEntityId: st
       )}
       {data.returns.length > 0 && (
         <div data-testid="marketplace-actions-returns">
-          <h3 className="mb-1 text-sm font-medium">{t('returnsTitle')}</h3>
+          <div className="mb-1 flex items-center gap-1.5">
+            <h3 className="text-sm font-medium">{t('returnsTitle')}</h3>
+            <InfoPopover label={t('returnsTitle')} side="bottom" align="start">
+              {t('returnsHintInfo')}
+            </InfoPopover>
+          </div>
           <p className="mb-2 text-sm text-subtle-foreground">{t('returnsHint')}</p>
           <DataTable head={[t('platform'), t('orderNo'), t('returnItem'), t('returnQuantity'), t('returnState'), '']} numeric={[3]} stacked>
             {data.returns.map((r) => (
@@ -551,7 +574,12 @@ export function MarketplaceActions({ legalEntityId, ready }: { legalEntityId: st
       )}
       {data.halfReversed.length > 0 && (
         <div data-testid="marketplace-actions-half-reversed">
-          <h3 className="mb-1 text-sm font-medium">{t('halfReversedTitle')}</h3>
+          <div className="mb-1 flex items-center gap-1.5">
+            <h3 className="text-sm font-medium">{t('halfReversedTitle')}</h3>
+            <InfoPopover label={t('halfReversedTitle')} side="bottom" align="start">
+              {t('halfReversedHintInfo')}
+            </InfoPopover>
+          </div>
           <p className="mb-2 text-sm text-subtle-foreground">{t('halfReversedHint')}</p>
           <DataTable head={[t('platform'), t('period'), t('state')]} stacked>
             {data.halfReversed.map((h) => (
@@ -577,7 +605,12 @@ export function MarketplaceActions({ legalEntityId, ready }: { legalEntityId: st
       )}
       {data.accruals.length > 0 && (
         <div data-testid="marketplace-actions-accruals">
-          <h3 className="mb-1 text-sm font-medium">{t('accrualsTitle')}</h3>
+          <div className="mb-1 flex items-center gap-1.5">
+            <h3 className="text-sm font-medium">{t('accrualsTitle')}</h3>
+            <InfoPopover label={t('accrualsTitle')} side="bottom" align="start">
+              {t('accrualsHintInfo')}
+            </InfoPopover>
+          </div>
           <p className="mb-2 text-sm text-subtle-foreground">{t('accrualsHint')}</p>
           <DataTable head={[t('platform'), t('accrualMonth'), t('accrualAmount'), '']} numeric={[2]} stacked>
             {data.accruals.map((a) => (
