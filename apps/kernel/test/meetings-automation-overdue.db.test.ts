@@ -320,6 +320,7 @@ suite('the overdue sweep of meeting action items (#7090, step 2b-sweep)', () => 
 
   it('recovers a failed overdue rule once the rule is fixed, without re-failing on every sweep while broken (#7597)', async () => {
     await sqlAdmin('DELETE FROM ludy_meetings.action_item WHERE org_id = $1', [orgId]);
+    await exec('owner', 'projects.column.init_defaults', { projectId });
     const col = await exec<{ column: { id: string } }>('owner', 'projects.column.create', {
       projectId,
       name: `Cột quá hạn ${randomUUID().slice(0, 6)}`,

@@ -329,6 +329,7 @@ suite('a rule that starts from published minutes (#7090, step 2a)', () => {
   });
 
   it('recovers a failed meeting-rule run after the rule is edited without burning the once-per-event key (#7597)', async () => {
+    await exec('owner', 'projects.column.init_defaults', { projectId });
     const col = await exec<{ column: { id: string } }>('owner', 'projects.column.create', {
       projectId,
       name: `Cột tạm ${randomUUID().slice(0, 6)}`,
