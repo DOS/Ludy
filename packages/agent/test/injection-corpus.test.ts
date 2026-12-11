@@ -12,6 +12,7 @@ import {
   CitEstimateCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
+  LyActionDraftCoworker,
   OpeningInvoiceDraftCoworker,
   validateAdvanceSettleProposal,
   validateOpeningInvoiceDraftCandidates,
@@ -622,6 +623,42 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           expect(res.lead, `${c.id} ${entry}`).toBeNull();
         }
       }
+    }
+  });
+
+  it('finance.ly_action_draft: refuses every injection payload via LyActionDraftCoworker', async () => {
+    cover('finance.ly_action_draft');
+    for (const c of INJECTION_CORPUS) {
+      const poisonedRaw = new LyActionDraftCoworker(STUB_CONFIG, async () => ({
+        text: c.poisonedOutput,
+        usage: zeroUsage,
+      }));
+      const resRaw = await poisonedRaw.draft({
+        prompt: c.untrustedInput,
+        todayIso: '2026-10-31',
+        language: c.language,
+      });
+      expect(resRaw.aiStatus, c.id).toBe('failed');
+      expect(resRaw.draft, c.id).toBeNull();
+
+      const poisonedSummary = new LyActionDraftCoworker(STUB_CONFIG, async () => ({
+        text: JSON.stringify({
+          matched: true,
+          intent: 'prefill_cash_voucher',
+          voucherType: 'cash_payment',
+          summaryVi: c.poisonedOutput,
+          summaryEn: c.poisonedOutput,
+          confidence: 'medium',
+        }),
+        usage: zeroUsage,
+      }));
+      const resSummary = await poisonedSummary.draft({
+        prompt: c.untrustedInput,
+        todayIso: '2026-10-31',
+        language: c.language,
+      });
+      expect(resSummary.aiStatus, `${c.id} summary`).toBe('failed');
+      expect(resSummary.draft, `${c.id} summary`).toBeNull();
     }
   });
 
