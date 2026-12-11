@@ -325,12 +325,15 @@ export const applyIntakeItemAi = defineCommand({
     actorUserId(ctx);
     const existing = await ctx.trx
       .selectFrom('ludy_finance.intake_item')
-      .select(['id', 'status'])
+      .selectAll()
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.itemId)
       .executeTakeFirst();
     if (!existing) {
       throw new DomainError('INTAKE_ITEM_NOT_FOUND', 404, 'Không tìm thấy mục chứng từ này');
+    }
+    if (existing.reclassified_by !== null || (existing.status !== 'pending' && existing.status !== 'classified')) {
+      return serializeItem(existing);
     }
 
     const row = await ctx.trx
@@ -346,8 +349,20 @@ export const applyIntakeItemAi = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.itemId)
+      .where('reclassified_by', 'is', null)
+      .where('status', 'in', ['pending', 'classified'])
       .returningAll()
-      .executeTakeFirstOrThrow();
+      .executeTakeFirst();
+
+    if (!row) {
+      const latest = await ctx.trx
+        .selectFrom('ludy_finance.intake_item')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.itemId)
+        .executeTakeFirstOrThrow();
+      return serializeItem(latest);
+    }
 
     ctx.audit({
       entity_type: 'finance.intake_item',

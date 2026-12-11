@@ -302,6 +302,7 @@ export interface LudyKernelSchema {
   'ludy_kernel.number_series_policy': KernelNumberSeriesPolicyTable;
   'ludy_kernel.number_void': KernelNumberVoidTable;
   'ludy_kernel.org_coworker_entitlement': KernelOrgCoworkerEntitlementTable;
+  'ludy_kernel.org_external_link': KernelOrgExternalLinkTable;
   'ludy_kernel.org_usage': KernelOrgUsageTable;
   'ludy_kernel.outbox_event': KernelOutboxEventTable;
   'ludy_kernel.party': KernelPartyTable;
@@ -5524,6 +5525,19 @@ export interface KernelOrgCoworkerEntitlementTable {
   external_grant_id: string | null;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_by: string | null;
+}
+
+/** ludy_kernel.org_external_link */
+export interface KernelOrgExternalLinkTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  external_issuer: ColumnType<string, string, NotGranted>;
+  external_org_id: ColumnType<string, string, NotGranted>;
+  external_slug: string;
+  status: Generated<string>;
+  last_synced_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_kernel.org_usage */

@@ -226,6 +226,10 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_kernel.tenant.tax_code': { kind: 'tax_code', handling: 'keep_org', reason: "The business's own tax code" },
   'ludy_kernel.tenant.address': { kind: 'address', handling: 'keep_org', reason: "The business's registered address, printed on its returns" },
   'ludy_kernel.tenant.contact_email': { kind: 'email', handling: 'erase', reason: 'A contact person of the business' },
+  // External OIDC organization link (#8036, ADR-0068): directory binding metadata for the org itself, not a natural person.
+  'ludy_kernel.org_external_link.external_issuer': { kind: 'other', handling: 'not_personal', reason: 'OIDC issuer URL of the external identity provider managing the organization' },
+  'ludy_kernel.org_external_link.external_org_id': { kind: 'other', handling: 'not_personal', reason: 'Immutable external organization identifier from the OIDC identity provider' },
+  'ludy_kernel.org_external_link.external_slug': { kind: 'other', handling: 'not_personal', reason: 'External organization slug synced from the OIDC identity provider' },
   // Org-scoped tax-code lookup cache (#4988, TC1): caches enterprise lookups only (household businesses are never cached),
   // expires within 24h (hit) or 1h (not found), and deletes on matching erasure or org purge.
   'ludy_kernel.tax_lookup_cache.tax_code': {

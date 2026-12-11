@@ -32,6 +32,8 @@ const TS_TENANT_LOCKS: Readonly<Record<string, string>> = {
   'packages/kernel/src/legal-entities.ts':
     "a change of the default entity locks the tenant row FOR NO KEY UPDATE, then the entity row, and may rename the org (#1317); it locks no member, assignment or position row",
   'packages/kernel/src/approval-preset.ts': 'the preset switch locks the tenant row FOR UPDATE, then only reads the chief accountants (no lock) and updates the tenant row',
+  'packages/kernel/src/external-org-sync.ts':
+    'external org sync locks and updates tenant_member BEFORE locking and updating the tenant row (canonical order org_external_link -> tenant_member -> tenant); it takes no member, assignment or position lock after the tenant row',
   'packages/kernel/src/offboarding.ts': 'offboarding locks and updates the tenant row; it touches no member or position row',
   'packages/kernel/src/org-apps.ts': "the org's switched-off apps: the set_app command locks the tenant row FOR UPDATE, then runs the app's busy probe (reads only) and updates it; it locks no member, assignment or position row",
   'packages/kernel-runtime/src/runtime.ts':

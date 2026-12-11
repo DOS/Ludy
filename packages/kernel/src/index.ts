@@ -1,4 +1,5 @@
 export * from './identity.ts';
+export * from './external-org-sync.ts';
 export * from './commands.ts';
 export * from './queries.ts';
 export { buildHrMinutesAttachCommands, buildHrMinutesAttachQueries, readHrMinutesAttach } from './hr-minutes-attach.ts';

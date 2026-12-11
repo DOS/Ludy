@@ -665,10 +665,10 @@ BEGIN
 END $$;
 
 -- ============================================================================
--- 3. Restate ludy_kernel.org_purge verbatim from 20270515130000_ludy_kernel_org_purge_finance_intake.sql
+-- 3. Restate ludy_kernel.org_purge verbatim from 20270515160000_ludy_kernel_org_external_link.sql
 --    deleting ludy_hr.timesheet_confirmation and ludy_hr.timesheet_period before ludy_hr.payroll_employee.
 -- ============================================================================
--- migration-lint: cross-module org_purge restated verbatim from 20270515130000 to delete ludy_hr.timesheet_confirmation and ludy_hr.timesheet_period before ludy_hr.payroll_employee (#8005).
+-- migration-lint: cross-module org_purge restated verbatim from 20270515160000 to delete ludy_hr.timesheet_confirmation and ludy_hr.timesheet_period before ludy_hr.payroll_employee (#8005).
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -730,7 +730,7 @@ DECLARE
     'ludy_kernel.activity', 'ludy_kernel.agent_wakeup', 'ludy_kernel.extraction',
     'ludy_kernel.push_subscription', 'ludy_kernel.native_push_device', 'ludy_kernel.native_push_sent', 'ludy_kernel.notification', 'ludy_kernel.notification_mute', 'ludy_kernel.inbox_item',
     'ludy_kernel.mail_event', 'ludy_kernel.mail_suppression', 'ludy_kernel.mail_message',
-    'ludy_kernel.member_invite', 'ludy_kernel.auth_session_org', 'ludy_kernel.inbound_drop',
+    'ludy_kernel.org_external_link', 'ludy_kernel.member_invite', 'ludy_kernel.auth_session_org', 'ludy_kernel.inbound_drop',
     'ludy_kernel.idempotency_key', 'ludy_kernel.extension_token', 'ludy_kernel.extension_auth_code', 'ludy_kernel.agent_wake_delivery', 'ludy_kernel.agent_wake_signal_seen', 'ludy_kernel.agent_grant_wake', 'ludy_kernel.agent_grant', 'ludy_kernel.oauth_state', 'ludy_kernel.outbox_pending', 'ludy_kernel.outbox_held',
     'ludy_kernel.proposal_policy', 'ludy_kernel.refusal_tally', 'ludy_kernel.tax_lookup_cache', 'ludy_kernel.tax_obligation_done',
     'ludy_kernel.usage_deferral', 'ludy_kernel.file_upload', 'ludy_kernel.record_le',
