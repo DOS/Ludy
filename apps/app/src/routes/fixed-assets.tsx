@@ -8,19 +8,24 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { AmountInput } from '../components/amount-input.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { DuplicateHint, FormPanel } from '../components/form-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
-import { DataTable, Empty, ErrorText, FieldError, fieldControl, fieldErrorId, focusFirstInvalid, LoadError, PageCanvas, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, FieldError, fieldControl, fieldErrorId, focusFirstInvalid, LoadError, MoneyText, PageCanvas, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { groupAmount } from '../lib/amount-input.ts';
 import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 import {
   canEnterFromLine,
+  countUnregisteredByKind,
   defaultAccounts,
+  defaultKindForTab,
+  filterFixedAssetsByTab,
   findDuplicateAsset,
   FIXED_ASSET_FORM_FIELDS,
   fixedAssetFieldProblem,
@@ -29,9 +34,11 @@ import {
   monthLabel,
   previousMonth,
   recentMonths,
+  summarizeFixedAssets,
   type FixedAssetForm,
   type FixedAssetFormProblem,
   type FixedAssetKind,
+  type FixedAssetTabFilter,
 } from '../lib/fixed-assets.ts';
 import { canEnterVoucher } from '../lib/vouchers.ts';
 
@@ -40,7 +47,7 @@ import { canEnterVoucher } from '../lib/vouchers.ts';
 // from the register as a general journal voucher that an owner or admin approves in the Inbox (R3, four-eyes, fresh
 // MFA).
 
-function AssetFormPanel({ onClose, line }: { onClose: () => void; line: UnregisteredAsset | null }) {
+function AssetFormPanel({ onClose, line, initialKind = 'fixed_asset' }: { onClose: () => void; line: UnregisteredAsset | null; initialKind?: FixedAssetKind }) {
   const root = useTranslations();
   const t = useTranslations('fixedAssets');
   const f = useFormat();
@@ -50,12 +57,12 @@ function AssetFormPanel({ onClose, line }: { onClose: () => void; line: Unregist
     line
       ? formFromUnregistered(line)
       : {
-          kind: 'fixed_asset',
+          kind: initialKind,
           name: '',
           cost: '',
-          ...defaultAccounts('fixed_asset'),
+          ...defaultAccounts(initialKind),
           startMonth: vietnamToday().slice(0, 7),
-          months: '36',
+          months: initialKind === 'prepaid_cost' ? '12' : '36',
         },
   );
   // The kernel checks the account and the cost against the line, so those are the line's and not changed here.
@@ -498,12 +505,31 @@ export function UnregisteredLines({ canEnter, onEnter }: { canEnter: boolean; on
   if (!found || (found.total === 0 && found.covered === 0)) return null;
   const covered = found.covered > 0 ? <p className="text-xs text-muted-foreground" data-testid="covered-assets">{t('coveredNote', { count: found.covered })}</p> : null;
   if (found.total === 0) return <div className="mb-4">{covered}</div>;
+  const counts = countUnregisteredByKind(found.lines);
+  const firstEnterable = found.lines.find((line) => canEnterFromLine(line)) ?? null;
+  const bannerTitle =
+    counts.fixedAssetCount > 0 && counts.prepaidCount > 0
+      ? t('unregisteredBanner.both', { fixedAssetCount: counts.fixedAssetCount, prepaidCount: counts.prepaidCount })
+      : counts.fixedAssetCount > 0
+        ? t('unregisteredBanner.fixedOnly', { fixedAssetCount: counts.fixedAssetCount })
+        : counts.prepaidCount > 0
+          ? t('unregisteredBanner.prepaidOnly', { prepaidCount: counts.prepaidCount })
+          : t('unregisteredTitle', { count: found.total });
   return (
     <section aria-labelledby="unregistered-assets" className="mb-4 rounded-lg border border-warning/40 bg-warning/5 p-4" data-testid="unregistered-assets">
-      <h2 id="unregistered-assets" className="text-sm font-medium text-foreground">
-        {t('unregisteredTitle', { count: found.total })}
-      </h2>
-      <p className="mt-1 text-xs text-muted-foreground">{t('unregisteredHint')}</p>
+      <div className="flex flex-wrap items-start justify-between gap-3" data-testid="unregistered-banner">
+        <div className="min-w-0 flex-1">
+          <h2 id="unregistered-assets" className="text-sm font-medium text-foreground">
+            {bannerTitle}
+          </h2>
+          <p className="mt-1 text-xs text-muted-foreground">{t('unregisteredHint')}</p>
+        </div>
+        {canEnter && firstEnterable && (
+          <Button type="button" variant="default" className="min-h-11 shrink-0" data-testid="unregistered-quick-add" onClick={() => onEnter(firstEnterable)}>
+            {t('unregisteredBanner.quickAdd')}
+          </Button>
+        )}
+      </div>
       <ul className="mt-2 divide-y divide-border">
         {found.lines.map((line) => (
           <li key={`${line.documentId}-${line.lineNo}`} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2" data-testid="unregistered-asset">
@@ -592,13 +618,21 @@ export function FixedAssetsPage() {
   const entity = useChosenEntity();
   const assets = useQuery({ ...orpc.fixedAssets.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
   const org = useQuery(orpc.org.get.queryOptions());
+  // Active tab filter: all, prepaid tools (TK 242), or fixed assets (TK 211/213) (#8105).
+  const [activeTab, setActiveTab] = useState<FixedAssetTabFilter>('all');
   // The entry form: open for an entry by hand (line null) or from a purchase line the register does not know (#6641).
-  const [adding, setAdding] = useState<{ line: UnregisteredAsset | null } | null>(null);
+  const [adding, setAdding] = useState<{ line: UnregisteredAsset | null; kind: FixedAssetKind } | null>(null);
   const [depreciating, setDepreciating] = useState(false);
   // The asset being stopped, kept whole so the panel and the reason typed in it survive a refetch of the list.
   const [ending, setEnding] = useState<FixedAsset | null>(null);
   const canEnter = canEnterVoucher(org.data?.role);
   const rows = assets.data ?? [];
+  const referenceMonth = vietnamToday().slice(0, 7);
+  const activeKind = defaultKindForTab(activeTab);
+  const filteredRows = filterFixedAssetsByTab(rows, activeTab);
+  const prepaidCount = rows.filter((a) => a.kind === 'prepaid_cost').length;
+  const fixedAssetCount = rows.filter((a) => a.kind === 'fixed_asset').length;
+  const summary = summarizeFixedAssets(rows, activeTab, referenceMonth);
 
   const exportXlsx = useMutation({
     mutationFn: async () => {
@@ -621,8 +655,8 @@ export function FixedAssetsPage() {
         actions={
           <div className="flex flex-wrap gap-2">
             {canEnter && (
-              <Button size="lg" variant="outline" onClick={() => setAdding({ line: null })}>
-                {t('new')}
+              <Button size="lg" variant="outline" onClick={() => setAdding({ line: null, kind: activeKind })}>
+                {activeTab === 'prepaid' ? t('newPrepaid') : t('new')}
               </Button>
             )}
             {canEnter && (
@@ -637,10 +671,17 @@ export function FixedAssetsPage() {
         }
       />
       {exportXlsx.error && <ErrorText>{errorMessage(exportXlsx.error)}</ErrorText>}
-      {adding && <AssetFormPanel key={adding.line ? `${adding.line.documentId}-${adding.line.lineNo}` : 'new'} line={adding.line} onClose={() => setAdding(null)} />}
+      {adding && (
+        <AssetFormPanel
+          key={adding.line ? `${adding.line.documentId}-${adding.line.lineNo}` : `new-${adding.kind}`}
+          line={adding.line}
+          initialKind={adding.kind}
+          onClose={() => setAdding(null)}
+        />
+      )}
       {depreciating && <DepreciationPanel slug={slug} onClose={() => setDepreciating(false)} />}
       {ending && <EndPanel key={ending.id} asset={ending} slug={slug} onClose={() => setEnding(null)} />}
-      <UnregisteredLines canEnter={canEnter} onEnter={(line) => setAdding({ line })} />
+      <UnregisteredLines canEnter={canEnter} onEnter={(line) => setAdding({ line, kind: line.kind })} />
       <OpeningCheck />
       {assets.isPending ? (
         <TableSkeleton columns={5} />
@@ -653,53 +694,105 @@ export function FixedAssetsPage() {
           hint={t('emptyHint')}
           action={
             canEnter ? (
-              <Button variant="outline" onClick={() => setAdding({ line: null })}>
+              <Button variant="outline" onClick={() => setAdding({ line: null, kind: activeKind })}>
                 {t('new')}
               </Button>
             ) : undefined
           }
         />
       ) : (
-        <DataTable head={[t('columns.name'), t('columns.accounts'), t('columns.schedule'), t('columns.cost'), t('columns.posted'), t('columns.remaining')]} numeric={[3, 4, 5]} stacked>
-          {rows.map((a) => (
-            <TableRow key={a.id}>
-              <TableCell className="text-foreground">
-                <div className="flex flex-wrap items-center gap-2">
-                  {a.name}
-                  <Badge variant="outline">{t(`kinds.${a.kind}`)}</Badge>
-                  {a.ended && <Badge variant="secondary">{t('ended', { month: monthLabel(a.ended.month) })}</Badge>}
-                </div>
-                {a.ended && <div className="mt-1 text-xs text-subtle-foreground">{a.ended.reason}</div>}
-                {canEnter && !a.ended && (
-                  <Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => setEnding(a)}>
-                    {t('end')}
+        <div className="space-y-4">
+          <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as FixedAssetTabFilter)} data-testid="fixed-assets-tabs">
+            <TabsList className="h-auto flex-wrap">
+              <TabsTrigger value="all" className="min-h-11 px-3 py-2" data-testid="fixed-assets-tab-all">
+                <span>{t('tabs.all')}</span>
+                <Badge variant="secondary" className="tabular-nums">
+                  {rows.length}
+                </Badge>
+              </TabsTrigger>
+              <TabsTrigger value="prepaid" className="min-h-11 px-3 py-2" data-testid="fixed-assets-tab-prepaid">
+                <span>{t('tabs.prepaid')}</span>
+                <Badge variant="secondary" className="tabular-nums">
+                  {prepaidCount}
+                </Badge>
+              </TabsTrigger>
+              <TabsTrigger value="fixed_asset" className="min-h-11 px-3 py-2" data-testid="fixed-assets-tab-fixed">
+                <span>{t('tabs.fixed_asset')}</span>
+                <Badge variant="secondary" className="tabular-nums">
+                  {fixedAssetCount}
+                </Badge>
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
+          <StatStrip columns={4} data-testid="fixed-assets-kpi">
+            <StatCard
+              label={t('kpi.totalCost')}
+              value={<MoneyText>{f.money(summary.totalCost)}</MoneyText>}
+              hint={
+                summary.endedCount > 0
+                  ? t('kpi.activeAndEndedHint', { active: summary.activeCount, ended: summary.endedCount })
+                  : t('kpi.activeHint', { active: summary.activeCount })
+              }
+            />
+            <StatCard label={t('kpi.totalPosted')} value={<MoneyText>{f.money(summary.totalPosted)}</MoneyText>} />
+            <StatCard label={t('kpi.totalRemaining')} value={<MoneyText>{f.money(summary.totalRemaining)}</MoneyText>} />
+            <StatCard label={t('kpi.estimatedMonthly')} value={<MoneyText>{f.money(summary.estimatedMonthlyCharge)}</MoneyText>} />
+          </StatStrip>
+          {filteredRows.length === 0 ? (
+            <Empty
+              title={activeTab === 'prepaid' ? t('emptyTab.prepaidTitle') : t('emptyTab.fixedAssetTitle')}
+              hint={activeTab === 'prepaid' ? t('emptyTab.prepaidHint') : t('emptyTab.fixedAssetHint')}
+              action={
+                canEnter ? (
+                  <Button variant="outline" className="min-h-11" onClick={() => setAdding({ line: null, kind: activeKind })}>
+                    {activeTab === 'prepaid' ? t('newPrepaid') : t('new')}
                   </Button>
-                )}
-                {a.ended && a.kind === 'fixed_asset' && a.disposal === 'can_propose' && canEnter && (
-                  <Button type="button" variant="outline" size="sm" className="mt-2 min-h-11" data-testid="repropose-disposal" onClick={() => setEnding(a)}>
-                    {t('repropose')}
-                  </Button>
-                )}
-                {a.ended && a.kind === 'fixed_asset' && (a.disposal === 'waiting' || a.disposal === 'done' || a.disposal === 'not_tracked') && (
-                  <div className="mt-1 text-xs text-muted-foreground" data-testid="disposal-status" data-disposal={a.disposal}>
-                    {t(`disposalStatus.${a.disposal}`)}
-                  </div>
-                )}
-              </TableCell>
-              <TableCell data-label={t('columns.accounts')} className="font-mono text-xs text-muted-foreground">
-                {[a.assetAccount, a.accumulatedAccount, a.expenseAccount].filter(Boolean).join(' · ')}
-              </TableCell>
-              <TableCell data-label={t('columns.schedule')} className="text-xs text-muted-foreground">
-                {t('schedule', { start: monthLabel(a.startMonth), last: monthLabel(a.lastMonth), months: String(a.months) })}
-                {a.broughtForward && <div>{t('carriedLine', { amount: f.money(a.broughtForward.amount), months: String(a.broughtForward.months) })}</div>}
-                <div>{a.lastPostedMonth ? t('postedThrough', { month: monthLabel(a.lastPostedMonth), count: String(a.postedMonths) }) : t('notPosted')}</div>
-              </TableCell>
-              <TableCell data-label={t('columns.cost')} className="text-right text-foreground tabular-nums">{f.money(a.cost)}</TableCell>
-              <TableCell data-label={t('columns.posted')} className="text-right text-muted-foreground tabular-nums">{f.money(a.posted)}</TableCell>
-              <TableCell data-label={t('columns.remaining')} className="text-right text-foreground tabular-nums">{f.money(a.remaining)}</TableCell>
-            </TableRow>
-          ))}
-        </DataTable>
+                ) : undefined
+              }
+            />
+          ) : (
+            <DataTable head={[t('columns.name'), t('columns.accounts'), t('columns.schedule'), t('columns.cost'), t('columns.posted'), t('columns.remaining')]} numeric={[3, 4, 5]} stacked>
+              {filteredRows.map((a) => (
+                <TableRow key={a.id}>
+                  <TableCell className="text-foreground">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {a.name}
+                      <Badge variant="outline">{t(`kinds.${a.kind}`)}</Badge>
+                      {a.ended && <Badge variant="secondary">{t('ended', { month: monthLabel(a.ended.month) })}</Badge>}
+                    </div>
+                    {a.ended && <div className="mt-1 text-xs text-subtle-foreground">{a.ended.reason}</div>}
+                    {canEnter && !a.ended && (
+                      <Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => setEnding(a)}>
+                        {t('end')}
+                      </Button>
+                    )}
+                    {a.ended && a.kind === 'fixed_asset' && a.disposal === 'can_propose' && canEnter && (
+                      <Button type="button" variant="outline" size="sm" className="mt-2 min-h-11" data-testid="repropose-disposal" onClick={() => setEnding(a)}>
+                        {t('repropose')}
+                      </Button>
+                    )}
+                    {a.ended && a.kind === 'fixed_asset' && (a.disposal === 'waiting' || a.disposal === 'done' || a.disposal === 'not_tracked') && (
+                      <div className="mt-1 text-xs text-muted-foreground" data-testid="disposal-status" data-disposal={a.disposal}>
+                        {t(`disposalStatus.${a.disposal}`)}
+                      </div>
+                    )}
+                  </TableCell>
+                  <TableCell data-label={t('columns.accounts')} className="font-mono text-xs text-muted-foreground">
+                    {[a.assetAccount, a.accumulatedAccount, a.expenseAccount].filter(Boolean).join(' · ')}
+                  </TableCell>
+                  <TableCell data-label={t('columns.schedule')} className="text-xs text-muted-foreground">
+                    {t('schedule', { start: monthLabel(a.startMonth), last: monthLabel(a.lastMonth), months: String(a.months) })}
+                    {a.broughtForward && <div>{t('carriedLine', { amount: f.money(a.broughtForward.amount), months: String(a.broughtForward.months) })}</div>}
+                    <div>{a.lastPostedMonth ? t('postedThrough', { month: monthLabel(a.lastPostedMonth), count: String(a.postedMonths) }) : t('notPosted')}</div>
+                  </TableCell>
+                  <TableCell data-label={t('columns.cost')} className="text-right text-foreground tabular-nums">{f.money(a.cost)}</TableCell>
+                  <TableCell data-label={t('columns.posted')} className="text-right text-muted-foreground tabular-nums">{f.money(a.posted)}</TableCell>
+                  <TableCell data-label={t('columns.remaining')} className="text-right text-foreground tabular-nums">{f.money(a.remaining)}</TableCell>
+                </TableRow>
+              ))}
+            </DataTable>
+          )}
+        </div>
       )}
     </PageCanvas>
   );

@@ -16920,6 +16920,32 @@ export const vi = {
     coveredNote: '{count, plural, other {# dòng hóa đơn mua không liệt kê vì thay thế hóa đơn đã có trong sổ tài sản}}',
     fromLineIntro: 'Từ hóa đơn mua ngày {date}: nguyên giá và tài khoản tài sản lấy theo dòng hóa đơn. Hãy nhập số tháng sử dụng, do kế toán quyết định theo Thông tư 45/2013/TT-BTC.',
     columns: { name: 'Tài sản', accounts: 'Tài khoản', schedule: 'Thời gian', cost: 'Nguyên giá', posted: 'Đã khấu hao', remaining: 'Còn lại' },
+    newPrepaid: 'Thêm CCDC (TK 242)',
+    tabs: {
+      all: 'Tất cả',
+      prepaid: 'Công cụ dụng cụ (TK 242)',
+      fixed_asset: 'Tài sản cố định (TK 211, 213)',
+    },
+    kpi: {
+      totalCost: 'Nguyên giá',
+      totalPosted: 'Đã phân bổ / khấu hao',
+      totalRemaining: 'Giá trị còn lại',
+      estimatedMonthly: 'Dự kiến kỳ này',
+      activeHint: '{active} đang theo dõi',
+      activeAndEndedHint: '{active} đang theo dõi, {ended} đã dừng',
+    },
+    emptyTab: {
+      prepaidTitle: 'Chưa có công cụ dụng cụ (TK 242) nào',
+      prepaidHint: 'Thêm công cụ dụng cụ hoặc chi phí trả trước (TK 242) để {brand} phân bổ hằng tháng.',
+      fixedAssetTitle: 'Chưa có tài sản cố định (TK 211, 213) nào',
+      fixedAssetHint: 'Thêm tài sản cố định (TK 211, 213) để {brand} tính khấu hao hằng tháng.',
+    },
+    unregisteredBanner: {
+      both: 'Có {fixedAssetCount} khoản mua TSCĐ và {prepaidCount} khoản mua CCDC (TK 242) chưa khai báo vào sổ theo dõi',
+      fixedOnly: 'Có {fixedAssetCount} khoản mua TSCĐ (TK 211, 213) chưa khai báo vào sổ theo dõi',
+      prepaidOnly: 'Có {prepaidCount} khoản mua CCDC (TK 242) chưa khai báo vào sổ theo dõi',
+      quickAdd: 'Khai báo khoản đầu tiên',
+    },
   },
   yearClosing: {
     title: 'Kết chuyển cuối năm',
