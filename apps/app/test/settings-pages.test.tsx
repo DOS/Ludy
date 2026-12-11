@@ -67,7 +67,7 @@ vi.mock('../src/routes/settings/notifications-card.tsx', () => ({ NotificationPr
 
 const pages = await import('../src/routes/settings/pages.tsx');
 
-const org = (role: 'owner' | 'admin' | 'member') => ({
+const org = (role: 'owner' | 'admin' | 'member', externallySynced?: boolean) => ({
   slug: 'acme',
   name: 'Acme',
   role,
@@ -79,12 +79,13 @@ const org = (role: 'owner' | 'admin' | 'member') => ({
   taxCode: '0101234567',
   vatFilingPeriod: 'quarter',
   approvalPreset: 'founder',
+  ...(externallySynced !== undefined ? { externallySynced } : {}),
 });
 
-function render(page: keyof typeof pages, role: 'owner' | 'admin' | 'member' = 'owner', locale: 'vi' | 'en' = 'vi'): string {
+function render(page: keyof typeof pages, role: 'owner' | 'admin' | 'member' = 'owner', locale: 'vi' | 'en' = 'vi', externallySynced?: boolean): string {
   const qc = client.current;
   qc.clear();
-  qc.setQueryData(['org', 'get'], org(role));
+  qc.setQueryData(['org', 'get'], org(role, externallySynced));
   qc.setQueryData(['me', 'get'], { userId: 'u1', orgs: [] });
   qc.setQueryData(['org', 'taxProfile'], { obligations: ['vat_return', 'pit_withholding'], pitFilingPeriod: 'month', fiscalYearEndMonth: 12 });
   qc.setQueryData(['org', 'proposalPolicy'], { remindAfterDays: 3, escalateAfterDays: 7, expireAfterDays: null });
@@ -292,5 +293,28 @@ describe('one column and one pattern for the fields (ST-6, ST-8)', () => {
     const en = render('SettingsOrgPage', 'admin', 'en');
     expect(en.match(/>Edit<\/button>/g)).toHaveLength(2);
     expect(en).toContain('>Change</button>');
+  });
+
+  it('shows the synced-org badge and read-only slug input with helper text only for externally synced orgs (ADR-0068 Step 3)', () => {
+    const localHtml = render('SettingsOrgPage', 'owner', 'vi', false);
+    expect(localHtml).toContain('<dd class="font-mono text-foreground">acme</dd>');
+    expect(localHtml).not.toContain('data-testid="org-synced-badge"');
+    expect(localHtml).not.toContain('data-testid="org-slug-readonly"');
+    expect(localHtml).not.toContain('org-slug-synced-hint');
+
+    const syncedVi = render('SettingsOrgPage', 'owner', 'vi', true);
+    expect(syncedVi).toContain('data-testid="org-synced-badge"');
+    expect(syncedVi).toContain('Đồng bộ đăng nhập');
+    expect(syncedVi).toContain('data-testid="org-slug-readonly"');
+    expect(syncedVi).toContain('readonly=""');
+    expect(syncedVi).toContain('aria-readonly="true"');
+    expect(syncedVi).toContain('aria-describedby="org-slug-synced-hint"');
+    expect(syncedVi).toContain('value="acme"');
+    expect(syncedVi).toContain('id="org-slug-synced-hint"');
+
+    const syncedEn = render('SettingsOrgPage', 'owner', 'en', true);
+    expect(syncedEn).toContain('data-testid="org-synced-badge"');
+    expect(syncedEn).toContain('Synced');
+    expect(syncedEn).toContain('This slug is synced from your identity provider and is read-only here.');
   });
 });

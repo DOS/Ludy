@@ -880,3 +880,28 @@ export async function suspendExternalOrg(
     },
   );
 }
+
+export const EXTERNAL_ORG_SLUG_LOCKED_CODE = 'EXTERNAL_ORG_SLUG_LOCKED';
+
+// Returns true when an org is linked to an external OIDC directory via ludy_kernel.org_external_link.
+export async function isOrgExternallySynced(db: Db, orgId: string): Promise<boolean> {
+  const row = await db
+    .selectFrom('ludy_kernel.org_external_link')
+    .select('id')
+    .where('org_id', '=', orgId)
+    .executeTakeFirst();
+  return row !== undefined;
+}
+
+// Server-side slug read-only guard for externally synced orgs (ADR-0068 Step 3, #8039):
+// Any command or handler that mutates ludy_kernel.tenant.slug must call assertOrgSlugMutable(ctx.trx, ctx.orgId)
+// before updating the slug column. Refuses externally synced orgs with a 403 DomainError while allowing local orgs.
+export async function assertOrgSlugMutable(db: Db, orgId: string): Promise<void> {
+  if (await isOrgExternallySynced(db, orgId)) {
+    throw new DomainError(
+      EXTERNAL_ORG_SLUG_LOCKED_CODE,
+      403,
+      'Đường dẫn tổ chức được đồng bộ từ hệ thống đăng nhập và không thể thay đổi',
+    );
+  }
+}

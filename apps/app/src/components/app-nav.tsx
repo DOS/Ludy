@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMo
 import { Link, useLocation, useNavigate } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
+import { Badge } from '@ludy/ui/components/badge';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -168,7 +169,7 @@ export interface ShellNavProps {
   // Live conversation counts for the nested Engage secondary sidebar tree.
   sidebarEngage?: SidebarEngageData | undefined;
   notesEnabled?: boolean | undefined;
-  orgs: readonly { orgId: string; slug: string; name: string }[];
+  orgs: readonly { orgId: string; slug: string; name: string; externallySynced?: boolean }[];
   email: string | undefined;
   onOpenPalette: () => void;
   paletteKeys: string;
@@ -1738,6 +1739,12 @@ export function OrgMenu({ slug, orgs, onNavigate }: { slug: string; orgs: readon
           <span className="min-w-0 flex-1 truncate" title={current?.name ?? slug}>
             {current?.name ?? slug}
           </span>
+          {current?.externallySynced && (
+            <Badge variant="secondary" data-testid="org-menu-synced-badge" className="shrink-0">
+              <span aria-hidden="true">{t('orgSynced')}</span>
+              <span className="sr-only">{t('orgSyncedHint')}</span>
+            </Badge>
+          )}
           <NavIcon name="expand" className="shrink-0 text-muted-foreground" />
         </DropdownMenuTrigger>
         {/* Base UI names the menu by its button ("Tổ chức: DOS"). */}
@@ -1747,6 +1754,12 @@ export function OrgMenu({ slug, orgs, onNavigate }: { slug: string; orgs: readon
               <DropdownMenuRadioItem key={o.orgId} value={o.slug} label={o.name}>
                 {/* A long company name wraps here, so two similar names stay told apart; the button cuts it off. */}
                 <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{o.name}</span>
+                {o.externallySynced && (
+                  <Badge variant="secondary" data-testid="org-menu-item-synced-badge" className="shrink-0">
+                    <span aria-hidden="true">{t('orgSynced')}</span>
+                    <span className="sr-only">{t('orgSyncedHint')}</span>
+                  </Badge>
+                )}
               </DropdownMenuRadioItem>
             ))}
           </DropdownMenuRadioGroup>

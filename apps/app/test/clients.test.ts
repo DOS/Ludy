@@ -14,6 +14,27 @@ describe('landingFor', () => {
     expect(landingFor([{ slug: 'a' }])).toEqual({ to: 'overview', slug: 'a' });
     expect(landingFor([])).toEqual({ to: 'onboarding' });
   });
+
+  it('routes directly to the activeOrgId org overview when present and matched (ADR-0068 Step 3)', () => {
+    const orgs = [
+      { orgId: '00000000-0000-4000-8000-000000000001', slug: 'alpha' },
+      { orgId: '00000000-0000-4000-8000-000000000002', slug: 'beta' },
+    ];
+    expect(landingFor(orgs, '00000000-0000-4000-8000-000000000002')).toEqual({ to: 'overview', slug: 'beta' });
+    expect(landingFor(orgs, '00000000-0000-4000-8000-000000000001')).toEqual({ to: 'overview', slug: 'alpha' });
+  });
+
+  it('falls back to default landing when activeOrgId is null, undefined, unmatched, or orgs is empty', () => {
+    const orgs = [
+      { orgId: '00000000-0000-4000-8000-000000000001', slug: 'alpha' },
+      { orgId: '00000000-0000-4000-8000-000000000002', slug: 'beta' },
+    ];
+    expect(landingFor(orgs, null)).toEqual({ to: 'clients' });
+    expect(landingFor(orgs, undefined)).toEqual({ to: 'clients' });
+    expect(landingFor(orgs, '00000000-0000-4000-8000-000000000099')).toEqual({ to: 'clients' });
+    expect(landingFor([orgs[0]!], '00000000-0000-4000-8000-000000000099')).toEqual({ to: 'overview', slug: 'alpha' });
+    expect(landingFor([], '00000000-0000-4000-8000-000000000001')).toEqual({ to: 'onboarding' });
+  });
 });
 
 describe('sortClients', () => {

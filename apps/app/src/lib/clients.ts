@@ -15,12 +15,20 @@ export interface ClientRow {
   overview: { vatDeadline: ClientDeadline | null } | null;
 }
 
-// A user with several orgs lands on the clients screen; with one, on its overview; with none, on onboarding.
+// A user with an active synced org lands on that org's overview (ADR-0068 Step 3, #8039); otherwise several orgs
+// land on the clients screen, one on its overview, and none on onboarding.
 export type Landing = { to: 'clients' } | { to: 'overview'; slug: string } | { to: 'onboarding' };
 
-export function landingFor(orgs: ReadonlyArray<{ slug: string }>): Landing {
+export function landingFor(
+  orgs: ReadonlyArray<{ orgId?: string; slug: string }>,
+  activeOrgId?: string | null,
+): Landing {
   const [first] = orgs;
   if (!first) return { to: 'onboarding' };
+  if (activeOrgId) {
+    const active = orgs.find((o) => o.orgId === activeOrgId);
+    if (active) return { to: 'overview', slug: active.slug };
+  }
   return orgs.length > 1 ? { to: 'clients' } : { to: 'overview', slug: first.slug };
 }
 
