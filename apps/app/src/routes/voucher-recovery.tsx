@@ -85,8 +85,8 @@ export function VoucherRecoveryPage() {
     };
   }, []);
 
-  const queryInput = entity.id
-    ? { days, kind: 'all' as const, legalEntityId: entity.id }
+  const queryInput = entity.legalEntityId
+    ? { days, kind: 'all' as const, legalEntityId: entity.legalEntityId }
     : { days, kind: 'all' as const };
 
   const recoveryQuery = useQuery({
