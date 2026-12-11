@@ -188,8 +188,6 @@ const PENDING_TABLES = new Set<string>([
   'ludy_kernel.coworker_agent_end',
   // #7659 (step 0): retry state of the org provisioning sweep, MACHINERY. Lands before its table.
   'ludy_kernel.coworker_provision_retry',
-  // #8035 (ADR-0068 Step 0, Refs #8026): immutable external OIDC organization binding per org (apply_tenant_rls). Lands before its table.
-  'ludy_kernel.org_external_link',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
   // #7656 (ludy_my_notes, step 0): the trigger-kept metadata projection of a member's own notes (no body), read by a member grant. Lands before its table.

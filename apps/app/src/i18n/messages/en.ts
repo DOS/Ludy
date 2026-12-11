@@ -31673,6 +31673,8 @@ export const en = {
         set_hr_minutes_attach: 'Turn attaching meeting minutes to HR records on or off',
         set_tax_code: 'Set the tax code',
         set_vat_filing_period: 'Set the VAT filing period',
+        sync_external: 'Sync organization from external identity provider',
+        sync_external_system: 'Sync external organization as system',
       },
       party: {
         create: 'Add a contact',

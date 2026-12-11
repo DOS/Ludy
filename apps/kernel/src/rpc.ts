@@ -6308,6 +6308,10 @@ export function createRpcHandler(
           if (!added.needsAiTier2) {
             return { item: added.item, aiStatus: 'not_needed' as const };
           }
+          const killCheck = await runtime.query<{ stopped: boolean }>('finance.ly_ops.kill_switch.check', {}, { actor, orgId });
+          if (killCheck.stopped) {
+            return { item: added.item, aiStatus: 'off' as const };
+          }
           // Tier 2 Ly AI fallback runs strictly outside any DB transaction.
           const aiRes = await runIntakeTier2Ai(financeIntakeAi, orgId, actor.userId, {
             filename: added.item.filename,

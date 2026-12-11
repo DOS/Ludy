@@ -335,6 +335,15 @@ export type OrgCoworkerEntitlementTable = Refine<
   }
 >;
 
+export const ORG_EXTERNAL_LINK_STATUSES = ['active', 'suspended'] as const;
+export type OrgExternalLinkStatus = (typeof ORG_EXTERNAL_LINK_STATUSES)[number];
+export type OrgExternalLinkTable = Refine<
+  G.KernelOrgExternalLinkTable,
+  {
+    status: Generated<OrgExternalLinkStatus>;
+  }
+>;
+
 export type MemberCoworkerThreadTable = Refine<
   G.KernelMemberCoworkerThreadTable,
   {
@@ -3542,6 +3551,7 @@ type Refined = Tables<{
   'ludy_kernel.native_push_device': NativePushDeviceTable;
   'ludy_kernel.member_coworker_thread': MemberCoworkerThreadTable;
   'ludy_kernel.org_coworker_entitlement': OrgCoworkerEntitlementTable;
+  'ludy_kernel.org_external_link': OrgExternalLinkTable;
   'ludy_kernel.org_usage': OrgUsageTable;
   'ludy_kernel.today_mail': TodayMailTable;
   'ludy_kernel.usage_deferral': UsageDeferralTable;

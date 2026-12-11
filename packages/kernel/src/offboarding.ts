@@ -43,6 +43,7 @@ const LEFT_OUT_LIST = MAIL_SOURCES_LEFT_OUT.map((source) => `'${source}'`).join(
 // belong here.
 export const EXPORT_TABLES = {
   'kernel.tenant': { from: 'ludy_kernel.tenant', omit: ['inbound_token', 'conversation_token'] },
+  'kernel.org_external_link': { from: 'ludy_kernel.org_external_link', omit: [] },
   'kernel.tenant_member': { from: 'ludy_kernel.tenant_member', omit: [] },
   // Who held which built-in role (#1279), org-wide or for one legal entity.
   'kernel.role_assignment': { from: 'ludy_kernel.role_assignment', omit: [] },

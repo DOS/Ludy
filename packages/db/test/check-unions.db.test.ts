@@ -478,6 +478,7 @@ import {
   SIGN_FOLDER_COLORS,
   ORG_COWORKER_KEYS,
   ORG_COWORKER_ENTITLEMENT_STATUSES,
+  ORG_EXTERNAL_LINK_STATUSES,
   type Database,
 } from '../src/schema.ts';
 
@@ -821,6 +822,7 @@ const UNIONS = unions({
   'ludy_kernel.member_coworker_thread.coworker_key': ORG_COWORKER_KEYS,
   'ludy_kernel.org_coworker_entitlement.coworker_key': ORG_COWORKER_KEYS,
   'ludy_kernel.org_coworker_entitlement.status': ORG_COWORKER_ENTITLEMENT_STATUSES,
+  'ludy_kernel.org_external_link.status': ORG_EXTERNAL_LINK_STATUSES,
   'ludy_kernel.member_vy_result.status': MEMBER_VY_RESULT_STATUSES,
   'ludy_kernel.member_vy_table.mode': MEMBER_VY_TABLE_MODES,
   'ludy_kernel.mcp_member_table.mode': MCP_MEMBER_TABLE_MODES,
