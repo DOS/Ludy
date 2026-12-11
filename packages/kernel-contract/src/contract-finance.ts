@@ -317,6 +317,16 @@ import {
   zMonthCloseNote,
 } from './finance-month-close.ts';
 import {
+  zFinanceMonthEndSummaryAsk,
+  zFinanceMonthEndSummaryOut,
+  zTaxFilingReceiptDownloadAsk,
+  zTaxFilingReceiptDownloadOut,
+  zTaxFilingReceiptListAsk,
+  zTaxFilingReceiptListOut,
+  zTaxFilingReceiptRecordAsk,
+  zTaxFilingReceiptRecordOut,
+} from './finance-month-end.ts';
+import {
   zFinanceYearEndExplainAsk,
   zFinanceYearEndInput,
   zYearEnd,
@@ -1121,6 +1131,16 @@ export const financeContractParts = {
   financeMonthClose: {
     get: oc.input(zFinanceMonthCloseInput).output(zMonthClose),
     explain: oc.input(zFinanceMonthCloseExplainAsk).output(zMonthCloseNote),
+  },
+  // Wave 64b (#7930; Refs #7891): Ly's 1-page month-end executive summary (aggregate PII-free facts + deterministic fallback)
+  // and archived electronic tax filing receipts (record, list, and SHA-256 readVerified download).
+  financeMonthEnd: {
+    summary: oc.input(zFinanceMonthEndSummaryAsk).output(zFinanceMonthEndSummaryOut),
+    taxFilingReceipts: {
+      record: oc.input(zTaxFilingReceiptRecordAsk).output(zTaxFilingReceiptRecordOut),
+      list: oc.input(zTaxFilingReceiptListAsk).output(zTaxFilingReceiptListOut),
+      download: oc.input(zTaxFilingReceiptDownloadAsk).output(zTaxFilingReceiptDownloadOut),
+    },
   },
   // The year-end checklist on the Kế toán screen (#5283), every role and read only: get answers, for one legal entity and one calendar year, each item's state (balances to review,
   // depreciation through December, the stock count, the closing entry, the period lock, the returns of a company or a household, the e-invoice series of the new year) and the due date of
