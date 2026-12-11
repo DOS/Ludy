@@ -1101,6 +1101,46 @@ export const en = {
     },
   },
   // The Tổng quan of the Kế toán app (#2631): the first screen of the app.
+  accountingWorkbench: {
+    title: 'Accounting workbench',
+    subtitle: 'Live pending approvals, monthly periodic tasks, and daily quick-action shortcuts.',
+    unmatchedBank: '{count} unmatched bank lines',
+    cards: {
+      purchase: {
+        title: 'Pending purchase invoices',
+        hint: 'Uploaded purchase documents and posting proposals waiting for review.',
+        action: 'Open purchase queue',
+      },
+      sale: {
+        title: 'Pending sales invoices',
+        hint: 'Sales documents waiting for review before posting.',
+        action: 'Open sales queue',
+      },
+      periodic: {
+        title: 'Monthly periodic entries',
+        hint: 'Fixed asset depreciation, prepaid allocations, and recurring expense rules.',
+        breakdown: '{assets} assets, {prepaid} prepaid, {recurring} recurring rules',
+        action: 'Open month-end hub',
+      },
+    },
+    quickActions: {
+      title: 'Common workflows',
+      cashReceipt: 'Cash receipt',
+      cashPayment: 'Cash payment',
+      bankCredit: 'Bank receipt',
+      bankDebit: 'Bank payment',
+      purchaseDocument: 'Purchase vouchers',
+      multiIntake: 'Multi-file invoice upload',
+      salesDocument: 'Sales invoices',
+    },
+    utilities: {
+      title: 'Common utilities',
+      portalSync: 'Sync Tax Portal invoices',
+      excelExport: 'Export Excel (MISA/Fast/Bravo)',
+      fixedAssets: 'Prepaid & fixed assets',
+      monthEnd: 'Risk audit & month-end close',
+    },
+  },
   financeOverview: {
     title: 'Finance overview',
     subtitle: 'Cash, profit, receivables and payables for the chosen entity.',
@@ -30074,6 +30114,9 @@ export const en = {
       },
       ai_efficiency: {
         summary: 'View Ly AI document classification quality and efficiency metrics',
+      },
+      workbench: {
+        summary: 'Read pending approval queues, periodic counts, and open bank lines for the accounting workbench',
       },
       receivable: {
         review: 'View the overdue receivables of a company by invoice, in the bands of the year-end review of doubtful debts',

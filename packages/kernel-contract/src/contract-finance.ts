@@ -36,6 +36,7 @@ import {
   zVoucherType,
 } from './schemas.ts';
 import { zMarketplaceVatRateSet, zMarketplaceVatRates, zMarketplaceVatRatesGet } from './marketplace-vat-rate.ts';
+import { zFinanceWorkbenchSummary, zFinanceWorkbenchSummaryInput } from './finance-workbench.ts';
 import {
   zIntakeApproveBatchInput,
   zIntakeApproveBatchOutput,
@@ -1451,5 +1452,9 @@ export const financeContractParts = {
   // Stateless 1-click Test-Before-Save integration probes (Wave 66c, #7990): owners and admins test credentials in memory before saving.
   integrationProbes: {
     test: oc.input(zIntegrationProbeInput).output(zIntegrationProbeResult),
+  },
+  // Accounting Workbench live pending queue counts (Wave 69a, #8102): read-only, scoped by org and legal entity.
+  financeWorkbench: {
+    summary: oc.input(zFinanceWorkbenchSummaryInput.optional()).output(zFinanceWorkbenchSummary),
   },
 };
