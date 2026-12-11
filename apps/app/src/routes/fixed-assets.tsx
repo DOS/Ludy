@@ -509,11 +509,11 @@ export function UnregisteredLines({ canEnter, onEnter }: { canEnter: boolean; on
   const firstEnterable = found.lines.find((line) => canEnterFromLine(line)) ?? null;
   const bannerTitle =
     counts.fixedAssetCount > 0 && counts.prepaidCount > 0
-      ? t('unregisteredBanner.both', { fixedAssetCount: counts.fixedAssetCount, prepaidCount: counts.prepaidCount })
+      ? t('unregisteredBanner.both', { fixedAssetCount: String(counts.fixedAssetCount), prepaidCount: String(counts.prepaidCount) })
       : counts.fixedAssetCount > 0
-        ? t('unregisteredBanner.fixedOnly', { fixedAssetCount: counts.fixedAssetCount })
+        ? t('unregisteredBanner.fixedOnly', { fixedAssetCount: String(counts.fixedAssetCount) })
         : counts.prepaidCount > 0
-          ? t('unregisteredBanner.prepaidOnly', { prepaidCount: counts.prepaidCount })
+          ? t('unregisteredBanner.prepaidOnly', { prepaidCount: String(counts.prepaidCount) })
           : t('unregisteredTitle', { count: found.total });
   return (
     <section aria-labelledby="unregistered-assets" className="mb-4 rounded-lg border border-warning/40 bg-warning/5 p-4" data-testid="unregistered-assets">
@@ -730,8 +730,8 @@ export function FixedAssetsPage() {
               value={<MoneyText>{f.money(summary.totalCost)}</MoneyText>}
               hint={
                 summary.endedCount > 0
-                  ? t('kpi.activeAndEndedHint', { active: summary.activeCount, ended: summary.endedCount })
-                  : t('kpi.activeHint', { active: summary.activeCount })
+                  ? t('kpi.activeAndEndedHint', { active: String(summary.activeCount), ended: String(summary.endedCount) })
+                  : t('kpi.activeHint', { active: String(summary.activeCount) })
               }
             />
             <StatCard label={t('kpi.totalPosted')} value={<MoneyText>{f.money(summary.totalPosted)}</MoneyText>} />
