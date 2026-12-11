@@ -125,26 +125,32 @@ export function adOAuthProviders(config: AdsConfig): string[] {
 export const adReadOAuthProviders = (config: AdsConfig): string[] => adOAuthProviders(config).filter((p) => AD_READ_OAUTH_PROVIDERS.includes(p));
 export const adWriteOAuthProviders = (config: AdsConfig): string[] => adOAuthProviders(config).filter((p) => AD_WRITE_OAUTH_PROVIDERS.includes(p));
 
-// What the deployment lets an owner connect to run ads: Meta's and Google Ads' dialogs where the server has the apps
-// for them, and the offline sandbox where the test ad platform is on.
+// What the deployment lets an owner connect to run ads: Meta's, Google Ads', and TikTok Ads' dialogs where the server
+// has the apps for them, and the offline sandbox where the test ad platform is on.
 export interface AdWriteOffer {
   meta: boolean;
   google?: boolean;
+  tiktok?: boolean;
   sandbox: boolean;
 }
-export const NO_WRITE_OFFER: AdWriteOffer = { meta: false, google: false, sandbox: false };
-export const adWriteOffer = (config: AdsConfig): AdWriteOffer => ({
-  meta: adWriteOAuthProviders(config).includes('metawrite_ads'),
-  google: adWriteOAuthProviders(config).includes('googlewrite_ads'),
-  sandbox: Boolean(config?.ads?.sandbox),
-});
+export const NO_WRITE_OFFER: AdWriteOffer = { meta: false, google: false, tiktok: false, sandbox: false };
+export const adWriteOffer = (config: AdsConfig): AdWriteOffer => {
+  const providers = adWriteOAuthProviders(config);
+  return {
+    meta: providers.includes('metawrite_ads'),
+    google: providers.includes('googlewrite_ads'),
+    tiktok: providers.includes('tiktokwrite_ads'),
+    sandbox: Boolean(config?.ads?.sandbox),
+  };
+};
 
 // How an account's connection to run ads is made, if the deployment offers a way for its platform: through Meta's
-// dialog (`meta`), Google Ads' dialog (`google`), or offline (`sandbox`).
-export type WriteConnectWay = 'meta' | 'google' | 'sandbox';
+// dialog (`meta`), Google Ads' dialog (`google`), TikTok Ads' dialog (`tiktok`), or offline (`sandbox`).
+export type WriteConnectWay = 'meta' | 'google' | 'tiktok' | 'sandbox';
 export function writeConnectWay(provider: string, offer: AdWriteOffer): WriteConnectWay | null {
   if (provider === 'meta_ads') return offer.meta ? 'meta' : null;
   if (provider === 'google_ads') return offer.google ? 'google' : null;
+  if (provider === 'tiktok_ads') return offer.tiktok ? 'tiktok' : null;
   if (provider === 'sandbox_ads') return offer.sandbox ? 'sandbox' : null;
   return null;
 }
@@ -159,6 +165,7 @@ const AD_PROVIDER_NAMES: Record<string, string> = {
   x_ads: 'X Ads',
   metawrite_ads: 'Meta',
   googlewrite_ads: 'Google Ads',
+  tiktokwrite_ads: 'TikTok Ads',
 };
 export const adProviderName = (provider: string): string => AD_PROVIDER_NAMES[provider] ?? provider;
 
@@ -264,6 +271,7 @@ export const AD_PLATFORM_SELLER_NAMES: Readonly<Record<string, readonly string[]
   linkedin_ads: ['LinkedIn'],
   x_ads: ['X Corp', 'Twitter'],
   tiktok_ads: ['TikTok'],
+  tiktokwrite_ads: ['TikTok'],
   sandbox_ads: ['Sandbox Ads'],
 };
 

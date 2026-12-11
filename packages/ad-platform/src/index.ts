@@ -26,6 +26,8 @@ export * from './meta-write-connector.ts';
 export * from './meta-write.ts';
 export * from './google-write-connector.ts';
 export * from './google-write.ts';
+export * from './tiktok-write-connector.ts';
+export * from './tiktok-write.ts';
 export * from './sandbox-write.ts';
 export * from './revokers.ts';
 export * from './pausers.ts';

@@ -15923,6 +15923,8 @@ export const vi = {
       revokeGaveUp: 'Chưa gỡ được quyền của ứng dụng {brand} ở Meta cho {account}, và {brand} đã xóa mã truy cập. Hãy gỡ ứng dụng của {brand} trong phần cài đặt Facebook (Cài đặt, Tích hợp doanh nghiệp); cho tới khi gỡ, Meta vẫn công nhận quyền đã cấp.',
       revokePendingGoogle: 'Đang gỡ quyền {brand} ở Google Ads cho {account} (đã thử {attempts} lần, lần tới {when}). Mã truy cập mã hóa chỉ giữ tối đa 7 ngày.',
       revokeGaveUpGoogle: 'Chưa gỡ được quyền {brand} ở Google Ads cho {account}; mã đã xóa. Hãy gỡ {brand} trong Bảo mật Tài khoản Google.',
+      revokePendingTikTok: 'Đang gỡ quyền {brand} ở TikTok Ads cho {account} (đã thử {attempts} lần, thử lại lúc {when}). Bản mã hóa xóa sau tối đa 7 ngày.',
+      revokeGaveUpTikTok: 'Chưa gỡ được quyền {brand} ở TikTok Ads cho {account}. Mã đã xóa; hãy tự gỡ ứng dụng ở TikTok Business Center (Ứng dụng đã cấp quyền).',
       revokePendingSandbox: 'Đang gỡ quyền của kết nối thử nghiệm cho {account}. Đã thử {attempts} lần, lần tới lúc {when}. Bản mã hóa của mã truy cập thử nghiệm được giữ tối đa 7 ngày chỉ để việc này, rồi bị xóa.',
       revokeGaveUpSandbox: 'Chưa gỡ được quyền của kết nối thử nghiệm cho {account}, và {brand} đã xóa mã truy cập. Đây là kết nối thử nghiệm: không còn gì ở nền tảng nào để gỡ.',
       revokeAccountFallback: 'một tài khoản quảng cáo',
