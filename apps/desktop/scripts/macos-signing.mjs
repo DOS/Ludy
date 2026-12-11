@@ -24,6 +24,7 @@ const UNSAFE_ARG_CHARS = /["%^&|<>!`$;\r\n\0]/;
 const desktopRoot = fileURLToPath(new URL('..', import.meta.url));
 export const MAC_DARWIN_ENTITLEMENTS_PATH = join(desktopRoot, 'entitlements', 'darwin.plist');
 export const MAC_HELPER_ENTITLEMENTS_PATH = join(desktopRoot, 'entitlements', 'darwin-helper.plist');
+export const MAC_NATIVE_ENTITLEMENTS_PATH = join(desktopRoot, 'entitlements', 'darwin-native.plist');
 
 function assertSafeValue(label, value, { allowQuotes = false } = {}) {
   if (typeof value !== 'string' || value.trim() === '') {
@@ -69,6 +70,9 @@ export function selectMacEntitlementsForFile(filePath) {
     );
   if (isMainBundleOrBinary || isAudioCaptureHelper) {
     return MAC_DARWIN_ENTITLEMENTS_PATH;
+  }
+  if (/(?:^|\/)app\.asar\.unpacked\/bin\/ludy-coreaudio-tap$/i.test(norm)) {
+    return MAC_NATIVE_ENTITLEMENTS_PATH;
   }
   return MAC_HELPER_ENTITLEMENTS_PATH;
 }

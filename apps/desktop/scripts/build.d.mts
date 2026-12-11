@@ -16,6 +16,7 @@ export function build(
         version?: string | undefined;
         defaultLudyUrl?: string | null | undefined;
         defaultLudyApiUrl?: string | null | undefined;
+        macNativeHelper?: string | null | undefined;
       },
 ): Promise<{
   stage: string;

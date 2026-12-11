@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('ludyDesktopBridge', {
   consentCopyNotice: (language) => ipcRenderer.invoke('desktop-capture:copy-notice', language),
   consentStart: (draft) => ipcRenderer.invoke('desktop-capture:start', draft),
   consentCancel: () => ipcRenderer.invoke('desktop-capture:cancel'),
+  openMacAudioSettings: () => ipcRenderer.invoke('desktop-capture:open-mac-audio-settings'),
   onConsentState: (cb) => {
     const listener = (_event, state) => cb(state);
     ipcRenderer.on('desktop-capture:consent-state', listener);

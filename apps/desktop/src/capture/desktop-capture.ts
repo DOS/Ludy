@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Electron Windows desktop capture backend (ADR-0055 slice 3, #4516): runs ludy-wasapi-loopback.exe --pid <pid> for
-// per-app process loopback (detecting Win10 < build 20348 via exit code 42 -> ProcessLoopbackUnsupportedError with zero silent
-// fallback), routes PCM frames into a hidden sandboxed capture worker BrowserWindow for AudioWorklet mixing + mic capture + MediaRecorder.
+// Electron desktop capture backend (ADR-0055 slices 3, 3c, 3d, #4516/#4701/#8094):
+// - Windows: runs ludy-wasapi-loopback.exe --pid <pid> for per-app WASAPI loopback (exit 42 -> explicit fallback consent).
+// - macOS 14.2+: runs ludy-coreaudio-tap --pid <pid> for per-app Core Audio Process Tap (exit 43 -> permission settings, exit 42 -> explicit fallback consent).
+// Routes 48 kHz Int16 stereo PCM frames into a hidden sandboxed capture worker BrowserWindow for AudioWorklet mixing + mic capture + MediaRecorder.
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { release as osRelease } from 'node:os';
 import type { CaptureModule, CapturePiece, CaptureSource, CaptureStartOptions } from './interface.ts';
-import { CaptureCancelledError, ProcessLoopbackUnsupportedError } from './interface.ts';
+import { AudioCapturePermissionDeniedError, CaptureCancelledError, ProcessLoopbackUnsupportedError } from './interface.ts';
 import { createSilenceMonitor } from './levels.ts';
-import { isMacOsCoreAudioSupported } from './macos.ts';
+import { isMacOsCoreAudioSupported, resolveMacHelperPath } from './macos.ts';
 import { resolveHelperExePath } from './windows.ts';
 import { PCM_WORKLET_NAME } from './ui/pcm-worklet.ts';
 import { AUDIO_MIME_CANDIDATES } from './ui/worker.ts';
@@ -24,7 +25,7 @@ export const CAPTURE_UI_SPECS = {
 export interface ElectronWorkerBridge {
   openWorkerWindow(): Promise<{
     webContentsId: number;
-    sendStart(cfg: { source: CaptureSource; mode: 'wasapi' | 'system-fallback' | 'mic-only'; liveNotes: boolean }): void;
+    sendStart(cfg: { source: CaptureSource; mode: 'wasapi' | 'coreaudio' | 'system-fallback' | 'mic-only'; liveNotes: boolean }): void;
     sendStop(): void;
     sendPcm(buf: ArrayBuffer): void;
     close(): void;
@@ -112,6 +113,7 @@ export interface DesktopCaptureDeps {
   log?: (line: string) => void;
   spawnHelper?: (exePath: string, args: readonly string[]) => ChildProcessWithoutNullStreams;
   resolveHelperPath?: (options: { isPackaged: boolean; resourcesPath: string }) => string | null;
+  resolveMacHelperPath?: (options: { isPackaged: boolean; resourcesPath: string }) => string | null;
   requestMicPermission?: () => Promise<boolean>;
   startupTimeoutMs?: number;
   maxQueuedPieces?: number;
@@ -177,6 +179,9 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
   const getDarwinRelease = () => deps.darwinRelease ?? osRelease();
   const spawnHelper = deps.spawnHelper ?? ((exePath, args) => spawn(exePath, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }));
   const findHelper = deps.resolveHelperPath ?? resolveHelperExePath;
+  const findMacHelper =
+    deps.resolveMacHelperPath ??
+    ((opts: { isPackaged: boolean; resourcesPath: string }) => resolveMacHelperPath({ ...opts, platform }));
   const startupTimeoutMs = deps.startupTimeoutMs ?? 10_000;
   const maxQueuedPieces = deps.maxQueuedPieces ?? MAX_QUEUED_PIECES;
   let helper: ChildProcessWithoutNullStreams | null = null;
@@ -187,8 +192,35 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
   const hasProcessExited = (proc: ChildProcessWithoutNullStreams): boolean =>
     (proc.exitCode !== null && proc.exitCode !== undefined) || proc.killed === true;
 
-  const checkDarwinSupport = (source: CaptureSource, options?: CaptureStartOptions): void => {
-    if (source === 'microphone') return;
+  const makeMacHelperMissingError = () =>
+    new ProcessLoopbackUnsupportedError({
+      systemFallbackAvailable: true,
+      messages: {
+        vi: 'Không tìm thấy bộ thu âm riêng ứng dụng Core Audio trên máy Mac này. Chỉ đánh dấu xác nhận bên dưới nếu bạn đồng ý ghi toàn bộ âm thanh hệ thống qua Core Audio.',
+        en: 'The macOS Core Audio per-app helper is unavailable. Tick confirmation below only if you agree to capture whole-system audio via Core Audio instead.',
+      },
+    });
+
+  const makeMacTapUnsupportedError = () =>
+    new ProcessLoopbackUnsupportedError({
+      systemFallbackAvailable: true,
+      messages: {
+        vi: 'Không thể tách riêng âm thanh ứng dụng này bằng Core Audio Process Tap. Chỉ đánh dấu xác nhận bên dưới nếu bạn đồng ý ghi toàn bộ âm thanh hệ thống qua Core Audio.',
+        en: 'Could not isolate this app via Core Audio Process Tap. Tick confirmation below only if you agree to capture whole-system audio via Core Audio instead.',
+      },
+    });
+
+  const makeMacPermissionDeniedError = () =>
+    new AudioCapturePermissionDeniedError({
+      canOpenSettings: true,
+      messages: {
+        vi: 'macOS chưa cấp quyền Chỉ ghi âm thanh hệ thống (System Audio Recording Only) cho Ludy Desktop. Hãy mở Cài đặt hệ thống -> Quyền riêng tư & Bảo mật, bật Ludy Desktop rồi thử lại.',
+        en: 'macOS denied System Audio Recording Only permission for Ludy Desktop. Open System Settings -> Privacy & Security, allow Ludy Desktop, and try again.',
+      },
+    });
+
+  const checkDarwinVersionAndSystemFallback = (source: CaptureSource, options?: CaptureStartOptions): { useCoreAudioTap: boolean; macHelperPath: string | null } => {
+    if (source === 'microphone') return { useCoreAudioTap: false, macHelperPath: null };
     if (!isMacOsCoreAudioSupported(getDarwinRelease())) {
       throw new ProcessLoopbackUnsupportedError({
         systemFallbackAvailable: false,
@@ -198,15 +230,12 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         },
       });
     }
-    // ADR-0055: refuse per-app or unconfirmed whole-system loopback on macOS without explicit user consent.
     if (options?.targetPid !== undefined && !options.allowSystemFallback) {
-      throw new ProcessLoopbackUnsupportedError({
-        systemFallbackAvailable: true,
-        messages: {
-          vi: 'Trên macOS, Ludy chưa tách riêng âm thanh từng ứng dụng. Chỉ đánh dấu xác nhận bên dưới nếu bạn đồng ý ghi toàn bộ âm thanh hệ thống qua Core Audio.',
-          en: 'Per-app audio capture is not supported on macOS yet. Tick confirmation below only if you agree to capture whole-system audio via Core Audio instead.',
-        },
-      });
+      const macHelperPath = findMacHelper({ isPackaged: deps.isPackaged, resourcesPath: deps.resourcesPath });
+      if (!macHelperPath) {
+        throw makeMacHelperMissingError();
+      }
+      return { useCoreAudioTap: true, macHelperPath };
     }
     if (!options?.allowSystemFallback) {
       throw new ProcessLoopbackUnsupportedError({
@@ -217,6 +246,7 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         },
       });
     }
+    return { useCoreAudioTap: false, macHelperPath: null };
   };
 
   const cleanupAll = () => {
@@ -246,25 +276,30 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         throw new CaptureCancelledError();
       }
       const isDarwin = platform === 'darwin';
+      let probeKind: 'wasapi' | 'coreaudio' | null = null;
+      let helperPath: string | null = null;
       if (isDarwin) {
-        checkDarwinSupport(source, options);
-        return;
-      }
-      if (source === 'microphone') return;
-      const useWasapi = options?.targetPid !== undefined && !options.allowSystemFallback;
-      if (!useWasapi) {
-        if (!options?.allowSystemFallback) {
+        const checked = checkDarwinVersionAndSystemFallback(source, options);
+        if (!checked.useCoreAudioTap || !checked.macHelperPath) return;
+        probeKind = 'coreaudio';
+        helperPath = checked.macHelperPath;
+      } else {
+        if (source === 'microphone') return;
+        const useWasapi = options?.targetPid !== undefined && !options.allowSystemFallback;
+        if (!useWasapi) {
+          if (!options?.allowSystemFallback) {
+            throw new ProcessLoopbackUnsupportedError();
+          }
+          return;
+        }
+        helperPath = findHelper({ isPackaged: deps.isPackaged, resourcesPath: deps.resourcesPath });
+        if (!helperPath) {
           throw new ProcessLoopbackUnsupportedError();
         }
-        return;
+        probeKind = 'wasapi';
       }
 
-      const exePath = findHelper({ isPackaged: deps.isPackaged, resourcesPath: deps.resourcesPath });
-      if (!exePath) {
-        throw new ProcessLoopbackUnsupportedError();
-      }
-
-      const probeProc = spawnHelper(exePath, ['--probe-pid', String(options!.targetPid)]);
+      const probeProc = spawnHelper(helperPath, ['--probe-pid', String(options!.targetPid)]);
       let stderrTail = '';
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -283,6 +318,9 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         }
       };
 
+      const makeProbeUnsupported = () =>
+        probeKind === 'coreaudio' ? makeMacTapUnsupportedError() : new ProcessLoopbackUnsupportedError();
+
       const probePromise = new Promise<void>((resolve, reject) => {
         const finishOk = () => {
           if (settled) return;
@@ -298,18 +336,32 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         };
         const onStderr = (chunk: Buffer) => {
           stderrTail = (stderrTail + chunk.toString('utf8')).slice(-4096);
+          if (probeKind === 'coreaudio' && stderrTail.includes('AUDIO_CAPTURE_PERMISSION_DENIED')) {
+            finishErr(makeMacPermissionDeniedError());
+            return;
+          }
           if (stderrTail.includes('PROCESS_LOOPBACK_UNSUPPORTED')) {
-            finishErr(new ProcessLoopbackUnsupportedError());
+            finishErr(makeProbeUnsupported());
+            return;
+          }
+          if (probeKind === 'coreaudio' && stderrTail.includes('TARGET_PID_NOT_FOUND')) {
+            finishErr(new Error('TARGET_PID_NOT_FOUND'));
+            return;
           }
         };
-        const onError = () => finishErr(new ProcessLoopbackUnsupportedError());
+        const onError = () => finishErr(makeProbeUnsupported());
         const onExit = (code: number | null) => {
           if (code === 0) {
             finishOk();
+          } else if (probeKind === 'coreaudio' && (code === 43 || stderrTail.includes('AUDIO_CAPTURE_PERMISSION_DENIED'))) {
+            finishErr(makeMacPermissionDeniedError());
           } else if (code === 42 || stderrTail.includes('PROCESS_LOOPBACK_UNSUPPORTED')) {
-            finishErr(new ProcessLoopbackUnsupportedError());
+            finishErr(makeProbeUnsupported());
+          } else if (probeKind === 'coreaudio' && (code === 44 || stderrTail.includes('TARGET_PID_NOT_FOUND'))) {
+            finishErr(new Error('TARGET_PID_NOT_FOUND'));
           } else {
-            finishErr(new Error(`WASAPI probe exited (${String(code)}): ${stderrTail.trim() || 'unknown'}`));
+            const label = probeKind === 'coreaudio' ? 'Core Audio probe' : 'WASAPI probe';
+            finishErr(new Error(`${label} exited (${String(code)}): ${stderrTail.trim() || 'unknown'}`));
           }
         };
         detach = () => {
@@ -323,7 +375,8 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         probeProc.once('exit', onExit);
         probeProc.once('close', onExit);
         timer = setTimeout(() => {
-          finishErr(new Error(`WASAPI probe timed out (${startupTimeoutMs} ms)`));
+          const label = probeKind === 'coreaudio' ? 'Core Audio probe' : 'WASAPI probe';
+          finishErr(new Error(`${label} timed out (${startupTimeoutMs} ms)`));
         }, startupTimeoutMs);
       });
 
@@ -345,26 +398,59 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         throw new CaptureCancelledError();
       }
       const isDarwin = platform === 'darwin';
+      const useCoreAudioTap = isDarwin && source !== 'microphone' && options?.targetPid !== undefined && !options.allowSystemFallback;
       const useWasapi = !isDarwin && source !== 'microphone' && options?.targetPid !== undefined && !options.allowSystemFallback;
-      const mode: 'wasapi' | 'system-fallback' | 'mic-only' = source === 'microphone' ? 'mic-only' : useWasapi ? 'wasapi' : 'system-fallback';
+      const mode: 'wasapi' | 'coreaudio' | 'system-fallback' | 'mic-only' =
+        source === 'microphone' ? 'mic-only' : useCoreAudioTap ? 'coreaudio' : useWasapi ? 'wasapi' : 'system-fallback';
 
       let helperContext: {
         proc: ChildProcessWithoutNullStreams;
+        label: string;
         isExited: () => boolean;
         waitForEarlyExit: () => Promise<never>;
         markIntentionalStop: () => void;
       } | null = null;
 
       try {
+        let nativeHelperSpec: { kind: 'wasapi' | 'coreaudio'; exePath: string; readyPattern: RegExp; readyName: string; logPrefix: string } | null = null;
         if (isDarwin && source !== 'microphone') {
-          checkDarwinSupport(source, options);
-          deps.bridge.armSystemFallback();
+          const checked = checkDarwinVersionAndSystemFallback(source, options);
+          if (checked.useCoreAudioTap && checked.macHelperPath) {
+            nativeHelperSpec = {
+              kind: 'coreaudio',
+              exePath: checked.macHelperPath,
+              readyPattern: /\bCOREAUDIO_READY\b/,
+              readyName: 'COREAUDIO_READY',
+              logPrefix: 'coreaudio',
+            };
+          } else {
+            deps.bridge.armSystemFallback();
+          }
         } else if (useWasapi) {
           const exePath = findHelper({ isPackaged: deps.isPackaged, resourcesPath: deps.resourcesPath });
           if (!exePath) {
             throw new ProcessLoopbackUnsupportedError();
           }
-          const proc = spawnHelper(exePath, ['--pid', String(options!.targetPid)]);
+          nativeHelperSpec = {
+            kind: 'wasapi',
+            exePath,
+            readyPattern: /\bWASAPI_READY\b/,
+            readyName: 'WASAPI_READY',
+            logPrefix: 'wasapi',
+          };
+        } else if (mode === 'system-fallback') {
+          if (!options?.allowSystemFallback) {
+            throw new ProcessLoopbackUnsupportedError();
+          }
+          deps.bridge.armSystemFallback();
+        }
+
+        if (nativeHelperSpec) {
+          const spec = nativeHelperSpec;
+          const makeUnsupported = () =>
+            spec.kind === 'coreaudio' ? makeMacTapUnsupportedError() : new ProcessLoopbackUnsupportedError();
+          const label = spec.kind === 'coreaudio' ? 'Core Audio tap' : 'WASAPI loopback';
+          const proc = spawnHelper(spec.exePath, ['--pid', String(options!.targetPid)]);
           helper = proc;
 
           let startupSettled = false;
@@ -386,7 +472,7 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
           const reportUnexpectedEnd = () => {
             if (unexpectedEndReported || helperIntentionalStop || !stopFn) return;
             unexpectedEndReported = true;
-            log(`wasapi helper exited mid-capture (code ${String(helperExitCode)})`);
+            log(`${spec.logPrefix} helper exited mid-capture (code ${String(helperExitCode)})`);
             options?.onUnexpectedEnd?.(deviceInvalidated ? 'device_lost' : 'unknown');
           };
 
@@ -406,24 +492,32 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
               deviceInvalidated = true;
             }
             if (!startupSettled) {
-              if (stderrTail.includes('PROCESS_LOOPBACK_UNSUPPORTED')) {
-                finishStartupErr(new ProcessLoopbackUnsupportedError());
+              if (spec.kind === 'coreaudio' && stderrTail.includes('AUDIO_CAPTURE_PERMISSION_DENIED')) {
+                finishStartupErr(makeMacPermissionDeniedError());
                 return;
               }
-              if (/\bWASAPI_READY\b/.test(stderrTail)) {
+              if (stderrTail.includes('PROCESS_LOOPBACK_UNSUPPORTED')) {
+                finishStartupErr(makeUnsupported());
+                return;
+              }
+              if (spec.kind === 'coreaudio' && stderrTail.includes('TARGET_PID_NOT_FOUND')) {
+                finishStartupErr(new Error('TARGET_PID_NOT_FOUND'));
+                return;
+              }
+              if (spec.readyPattern.test(stderrTail)) {
                 finishStartupOk();
               }
             } else if (text.trim()) {
-              log(`wasapi: ${text.trim()}`);
+              log(`${spec.logPrefix}: ${text.trim()}`);
             }
           };
 
           const onError = () => {
             helperExited = true;
             if (!startupSettled) {
-              finishStartupErr(new ProcessLoopbackUnsupportedError());
+              finishStartupErr(makeUnsupported());
             } else if (!stopFn) {
-              triggerEarlyExit(new ProcessLoopbackUnsupportedError());
+              triggerEarlyExit(makeUnsupported());
             } else {
               reportUnexpectedEnd();
             }
@@ -433,15 +527,19 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
             helperExited = true;
             if (helperExitCode === null) helperExitCode = code;
             if (!startupSettled) {
-              if (code === 42 || stderrTail.includes('PROCESS_LOOPBACK_UNSUPPORTED')) {
-                finishStartupErr(new ProcessLoopbackUnsupportedError());
+              if (spec.kind === 'coreaudio' && (code === 43 || stderrTail.includes('AUDIO_CAPTURE_PERMISSION_DENIED'))) {
+                finishStartupErr(makeMacPermissionDeniedError());
+              } else if (code === 42 || stderrTail.includes('PROCESS_LOOPBACK_UNSUPPORTED')) {
+                finishStartupErr(makeUnsupported());
+              } else if (spec.kind === 'coreaudio' && (code === 44 || stderrTail.includes('TARGET_PID_NOT_FOUND'))) {
+                finishStartupErr(new Error('TARGET_PID_NOT_FOUND'));
               } else {
-                finishStartupErr(new Error(`WASAPI loopback exited (${String(code)}): ${stderrTail.trim() || 'unknown'}`));
+                finishStartupErr(new Error(`${label} exited (${String(code)}): ${stderrTail.trim() || 'unknown'}`));
               }
               return;
             }
             if (!stopFn) {
-              triggerEarlyExit(new Error(`WASAPI loopback exited before capture started (${String(code)})`));
+              triggerEarlyExit(new Error(`${label} exited before capture started (${String(code)})`));
               return;
             }
             if (deferMidCapture) {
@@ -493,29 +591,25 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
               reject(err);
             };
             startupTimer = setTimeout(() => {
-              finishStartupErr(new Error(`WASAPI loopback helper timed out waiting for WASAPI_READY (${startupTimeoutMs} ms)`));
+              finishStartupErr(new Error(`${label} helper timed out waiting for ${spec.readyName} (${startupTimeoutMs} ms)`));
             }, startupTimeoutMs);
           });
 
           await raceAbort(startupPromise, signal);
 
           if (helperExited || hasProcessExited(proc)) {
-            throw new Error(`WASAPI loopback exited before worker started (${String(proc.exitCode ?? helperExitCode)})`);
+            throw new Error(`${label} exited before worker started (${String(proc.exitCode ?? helperExitCode)})`);
           }
 
           helperContext = {
             proc,
+            label,
             isExited: () => helperExited || hasProcessExited(proc),
             waitForEarlyExit: () => earlyExitPromise,
             markIntentionalStop: () => {
               helperIntentionalStop = true;
             },
           };
-        } else if (mode === 'system-fallback') {
-          if (!options?.allowSystemFallback) {
-            throw new ProcessLoopbackUnsupportedError();
-          }
-          deps.bridge.armSystemFallback();
         }
 
         if (isDarwin && source !== 'system-audio' && deps.requestMicPermission) {
@@ -546,7 +640,7 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
 
       try {
         if (helperContext?.isExited()) {
-          throw new Error('WASAPI loopback helper exited before worker window opened');
+          throw new Error(`${helperContext.label} helper exited before worker window opened`);
         }
 
         const workerPromise = deps.bridge.openWorkerWindow();
@@ -568,7 +662,7 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         activeCleanup.push(() => worker.close());
 
         if (helperContext?.isExited()) {
-          throw new Error('WASAPI loopback helper exited before capture started');
+          throw new Error(`${helperContext.label} helper exited before capture started`);
         }
 
         if (helper) {
@@ -643,7 +737,7 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         }
 
         if (helperContext?.isExited()) {
-          throw new Error('WASAPI loopback helper exited before capture armed');
+          throw new Error(`${helperContext.label} helper exited before capture armed`);
         }
 
         let stopping: Promise<void> | null = null;
