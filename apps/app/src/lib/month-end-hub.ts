@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Pure helpers for the Unified Month-End Close Hub (Wave 64c, Refs #7891):
+// deterministic AI-off fallback ranking, decimal-safe Managerial P&L sorting/filtering,
+// client-side SHA-256 hashing for electronic filing receipts, and base64 download decoding.
+import { money } from '@ludy/l10n-vn';
+import type {
+  ManagerialPnlChannelRow,
+  ManagerialPnlCustomerRow,
+  ManagerialPnlSkuRow,
+  TaxFilingLifecycleState,
+  TaxRiskAuditOut,
+  TaxRiskPairKeyContract,
+  TaxRiskPairSummaryContract,
+  TaxRiskSeverityContract,
+} from '@ludy/kernel-contract';
+
+export const MONTH_END_HUB_TABS = ['checklist', 'cross_audit', 'managerial_pnl', 'receipts'] as const;
+export type MonthEndHubTab = (typeof MONTH_END_HUB_TABS)[number];
+
+export const MANAGERIAL_PNL_DIMENSIONS = ['channel', 'sku', 'customer'] as const;
+export type ManagerialPnlDimension = (typeof MANAGERIAL_PNL_DIMENSIONS)[number];
+
+export const MANAGERIAL_PNL_SORT_KEYS = ['netRevenue', 'cogs', 'grossProfit', 'grossMarginPct'] as const;
+export type ManagerialPnlSortKey = (typeof MANAGERIAL_PNL_SORT_KEYS)[number];
+export type SortDirection = 'asc' | 'desc';
+
+export type MonthEndActionKey =
+  | TaxRiskPairKeyContract
+  | 'file_vat_return'
+  | 'upload_filing_receipt'
+  | 'lock_period';
+
+export interface DeterministicFallbackAction {
+  actionKey: MonthEndActionKey;
+  severity: TaxRiskSeverityContract | null;
+  hardBlocker: boolean;
+  findingCount: number;
+}
+
+const PAIR_ORDER: Record<TaxRiskPairKeyContract, number> = {
+  invoices_vat: 0,
+  vat_ledger: 1,
+  bank_cash_arap: 2,
+  payroll_ledger: 3,
+  stock_ledger: 4,
+  cash_threshold_unusual: 5,
+};
+
+/** Sums the monetary discrepancy amounts across a pair's findings using decimal.js (never JS floats). */
+export function pairTotalDiffAmount(pair: TaxRiskPairSummaryContract): string | null {
+  let hasAmount = false;
+  let total = money(0);
+  for (const finding of pair.findings) {
+    if (finding.amount === null) continue;
+    hasAmount = true;
+    total = total.plus(money(finding.amount).abs());
+  }
+  return hasAmount ? total.toFixed(0) : null;
+}
+
+/**
+ * Deterministic top 1-3 actions when Ly AI is off, out of budget, busy, or refused.
+ * Ranked strictly by (hardBlocker DESC, high DESC, medium DESC, pairOrder ASC), then filing/lock steps.
+ */
+export function buildDeterministicMonthEndActions(
+  audit: TaxRiskAuditOut | undefined,
+  filingStatus: TaxFilingLifecycleState | null,
+): DeterministicFallbackAction[] {
+  const actions: DeterministicFallbackAction[] = [];
+
+  if (audit) {
+    const openPairs = audit.pairs
+      .filter((pair) => pair.status === 'finding' && pair.findings.length > 0)
+      .map((pair) => {
+        const hardBlocker = pair.findings.some((f) => f.hardBlocker);
+        const highCount = pair.findings.filter((f) => f.severity === 'high').length;
+        const mediumCount = pair.findings.filter((f) => f.severity === 'medium').length;
+        return {
+          pair,
+          hardBlocker,
+          highCount,
+          mediumCount,
+          order: PAIR_ORDER[pair.key],
+        };
+      })
+      .sort((a, b) => {
+        if (a.hardBlocker !== b.hardBlocker) return a.hardBlocker ? -1 : 1;
+        if (a.highCount !== b.highCount) return b.highCount - a.highCount;
+        if (a.mediumCount !== b.mediumCount) return b.mediumCount - a.mediumCount;
+        return a.order - b.order;
+      });
+
+    for (const item of openPairs.slice(0, 3)) {
+      actions.push({
+        actionKey: item.pair.key,
+        severity: item.pair.highestSeverity,
+        hardBlocker: item.hardBlocker,
+        findingCount: item.pair.findings.length,
+      });
+    }
+  }
+
+  if (actions.length < 3 && filingStatus === 'not_filed') {
+    actions.push({
+      actionKey: 'file_vat_return',
+      severity: 'medium',
+      hardBlocker: false,
+      findingCount: 1,
+    });
+  }
+  if (actions.length < 3 && filingStatus === 'filed') {
+    actions.push({
+      actionKey: 'upload_filing_receipt',
+      severity: 'low',
+      hardBlocker: false,
+      findingCount: 1,
+    });
+  }
+  if (actions.length === 0) {
+    actions.push({
+      actionKey: 'lock_period',
+      severity: null,
+      hardBlocker: false,
+      findingCount: 0,
+    });
+  }
+
+  return actions.slice(0, 3);
+}
+
+export interface SortablePnlMetrics {
+  netRevenue: string;
+  cogs: string;
+  grossProfit: string;
+  grossMarginPct: string | null;
+}
+
+function compareDecimalStrings(a: string | null, b: string | null): number {
+  if (a === null && b === null) return 0;
+  if (a === null) return -1;
+  if (b === null) return 1;
+  return money(a).comparedTo(money(b));
+}
+
+function isTrailingRollupRow(row: ManagerialPnlChannelRow | ManagerialPnlSkuRow | ManagerialPnlCustomerRow): boolean {
+  if ('channel' in row) return row.channel === 'unattributed';
+  return row.kind !== 'item' && row.kind !== 'customer';
+}
+
+/**
+ * Sorts Managerial P&L breakdown rows using exact decimal comparison while keeping
+ * unattributed / other reconciliation rows pinned at the bottom for B02 tie-out clarity.
+ */
+export function sortManagerialPnlRows<T extends (ManagerialPnlChannelRow | ManagerialPnlSkuRow | ManagerialPnlCustomerRow) & SortablePnlMetrics>(
+  rows: readonly T[],
+  sortKey: ManagerialPnlSortKey,
+  direction: SortDirection,
+): T[] {
+  const dir = direction === 'asc' ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    const aRollup = isTrailingRollupRow(a);
+    const bRollup = isTrailingRollupRow(b);
+    if (aRollup !== bRollup) return aRollup ? 1 : -1;
+    const cmp = compareDecimalStrings(a[sortKey], b[sortKey]);
+    return cmp * dir;
+  });
+}
+
+export function filterManagerialPnlRows<T extends ManagerialPnlChannelRow | ManagerialPnlSkuRow | ManagerialPnlCustomerRow>(
+  rows: readonly T[],
+  search: string,
+  channelLabel?: (channel: ManagerialPnlChannelRow['channel']) => string,
+): T[] {
+  const q = search.trim().toLowerCase();
+  if (!q) return [...rows];
+  return rows.filter((row) => {
+    if ('channel' in row) {
+      const label = channelLabel ? channelLabel(row.channel) : row.channel;
+      return row.channel.toLowerCase().includes(q) || label.toLowerCase().includes(q);
+    }
+    if ('skuCode' in row) {
+      return row.itemName.toLowerCase().includes(q) || (row.skuCode?.toLowerCase().includes(q) ?? false);
+    }
+    return row.customerName.toLowerCase().includes(q);
+  });
+}
+
+export async function computeFileSha256Hex(file: File): Promise<string> {
+  const buffer = await file.arrayBuffer();
+  const digest = await crypto.subtle.digest('SHA-256', buffer);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export function decodeBase64ToBlob(base64: string, contentType: string): Blob {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: contentType });
+}
+
+export function shortSha256(hash: string): string {
+  if (hash.length <= 16) return hash;
+  return `${hash.slice(0, 8)}...${hash.slice(-8)}`;
+}
+
+export function resolveReceiptContentType(file: File): 'application/pdf' | 'application/xml' | 'text/xml' | null {
+  const type = file.type.trim().toLowerCase();
+  if (type === 'application/pdf' || type === 'application/xml' || type === 'text/xml') {
+    return type;
+  }
+  const lower = file.name.trim().toLowerCase();
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.xml')) return 'application/xml';
+  return null;
+}
