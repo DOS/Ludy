@@ -127,6 +127,7 @@ describe('eSign Slice 52: buildMissingFieldsSummary & pickNextMissingField (#805
     const hiddenField = makeField({ id: 'f-hid', fieldType: 'signature', label: 'Chữ ký ẩn' });
     const logicEval: EvaluateSignFieldLogicResult = {
       visibleByFieldId: { 'f-vis': true, 'f-hid': false },
+      hiddenFieldIds: ['f-hid'],
       computedFormulas: {},
       formulaErrors: {},
       computedPricingTables: {},
