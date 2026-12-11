@@ -290,6 +290,7 @@ suite('eSign Slice 11a auto-reminder cadence, sweep, custom remind & Today stall
         zaloRemindEnabled: true,
         approvalThresholdEnabled: false,
         approvalThresholdVnd: null,
+        reminderTemplates: {},
         version: 0,
         updatedAt: null,
       },
