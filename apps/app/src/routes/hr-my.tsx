@@ -67,6 +67,7 @@ import {
   type HrAttendanceCorrectionPrefill,
 } from '../components/hr-attendance-correction-card.tsx';
 import { HrSelfShiftsCard } from '../components/hr-self-shifts-card.tsx';
+import { HrSelfTimesheetCard, readDeepLinkedTimesheetPeriodId } from '../components/hr-self-timesheet-card.tsx';
 import { HrTeamDirectoryWorkspace, HrTeammateOverlapAlert } from '../components/hr-team-directory-panel.tsx';
 import { expenseReimbursementOf, splitBonusAndRetroPay } from '../lib/hr-payslip.ts';
 import { useFormat } from '../i18n/provider.tsx';
@@ -297,6 +298,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
       if (tabParam === 'overview' || tabParam === 'attendance' || tabParam === 'pay' || tabParam === 'profile') {
         return tabParam;
       }
+      if (qs.get('timesheetPeriodId')) return 'attendance';
       if (qs.get('runId')) return 'pay';
     }
     return 'overview';
@@ -570,6 +572,12 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
       }
     }
   }, [deepLinkedRunId, payslips, payslipsQ.isPending]);
+  const deepLinkedTimesheetPeriodId = readDeepLinkedTimesheetPeriodId();
+  useEffect(() => {
+    if (!deepLinkedTimesheetPeriodId || !linked || activeTab !== 'attendance') return;
+    scrollIntoViewDeferred('hr-my-timesheet-card');
+  }, [activeTab, deepLinkedTimesheetPeriodId, linked]);
+
   const openPayslip = openLineId ? payslips.find((p) => p.lineId === openLineId) : undefined;
   const openReceipt = openPayslip ? (receiptsByRunId.get(openPayslip.runId) ?? null) : null;
 
@@ -704,6 +712,20 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
           </TabsContent>
 
           <TabsContent value="attendance" className="space-y-6">
+            {linked && (
+              <HrSelfTimesheetCard
+                enabled={linked}
+                onCreateCorrection={(month) => {
+                  handleApplyCorrectionDraft({
+                    attendanceDate: today.startsWith(month) ? today : `${month}-01`,
+                    kind: 'time_adjustment',
+                    requestedCheckIn: '08:30',
+                    requestedCheckOut: '17:30',
+                    reason: '',
+                  });
+                }}
+              />
+            )}
             {linked && <HrSelfShiftsCard enabled={linked} />}
             {linked && (
               <Card className="block space-y-4 p-4" data-testid="hr-my-leave-card">

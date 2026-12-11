@@ -2480,6 +2480,19 @@ export function createRpcHandler(
           save: os.hr.self.chatLink.save.handler(hrCommand('hr.self.chat_link.save')),
           revoke: os.hr.self.chatLink.revoke.handler(hrCommand('hr.self.chat_link.revoke')),
         },
+        timesheet: {
+          list: os.hr.self.timesheet.list.handler(hrQuery('hr.self.timesheet.list')),
+          get: os.hr.self.timesheet.get.handler(hrQuery('hr.self.timesheet.get')),
+          confirm: os.hr.self.timesheet.confirm.handler(hrCommand('hr.self.timesheet.confirm')),
+          dispute: os.hr.self.timesheet.dispute.handler(hrCommand('hr.self.timesheet.dispute')),
+        },
+      },
+      timesheetPeriod: {
+        get: os.hr.timesheetPeriod.get.handler(hrQuery('hr.timesheet_period.get')),
+        publish: os.hr.timesheetPeriod.publish.handler(hrCommand('hr.timesheet_period.publish')),
+        lock: os.hr.timesheetPeriod.lock.handler(hrCommand('hr.timesheet_period.lock')),
+        reopen: os.hr.timesheetPeriod.reopen.handler(hrCommand('hr.timesheet_period.reopen')),
+        resolveDispute: os.hr.timesheetPeriod.resolveDispute.handler(hrCommand('hr.timesheet_confirmation.resolve_dispute')),
       },
       shifts: {
         templates: {
