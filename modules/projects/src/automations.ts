@@ -2761,8 +2761,26 @@ async function recordAutomationRun(
     status: ProjectAutomationRunStatus;
     detail: Record<string, unknown>;
     errorCode?: string | null;
+    replaceRunId?: string;
   },
 ): Promise<string | null> {
+  if (params.replaceRunId) {
+    const updated = await ctx.trx
+      .updateTable('ludy_projects.project_automation_run')
+      .set({
+        task_id: params.taskId,
+        status: params.status,
+        detail: JSON.stringify(params.detail),
+        error_code: params.errorCode ?? null,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', params.replaceRunId)
+      .returning('id')
+      .executeTakeFirst();
+    return updated?.id ?? null;
+  }
+
   const row = await ctx.trx
     .insertInto('ludy_projects.project_automation_run')
     .values({
@@ -2873,7 +2891,7 @@ async function executeProjectAutomationDispatch(
   ): Promise<void> => {
     const rules = (await ctx.trx
       .selectFrom('ludy_projects.project_automation_rule')
-      .select(['id', 'name', 'trigger_event', 'conditions', 'actions'])
+      .select(['id', 'name', 'trigger_event', 'conditions', 'actions', 'updated_at'])
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', projectRow.id)
       .where('enabled', '=', true)
@@ -2890,6 +2908,7 @@ async function executeProjectAutomationDispatch(
       trigger_event: string;
       conditions: unknown;
       actions: unknown;
+      updated_at: Date | string;
     }>;
 
     if (rules.length === 0) return;
@@ -2915,12 +2934,28 @@ async function executeProjectAutomationDispatch(
       );
       const existingRun = await ctx.trx
         .selectFrom('ludy_projects.project_automation_run')
-        .select('id')
+        .select(['id', 'status', 'updated_at'])
         .where('org_id', '=', ctx.orgId)
         .where('rule_id', '=', rule.id)
         .where('trigger_event_id', '=', currentTriggerEventId)
         .executeTakeFirst();
-      if (existingRun) continue;
+      const ruleUpdatedAt = rule.updated_at instanceof Date ? rule.updated_at : new Date(rule.updated_at);
+      const existingUpdatedAt = existingRun
+        ? existingRun.updated_at instanceof Date
+          ? existingRun.updated_at
+          : new Date(existingRun.updated_at)
+        : null;
+      // A failed or skipped meeting-rule run can recover once the rule is edited after the failure (#7597),
+      // without weakening the once-per-event guarantee for applied runs or bypassing meeting-reader checks.
+      const replaceRunId =
+        existingRun !== undefined &&
+        isProjectAutomationMeetingTrigger(triggerEvent) &&
+        (existingRun.status === 'failed' || existingRun.status === 'skipped') &&
+        existingUpdatedAt !== null &&
+        ruleUpdatedAt.getTime() > existingUpdatedAt.getTime()
+          ? existingRun.id
+          : undefined;
+      if (existingRun && replaceRunId === undefined) continue;
 
       evaluated += 1;
 
@@ -2954,7 +2989,13 @@ async function executeProjectAutomationDispatch(
           triggerEvent,
           depth,
           status: 'skipped',
-          detail: withExtraDetail({ reason: 'meeting_rule_not_allowed' }),
+          detail: withExtraDetail({
+            reason: 'meeting_rule_not_allowed',
+            ...(input.meetingId ? { meetingId: input.meetingId } : {}),
+            ...(input.actionItemId ? { actionItemId: input.actionItemId } : {}),
+            ...(input.dueOn ? { dueOn: input.dueOn } : {}),
+          }),
+          ...(replaceRunId ? { replaceRunId } : {}),
         });
         continue;
       }
@@ -3346,8 +3387,14 @@ async function executeProjectAutomationDispatch(
             triggerEvent,
             depth,
             status: 'failed',
-            detail: withExtraDetail({ reason: actionErrorMessage ?? actionErrorCode }),
+            detail: withExtraDetail({
+              reason: actionErrorMessage ?? actionErrorCode,
+              ...(input.meetingId ? { meetingId: input.meetingId } : {}),
+              ...(input.actionItemId ? { actionItemId: input.actionItemId } : {}),
+              ...(input.dueOn ? { dueOn: input.dueOn } : {}),
+            }),
             errorCode: actionErrorCode,
+            ...(replaceRunId ? { replaceRunId } : {}),
           });
           continue;
         }
@@ -3367,12 +3414,14 @@ async function executeProjectAutomationDispatch(
             actions: executedActions,
             ...(input.meetingId ? { meetingId: input.meetingId } : {}),
             ...(input.actionItemId ? { actionItemId: input.actionItemId } : {}),
+            ...(input.dueOn ? { dueOn: input.dueOn } : {}),
             ...(input.goalId ? { goalId: input.goalId } : {}),
             ...(input.goalHealth ? { goalHealth: input.goalHealth } : {}),
             ...(input.cycleId ? { cycleId: input.cycleId } : {}),
             ...(input.milestoneId ? { milestoneId: input.milestoneId } : {}),
             ...(assigneeDropped ? { assigneeDropped: true } : {}),
           }),
+          ...(replaceRunId ? { replaceRunId } : {}),
         });
 
         if (runId) {

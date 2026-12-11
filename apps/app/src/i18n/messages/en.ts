@@ -22969,6 +22969,7 @@ export const en = {
         descriptionLabel: 'Description (optional)',
         descriptionPlaceholder: 'Short note about what this rule does',
         triggerLabel: 'When this happens (trigger)',
+        meetingMinutesPublishedHelp: 'Fires only for org-visible meetings when a draft result is published. Attendees-only meetings do not trigger this rule.',
         meetingOverdueHelp: 'A meeting action item counts as overdue for up to 14 days after its due date, and each item starts this rule once.',
         conditionFieldLabel: 'Condition field (optional)',
         conditionNone: 'No extra condition',
