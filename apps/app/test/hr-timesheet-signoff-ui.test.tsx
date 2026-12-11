@@ -11,11 +11,15 @@ import {
   HrSelfTimesheetCard,
   readDeepLinkedTimesheetPeriodId,
   reconcileSelfTimesheetSelection,
+  SELF_TIMESHEET_REFRESH_OPTIONS,
 } from '../src/components/hr-self-timesheet-card.tsx';
 import { HrTimesheetAiPanel } from '../src/components/hr-timesheet-ai-panel.tsx';
 import {
   defaultDeadlineVnLocal,
   HrTimesheetFreezePanel,
+  isoToVnLocalDateTime,
+  resolveForceLockPromptPeriodId,
+  resolvePublishDeadlinePayload,
   vnLocalDateTimeToIso,
 } from '../src/components/hr-timesheet-freeze-panel.tsx';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
@@ -142,6 +146,8 @@ describe('HR Stage 19 S19-2 Timesheet Sign-off & Dispute UI (#8006)', () => {
       'HR_TIMESHEET_ALREADY_CONFIRMED',
       'HR_TIMESHEET_ALREADY_DISPUTED',
       'HR_TIMESHEET_CORRECTION_NOT_FOUND',
+      'HR_TIMESHEET_SNAPSHOT_STALE',
+      'HR_TIMESHEET_DISPUTE_STALE',
     ] as const;
 
     for (const code of stage19Errors) {
@@ -267,6 +273,7 @@ describe('HR Stage 19 S19-2 Timesheet Sign-off & Dispute UI (#8006)', () => {
     expect(adminVi).not.toContain('Ghi chú xử lý cũ đã lỗi thời');
     expect(adminVi).toContain('max-md:min-h-11');
     expect(adminVi).toContain('tabular-nums');
+    expect(adminVi).toContain('value="2026-09-02T17:00"');
 
     const adminEn = wrap(<HrTimesheetFreezePanel legalEntityId={LE_ID} month={month} isAdmin={true} />, 'en');
     expect(adminEn).toContain('Monthly timesheet sign-off');
@@ -643,5 +650,84 @@ describe('HR Stage 19 S19-2 Timesheet Sign-off & Dispute UI (#8006)', () => {
     expect(usedEn).toContain('data-testid="hr-timesheet-ai-truncated"');
     expect(usedEn).toContain('data-testid="hr-timesheet-ai-prompt-truncated"');
     expect(usedEn).toContain(enMessages.hrAttendance.timesheetFreeze.freezeAi.advisoryNote);
+  });
+
+  it('handles deadline hydration/preservation, scoped force-lock prompt, and self-card refresh options (#8112)', () => {
+    expect(isoToVnLocalDateTime('2026-09-02T10:00:00.000Z')).toBe('2026-09-02T17:00');
+    expect(isoToVnLocalDateTime(null)).toBe('');
+    expect(isoToVnLocalDateTime(undefined)).toBe('');
+    expect(isoToVnLocalDateTime('not-a-date')).toBe('');
+    expect(vnLocalDateTimeToIso(isoToVnLocalDateTime('2026-09-02T10:00:00.000Z'))).toBe(
+      '2026-09-02T10:00:00.000Z',
+    );
+
+    expect(
+      resolvePublishDeadlinePayload({
+        isExistingPeriod: true,
+        deadlineDirty: false,
+        deadlineLocal: '2026-09-02T17:00',
+      }),
+    ).toEqual({});
+    expect(
+      resolvePublishDeadlinePayload({
+        isExistingPeriod: true,
+        deadlineDirty: true,
+        deadlineLocal: '   ',
+      }),
+    ).toEqual({ deadlineAt: null });
+    expect(
+      resolvePublishDeadlinePayload({
+        isExistingPeriod: true,
+        deadlineDirty: true,
+        deadlineLocal: '2026-09-05T17:00',
+      }),
+    ).toEqual({ deadlineAt: '2026-09-05T10:00:00.000Z' });
+    expect(
+      resolvePublishDeadlinePayload({
+        isExistingPeriod: false,
+        deadlineDirty: false,
+        deadlineLocal: '2026-09-03T07:00',
+      }),
+    ).toEqual({ deadlineAt: '2026-09-03T00:00:00.000Z' });
+    expect(
+      resolvePublishDeadlinePayload({
+        isExistingPeriod: false,
+        deadlineDirty: true,
+        deadlineLocal: '',
+      }),
+    ).toEqual({ deadlineAt: null });
+
+    expect(
+      resolveForceLockPromptPeriodId({
+        error: { code: 'HR_TIMESHEET_LOCK_BLOCKED' },
+        requestedPeriodId: PERIOD_PUBLISHED_ID,
+        activePeriodId: PERIOD_PUBLISHED_ID,
+      }),
+    ).toBe(PERIOD_PUBLISHED_ID);
+    expect(
+      resolveForceLockPromptPeriodId({
+        error: { code: 'HR_TIMESHEET_LOCK_BLOCKED' },
+        requestedPeriodId: PERIOD_PUBLISHED_ID,
+        activePeriodId: PERIOD_LOCKED_ID,
+      }),
+    ).toBeNull();
+    expect(
+      resolveForceLockPromptPeriodId({
+        error: { code: 'HR_TIMESHEET_LOCK_BLOCKED' },
+        requestedPeriodId: PERIOD_PUBLISHED_ID,
+        activePeriodId: null,
+      }),
+    ).toBeNull();
+    expect(
+      resolveForceLockPromptPeriodId({
+        error: { code: 'HR_TIMESHEET_PERIOD_INVALID_STATE' },
+        requestedPeriodId: PERIOD_PUBLISHED_ID,
+        activePeriodId: PERIOD_PUBLISHED_ID,
+      }),
+    ).toBeNull();
+
+    expect(SELF_TIMESHEET_REFRESH_OPTIONS.refetchOnWindowFocus).toBe(true);
+    expect(SELF_TIMESHEET_REFRESH_OPTIONS.refetchOnReconnect).toBe(true);
+    expect(SELF_TIMESHEET_REFRESH_OPTIONS.refetchInterval).toBeGreaterThan(0);
   });
 });
