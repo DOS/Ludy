@@ -254,7 +254,7 @@ export function SignBatchObligationTasksDialog({
       </Button>
 
       <Dialog open={open} onOpenChange={handleOpenChange}>
-        <DialogContent className="max-w-lg" data-testid="sign-batch-obligation-tasks-dialog">
+        <DialogContent className="max-w-lg" closeLabel={t('batchClose')} data-testid="sign-batch-obligation-tasks-dialog">
           <DialogHeader>
             <DialogTitle>{t('batchTitle')}</DialogTitle>
             <DialogDescription>{t('batchSubtitle')}</DialogDescription>
