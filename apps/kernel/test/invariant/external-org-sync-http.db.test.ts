@@ -290,7 +290,7 @@ suite('external OIDC org sync HTTP + DB invariants (ADR-0068 Step 2, #8037)', ()
         mfaAt: null,
         issuer: ISSUER,
         externalOrgs: [{ id: 'ext-from-extension', name: 'Should Not Sync', slug: 'should-not-sync', role: 'owner' }],
-        extension: { tokenId: randomUUID(), orgId: orgA!.orgId, userId: me1.json.userId, scopes: ['meetings:capture'] },
+        extension: { tokenId: randomUUID(), orgId: orgA!.orgId, userId: me1.json.userId, scopes: ['meetings'] },
       }),
       pool,
       aiEnabled: false,
