@@ -256,16 +256,46 @@ suite('HR Stage 19 timesheet sign-off RLS, guard trigger & org_purge invariants 
     );
     expect(crossOrg.rows).toEqual([]);
 
-    // Cross-LE guard check: owner cannot link a confirmation under le2 to a period under defaultLeId.
+    // Cross-LE guard checks:
+    // 1. Owner cannot link a confirmation under le2 to an employee under defaultLeId (composite FK / AFTER INSERT guard).
     await expect(
-      inUserTx(org1.owner, org1.orgId, (c) =>
-        c.query(
+      inUserTx(org1.owner, org1.orgId, async (c) => {
+        const le2PeriodId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_hr.timesheet_period (org_id, id, legal_entity_id, month, status, created_by)
+           VALUES ($1, $2, $3, '2026-08', 'draft', $4)`,
+          [org1.orgId, le2PeriodId, le2Id, org1.owner],
+        );
+        await c.query(
           `INSERT INTO ludy_hr.timesheet_confirmation (org_id, legal_entity_id, period_id, employee_id)
            VALUES ($1, $2, $3, $4)`,
-          [org1.orgId, le2Id, period1Id, org1.empAId],
-        ),
-      ),
-    ).rejects.toMatchObject({ message: expect.stringMatching(/HR_TIMESHEET_PERIOD_ENTITY_MISMATCH|HR_TIMESHEET_CONFIRMATION/) });
+          [org1.orgId, le2Id, le2PeriodId, org1.empAId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: expect.stringMatching(/^(23503|23514)$/) });
+
+    // 2. Owner cannot link a confirmation under defaultLeId to a department belonging to le2 (AFTER INSERT guard).
+    await expect(
+      inUserTx(org1.owner, org1.orgId, async (c) => {
+        const le2DeptId = randomUUID();
+        const augPeriodId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name)
+           VALUES ($1, $2, $3, 'Phòng chi nhánh phụ')`,
+          [org1.orgId, le2DeptId, le2Id],
+        );
+        await c.query(
+          `INSERT INTO ludy_hr.timesheet_period (org_id, id, legal_entity_id, month, status, created_by)
+           VALUES ($1, $2, $3, '2026-08', 'draft', $4)`,
+          [org1.orgId, augPeriodId, org1.defaultLeId, org1.owner],
+        );
+        await c.query(
+          `INSERT INTO ludy_hr.timesheet_confirmation (org_id, legal_entity_id, period_id, employee_id, department_id)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [org1.orgId, org1.defaultLeId, augPeriodId, org1.empAId, le2DeptId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '23514', message: expect.stringMatching(/HR_TIMESHEET_DEPARTMENT_ENTITY_MISMATCH/) });
 
     // Draft hiding: linked self-employee sees 0 period & 0 confirmation rows while period is 'draft'.
     const draftSelfPeriod = await inUserTx(org1.staffA, org1.orgId, (c) =>
